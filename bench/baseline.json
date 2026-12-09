@@ -1,0 +1,30 @@
+{
+  "entries": {
+    "fetch/large": {
+      "peak_kib": 12896,
+      "wall_ms": 2.9
+    },
+    "fetch/medium": {
+      "peak_kib": 12744,
+      "wall_ms": 1.65
+    },
+    "fetch/small": {
+      "peak_kib": 12788,
+      "wall_ms": 1.5
+    },
+    "parse/large": {
+      "peak_kib": 22720,
+      "wall_ms": 102.8
+    },
+    "parse/medium": {
+      "peak_kib": 12820,
+      "wall_ms": 7.52
+    },
+    "parse/small": {
+      "peak_kib": 12896,
+      "wall_ms": 1.96
+    }
+  },
+  "recorded_at": "2026-12-09T13:52:06Z",
+  "version": 1
+}
