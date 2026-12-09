@@ -53,13 +53,6 @@ else
   bad "no manifest: exit $rc, output: $(cat "$OUT")"
 fi
 
-if run_gate "$NOMANIFEST" --bootstrap; then rc=0; else rc=$?; fi
-if [ "$rc" -eq 0 ] && [ "$(cat "$OUT")" = "GATE ok tests=0/0 perf=skipped" ]; then
-  ok "no manifest --bootstrap: exit 0 and 'GATE ok tests=0/0 perf=skipped'"
-else
-  bad "no manifest --bootstrap: exit $rc, output: $(cat "$OUT")"
-fi
-
 # 2: a crate with one passing test.
 PASS_CRATE=$TMP/pass
 new_crate "$PASS_CRATE" selftest-pass

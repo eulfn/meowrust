@@ -28,7 +28,7 @@ R10. `scripts/gate.sh --perf` runs `scripts/bench.sh` after the tests and judges
      and asking for `--perf` with no baseline is `GATE fail no baseline`, not a silent pass. Without `--perf`
      the summary line says `perf=skipped`.
 R11. `scripts/gate.sh` fails loudly: a failing test in the workspace makes it exit non-zero, and a missing
-     workspace manifest makes it exit 2 unless `--bootstrap` is passed.
+     workspace manifest makes it exit 2.
 R12. `scripts/tests/workflow_selftest.sh` proves R7–R11 in temporary directories: a passing crate exits 0, a
      crate with one failing test exits non-zero, a directory with no manifest exits 2; the selftest exits 0.
 R13. `scripts/bench.sh` measures wall time (ms) and peak RSS (KiB) for each stage that exists (M0: `fetch`,
