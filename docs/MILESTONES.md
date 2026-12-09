@@ -24,7 +24,7 @@ Plan file: `.hermes/plans/2026-12-10_meowrust-m1.md` (its T1–T8 are T14–T21 
 Exit criteria (all on the committed tree):
 ```
 scripts/gate.sh --perf                                                    # exit 0, peak_kib not regressed
-cargo info blitz-dom && cargo info blitz-html && cargo info stylo && cargo info taffy && cargo info parley && cargo info vello && cargo info wgpu && cargo info winit && cargo info boa_engine   # every version recorded in docs/findings/
+cargo info blitz-dom && cargo info blitz-html && cargo info stylo && cargo info taffy && cargo info parley && cargo info vello && cargo info wgpu && cargo info winit && cargo info boa_engine   # engine versions match docs/findings/ (wgpu prints the resolved pin, not the newest)
 grep -c '^## D' docs/DECISIONS.md                                         # >= 1, the stack decision exists
 grep -c 'R[0-9]' docs/IMPLEMENTATION_PLAN.md                              # every requirement maps to a task
 unshare -rn sh -c 'ip link set lo up && cargo test --workspace'           # exit 0, still offline-clean

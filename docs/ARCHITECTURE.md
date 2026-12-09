@@ -133,8 +133,9 @@ realistic page and not an algorithmic cliff. What the plan does about it (M2, M8
 - The bench grows a per-stage breakdown — `parse`, `style`, `layout` — so the cost is visible as a number
   (R31, T24), and M8 attacks the per-box cost (incremental layout, parallel style/layout) with those numbers.
 
-The run behind these figures is recorded in docs/PROGRESS.md ("M1 layout measurement"), with its raw numbers;
-reproduce it with `ref/spike-blitz/target/release/spike-blitz bench ref/spike-blitz/scale/n1614.html 1`.
+The figures above are the Architect's T20 run; a confirming re-run is recorded in docs/PROGRESS.md
+("M1 layout measurement") with its own raw numbers, reproduced by
+`ref/spike-blitz/target/release/spike-blitz bench ref/spike-blitz/scale/n1614.html 1`.
 
 ## Failure modes
 
