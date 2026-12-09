@@ -11,3 +11,4 @@ each accepted Researcher result there (one writer per file) and notes who wrote 
 | F003 | Blitz stack: crates, pins, MSRV, API, what it lacks, licence, build weight | T15 Researcher | docs/findings/003-blitz.md | 2026-12-10 |
 | F004 | assembled stack: crates, pin graph, stylo vs lightningcss, the work we would own | T16 Researcher | docs/findings/004-own-stack.md | 2026-12-10 |
 | F005 | JavaScript engines: boa, rquickjs, v8/deno_core, mozjs — versions, conformance, DOM binding, cost | T17 Researcher | docs/findings/005-javascript.md | 2026-12-10 |
+| F006 | conformance targets: html5lib-tests and WPT tree-construction, case counts, an offline harness (Orchestrator re-counted the `.dat` files at 62, not 59) | T18 Researcher | docs/findings/006-conformance.md | 2026-12-10 |
