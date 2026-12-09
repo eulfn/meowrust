@@ -15,7 +15,7 @@ docs/REQUIREMENTS.md (R1–R25 so far) and AGENTS.md (the working agreement).
 | Role | Who | Does |
 |---|---|---|
 | Orchestrator | Claude (Claude Code, run by the repo owner) | Plans, supervises Hermes, runs the gate itself, pushes branches and opens PRs, keeps this file. Does not write product code. |
-| Executor | Hermes agent on one fixed free model; Sonnet 5.5 agents when Hermes hits its usage limit | Runs the `/team` workflow: developer, researcher, tester, architect and reviewer roles. Writes all code and docs except this file. |
+| Executor | Hermes agent on one fixed free model | Runs the `/team` workflow: developer, researcher, tester, architect and reviewer roles. Writes all code and docs except this file. |
 | Reviewer | A second Claude (the repo owner's friend's) | Reviews PRs from GitHub only. Reads this file first. Reports findings as PR comments. |
 | Owner | eulfn | Decides direction. Has authorised the orchestrator to merge and push to `main` after a green gate. |
 
@@ -46,9 +46,8 @@ the spike fails to build or render on the target machine (Intel Iris Xe, Wayland
 - One milestone = one `/team` cycle, at most 8 tasks, fresh Hermes session per milestone.
 - At most 2 Hermes developers in parallel, only on different crates without a build edge.
 - At most 2 fix rounds per task, then the orchestrator stops and tells the owner.
-- Hermes' model is not switched, and the skill and `team.py` are not edited. If Hermes hits its free-model usage limit, the
-  orchestrator runs the remaining tasks with Sonnet 5.5 executors (one agent per task, same plan line and check), then
-  probes Hermes again at the next milestone.
+- Hermes' model is not switched, and the skill and `team.py` are not edited. If Hermes hits its free-model usage limit the
+  work pauses and is retried later; no other model is used to execute or review.
 - A new dependency enters `Cargo.toml` only through a finding and a docs/DECISIONS.md entry.
 - Wall-clock bench numbers are noisy on the dev laptop; the perf gate judges peak memory only (R10).
 
