@@ -25,13 +25,9 @@ fn dump(target: &str) -> ExitCode {
         }
     };
 
-    let (tree, title) = meow_cli::tree(&bytes);
-    let title = title.as_deref().unwrap_or("(none)");
-
     let mut out = BufWriter::new(io::stdout().lock());
-    let written = out
-        .write_all(tree.as_bytes())
-        .and_then(|()| writeln!(out, "title: {title}"))
+    let written = meow_cli::dump(&bytes, &mut out)
+        .and_then(|title| writeln!(out, "title: {}", title.as_deref().unwrap_or("(none)")))
         .and_then(|()| out.flush());
     if let Err(error) = written {
         eprintln!("meow: writing to stdout: {error}");
