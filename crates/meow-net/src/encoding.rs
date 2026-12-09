@@ -12,7 +12,7 @@ const PRESCAN_LIMIT: usize = 1024;
 /// Decodes `bytes` with the document's declared encoding and returns the text and the name of the
 /// encoding actually used. `transport` is the label the server sent, if any; an unknown one is
 /// ignored. Malformed input becomes U+FFFD, the same policy html5ever applies.
-pub(crate) fn decode(bytes: &[u8], transport: Option<&str>) -> (String, &'static str) {
+pub fn decode(bytes: &[u8], transport: Option<&str>) -> (String, &'static str) {
     let encoding = Encoding::for_bom(bytes)
         .map(|(encoding, _)| encoding)
         .or_else(|| transport.and_then(|label| Encoding::for_label(label.as_bytes())))

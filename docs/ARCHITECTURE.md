@@ -24,7 +24,7 @@ What Blitz does **not** give, and therefore what meowrust writes:
 
 | piece | who | where | finding |
 |---|---|---|---|
-| fetch + decode by declared encoding | meowrust (M0 already) | `meow-net`, `meow-cli/src/encoding.rs` | R22, R23 |
+| fetch + decode by declared encoding | meowrust (M0 already; the decoder moved from `meow-cli` into `meow-net` in T28 so the window can reach it) | `meow-net` | R22, R23 |
 | the application shell: URL bar, tabs, back/forward/reload, forms | meowrust | `meow-shell` (M2 onward) | F003 §5 (only in Blitz's `apps/browser` demo, `publish = false`) |
 | the JavaScript host and DOM bindings | meowrust | `meow-js` (M6) | F003 §5 (Blitz's `blitz-vibey-script` is not published), D13 |
 | the conformance harness | meowrust | M7 | F006 |
@@ -37,13 +37,15 @@ itself. The route buys nothing this project needs, so it is rejected (D12).
 
 ## Components
 
-`crates/meow-net` (M0) — getting bytes. Unchanged. `load(target) -> Result<Loaded, NetError>` fetches
-`http(s)` or reads a file, caps the body at `MAX_BODY_BYTES` = 32 MiB (R23) and carries a response's
-`charset` label (R22).
+`crates/meow-net` (M0) — getting bytes and turning them into text. `load(target) -> Result<Loaded, NetError>`
+fetches `http(s)` or reads a file, caps the body at `MAX_BODY_BYTES` = 32 MiB (R23) and carries a response's
+`charset` label (R22). T28 moved the R22 decoder here from `meow-cli` (`src/encoding.rs`,
+`decode(bytes, charset) -> (String, &'static str)`): the crate that knows the transport's `charset` label is the
+crate that applies it, and both the CLI and the window can now decode without one depending on the other.
 
-`crates/meow-cli` (M0) — the `meow` binary and its `dump` subcommand: fetch, decode, parse with
-html5ever + `markup5ever_rcdom`, print the tree and the title. This stays as the CLI debug tool and the
-front-end the conformance harness drives; it is not the browser.
+`crates/meow-cli` (M0) — the `meow` binary and its `dump` subcommand: fetch (`meow-net`), decode
+(`meow_net::decode`), parse with html5ever + `markup5ever_rcdom`, print the tree and the title. This stays as the
+CLI debug tool and the front-end the conformance harness drives; it is not the browser.
 
 `crates/meow-shell` (M2) — the browser window. Opens a Blitz window (`blitz-shell` + `anyrender_vello` on
 winit/wgpu), loads a target through `meow-net`, renders, and (from M3) grows the navigation shell: URL entry,
@@ -68,8 +70,8 @@ body cap in one place (D15).
 ## Files
 
     Cargo.toml              workspace, members = ["crates/*"], workspace dependencies pinned here
-    crates/meow-net/        src/lib.rs, src/error.rs (+ tests)        -- M0, unchanged
-    crates/meow-cli/        src/lib.rs, src/main.rs, src/encoding.rs  -- M0, unchanged
+    crates/meow-net/        src/lib.rs, src/error.rs, src/encoding.rs (+ tests)  -- M0 + T28 (decoder moved in)
+    crates/meow-cli/        src/lib.rs, src/main.rs (+ tests/)          -- M0, unchanged
     crates/meow-shell/      the browser window (M2)
     crates/meow-js/         the rquickjs host + DOM bindings (M6)
     scripts/gate.sh         the definition of done (fmt, clippy, test, optional bench)

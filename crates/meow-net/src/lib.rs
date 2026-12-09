@@ -1,10 +1,13 @@
-//! Getting bytes: a URL over HTTP(S), or a local file. No HTML, no stdout.
+//! Getting bytes: a URL over HTTP(S), or a local file, plus decoding bytes to text with the
+//! document's declared encoding (R22) — but no HTML and no stdout.
 
+mod encoding;
 mod error;
 
 use std::sync::OnceLock;
 use std::time::Duration;
 
+pub use encoding::decode;
 pub use error::NetError;
 
 /// How long a fetch may spend establishing a connection. This is fetch policy, not a tunable.

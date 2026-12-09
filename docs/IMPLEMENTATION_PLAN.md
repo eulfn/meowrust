@@ -51,11 +51,15 @@ Order: T14, T15, T16, T17, T18 are independent; T19 needs T15; T20 needs T15–T
 
 ## M2 — a real window with a page
 Route: docs/DECISIONS.md D16 (window first) and D12 (Blitz); the window crate set is pinned from a finding
-(R27) before it enters `Cargo.toml`. Sequence: T27 (finding) -> T22 (the crate) -> T23 (headless proof) -> T24
-(staged bench needs the crate) -> T25 (tests) -> T26 (review). T23 and T24 both touch `scripts/`, so they are
-ordered, never parallel.
+(R27) before it enters `Cargo.toml`. Sequence: T27 (finding) -> T28 (the decoder reachable from the window) ->
+T22 (the crate) -> T23 (headless proof) -> T24 (staged bench needs the crate) -> T25 (tests) -> T26 (review).
+T23 and T24 both touch `scripts/`, so they are ordered, never parallel.
+T28 was added after F008: `crates/meow-cli/src/encoding.rs` is private to the CLI crate, so the window could not
+decode a page without a second decoder or depending on `meow-cli`. Moving it into `meow-net` (which already
+carries the response's `charset` label) keeps R22 in one place, as D15 says.
 
 - [x] T27 research: the Blitz window-backend facts — `cargo info` versions and crates.io release dates and licences for blitz-shell, anyrender_vello, vello, wgpu and winit, plus the resolved tree of the window feature, so R27's pinning is grounded (the finding T27 produces) | role: researcher | reqs: R17,R24,R27 | skills: release-stability-research,grounded-citations | check: `cargo info blitz-shell && cargo info anyrender_vello && cargo info vello && cargo info wgpu && cargo info winit`
+- [x] T28 the decoder on the window's path (prerequisite of T22, added after T27): move `crates/meow-cli/src/encoding.rs` into `crates/meow-net/` and expose it as `meow_net::decode(bytes, charset)`, with `meow-cli` calling it, so `meow-shell` can decode a page without depending on the CLI crate and R22 keeps one implementation | role: developer | files: crates/meow-net/**, crates/meow-cli/**, Cargo.toml, Cargo.lock | reqs: R22 | skills: anti-slop-coding | check: `scripts/gate.sh`
 - [ ] T22 meow-shell crate (needs T27): open a Blitz window, load a target through meow-net, render N frames with `--frames N` and exit 0; error naming the cause and a non-zero exit when there is no compositor/adapter or the page cannot load | role: developer | files: crates/meow-shell/**, Cargo.toml, Cargo.lock | reqs: R26,R27,R28,R29 | skills: anti-slop-coding | check: `scripts/gate.sh -p meow-shell`
 - [ ] T23 the headless window proof (needs T22): `scripts/headless_window.sh` starts `weston --backend=headless-backend.so`, runs `meow-shell --frames 2` under it, and exits 0 only when the window opened and a frame rendered | role: developer | files: scripts/** | reqs: R26,R30 | skills: shell-script-patterns | check: `scripts/headless_window.sh`
 - [ ] T24 per-stage bench (needs T22): add `style` and `layout` stages to `scripts/bench.sh` (min-of-N wall time and peak RSS on the fixture pages, driving meow-shell's resolve path) and re-record `bench/baseline.json`; `--perf` keeps judging `peak_kib` only | role: developer | files: scripts/**, bench/baseline.json | reqs: R13,R10,R31 | skills: shell-script-patterns | check: `bash scripts/tests/workflow_selftest.sh`

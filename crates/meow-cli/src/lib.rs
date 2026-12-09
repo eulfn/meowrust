@@ -9,8 +9,6 @@ use html5ever::tendril::TendrilSink;
 use html5ever::{ParseOpts, parse_document};
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 
-mod encoding;
-
 /// Decodes `bytes` with the document's own encoding (R22), parses the text as an HTML document
 /// (html5ever repairs broken markup) and returns the document's tree, one node per line in document
 /// order, plus the `<title>` text, trimmed.
@@ -32,7 +30,7 @@ pub fn dump(
     charset: Option<&str>,
     out: &mut impl Write,
 ) -> io::Result<Option<String>> {
-    let (text, _) = encoding::decode(bytes, charset);
+    let (text, _) = meow_net::decode(bytes, charset);
     let dom = parse_document(RcDom::default(), ParseOpts::default()).one(text);
 
     render(&dom.document, out)?;
