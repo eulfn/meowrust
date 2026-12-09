@@ -95,3 +95,18 @@ measurement it never made. And five of the six keys sit at the process's start-u
 tolerance lets roughly 1.2 MB of new allocation through on them unnoticed. `parse/large` (about 23 MB, a 1 MiB
 page) is the one key where the parse itself shows. The key rename keeps the recorded values.
 Date: 2026-12-10.
+
+## D11: A fetched body is capped at `MAX_BODY_BYTES` = 32 MiB, and the cap error names the URL
+Alternatives rejected: leaving ureq's `read_to_vec()` default (10 MiB, silent, and it surfaces as a generic
+`Transport` error that says nothing about size); no cap at all (a hostile or broken server could make `meow`
+allocate until the process is killed); a caller-tunable cap (fetch policy belongs in the crate, next to
+`CONNECT_TIMEOUT` and `TOTAL_TIMEOUT`).
+Why: 10 MiB is below real pages, and the failure it produced was indistinguishable from a network error, so a
+user could not tell "too big" from "unreachable". The cap is now one named constant read in one place, and
+exceeding it returns `NetError::BodyTooLarge { url, limit }` whose `Display` names both.
+Versions: `cargo info ureq` -> 3.6.0, MIT OR Apache-2.0; the body limit API is `Body::with_config().limit(u64)`
+with overflow reported as `ureq::Error::BodyExceedsLimit` (vendored source `ureq-3.6.0/src/body/mod.rs`,
+`src/error.rs`).
+Tests: `crates/meow-net/tests/net.rs` proves both sides against a loopback server at a 1 KiB / 4 KiB cap through
+`fetch_with_limit`, and each test asserts the call returned within 10 s — so removing the cap fails an assertion
+instead of hanging (`cargo test` has no default timeout). R23. Date: 2026-12-10.

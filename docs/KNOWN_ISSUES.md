@@ -15,8 +15,9 @@
   happens at M1; if it flaps, the fix is more repetitions, not a looser threshold. | minor | Orchestrator,
   Phase 0 | open
 - `meow_net::fetch` reads the body with ureq's `read_to_vec()`, whose default cap is 10 MiB. Real pages above
-  that will fail as a `Transport` error rather than being fetched. | minor | T3 Developer | open, revisit
-  before M1 fetches live sites
+  that will fail as a `Transport` error rather than being fetched. | minor | T3 Developer | fixed in T14
+  (2026-12-10): `MAX_BODY_BYTES` = 32 MiB, and a body over it returns `NetError::BodyTooLarge` naming the URL
+  and the limit
 - T3's first run ended `ok:false` on a file-rule violation: it created `Cargo.lock`, which the plan line did
   not list. The lockfile is legitimate (a workspace with binaries commits it) and the brief had asked for it,
   so the fix was to add `Cargo.lock` to T3's `files:` and keep the tree, not to revert it. | minor |
@@ -49,6 +50,9 @@
 - `gate.sh --perf` with no `bench/baseline.json` runs the bench, reports `perf=skipped` and exits 0, so a
   deleted or missing baseline passes silently. Worth a `GATE fail no baseline` when `--perf` was asked for.
   | minor | Reviewer (T6) | fixed in T9 (`GATE fail no baseline`, exit 1)
+- The repository has no `LICENSE`/`COPYING` file and no `license` field in any `Cargo.toml`, so "meowrust is
+  MIT/Apache-2.0" is stated nowhere on disk; the licence comparisons in docs/findings/ rest on that unstated
+  assumption. | minor | T17 Researcher | open, decide the project licence at M2
 - html5ever 0.40.1's tree builder is quadratic in nesting depth for `<div>`, `<ul><li>` and the like: each start
   tag scans the stack of open elements ("has a p element in button scope"). Upstream measured 64k nested `<div>`
   (704 KB) at 7.5 s; a page that size can stall `meow dump` for seconds to minutes. `<span>` does not trigger it,

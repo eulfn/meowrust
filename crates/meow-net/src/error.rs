@@ -13,6 +13,12 @@ pub enum NetError {
         url: String,
         status: u16,
     },
+    /// The response body is larger than [`MAX_BODY_BYTES`](crate::MAX_BODY_BYTES), so it is refused
+    /// whole rather than truncated or held in memory.
+    BodyTooLarge {
+        url: String,
+        limit: usize,
+    },
     Io {
         path: String,
         source: std::io::Error,
@@ -24,6 +30,9 @@ impl fmt::Display for NetError {
         match self {
             NetError::Transport { url, source } => write!(f, "failed to fetch {url}: {source}"),
             NetError::Status { url, status } => write!(f, "HTTP status {status} for {url}"),
+            NetError::BodyTooLarge { url, limit } => {
+                write!(f, "body for {url} is larger than the {limit} byte limit")
+            }
             NetError::Io { path, source } => write!(f, "failed to read {path}: {source}"),
         }
     }
@@ -34,6 +43,7 @@ impl Error for NetError {
         match self {
             NetError::Transport { source, .. } => Some(source),
             NetError::Status { .. } => None,
+            NetError::BodyTooLarge { .. } => None,
             NetError::Io { source, .. } => Some(source),
         }
     }

@@ -193,3 +193,46 @@ fn fetch_with_timeout_gives_up_when_the_answer_is_late() {
     );
     println!("late answer: gave up after {elapsed:?}");
 }
+
+/// A 200 response whose body is `len` bytes of `'a'`.
+fn response_of(len: usize) -> String {
+    let body = "a".repeat(len);
+    format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}")
+}
+
+#[test]
+fn fetch_with_limit_rejects_a_body_over_the_cap() {
+    let limit = 1024;
+    let url = serve_once(response_of(limit * 4));
+
+    let started = Instant::now();
+    let err = meow_net::fetch_with_limit(&url, limit).unwrap_err();
+    let elapsed = started.elapsed();
+
+    let message = err.to_string();
+    assert!(
+        message.contains(&url),
+        "message does not name the URL: {message}"
+    );
+    assert!(
+        message.contains(&limit.to_string()),
+        "message does not name the byte limit: {message}"
+    );
+    // `cargo test` has no timeout, so a wedged read would report nothing. With the cap in place the
+    // call ends as soon as the limit is passed; this bound is the assertion that proves it did.
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "fetch did not return in time: {elapsed:?}"
+    );
+    println!("over cap: rejected after {elapsed:?}");
+}
+
+#[test]
+fn fetch_with_limit_returns_a_body_under_the_cap() {
+    let limit = 4096;
+    let url = serve_once(response_of(limit / 4));
+
+    let bytes = meow_net::fetch_with_limit(&url, limit).unwrap();
+
+    assert_eq!(bytes, vec![b'a'; limit / 4]);
+}

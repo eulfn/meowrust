@@ -13,6 +13,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a fetch may take end to end, body included. This is fetch policy, not a tunable.
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How many body bytes a fetch will hold in memory. This is fetch policy, not a tunable: a page
+/// above it is refused whole, because ureq's own `read_to_vec` would otherwise stop silently at
+/// 10 MiB and leave the caller with a generic transport error.
+pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+
 static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
 /// The shared agent. Built once so later fetches skip TLS setup.
@@ -42,7 +47,7 @@ pub struct Loaded {
 /// Fetches `http://`/`https://` targets and reads anything else from disk.
 pub fn load(target: &str) -> Result<Loaded, NetError> {
     if is_url(target) {
-        get(agent(), target)
+        get(agent(), target, MAX_BODY_BYTES)
     } else {
         read_file(target).map(|bytes| Loaded {
             bytes,
@@ -51,18 +56,24 @@ pub fn load(target: &str) -> Result<Loaded, NetError> {
     }
 }
 
-/// GETs `url` and returns the response body, erroring on any non-2xx status.
+/// GETs `url` and returns the response body, erroring on any non-2xx status or an oversized body.
 pub fn fetch(url: &str) -> Result<Vec<u8>, NetError> {
-    get(agent(), url).map(|loaded| loaded.bytes)
+    get(agent(), url, MAX_BODY_BYTES).map(|loaded| loaded.bytes)
 }
 
 /// Like [`fetch`] but with the connect and overall timeouts both set to `timeout`, so a test can
 /// prove the timeout without waiting out [`TOTAL_TIMEOUT`]. Builds a fresh agent each call.
 pub fn fetch_with_timeout(url: &str, timeout: Duration) -> Result<Vec<u8>, NetError> {
-    get(&build_agent(timeout, timeout), url).map(|loaded| loaded.bytes)
+    get(&build_agent(timeout, timeout), url, MAX_BODY_BYTES).map(|loaded| loaded.bytes)
 }
 
-fn get(agent: &ureq::Agent, url: &str) -> Result<Loaded, NetError> {
+/// Like [`fetch`] but with the body cap set to `limit` bytes, so a test can prove [`MAX_BODY_BYTES`]
+/// without a server sending 32 MiB. Production always reads with [`MAX_BODY_BYTES`].
+pub fn fetch_with_limit(url: &str, limit: usize) -> Result<Vec<u8>, NetError> {
+    get(agent(), url, limit).map(|loaded| loaded.bytes)
+}
+
+fn get(agent: &ureq::Agent, url: &str, limit: usize) -> Result<Loaded, NetError> {
     let resp = agent.get(url).call().map_err(|err| match err {
         ureq::Error::StatusCode(status) => NetError::Status {
             url: url.to_owned(),
@@ -88,10 +99,20 @@ fn get(agent: &ureq::Agent, url: &str) -> Result<Loaded, NetError> {
     let charset = body
         .charset()
         .map(|label| label.trim_matches(['"', '\'']).to_owned());
-    let bytes = body.read_to_vec().map_err(|source| NetError::Transport {
-        url: url.to_owned(),
-        source,
-    })?;
+    let bytes = body
+        .with_config()
+        .limit(limit as u64)
+        .read_to_vec()
+        .map_err(|err| match err {
+            ureq::Error::BodyExceedsLimit(_) => NetError::BodyTooLarge {
+                url: url.to_owned(),
+                limit,
+            },
+            other => NetError::Transport {
+                url: url.to_owned(),
+                source: other,
+            },
+        })?;
     Ok(Loaded { bytes, charset })
 }
 
