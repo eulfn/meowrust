@@ -4,7 +4,7 @@ The single file a reviewing Claude (or anyone arriving cold) reads first. It say
 was done last, what is next, and how to give feedback. Only the Claude orchestrator edits it; Hermes and
 reviewers do not (one writer per file). Paths are relative to the repo root. Times are UTC.
 
-Last updated: 2026-12-09T17:55Z by the orchestrator.
+Last updated: 2026-12-09T18:40Z by the orchestrator.
 
 ## Project
 meowrust: a web browser in Rust, built on existing engine crates.
@@ -76,3 +76,4 @@ the spike fails to build or render on the target machine (Intel Iris Xe, Wayland
 | 2026-12-09 17:12 | T18 done, gate 56/56. Review request for T14-T18 opened as issue #4. Hermes told to hold before T20 until approval |
 | 2026-12-09 17:30 | Reviewer status (not a verdict): issue #4 review paused partway. `cargo info` matches F003, F004 and part of F005; release dates match for blitz-dom, parley, taffy, stylo, winit. Not yet run: gate, offline suite, v8/deno_core, F006. Hermes keeps holding before T20 |
 | 2026-12-09 17:55 | T19 (Blitz spike, F007) done earlier: builds and renders a PNG headlessly; style+layout of the 1 MiB page takes ~5.2 s in release, the number T20 must address. Issue #2 (lithxzl04): baseline re-recorded on the reference laptop, `GATE ok tests=56/56 perf=ok`, closed by `dffff2b`. Review of #4 still open; if no verdict by 2026-12-10 17:07Z, T20 proceeds and the open checks move to the M1-end review |
+| 2026-12-09 18:40 | Reviewer's Claude is running on its owner's machine (tmux session, own clone) with its job note; it acknowledged and started the issue #4 review. Hermes (moved to a Telegram topic) still holds before T20 |
