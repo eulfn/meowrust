@@ -14,6 +14,11 @@ trap 'rm -rf "$TMP"' EXIT
 TARGET_DIR=$TMP/target
 OUT=$TMP/out
 
+FAKE_LOAD=$TMP/loadavg-idle
+printf '0.00 0.00 0.00 1/100 12345\n' >"$FAKE_LOAD"
+RUN_LOADAVG=$FAKE_LOAD # fake 1-minute load the gate reads instead of /proc/loadavg (GATE_LOADAVG)
+RUN_CPUS=64            # fake CPU count (GATE_CPUS), so the load guard only fires when a check says so
+
 checks=0
 failed=0
 ok() { checks=$((checks + 1)); printf 'ok %d - %s\n' "$checks" "$1"; }
@@ -28,7 +33,8 @@ fi
 run_gate() { # run_gate <dir> [gate args...]
   local dir=$1
   shift
-  (cd "$dir" && CARGO_TARGET_DIR=$TARGET_DIR bash "$GATE" "$@") >"$OUT" 2>&1
+  (cd "$dir" && CARGO_TARGET_DIR=$TARGET_DIR GATE_LOADAVG=$RUN_LOADAVG GATE_CPUS=$RUN_CPUS \
+    bash "$GATE" "$@") >"$OUT" 2>&1
 }
 
 new_crate() { # new_crate <dir> <package name>
@@ -158,7 +164,7 @@ fi
 # Crates are detected with [ -d crates/... ], so this check stays true before and after meow-cli lands.
 if (cd "$PROJ" && bash "$BENCH") >"$OUT" 2>&1; then rc=0; else rc=$?; fi
 problem=""
-metric_re='^stage=[a-z]+ page=(small|medium|large) wall_ms=[0-9.]+ peak_kib=[0-9]+$'
+metric_re='^stage=[a-z]+ page=(small|medium|large) wall_ms=[0-9.]+ peak_kib=[0-9]+ runs=[0-9]+$'
 if [ "$rc" -ne 0 ]; then
   problem="exit $rc"
 elif ! grep -q '^stage=' "$OUT"; then
@@ -175,7 +181,7 @@ else
       grep -qx 'stage=fetch status=absent' "$OUT" ||
         problem="crate exists without the bench example, but no 'stage=fetch status=absent'"
     elif [ -d "$PROJ/$crate" ]; then
-      count=$(grep -cE "^stage=$stage page=(small|medium|large) wall_ms=[0-9.]+ peak_kib=[0-9]+$" "$OUT" || true)
+      count=$(grep -cE "^stage=$stage page=(small|medium|large) wall_ms=[0-9.]+ peak_kib=[0-9]+ runs=[0-9]+$" "$OUT" || true)
       [ "$count" -eq 3 ] || problem="stage=$stage has $count metric lines, expected 3"
     else
       grep -qx "stage=$stage status=absent" "$OUT" ||
@@ -234,21 +240,45 @@ PY
 
 # A crate dir without the bench example is reported absent, never timed as parse.
 if (cd "$PERF_DIR" && CARGO_TARGET_DIR=$TARGET_DIR bash "$BENCH") >"$OUT" 2>&1; then rc=0; else rc=$?; fi
-parse_lines=$(grep -cE '^stage=parse page=(small|medium|large) wall_ms=[0-9.]+ peak_kib=[0-9]+$' "$OUT" || true)
+parse_lines=$(grep -cE '^stage=parse page=(small|medium|large) wall_ms=[0-9.]+ peak_kib=[0-9]+ runs=5$' "$OUT" || true)
 if [ "$rc" -eq 0 ] && grep -qx 'stage=fetch status=absent' "$OUT" && [ "$parse_lines" -eq 3 ]; then
   ok "missing fetch example: 'stage=fetch status=absent' and parse measured alone"
 else
   bad "missing fetch example: exit $rc, $parse_lines parse lines, output: $(cat "$OUT")"
 fi
 
+# bench.sh names its estimator (min of 5 with the warm-up dropped) on every metric line.
+if [ "$rc" -eq 0 ] && grep -qE '^stage=[a-z]+ page=(small|medium|large) wall_ms=[0-9.]+ peak_kib=[0-9]+ runs=5$' "$OUT"; then
+  ok "bench.sh prints wall_ms and runs=5 on every metric line"
+else
+  bad "bench.sh runs= field: exit $rc, output: $(cat "$OUT")"
+fi
+
 # An impossible baseline must still be caught; peak_kib is asserted because wall_ms 0.01 vs a ~1 ms
 # current run lands inside the 1 ms slack window (that window is what the rule checks below cover).
+# The idle fake load in run_gate is what keeps the guard out of the way here.
 write_baseline 0.01 1
 if run_gate "$PERF_DIR" --perf; then rc=0; else rc=$?; fi
-if [ "$rc" -eq 1 ] && grep -q '^PERF regressed parse/small peak_kib' "$OUT" && grep -qx 'GATE fail tests=0/0 perf=regressed' "$OUT"; then
+if [ "$rc" -eq 1 ] && grep -q '^PERF regressed parse/small peak_kib' "$OUT" \
+  && grep -qx 'GATE fail tests=0/0 perf=regressed' "$OUT" && ! grep -q '^PERF skipped' "$OUT"; then
   ok "--perf against an impossible baseline: exit 1, regression named, perf=regressed"
 else
   bad "--perf regression: exit $rc, output: $(cat "$OUT")"
+fi
+
+# Under load the perf step is skipped, not judged, even though that baseline would regress.
+BUSY_LOAD=$TMP/loadavg-busy
+printf '99.50 99.00 98.00 3/500 23456\n' >"$BUSY_LOAD"
+write_baseline 0.01 1
+RUN_LOADAVG=$BUSY_LOAD
+RUN_CPUS=2
+if run_gate "$PERF_DIR" --perf; then rc=0; else rc=$?; fi
+RUN_LOADAVG=$FAKE_LOAD
+RUN_CPUS=64
+if [ "$rc" -eq 0 ] && grep -qx 'PERF skipped: load 99.50 on 2 cpus' "$OUT" && grep -qx 'GATE ok tests=0/0 perf=skipped' "$OUT"; then
+  ok "load above the CPU count: 'PERF skipped: load 99.50 on 2 cpus' and perf=skipped, exit 0"
+else
+  bad "load guard: exit $rc, output: $(cat "$OUT")"
 fi
 
 # wall_ms still fails the gate end to end: a zero wall_ms baseline makes any measured value a

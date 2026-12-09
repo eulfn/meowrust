@@ -110,19 +110,28 @@ echo "TEST ok $counts"
 
 perf=skipped
 if [ "$PERF" = 1 ]; then
-  if ! bash "$SCRIPT_DIR/bench.sh" >"$TMP/bench.log" 2>&1; then
-    step_fail BENCH "scripts/bench.sh" "$TMP/bench.log"
-  fi
-  if [ -f "$ROOT/bench/baseline.json" ]; then
-    set +e
-    python3 "$SCRIPT_DIR/perf_compare.py" "$ROOT/bench/baseline.json" "$TMP/bench.log"
-    perf_rc=$?
-    set -e
-    if [ "$perf_rc" -ne 0 ]; then
-      echo "GATE fail tests=$counts perf=regressed"
-      exit 1
+  # Measuring on a machine someone else is using is not evidence, so the perf step is skipped while the
+  # 1-minute load is above the CPU count. GATE_LOADAVG and GATE_CPUS exist only so the selftest can drive
+  # both sides of this guard; nothing in the project sets them.
+  perf_load=$(awk 'NR == 1 { print $1; exit }' "${GATE_LOADAVG:-/proc/loadavg}")
+  perf_cpus=${GATE_CPUS:-$(nproc)}
+  if awk -v l="$perf_load" -v n="$perf_cpus" 'BEGIN { exit !(l > n) }'; then
+    echo "PERF skipped: load $perf_load on $perf_cpus cpus"
+  else
+    if ! bash "$SCRIPT_DIR/bench.sh" >"$TMP/bench.log" 2>&1; then
+      step_fail BENCH "scripts/bench.sh" "$TMP/bench.log"
     fi
-    perf=ok
+    if [ -f "$ROOT/bench/baseline.json" ]; then
+      set +e
+      python3 "$SCRIPT_DIR/perf_compare.py" "$ROOT/bench/baseline.json" "$TMP/bench.log"
+      perf_rc=$?
+      set -e
+      if [ "$perf_rc" -ne 0 ]; then
+        echo "GATE fail tests=$counts perf=regressed"
+        exit 1
+      fi
+      perf=ok
+    fi
   fi
 fi
 

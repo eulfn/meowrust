@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Wall time (ms) and peak RSS (KiB) per (stage, page). Run from the project root.
-# This script only measures; gate.sh --perf owns the regression judgement.
+# wall_ms is the minimum of 5 runs minus the warm-up; this script only measures, gate.sh --perf judges.
 set -euo pipefail
 
 ROOT=$PWD
@@ -61,14 +61,17 @@ measure() { # measure <stage> <page> <command...>
   local measured
   measured=$(python3 - "bench/pages/$page.html" "$@" <<'PY'
 import resource
-import statistics
 import subprocess
 import sys
 import time
 
+# 5 runs, the first as a warm-up (cold page cache, cold branch predictor). The minimum of the rest is
+# the least-contended run, i.e. the closest thing to the true cost; a median on a laptop under load
+# measures the other programs. Peak RSS is monotone per parent, so the max over the 5 is the honest peak.
+RUNS = 5
 cmd = sys.argv[2:] + [sys.argv[1]]
 walls = []
-for _ in range(3):  # one process per run; median wall time, peak RSS is monotone per parent
+for _ in range(RUNS):
     start = time.perf_counter()
     proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     walls.append((time.perf_counter() - start) * 1000.0)
@@ -76,7 +79,7 @@ for _ in range(3):  # one process per run; median wall time, peak RSS is monoton
         sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
         sys.exit(1)
 peak_kib = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-print(f"wall_ms={statistics.median(walls):.2f} peak_kib={peak_kib}")
+print(f"wall_ms={min(walls[1:]):.2f} peak_kib={peak_kib} runs={RUNS}")
 PY
   ) || {
     echo "bench: measurement failed: $stage/$page" >&2

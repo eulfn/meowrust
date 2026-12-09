@@ -1,30 +1,30 @@
 {
   "entries": {
     "fetch/large": {
-      "peak_kib": 12896,
-      "wall_ms": 2.9
+      "peak_kib": 12120,
+      "wall_ms": 1.13
     },
     "fetch/medium": {
-      "peak_kib": 12744,
-      "wall_ms": 1.65
+      "peak_kib": 11948,
+      "wall_ms": 0.81
     },
     "fetch/small": {
-      "peak_kib": 12788,
-      "wall_ms": 1.5
+      "peak_kib": 11944,
+      "wall_ms": 0.88
     },
     "parse/large": {
-      "peak_kib": 22720,
-      "wall_ms": 102.8
+      "peak_kib": 22840,
+      "wall_ms": 47.49
     },
     "parse/medium": {
-      "peak_kib": 12820,
-      "wall_ms": 7.52
+      "peak_kib": 11976,
+      "wall_ms": 5.28
     },
     "parse/small": {
-      "peak_kib": 12896,
-      "wall_ms": 1.96
+      "peak_kib": 12008,
+      "wall_ms": 0.99
     }
   },
-  "recorded_at": "2026-12-09T13:52:06Z",
+  "recorded_at": "2026-12-09T14:03:40Z",
   "version": 1
 }
