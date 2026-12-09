@@ -1,0 +1,60 @@
+# Decisions
+
+## D1: One Cargo workspace, crates in `crates/*`, edition 2024
+Alternatives rejected: one crate with modules (hides the boundary between fetching and rendering, which M1
+needs); separate repos per crate (no shared lockfile, slow).
+Why: a workspace pins every dependency once, `cargo fmt/clippy/test --workspace` cover everything in one
+gate, and `members = ["crates/*"]` means a new crate needs no edit to the root manifest.
+Date: 2026-12-09.
+
+## D2: `scripts/gate.sh` is the only definition of done
+Alternatives rejected: cargo commands in AGENTS.md the reader has to remember; a Makefile (another tool
+without adding anything).
+Why: one command that fails loudly beats a documented convention nobody runs. Every plan line from T3 on
+uses it as `check:`. T1 and T2 deviate on purpose: T1 writes the gate, so it is checked by
+`scripts/tests/workflow_selftest.sh` (which drives the gate in temporary directories), and T2's check is
+`cargo info` because it is research, not code.
+Date: 2026-12-09.
+
+## D3: Peak RSS measured with `python3 resource.getrusage`, not `/usr/bin/time -v`
+Alternatives rejected: GNU `time` (not installed: `/usr/bin/time` is absent), `hyperfine` (not installed),
+bash's `time` keyword (no RSS, no `-v`).
+Why: the plan says use only what is installed. `resource.getrusage(RUSAGE_CHILDREN).ru_maxrss` after waiting
+for one child is that child's peak RSS in KiB, and python3 is present.
+Date: 2026-12-09.
+
+## D4: Fetch crate — pending T2
+Alternatives: ureq 3.6.0 (blocking, no async runtime, MIT OR Apache-2.0, released 2026-12-05) against
+reqwest 0.13.5 (tokio + hyper, MIT OR Apache-2.0).
+Why open: `cargo info` facts are recorded, but the choice belongs to the T2 finding; this entry gets the
+decision and its reason once T2 lands.
+Date: 2026-12-09, decided in T2.
+
+## D5: Parse with html5ever plus markup5ever_rcdom
+Alternatives rejected: a hand-written parser (not browser-grade, wasted months); `scraper` (wraps html5ever
+with a selector API we do not need yet); `tl` (faster but not the html5 spec parser).
+Why: html5ever is the Servo parser behind real browsers and the M1 stack will need its tree anyway. Probed
+working on this machine before planning (docs/findings/000-environment.md): `parse_document(RcDom::default(),
+Default::default()).from_utf8().read_from(&mut bytes)` then walking `NodeData`. `markup5ever_rcdom` calls
+itself "basic, unsupported" — acceptable for a CLI tree dump, revisit when the DOM gets a real owner in M2.
+Date: 2026-12-09.
+
+## D6: Hand-rolled argv parsing in M0, no `clap`
+Alternatives rejected: `clap` (one dependency for two positional tokens; it earns its place when the shell
+arrives at M6).
+Why: `meow dump <target>` plus a usage line is 20 lines of `std::env::args`.
+Date: 2026-12-09.
+
+## D7: The offline proof is a network namespace, not a proxy setting
+Alternatives rejected: `cargo test --offline` (proves the crate cache, not that the tests avoid the
+network); an unroutable `http_proxy` (only covers what honours it).
+Why: `unshare -rn sh -c 'ip link set lo up && cargo test --workspace'` was verified this session to block
+outbound traffic while leaving loopback working, which is exactly R19.
+Date: 2026-12-09.
+
+## D8: Reference source lives in `ref/`, gitignored
+Alternatives rejected: vendoring reference sources into `src/` (licence soup, and cargo would try to build
+them).
+Why: reading a real implementation is the fastest way to get parsing/layout right; keeping it out of the
+tree keeps the repository ours.
+Date: 2026-12-09.

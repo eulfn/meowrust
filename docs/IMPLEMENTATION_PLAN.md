@@ -1,0 +1,20 @@
+# Implementation plan
+
+This run covers Phase 0 (the workflow) and the M0 pilot only: 6 tasks, well inside the 8-task ceiling in
+AGENTS.md. From T3 on, every task's check command is `scripts/gate.sh`; T1 and T2 cannot use it — T1 writes
+the gate and must be checked by its own selftest, T2 is research (see docs/DECISIONS.md, D2).
+
+Order: T1 and T2 are independent. T3 must finish before T4 because `meow-cli` path-depends on `meow-net`
+(the plan's "2 Developers in parallel" does not hold here; recorded in docs/KNOWN_ISSUES.md, KI3).
+
+- [ ] T1 workflow scripts: gate.sh, bench.sh, page generator, bench pages, workflow selftest | role: developer | files: scripts/**, bench/pages/** | reqs: R7,R8,R9,R10,R11,R12,R13,R14,R15 | skills: shell-script-patterns,anti-slop-coding | check: `bash scripts/tests/workflow_selftest.sh`
+- [ ] T2 research: pick the HTTP fetch crate and confirm the parse stack | role: researcher | reqs: R17 | skills: release-stability-research,grounded-citations | check: `cargo info ureq && cargo info reqwest && cargo info html5ever && cargo info markup5ever_rcdom`
+- [ ] T3 workspace plus meow-net: fetch a URL or read a local file, return bytes | role: developer | files: Cargo.toml, crates/meow-net/** | reqs: R17,R19 | skills: anti-slop-coding | check: `scripts/gate.sh -p meow-net`
+- [ ] T4 meow-cli: `meow dump <url|file>` prints the DOM tree and the title | role: developer | files: crates/meow-cli/** | reqs: R1,R2,R3,R4,R5,R6 | skills: anti-slop-coding | check: `scripts/gate.sh -p meow-cli`
+- [ ] T5 tests: CLI end-to-end on the bench pages, error paths, offline suite, first bench baseline | role: tester | files: crates/meow-cli/tests/**, crates/meow-net/tests/**, bench/baseline.json | reqs: R1,R2,R3,R4,R6,R13,R19,R20 | skills: test-driven-development | check: `scripts/gate.sh`
+- [ ] T6 review the M0 tree and the gate/bench tooling against every requirement | role: reviewer | reqs: R1,R2,R3,R4,R5,R6,R7,R8,R9,R10,R11,R12,R13,R14,R15,R17,R19,R20 | skills: requesting-code-review | check: `scripts/gate.sh`
+
+## After the plan lines
+- The Orchestrator writes docs/WORKFLOW_LOG.md (R18): wall time per role, fix rounds, `ok:false` runs,
+  overclaims, the failing-test proof, and at most 3 workflow changes before M1.
+- The Orchestrator runs the R20 exit check and the R19 offline proof again at the end, on the committed tree.
