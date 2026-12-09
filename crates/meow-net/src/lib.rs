@@ -14,9 +14,14 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How many body bytes a fetch will hold in memory. This is fetch policy, not a tunable: a page
-/// above it is refused whole, because ureq's own `read_to_vec` would otherwise stop silently at
-/// 10 MiB and leave the caller with a generic transport error.
+/// above it is refused whole with [`NetError::BodyTooLarge`], which names the URL and the limit.
+/// ureq's own `read_to_vec` caps at 10 MiB — below real pages — and its overflow error names the
+/// size but not the URL, so this crate sets both.
 pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+
+// R23 fixes the cap in a 16-64 MiB window; assert it at compile time so an out-of-range edit fails
+// the build rather than only a test.
+const _: () = assert!(MAX_BODY_BYTES >= 16 << 20 && MAX_BODY_BYTES <= 64 << 20);
 
 static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 

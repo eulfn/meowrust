@@ -97,16 +97,19 @@ page) is the one key where the parse itself shows. The key rename keeps the reco
 Date: 2026-12-10.
 
 ## D11: A fetched body is capped at `MAX_BODY_BYTES` = 32 MiB, and the cap error names the URL
-Alternatives rejected: leaving ureq's `read_to_vec()` default (10 MiB, silent, and it surfaces as a generic
-`Transport` error that says nothing about size); no cap at all (a hostile or broken server could make `meow`
-allocate until the process is killed); a caller-tunable cap (fetch policy belongs in the crate, next to
-`CONNECT_TIMEOUT` and `TOTAL_TIMEOUT`).
-Why: 10 MiB is below real pages, and the failure it produced was indistinguishable from a network error, so a
-user could not tell "too big" from "unreachable". The cap is now one named constant read in one place, and
-exceeding it returns `NetError::BodyTooLarge { url, limit }` whose `Display` names both.
+Alternatives rejected: keeping ureq's `read_to_vec()` default cap (10 MiB, below real pages, and it is ureq's
+limit, not ours — the old error was not silent: ureq applied its own `MAX_BODY_SIZE` = 10 MiB through a
+`LimitReader` and returned `ureq::Error::BodyExceedsLimit`, whose `Display` is "the response body is larger than
+request limit: 10485760", which `NetError::Transport` then prefixed with the URL); no cap at all (a hostile or
+broken server could make `meow` allocate until the process is killed); a caller-tunable cap (fetch policy
+belongs in the crate, next to `CONNECT_TIMEOUT` and `TOTAL_TIMEOUT`).
+Why: the gain over ureq's default is a larger cap (32 MiB rather than 10) and a cap error that is ours and typed.
+Exceeding it returns `NetError::BodyTooLarge { url, limit }` whose `Display` names both the URL and the limit;
+before, the same over-limit response surfaced as `NetError::Transport` wrapping ureq's `BodyExceedsLimit`, which
+carried the size and the URL but read as a transport failure. The cap is one named constant read in one place.
 Versions: `cargo info ureq` -> 3.6.0, MIT OR Apache-2.0; the body limit API is `Body::with_config().limit(u64)`
-with overflow reported as `ureq::Error::BodyExceedsLimit` (vendored source `ureq-3.6.0/src/body/mod.rs`,
-`src/error.rs`).
+with overflow reported as `ureq::Error::BodyExceedsLimit` (vendored source `ureq-3.6.0/src/body/mod.rs:30`
+`MAX_BODY_SIZE`, `:329`; `src/body/limit.rs:30,41`; `src/error.rs:244-245`).
 Tests: `crates/meow-net/tests/net.rs` proves both sides against a loopback server at a 1 KiB / 4 KiB cap through
 `fetch_with_limit`, and each test asserts the call returned within 10 s — so removing the cap fails an assertion
 instead of hanging (`cargo test` has no default timeout). R23. Date: 2026-12-10.

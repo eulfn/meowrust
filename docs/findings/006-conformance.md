@@ -1,4 +1,7 @@
-STATUS: done
+# F006: Conformance targets — html5lib-tests, WPT tree-construction, and an offline `.dat` runner
+
+Source: T18 Researcher result, copied by the Orchestrator on 2026-12-10 from
+`.team/out/18-researcher-conformance.md` (verbatim; its `STATUS: done` line is dropped).
 
 SUMMARY: html5lib-tests at HEAD no longer contains tree-construction (its README says that suite moved to WPT `html/syntax/parsing/resources/`); tokenizer (6824 JSON cases) and serializer remain. Tree-construction is 1973 `.dat` cases in WPT; one case was run through html5ever offline and matched, exit 0, including under `unshare -rn`. WPT itself is a ~2.98 GB browser suite that cannot run under `unshare -rn` here without downloading a webdriver, so the first M2 harness should be an in-process `.dat` runner, not `wpt run`.
 
@@ -6,7 +9,7 @@ FINDINGS:
 
 ## Toolchain (this machine)
 - `git --version` -> `git version 2.47.3`; `cargo --version` -> `cargo 1.99.0 (5f94df478 2026-08-27)`; `rustc --version` -> `rustc 1.99.0 (b940084d7 2026-09-28)`; `python3 --version` -> `Python 3.13.5`.
-- `unshare -rn true` -> prints `unshare ok` (exit 0), so the R19 (`docs/REQUIREMENTS.md:52-53`) namespace proof is available here.
+- `unshare -rn true` -> exit 0, no output; `unshare -rn sh -c 'ip link set lo up && echo unshare ok'` -> prints `unshare ok` (exit 0), so the R19 (`docs/REQUIREMENTS.md:52-53`) namespace proof is available here.
 - Browsers/drivers on PATH: `firefox` and `firefox-esr` are present (`/usr/bin/firefox`); `chromium`, `google-chrome`, `chromedriver`, `geckodriver`, and `wpt` are all MISSING (checked with `command -v`). This decides the WPT answer below.
 
 ## html5lib-tests clone
@@ -97,7 +100,7 @@ OPEN QUESTIONS:
 - Whether `exact_errors: true` reproduces the `#errors` count for every case (grounded in the source, not run).
 
 REQUIREMENT CANDIDATES:
-- The M2 conformance harness reads the 59 tree-construction `.dat` files and asserts a serialized-DOM match for each of the 1973 `#data` cases, reporting `html5lib=<passed>/1973`.
+- The M2 conformance harness reads the 62 tree-construction `.dat` files and asserts a serialized-DOM match for each of the 1973 `#data` cases, reporting `html5lib=<passed>/1973`.
 - `scripts/gate.sh` exits non-zero when any tree-construction case's serialized DOM differs from its `#document` block (a failing case fails the gate, not only the harness's own exit).
 - `unshare -rn sh -c 'ip link set lo up && cargo test --workspace'` exits 0 with the conformance harness included, proving it needs no network (satisfies R19 for the new suite).
 - The final gate line still matches R8's grammar `GATE ok tests=<passed>/<total> perf=<ok|skipped|regressed>`, with the conformance cases counted inside `tests=<passed>/<total>` and a preceding `CONFORMANCE ok html5lib=<passed>/<total>` step line.
@@ -111,3 +114,17 @@ NOT VERIFIED:
 - Whether any historical html5lib-tests ref still contains `tree-construction/`.
 - The exact `#errors`-count match under `exact_errors: true` — grounded in the source (`RcDom.errors`, `TreeBuilderOpts::exact_errors`) but not executed.
 - The effective-run count of 3904 (1931 unflagged cases × 2 script modes + 42 flagged) is arithmetic from the README rule, not a count I ran.
+
+## Sources
+
+[1] https://github.com/html5lib/html5lib-tests — html5lib-tests (cloned to ref/html5lib-tests, HEAD c5495c5, 2026-11-05)
+[2] ref/html5lib-tests/README.md — "tree construction tests are now solely maintained on web-platform-tests"
+[3] https://github.com/web-platform-tests/wpt — WPT (sparse partial clone of html/syntax/parsing to ref/wpt, HEAD 0f9391c, 2026-12-09)
+[4] https://github.com/web-platform-tests/wpt/tree/master/html/syntax/parsing/resources — the tree-construction `.dat` files and their README
+[5] https://api.github.com/repos/web-platform-tests/wpt — repo size (2.98 GB) and default branch (master)
+[6] ref/html5lib-tests/tokenizer/README.md — the tokenizer `.test` JSON format
+[7] html5ever 0.40.1 — `TreeBuilderOpts::exact_errors` (src/tree_builder/mod.rs:48-50,74)
+[8] markup5ever_rcdom 0.40.1 — `RcDom.errors` and `parse_error` (src/lib.rs:353-354,373-374)
+[9] scripts/gate.sh — the gate steps and the final line (68, 73, 80-99, 101-122, 124)
+[10] docs/REQUIREMENTS.md — R8 (20-21), R10 (23-29), R19 (52-53)
+[11] docs/MILESTONES.md — M2 exit text (36)

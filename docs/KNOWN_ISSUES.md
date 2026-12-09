@@ -66,3 +66,9 @@
   its quotes, which `meow-net` strips itself (`trim_matches` in `get`). Upstream fix: algesten/ureq#1250, open
   since 2026-12-09. | minor | review after M0 (#1) | open, upstream: once released, bump ureq and drop the
   `trim_matches`
+- Published `boa_engine` 0.22.0 and `parley` 0.14.0 cannot share a dependency graph: `parley_engine` needs
+  `icu_normalizer ^2.4.0` while `boa_engine 0.22.0` selects `~2.3.0`, so a crate depending on both fails
+  `cargo generate-lockfile` (`failed to select a version for icu_normalizer`). Blitz (F003) and the assembled
+  stack (F004) both build on Parley 0.14, so choosing Boa today means the DioxusLabs Boa git fork, an older
+  Parley, or waiting for a Boa release on ICU4X 2.4. | major | review of #4 (lith's Claude), reproduced by the
+  Orchestrator | open, decide with T20 (F005)
