@@ -31,7 +31,7 @@ R11. `scripts/gate.sh` fails loudly: a failing test in the workspace makes it ex
      workspace manifest makes it exit 2.
 R12. `scripts/tests/workflow_selftest.sh` proves R7–R11 in temporary directories: a passing crate exits 0, a
      crate with one failing test exits non-zero, a directory with no manifest exits 2; the selftest exits 0.
-R13. `scripts/bench.sh` measures wall time (ms) and peak RSS (KiB) for each stage that exists (M0: `fetch`,
+R13. `scripts/bench.sh` measures wall time (ms) and peak RSS (KiB) for each stage that exists (M0: `load`,
      `parse`) over `bench/pages/small.html`, `medium.html`, `large.html`, prints one line per metric, and with
      `--save` writes `bench/baseline.json`.
 R14. `scripts/bench.sh` needs nothing that is not installed on this machine: no GNU `time`, no `hyperfine`

@@ -1,14 +1,14 @@
 {
   "entries": {
-    "fetch/large": {
+    "load/large": {
       "peak_kib": 11972,
       "wall_ms": 2.96
     },
-    "fetch/medium": {
+    "load/medium": {
       "peak_kib": 12112,
       "wall_ms": 1.8
     },
-    "fetch/small": {
+    "load/small": {
       "peak_kib": 11900,
       "wall_ms": 1.88
     },

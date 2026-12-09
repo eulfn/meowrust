@@ -25,20 +25,21 @@ fi
 export CARGO_TERM_COLOR=never
 TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/target}
 
-# fetch: meow-net on its own, through its bench example. No example, no fetch measurement.
-FETCH_BIN=""
-if [ -f "$ROOT/crates/meow-net/examples/fetch_bench.rs" ]; then
-  cargo build -q --release -p meow-net --example fetch_bench
-  FETCH_BIN=$TARGET_DIR/release/examples/fetch_bench
-  if [ ! -x "$FETCH_BIN" ]; then
-    echo "bench: no executable at $FETCH_BIN after cargo build" >&2
+# load: meow-net on its own, through its bench example, reading the page file (no network).
+# No example, no load measurement.
+LOAD_BIN=""
+if [ -f "$ROOT/crates/meow-net/examples/load_bench.rs" ]; then
+  cargo build -q --release -p meow-net --example load_bench
+  LOAD_BIN=$TARGET_DIR/release/examples/load_bench
+  if [ ! -x "$LOAD_BIN" ]; then
+    echo "bench: no executable at $LOAD_BIN after cargo build" >&2
     exit 1
   fi
 else
-  echo "stage=fetch status=absent"
+  echo "stage=load status=absent"
 fi
 
-# parse: the whole `meow dump`, fetching included.
+# parse: the whole `meow dump`, loading included.
 PARSE_BIN=""
 if [ -d "$ROOT/crates/meow-cli" ]; then
   cargo build -q --release -p meow-cli
@@ -88,9 +89,9 @@ PY
   echo "stage=$stage page=$page $measured" | tee -a "$METRICS"
 }
 
-if [ -n "$FETCH_BIN" ]; then
+if [ -n "$LOAD_BIN" ]; then
   for page in small medium large; do
-    measure fetch "$page" "$FETCH_BIN"
+    measure load "$page" "$LOAD_BIN"
   done
 fi
 if [ -n "$PARSE_BIN" ]; then

@@ -85,3 +85,13 @@ Version 0.8.44, released 2026-10-30, licence `(Apache-2.0 OR MIT) AND BSD-3-Clau
 project's effective MSRV rises from 1.85 to 1.88. Adds 5 crates to the lock (`encoding_rs`, `core_detect`,
 `multiversion_no_op`, `rustversion`, `simdutf8`); no C dependency and `simd-accel` stays off.
 Date: 2026-12-09.
+## D10: The `fetch` bench stage is renamed `load`, and only `parse/large` judges memory
+Alternatives rejected: pointing the stage at a loopback HTTP server (it would measure the HTTP path, but the
+committed numbers would have to be re-recorded, and a baseline recorded on another toolchain moves every key
+by about 2 MB: the small stages read 11.9 MB on the original machine and 14.2 MB under nixpkgs rustc 1.99, on
+identical code).
+Why: the stage only ever read the page file through `meow_net::load`, so its old name promised a network
+measurement it never made. And five of the six keys sit at the process's start-up RSS (about 12 MB), so a 10 %
+tolerance lets roughly 1.2 MB of new allocation through on them unnoticed. `parse/large` (about 23 MB, a 1 MiB
+page) is the one key where the parse itself shows. The key rename keeps the recorded values.
+Date: 2026-12-10.
