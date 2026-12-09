@@ -36,6 +36,19 @@ fn prints_the_title_once_on_the_last_line() {
 }
 
 #[test]
+fn control_characters_in_the_title_are_escaped() {
+    let path = page("control", "<title>a\x1b]0;pwned\x07b</title>");
+    let out = meow(&["dump", path.to_str().unwrap()]);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "exit: {:?}", out.status);
+    assert_eq!(
+        stdout.lines().last(),
+        Some("title: a\\u{1b}]0;pwned\\u{7}b")
+    );
+    fs::remove_file(path).ok();
+}
+
+#[test]
 fn a_document_without_a_title_prints_none() {
     let path = page("untitled", "<html><body><p>x</p></body></html>");
     let out = meow(&["dump", path.to_str().unwrap()]);

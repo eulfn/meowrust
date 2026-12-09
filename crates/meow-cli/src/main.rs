@@ -27,7 +27,12 @@ fn dump(target: &str) -> ExitCode {
 
     let mut out = BufWriter::new(io::stdout().lock());
     let written = meow_cli::dump(&bytes, &mut out)
-        .and_then(|title| writeln!(out, "title: {}", title.as_deref().unwrap_or("(none)")))
+        .and_then(|title| {
+            let title = title
+                .as_deref()
+                .map_or("(none)".into(), meow_cli::escape_controls);
+            writeln!(out, "title: {title}")
+        })
         .and_then(|()| out.flush());
     if let Err(error) = written {
         eprintln!("meow: writing to stdout: {error}");

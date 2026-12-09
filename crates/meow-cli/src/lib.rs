@@ -2,6 +2,7 @@
 //!
 //! Kept apart from the binary so tests can call it without spawning a process.
 
+use std::borrow::Cow;
 use std::io::{self, Write};
 
 use html5ever::tendril::TendrilSink;
@@ -33,6 +34,24 @@ pub fn dump(bytes: &[u8], out: &mut impl Write) -> io::Result<Option<String>> {
     Ok(title(&dom.document))
 }
 
+/// `s` with its control characters escaped (`\u{1b}`, `\n`), for page text printed unquoted. Raw, an
+/// ESC from the page would reach the terminal as an escape sequence, and a newline would break the
+/// one-node-per-line layout.
+pub fn escape_controls(s: &str) -> Cow<'_, str> {
+    if !s.contains(char::is_control) {
+        return Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    Cow::Owned(out)
+}
+
 /// Walks with an explicit stack, not recursion: a page can nest deeper than the thread stack holds.
 fn render(document: &Handle, out: &mut impl Write) -> io::Result<()> {
     let mut stack = vec![(document.clone(), 0)];
@@ -41,13 +60,15 @@ fn render(document: &Handle, out: &mut impl Write) -> io::Result<()> {
             NodeData::Document => {}
             NodeData::Doctype { name, .. } => {
                 pad(out, depth)?;
-                writeln!(out, "!doctype {name}")?;
+                writeln!(out, "!doctype {}", escape_controls(name))?;
             }
             NodeData::Element { name, attrs, .. } => {
                 pad(out, depth)?;
-                write!(out, "<{}", name.local)?;
+                write!(out, "<{}", escape_controls(&name.local))?;
                 for attr in attrs.borrow().iter() {
-                    write!(out, " {}=\"{}\"", attr.name.local, attr.value)?;
+                    // `{:?}` quotes the value and escapes `"`, `\` and control characters.
+                    let value: &str = &attr.value;
+                    write!(out, " {}={value:?}", escape_controls(&attr.name.local))?;
                 }
                 writeln!(out, ">")?;
             }
@@ -56,7 +77,7 @@ fn render(document: &Handle, out: &mut impl Write) -> io::Result<()> {
                 let text = text.trim();
                 if !text.is_empty() {
                     pad(out, depth)?;
-                    writeln!(out, "\"{text}\"")?;
+                    writeln!(out, "{text:?}")?;
                 }
             }
             NodeData::Comment { .. } | NodeData::ProcessingInstruction { .. } => {}
@@ -177,6 +198,23 @@ mod tests {
         assert!(out.contains("<body>\n"));
         assert!(out.contains("        \"hi\"\n"));
         assert_eq!(title, None);
+    }
+
+    #[test]
+    fn control_characters_never_reach_the_output_raw() {
+        let (out, _) = tree(b"<p class=\"a\x1b[31m\">x\x1b]0;pwned\x07y</p><b\x1b[2J>z</b\x1b[2J>");
+        assert!(
+            !out.contains(['\x1b', '\x07']),
+            "raw control character in:\n{out:?}"
+        );
+        assert!(out.contains(" class=\"a\\u{1b}[31m\">\n"), "{out}");
+        assert!(out.contains("\"x\\u{1b}]0;pwned\\u{7}y\"\n"), "{out}");
+    }
+
+    #[test]
+    fn newline_quote_and_backslash_in_text_stay_on_one_line() {
+        let (out, _) = tree(b"<p>a\nb \"c\" d\\e</p>");
+        assert!(out.contains("\"a\\nb \\\"c\\\" d\\\\e\"\n"), "{out}");
     }
 
     #[test]
