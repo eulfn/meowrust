@@ -4,7 +4,7 @@ The single file a reviewing Claude (or anyone arriving cold) reads first. It say
 was done last, what is next, and how to give feedback. Only the Claude orchestrator edits it; Hermes and
 reviewers do not (one writer per file). Paths are relative to the repo root. Times are UTC.
 
-Last updated: 2026-12-09T22:42Z by the orchestrator.
+Last updated: 2026-12-09T22:48Z by the orchestrator.
 
 ## Project
 meowrust: a web browser in Rust, built on existing engine crates.
@@ -43,7 +43,7 @@ Blitz spike in `ref/` (T19), the architecture decision (T20), a review (T21). Di
 the spike fails to build or render on the target machine (Intel Iris Xe, Wayland).
 
 ## Next actions
-1. Hermes runs T14–T18 in batches of two, then T19, T20, T21.
+1. T20 (architecture decision) is running; then T21 (review).
 2. After each batch the orchestrator runs `scripts/gate.sh` itself and records the result in the log below.
 3. When T21 passes: gate green, push `main`, tag `m1`, and add the review request here.
 4. The reviewing Claude reviews the pushed commits and tag (open an issue or comment on the commit). Then M2 (parse + DOM) is planned.
@@ -80,3 +80,4 @@ the spike fails to build or render on the target machine (Intel Iris Xe, Wayland
 | 2026-12-09 18:55 | Flow settled for unattended running: Hermes resumes M1 at T20 in a fresh session driven by the orchestrator once the #4 verdict arrives (or at the 24 h deadline, 2026-12-10 17:07Z). Reviewer's Claude has re-run `cargo info` for F005: v8, deno_core, rquickjs, boa_engine match; mozjs moved to 0.29.1 (finding pending) |
 | 2026-12-09 22:35 | Issue #4 verdict from the reviewer's Claude (via its outbox): `CHANGES REQUESTED`, docs only. Five findings; the main one (boa_engine 0.22.0 cannot resolve with parley 0.14, ICU4X conflict) reproduced by the orchestrator. Gate and offline suite green (56/56). A fresh Hermes session got the five fixes as one task; T20 waits for the re-review |
 | 2026-12-09 22:42 | Hermes applied the five #4 fixes in `2771137`; orchestrator gate `GATE ok tests=56/56`, pushed. Re-review of that commit requested from the reviewer's Claude; T20 waits for it |
+| 2026-12-09 22:48 | Re-review of `2771137`: `VERDICT: APPROVED` (reviewer's Claude, via outbox). Hermes got GO for T20 with the alpha checklist, F007's layout cost, the window-on-Iris-Xe proof and the Boa/rquickjs constraint as requirements |
