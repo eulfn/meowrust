@@ -7,8 +7,14 @@ reviewers do not (one writer per file). Paths are relative to the repo root. Tim
 Last updated: 2026-12-09T17:30Z by the orchestrator.
 
 ## Project
-meowrust: a web browser in Rust, built on existing engine crates. Goal: a fully functional browser.
-Functionality and performance first; visual polish is not a goal. See README.md, docs/MILESTONES.md (M0–M8),
+meowrust: a web browser in Rust, built on existing engine crates.
+
+**Goal (set by the owner):** a working Rust browser that can be used like a normal browser. Alpha first:
+functionality and testing before polish; a full version later. The orchestrator owns the plan and keeps it on track.
+
+**Alpha = all of these work on ordinary websites:** type a URL and load it (http/https); render HTML + CSS readably;
+click links; back/forward/reload; scroll; several tabs; text input and simple forms; basic JavaScript; does not crash on
+bad pages. Each item gets a test or a scripted check before it counts. See README.md, docs/MILESTONES.md (M0–M8),
 docs/REQUIREMENTS.md (R1–R25 so far) and AGENTS.md (the working agreement).
 
 ## Who does what
