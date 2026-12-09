@@ -81,6 +81,6 @@ Standard is written from: BOM via `for_bom`, label lookup via `for_label` (unkno
 `decode` with U+FFFD on malformed input. Order: BOM, then a prescan of the first 1024 bytes for `<meta
 charset>`/`http-equiv=content-type`, else UTF-8. Full evidence: docs/findings/002-encoding.md.
 Version 0.8.44, released 2026-10-30, licence `(Apache-2.0 OR MIT) AND BSD-3-Clause`, MSRV 1.88 — so the
-project's effective MSRV rises from 1.85 to 1.88. Adds 4 crates (`encoding_rs`, `core_detect`,
-`multiversion_no_op`, `simdutf8`); no C dependency and `simd-accel` stays off.
+project's effective MSRV rises from 1.85 to 1.88. Adds 5 crates to the lock (`encoding_rs`, `core_detect`,
+`multiversion_no_op`, `rustversion`, `simdutf8`); no C dependency and `simd-accel` stays off.
 Date: 2026-12-09.

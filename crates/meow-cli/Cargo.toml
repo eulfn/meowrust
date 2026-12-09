@@ -11,3 +11,4 @@ path = "src/main.rs"
 meow-net = { path = "../meow-net" }
 html5ever.workspace = true
 markup5ever_rcdom.workspace = true
+encoding_rs.workspace = true

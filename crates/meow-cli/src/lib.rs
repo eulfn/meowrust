@@ -8,17 +8,17 @@ use html5ever::tendril::TendrilSink;
 use html5ever::{ParseOpts, parse_document};
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 
-/// Parses `bytes` as an HTML document (html5ever repairs broken markup) and returns the document's
-/// tree, one node per line in document order, plus the `<title>` text, trimmed.
+mod encoding;
+
+/// Decodes `bytes` with the document's own encoding (R22), parses the text as an HTML document
+/// (html5ever repairs broken markup) and returns the document's tree, one node per line in document
+/// order, plus the `<title>` text, trimmed.
 ///
 /// The document node is depth 0 and prints nothing, so its children — the doctype and the root
 /// element — carry one level of indent. Comments and processing instructions are skipped.
 pub fn tree(bytes: &[u8]) -> (String, Option<String>) {
-    let mut input = bytes;
-    let dom = parse_document(RcDom::default(), ParseOpts::default())
-        .from_utf8()
-        .read_from(&mut input)
-        .expect("reading from a byte slice cannot fail");
+    let (text, _) = encoding::decode(bytes);
+    let dom = parse_document(RcDom::default(), ParseOpts::default()).one(text);
 
     let mut out = String::new();
     render(&dom.document, 0, &mut out);
