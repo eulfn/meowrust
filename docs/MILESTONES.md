@@ -13,7 +13,7 @@ cargo run -q -p meow-cli -- dump bench/pages/small.html | grep -F 'title: meowru
 test -f bench/baseline.json
 unshare -rn sh -c 'ip link set lo up && cargo test --workspace'   # exit 0
 ```
-Status: in progress.
+Status: **done 2026-12-09** — `GATE ok tests=39/39 perf=ok`, second review approved, R1–R22 met.
 
 ## M1 — research and architecture
 Researchers compare building on **Blitz** (blitz-dom/blitz-html, which already combine stylo, taffy, parley

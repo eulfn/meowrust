@@ -1,8 +1,10 @@
 # Implementation plan
 
-This run covers Phase 0 (the workflow) and the M0 pilot only: 6 tasks, well inside the 8-task ceiling in
-AGENTS.md. From T3 on, every task's check command is `scripts/gate.sh`; T1 and T2 cannot use it — T1 writes
-the gate and must be checked by its own selftest, T2 is research (see docs/DECISIONS.md, D2).
+This run covers Phase 0 (the workflow) and the M0 pilot. It was planned as 6 tasks and finished with 13
+(T1–T13): T9–T13 were added after the first review and after the user answered R10, which broke the 8-task
+ceiling in AGENTS.md — recorded in docs/WORKFLOW_LOG.md. From T3 on, every task's check command is
+`scripts/gate.sh`; T1 and T2 cannot use it — T1 writes the gate and must be checked by its own selftest, T2 is
+research (see docs/DECISIONS.md, D2).
 
 Order: T1 and T2 are independent. T3 must finish before T4 because `meow-cli` path-depends on `meow-net`
 (the plan's "2 Developers in parallel" does not hold here; recorded in docs/KNOWN_ISSUES.md, KI3).
@@ -19,7 +21,7 @@ Order: T1 and T2 are independent. T3 must finish before T4 because `meow-cli` pa
 - [x] T10 net timeouts: connect and overall timeouts, proven against a silent socket | role: developer | files: crates/meow-net/** | reqs: R21,R19 | skills: anti-slop-coding | check: `scripts/gate.sh -p meow-net`
 - [x] T11 research: how to decode a page by its declared encoding | role: researcher | reqs: R17,R22 | skills: grounded-citations,release-stability-research | check: `cargo info encoding_rs && cargo info html5ever`
 - [x] T12 charset decoding in meow-cli: BOM and meta charset, windows-1252 text prints correctly | role: developer | files: crates/meow-cli/**, Cargo.toml, Cargo.lock | reqs: R22 | skills: anti-slop-coding | check: `scripts/gate.sh -p meow-cli`
-- [ ] T13 re-review the fixed M0 tree | role: reviewer | reqs: R1,R2,R3,R4,R5,R6,R7,R8,R9,R10,R11,R12,R13,R14,R15,R16,R17,R18,R19,R20,R21,R22 | skills: requesting-code-review | check: `scripts/gate.sh`
+- [x] T13 re-review the fixed M0 tree | role: reviewer | reqs: R1,R2,R3,R4,R5,R6,R7,R8,R9,R10,R11,R12,R13,R14,R15,R16,R17,R18,R19,R20,R21,R22 | skills: requesting-code-review | check: `scripts/gate.sh`
 
 ## After the plan lines
 - The Orchestrator writes docs/WORKFLOW_LOG.md (R18): wall time per role, fix rounds, `ok:false` runs,

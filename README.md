@@ -69,7 +69,7 @@ ref/              reference source clones, gitignored, never inside src/
 
 ## Docs
 
-- docs/REQUIREMENTS.md — the contract, R1–R20.
+- docs/REQUIREMENTS.md — the contract, R1–R22.
 - docs/ARCHITECTURE.md — the two crates, the data flow, the failure modes.
 - docs/DECISIONS.md — why ureq, why html5ever, why the gate works the way it does.
 - docs/WORKFLOW_LOG.md — what the pilot cost and what it got wrong.

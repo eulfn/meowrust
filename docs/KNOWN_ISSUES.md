@@ -21,15 +21,20 @@
   not list. The lockfile is legitimate (a workspace with binaries commits it) and the brief had asked for it,
   so the fix was to add `Cargo.lock` to T3's `files:` and keep the tree, not to revert it. | minor |
   Orchestrator, T3 | fixed in the plan line, recorded in docs/WORKFLOW_LOG.md
-- **The `--perf` comparison is not reproducible on this machine.** Same binary, `parse/large`: 73-90 ms
-  within one burst of 8 runs, 58-111 ms across three `bench.sh` runs minutes apart, at load 3.5-6.8 on 8 CPUs.
-  `peak_kib` is stable (±2%). So a 10% wall-clock rule fails on noise, and the committed baseline
-  (`parse/large 47.49 ms`, a quiet moment) will look regressed most of the time. Options are in
-  docs/WORKFLOW_LOG.md; it changes what R10 means, so it waits for the user. | major | T5, T8, Orchestrator |
-  open, decide before M1
-- `parse/medium` is ~5-8 ms, short enough that scheduler jitter dominates even with min-of-5. Judging that
-  key will stay flaky until either the page grows or the benchmark measures A/B inside one process. |
-  minor | T8 | open, fold into the M8 methodology
+- **Resolved 2026-12-09 by decision (R10 option a):** the `--perf` comparison used to judge wall clock, which
+  is not reproducible on this machine (identical binaries: 73-90 ms within one burst, 58-111 ms across runs, at
+  load 3.5-6.8 on 8 CPUs) while `peak_kib` stays inside ±2%. The gate now judges `peak_kib` only and records
+  `wall_ms` as history, so the flapping is gone at the cost of not catching a wall-clock-only regression. |
+  resolved | T5, T8, T9, user | decided
+- `parse/medium` was flagged as too short to measure reliably. Moot for the gate now that `wall_ms` is not
+  judged, but it still matters for M8's real performance work, where the answer is A/B inside one process
+  rather than two independent runs. | minor | T8 | recorded for M8
+- `gate.sh --perf` with no baseline used to pass silently; it now exits 1 with `GATE fail no baseline`
+  (R10). | — | Reviewer (T6) | fixed in T9
+- The two timeout tests drive `fetch_with_timeout`, so the default `CONNECT_TIMEOUT`/`TOTAL_TIMEOUT` constants
+  are not asserted by any test — only by hand (30 s, twice: Orchestrator and Reviewer). Removing the timeouts
+  makes the silent-socket test hang rather than fail an assertion, so the signal depends on an outside
+  watchdog. | minor | Reviewer (T13) | open, assert the policy constants in M2
 - `meow dump` matches `<title>` by local name only, so an `<svg><title>` that appears earlier in the document
   would be reported as the page title. Nothing in `bench/pages/` does this. | minor | T4 | open, revisit when
   the DOM gets its own type in M2
@@ -42,4 +47,4 @@
   only
 - `gate.sh --perf` with no `bench/baseline.json` runs the bench, reports `perf=skipped` and exits 0, so a
   deleted or missing baseline passes silently. Worth a `GATE fail no baseline` when `--perf` was asked for.
-  | minor | Reviewer (T6) | open, decide together with R10
+  | minor | Reviewer (T6) | fixed in T9 (`GATE fail no baseline`, exit 1)

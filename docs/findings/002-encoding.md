@@ -34,8 +34,9 @@ API used (`encoding_rs-0.8.44/src/lib.rs`):
 Verified by the researcher in a probe: `for_label(cp1252).decode` on `63 61 66 E9` gives `café` with
 `errors=false`, and `iso-8859-1`/`latin1` resolve to `windows-1252` (the Encoding Standard's rule, not a bug).
 
-Weight: not in the lock today; adds `encoding_rs`, `core_detect`, `multiversion_no_op`, `simdutf8` (4 crates;
-`cfg-if` and `scopeguard` are already pinned). No C, no build tool, `simd-accel` stays off.
+Weight: not in the lock today; adds `encoding_rs`, `core_detect`, `multiversion_no_op`, `rustversion` and
+`simdutf8` — 5 crates (`cfg-if` and `scopeguard` are already pinned). No C, no build tool, `simd-accel` stays
+off.
 
 ## The order to implement (the Standard's encoding sniffing)
 1. BOM (`Encoding::for_bom`) — highest confidence, wins over any `<meta>`.

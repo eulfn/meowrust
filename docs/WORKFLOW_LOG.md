@@ -122,3 +122,49 @@ Verdict: **changes-requested**, no BLOCKER.
 Cost of the review: one role run, five findings, two fixed immediately, three recorded. The gate was right on
 everything it judged; what it could not judge — whether the perf numbers mean anything on this laptop — is the
 one thing worth the user's attention.
+
+## Second round (T9–T13): the decision, the two gaps, and a re-review
+The user answered R10 with option (a) — judge `peak_kib` only, keep `wall_ms` as history — and named two
+defects the first review had missed entirely:
+
+| task | role | wall time | what it did |
+|---|---|---|---|
+| T9 | developer | 230 s | R10 option (a): `perf_compare.py` judges `peak_kib` only; the 1 ms slack and the load guard are gone with the reason for them; `--perf` with no baseline now fails |
+| T10 | developer | 85 s | R21: shared `ureq::Agent` with 10 s connect / 30 s total; `fetch_with_timeout` for the tests; two loopback socket tests |
+| T11 | researcher | 329 s | R22: html5ever cannot decode (its meta-charset routine is `pub(crate)`), `encoding_rs` 0.8.44, the Standard's sniffing order |
+| T12 | developer | 408 s | R22: decode before parsing — BOM, 1024-byte `<meta>` prescan, else UTF-8; 17 tests |
+| T13 | reviewer | 534 s | re-review of the fixed tree |
+
+Total second round: 1 586 s ≈ 26 min of role time, plus the Orchestrator's verification of each.
+
+**Both gaps were real and both were invisible to the first review** — no BRIEF asked the reviewer to think
+about a server that never answers or a page that is not UTF-8, and nothing in the tree pointed at either.
+The Orchestrator's own verification caught neither. That is the strongest signal this pilot produced: a review
+only finds what it is pointed at, and "check every requirement" does not cover failure modes no requirement
+mentions. The M1 review brief must name hostile inputs explicitly (hanging peers, exotic encodings, truncated
+streams, huge pages) for every subsystem it touches.
+
+### What the fixes cost, and what they prove
+- R10 option (a) removed a judgement rather than adding machinery: the gate became simpler (17 selftest checks,
+  down from 18) and stopped flapping. `wall_ms` is still measured; a 1.0 → 50.0 ms swing is recorded and passes,
+  which is exactly the chosen semantics.
+- R21 was proven three ways: the unit tests (500 ms timeout, 520-535 ms observed), removing the timeout in a
+  scratch copy (the test then hangs — killed at 15 s), and end to end on the CLI (silent socket →
+  `failed to fetch <url>: timeout: global`, exit 1, 30.0 s by the Orchestrator and 30.7 s by the reviewer).
+- R22 was proven on pages the reviewer built itself: `windows-1252` `café` prints `café`, a declaration inside a
+  comment or after byte 1024 is ignored, an unknown label falls back to UTF-8, and a UTF-16LE BOM beats a
+  disagreeing `<meta charset="utf-8">`.
+
+### Second review verdict: approve
+No BLOCKER, no MAJOR; five MINOR findings, all closed: three stale KNOWN_ISSUES entries (the perf decision, the
+moot `parse/medium` note, the now-implemented missing-baseline rule), README's `R1–R20`, the plan's "6 tasks"
+header, and the finding doc's crate count (4 → 5, `rustversion` was forgotten). Its one open nit — that the two
+timeout tests drive `fetch_with_timeout` rather than the production defaults, so removing the timeouts makes the
+test hang instead of failing an assertion — is recorded in KNOWN_ISSUES for M2.
+
+### The 8-task ceiling was broken
+The milestone was planned at 6 tasks, reached 8 with T7/T8 (found by measuring), and finished at 13 after the
+review and the user's decision. The ceiling in AGENTS.md is therefore either raised for review-driven fixes or
+it is decoration. Recommended amendment for M1: count planned build tasks against the ceiling, and allow review
+fixes as a separate, unbounded-by-number phase as long as each one carries a check — because the alternative
+(stop at 8 with two known defects) is worse.
