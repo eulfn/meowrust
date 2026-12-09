@@ -21,3 +21,15 @@
   not list. The lockfile is legitimate (a workspace with binaries commits it) and the brief had asked for it,
   so the fix was to add `Cargo.lock` to T3's `files:` and keep the tree, not to revert it. | minor |
   Orchestrator, T3 | fixed in the plan line, recorded in docs/WORKFLOW_LOG.md
+- **The `--perf` comparison is not reproducible on this machine.** Same binary, `parse/large`: 73-90 ms
+  within one burst of 8 runs, 58-111 ms across three `bench.sh` runs minutes apart, at load 3.5-6.8 on 8 CPUs.
+  `peak_kib` is stable (±2%). So a 10% wall-clock rule fails on noise, and the committed baseline
+  (`parse/large 47.49 ms`, a quiet moment) will look regressed most of the time. Options are in
+  docs/WORKFLOW_LOG.md; it changes what R10 means, so it waits for the user. | major | T5, T8, Orchestrator |
+  open, decide before M1
+- `parse/medium` is ~5-8 ms, short enough that scheduler jitter dominates even with min-of-5. Judging that
+  key will stay flaky until either the page grows or the benchmark measures A/B inside one process. |
+  minor | T8 | open, fold into the M8 methodology
+- `meow dump` matches `<title>` by local name only, so an `<svg><title>` that appears earlier in the document
+  would be reported as the page title. Nothing in `bench/pages/` does this. | minor | T4 | open, revisit when
+  the DOM gets its own type in M2
