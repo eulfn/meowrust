@@ -9,3 +9,4 @@ each accepted Researcher result there (one writer per file) and notes who wrote 
 | F001 | fetch crate and parse stack: versions, dates, licences, recommendation | T2 Researcher | docs/findings/001-fetch-and-parse-crates.md | 2026-12-09 |
 | F002 | decoding by declared encoding: html5ever cannot, encoding_rs 0.8.44, sniffing order | T11 Researcher | docs/findings/002-encoding.md | 2026-12-09 |
 | F003 | Blitz stack: crates, pins, MSRV, API, what it lacks, licence, build weight | T15 Researcher | docs/findings/003-blitz.md | 2026-12-10 |
+| F004 | assembled stack: crates, pin graph, stylo vs lightningcss, the work we would own | T16 Researcher | docs/findings/004-own-stack.md | 2026-12-10 |
