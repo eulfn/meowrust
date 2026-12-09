@@ -81,8 +81,9 @@ body cap in one place (D15).
 
 ## External dependencies (post-M1)
 
-Versions below are quoted only from a finding file (R24). A dash means the version is not yet in a finding
-and must be recorded before the dependency enters `Cargo.toml` (R17, AGENTS.md).
+Versions below are quoted only from a finding file (R24); a row that names a decision (D4, D9) carries the same
+fact, with the finding it rests on named too. A dash means the version is not yet in a finding and must be
+recorded before the dependency enters `Cargo.toml` (R17, AGENTS.md).
 
 | crate | version | license | finding | why |
 |---|---|---|---|---|
@@ -97,8 +98,8 @@ and must be recorded before the dependency enters `Cargo.toml` (R17, AGENTS.md).
 | winit | 0.31.0-beta.5 | Apache-2.0 | F004 §1, F007 §7 | window + event loop |
 | rquickjs | 0.15.0 | MIT | F005 §2 | the JavaScript engine (D13) |
 | html5ever | 0.40.1 | MIT OR Apache-2.0 | F004 §1 | the parser under blitz-html and under `meow dump` |
-| encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause | D9 | decode by declared encoding (R22) |
-| ureq | 3.6.0 | MIT OR Apache-2.0 | D4 | blocking HTTP fetch |
+| encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause | F002, D9 | decode by declared encoding (R22) |
+| ureq | 3.6.0 | MIT OR Apache-2.0 | F001, D4 | blocking HTTP fetch |
 
 MSRV: the declared floor of the chosen stack is **1.96** (parley 0.14 / fontique, and the Blitz crates
 themselves — F003 §3, F004 §5); the local toolchain is rustc 1.99.0. The project's effective MSRV rises from
@@ -131,6 +132,9 @@ realistic page and not an algorithmic cliff. What the plan does about it (M2, M8
   out of the gate.
 - The bench grows a per-stage breakdown — `parse`, `style`, `layout` — so the cost is visible as a number
   (R31, T24), and M8 attacks the per-box cost (incremental layout, parallel style/layout) with those numbers.
+
+The run behind these figures is recorded in docs/PROGRESS.md ("M1 layout measurement"), with its raw numbers;
+reproduce it with `ref/spike-blitz/target/release/spike-blitz bench ref/spike-blitz/scale/n1614.html 1`.
 
 ## Failure modes
 

@@ -145,8 +145,8 @@ mitigated by pinning the exact version and by keeping our code behind our own cr
 Alternatives rejected:
 - **`boa_engine` 0.22.0** — the obvious pure-Rust choice (96.06% of Test262, 2026-12-09, F005 §1) — **cannot
   enter this graph**: it selects `icu_normalizer ~2.3.0` while `parley` 0.14 needs `^2.4.0`, so
-  `cargo generate-lockfile` fails (reproduced, F005 §2, docs/KNOWN_ISSUES.md). Boa is also built on parley 0.14
-  through Blitz (D12), so this is not avoidable by version choice. Boa additionally exposes **no** host memory
+  `cargo generate-lockfile` fails (reproduced, F005 §2, docs/KNOWN_ISSUES.md). The chosen stack (D12) is built on
+  parley 0.14, so the conflict is not avoidable by version choice. Boa additionally exposes **no** host memory
   ceiling (F005 §"two failure modes"): an over-allocating script reaches the global allocator and the process
   aborts — exactly the "does not crash on bad pages" failure the alpha must not have.
 - **The DioxusLabs Boa git fork** (what Blitz's unpublished `blitz-vibey-script` pins) — not on crates.io
@@ -158,7 +158,7 @@ Alternatives rejected:
   MPL-2.0 (F005 §2, §5).
 
 Why rquickjs 0.15.0: it carries no ICU4X dependency, so it resolves next to parley 0.14 (F005 §2); it is MIT and
-adds 8 crates; and it is the only candidate whose host API exposes a **real memory limit**
+adds 7 crates (8 including F005's scratch probe root); and it is the only candidate whose host API exposes a **real memory limit**
 (`Runtime::set_memory_limit`) and an **interrupt handler** (`set_interrupt_handler`), so an out-of-memory or a
 runaway loop surfaces as a catchable JS error instead of a dead process (F005 §"two failure modes") — the direct
 serving of the alpha's "does not crash on bad pages". It wraps QuickJS-NG 0.18.0 compiled with `cc` (no CMake;

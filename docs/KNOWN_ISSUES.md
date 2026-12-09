@@ -71,4 +71,4 @@
   `cargo generate-lockfile` (`failed to select a version for icu_normalizer`). Blitz (F003) and the assembled
   stack (F004) both build on Parley 0.14, so choosing Boa today means the DioxusLabs Boa git fork, an older
   Parley, or waiting for a Boa release on ICU4X 2.4. | major | review of #4 (lith's Claude), reproduced by the
-  Orchestrator | open, decide with T20 (F005)
+  Orchestrator | resolved by D13 (rquickjs 0.15.0 chosen; Boa rejected for this conflict)

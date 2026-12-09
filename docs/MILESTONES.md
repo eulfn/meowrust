@@ -24,7 +24,7 @@ Plan file: `.hermes/plans/2026-12-10_meowrust-m1.md` (its T1–T8 are T14–T21 
 Exit criteria (all on the committed tree):
 ```
 scripts/gate.sh --perf                                                    # exit 0, peak_kib not regressed
-cargo info blitz-dom blitz-html stylo taffy parley vello wgpu winit boa_engine   # every version recorded in docs/findings/
+cargo info blitz-dom && cargo info blitz-html && cargo info stylo && cargo info taffy && cargo info parley && cargo info vello && cargo info wgpu && cargo info winit && cargo info boa_engine   # every version recorded in docs/findings/
 grep -c '^## D' docs/DECISIONS.md                                         # >= 1, the stack decision exists
 grep -c 'R[0-9]' docs/IMPLEMENTATION_PLAN.md                              # every requirement maps to a task
 unshare -rn sh -c 'ip link set lo up && cargo test --workspace'           # exit 0, still offline-clean
@@ -52,7 +52,7 @@ surface for a bad target instead of a crash.
 Exit criteria:
 ```
 scripts/gate.sh --perf
-cargo test -p meow-shell --test history
+cargo test -p meow-shell --test history    # window-free: drives the shell logic, needs no compositor
 ```
 Human step (docs/PROGRESS.md): type a URL, navigate, go back, forward, reload.
 
@@ -62,7 +62,7 @@ document in the window.
 Exit criteria:
 ```
 scripts/gate.sh --perf
-cargo test -p meow-shell --test interaction
+cargo test -p meow-shell --test interaction    # window-free: drives the shell logic, needs no compositor
 ```
 Human step (docs/PROGRESS.md): click a link on a real page; scroll a long page.
 
@@ -72,7 +72,7 @@ and key events into a text field, and submitting a simple form.
 Exit criteria:
 ```
 scripts/gate.sh --perf
-cargo test -p meow-shell --test tabs_forms
+cargo test -p meow-shell --test tabs_forms    # window-free: drives the shell logic, needs no compositor
 ```
 Human step (docs/PROGRESS.md): open two tabs and switch between them; type into a text field and submit a form.
 
@@ -83,7 +83,7 @@ handler, so a bad script is a caught error, not a dead process.
 Exit criteria:
 ```
 scripts/gate.sh --perf
-cargo test -p meow-js
+cargo test -p meow-js    # window-free: drives the JS host, needs no compositor
 ```
 Human step (docs/PROGRESS.md): a page whose inline script updates the DOM is visibly changed in the window.
 

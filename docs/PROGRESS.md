@@ -27,6 +27,26 @@ are not like-for-like: M0 does no CSS, no layout and no text shaping, so most of
 M0 does not. The Orchestrator re-ran the build check (exit 0), re-hashed the three PNGs (one hash) and read the
 rendered image itself (`meowrust bench: medium`, the Entry paragraphs and tables).
 
+## M1 layout measurement (T20, 2026-12-10)
+The spike's `bench` mode (release, viewport 1200x800) on the box-density variants under `ref/spike-blitz/`
+(gitignored), run to answer F007's "is the 5.2 s style+layout pathological?" question. One command:
+`ref/spike-blitz/target/release/spike-blitz bench <page> 1`. Single runs, this laptop, this session.
+
+| page | articles | bytes | parse_ms | layout_ms | ms/article |
+|---|---|---|---|---|---|
+| `scale/n200.html` | 200 | 129,173 | 25.3 | 644.0 | 3.22 |
+| `scale/n400.html` | 400 | 258,773 | 31.4 | 1,286.0 | 3.21 |
+| `scale/n800.html` | 800 | 517,973 | 42.3 | 2,569.1 | 3.21 |
+| `scale/n1614.html` | 1614 | 1,049,131 | 67.0 | 5,213.9 | 3.23 |
+| `variants/divs.html` | 1614 (divs) | 989,459 | 61.1 | 5,119.9 | 3.17 |
+| `bench/pages/large.html` | 1614 | 1,049,185 | 66.7 | 5,209.0 | 3.23 |
+
+Style+layout is linear in box count (~3.2 ms per article; the four scale points are flat to within 1%), so
+`large.html` is a box-density stress page, not an algorithmic cliff. The same box count with every
+`<table>`/`<th>`/`<td>` replaced by a `<div>` (`variants/divs.html`) lays out within 2% of `large.html`, so table
+layout is not the culprit — per-box cost is. This is evidence about shape (linear, not quadratic), not a judged
+number: R10 keeps wall time out of the gate.
+
 ## How to add a row
 1. Run `scripts/gate.sh --perf` on the committed tree and copy its `GATE ok ...` line verbatim.
 2. Copy the `stage=<name> page=<page> wall_ms=<n> peak_kib=<n>` lines from `scripts/bench.sh`.
