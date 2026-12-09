@@ -49,3 +49,16 @@
 - `gate.sh --perf` with no `bench/baseline.json` runs the bench, reports `perf=skipped` and exits 0, so a
   deleted or missing baseline passes silently. Worth a `GATE fail no baseline` when `--perf` was asked for.
   | minor | Reviewer (T6) | fixed in T9 (`GATE fail no baseline`, exit 1)
+- html5ever 0.40.1's tree builder is quadratic in nesting depth for `<div>`, `<ul><li>` and the like: each start
+  tag scans the stack of open elements ("has a p element in button scope"). Upstream measured 64k nested `<div>`
+  (704 KB) at 7.5 s; a page that size can stall `meow dump` for seconds to minutes. `<span>` does not trigger it,
+  which is why the depth test uses it. Fixed upstream by servo/html5ever#811 (a nesting limit of 512, as browsers
+  have; 64k `<div>` then take 135 ms), merged 2026-11-03 but not released yet: crates.io's newest is 0.40.1
+  (2026-09-14). Other quadratic inputs stay open in servo/html5ever#812. | minor | review after M0 (#1) | open,
+  upstream: bump html5ever and markup5ever_rcdom once the release after 0.40.1 ships; trees deeper than 512 are
+  then reshaped, so recheck `deep_nesting_does_not_overflow_the_stack`
+- ureq 3.6.0's `Body::charset()` only matches a lowercase, unquoted `charset=`: `Content-Type: text/html;
+  Charset=iso-8859-2` yields `None`, so R22 falls through to the `<meta>` prescan, and `charset="utf-8"` keeps
+  its quotes, which `meow-net` strips itself (`trim_matches` in `get`). Upstream fix: algesten/ureq#1250, open
+  since 2026-12-09. | minor | review after M0 (#1) | open, upstream: once released, bump ureq and drop the
+  `trim_matches`
