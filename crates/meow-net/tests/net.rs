@@ -1,0 +1,101 @@
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::thread;
+
+fn temp_path(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("meow-net-{}-{name}", std::process::id()))
+}
+
+#[test]
+fn read_file_returns_bytes() {
+    let path = temp_path("read.txt");
+    std::fs::write(&path, b"<title>hi</title>").unwrap();
+
+    let bytes = meow_net::read_file(path.to_str().unwrap()).unwrap();
+
+    std::fs::remove_file(&path).ok();
+    assert_eq!(bytes, b"<title>hi</title>");
+}
+
+#[test]
+fn read_file_error_names_path() {
+    let path = temp_path("does-not-exist.txt");
+
+    let err = meow_net::read_file(path.to_str().unwrap()).unwrap_err();
+
+    let message = err.to_string();
+    assert!(
+        message.contains(path.to_str().unwrap()),
+        "message does not name the path: {message}"
+    );
+}
+
+#[test]
+fn load_reads_paths_off_disk() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bench/pages/small.html");
+
+    let bytes = meow_net::load(path.to_str().unwrap()).unwrap();
+
+    let html = String::from_utf8(bytes).unwrap();
+    assert!(
+        html.contains("<title>meowrust bench: small</title>"),
+        "unexpected page content"
+    );
+}
+
+/// Answers exactly one request on a loopback socket with `response` and returns its URL.
+fn serve_once(response: String) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+
+        let mut request = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = stream.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            request.extend_from_slice(&buf[..n]);
+        }
+
+        stream.write_all(response.as_bytes()).unwrap();
+    });
+
+    url
+}
+
+#[test]
+fn fetch_returns_body_bytes() {
+    let body = "hello from the bench";
+    let url = serve_once(format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    ));
+
+    let bytes = meow_net::fetch(&url).unwrap();
+
+    assert_eq!(bytes, body.as_bytes());
+}
+
+#[test]
+fn fetch_rejects_non_2xx() {
+    let url = serve_once(
+        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+    );
+
+    let err = meow_net::fetch(&url).unwrap_err();
+
+    let message = err.to_string();
+    assert!(
+        message.contains(&url),
+        "message does not name the URL: {message}"
+    );
+    assert!(
+        message.contains("404"),
+        "message does not name the status: {message}"
+    );
+}

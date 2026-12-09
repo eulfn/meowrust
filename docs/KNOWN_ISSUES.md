@@ -14,3 +14,10 @@
 - The 10% perf tolerance in R10 is untested against the noise of this laptop. The first real regression check
   happens at M1; if it flaps, the fix is more repetitions, not a looser threshold. | minor | Orchestrator,
   Phase 0 | open
+- `meow_net::fetch` reads the body with ureq's `read_to_vec()`, whose default cap is 10 MiB. Real pages above
+  that will fail as a `Transport` error rather than being fetched. | minor | T3 Developer | open, revisit
+  before M1 fetches live sites
+- T3's first run ended `ok:false` on a file-rule violation: it created `Cargo.lock`, which the plan line did
+  not list. The lockfile is legitimate (a workspace with binaries commits it) and the brief had asked for it,
+  so the fix was to add `Cargo.lock` to T3's `files:` and keep the tree, not to revert it. | minor |
+  Orchestrator, T3 | fixed in the plan line, recorded in docs/WORKFLOW_LOG.md
