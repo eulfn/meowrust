@@ -2,6 +2,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::thread;
+use std::time::{Duration, Instant};
 
 fn temp_path(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("meow-net-{}-{name}", std::process::id()))
@@ -98,4 +99,66 @@ fn fetch_rejects_non_2xx() {
         message.contains("404"),
         "message does not name the status: {message}"
     );
+}
+
+/// Accepts one connection and never writes a byte back.
+fn silent_socket() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+
+    thread::spawn(move || {
+        let (_stream, _) = listener.accept().unwrap();
+        thread::park();
+    });
+
+    url
+}
+
+#[test]
+fn fetch_with_timeout_gives_up_on_a_silent_socket() {
+    let url = silent_socket();
+
+    let started = Instant::now();
+    let err = meow_net::fetch_with_timeout(&url, Duration::from_millis(500)).unwrap_err();
+    let elapsed = started.elapsed();
+
+    let message = err.to_string();
+    assert!(
+        message.contains(&url),
+        "message does not name the URL: {message}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "fetch hung rather than timing out: {elapsed:?}"
+    );
+    println!("silent socket: gave up after {elapsed:?}");
+}
+
+#[test]
+fn fetch_with_timeout_gives_up_when_the_answer_is_late() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = stream.read(&mut buf);
+        thread::sleep(Duration::from_secs(2));
+        let _ = stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi");
+    });
+
+    let started = Instant::now();
+    let err = meow_net::fetch_with_timeout(&url, Duration::from_millis(500)).unwrap_err();
+    let elapsed = started.elapsed();
+
+    assert!(
+        err.to_string().contains(&url),
+        "message does not name the URL: {err}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "fetch hung rather than timing out: {elapsed:?}"
+    );
+    println!("late answer: gave up after {elapsed:?}");
 }

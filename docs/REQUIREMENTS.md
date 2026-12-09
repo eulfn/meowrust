@@ -20,12 +20,13 @@ R7. `scripts/gate.sh` runs, in order: `cargo fmt --all --check`, `cargo clippy -
 R8. On success `scripts/gate.sh` prints one line per step and exactly one final line
     `GATE ok tests=<passed>/<total> perf=<ok|skipped|regressed>`, then exits 0.
 R9. `scripts/gate.sh -p <crate>` applies the three checks to that crate only.
-R10. `scripts/gate.sh --perf` runs `scripts/bench.sh` after the tests and exits 1 when any metric is worse than
-     `bench/baseline.json` by more than 10%, plus 1 ms of absolute slack on `wall_ms` (a 1-2 ms stage swings
-     10-25% run to run on this laptop, which is noise, not a regression; `peak_kib` is stable, so it keeps the
-     plain 10%). The judgement only runs on an idle machine: when the 1-minute load average exceeds the CPU
-     count, the gate prints `PERF skipped: load <x> on <n> cpus`, reports `perf=skipped` and exits 0. Without
-     `--perf` the summary line says `perf=skipped`.
+R10. `scripts/gate.sh --perf` runs `scripts/bench.sh` after the tests and judges **`peak_kib` only**: it exits 1
+     when any memory metric is more than 10% worse than `bench/baseline.json`, and `perf=regressed` names the
+     offending keys. `wall_ms` is measured and reported but never judged, because wall clock on this machine
+     swings 1.2-1.9× between runs on identical code (docs/WORKFLOW_LOG.md) — a wall-clock failure would be
+     noise, not evidence. A baseline key the current run did not measure is still a failure (`stage missing`),
+     and asking for `--perf` with no baseline is `GATE fail no baseline`, not a silent pass. Without `--perf`
+     the summary line says `perf=skipped`.
 R11. `scripts/gate.sh` fails loudly: a failing test in the workspace makes it exit non-zero, and a missing
      workspace manifest makes it exit 2 unless `--bootstrap` is passed.
 R12. `scripts/tests/workflow_selftest.sh` proves R7–R11 in temporary directories: a passing crate exits 0, a
@@ -51,3 +52,9 @@ R18. docs/WORKFLOW_LOG.md records the M0 workflow check: wall time per role, fix
 R19. The test suite passes with no outbound network: `unshare -rn sh -c 'ip link set lo up && cargo test --workspace'`
      exits 0.
 R20. M0 exit: `scripts/gate.sh` exits 0 on the M0 tree and the first `bench/baseline.json` is committed.
+R21. Every fetch has a connect timeout and an overall timeout (defaults: 10 s to connect, 30 s total). A
+     server that accepts the connection and never answers makes `meow dump` print an error naming the URL and
+     exit 1 within the timeout, instead of hanging. A test proves it with a silent loopback socket.
+R22. Text is decoded with the document's own encoding: a byte order mark wins, otherwise a `<meta charset=...>`
+     (or `<meta http-equiv="content-type">`) in the first 1024 bytes decides, otherwise UTF-8. A
+     `windows-1252` page containing the bytes for `café` prints `café`, and a UTF-16 BOM is honoured.
