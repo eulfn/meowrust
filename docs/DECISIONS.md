@@ -106,7 +106,7 @@ belongs in the crate, next to `CONNECT_TIMEOUT` and `TOTAL_TIMEOUT`).
 Why: the gain over ureq's default is a larger cap (32 MiB rather than 10) and a cap error that is ours and typed.
 Exceeding it returns `NetError::BodyTooLarge { url, limit }` whose `Display` names both the URL and the limit;
 before, the same over-limit response surfaced as `NetError::Transport` wrapping ureq's `BodyExceedsLimit`, which
-carried the size and the URL but read as a transport failure. The cap is one named constant read in one place.
+carried the limit and the URL but read as a transport failure. The cap is one named constant read in one place.
 Versions: `cargo info ureq` -> 3.6.0, MIT OR Apache-2.0; the body limit API is `Body::with_config().limit(u64)`
 with overflow reported as `ureq::Error::BodyExceedsLimit` (vendored source `ureq-3.6.0/src/body/mod.rs:30`
 `MAX_BODY_SIZE`, `:329`; `src/body/limit.rs:30,41`; `src/error.rs:244-245`).

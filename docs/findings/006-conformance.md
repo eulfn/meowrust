@@ -1,7 +1,7 @@
 # F006: Conformance targets — html5lib-tests, WPT tree-construction, and an offline `.dat` runner
 
 Source: T18 Researcher result, copied by the Orchestrator on 2026-12-10 from
-`.team/out/18-researcher-conformance.md` (verbatim; its `STATUS: done` line is dropped).
+`.team/out/18-researcher-conformance.md` (verbatim; its `STATUS: done` line is dropped; edited after review #4).
 
 SUMMARY: html5lib-tests at HEAD no longer contains tree-construction (its README says that suite moved to WPT `html/syntax/parsing/resources/`); tokenizer (6824 JSON cases) and serializer remain. Tree-construction is 1973 `.dat` cases in WPT; one case was run through html5ever offline and matched, exit 0, including under `unshare -rn`. WPT itself is a ~2.98 GB browser suite that cannot run under `unshare -rn` here without downloading a webdriver, so the first M2 harness should be an in-process `.dat` runner, not `wpt run`.
 
