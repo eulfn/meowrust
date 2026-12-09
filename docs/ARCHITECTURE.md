@@ -40,7 +40,7 @@ holds up; M1 (docs/MILESTONES.md) chooses the real engine stack.
 
 | crate | version | license | why |
 |---|---|---|---|
-| ureq | 3.6.0 | MIT OR Apache-2.0 | blocking HTTP, no async runtime; pending T2 confirmation |
+| ureq | 3.6.0 | MIT OR Apache-2.0 | blocking HTTP, no async runtime (T2) |
 | html5ever | 0.40.1 | MIT OR Apache-2.0 | browser-grade HTML5 parser |
 | markup5ever_rcdom | 0.40.1+unofficial | MIT OR Apache-2.0 | the html5ever tree sink used for M0's DOM |
 

@@ -9,8 +9,10 @@ R3. `meow dump` with no argument prints a one-line usage message to stderr and e
 R4. When the target cannot be read (missing local file, DNS failure, non-2xx HTTP status), `meow` prints an
     error naming the target to stderr, prints no DOM tree to stdout, exits non-zero, and does not panic.
 R5. The DOM that is printed is produced by html5ever (its tree sink), not by a hand-written parser.
-R6. The tree is printed in document order, one node per line: elements as `<name>`, text as a quoted string,
-    two spaces of indent per depth level; attributes are printed as `name="value"` after the tag name.
+R6. The tree is printed in document order, one node per line: elements as `<name>` with attributes as
+    `name="value"` after the tag name, text as a quoted string, two spaces of indent per depth level. The
+    title is printed after the tree on its own line as `title: <text>`, or `title: (none)` when the document
+    has no `<title>`.
 
 ## Workflow — the gate and the bench
 R7. `scripts/gate.sh` runs, in order: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,

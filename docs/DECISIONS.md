@@ -23,12 +23,20 @@ Why: the plan says use only what is installed. `resource.getrusage(RUSAGE_CHILDR
 for one child is that child's peak RSS in KiB, and python3 is present.
 Date: 2026-12-09.
 
-## D4: Fetch crate — pending T2
-Alternatives: ureq 3.6.0 (blocking, no async runtime, MIT OR Apache-2.0, released 2026-12-05) against
-reqwest 0.13.5 (tokio + hyper, MIT OR Apache-2.0).
-Why open: `cargo info` facts are recorded, but the choice belongs to the T2 finding; this entry gets the
-decision and its reason once T2 lands.
-Date: 2026-12-09, decided in T2.
+## D4: Fetch with ureq 3.6.0 (decided in T2)
+Alternatives rejected: `reqwest` 0.13.5 (blocking reqwest still runs tokio internally, and its defaults pull
+hyper/h2/tower-http: 137 crates against ureq's 38); `minreq` 3.0.0 and `attohttpc` 0.32.0 (lighter but no
+reason to prefer them for a browser's fetch path).
+Why: three reasons that matter to this project. It is blocking with no async runtime (M0 is a one-page CLI).
+It is ~100 crates lighter, which matters because M1 adds stylo/taffy/parley/vello to the same workspace. And
+it reports 4xx/5xx as `Err` by default (`http_status_as_error` defaults to true), which is exactly what R4
+requires — reqwest returns `Ok` for a 404, so a later edit can silently drop the `error_for_status()` call
+that R4 depends on. Its default TLS is rustls with the aws-lc-rs provider (a C dependency; cmake and gcc are
+present on this machine and it built).
+Fallback if 3.6.0 misbehaves: 3.5.2 (2026-11-12).
+Version 3.6.0, released 2026-12-05, MIT OR Apache-2.0, MSRV 1.85 (`cargo info` + crates.io versions API).
+Full evidence: docs/findings/001-fetch-and-parse-crates.md.
+Date: 2026-12-09.
 
 ## D5: Parse with html5ever plus markup5ever_rcdom
 Alternatives rejected: a hand-written parser (not browser-grade, wasted months); `scraper` (wraps html5ever
