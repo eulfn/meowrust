@@ -18,14 +18,18 @@ Status: **done 2026-12-09** — `GATE ok tests=39/39 perf=ok`, second review app
 ## M1 — research and architecture
 Researchers compare building on **Blitz** (blitz-dom/blitz-html, which already combine stylo, taffy, parley
 and vello) against assembling our own stack from html5ever, stylo or lightningcss, taffy, parley, vello or
-wgpu, winit, and boa for JS. The Architect writes ARCHITECTURE.md and DECISIONS.md.
-Exit criteria:
+wgpu, winit, and boa for JS. A spike builds Blitz outside the tree (`ref/`, gitignored) and measures it. The
+Architect then writes ARCHITECTURE.md and DECISIONS.md and rewrites M2–M5 for the chosen route.
+Plan file: `.hermes/plans/2026-12-10_meowrust-m1.md` (its T1–T8 are T14–T21 in docs/IMPLEMENTATION_PLAN.md).
+Exit criteria (all on the committed tree):
 ```
-cargo info blitz-dom blitz-html stylo taffy parley vello wgpu winit boa   # every version recorded
-grep -c '^## D' docs/DECISIONS.md                                         # the stack decision exists
+scripts/gate.sh --perf                                                    # exit 0, peak_kib not regressed
+cargo info blitz-dom blitz-html stylo taffy parley vello wgpu winit boa   # every version recorded in docs/findings/
+grep -c '^## D' docs/DECISIONS.md                                         # >= 1, the stack decision exists
 grep -c 'R[0-9]' docs/IMPLEMENTATION_PLAN.md                              # every requirement maps to a task
+unshare -rn sh -c 'ip link set lo up && cargo test --workspace'           # exit 0, still offline-clean
 ```
-Also picks the conformance targets (html5lib-tests first, then a WPT subset).
+Also: conformance targets named in DECISIONS.md, the spike's numbers in docs/PROGRESS.md, and R23–R25 met.
 
 ## M2 — parse and DOM
 Own DOM type, html5lib-tests harness; snapshot tests on bench/pages/.

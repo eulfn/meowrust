@@ -27,3 +27,30 @@ Order: T1 and T2 are independent. T3 must finish before T4 because `meow-cli` pa
 - The Orchestrator writes docs/WORKFLOW_LOG.md (R18): wall time per role, fix rounds, `ok:false` runs,
   overclaims, the failing-test proof, and at most 3 workflow changes before M1.
 - The Orchestrator runs the R20 exit check and the R19 offline proof again at the end, on the committed tree.
+
+## M1 — research and architecture
+The plan file is `.hermes/plans/2026-12-10_meowrust-m1.md`. Its tasks T1–T8 are T14–T21 here so that plan ids stay
+unique and team.py's done/total count stays honest (M0 above uses T1–T13). Mapping: plan T1 = T14, T2 = T15,
+T3 = T16, T4 = T17, T5 = T18, T6 = T19, T7 = T20, T8 = T21.
+
+M1 produces one evidence-backed decision, not engine code in `src/`. Researchers are read-only in the tracked tree
+(team.py grants a researcher no write rights); their result files are copied into `docs/findings/NNN-*.md` by the
+Orchestrator. Only T14 touches a shipped crate; T19 builds Blitz under `ref/`, which is gitignored and invisible
+to the file-rule snapshot.
+
+Order: T14, T15, T16, T17, T18 are independent; T19 needs T15; T20 needs T15–T19; T21 needs T20.
+
+- [ ] T14 meow-net body cap: a named `MAX_BODY_BYTES` with an error naming the URL and the cap, replacing ureq's silent 10 MiB `read_to_vec` limit; proven by a loopback server | role: developer | files: crates/meow-net/** | reqs: R4,R19,R23 | skills: anti-slop-coding | check: `scripts/gate.sh -p meow-net`
+- [ ] T15 research: Blitz — versions, release dates and licences of blitz-dom/blitz-html/blitz-net/blitz-paint/blitz-shell and their stylo/taffy/parley/vello/winit pins; MSRV against our 1.99.0; the public API for bytes -> laid-out document -> screenshot or window; what Blitz lacks (JS, tabs, devtools) | role: researcher | reqs: R24 | skills: release-stability-research,grounded-citations | check: `cargo info blitz-dom && cargo info blitz-html`
+- [ ] T16 research: the own stack — the same facts for html5ever, stylo, lightningcss, taffy, parley, vello, wgpu and winit, and what we would still have to write ourselves (DOM type, style-tree glue, text pipeline, paint list) | role: researcher | reqs: R24 | skills: release-stability-research,grounded-citations | check: `cargo info stylo && cargo info lightningcss && cargo info taffy && cargo info parley && cargo info vello && cargo info wgpu && cargo info winit`
+- [ ] T17 research: JavaScript — boa and any alternative with a Rust embedding story (version, release date, licence, ECMAScript conformance figure, how it binds to a DOM) | role: researcher | reqs: R24 | skills: release-stability-research,grounded-citations | check: `cargo info boa_engine`
+- [ ] T18 research: conformance — html5lib-tests (size, format, how to run offline from a `ref/` clone), a WPT subset runnable without a network, and the pass-count line M2's gate should print | role: researcher | reqs: R24 | skills: grounded-citations | check: `test -d ref/html5lib-tests && ls ref/html5lib-tests | head -5`
+- [ ] T19 Blitz spike (needs T15): build blitz-html + blitz-dom in `ref/spike-blitz/` only; load `bench/pages/large.html`; record clean build time, peak RSS, parse+layout wall time, and whether a screenshot or window renders on this laptop (Iris Xe, Wayland), or the exact build error if it does not build | role: developer | files: ref/spike-blitz/** | reqs: R25 | skills: spike,anti-slop-coding | check: `cargo build --manifest-path ref/spike-blitz/Cargo.toml`
+- [ ] T20 architecture decision (needs T15–T19): write docs/ARCHITECTURE.md and a `## D` entry in docs/DECISIONS.md citing the finding numbers; rewrite M2–M5 in docs/MILESTONES.md for the chosen route; add the M2 requirements (R26 and up) to docs/REQUIREMENTS.md; map every requirement to a task in docs/IMPLEMENTATION_PLAN.md | role: architect | files: docs/ARCHITECTURE.md, docs/DECISIONS.md, docs/MILESTONES.md, docs/REQUIREMENTS.md, docs/IMPLEMENTATION_PLAN.md | reqs: R24,R25 | skills: grounded-citations | check: `grep -c '^## D' docs/DECISIONS.md && grep -c 'R[0-9]' docs/IMPLEMENTATION_PLAN.md`
+- [ ] T21 review (needs T20): a fresh Reviewer checks every claim in the decision against the finding files, re-runs two `cargo info` commands and the spike build, and names any claim without a source | role: reviewer | reqs: R1,R4,R19,R23,R24,R25 | skills: requesting-code-review | check: `scripts/gate.sh`
+
+Notes for the build phase:
+- T19's check builds a large dependency tree (stylo, taffy, parley, vello, wgpu). Run it with `--timeout 3600` so the
+  role's own `--run-budget` is not the thing that kills a legitimate cold build.
+- The researcher briefs must say explicitly that `ref/` is gitignored and may be written (clone, spike inputs), while
+  every tracked file stays untouched.
