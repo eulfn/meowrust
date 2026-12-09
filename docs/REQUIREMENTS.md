@@ -73,3 +73,23 @@ R24. docs/DECISIONS.md holds the stack decision: Blitz or an assembled stack, th
 R25. The Blitz spike's numbers are recorded: clean build time, peak RSS, parse+layout wall time on
      `bench/pages/large.html`, and whether a window or screenshot renders on this laptop (Intel Iris Xe, Wayland) —
      or the exact build error if it does not build.
+
+## M2 — a real window with a page
+R26. A `meow-shell` binary opens a Blitz window (blitz-shell + a vello/wgpu renderer on winit) and loads the
+     target named on its command line (a local file or an `http(s)` URL) through `meow-net`. With `--frames <N>`
+     it renders N frames, then exits 0, so the window can be opened with no interactive session: under
+     `weston --backend=headless-backend.so` the process opens a real Wayland window and exits 0.
+R27. The window path pins the Blitz window crates and their vello/wgpu/winit versions to numbers cited from a
+     `docs/findings/NNN-*.md` file (R24); the workspace names no `wgpu` version of its own (vello re-exports the
+     pin it needs), and `cargo tree -i wgpu` matches exactly one `wgpu` version.
+R28. When the window cannot start — no compositor, or no usable wgpu adapter — `meow-shell` prints an error
+     naming the cause and exits non-zero (not 0, not a panic, not an abort), and opens no window.
+R29. A page that cannot be loaded in the window (missing file, DNS failure, non-2xx status, body over
+     `MAX_BODY_BYTES`) prints an error naming the target and either leaves the window usable or exits non-zero;
+     the process does not crash and does not present a blank window as if the load had succeeded.
+R30. The window path is proven on this laptop (Intel Iris Xe, Wayland): docs/PROGRESS.md records (a) the exit code
+     of `scripts/headless_window.sh` and the frame count it rendered, and (b) the result of one explicit human
+     step — `cargo run -p meow-shell -- bench/pages/medium.html` on the real desktop session shows the page.
+R31. `scripts/bench.sh` measures a `parse`, a `style` and a `layout` stage for each fixture page (minimum-of-N
+     wall time and peak RSS), so a style- or layout-cost change is visible as a number. The `--perf` gate still
+     judges `peak_kib` only (R10); `wall_ms` for these stages is reported, not judged.

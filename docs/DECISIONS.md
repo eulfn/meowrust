@@ -113,3 +113,102 @@ with overflow reported as `ureq::Error::BodyExceedsLimit` (vendored source `ureq
 Tests: `crates/meow-net/tests/net.rs` proves both sides against a loopback server at a 1 KiB / 4 KiB cap through
 `fetch_with_limit`, and each test asserts the call returned within 10 s — so removing the cap fails an assertion
 instead of hanging (`cargo test` has no default timeout). R23. Date: 2026-12-10.
+
+## D12: Build on Blitz — the stack for everything after M0
+Alternatives rejected:
+- **Assemble the stack ourselves** (html5ever + stylo + taffy + parley + vello/wgpu + winit). F004 §4: this route
+  still leaves the DOM type, the stylo->taffy style-tree glue (57 required stylo trait methods plus a
+  `DomTraversal`), the text bridge and the paint list to us; three of the five components get almost no crate
+  help, and the only published implementation of the stylo DOM contract is Blitz itself (F004 §3). It would
+  reimplement Blitz's job on the same engine versions for no gain, and its graph is ~290 packages before any code
+  (F004 §2).
+- **Build on Blitz's older stable line** (0.2.x) instead of the prerelease. F003 §1: the whole published line is
+  `0.3.0-beta.7` (2026-12-09), the newest *stable* is 0.2.4/0.2.0 and its API differs; the spike (F007) built and
+  rendered the 0.3.0-beta.7 API, so that is the version with evidence.
+
+Why Blitz: it is the only published crate set that already ships parse + DOM + style (stylo) + layout (taffy) +
+text (parley) + paint + window, and the spike proved it builds and renders headlessly on this laptop (F007:
+cold release+render build 112.6 s / 234 crates; `medium.html` -> a real 2400x8000 PNG). The parts Blitz lacks —
+the application shell (URL bar, tabs, history, forms) and JavaScript — are what we would write on either route
+(F003 §5). Blitz is MIT OR Apache-2.0 (MSRV 1.96.0, our 1.99.0 clears it); the MPL-2.0 in the tree is the Servo
+style crates and is the same fixed cost on both routes (F003 §6, F004 §5).
+Versions (F003 §1): `blitz-dom`, `blitz-html`, `blitz-net`, `blitz-paint`, `blitz-shell` all 0.3.0-beta.7,
+released 2026-12-09, MIT OR Apache-2.0, rust-version 1.96.0. Engine pins it brings (F003 §2): stylo ^0.25.0,
+taffy ^0.16.1, parley ^0.14. The window path resolves wgpu 30.0.2, vello 0.12.1, winit 0.31.0-beta.5 (F007 §7);
+the exact version/date/licence of `anyrender_vello`/`anyrender_vello_cpu` are not yet in a finding and must be
+recorded before they enter `Cargo.toml` (R17).
+Risk accepted: the pinned 0.3.0-beta.7 is a prerelease with a ~weekly cadence and no stability promise (F003 §1);
+mitigated by pinning the exact version and by keeping our code behind our own crate boundaries (`meow-shell`,
+`meow-js`) so a future Blitz bump is contained. Date: 2026-12-10.
+
+## D13: JavaScript engine — rquickjs 0.15.0
+Alternatives rejected:
+- **`boa_engine` 0.22.0** — the obvious pure-Rust choice (96.06% of Test262, 2026-12-09, F005 §1) — **cannot
+  enter this graph**: it selects `icu_normalizer ~2.3.0` while `parley` 0.14 needs `^2.4.0`, so
+  `cargo generate-lockfile` fails (reproduced, F005 §2, docs/KNOWN_ISSUES.md). Boa is also built on parley 0.14
+  through Blitz (D12), so this is not avoidable by version choice. Boa additionally exposes **no** host memory
+  ceiling (F005 §"two failure modes"): an over-allocating script reaches the global allocator and the process
+  aborts — exactly the "does not crash on bad pages" failure the alpha must not have.
+- **The DioxusLabs Boa git fork** (what Blitz's unpublished `blitz-vibey-script` pins) — not on crates.io
+  (F003 §5); a moving fork with no release, which the "no dependency without a finding and a DECISIONS entry"
+  rule (AGENTS.md) does not admit.
+- **v8 / deno_core** — a 41.7 MB prebuilt static lib plus a C++ toolchain and (for deno_core) a tokio runtime
+  (F005 §2).
+- **mozjs (SpiderMonkey)** — the heaviest build (170 MB vendored source, python3 + clang + make + libclang) and
+  MPL-2.0 (F005 §2, §5).
+
+Why rquickjs 0.15.0: it carries no ICU4X dependency, so it resolves next to parley 0.14 (F005 §2); it is MIT and
+adds 8 crates; and it is the only candidate whose host API exposes a **real memory limit**
+(`Runtime::set_memory_limit`) and an **interrupt handler** (`set_interrupt_handler`), so an out-of-memory or a
+runaway loop surfaces as a catchable JS error instead of a dead process (F005 §"two failure modes") — the direct
+serving of the alpha's "does not crash on bad pages". It wraps QuickJS-NG 0.18.0 compiled with `cc` (no CMake;
+F005 §2, §4), so the build needs a C compiler, which this machine has.
+Versions (F005 §2, §5): rquickjs 0.15.0, released 2026-11-27T21:04Z, licence MIT, rust-version 1.87.
+Revisit point: M6 spikes the chosen engine (evaluates a script, pumps `Ctx::drain_jobs()`, asserts a promise
+settled) before the full DOM binding is written. Date: 2026-12-10.
+
+## D14: Conformance targets — the WPT tree-construction `.dat` runner, not `wpt run`
+Alternatives rejected:
+- **Running full WPT** (`./wpt run <browser>`) — the suite is ~2.98 GB and needs a browser plus its WebDriver;
+  neither `chromedriver` nor `geckodriver` nor `wpt` is installed here, so it cannot run under `unshare -rn`
+  (F006 "WPT subset without a network").
+- **The html5lib-tests tree-construction suite** — it no longer exists at HEAD; that data moved to WPT
+  `html/syntax/parsing/resources/` (F006; html5lib-tests HEAD c5495c5). Only its tokenizer (6824 JSON cases) and
+  serializer (230) remain.
+- **The tokenizer suite first** — html5ever's public API is tree-level, so token output needs a custom sink or a
+  separate tokenizer; F006 recommends it second.
+
+Why the tree-construction `.dat` runner: it is 1973 cases in 62 `.dat` files (F006), ~1.3 MB vendored from a WPT
+sparse clone pinned at commit `0f9391c` (2026-12-09, F006), needs no browser and no server, and drives the same
+`parse_document` path the project already uses; one case was proven to run and match offline under `unshare -rn`
+(F006). It reports one count, `html5lib=<passed>/1973`.
+Gate line: the harness's cases are folded into `cargo test` so they land in `tests=<passed>/<total>`, and the gate
+prints a preceding step line `CONFORMANCE ok html5lib=<passed>/<total>` — R8 is unchanged (F006's option (a)).
+Date: 2026-12-10.
+
+## D15: Fetch and decode with `meow-net`, not `blitz-net`
+Alternatives rejected:
+- **`blitz-net` / `blitz::launch_url(url)`** — would fetch inside Blitz and bypass the fetch policy meowrust
+  already owns: `MAX_BODY_BYTES` = 32 MiB with `NetError::BodyTooLarge` (R23, D11) and decode by declared
+  encoding (R22, D9).
+- **A second fetch policy just for the browser** — two caps and two decoders drift.
+
+Why: the window path loads a page with `blitz_html::HtmlDocument::from_html(&str, DocumentConfig)` (the same call
+the spike used, F007), so the flow is `meow-net::load` -> decode -> `from_html(&str)`. `meow-net` stays the one
+place that touches the network or the filesystem, and R22/R23 stay enforced in one place.
+Date: 2026-12-10.
+
+## D16: The first milestone after M1 opens a window (M2), before any styling work
+Alternatives rejected:
+- **Keep the old order** (M2 parse+DOM, M3 style, M4 layout, M5 paint/window) — it would reach the window only
+  after four milestones, leaving the one unproven piece of the chosen stack (the wgpu/winit window on Intel Iris
+  Xe/Wayland) untested until late.
+- **Prove the window inside M1** — out of scope for a research/architecture run, and the shell roles have no
+  display to open it on (F007 §1).
+
+Why: F007 skipped the window path entirely (no `WAYLAND_DISPLAY`/`DISPLAY`), so "does it build and present a
+frame on this laptop" is the single largest unknown in D12; proving it first de-risks every later milestone that
+renders through it, and gives the earliest possible real window with a page (docs/MILESTONES.md M2). The check
+does not need an interactive session: `weston --backend=headless-backend.so` (present here, verified this
+session) supplies a real Wayland compositor, so M2's exit criterion is a script that opens a window under it and
+exits 0 (R26, R30), plus one explicit human step on the real desktop. Date: 2026-12-10.

@@ -1,65 +1,151 @@
 # Architecture
 
-M0 is deliberately small: two crates, one direction of data flow. The point is that the workflow around them
-holds up; M1 (docs/MILESTONES.md) chooses the real engine stack.
+M0 shipped two crates and one direction of data flow (`meow-net` bytes -> `meow-cli` tree print); that is
+still exactly what `meow dump` does. M1 chose the real engine stack for everything after M0 (see the
+`## D12` entry in docs/DECISIONS.md) and this file describes the crate layout and data flow from M2 on.
+Requirements are in docs/REQUIREMENTS.md, milestones and their exit commands in docs/MILESTONES.md.
+
+## The chosen stack: Blitz (D12)
+
+The browser is built on **Blitz 0.3.0-beta.7** (`blitz-dom`, `blitz-html`, `blitz-traits`, `blitz-paint`,
+`blitz-shell`; MIT OR Apache-2.0, MSRV 1.96.0 — F003). Blitz is the only published crate set that already
+implements the layers an assembled stack would still have to write (F004 §4):
+
+- **parse + DOM + style + layout + text** — `blitz-dom`/`blitz-html` combine stylo (style, MPL-2.0),
+  taffy 0.16.1 (layout, MIT) and parley 0.14.0 (text, Apache-2.0 OR MIT) into one tree, on top of
+  html5ever (F003 §2).
+- **paint** — `blitz-paint` paints a blitz-dom document into an anyrender scene; the headless CPU renderer
+  (`anyrender_vello_cpu`) runs with no window and no wgpu, and the window renderer (`anyrender_vello`) uses
+  vello 0.12.1 on wgpu (F003 §2, F007 §7).
+- **window** — `blitz-shell` is the winit shell; the window path pulls wgpu 30.0.2, vello 0.12.1 and
+  winit 0.31.0-beta.5 (F007 §7).
+
+What Blitz does **not** give, and therefore what meowrust writes:
+
+| piece | who | where | finding |
+|---|---|---|---|
+| fetch + decode by declared encoding | meowrust (M0 already) | `meow-net`, `meow-cli/src/encoding.rs` | R22, R23 |
+| the application shell: URL bar, tabs, back/forward/reload, forms | meowrust | `meow-shell` (M2 onward) | F003 §5 (only in Blitz's `apps/browser` demo, `publish = false`) |
+| the JavaScript host and DOM bindings | meowrust | `meow-js` (M6) | F003 §5 (Blitz's `blitz-vibey-script` is not published), D13 |
+| the conformance harness | meowrust | M7 | F006 |
+
+Rejected route: **assemble the stack ourselves** (html5ever + stylo + taffy + parley + vello/wgpu + winit).
+F004 §4 shows that route still leaves the DOM type, the stylo->taffy style-tree glue, the text bridge and the
+paint list to us — three of the five components get almost no crate help, and the only published
+implementation of the stylo DOM contract (`TElement`/`TNode`/`TDocument`, 57 required methods) is Blitz
+itself. The route buys nothing this project needs, so it is rejected (D12).
 
 ## Components
 
-`crates/meow-net` — getting bytes. Knows nothing about HTML and never writes to stdout.
-- `load(target) -> Result<Loaded, NetError>`: a target starting with `http://` or `https://` (any case) is fetched
-  (redirects followed), anything else is read from disk. `Loaded` carries the bytes and, for a response, the
-  `charset` label of its `Content-Type` header (R22).
-- `fetch(url) -> Result<Vec<u8>, NetError>`: `ureq` (blocking, no async runtime).
-- `read_file(path) -> Result<Vec<u8>, NetError>`: `std::fs::read`, error names the path.
-- `NetError` is one enum with a message for every failure the CLI has to print.
+`crates/meow-net` (M0) — getting bytes. Unchanged. `load(target) -> Result<Loaded, NetError>` fetches
+`http(s)` or reads a file, caps the body at `MAX_BODY_BYTES` = 32 MiB (R23) and carries a response's
+`charset` label (R22).
 
-`crates/meow-cli` — the `meow` binary.
-- Hand-rolled argv parsing: `dump <target>`; anything else prints usage to stderr and exits 2.
-- Calls `meow_net::load`, then `html5ever::parse_document(RcDom::default(), Default::default())` with
-  `markup5ever_rcdom` as the tree sink.
-- Prints the tree (document order, one node per line, two spaces per depth; the document node is depth 0 and
-  is not printed, so `<!doctype>` and `<html>` sit at one indent level) and the `<title>` text.
-- Exit codes: 0 success, 1 the target could not be read/parsed into a document, 2 usage error.
+`crates/meow-cli` (M0) — the `meow` binary and its `dump` subcommand: fetch, decode, parse with
+html5ever + `markup5ever_rcdom`, print the tree and the title. This stays as the CLI debug tool and the
+front-end the conformance harness drives; it is not the browser.
 
-## Flow
+`crates/meow-shell` (M2) — the browser window. Opens a Blitz window (`blitz-shell` + `anyrender_vello` on
+winit/wgpu), loads a target through `meow-net`, renders, and (from M3) grows the navigation shell: URL entry,
+history, tabs, forms.
 
-    argv -> meow-cli -> meow-net::load -> bytes -> html5ever (RcDom) -> walk | title -> stdout
-                                          \-> NetError -> stderr + exit 1
+`crates/meow-js` (M6) — the rquickjs host (D13) and the DOM bindings that expose `blitz-dom` nodes to
+scripts.
+
+## Data flow (a page in a window, M2)
+
+    argv/URL -> meow-net::load -> bytes -> decode by declared encoding (R22)
+             -> blitz_html::HtmlDocument::from_html(&str, DocumentConfig)
+             -> blitz-dom: style (stylo) -> layout (taffy) -> text (parley)
+             -> blitz-paint / anyrender (vello_cpu headless, vello+wgpu in a window)
+             -> blitz-shell window (winit) -> frame on screen
+    any error on the way -> message naming the target + non-zero exit, never a panic (R28, R29)
+
+`meow-net` stays the only module that touches the network or the filesystem; meowrust does **not** use
+`blitz-net` for fetching (`blitz::launch_url` would), because reusing `meow-net` keeps R22's decode and R23's
+body cap in one place (D15).
 
 ## Files
 
     Cargo.toml              workspace, members = ["crates/*"], workspace dependencies pinned here
-    crates/meow-net/        src/lib.rs, src/error.rs (+ tests)
-    crates/meow-cli/        src/lib.rs, src/main.rs (+ tests)
+    crates/meow-net/        src/lib.rs, src/error.rs (+ tests)        -- M0, unchanged
+    crates/meow-cli/        src/lib.rs, src/main.rs, src/encoding.rs  -- M0, unchanged
+    crates/meow-shell/      the browser window (M2)
+    crates/meow-js/         the rquickjs host + DOM bindings (M6)
     scripts/gate.sh         the definition of done (fmt, clippy, test, optional bench)
     scripts/bench.sh        wall time and peak RSS per stage
-    scripts/tests/          workflow selftest for the gate itself
+    scripts/headless_window.sh  starts a headless weston and runs meow-shell for N frames (M2)
     bench/pages/            small/medium/large fixture pages, generated
     bench/baseline.json     the numbers the gate compares against
-    ref/                    reference source clones, gitignored, never inside src/
+    ref/                    reference source clones and spikes, gitignored, never inside src/
 
-## External dependencies (M0)
+## External dependencies (post-M1)
 
-| crate | version | license | why |
-|---|---|---|---|
-| ureq | 3.6.0 | MIT OR Apache-2.0 | blocking HTTP, no async runtime (T2) |
-| html5ever | 0.40.1 | MIT OR Apache-2.0 | browser-grade HTML5 parser |
-| markup5ever_rcdom | 0.40.1+unofficial | MIT OR Apache-2.0 | the html5ever tree sink used for M0's DOM |
+Versions below are quoted only from a finding file (R24). A dash means the version is not yet in a finding
+and must be recorded before the dependency enters `Cargo.toml` (R17, AGENTS.md).
 
-MSRV for all three: 1.85 (toolchain here is 1.99.0). Recorded per R17 once T2 confirms date and license.
+| crate | version | license | finding | why |
+|---|---|---|---|---|
+| blitz-dom | 0.3.0-beta.7 | MIT OR Apache-2.0 | F003 §1 | DOM + style (stylo) + layout (taffy) + text (parley) |
+| blitz-html | 0.3.0-beta.7 | MIT OR Apache-2.0 | F003 §1 | html5ever-based parser into blitz-dom |
+| blitz-paint | 0.3.0-beta.7 | MIT OR Apache-2.0 | F003 §1 | paints a blitz-dom document into an anyrender scene |
+| blitz-shell | 0.3.0-beta.7 | MIT OR Apache-2.0 | F003 §1 | the winit window shell |
+| anyrender_vello_cpu | — | — | F003 §2 | headless CPU renderer (no wgpu); version/licence to be recorded (T27) |
+| anyrender_vello | — | — | F003 §2 | window renderer (vello on wgpu); version/licence to be recorded (T27) |
+| vello | 0.12.1 | Apache-2.0 OR MIT | F004 §1 | 2D renderer behind the window backend |
+| wgpu | 30.0.2 (as resolved) | MIT OR Apache-2.0 | F004 §1, F007 §7 | GPU surface; pinned by vello, not by us (D12, R27) |
+| winit | 0.31.0-beta.5 | Apache-2.0 | F004 §1, F007 §7 | window + event loop |
+| rquickjs | 0.15.0 | MIT | F005 §2 | the JavaScript engine (D13) |
+| html5ever | 0.40.1 | MIT OR Apache-2.0 | F004 §1 | the parser under blitz-html and under `meow dump` |
+| encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause | D9 | decode by declared encoding (R22) |
+| ureq | 3.6.0 | MIT OR Apache-2.0 | D4 | blocking HTTP fetch |
+
+MSRV: the declared floor of the chosen stack is **1.96** (parley 0.14 / fontique, and the Blitz crates
+themselves — F003 §3, F004 §5); the local toolchain is rustc 1.99.0. The project's effective MSRV rises from
+1.88 (D9) to 1.96 when M2 adds Blitz.
+
+**Licence note (F003 §6, F004 §5):** Blitz is MIT OR Apache-2.0. The only copyleft in the tree is MPL-2.0
+(file-level, not viral) in the Servo style crates — `stylo`, `selectors`, `cssparser` and the `stylo_*`
+family. meowrust is a "Larger Work" under MPL-2.0 §1.7, so our own files stay MIT/Apache-2.0 and we do not
+relicense the repo; if we ever *modify* an MPL file, that file must be published under MPL-2.0. This is a
+reading of the licence text, not legal advice.
+
+## The `large.html` layout cost (F007 + a measurement this session)
+
+F007 measured 5.17-5.30 s of style+layout on `bench/pages/large.html` (1 MiB), 8.15x M0's peak RSS. The
+question the decision had to settle was whether that page is pathological. A controlled run this session
+(spike `bench`, release, viewport 1200x800, ref/spike-blitz/variants and /scale) says it is **not**:
+
+- **Linear, not superlinear.** The same page generator at 200/400/800/1614 articles: layout 636 / 1268 /
+  2534 / 5157 ms — a flat ~3.18 ms per article (1.00x, 0.99x, 1.00x, 1.01x per article), so there is no
+  quadratic term. A 1 MiB page that simply contains ~21k boxes costs ~5 s at that per-box rate.
+- **Not tables.** An equivalent page with the same box count and text but every `<table>`/`<th>`/`<td>`
+  replaced by a plain `<div>` lays out just as slowly (5.11-5.13 s, same as large.html's 5.08-5.42 s). So
+  table layout is *not* the specific culprit either; per-box style+layout work is. (The brief's "table
+  layout is the expensive path" is a plausible hypothesis the measurement refutes.)
+
+So `large.html` is a synthetic **box-density** stress page (1 MiB of almost nothing but small boxes), not a
+realistic page and not an algorithmic cliff. What the plan does about it (M2, M8):
+
+- `large.html` stays a stress fixture; it is never a wall-clock baseline, and R10 already keeps wall time
+  out of the gate.
+- The bench grows a per-stage breakdown — `parse`, `style`, `layout` — so the cost is visible as a number
+  (R31, T24), and M8 attacks the per-box cost (incremental layout, parallel style/layout) with those numbers.
 
 ## Failure modes
 
 | failure | behaviour |
 |---|---|
-| missing local file | error names the path, exit 1, no tree on stdout |
-| DNS/connect/TLS error | the transport error is printed, exit 1 |
-| HTTP status >= 400 | error naming target and status, exit 1 |
-| bytes are not UTF-8 | html5ever decodes with replacement characters; the tree still prints |
-| document has no `<title>` | the tree prints; title line reads `title: (none)` |
-| no argument | usage on stderr, exit 2 |
+| missing local file / DNS / TLS error / HTTP >= 400 (dump) | error names the target, exit 1, no tree on stdout (R4) |
+| body over `MAX_BODY_BYTES` | `NetError::BodyTooLarge` names the URL and the cap, exit 1 (R23) |
+| no compositor, or no wgpu adapter (window) | error naming the cause, exit non-zero, no panic (R28) |
+| a page that fails to load in the window | message naming the target, window stays usable or exits non-zero, never a crash (R29) |
+| document has no `<title>` (dump) | the tree prints; title line reads `title: (none)` (R6) |
 
-## Boundaries for M0
+## Boundaries
 
-No CSS, no style resolution, no layout, no text shaping, no paint, no window, no JS. The tree printer is the
-only output, and `meow-net` is the only module allowed to touch the network or the filesystem.
+- M0 (done): fetch + parse CLI. M1 (done, this run): the stack decision.
+- M2: **a real window with a page** on the Blitz window path — the one piece F007 left unproven. No URL
+  bar, tabs, forms or JS yet.
+- M3 onward: navigation shell, interaction, tabs/forms, JavaScript, conformance, performance
+  (docs/MILESTONES.md M2-M8, and the alpha checklist mapping there).
