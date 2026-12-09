@@ -16,7 +16,8 @@ holds up; M1 (docs/MILESTONES.md) chooses the real engine stack.
 - Hand-rolled argv parsing: `dump <target>`; anything else prints usage to stderr and exits 2.
 - Calls `meow_net::load`, then `html5ever::parse_document(RcDom::default(), Default::default())` with
   `markup5ever_rcdom` as the tree sink.
-- Prints the tree (document order, one node per line, two spaces per depth) and the `<title>` text.
+- Prints the tree (document order, one node per line, two spaces per depth; the document node is depth 0 and
+  is not printed, so `<!doctype>` and `<html>` sit at one indent level) and the `<title>` text.
 - Exit codes: 0 success, 1 the target could not be read/parsed into a document, 2 usage error.
 
 ## Flow
@@ -28,7 +29,7 @@ holds up; M1 (docs/MILESTONES.md) chooses the real engine stack.
 
     Cargo.toml              workspace, members = ["crates/*"], workspace dependencies pinned here
     crates/meow-net/        src/lib.rs, src/error.rs (+ tests)
-    crates/meow-cli/        src/main.rs, src/tree.rs (+ tests)
+    crates/meow-cli/        src/lib.rs, src/main.rs (+ tests)
     scripts/gate.sh         the definition of done (fmt, clippy, test, optional bench)
     scripts/bench.sh        wall time and peak RSS per stage
     scripts/tests/          workflow selftest for the gate itself

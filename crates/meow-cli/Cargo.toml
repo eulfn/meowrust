@@ -1,0 +1,13 @@
+[package]
+name = "meow-cli"
+version = "0.1.0"
+edition.workspace = true
+
+[[bin]]
+name = "meow"
+path = "src/main.rs"
+
+[dependencies]
+meow-net = { path = "../meow-net" }
+html5ever.workspace = true
+markup5ever_rcdom.workspace = true

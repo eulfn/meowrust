@@ -7,3 +7,5 @@ edition = "2024"
 
 [workspace.dependencies]
 ureq = "3.6.0"
+html5ever = "0.40.1"
+markup5ever_rcdom = "0.40.1"
