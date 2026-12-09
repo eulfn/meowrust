@@ -10,15 +10,18 @@ polish is not a goal.
 One user (eulfen) on Linux, CLI first. The GUI shell arrives at M6.
 
 ## Scope of this run
-Phase 0 (the workflow that will carry months of work) and the M0 pilot:
-- `scripts/gate.sh`, `scripts/bench.sh`, bench pages, docs, AGENTS.md working agreement.
-- A Cargo workspace with two crates: `meow-net` (fetch a URL or read a local file, return bytes) and
-  `meow-cli` (`meow dump <url|file>` prints the DOM tree and the `<title>`).
-- The first `bench/baseline.json`.
+M1 — research and architecture. No engine code in `src/` beyond one fix to `meow-net`. The run:
+- Decides the stack for everything after M0: build on Blitz (blitz-dom/blitz-html) or assemble our own from
+  html5ever, stylo/lightningcss, taffy, parley, vello/wgpu and winit. Picks the JS engine and the conformance
+  targets.
+- Records crate facts (version, release date, licence, MSRV) in `docs/findings/`, with `cargo info` as the source.
+- Builds a throwaway Blitz spike under `ref/` (gitignored) and records build time, peak RSS, parse+layout time and
+  whether it renders on this laptop.
+- Writes docs/ARCHITECTURE.md and the stack decision in docs/DECISIONS.md, and rewrites M2–M5 for the chosen route.
+- Closes the `meow_net` 10 MiB body-limit known issue with a named cap and a clear error (R23).
 
-## Non-goals for M0
-CSS, style resolution, layout, text shaping, paint, windowing, tabs, history, JS, and conformance suites.
-Those start at M1 and are listed in docs/MILESTONES.md.
+## Non-goals for M1
+Any engine code (own DOM, style, layout, paint, window, JS). Those start at M2, sized by this run's decision.
 
 ## Constraints
 - Rust 1.99.0 stable, edition 2024. One workspace, `crates/*`.

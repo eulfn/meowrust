@@ -59,3 +59,17 @@ R22. Text is decoded with the document's own encoding: a byte order mark wins, o
      HTTP response's `Content-Type` header, otherwise a `<meta charset=...>`
      (or `<meta http-equiv="content-type">`) in the first 1024 bytes decides, otherwise UTF-8. A
      `windows-1252` page containing the bytes for `café` prints `café`, and a UTF-16 BOM is honoured.
+
+## M1 — the stack decision
+R23. A fetched body is capped at a named constant (`MAX_BODY_BYTES`, a value between 16 and 64 MiB, recorded in
+     docs/DECISIONS.md). A response body larger than the cap makes `meow_net::load`/`fetch` return an error naming
+     the URL and the cap, not a silent truncation and not an unnamed transport error. A loopback test proves it: a
+     server that sends more than the cap yields the named error, and the test asserts the call returned within a
+     wall-clock bound, so removing the cap shows up as a failed assertion rather than a hung run.
+R24. docs/DECISIONS.md holds the stack decision: Blitz or an assembled stack, the JS engine, and the conformance
+     targets, each with the rejected alternatives named. Every crate version, release date and licence in the
+     decision is cited from a `docs/findings/NNN-*.md` file, and re-running the `cargo info` command that file
+     quotes prints the same version. docs/ARCHITECTURE.md describes the chosen crate layout and the data flow.
+R25. The Blitz spike's numbers are recorded: clean build time, peak RSS, parse+layout wall time on
+     `bench/pages/large.html`, and whether a window or screenshot renders on this laptop (Intel Iris Xe, Wayland) —
+     or the exact build error if it does not build.
