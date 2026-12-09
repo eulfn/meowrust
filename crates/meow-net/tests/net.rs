@@ -102,6 +102,18 @@ fn load_returns_the_content_type_charset() {
 }
 
 #[test]
+fn load_fetches_an_uppercase_scheme() {
+    let url = serve_once(
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi".to_owned(),
+    );
+    let url = url.replacen("http://", "HTTP://", 1);
+
+    let loaded = meow_net::load(&url).unwrap();
+
+    assert_eq!(loaded.bytes, b"hi");
+}
+
+#[test]
 fn fetch_rejects_non_2xx() {
     let url = serve_once(
         "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),

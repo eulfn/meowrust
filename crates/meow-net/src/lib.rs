@@ -105,6 +105,11 @@ pub fn read_file(path: &str) -> Result<Vec<u8>, NetError> {
     })
 }
 
+/// URL schemes are case-insensitive, so `HTTP://` is a URL too, not a file name.
 fn is_url(target: &str) -> bool {
-    target.starts_with("http://") || target.starts_with("https://")
+    ["http://", "https://"].iter().any(|scheme| {
+        target
+            .get(..scheme.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
+    })
 }

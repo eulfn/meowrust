@@ -6,7 +6,7 @@ holds up; M1 (docs/MILESTONES.md) chooses the real engine stack.
 ## Components
 
 `crates/meow-net` — getting bytes. Knows nothing about HTML and never writes to stdout.
-- `load(target) -> Result<Loaded, NetError>`: a target starting with `http://` or `https://` is fetched
+- `load(target) -> Result<Loaded, NetError>`: a target starting with `http://` or `https://` (any case) is fetched
   (redirects followed), anything else is read from disk. `Loaded` carries the bytes and, for a response, the
   `charset` label of its `Content-Type` header (R22).
 - `fetch(url) -> Result<Vec<u8>, NetError>`: `ureq` (blocking, no async runtime).
