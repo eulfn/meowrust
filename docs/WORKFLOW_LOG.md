@@ -98,3 +98,27 @@ reaches), or (c) keep 10 % and accept a gate that flaps when the laptop is busy.
 because it changes what R10 means. Whatever is chosen, the bench methodology that actually works for
 performance work — A/B in one process, warm-up, many repetitions, the *difference* rather than two
 independent runs — is an M8 problem, not an M0 one.
+
+## Independent review (T6, fresh Reviewer, 356 s)
+Verdict: **changes-requested**, no BLOCKER.
+
+- Reproduced independently: `gate.sh` exit 0 (`tests=20/20`), the 18-check selftest, the `unshare -rn` offline
+  proof, `-p meow-net` 5/5 and `-p meow-cli` 15/15, R1–R15 by hand, and the cross-suite sum 6+3+4+2+5 = 20
+  behind `tests=20/20`. No secrets, no `unsafe`, no panics, no shell injection in the added lines.
+- **MAJOR-1** `gate.sh --perf` exits 1 on the committed tree at load 2.71 (`parse/large 47.49 -> 64.99`,
+  `parse/medium 5.28 -> 7.52`) while `git diff` over the measured sources is empty and a rerun minutes later
+  was inside tolerance. Cause: machine noise, not code. No code fix is implied — it is the same open decision
+  as above, and it is why the verdict is not `approve`.
+- MINOR-2 (R17 partial: html5ever/markup5ever version, date and licence missing from DECISIONS.md) — fixed by
+  the Orchestrator in D5 during this milestone.
+- MINOR-3 (a text node with an embedded newline or `"` breaks "one node per line") — recorded in
+  docs/KNOWN_ISSUES.md, deferred to M2 where the DOM stops being `markup5ever_rcdom`.
+- MINOR-4 (PROGRESS.md labelled decimal MB as MiB) — corrected to 11.7 / 22.3 MiB.
+- MINOR-5 (`bench.sh` comment vs `walls[1:]` behaviour) and the missing-baseline observation — recorded in
+  docs/KNOWN_ISSUES.md.
+- Not verified by the reviewer, fairly: the historical wall times and the temporary failing-test run cannot be
+  re-executed; M1's commands are future work.
+
+Cost of the review: one role run, five findings, two fixed immediately, three recorded. The gate was right on
+everything it judged; what it could not judge — whether the perf numbers mean anything on this laptop — is the
+one thing worth the user's attention.

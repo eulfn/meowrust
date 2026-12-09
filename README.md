@@ -1,3 +1,76 @@
 # meowrust
 
-(written last, after the code runs)
+A web browser in Rust, built on existing engine crates rather than new engine code. M0 is the smallest
+honest slice of that: fetch a target, parse it with html5ever, print the DOM tree and the `<title>`.
+
+Functionality and performance first; visual polish is not a goal. Status: **M0 pilot** — no CSS, no layout,
+no text shaping, no paint, no window, no JavaScript yet. The roadmap is docs/MILESTONES.md.
+
+## Build, test, run
+
+```sh
+cargo build --workspace
+scripts/gate.sh                    # the definition of done: fmt, clippy -D warnings, tests
+scripts/gate.sh -p meow-cli        # the same, one crate
+scripts/gate.sh --perf             # adds the bench and the regression check
+```
+
+`cargo run -q -p meow-cli -- dump <url|file>` prints the tree of a local file or an http(s) URL. Exit codes:
+0 ok, 1 the target could not be read, 2 usage.
+
+```sh
+$ ./target/release/meow dump bench/pages/small.html
+  !doctype html
+  <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <title>
+        "meowrust bench: small"
+      ...
+title: meowrust bench: small
+
+$ ./target/release/meow dump https://example.com/
+  !doctype html
+  <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      ...
+title: Example Domain
+```
+
+## Bench
+
+```sh
+$ scripts/bench.sh
+stage=fetch page=small wall_ms=0.95 peak_kib=11816 runs=5
+stage=fetch page=medium wall_ms=0.91 peak_kib=12116 runs=5
+stage=fetch page=large wall_ms=1.38 peak_kib=12012 runs=5
+stage=parse page=small wall_ms=1.03 peak_kib=11772 runs=5
+stage=parse page=medium wall_ms=5.35 peak_kib=11944 runs=5
+stage=parse page=large wall_ms=56.98 peak_kib=22832 runs=5
+
+$ scripts/bench.sh --save     # record bench/baseline.json
+```
+
+`fetch` is `meow-net` alone; `parse` is the whole `meow dump` over a 1 MiB page. `wall_ms` is the minimum of
+four runs after a warm-up, `peak_kib` the peak RSS. Read docs/WORKFLOW_LOG.md before trusting the comparison:
+wall clock on this laptop swings 1.2–1.9× between runs, so the 10 % rule can fire on noise.
+
+## Layout
+
+```
+crates/meow-net   fetch a URL or read a local file, return bytes; no HTML, no stdout
+crates/meow-cli   the `meow` binary: argv, html5ever parse, tree print, title
+scripts/          gate.sh, bench.sh, perf_compare.py, gen_pages.py, tests/workflow_selftest.sh
+bench/            pages/{small,medium,large}.html fixtures, baseline.json
+docs/             requirements, architecture, decisions, milestones, progress, findings, workflow log
+ref/              reference source clones, gitignored, never inside src/
+```
+
+## Docs
+
+- docs/REQUIREMENTS.md — the contract, R1–R20.
+- docs/ARCHITECTURE.md — the two crates, the data flow, the failure modes.
+- docs/DECISIONS.md — why ureq, why html5ever, why the gate works the way it does.
+- docs/WORKFLOW_LOG.md — what the pilot cost and what it got wrong.
+- AGENTS.md — conventions and the working agreement for anyone (or anything) changing code here.

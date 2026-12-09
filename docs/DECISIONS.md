@@ -45,6 +45,9 @@ Why: html5ever is the Servo parser behind real browsers and the M1 stack will ne
 working on this machine before planning (docs/findings/000-environment.md): `parse_document(RcDom::default(),
 Default::default()).from_utf8().read_from(&mut bytes)` then walking `NodeData`. `markup5ever_rcdom` calls
 itself "basic, unsupported" — acceptable for a CLI tree dump, revisit when the DOM gets a real owner in M2.
+Versions: html5ever 0.40.1, released 2026-09-14, MIT OR Apache-2.0, MSRV 1.85; markup5ever_rcdom
+0.40.1+unofficial, released 2026-11-05, MIT OR Apache-2.0, MSRV 1.85 (`cargo info` plus the crates.io
+versions API; evidence in docs/findings/001-fetch-and-parse-crates.md).
 Date: 2026-12-09.
 
 ## D6: Hand-rolled argv parsing in M0, no `clap`

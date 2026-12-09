@@ -33,3 +33,13 @@
 - `meow dump` matches `<title>` by local name only, so an `<svg><title>` that appears earlier in the document
   would be reported as the page title. Nothing in `bench/pages/` does this. | minor | T4 | open, revisit when
   the DOM gets its own type in M2
+- A text node containing a newline or a `"` breaks R6's "one node per line": `printf '<p>a\nb</p>' | meow dump -`
+  prints `"a` then an unindented `b"`, and quotes are not escaped. Fix: escape `\n`, `"` and `\` inside the
+  quoted text, plus a test for each. Ten tests pass because none covers it. | minor | Reviewer (T6) | open,
+  M2 replaces `markup5ever_rcdom` with our own DOM, fix it there
+- `scripts/bench.sh:3` says "minimum of 5 runs minus the warm-up" while the code takes the minimum of the four
+  runs after the warm-up (`walls[1:]`). The docs state it correctly. | minor | Reviewer (T6) | open, comment
+  only
+- `gate.sh --perf` with no `bench/baseline.json` runs the bench, reports `perf=skipped` and exits 0, so a
+  deleted or missing baseline passes silently. Worth a `GATE fail no baseline` when `--perf` was asked for.
+  | minor | Reviewer (T6) | open, decide together with R10
