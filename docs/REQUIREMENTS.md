@@ -28,10 +28,10 @@ R10. `scripts/gate.sh --perf` runs `scripts/bench.sh` after the tests and judges
      and asking for `--perf` with no baseline is `GATE fail no baseline`, not a silent pass. Without `--perf`
      the summary line says `perf=skipped`.
 R11. `scripts/gate.sh` fails loudly: a failing test in the workspace makes it exit non-zero, and a missing
-     workspace manifest makes it exit 2 unless `--bootstrap` is passed.
+     workspace manifest makes it exit 2.
 R12. `scripts/tests/workflow_selftest.sh` proves R7–R11 in temporary directories: a passing crate exits 0, a
      crate with one failing test exits non-zero, a directory with no manifest exits 2; the selftest exits 0.
-R13. `scripts/bench.sh` measures wall time (ms) and peak RSS (KiB) for each stage that exists (M0: `fetch`,
+R13. `scripts/bench.sh` measures wall time (ms) and peak RSS (KiB) for each stage that exists (M0: `load`,
      `parse`) over `bench/pages/small.html`, `medium.html`, `large.html`, prints one line per metric, and with
      `--save` writes `bench/baseline.json`.
 R14. `scripts/bench.sh` needs nothing that is not installed on this machine: no GNU `time`, no `hyperfine`
@@ -55,6 +55,7 @@ R20. M0 exit: `scripts/gate.sh` exits 0 on the M0 tree and the first `bench/base
 R21. Every fetch has a connect timeout and an overall timeout (defaults: 10 s to connect, 30 s total). A
      server that accepts the connection and never answers makes `meow dump` print an error naming the URL and
      exit 1 within the timeout, instead of hanging. A test proves it with a silent loopback socket.
-R22. Text is decoded with the document's own encoding: a byte order mark wins, otherwise a `<meta charset=...>`
+R22. Text is decoded with the document's own encoding: a byte order mark wins, otherwise the `charset` of an
+     HTTP response's `Content-Type` header, otherwise a `<meta charset=...>`
      (or `<meta http-equiv="content-type">`) in the first 1024 bytes decides, otherwise UTF-8. A
      `windows-1252` page containing the bytes for `café` prints `café`, and a UTF-16 BOM is honoured.

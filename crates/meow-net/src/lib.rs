@@ -17,43 +17,52 @@ static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
 /// The shared agent. Built once so later fetches skip TLS setup.
 fn agent() -> &'static ureq::Agent {
-    AGENT.get_or_init(|| {
-        ureq::Agent::new_with_config(
-            ureq::Agent::config_builder()
-                .timeout_connect(Some(CONNECT_TIMEOUT))
-                .timeout_global(Some(TOTAL_TIMEOUT))
-                .build(),
-        )
-    })
+    AGENT.get_or_init(|| build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT))
+}
+
+/// The one place an agent is configured, so the test-only [`fetch_with_timeout`] agent cannot drift
+/// from the shared one in anything but its timeouts.
+fn build_agent(connect: Duration, total: Duration) -> ureq::Agent {
+    ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(connect))
+            .timeout_global(Some(total))
+            .build(),
+    )
+}
+
+/// What [`load`] read: the bytes, plus the `charset` label of a response's `Content-Type` header,
+/// which outranks a `<meta>` declaration when decoding. A file has no such label.
+#[derive(Debug)]
+pub struct Loaded {
+    pub bytes: Vec<u8>,
+    pub charset: Option<String>,
 }
 
 /// Fetches `http://`/`https://` targets and reads anything else from disk.
-pub fn load(target: &str) -> Result<Vec<u8>, NetError> {
+pub fn load(target: &str) -> Result<Loaded, NetError> {
     if is_url(target) {
-        fetch(target)
+        get(agent(), target)
     } else {
-        read_file(target)
+        read_file(target).map(|bytes| Loaded {
+            bytes,
+            charset: None,
+        })
     }
 }
 
 /// GETs `url` and returns the response body, erroring on any non-2xx status.
 pub fn fetch(url: &str) -> Result<Vec<u8>, NetError> {
-    get(agent(), url)
+    get(agent(), url).map(|loaded| loaded.bytes)
 }
 
 /// Like [`fetch`] but with the connect and overall timeouts both set to `timeout`, so a test can
 /// prove the timeout without waiting out [`TOTAL_TIMEOUT`]. Builds a fresh agent each call.
 pub fn fetch_with_timeout(url: &str, timeout: Duration) -> Result<Vec<u8>, NetError> {
-    let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .timeout_connect(Some(timeout))
-            .timeout_global(Some(timeout))
-            .build(),
-    );
-    get(&agent, url)
+    get(&build_agent(timeout, timeout), url).map(|loaded| loaded.bytes)
 }
 
-fn get(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, NetError> {
+fn get(agent: &ureq::Agent, url: &str) -> Result<Loaded, NetError> {
     let resp = agent.get(url).call().map_err(|err| match err {
         ureq::Error::StatusCode(status) => NetError::Status {
             url: url.to_owned(),
@@ -75,10 +84,15 @@ fn get(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, NetError> {
     }
 
     let mut body = resp.into_body();
-    body.read_to_vec().map_err(|source| NetError::Transport {
+    // ureq keeps any quotes around the label (`charset="utf-8"`); encoding_rs would reject them.
+    let charset = body
+        .charset()
+        .map(|label| label.trim_matches(['"', '\'']).to_owned());
+    let bytes = body.read_to_vec().map_err(|source| NetError::Transport {
         url: url.to_owned(),
         source,
-    })
+    })?;
+    Ok(Loaded { bytes, charset })
 }
 
 /// Reads `path` whole. The error names the path.
@@ -89,6 +103,11 @@ pub fn read_file(path: &str) -> Result<Vec<u8>, NetError> {
     })
 }
 
+/// URL schemes are case-insensitive, so `HTTP://` is a URL too, not a file name.
 fn is_url(target: &str) -> bool {
-    target.starts_with("http://") || target.starts_with("https://")
+    ["http://", "https://"].iter().any(|scheme| {
+        target
+            .get(..scheme.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
+    })
 }

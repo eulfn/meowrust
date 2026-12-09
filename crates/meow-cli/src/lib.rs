@@ -2,7 +2,8 @@
 //!
 //! Kept apart from the binary so tests can call it without spawning a process.
 
-use std::fmt::Write as _;
+use std::borrow::Cow;
+use std::io::{self, Write};
 
 use html5ever::tendril::TendrilSink;
 use html5ever::{ParseOpts, parse_document};
@@ -17,68 +18,118 @@ mod encoding;
 /// The document node is depth 0 and prints nothing, so its children — the doctype and the root
 /// element — carry one level of indent. Comments and processing instructions are skipped.
 pub fn tree(bytes: &[u8]) -> (String, Option<String>) {
-    let (text, _) = encoding::decode(bytes);
+    let mut out = Vec::new();
+    let title = dump(bytes, None, &mut out).expect("writing to a Vec cannot fail");
+    let out = String::from_utf8(out).expect("the tree is built from str, so it is UTF-8");
+    (out, title)
+}
+
+/// [`tree`], streamed into `out`, with `charset` the label from the HTTP `Content-Type` header (it
+/// outranks a `<meta>`; `None` for a file). The printed tree grows with the square of the nesting depth (two
+/// spaces per level per line), so a small but deeply nested page must not be buffered whole.
+pub fn dump(
+    bytes: &[u8],
+    charset: Option<&str>,
+    out: &mut impl Write,
+) -> io::Result<Option<String>> {
+    let (text, _) = encoding::decode(bytes, charset);
     let dom = parse_document(RcDom::default(), ParseOpts::default()).one(text);
 
-    let mut out = String::new();
-    render(&dom.document, 0, &mut out);
-    (out, title(&dom.document))
+    render(&dom.document, out)?;
+    Ok(title(&dom.document))
 }
 
-fn render(node: &Handle, depth: usize, out: &mut String) {
-    // Writing to a String cannot fail, so the Results of these macros carry no information.
-    match &node.data {
-        NodeData::Document => {}
-        NodeData::Doctype { name, .. } => {
-            pad(out, depth);
-            let _ = writeln!(out, "!doctype {name}");
+/// `s` with its control characters escaped (`\u{1b}`, `\n`), for page text printed unquoted. Raw, an
+/// ESC from the page would reach the terminal as an escape sequence, and a newline would break the
+/// one-node-per-line layout.
+pub fn escape_controls(s: &str) -> Cow<'_, str> {
+    if !s.contains(char::is_control) {
+        return Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
         }
-        NodeData::Element { name, attrs, .. } => {
-            pad(out, depth);
-            let _ = write!(out, "<{}", name.local);
-            for attr in attrs.borrow().iter() {
-                let _ = write!(out, " {}=\"{}\"", attr.name.local, attr.value);
+    }
+    Cow::Owned(out)
+}
+
+/// Walks with an explicit stack, not recursion: a page can nest deeper than the thread stack holds.
+fn render(document: &Handle, out: &mut impl Write) -> io::Result<()> {
+    let mut stack = vec![(document.clone(), 0)];
+    while let Some((node, depth)) = stack.pop() {
+        match &node.data {
+            NodeData::Document => {}
+            NodeData::Doctype { name, .. } => {
+                pad(out, depth)?;
+                writeln!(out, "!doctype {}", escape_controls(name))?;
             }
-            let _ = writeln!(out, ">");
-        }
-        NodeData::Text { contents } => {
-            let text = contents.borrow();
-            let text = text.trim();
-            if !text.is_empty() {
-                pad(out, depth);
-                let _ = writeln!(out, "\"{text}\"");
+            NodeData::Element { name, attrs, .. } => {
+                pad(out, depth)?;
+                write!(out, "<{}", escape_controls(&name.local))?;
+                for attr in attrs.borrow().iter() {
+                    // `{:?}` quotes the value and escapes `"`, `\` and control characters.
+                    let value: &str = &attr.value;
+                    write!(out, " {}={value:?}", escape_controls(&attr.name.local))?;
+                }
+                writeln!(out, ">")?;
             }
+            NodeData::Text { contents } => {
+                let text = contents.borrow();
+                let text = text.trim();
+                if !text.is_empty() {
+                    pad(out, depth)?;
+                    writeln!(out, "{text:?}")?;
+                }
+            }
+            NodeData::Comment { .. } | NodeData::ProcessingInstruction { .. } => {}
         }
-        NodeData::Comment { .. } | NodeData::ProcessingInstruction { .. } => {}
-    }
 
-    for child in node.children.borrow().iter() {
-        render(child, depth + 1, out);
+        // Reversed, so the first child is popped first and the output stays in document order.
+        let children = node.children.borrow();
+        stack.extend(
+            children
+                .iter()
+                .rev()
+                .map(|child| (child.clone(), depth + 1)),
+        );
     }
+    Ok(())
 }
 
-fn pad(out: &mut String, depth: usize) {
-    for _ in 0..depth {
-        out.push_str("  ");
+fn pad(out: &mut impl Write, depth: usize) -> io::Result<()> {
+    const SPACES: [u8; 256] = [b' '; 256];
+    let mut left = depth * 2;
+    while left > 0 {
+        let n = left.min(SPACES.len());
+        out.write_all(&SPACES[..n])?;
+        left -= n;
     }
+    Ok(())
 }
 
-/// The text of the first `<title>` element, or `None` when the document has none.
-fn title(node: &Handle) -> Option<String> {
-    if is_tag(node, "title") {
-        let text: String = node
-            .children
-            .borrow()
-            .iter()
-            .filter_map(|child| match &child.data {
-                NodeData::Text { contents } => Some(contents.borrow().to_string()),
-                _ => None,
-            })
-            .collect();
-        return Some(text.trim().to_owned());
+/// The text of the first `<title>` element in document order, or `None` when the document has none.
+fn title(document: &Handle) -> Option<String> {
+    let mut stack = vec![document.clone()];
+    while let Some(node) = stack.pop() {
+        if is_tag(&node, "title") {
+            let text: String = node
+                .children
+                .borrow()
+                .iter()
+                .filter_map(|child| match &child.data {
+                    NodeData::Text { contents } => Some(contents.borrow().to_string()),
+                    _ => None,
+                })
+                .collect();
+            return Some(text.trim().to_owned());
+        }
+        stack.extend(node.children.borrow().iter().rev().cloned());
     }
-
-    node.children.borrow().iter().find_map(title)
+    None
 }
 
 /// Tag names come back as interned atoms; borrowing one as `&str` is what makes it comparable.
@@ -152,6 +203,33 @@ mod tests {
         assert!(out.contains("<body>\n"));
         assert!(out.contains("        \"hi\"\n"));
         assert_eq!(title, None);
+    }
+
+    #[test]
+    fn control_characters_never_reach_the_output_raw() {
+        let (out, _) = tree(b"<p class=\"a\x1b[31m\">x\x1b]0;pwned\x07y</p><b\x1b[2J>z</b\x1b[2J>");
+        assert!(
+            !out.contains(['\x1b', '\x07']),
+            "raw control character in:\n{out:?}"
+        );
+        assert!(out.contains(" class=\"a\\u{1b}[31m\">\n"), "{out}");
+        assert!(out.contains("\"x\\u{1b}]0;pwned\\u{7}y\"\n"), "{out}");
+    }
+
+    #[test]
+    fn newline_quote_and_backslash_in_text_stay_on_one_line() {
+        let (out, _) = tree(b"<p>a\nb \"c\" d\\e</p>");
+        assert!(out.contains("\"a\\nb \\\"c\\\" d\\\\e\"\n"), "{out}");
+    }
+
+    #[test]
+    fn deep_nesting_does_not_overflow_the_stack() {
+        // <span> because nested <div>s make html5ever itself quadratic (a scope scan per start tag).
+        // The title sits at the bottom so the title search walks the whole depth too.
+        let mut page = b"<span>".repeat(100_000);
+        page.extend_from_slice(b"<title>deep</title>");
+        let title = super::dump(&page, None, &mut std::io::sink()).unwrap();
+        assert_eq!(title.as_deref(), Some("deep"));
     }
 
     #[test]

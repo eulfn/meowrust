@@ -53,13 +53,6 @@ else
   bad "no manifest: exit $rc, output: $(cat "$OUT")"
 fi
 
-if run_gate "$NOMANIFEST" --bootstrap; then rc=0; else rc=$?; fi
-if [ "$rc" -eq 0 ] && [ "$(cat "$OUT")" = "GATE ok tests=0/0 perf=skipped" ]; then
-  ok "no manifest --bootstrap: exit 0 and 'GATE ok tests=0/0 perf=skipped'"
-else
-  bad "no manifest --bootstrap: exit $rc, output: $(cat "$OUT")"
-fi
-
 # 2: a crate with one passing test.
 PASS_CRATE=$TMP/pass
 new_crate "$PASS_CRATE" selftest-pass
@@ -166,14 +159,14 @@ elif ! grep -q '^stage=' "$OUT"; then
 elif grep -E '^stage=[a-z]+ page=' "$OUT" | grep -qvE "$metric_re"; then
   problem="a metric line is malformed"
 else
-  for stage in fetch parse; do
+  for stage in load parse; do
     case $stage in
-      fetch) crate=crates/meow-net ;;
+      load) crate=crates/meow-net ;;
       parse) crate=crates/meow-cli ;;
     esac
-    if [ "$stage" = fetch ] && [ ! -f "$PROJ/crates/meow-net/examples/fetch_bench.rs" ]; then
-      grep -qx 'stage=fetch status=absent' "$OUT" ||
-        problem="crate exists without the bench example, but no 'stage=fetch status=absent'"
+    if [ "$stage" = load ] && [ ! -f "$PROJ/crates/meow-net/examples/load_bench.rs" ]; then
+      grep -qx 'stage=load status=absent' "$OUT" ||
+        problem="crate exists without the bench example, but no 'stage=load status=absent'"
     elif [ -d "$PROJ/$crate" ]; then
       count=$(grep -cE "^stage=$stage page=(small|medium|large) wall_ms=[0-9.]+ peak_kib=[0-9]+ runs=[0-9]+$" "$OUT" || true)
       [ "$count" -eq 3 ] || problem="stage=$stage has $count metric lines, expected 3"
@@ -235,10 +228,10 @@ PY
 # A crate dir without the bench example is reported absent, never timed as parse.
 if (cd "$PERF_DIR" && CARGO_TARGET_DIR=$TARGET_DIR bash "$BENCH") >"$OUT" 2>&1; then rc=0; else rc=$?; fi
 parse_lines=$(grep -cE '^stage=parse page=(small|medium|large) wall_ms=[0-9.]+ peak_kib=[0-9]+ runs=5$' "$OUT" || true)
-if [ "$rc" -eq 0 ] && grep -qx 'stage=fetch status=absent' "$OUT" && [ "$parse_lines" -eq 3 ]; then
-  ok "missing fetch example: 'stage=fetch status=absent' and parse measured alone"
+if [ "$rc" -eq 0 ] && grep -qx 'stage=load status=absent' "$OUT" && [ "$parse_lines" -eq 3 ]; then
+  ok "missing load example: 'stage=load status=absent' and parse measured alone"
 else
-  bad "missing fetch example: exit $rc, $parse_lines parse lines, output: $(cat "$OUT")"
+  bad "missing load example: exit $rc, $parse_lines parse lines, output: $(cat "$OUT")"
 fi
 
 # bench.sh names its estimator (min of 5 with the warm-up dropped) on every metric line.

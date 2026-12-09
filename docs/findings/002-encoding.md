@@ -63,3 +63,4 @@ deterministic order.
 ## Open (not built in M0)
 The HTTP `Content-Type; charset=` header outranks the `<meta>` in the Standard. `meow-net` returns bytes only,
 so there is no header to consult yet; that needs a requirement and a change in the transport crate's API.
+Done after M0: `meow_net::load` returns `Loaded { bytes, charset }` and R22 names the header.

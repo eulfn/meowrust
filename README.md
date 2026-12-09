@@ -42,9 +42,9 @@ title: Example Domain
 
 ```sh
 $ scripts/bench.sh
-stage=fetch page=small wall_ms=0.95 peak_kib=11816 runs=5
-stage=fetch page=medium wall_ms=0.91 peak_kib=12116 runs=5
-stage=fetch page=large wall_ms=1.38 peak_kib=12012 runs=5
+stage=load page=small wall_ms=0.95 peak_kib=11816 runs=5
+stage=load page=medium wall_ms=0.91 peak_kib=12116 runs=5
+stage=load page=large wall_ms=1.38 peak_kib=12012 runs=5
 stage=parse page=small wall_ms=1.03 peak_kib=11772 runs=5
 stage=parse page=medium wall_ms=5.35 peak_kib=11944 runs=5
 stage=parse page=large wall_ms=56.98 peak_kib=22832 runs=5
@@ -52,8 +52,8 @@ stage=parse page=large wall_ms=56.98 peak_kib=22832 runs=5
 $ scripts/bench.sh --save     # record bench/baseline.json
 ```
 
-`fetch` is `meow-net` alone; `parse` is the whole `meow dump` over a 1 MiB page. `wall_ms` is the minimum of
-four runs after a warm-up, `peak_kib` the peak RSS. Read docs/WORKFLOW_LOG.md before trusting the comparison:
+`load` is `meow-net` alone, reading the page file (no network); `parse` is the whole `meow dump` over a 1 MiB
+page. `wall_ms` is the minimum of four runs after a warm-up, `peak_kib` the peak RSS. Read docs/WORKFLOW_LOG.md before trusting the comparison:
 wall clock on this laptop swings 1.2–1.9× between runs, so the 10 % rule can fire on noise.
 
 ## Layout

@@ -17,21 +17,22 @@ fn main() -> ExitCode {
 }
 
 fn dump(target: &str) -> ExitCode {
-    let bytes = match meow_net::load(target) {
-        Ok(bytes) => bytes,
+    let loaded = match meow_net::load(target) {
+        Ok(loaded) => loaded,
         Err(error) => {
             eprintln!("meow: {error}");
             return ExitCode::from(1);
         }
     };
 
-    let (tree, title) = meow_cli::tree(&bytes);
-    let title = title.as_deref().unwrap_or("(none)");
-
     let mut out = BufWriter::new(io::stdout().lock());
-    let written = out
-        .write_all(tree.as_bytes())
-        .and_then(|()| writeln!(out, "title: {title}"))
+    let written = meow_cli::dump(&loaded.bytes, loaded.charset.as_deref(), &mut out)
+        .and_then(|title| {
+            let title = title
+                .as_deref()
+                .map_or("(none)".into(), meow_cli::escape_controls);
+            writeln!(out, "title: {title}")
+        })
         .and_then(|()| out.flush());
     if let Err(error) = written {
         eprintln!("meow: writing to stdout: {error}");

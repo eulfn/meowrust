@@ -36,9 +36,10 @@ fn read_file_error_names_path() {
 fn load_reads_paths_off_disk() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bench/pages/small.html");
 
-    let bytes = meow_net::load(path.to_str().unwrap()).unwrap();
+    let loaded = meow_net::load(path.to_str().unwrap()).unwrap();
 
-    let html = String::from_utf8(bytes).unwrap();
+    assert_eq!(loaded.charset, None, "a file has no transport charset");
+    let html = String::from_utf8(loaded.bytes).unwrap();
     assert!(
         html.contains("<title>meowrust bench: small</title>"),
         "unexpected page content"
@@ -80,6 +81,36 @@ fn fetch_returns_body_bytes() {
     let bytes = meow_net::fetch(&url).unwrap();
 
     assert_eq!(bytes, body.as_bytes());
+}
+
+#[test]
+fn load_returns_the_content_type_charset() {
+    for (header, expected) in [
+        ("text/html; charset=windows-1252", Some("windows-1252")),
+        ("text/html; charset=\"iso-8859-2\"", Some("iso-8859-2")),
+        ("text/html", None),
+    ] {
+        let url = serve_once(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {header}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi"
+        ));
+
+        let loaded = meow_net::load(&url).unwrap();
+
+        assert_eq!(loaded.bytes, b"hi");
+        assert_eq!(loaded.charset.as_deref(), expected, "header: {header}");
+    }
+}
+
+#[test]
+fn load_fetches_an_uppercase_scheme() {
+    let url = serve_once(
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi".to_owned(),
+    );
+    let url = url.replacen("http://", "HTTP://", 1);
+
+    let loaded = meow_net::load(&url).unwrap();
+
+    assert_eq!(loaded.bytes, b"hi");
 }
 
 #[test]

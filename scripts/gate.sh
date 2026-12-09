@@ -9,10 +9,9 @@ ROOT=$PWD
 
 CRATE=""
 PERF=0
-BOOTSTRAP=0
 
 usage() {
-  echo "usage: gate.sh [-p|--crate <crate>] [--perf] [--bootstrap]"
+  echo "usage: gate.sh [-p|--crate <crate>] [--perf]"
 }
 
 while [ $# -gt 0 ]; do
@@ -24,10 +23,6 @@ while [ $# -gt 0 ]; do
       ;;
     --perf)
       PERF=1
-      shift
-      ;;
-    --bootstrap)
-      BOOTSTRAP=1
       shift
       ;;
     -h|--help)
@@ -43,11 +38,6 @@ while [ $# -gt 0 ]; do
 done
 
 if [ ! -f "$ROOT/Cargo.toml" ]; then
-  if [ "$BOOTSTRAP" = 1 ]; then
-    # Selftest-only escape hatch for a tree with no manifest (docs/KNOWN_ISSUES.md, KI2).
-    echo "GATE ok tests=0/0 perf=skipped"
-    exit 0
-  fi
   echo "GATE fail no Cargo.toml"
   exit 2
 fi

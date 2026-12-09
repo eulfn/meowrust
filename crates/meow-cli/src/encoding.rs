@@ -1,8 +1,8 @@
 //! Picks the document's encoding (R22) and decodes the bytes before html5ever, which only accepts
 //! already-decoded text.
 //!
-//! The order is the Encoding Standard's: a BOM wins, then a `<meta>` declaration in the first 1024
-//! bytes, then UTF-8.
+//! The order is the Encoding Standard's: a BOM wins, then the transport layer's label (the HTTP
+//! `Content-Type` charset), then a `<meta>` declaration in the first 1024 bytes, then UTF-8.
 
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252, X_USER_DEFINED};
 
@@ -10,10 +10,12 @@ use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252, X_USER_DEFI
 const PRESCAN_LIMIT: usize = 1024;
 
 /// Decodes `bytes` with the document's declared encoding and returns the text and the name of the
-/// encoding actually used. Malformed input becomes U+FFFD, the same policy html5ever applies.
-pub(crate) fn decode(bytes: &[u8]) -> (String, &'static str) {
+/// encoding actually used. `transport` is the label the server sent, if any; an unknown one is
+/// ignored. Malformed input becomes U+FFFD, the same policy html5ever applies.
+pub(crate) fn decode(bytes: &[u8], transport: Option<&str>) -> (String, &'static str) {
     let encoding = Encoding::for_bom(bytes)
         .map(|(encoding, _)| encoding)
+        .or_else(|| transport.and_then(|label| Encoding::for_label(label.as_bytes())))
         .or_else(|| prescan(bytes))
         .unwrap_or(UTF_8);
     let (text, used, _) = encoding.decode(bytes);
@@ -41,16 +43,20 @@ fn prescan(bytes: &[u8]) -> Option<&'static Encoding> {
             pos += end + 1;
             continue;
         }
-        if window.get(pos) == Some(&b'/') {
+        // An end tag is read past like any other tag, but its attributes never declare anything.
+        let end_tag = window.get(pos) == Some(&b'/');
+        if end_tag {
             pos += 1;
         }
 
         match read_tag(window, pos) {
             Tag::Truncated => return None,
-            Tag::NotATagStart => pos += 1,
+            // Not a tag: only the `<` is consumed, so a `<` right after it (`<<meta`) still counts.
+            Tag::NotATagStart => {}
             Tag::Complete { name, attrs, end } => {
                 pos = end;
-                if name.eq_ignore_ascii_case(b"meta")
+                if !end_tag
+                    && name.eq_ignore_ascii_case(b"meta")
                     && let Some(encoding) = encoding_from_meta(&attrs)
                 {
                     return Some(rewrite(encoding));
@@ -80,6 +86,10 @@ fn read_tag(window: &[u8], start: usize) -> Tag<'_> {
         pos += 1;
     }
     let name = &window[start..pos];
+    // A `<` not followed by a letter (`1 < 2`) is text; read as a tag it would swallow what follows.
+    if name.is_empty() {
+        return Tag::NotATagStart;
+    }
 
     // `<meta` followed by anything but whitespace, `/` or `>` is not a real tag start.
     match window.get(pos) {
@@ -175,21 +185,33 @@ fn encoding_from_meta(attrs: &[(&[u8], &[u8])]) -> Option<&'static Encoding> {
     let mut got_pragma = false;
     let mut charset = None;
     let mut need_pragma = None;
+    let mut seen: Vec<&[u8]> = Vec::new();
 
     for &(name, value) in attrs {
+        // The Standard keeps the first of two attributes with the same name, as the parser does.
+        if seen
+            .iter()
+            .any(|earlier| earlier.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        seen.push(name);
+
         if name.eq_ignore_ascii_case(b"http-equiv") {
             if value.eq_ignore_ascii_case(b"content-type") {
                 got_pragma = true;
             }
         } else if name.eq_ignore_ascii_case(b"content") {
-            if let Some(encoding) = label_from_content(value) {
+            // Only while charset is still unset: a `charset` attribute outranks `content`.
+            if need_pragma.is_none()
+                && let Some(encoding) = label_from_content(value)
+            {
                 charset = Some(encoding);
                 need_pragma = Some(true);
             }
-        } else if name.eq_ignore_ascii_case(b"charset")
-            && let Some(encoding) = Encoding::for_label(value)
-        {
-            charset = Some(encoding);
+        } else if name.eq_ignore_ascii_case(b"charset") {
+            // An unknown label still counts as a `charset` attribute: it voids the declaration.
+            charset = Encoding::for_label(value);
             need_pragma = Some(false);
         }
     }
@@ -258,7 +280,36 @@ fn rewrite(encoding: &'static Encoding) -> &'static Encoding {
 
 #[cfg(test)]
 mod tests {
-    use super::decode;
+    /// A file, or a response without a charset: no transport label.
+    fn decode(bytes: &[u8]) -> (String, &'static str) {
+        super::decode(bytes, None)
+    }
+
+    #[test]
+    fn a_transport_label_decides_when_there_is_no_bom() {
+        let (text, used) = super::decode(b"<p>caf\xE9</p>", Some("windows-1252"));
+        assert_eq!(used, "windows-1252");
+        assert!(text.contains("café"), "text: {text}");
+    }
+
+    #[test]
+    fn a_transport_label_wins_over_a_disagreeing_meta() {
+        let page = b"<meta charset=\"utf-8\"><p>caf\xE9</p>";
+        assert_eq!(super::decode(page, Some("windows-1252")).1, "windows-1252");
+    }
+
+    #[test]
+    fn a_bom_wins_over_a_disagreeing_transport_label() {
+        let (text, used) = super::decode(b"\xEF\xBB\xBFcaf\xC3\xA9", Some("windows-1252"));
+        assert_eq!(used, "UTF-8");
+        assert!(text.contains("café"), "text: {text}");
+    }
+
+    #[test]
+    fn an_unknown_transport_label_falls_back_to_the_meta() {
+        let page = b"<meta charset=\"windows-1252\"><p>caf\xE9</p>";
+        assert_eq!(super::decode(page, Some("frobnicate")).1, "windows-1252");
+    }
 
     #[test]
     fn a_meta_charset_decodes_windows_1252() {
@@ -372,6 +423,54 @@ mod tests {
             decode(b"<meta content=\"text/html; charset=windows-1252\">").1,
             "UTF-8"
         );
+    }
+
+    #[test]
+    fn a_content_charset_does_not_override_an_earlier_charset_attribute() {
+        let page = b"<meta charset=\"utf-8\" http-equiv=\"content-type\" \
+                     content=\"text/html; charset=windows-1252\"><p>caf\xC3\xA9</p>";
+        let (text, used) = decode(page);
+        assert_eq!(used, "UTF-8");
+        assert!(text.contains("café"), "text: {text}");
+    }
+
+    #[test]
+    fn an_unknown_charset_attribute_voids_the_content_charset() {
+        let page =
+            b"<meta http-equiv=\"content-type\" content=\"text/html; charset=windows-1252\" \
+                     charset=\"frobnicate\">";
+        assert_eq!(decode(page).1, "UTF-8");
+    }
+
+    #[test]
+    fn the_first_of_two_charset_attributes_wins() {
+        let (text, used) =
+            decode(b"<meta charset=\"windows-1252\" charset=\"utf-8\"><p>caf\xE9</p>");
+        assert_eq!(used, "windows-1252");
+        assert!(text.contains("café"), "text: {text}");
+    }
+
+    #[test]
+    fn a_charset_on_an_end_tag_is_ignored() {
+        assert_eq!(
+            decode(b"</meta charset=\"windows-1252\"><p>caf\xC3\xA9</p>").1,
+            "UTF-8"
+        );
+    }
+
+    #[test]
+    fn a_less_than_sign_in_text_does_not_hide_a_later_meta() {
+        for page in [
+            &b"<p>1 < 2 <meta charset=\"windows-1252\"> caf\xE9</p>"[..],
+            &b"<<meta charset=\"windows-1252\">caf\xE9"[..],
+        ] {
+            assert_eq!(
+                decode(page).1,
+                "windows-1252",
+                "page: {}",
+                String::from_utf8_lossy(page)
+            );
+        }
     }
 
     #[test]
