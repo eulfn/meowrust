@@ -22,47 +22,51 @@ if [ ! -d "$ROOT/crates/meow-net" ] && [ ! -d "$ROOT/crates/meow-cli" ]; then
   exit 0
 fi
 
-if [ ! -d "$ROOT/crates/meow-cli" ]; then
-  # meow-net alone cannot be timed: nothing builds a binary that drives it yet.
-  echo "stage=fetch status=absent"
-  echo "stage=parse status=absent"
-  exit 0
-fi
-
-if [ -d "$ROOT/crates/meow-net" ]; then
-  STAGES=(fetch parse)
-  # M0 has one entry point, `meow dump`, which fetches and parses in the same process.
-  # fetch is therefore timed with the same command as parse until meow-net gets its own.
-  echo "bench: note: stage=fetch and stage=parse time the same meow dump invocation in M0" >&2
-else
-  STAGES=(parse)
-  echo "stage=fetch status=absent"
-fi
-
 export CARGO_TERM_COLOR=never
-cargo build -q --release -p meow-cli
-
 TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/target}
-BIN=$TARGET_DIR/release/meow
-if [ ! -x "$BIN" ]; then
-  echo "bench: no executable at $BIN after cargo build" >&2
-  exit 1
+
+# fetch: meow-net on its own, through its bench example. No example, no fetch measurement.
+FETCH_BIN=""
+if [ -f "$ROOT/crates/meow-net/examples/fetch_bench.rs" ]; then
+  cargo build -q --release -p meow-net --example fetch_bench
+  FETCH_BIN=$TARGET_DIR/release/examples/fetch_bench
+  if [ ! -x "$FETCH_BIN" ]; then
+    echo "bench: no executable at $FETCH_BIN after cargo build" >&2
+    exit 1
+  fi
+else
+  echo "stage=fetch status=absent"
+fi
+
+# parse: the whole `meow dump`, fetching included.
+PARSE_BIN=""
+if [ -d "$ROOT/crates/meow-cli" ]; then
+  cargo build -q --release -p meow-cli
+  PARSE_BIN=$TARGET_DIR/release/meow
+  if [ ! -x "$PARSE_BIN" ]; then
+    echo "bench: no executable at $PARSE_BIN after cargo build" >&2
+    exit 1
+  fi
+else
+  echo "stage=parse status=absent"
 fi
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/meowrust-bench.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 METRICS=$TMP/metrics
 
-for stage in "${STAGES[@]}"; do
-  for page in small medium large; do
-    measured=$(python3 - "$BIN" "bench/pages/$page.html" <<'PY'
+measure() { # measure <stage> <page> <command...>
+  local stage=$1 page=$2
+  shift 2
+  local measured
+  measured=$(python3 - "bench/pages/$page.html" "$@" <<'PY'
 import resource
 import statistics
 import subprocess
 import sys
 import time
 
-cmd = [sys.argv[1], "dump", sys.argv[2]]
+cmd = sys.argv[2:] + [sys.argv[1]]
 walls = []
 for _ in range(3):  # one process per run; median wall time, peak RSS is monotone per parent
     start = time.perf_counter()
@@ -74,15 +78,23 @@ for _ in range(3):  # one process per run; median wall time, peak RSS is monoton
 peak_kib = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
 print(f"wall_ms={statistics.median(walls):.2f} peak_kib={peak_kib}")
 PY
-    ) || {
-      echo "bench: measurement failed: $stage/$page" >&2
-      exit 1
-    }
-    line="stage=$stage page=$page $measured"
-    echo "$line"
-    echo "$line" >>"$METRICS"
+  ) || {
+    echo "bench: measurement failed: $stage/$page" >&2
+    exit 1
+  }
+  echo "stage=$stage page=$page $measured" | tee -a "$METRICS"
+}
+
+if [ -n "$FETCH_BIN" ]; then
+  for page in small medium large; do
+    measure fetch "$page" "$FETCH_BIN"
   done
-done
+fi
+if [ -n "$PARSE_BIN" ]; then
+  for page in small medium large; do
+    measure parse "$page" "$PARSE_BIN" dump
+  done
+fi
 
 if [ "$SAVE" = 1 ]; then
   python3 - "$METRICS" "$ROOT/bench/baseline.json" <<'PY'

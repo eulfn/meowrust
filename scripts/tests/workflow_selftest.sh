@@ -154,19 +154,43 @@ else
   bad "--perf with no baseline: exit $rc, output: $(cat "$OUT")"
 fi
 
-# 7: bench.sh in the real project. stage=none is only expected while no stage crate exists.
-if [ ! -d "$PROJ/crates/meow-net" ] && [ ! -d "$PROJ/crates/meow-cli" ]; then
-  if (cd "$PROJ" && bash "$BENCH") >"$OUT" 2>&1; then rc=0; else rc=$?; fi
-  if [ "$rc" -eq 0 ] && [ "$(cat "$OUT")" = "stage=none" ]; then
-    ok "real project bench.sh: exit 0 and 'stage=none'"
-  else
-    bad "real project bench.sh: exit $rc, output: $(cat "$OUT")"
-  fi
+# 8: bench.sh on the real project asserts the output shape, not which stages exist.
+# Crates are detected with [ -d crates/... ], so this check stays true before and after meow-cli lands.
+if (cd "$PROJ" && bash "$BENCH") >"$OUT" 2>&1; then rc=0; else rc=$?; fi
+problem=""
+metric_re='^stage=[a-z]+ page=(small|medium|large) wall_ms=[0-9.]+ peak_kib=[0-9]+$'
+if [ "$rc" -ne 0 ]; then
+  problem="exit $rc"
+elif ! grep -q '^stage=' "$OUT"; then
+  problem="no stage= line"
+elif grep -E '^stage=[a-z]+ page=' "$OUT" | grep -qvE "$metric_re"; then
+  problem="a metric line is malformed"
 else
-  ok "real project bench.sh: skipped, stage crates exist so stage=none no longer holds"
+  for stage in fetch parse; do
+    case $stage in
+      fetch) crate=crates/meow-net ;;
+      parse) crate=crates/meow-cli ;;
+    esac
+    if [ "$stage" = fetch ] && [ ! -f "$PROJ/crates/meow-net/examples/fetch_bench.rs" ]; then
+      grep -qx 'stage=fetch status=absent' "$OUT" ||
+        problem="crate exists without the bench example, but no 'stage=fetch status=absent'"
+    elif [ -d "$PROJ/$crate" ]; then
+      count=$(grep -cE "^stage=$stage page=(small|medium|large) wall_ms=[0-9.]+ peak_kib=[0-9]+$" "$OUT" || true)
+      [ "$count" -eq 3 ] || problem="stage=$stage has $count metric lines, expected 3"
+    else
+      grep -qx "stage=$stage status=absent" "$OUT" ||
+        problem="stage=$stage crate is missing, but no 'status=absent' line"
+    fi
+    [ -z "$problem" ] || break
+  done
+fi
+if [ -z "$problem" ]; then
+  ok "real project bench.sh: exit 0, metric lines well formed, absent stages named"
+else
+  bad "real project bench.sh: $problem; output: $(cat "$OUT")"
 fi
 
-# 8: --perf with a baseline, end to end, on a throwaway tree (proves R10's regression branch).
+# 9: --perf with a baseline, end to end, on a throwaway tree (proves R10's regression branch).
 PERF_DIR=$TMP/perf
 mkdir -p "$PERF_DIR/crates/meow-net" "$PERF_DIR/crates/meow-cli" "$PERF_DIR/src" "$PERF_DIR/bench/pages"
 cp "$PROJ"/bench/pages/*.html "$PERF_DIR/bench/pages/"
@@ -191,12 +215,13 @@ fn main() {
 }
 EOF
 write_baseline() { # write_baseline <wall_ms> <peak_kib> [extra key]
+  # The throwaway tree has crates/meow-net but no bench example, so only parse is measured.
   python3 - "$PERF_DIR/bench/baseline.json" "$1" "$2" "${3:-}" <<'PY'
 import json
 import sys
 
 entries = {}
-for stage in ("fetch", "parse"):
+for stage in ("parse",):
     for page in ("small", "medium", "large"):
         entries[f"{stage}/{page}"] = {"wall_ms": float(sys.argv[2]), "peak_kib": int(sys.argv[3])}
 if sys.argv[4]:
@@ -206,6 +231,15 @@ with open(sys.argv[1], "w", encoding="utf-8") as fh:
     json.dump(doc, fh, indent=2, sort_keys=True)
 PY
 }
+
+# 10: a crate dir without the bench example is reported absent, never timed as parse.
+if (cd "$PERF_DIR" && CARGO_TARGET_DIR=$TARGET_DIR bash "$BENCH") >"$OUT" 2>&1; then rc=0; else rc=$?; fi
+parse_lines=$(grep -cE '^stage=parse page=(small|medium|large) wall_ms=[0-9.]+ peak_kib=[0-9]+$' "$OUT" || true)
+if [ "$rc" -eq 0 ] && grep -qx 'stage=fetch status=absent' "$OUT" && [ "$parse_lines" -eq 3 ]; then
+  ok "missing fetch example: 'stage=fetch status=absent' and parse measured alone"
+else
+  bad "missing fetch example: exit $rc, $parse_lines parse lines, output: $(cat "$OUT")"
+fi
 
 write_baseline 0.01 1
 if run_gate "$PERF_DIR" --perf; then rc=0; else rc=$?; fi
