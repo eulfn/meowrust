@@ -17,14 +17,18 @@ static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
 /// The shared agent. Built once so later fetches skip TLS setup.
 fn agent() -> &'static ureq::Agent {
-    AGENT.get_or_init(|| {
-        ureq::Agent::new_with_config(
-            ureq::Agent::config_builder()
-                .timeout_connect(Some(CONNECT_TIMEOUT))
-                .timeout_global(Some(TOTAL_TIMEOUT))
-                .build(),
-        )
-    })
+    AGENT.get_or_init(|| build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT))
+}
+
+/// The one place an agent is configured, so the test-only [`fetch_with_timeout`] agent cannot drift
+/// from the shared one in anything but its timeouts.
+fn build_agent(connect: Duration, total: Duration) -> ureq::Agent {
+    ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(connect))
+            .timeout_global(Some(total))
+            .build(),
+    )
 }
 
 /// What [`load`] read: the bytes, plus the `charset` label of a response's `Content-Type` header,
@@ -55,13 +59,7 @@ pub fn fetch(url: &str) -> Result<Vec<u8>, NetError> {
 /// Like [`fetch`] but with the connect and overall timeouts both set to `timeout`, so a test can
 /// prove the timeout without waiting out [`TOTAL_TIMEOUT`]. Builds a fresh agent each call.
 pub fn fetch_with_timeout(url: &str, timeout: Duration) -> Result<Vec<u8>, NetError> {
-    let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .timeout_connect(Some(timeout))
-            .timeout_global(Some(timeout))
-            .build(),
-    );
-    get(&agent, url).map(|loaded| loaded.bytes)
+    get(&build_agent(timeout, timeout), url).map(|loaded| loaded.bytes)
 }
 
 fn get(agent: &ureq::Agent, url: &str) -> Result<Loaded, NetError> {
