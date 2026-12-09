@@ -4,7 +4,7 @@ The single file a reviewing Claude (or anyone arriving cold) reads first. It say
 was done last, what is next, and how to give feedback. Only the Claude orchestrator edits it; Hermes and
 reviewers do not (one writer per file). Paths are relative to the repo root. Times are UTC.
 
-Last updated: 2026-12-09T23:40Z by the orchestrator.
+Last updated: 2026-12-09T23:58Z by the orchestrator.
 
 ## Project
 meowrust: a web browser in Rust, built on existing engine crates.
@@ -15,7 +15,7 @@ functionality and testing before polish; a full version later. The orchestrator 
 **Alpha = all of these work on ordinary websites:** type a URL and load it (http/https); render HTML + CSS readably;
 click links; back/forward/reload; scroll; several tabs; text input and simple forms; basic JavaScript; does not crash on
 bad pages. Each item gets a test or a scripted check before it counts. See README.md, docs/MILESTONES.md (M0–M8),
-docs/REQUIREMENTS.md (R1–R25 so far) and AGENTS.md (the working agreement).
+docs/REQUIREMENTS.md (R1–R31 so far) and AGENTS.md (the working agreement).
 
 ## Who does what
 | Role | Who | Does |
@@ -83,3 +83,4 @@ the spike fails to build or render on the target machine (Intel Iris Xe, Wayland
 | 2026-12-09 22:48 | Re-review of `2771137`: `VERDICT: APPROVED` (reviewer's Claude, via outbox). Hermes got GO for T20 with the alpha checklist, F007's layout cost, the window-on-Iris-Xe proof and the Boa/rquickjs constraint as requirements |
 | 2026-12-09 23:06 | T20 committed (`04f6fa4`): D12 build on Blitz 0.3.0-beta.7, D13 rquickjs 0.15.0 (Boa blocked by the ICU4X conflict), M2-M8 rewritten window-first (M2 = a real window with a page). Gate `GATE ok tests=56/56`, pushed. T21 (review) running |
 | 2026-12-09 23:40 | **M1 done.** T21 approved after 7 doc fixes. Orchestrator ran the M1 exit criteria: `GATE ok tests=56/56 perf=ok`, offline suite 56 passed, `cargo info` for all stack crates resolves. Tagged `m1`; review request issue #5 (also sent to the reviewer's Claude). M2 plan written; M2 starts in a fresh Hermes session |
+| 2026-12-09 23:58 | M1 review (#5) by the reviewer's Claude: CHANGES REQUESTED, 7 findings (sub-resources never load; layout-cost diagnosis wrong, first load is fontconfig; conformance runner tests the wrong parser path; headless weston needs `--renderer=gl` — confirmed here on weston 14; Blitz feature flags undecided; D13 wording; per-machine perf gate). All accepted; folded into the M2 plan as T29/T30 + R32/R33 + a T25 change. Meanwhile Hermes did T22 (F008, pins: one wgpu 30.0.2) and a decoder move into meow-net; gate ok, pushed |
