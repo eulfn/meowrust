@@ -20,8 +20,10 @@ R7. `scripts/gate.sh` runs, in order: `cargo fmt --all --check`, `cargo clippy -
 R8. On success `scripts/gate.sh` prints one line per step and exactly one final line
     `GATE ok tests=<passed>/<total> perf=<ok|skipped|regressed>`, then exits 0.
 R9. `scripts/gate.sh -p <crate>` applies the three checks to that crate only.
-R10. `scripts/gate.sh --perf` runs `scripts/bench.sh` after the tests and exits 1 when any metric is more than
-     10% worse than `bench/baseline.json`; without `--perf` the summary line says `perf=skipped`.
+R10. `scripts/gate.sh --perf` runs `scripts/bench.sh` after the tests and exits 1 when any metric is worse than
+     `bench/baseline.json` by more than 10%, plus 1 ms of absolute slack on `wall_ms` (a 1-2 ms stage swings
+     10-25% run to run on this laptop, which is noise, not a regression; `peak_kib` is stable, so it keeps the
+     plain 10%). Without `--perf` the summary line says `perf=skipped`.
 R11. `scripts/gate.sh` fails loudly: a failing test in the workspace makes it exit non-zero, and a missing
      workspace manifest makes it exit 2 unless `--bootstrap` is passed.
 R12. `scripts/tests/workflow_selftest.sh` proves R7–R11 in temporary directories: a passing crate exits 0, a

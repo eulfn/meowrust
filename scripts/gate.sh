@@ -115,41 +115,7 @@ if [ "$PERF" = 1 ]; then
   fi
   if [ -f "$ROOT/bench/baseline.json" ]; then
     set +e
-    python3 - "$ROOT/bench/baseline.json" "$TMP/bench.log" <<'PY'
-import json
-import sys
-
-entries = json.load(open(sys.argv[1], encoding="utf-8"))["entries"]
-current = {}
-for line in open(sys.argv[2], encoding="utf-8"):
-    fields = dict(part.split("=", 1) for part in line.split() if "=" in part)
-    if {"stage", "page", "wall_ms", "peak_kib"} <= fields.keys():
-        current[f"{fields['stage']}/{fields['page']}"] = {
-            "wall_ms": float(fields["wall_ms"]),
-            "peak_kib": float(fields["peak_kib"]),
-        }
-
-bad = False
-for key in sorted(entries):
-    before = entries[key]
-    if key not in current:
-        # A stage that stopped being measured is a lost claim, not a pass.
-        print(f"stage missing: {key}")
-        bad = True
-        continue
-    after = current[key]
-    for metric in ("wall_ms", "peak_kib"):
-        old = float(before[metric])
-        new = after[metric]
-        if old <= 0:
-            if new > 0:
-                print(f"PERF regressed {key} {metric} 0 -> {new:g}")
-                bad = True
-        elif new > old * 1.10:
-            print(f"PERF regressed {key} {metric} {old:g} -> {new:g} ({new / old * 100 - 100:+.1f}%)")
-            bad = True
-sys.exit(1 if bad else 0)
-PY
+    python3 "$SCRIPT_DIR/perf_compare.py" "$ROOT/bench/baseline.json" "$TMP/bench.log"
     perf_rc=$?
     set -e
     if [ "$perf_rc" -ne 0 ]; then

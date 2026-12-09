@@ -190,7 +190,7 @@ else
   bad "real project bench.sh: $problem; output: $(cat "$OUT")"
 fi
 
-# 9: --perf with a baseline, end to end, on a throwaway tree (proves R10's regression branch).
+# --perf with a baseline, end to end, on a throwaway tree (proves R10's regression branch).
 PERF_DIR=$TMP/perf
 mkdir -p "$PERF_DIR/crates/meow-net" "$PERF_DIR/crates/meow-cli" "$PERF_DIR/src" "$PERF_DIR/bench/pages"
 cp "$PROJ"/bench/pages/*.html "$PERF_DIR/bench/pages/"
@@ -232,7 +232,7 @@ with open(sys.argv[1], "w", encoding="utf-8") as fh:
 PY
 }
 
-# 10: a crate dir without the bench example is reported absent, never timed as parse.
+# A crate dir without the bench example is reported absent, never timed as parse.
 if (cd "$PERF_DIR" && CARGO_TARGET_DIR=$TARGET_DIR bash "$BENCH") >"$OUT" 2>&1; then rc=0; else rc=$?; fi
 parse_lines=$(grep -cE '^stage=parse page=(small|medium|large) wall_ms=[0-9.]+ peak_kib=[0-9]+$' "$OUT" || true)
 if [ "$rc" -eq 0 ] && grep -qx 'stage=fetch status=absent' "$OUT" && [ "$parse_lines" -eq 3 ]; then
@@ -241,12 +241,24 @@ else
   bad "missing fetch example: exit $rc, $parse_lines parse lines, output: $(cat "$OUT")"
 fi
 
+# An impossible baseline must still be caught; peak_kib is asserted because wall_ms 0.01 vs a ~1 ms
+# current run lands inside the 1 ms slack window (that window is what the rule checks below cover).
 write_baseline 0.01 1
 if run_gate "$PERF_DIR" --perf; then rc=0; else rc=$?; fi
-if [ "$rc" -eq 1 ] && grep -q '^PERF regressed parse/small wall_ms' "$OUT" && grep -qx 'GATE fail tests=0/0 perf=regressed' "$OUT"; then
+if [ "$rc" -eq 1 ] && grep -q '^PERF regressed parse/small peak_kib' "$OUT" && grep -qx 'GATE fail tests=0/0 perf=regressed' "$OUT"; then
   ok "--perf against an impossible baseline: exit 1, regression named, perf=regressed"
 else
   bad "--perf regression: exit $rc, output: $(cat "$OUT")"
+fi
+
+# wall_ms still fails the gate end to end: a zero wall_ms baseline makes any measured value a
+# regression through the unchanged old <= 0 branch, so this proves the wiring without the noise.
+write_baseline 0 10000000
+if run_gate "$PERF_DIR" --perf; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 1 ] && grep -q '^PERF regressed parse/small wall_ms 0 -> ' "$OUT" && grep -qx 'GATE fail tests=0/0 perf=regressed' "$OUT"; then
+  ok "--perf with a zero wall_ms baseline: exit 1 and a wall_ms regression named"
+else
+  bad "--perf zero wall_ms baseline: exit $rc, output: $(cat "$OUT")"
 fi
 
 write_baseline 100000 10000000 parse/giant
@@ -263,6 +275,45 @@ if [ "$rc" -eq 0 ] && grep -qx 'GATE ok tests=0/0 perf=ok' "$OUT"; then
   ok "--perf within tolerance: exit 0 and perf=ok"
 else
   bad "--perf within tolerance: exit $rc, output: $(cat "$OUT")"
+fi
+
+# The wall_ms slack rule (R10), fed the exact numbers from the brief. Driving these through a
+# real bench would put them on the very noise the slack exists to absorb, so they call the comparison
+# gate.sh calls, with fixed inputs.
+perf_rule() { # perf_rule <old wall_ms> <old peak_kib> <new wall_ms> <new peak_kib>
+  local dir=$TMP/rule
+  mkdir -p "$dir"
+  cat >"$dir/baseline.json" <<EOF
+{
+  "version": 1,
+  "recorded_at": "2026-12-09T00:00:00Z",
+  "entries": {"parse/small": {"wall_ms": $1, "peak_kib": $2}}
+}
+EOF
+  printf 'stage=parse page=small wall_ms=%s peak_kib=%s\n' "$3" "$4" >"$dir/bench.log"
+  python3 "$SCRIPTS/perf_compare.py" "$dir/baseline.json" "$dir/bench.log"
+}
+
+if perf_rule 1.0 1000 1.9 1000 >"$OUT" 2>&1; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 0 ] && [ ! -s "$OUT" ]; then
+  ok "wall_ms 1.0 -> 1.9 ms is inside the 1 ms slack: no regression"
+else
+  bad "wall_ms slack: exit $rc, output: $(cat "$OUT")"
+fi
+
+if perf_rule 1.0 1000 5.0 1000 >"$OUT" 2>&1; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 1 ] && grep -qx 'PERF regressed parse/small wall_ms 1 -> 5 (+400.0%)' "$OUT"; then
+  ok "wall_ms 1.0 -> 5.0 ms still regresses through the slack"
+else
+  bad "wall_ms regression through slack: exit $rc, output: $(cat "$OUT")"
+fi
+
+if perf_rule 1000 1000 1000 1110 >"$OUT" 2>&1; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 1 ] && grep -qx 'PERF regressed parse/small peak_kib 1000 -> 1110 (+11.0%)' "$OUT" \
+  && ! grep -q 'wall_ms' "$OUT"; then
+  ok "peak_kib 1000 -> 1110 KiB still regresses: the slack is wall_ms only"
+else
+  bad "peak_kib regression: exit $rc, output: $(cat "$OUT")"
 fi
 
 if [ "$failed" -ne 0 ]; then
