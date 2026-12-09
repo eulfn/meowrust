@@ -69,3 +69,18 @@ them).
 Why: reading a real implementation is the fastest way to get parsing/layout right; keeping it out of the
 tree keeps the repository ours.
 Date: 2026-12-09.
+
+## D9: Decode with `encoding_rs` 0.8.44 before html5ever sees the bytes
+Alternatives rejected: html5ever's own tokenizer emitting `EncodingIndicator` (the public `Parser` discards it,
+so it would mean a lossy first pass, a re-decode and a second parse); `chardetng` statistical detection
+(contradicts R22's deterministic order); leaving it broken until M2 (a `windows-1252` page is not an edge case
+on the web).
+Why: html5ever 0.40.1 has no byte entry point except `from_utf8`, which is lossy by design, and its
+`extract_a_character_encoding_from_a_meta_element` is `pub(crate)`. `encoding_rs` is the crate the Encoding
+Standard is written from: BOM via `for_bom`, label lookup via `for_label` (unknown label -> `None`), decode via
+`decode` with U+FFFD on malformed input. Order: BOM, then a prescan of the first 1024 bytes for `<meta
+charset>`/`http-equiv=content-type`, else UTF-8. Full evidence: docs/findings/002-encoding.md.
+Version 0.8.44, released 2026-10-30, licence `(Apache-2.0 OR MIT) AND BSD-3-Clause`, MSRV 1.88 — so the
+project's effective MSRV rises from 1.85 to 1.88. Adds 4 crates (`encoding_rs`, `core_detect`,
+`multiversion_no_op`, `simdutf8`); no C dependency and `simd-accel` stays off.
+Date: 2026-12-09.

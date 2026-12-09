@@ -17,7 +17,7 @@ Order: T1 and T2 are independent. T3 must finish before T4 because `meow-cli` pa
 - [x] T6 review the M0 tree and the gate/bench tooling against every requirement | role: reviewer | reqs: R1,R2,R3,R4,R5,R6,R7,R8,R9,R10,R11,R12,R13,R14,R15,R17,R19,R20 | skills: requesting-code-review | check: `scripts/gate.sh`
 - [x] T9 perf judgement: judge peak_kib only and keep wall_ms as history; --perf without a baseline fails | role: developer | files: scripts/** | reqs: R10 | skills: shell-script-patterns,anti-slop-coding | check: `bash scripts/tests/workflow_selftest.sh`
 - [x] T10 net timeouts: connect and overall timeouts, proven against a silent socket | role: developer | files: crates/meow-net/** | reqs: R21,R19 | skills: anti-slop-coding | check: `scripts/gate.sh -p meow-net`
-- [ ] T11 research: how to decode a page by its declared encoding | role: researcher | reqs: R17,R22 | skills: grounded-citations,release-stability-research | check: `cargo info encoding_rs && cargo info html5ever`
+- [x] T11 research: how to decode a page by its declared encoding | role: researcher | reqs: R17,R22 | skills: grounded-citations,release-stability-research | check: `cargo info encoding_rs && cargo info html5ever`
 - [ ] T12 charset decoding in meow-cli: BOM and meta charset, windows-1252 text prints correctly | role: developer | files: crates/meow-cli/**, Cargo.toml, Cargo.lock | reqs: R22 | skills: anti-slop-coding | check: `scripts/gate.sh -p meow-cli`
 - [ ] T13 re-review the fixed M0 tree | role: reviewer | reqs: R1,R2,R3,R4,R5,R6,R7,R8,R9,R10,R11,R12,R13,R14,R15,R16,R17,R18,R19,R20,R21,R22 | skills: requesting-code-review | check: `scripts/gate.sh`
 
