@@ -4,7 +4,7 @@ The single file a reviewing Claude (or anyone arriving cold) reads first. It say
 was done last, what is next, and how to give feedback. Only the Claude orchestrator edits it; Hermes and
 reviewers do not (one writer per file). Paths are relative to the repo root. Times are UTC.
 
-Last updated: 2026-12-09T16:50Z by the orchestrator.
+Last updated: 2026-12-09T17:02Z by the orchestrator.
 
 ## Project
 meowrust: a web browser in Rust, built on existing engine crates. Goal: a fully functional browser.
@@ -26,7 +26,7 @@ docs/REQUIREMENTS.md (R1–R25 so far) and AGENTS.md (the working agreement).
   re-checked by the orchestrator on 2026-12-09 after PR #1 merged.
 - **M1 (research + architecture): in progress** on branch `m1/stack-decision`, started 2026-12-09T16:20Z.
   Commit `5cba33c` holds the M1 requirements (R23–R25) and the plan (tasks T14–T21 in
-  docs/IMPLEMENTATION_PLAN.md). No task has run yet. Hermes is orienting.
+  docs/IMPLEMENTATION_PLAN.md). Done and gate-checked by the orchestrator: T14 (fetch body cap, 32 MiB, R23), T15 (Blitz facts, F003), T16 (assembled-stack facts, F004), T17 (JavaScript engine options, F005). Running: T18 (conformance research). Next: T19 Blitz spike, T20 architecture decision, T21 review.
 - Branch `m1/stack-decision` was merged into `main` (`e755c5f`, pushed) at the owner's request. Work continues on `main`.
 
 ## M1 in one paragraph
@@ -65,3 +65,4 @@ the spike fails to build or render on the target machine (Intel Iris Xe, Wayland
 | 2026-12-09 16:30 | Hermes committed the M1 plan to `main`; orchestrator moved it to `m1/stack-decision` and reset local `main` to `origin/main` |
 | 2026-12-09 16:35 | This file created |
 | 2026-12-09 16:50 | Owner authorised merge/push to `main`; `m1/stack-decision` merged (`e755c5f`), gate `GATE ok tests=54/54` |
+| 2026-12-09 17:02 | T14, T15, T16, T17 committed by Hermes; orchestrator ran `scripts/gate.sh`: `GATE ok tests=56/56`, offline suite passes; `MAX_BODY_BYTES` = 32 MiB (R23: 16-64); `cargo info blitz-dom` matches F003 |
