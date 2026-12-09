@@ -78,7 +78,8 @@ on the web).
 Why: html5ever 0.40.1 has no byte entry point except `from_utf8`, which is lossy by design, and its
 `extract_a_character_encoding_from_a_meta_element` is `pub(crate)`. `encoding_rs` is the crate the Encoding
 Standard is written from: BOM via `for_bom`, label lookup via `for_label` (unknown label -> `None`), decode via
-`decode` with U+FFFD on malformed input. Order: BOM, then a prescan of the first 1024 bytes for `<meta
+`decode` with U+FFFD on malformed input. Order: BOM, then the HTTP `Content-Type` charset (added after M0, read
+with ureq's `Body::charset()`), then a prescan of the first 1024 bytes for `<meta
 charset>`/`http-equiv=content-type`, else UTF-8. Full evidence: docs/findings/002-encoding.md.
 Version 0.8.44, released 2026-10-30, licence `(Apache-2.0 OR MIT) AND BSD-3-Clause`, MSRV 1.88 — so the
 project's effective MSRV rises from 1.85 to 1.88. Adds 5 crates to the lock (`encoding_rs`, `core_detect`,

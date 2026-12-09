@@ -27,18 +27,29 @@ fn agent() -> &'static ureq::Agent {
     })
 }
 
+/// What [`load`] read: the bytes, plus the `charset` label of a response's `Content-Type` header,
+/// which outranks a `<meta>` declaration when decoding. A file has no such label.
+#[derive(Debug)]
+pub struct Loaded {
+    pub bytes: Vec<u8>,
+    pub charset: Option<String>,
+}
+
 /// Fetches `http://`/`https://` targets and reads anything else from disk.
-pub fn load(target: &str) -> Result<Vec<u8>, NetError> {
+pub fn load(target: &str) -> Result<Loaded, NetError> {
     if is_url(target) {
-        fetch(target)
+        get(agent(), target)
     } else {
-        read_file(target)
+        read_file(target).map(|bytes| Loaded {
+            bytes,
+            charset: None,
+        })
     }
 }
 
 /// GETs `url` and returns the response body, erroring on any non-2xx status.
 pub fn fetch(url: &str) -> Result<Vec<u8>, NetError> {
-    get(agent(), url)
+    get(agent(), url).map(|loaded| loaded.bytes)
 }
 
 /// Like [`fetch`] but with the connect and overall timeouts both set to `timeout`, so a test can
@@ -50,10 +61,10 @@ pub fn fetch_with_timeout(url: &str, timeout: Duration) -> Result<Vec<u8>, NetEr
             .timeout_global(Some(timeout))
             .build(),
     );
-    get(&agent, url)
+    get(&agent, url).map(|loaded| loaded.bytes)
 }
 
-fn get(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, NetError> {
+fn get(agent: &ureq::Agent, url: &str) -> Result<Loaded, NetError> {
     let resp = agent.get(url).call().map_err(|err| match err {
         ureq::Error::StatusCode(status) => NetError::Status {
             url: url.to_owned(),
@@ -75,10 +86,15 @@ fn get(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, NetError> {
     }
 
     let mut body = resp.into_body();
-    body.read_to_vec().map_err(|source| NetError::Transport {
+    // ureq keeps any quotes around the label (`charset="utf-8"`); encoding_rs would reject them.
+    let charset = body
+        .charset()
+        .map(|label| label.trim_matches(['"', '\'']).to_owned());
+    let bytes = body.read_to_vec().map_err(|source| NetError::Transport {
         url: url.to_owned(),
         source,
-    })
+    })?;
+    Ok(Loaded { bytes, charset })
 }
 
 /// Reads `path` whole. The error names the path.

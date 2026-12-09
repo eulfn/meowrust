@@ -19,15 +19,20 @@ mod encoding;
 /// element — carry one level of indent. Comments and processing instructions are skipped.
 pub fn tree(bytes: &[u8]) -> (String, Option<String>) {
     let mut out = Vec::new();
-    let title = dump(bytes, &mut out).expect("writing to a Vec cannot fail");
+    let title = dump(bytes, None, &mut out).expect("writing to a Vec cannot fail");
     let out = String::from_utf8(out).expect("the tree is built from str, so it is UTF-8");
     (out, title)
 }
 
-/// [`tree`], streamed into `out`. The printed tree grows with the square of the nesting depth (two
+/// [`tree`], streamed into `out`, with `charset` the label from the HTTP `Content-Type` header (it
+/// outranks a `<meta>`; `None` for a file). The printed tree grows with the square of the nesting depth (two
 /// spaces per level per line), so a small but deeply nested page must not be buffered whole.
-pub fn dump(bytes: &[u8], out: &mut impl Write) -> io::Result<Option<String>> {
-    let (text, _) = encoding::decode(bytes);
+pub fn dump(
+    bytes: &[u8],
+    charset: Option<&str>,
+    out: &mut impl Write,
+) -> io::Result<Option<String>> {
+    let (text, _) = encoding::decode(bytes, charset);
     let dom = parse_document(RcDom::default(), ParseOpts::default()).one(text);
 
     render(&dom.document, out)?;
@@ -223,7 +228,7 @@ mod tests {
         // The title sits at the bottom so the title search walks the whole depth too.
         let mut page = b"<span>".repeat(100_000);
         page.extend_from_slice(b"<title>deep</title>");
-        let title = super::dump(&page, &mut std::io::sink()).unwrap();
+        let title = super::dump(&page, None, &mut std::io::sink()).unwrap();
         assert_eq!(title.as_deref(), Some("deep"));
     }
 

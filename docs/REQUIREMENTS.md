@@ -55,6 +55,7 @@ R20. M0 exit: `scripts/gate.sh` exits 0 on the M0 tree and the first `bench/base
 R21. Every fetch has a connect timeout and an overall timeout (defaults: 10 s to connect, 30 s total). A
      server that accepts the connection and never answers makes `meow dump` print an error naming the URL and
      exit 1 within the timeout, instead of hanging. A test proves it with a silent loopback socket.
-R22. Text is decoded with the document's own encoding: a byte order mark wins, otherwise a `<meta charset=...>`
+R22. Text is decoded with the document's own encoding: a byte order mark wins, otherwise the `charset` of an
+     HTTP response's `Content-Type` header, otherwise a `<meta charset=...>`
      (or `<meta http-equiv="content-type">`) in the first 1024 bytes decides, otherwise UTF-8. A
      `windows-1252` page containing the bytes for `café` prints `café`, and a UTF-16 BOM is honoured.

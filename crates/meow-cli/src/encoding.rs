@@ -1,8 +1,8 @@
 //! Picks the document's encoding (R22) and decodes the bytes before html5ever, which only accepts
 //! already-decoded text.
 //!
-//! The order is the Encoding Standard's: a BOM wins, then a `<meta>` declaration in the first 1024
-//! bytes, then UTF-8.
+//! The order is the Encoding Standard's: a BOM wins, then the transport layer's label (the HTTP
+//! `Content-Type` charset), then a `<meta>` declaration in the first 1024 bytes, then UTF-8.
 
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252, X_USER_DEFINED};
 
@@ -10,10 +10,12 @@ use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252, X_USER_DEFI
 const PRESCAN_LIMIT: usize = 1024;
 
 /// Decodes `bytes` with the document's declared encoding and returns the text and the name of the
-/// encoding actually used. Malformed input becomes U+FFFD, the same policy html5ever applies.
-pub(crate) fn decode(bytes: &[u8]) -> (String, &'static str) {
+/// encoding actually used. `transport` is the label the server sent, if any; an unknown one is
+/// ignored. Malformed input becomes U+FFFD, the same policy html5ever applies.
+pub(crate) fn decode(bytes: &[u8], transport: Option<&str>) -> (String, &'static str) {
     let encoding = Encoding::for_bom(bytes)
         .map(|(encoding, _)| encoding)
+        .or_else(|| transport.and_then(|label| Encoding::for_label(label.as_bytes())))
         .or_else(|| prescan(bytes))
         .unwrap_or(UTF_8);
     let (text, used, _) = encoding.decode(bytes);
@@ -258,7 +260,36 @@ fn rewrite(encoding: &'static Encoding) -> &'static Encoding {
 
 #[cfg(test)]
 mod tests {
-    use super::decode;
+    /// A file, or a response without a charset: no transport label.
+    fn decode(bytes: &[u8]) -> (String, &'static str) {
+        super::decode(bytes, None)
+    }
+
+    #[test]
+    fn a_transport_label_decides_when_there_is_no_bom() {
+        let (text, used) = super::decode(b"<p>caf\xE9</p>", Some("windows-1252"));
+        assert_eq!(used, "windows-1252");
+        assert!(text.contains("café"), "text: {text}");
+    }
+
+    #[test]
+    fn a_transport_label_wins_over_a_disagreeing_meta() {
+        let page = b"<meta charset=\"utf-8\"><p>caf\xE9</p>";
+        assert_eq!(super::decode(page, Some("windows-1252")).1, "windows-1252");
+    }
+
+    #[test]
+    fn a_bom_wins_over_a_disagreeing_transport_label() {
+        let (text, used) = super::decode(b"\xEF\xBB\xBFcaf\xC3\xA9", Some("windows-1252"));
+        assert_eq!(used, "UTF-8");
+        assert!(text.contains("café"), "text: {text}");
+    }
+
+    #[test]
+    fn an_unknown_transport_label_falls_back_to_the_meta() {
+        let page = b"<meta charset=\"windows-1252\"><p>caf\xE9</p>";
+        assert_eq!(super::decode(page, Some("frobnicate")).1, "windows-1252");
+    }
 
     #[test]
     fn a_meta_charset_decodes_windows_1252() {

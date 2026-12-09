@@ -9,8 +9,8 @@ fn main() -> ExitCode {
     };
 
     match meow_net::load(&target) {
-        Ok(bytes) => {
-            println!("bytes={}", bytes.len());
+        Ok(loaded) => {
+            println!("bytes={}", loaded.bytes.len());
             ExitCode::SUCCESS
         }
         Err(err) => {

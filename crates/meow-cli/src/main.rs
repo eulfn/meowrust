@@ -17,8 +17,8 @@ fn main() -> ExitCode {
 }
 
 fn dump(target: &str) -> ExitCode {
-    let bytes = match meow_net::load(target) {
-        Ok(bytes) => bytes,
+    let loaded = match meow_net::load(target) {
+        Ok(loaded) => loaded,
         Err(error) => {
             eprintln!("meow: {error}");
             return ExitCode::from(1);
@@ -26,7 +26,7 @@ fn dump(target: &str) -> ExitCode {
     };
 
     let mut out = BufWriter::new(io::stdout().lock());
-    let written = meow_cli::dump(&bytes, &mut out)
+    let written = meow_cli::dump(&loaded.bytes, loaded.charset.as_deref(), &mut out)
         .and_then(|title| {
             let title = title
                 .as_deref()
