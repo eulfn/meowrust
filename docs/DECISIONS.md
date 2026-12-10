@@ -2261,3 +2261,30 @@ Not covered: at most 16 tabs are restored (`session::MAX_TABS`) though all are s
 more opens the first 16; a saved URL is fetched synchronously before the window, so a dead network can
 delay startup by the per-request timeout for each saved tab; and the active tab is not saved, so
 restoring always makes the first saved tab active. Date: 2026-12-11.
+
+## D87: one note per upstream bug we carry — a reproduction, the numbers, our workaround and an issue text — and nothing filed
+
+Alternatives rejected: filing the issues (the owner's order is not to, and an upstream tracker is not the
+place to dump five drafts at once); one combined note (each has its own version, reproduction and issue
+text, and a fix for one should not edit another); leaving it in `docs/KNOWN_ISSUES.md` (that file is a
+live status list, with no room for a reproduction or a ready-to-paste body).
+
+Why: the workarounds were spread across decisions, findings and KNOWN_ISSUES, so when a dependency is
+bumped nobody can answer "is this still needed?" without re-deriving the bug. Five qualify today:
+fontique's fallback cache (D26/F009), Blitz's stack overflow on deep markup (D64/D74), blitz-html's 812
+html5lib failures (D28/D31), html5ever's quadratic tree builder (upstream #811 unreleased, #812 open) and
+ureq's `Body::charset()` (upstream #1250); the last two are the ones marked "upstream" in KNOWN_ISSUES.
+
+How: `docs/upstream/<project>-<topic>.md`, one per bug, each with Minimal reproduction, Expected vs
+actual, the version, our patch/workaround and Ready-to-file issue (a title and a body).
+`docs/upstream/README.md` indexes them with project, version and status and records the rules: numbers
+come from a decision, a finding or a gate line, and a note is updated when a dependency bump drops its
+workaround. No issue was filed.
+
+Covered: the five notes exist and are indexed; every version is from `Cargo.lock` (fontique 0.14.0,
+blitz-dom/blitz-html 0.3.0-beta.7, html5ever 0.40.1, ureq 3.6.0) and the numbers are from D26/F009, D64,
+D31's cause table, D28 and KNOWN_ISSUES.
+
+Not covered: the notes are prose, not a test, so nothing checks a claim when a dependency moves (the
+README's convention is the only guard); and problems of our own (the script-built deep DOM, `meow dump`'s
+direct html5ever path) stay in KNOWN_ISSUES rather than here. Date: 2026-12-11.
