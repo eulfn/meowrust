@@ -425,8 +425,8 @@ struct Shell {
     /// The colour scheme this run shows (D67): detected from the desktop at startup, flipped by
     /// Ctrl+Shift+D, written onto every document's viewport so `prefers-color-scheme` follows it.
     scheme: ColorScheme,
-    /// The next shown page is an address the user typed into the entry (T4): its history record is the
-    /// one kind Enter may complete to. Consumed by the next [`Shell::show`], whatever it loads.
+    /// Set by Enter in the address entry (T4) for the one `apply_next` that follows it, which moves the mark
+    /// into the load it starts (`Pending::typed`) or the page it shows. It is never left set between events.
     typed: bool,
 }
 
@@ -436,6 +436,14 @@ struct Pending {
     loading: Loading,
     /// `None` for the window's active tab; `Some(nav)` for a tab opened in the background.
     new_tab: Option<Navigator>,
+    /// The load answers an address the user typed (T4, U1): its landing is recorded as typed, and a page's
+    /// own navigation cannot supersede it. It is dropped with the load, so Esc or a newer load clears it.
+    typed: bool,
+}
+
+/// A page's own navigation (a meta refresh, a script) is not allowed to cancel a load the user typed (U1).
+fn page_may_navigate(typed_load_pending: bool) -> bool {
+    !typed_load_pending
 }
 
 /// The saved session's tabs, fetched on a worker after the window opened (batch-6 T3). Each page is
@@ -484,14 +492,13 @@ impl Shell {
 
     /// Swap the window's document for `page` and show its URL in the title. Successful web pages
     /// are visits; the two generated internal pages are not.
-    fn show(&mut self, window_id: WindowId, page: Page) {
+    fn show(&mut self, window_id: WindowId, page: Page, typed: bool) {
         // A page that is shown supersedes any request still in flight (D94).
         self.stop_pending();
         let doc = self.make_doc(&page);
         let label = page_label(&doc, &page.url);
         // T4: only an address the user typed is recorded as such; everything else — a link, a script,
         // a redirect, a meta refresh, a restored tab — is a page's record, which Enter will not take.
-        let typed = std::mem::take(&mut self.typed);
         if !page.failed && !page.url.starts_with("meow://") {
             if typed {
                 self.store.record_typed(&page.url, &label);
@@ -575,9 +582,10 @@ impl Shell {
 
     /// Show a page that needed no network, or start a GET/POST on its own thread (D94).
     fn apply_next(&mut self, window_id: WindowId, next: Next) {
+        let typed = std::mem::take(&mut self.typed);
         match next {
-            Next::Page(page) => self.show(window_id, page),
-            Next::Load(load) => self.start_load(window_id, load, None),
+            Next::Page(page) => self.show(window_id, page, typed),
+            Next::Load(load) => self.start_load(window_id, load, None, typed),
         }
     }
 
@@ -588,6 +596,7 @@ impl Shell {
         window_id: WindowId,
         load: meow_shell::nav::Load,
         new_tab: Option<Navigator>,
+        typed: bool,
     ) {
         self.stop_pending();
         let proxy = self.proxy.clone();
@@ -602,6 +611,7 @@ impl Shell {
         self.pending = Some(Pending {
             loading: pending,
             new_tab,
+            typed,
         });
     }
 
@@ -633,9 +643,14 @@ impl Shell {
             }
             None => {
                 let page = self.tabs.tab_mut().nav.land(done);
-                self.show(window_id, page);
+                self.show(window_id, page, pending.typed);
             }
         }
+    }
+
+    /// True while a load the user typed is in flight (U1).
+    fn typed_load_pending(&self) -> bool {
+        self.pending.as_ref().is_some_and(|pending| pending.typed)
     }
 
     /// Abandon the request in flight, if any (Esc, a tab change, or a page that supersedes it).
@@ -692,6 +707,9 @@ impl Shell {
     /// Open the next saved tab that has landed (batch-6 T3): the first one takes the start page's place
     /// in the active tab, the rest open behind it. A tab that cannot be loaded is skipped, as before.
     fn poll_restore(&mut self, window_id: WindowId) {
+        if self.typed_load_pending() {
+            return;
+        }
         let Some(restoring) = self.restoring.as_mut() else {
             return;
         };
@@ -721,7 +739,7 @@ impl Shell {
         // one is a tab of its own, and that tab's history starts at the URL it shows.
         if self.tabs.tab().nav.current().is_none() {
             self.tabs.tab_mut().nav.start(&page.url);
-            self.show(window_id, page);
+            self.show(window_id, page, false);
         } else {
             let mut nav = self.tabs.tab().nav.sibling();
             nav.start(&page.url);
@@ -813,7 +831,7 @@ impl Shell {
                 // title) did not, so `refresh_title` is not reached here (T3).
                 self.session.save(&self.session_urls());
             }
-            Next::Load(load) => self.start_load(window_id, load, Some(nav)),
+            Next::Load(load) => self.start_load(window_id, load, Some(nav), false),
         }
     }
 
@@ -1137,7 +1155,7 @@ impl Shell {
                 Activation::Link(url) => {
                     // Enter on a focused link is the user's own navigation, so it may download.
                     let page = self.tabs.tab_mut().nav.go(url, Download::Allow);
-                    self.show(window_id, page);
+                    self.show(window_id, page, false);
                     return true;
                 }
                 Activation::Clicked => return true,
@@ -1218,6 +1236,11 @@ impl ApplicationHandler for Shell {
             // D81: a certificate page's two controls are the shell's own actions, and they act only
             // while that page is the document on screen. Anything else — including a page's own link
             // to the same address — is an ordinary navigation.
+            // U1: a script's navigation (the one marked `Refuse`) does not cancel a load the user typed.
+            if request.download == Download::Refuse && !page_may_navigate(self.typed_load_pending())
+            {
+                return self.inner.proxy_wake_up(event_loop);
+            }
             let showing = self.showing_certificate();
             if let Some(control) = certificate_click(&request.url, showing.as_ref()) {
                 let next = match control {
@@ -1373,6 +1396,8 @@ impl ApplicationHandler for Shell {
         // the navigator's refresh path and may not save what it lands on (S11/B2).
         if let Some((due, _)) = &self.refresh
             && *due <= std::time::Instant::now()
+            // U1: checked before the take, so a refresh held back by a typed load stays queued.
+            && page_may_navigate(self.typed_load_pending())
             && let Some((_, url)) = self.refresh.take()
             && let Some(window_id) = self.inner.windows.keys().next().copied()
         {
@@ -1463,7 +1488,13 @@ fn swap_doc(
 
 #[cfg(test)]
 mod tests {
-    use super::{check_adapter, frames_shortfall, parse_args};
+    use super::{check_adapter, frames_shortfall, page_may_navigate, parse_args};
+
+    #[test]
+    fn a_page_navigation_waits_while_a_typed_load_is_pending() {
+        assert!(!page_may_navigate(true));
+        assert!(page_may_navigate(false));
+    }
 
     fn parse(args: &[&str]) -> Option<(Option<String>, Option<u32>)> {
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();

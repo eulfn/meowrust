@@ -25,7 +25,7 @@
 //! `<tr>` the parser inserts around it, and a `<tr>` pushes its `<tbody>` (R3). Nothing inside `<script>`,
 //! `<style>`, `<textarea>`, `<title>`, `<xmp>`, `<iframe>`, `<noembed>`, `<noframes>` or `<plaintext>` is
 //! counted (there it is text, not an element). It over-counts where the parser implies or reparents
-//! (`<p><p><p>` counts 3 and builds a flat tree), in a cell outside any table, and where foreign content
+//! (a `<p>` inside a `<span>` inside a `<p>` counts both, and the parser keeps only one open), in a cell outside any table, and where foreign content
 //! honours `/>`, which is the safe direction. A script that builds a deep DOM is a different path and not
 //! covered here (`KNOWN_ISSUES`).
 //!
@@ -289,6 +289,30 @@ impl<'a> Open<'a> {
 /// stack, so their own end tags close them and a `<td>` after `</td>` finds the row already open. Outside a
 /// table a cell is left at one level, the same over-count every stray tag gets.
 fn push_start<'a>(open: &mut Open<'a>, name: &'a [u8]) {
+    // U3: the end tags the parser implies for siblings. These start tags close the innermost element of
+    // the same family (a `p` in button scope, an open `li`, `option`, `dt`/`dd`), and the element is the
+    // innermost one, so this is a pop and never a walk. Without it `<p>x` repeated 9 000 times scans as
+    // 9 000 levels deep and an ordinary long page is refused.
+    if named(&["li", "dt", "dd"], name) && open.top_is(&["p"]) {
+        open.pop();
+    }
+    let family: &[&str] = if named(&["p"], name) {
+        &["p"]
+    } else if named(&["li"], name) {
+        &["li"]
+    } else if named(&["dt", "dd"], name) {
+        &["dt", "dd"]
+    } else if named(&["option", "optgroup"], name) {
+        &["option"]
+    } else {
+        &[]
+    };
+    if open.top_is(family) {
+        open.pop();
+    }
+    if named(&["optgroup"], name) && open.top_is(&["optgroup"]) {
+        open.pop();
+    }
     if open.tables.is_empty() {
         open.push(name);
         return;
@@ -571,6 +595,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unclosed_siblings_the_parser_closes_are_one_level() {
+        for (wrap, item) in [
+            ("", "<p>x"),
+            ("<ul>", "<li>x"),
+            ("<ul>", "<li><p>x"),
+            ("<select>", "<option>x"),
+            ("<select>", "<optgroup><option>x"),
+            ("<dl>", "<dt>x<dd>y"),
+        ] {
+            let html = format!("{wrap}{}", item.repeat(10_000));
+            let depth = nesting_depth(&html);
+            assert!(depth <= 4, "{item:?} x 10 000 scanned as depth {depth}");
+        }
+        // A `<p>` inside a different element still nests.
+        assert_eq!(nesting_depth("<p><b><p>"), 3);
+    }
+
+    #[test]
     fn the_scan_counts_nesting() {
         assert_eq!(nesting_depth(""), 0);
         assert_eq!(nesting_depth("plain text only"), 0);
@@ -678,7 +720,9 @@ mod tests {
         assert_eq!(nesting_depth(&"<div>".repeat(MAX_DEPTH)), MAX_DEPTH);
         assert_eq!(nesting_depth(&"<div>".repeat(MAX_DEPTH + 1)), MAX_DEPTH + 1);
         // Unclosed tags count, which is the over-estimate the module doc describes.
-        assert_eq!(nesting_depth("<p><p><p>"), 3);
+        assert_eq!(nesting_depth("<b><b><b>"), 3);
+        // U3: unclosed siblings are siblings, not nesting.
+        assert_eq!(nesting_depth("<p><p><p>"), 1);
     }
 
     #[test]

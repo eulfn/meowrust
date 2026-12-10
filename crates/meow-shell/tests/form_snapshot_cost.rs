@@ -2,15 +2,14 @@
 //! `datalists.contains` — a `Vec` search per named control — plus an ancestor walk per `form=` control.
 //!
 //! The review's own 50 000-input, 50 000-option page cannot be used here: this shell refuses it before
-//! the snapshot runs, because the depth scan counts each `<option>` as a level and 50 000 of them pass
-//! `MAX_DEPTH` (the scan reports "Page nests too deeply (limit 8192)" for a page whose real nesting is
-//! about four). The sizes below are the largest that parse: 8 000 controls and 8 000 datalist
-//! descendants, which is still 64 million comparisons on the unfixed code.
+//! the snapshot runs, because the depth scan then counted each `<option>` as a level (U3 since fixed: it
+//! closes an open `<option>` when the next starts). The sizes below stay as measured: 8 000 controls and
+//! 8 000 datalist descendants, which is still 64 million comparisons on the unfixed code.
 
 use std::time::{Duration, Instant};
 
 /// 30 000 named controls against 8 000 `<datalist>` descendants — 240 million comparisons on the
-/// unfixed code, and 8 000 is the most `<option>`s the depth scan lets through (they count as levels).
+/// unfixed code, with 8 000 `<option>`s as the datalist's descendants.
 /// Before the fix this took 1.0 s and after it 30 ms on the machine F011 names; the bound sits between
 /// the two with room on both sides.
 #[test]

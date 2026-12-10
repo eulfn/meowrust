@@ -2734,3 +2734,23 @@ per gate run, so breadth is what a longer `MEOW_FUZZ_CASES` run gives, not the g
 deep DOM is still outside the depth guard (`KNOWN_ISSUES`); and the no-root shape was found through the
 html5lib corpus rather than by the generator, which only ever builds documents with a root.
 Date: 2026-12-11.
+
+## D98: the typed mark travels with its load, and the depth scan models implied sibling end tags (U1, U3)
+
+Why: the batch 7 review's two blockers. U1: `Shell::typed` was a shell-wide flag, so a page's meta refresh or script
+navigation that cancelled the user's typed load landed with the mark and was recorded as typed (Enter could then
+complete to it); Esc left the flag set for whatever page came next. U3: the depth scan pushed every start tag, so
+`<p>x` (or `<li>`, `<option>`, `<dt>`/`<dd>`) repeated past 8 191 times was refused as "nests too deeply".
+
+How, U1: `Pending` carries `typed`, set by `start_load` from the `apply_next` that Enter's `Submit` feeds (`typed` is
+taken there, so it is never left set between events) and handed to `show` by `poll_load`; `stop_pending` drops it with
+the load. A page-made navigation (a due meta refresh, a `LinkNav` request marked `Download::Refuse` by a script, a restored
+tab landing) does nothing while a typed load is pending. A link click is indistinguishable from a script's only through
+that mark, so a script that does not use `location` is not covered. Not compiled or run here (no cargo on this machine):
+the logic is covered by `page_may_navigate`'s unit test only; the carrying itself is by construction.
+
+How, U3: `push_start` pops the innermost element first when the start tag closes it in the parser: `p` after `p`, `li`
+after `li`, `dt`/`dd` after either, `option`/`optgroup` after `option`, `optgroup` after `optgroup`, and `p` before
+`li`/`dt`/`dd`. Each is the top of the stack, so a pop, never a walk, and each is a close the parser performs, so the
+scan stays an upper bound. Not modelled: a `p` closed through other open elements (`<p><b><p>` stays 3).
+Date: 2026-12-11.
