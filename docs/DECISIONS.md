@@ -557,3 +557,20 @@ a `Vec` and asserts the printed bytes carry no raw `0x1b`. The `Vec<String>` ret
 unchanged: escaping belongs to the printing site, and the one caller (`meow-shell/tests/js_events.rs`,
 which asserts on the text) does not print it to a terminal.
 Date: 2026-12-10.
+
+## D31: conformance 1157 -> 1161: four runner faults fixed, the other 812 are in blitz-html/html5ever (M7)
+
+Why: the baseline lumped every failure under the first differing line, so it could not say which failures are ours. The runner
+now names a cause per case (`--causes`; `--show <id>` prints one case's input, expectation and result) and four causes turned out
+to be the runner's own: (1) `.dat` parsing dropped every trailing blank line, but html5lib keeps the blank line before `#errors` as a
+newline of the input (tests26.dat#10); (2) an `svg foreignObject` fragment context was lowercased to `foreignobject`, so it was
+no HTML integration point (foreign-fragment.dat#44); (3) attributes in a namespace print as `prefix name` (`xml lang`,
+`xlink href`) and the serializer printed the local name (webkit02.dat#23, #24); (4) attributes were sorted by the whole
+`name="value"` line instead of by displayed name (`a1` before `a`; no case changed, a unit test guards it).
+What stays, by cause: 682 doctype (blitz-html's `append_doctype_to_document` is a no-op and the rest of each tree matches), 81
+processing instructions (the sink makes comments of them), 26 tree differences (form pointer in templates, `<select>` and
+`selectedcontent` handling newer than html5ever 0.40, `<?xml` making blitz-html sniff an XHTML document, 4 `annotation-xml`
+integration-point cases), 14 that need scripting (`#script-on` or `scripted_*`; blitz-html fixes `scripting_enabled: false`), 9 tree
+differences that also lack the doctype (quirks mode: blitz-html forces `NoQuirks`, so `quirks01` and `search-element` cannot match).
+None of them can be fixed from `meow-conformance`; the doctype and quirks ones need blitz-html to keep the doctype and quirks mode.
+Date: 2026-12-10.
