@@ -1,10 +1,14 @@
 # meowrust
 
-A web browser in Rust, built on existing engine crates rather than new engine code. M0 is the smallest
-honest slice of that: fetch a target, parse it with html5ever, print the DOM tree and the `<title>`.
+A web browser in Rust, built on existing engine crates (Blitz for layout and painting, html5ever, QuickJS for
+scripts) rather than new engine code. It has a window, links, history, tabs, simple forms and basic JavaScript;
+`meow dump` prints a page's parsed tree without a window.
 
-Functionality and performance first; visual polish is not a goal. Status: **M0 pilot** — no CSS, no layout,
-no text shaping, no paint, no window, no JavaScript yet. The roadmap is docs/MILESTONES.md.
+**Using it: [docs/USER_GUIDE.md](docs/USER_GUIDE.md)** (build, keyboard shortcuts, what works, what does not, how
+to report a bug).
+
+Functionality and performance first; visual polish is not a goal. The roadmap is docs/MILESTONES.md and the open
+problems are in docs/KNOWN_ISSUES.md.
 
 ## Build, test, run
 
