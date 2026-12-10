@@ -277,6 +277,61 @@
   g.Event = Ev;
   g.performance = { now: () => n.now() };
 
+  // --- fetch: the request runs on a Rust thread and the promise settles when the event loop polls for
+  // it (`Js::poll_fetches`), so a page never blocks the UI on the network. Same origin only for now; a
+  // refusal is a rejected promise, like a network failure.
+  class Headers {
+    constructor(pairs) {
+      this._m = new Map();
+      for (let i = 0; i + 1 < pairs.length; i += 2) {
+        const k = String(pairs[i]).toLowerCase();
+        const v = String(pairs[i + 1]);
+        this._m.set(k, this._m.has(k) ? this._m.get(k) + ", " + v : v);
+      }
+    }
+    get(n) { const v = this._m.get(String(n).toLowerCase()); return v === undefined ? null : v; }
+    has(n) { return this._m.has(String(n).toLowerCase()); }
+    forEach(fn, self) { for (const [k, v] of this._m) fn.call(self, v, k, this); }
+    keys() { return Array.from(this._m.keys()); }
+    values() { return Array.from(this._m.values()); }
+    entries() { return Array.from(this._m.entries()); }
+  }
+  class Response {
+    constructor(status, headers, body) {
+      this.status = status;
+      this.ok = status >= 200 && status < 300;
+      this.headers = headers;
+      this._body = body;
+    }
+    text() {
+      if (this._body === null) return Promise.reject(new TypeError("body already used"));
+      const t = this._body;
+      this._body = null;
+      return Promise.resolve(t);
+    }
+    json() { return this.text().then((t) => JSON.parse(t)); }
+  }
+  const FETCHES = new Map();
+  let fetchSeq = 0;
+  g.Headers = Headers;
+  g.Response = Response;
+  g.fetch = (input, init) => {
+    const o = init || {};
+    const method = String(o.method == null ? "GET" : o.method).toUpperCase();
+    const pairs = [];
+    if (o.headers && typeof o.headers.forEach === "function") o.headers.forEach((v, k) => pairs.push(String(k), String(v)));
+    else if (o.headers) for (const k of Object.keys(o.headers)) pairs.push(k, String(o.headers[k]));
+    const body = o.body == null ? null : String(o.body);
+    return new Promise((resolve, reject) => {
+      const id = ++fetchSeq;
+      let refused;
+      try { refused = n.fetchStart(id, String(input), method, pairs, body); }
+      catch (e) { reject(e); return; }
+      if (refused != null) { reject(new TypeError(String(refused))); return; }
+      FETCHES.set(id, { resolve, reject });
+    });
+  };
+
   // --- timers: a list scanned for the earliest (due, seq); the shell calls tick() from its event loop ---
   let seq = 0;
   let timers = [];
@@ -316,6 +371,13 @@
   };
   Object.defineProperty(g, "__meow", {
     value: {
+      fetchDone(init) {
+        const p = FETCHES.get(init.id);
+        if (!p) return;
+        FETCHES.delete(init.id);
+        if (init.error != null) p.reject(new TypeError(String(init.error)));
+        else p.resolve(new Response(init.status, new Headers(init.headers), init.body == null ? "" : String(init.body)));
+      },
       dispatch(init) {
         const { type, bubbles, chain } = init;
         delete init.type; delete init.bubbles; delete init.chain;

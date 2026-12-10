@@ -162,9 +162,66 @@ pub struct Js {
     deadline: Rc<Cell<Instant>>,
     shared: Doc,
     errors: Rc<RefCell<Vec<String>>>,
+    /// The `fetch()`es the page has started that have not settled yet (M6).
+    fetches: Rc<RefCell<Vec<InFlight>>>,
     t0: Instant,
     /// Scripts and callbacks stop at `t0 + PAGE_BUDGET`, however often a budget is reset.
     page_deadline: Instant,
+}
+
+/// One `fetch()` the page made: the id its promise is keyed by, and the channel its thread posts the
+/// result on.
+struct InFlight {
+    id: f64,
+    rx: std::sync::mpsc::Receiver<Fetched>,
+}
+
+/// What a fetch thread sends back: a response's status, headers and body text, or the message a
+/// rejected promise carries.
+struct Fetched {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Option<String>,
+    error: Option<String>,
+}
+
+/// What a `fetch()` POST body is declared as when the page named no content type (the Fetch
+/// standard's default for a string body).
+const DEFAULT_FETCH_CONTENT_TYPE: &str = "text/plain;charset=UTF-8";
+
+/// The rule `fetch()` enforces on its target for now: the same scheme, host and port as the page. A
+/// `file://` page's origin is opaque, so it can fetch nothing (CORS and cross-origin requests are not
+/// implemented).
+fn same_origin(doc: &url::Url, target: &url::Url) -> bool {
+    let http = |u: &url::Url| matches!(u.scheme(), "http" | "https");
+    http(doc) && http(target) && doc.origin() == target.origin()
+}
+
+/// The page's `fetch()` headers as name/value pairs, or the message for a header that cannot be sent:
+/// a name is an HTTP token and a value carries no CR, LF or NUL, so a page cannot smuggle another
+/// header (or a request line) into the request.
+fn header_pairs(flat: &[String]) -> Result<Vec<(String, String)>, String> {
+    if !flat.len().is_multiple_of(2) {
+        return Err("invalid headers".to_owned());
+    }
+    let mut pairs = Vec::with_capacity(flat.len() / 2);
+    for pair in flat.chunks(2) {
+        let (name, value) = (&pair[0], &pair[1]);
+        if !valid_header(name, value) {
+            return Err(format!("invalid header {name}"));
+        }
+        pairs.push((name.clone(), value.clone()));
+    }
+    Ok(pairs)
+}
+
+/// True when `name` is an HTTP token and `value` has no CR, LF or NUL.
+fn valid_header(name: &str, value: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b"()<>@,;:\\\"/[]?={} \t".contains(&b))
+        && !value.contains(['\r', '\n', '\0'])
 }
 
 impl Js {
@@ -176,6 +233,7 @@ impl Js {
         rt.set_interrupt_handler(Some(Box::new(move || Instant::now() > d.get())));
         let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
         let errors: Rc<RefCell<Vec<String>>> = Rc::default();
+        let fetches: Rc<RefCell<Vec<InFlight>>> = Rc::default();
         let t0 = Instant::now();
         let page_deadline = t0 + PAGE_BUDGET;
         ctx.with(|ctx| {
@@ -184,6 +242,7 @@ impl Js {
                 doc.clone(),
                 deadline.clone(),
                 errors.clone(),
+                fetches.clone(),
                 t0,
                 page_deadline,
             )
@@ -195,6 +254,7 @@ impl Js {
             deadline,
             shared: doc,
             errors,
+            fetches,
             t0,
             page_deadline,
         })
@@ -316,6 +376,52 @@ impl Js {
         // so it is no deadline at all rather than a panic in the event loop.
         ms.and_then(|m| Duration::try_from_secs_f64(m.max(0.0) / 1000.0).ok())
             .and_then(|d| self.t0.checked_add(d))
+    }
+
+    /// Settle every `fetch()` whose response has arrived: the page's promise resolves or rejects, and
+    /// the microtasks it queued run before this returns. The event loop calls this; it returns how many
+    /// fetches settled (the caller redraws if any did).
+    pub fn poll_fetches(&self) -> usize {
+        let done: Vec<(f64, Fetched)> = {
+            let mut in_flight = self.fetches.borrow_mut();
+            let mut done = Vec::new();
+            in_flight.retain(|fetch| match fetch.rx.try_recv() {
+                Ok(result) => {
+                    done.push((fetch.id, result));
+                    false
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => true,
+                // The thread ended without answering: nothing will settle this promise, and keeping the
+                // entry would have the loop wake for it forever.
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+            });
+            done
+        };
+        for (id, result) in &done {
+            let _: Option<()> = self.host("fetchDone", |ctx| {
+                let init = Object::new(ctx.clone())?;
+                init.set("id", *id)?;
+                init.set("status", result.status)?;
+                let headers: Vec<String> = result
+                    .headers
+                    .iter()
+                    .flat_map(|(name, value)| [name.clone(), value.clone()])
+                    .collect();
+                init.set("headers", headers)?;
+                match (&result.error, &result.body) {
+                    (Some(error), _) => init.set("error", error.as_str())?,
+                    (None, Some(body)) => init.set("body", body.as_str())?,
+                    (None, None) => {}
+                }
+                Ok(init.into_value())
+            });
+        }
+        done.len()
+    }
+
+    /// True while a `fetch()` is still in flight, so the event loop knows to wake and collect it.
+    pub fn has_pending_fetches(&self) -> bool {
+        !self.fetches.borrow().is_empty()
     }
 
     /// Run one script, then its microtasks. The error is `meow-js: <label>:<line>: <message>`.
@@ -446,6 +552,7 @@ fn install<'js>(
     doc: Doc,
     deadline: Rc<Cell<Instant>>,
     errors: Rc<RefCell<Vec<String>>>,
+    fetches: Rc<RefCell<Vec<InFlight>>>,
     t0: Instant,
     page_deadline: Instant,
 ) -> rquickjs::Result<()> {
@@ -768,10 +875,12 @@ fn install<'js>(
         Function::new(ctx.clone(), move || t0.elapsed().as_secs_f64() * 1000.0)?,
     )?;
     // Each handler/timer callback gets a fresh interrupt budget, still capped by the page's total.
+    // Its own handle: the native below reads `deadline` too.
+    let budget_deadline = deadline.clone();
     n.set(
         "budget",
         Function::new(ctx.clone(), move || {
-            deadline.set((Instant::now() + SCRIPT_BUDGET).min(page_deadline))
+            budget_deadline.set((Instant::now() + SCRIPT_BUDGET).min(page_deadline))
         })?,
     )?;
     n.set(
@@ -788,6 +897,109 @@ fn install<'js>(
             to_stderr(&console_line(&level, &msg));
         })?,
     )?;
+    // `fetch()` (M6): the request runs on its own thread, so a page waiting on the network never holds
+    // up the UI thread; the event loop collects the result through `Js::poll_fetches`. The page's promise
+    // is rejected, not thrown at, so a caller sees a rejection for anything this refuses. Returns the
+    // rejection message, or null once the request is in flight.
+    {
+        let doc = doc.clone();
+        let deadline = deadline.clone();
+        let fetches = fetches.clone();
+        n.set(
+            "fetchStart",
+            Function::new(
+                ctx.clone(),
+                move |c: Ctx<'js>,
+                      id: f64,
+                      url: String,
+                      method: String,
+                      headers: Vec<String>,
+                      body: Option<String>| {
+                    if Instant::now() > deadline.get() {
+                        return throw(&c, "script budget exceeded");
+                    }
+                    let base = doc.borrow().url().clone();
+                    let Ok(target) = base.join(&url) else {
+                        return Ok(Some("invalid url".to_owned()));
+                    };
+                    if !same_origin(&base, &target) {
+                        return Ok(Some("cross-origin fetch not supported yet".to_owned()));
+                    }
+                    let method = method.to_ascii_uppercase();
+                    if !matches!(method.as_str(), "GET" | "POST") {
+                        return Ok(Some(format!("fetch method {method} is not supported yet")));
+                    }
+                    if method == "GET" && body.is_some() {
+                        return Ok(Some("a GET fetch cannot carry a body".to_owned()));
+                    }
+                    let pairs = match header_pairs(&headers) {
+                        Ok(pairs) => pairs,
+                        Err(why) => return Ok(Some(why)),
+                    };
+                    // The page's content type describes the POST body, so it is passed as that rather
+                    // than sent twice.
+                    let content_type = pairs
+                        .iter()
+                        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+                        .map(|(_, value)| value.clone())
+                        .unwrap_or_else(|| DEFAULT_FETCH_CONTENT_TYPE.to_owned());
+                    let headers: Vec<(String, String)> = pairs
+                        .into_iter()
+                        .filter(|(name, _)| !name.eq_ignore_ascii_case("content-type"))
+                        .collect();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let doc_url = base.to_string();
+                    let target = target.to_string();
+                    let spawned =
+                        std::thread::Builder::new()
+                            .name("meow-fetch".into())
+                            .spawn(move || {
+                                let headers: Vec<(&str, &str)> = headers
+                                    .iter()
+                                    .map(|(name, value)| (name.as_str(), value.as_str()))
+                                    .collect();
+                                let body = body
+                                    .as_deref()
+                                    .map(|text| (content_type.as_str(), text.as_bytes()));
+                                let request = meow_net::PageRequest {
+                                    url: &target,
+                                    method: &method,
+                                    headers: &headers,
+                                    body,
+                                };
+                                let done = match meow_net::fetch_page(&doc_url, request) {
+                                    Ok(response) => Fetched {
+                                        status: response.status,
+                                        headers: response.headers,
+                                        body: Some(
+                                            meow_net::decode(
+                                                &response.body,
+                                                response.charset.as_deref(),
+                                            )
+                                            .0,
+                                        ),
+                                        error: None,
+                                    },
+                                    Err(err) => Fetched {
+                                        status: 0,
+                                        headers: Vec::new(),
+                                        body: None,
+                                        error: Some(err.to_string()),
+                                    },
+                                };
+                                tx.send(done).ok();
+                            });
+                    match spawned {
+                        Ok(_) => {
+                            fetches.borrow_mut().push(InFlight { id, rx });
+                            Ok(None)
+                        }
+                        Err(err) => Ok(Some(format!("cannot start the fetch thread: {err}"))),
+                    }
+                },
+            )?,
+        )?;
+    }
     let prelude: Function = ctx.eval(PRELUDE)?;
     prelude.call::<_, ()>((n, ctx.globals()))
 }

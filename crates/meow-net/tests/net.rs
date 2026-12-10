@@ -262,3 +262,57 @@ fn a_failed_lookup_is_a_dns_error() {
         "{msg}"
     );
 }
+
+/// The `fetch()` contract (M6): a non-2xx status is a response with its headers and body, not an error.
+/// The document paths keep raising it instead (that check is `Raw::success`, R4).
+#[test]
+fn fetch_page_keeps_a_404_as_a_response() {
+    let url = serve_once(
+        "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nX-Why: missing\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope"
+            .into(),
+    );
+
+    let response = meow_net::fetch_page(
+        &url,
+        meow_net::PageRequest {
+            url: &url,
+            method: "GET",
+            headers: &[],
+            body: None,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(response.status, 404);
+    assert_eq!(response.body, b"nope");
+    assert!(
+        response
+            .headers
+            .iter()
+            .any(|(name, value)| name == "x-why" && value == "missing"),
+        "{:?}",
+        response.headers
+    );
+}
+
+#[test]
+fn fetch_page_refuses_a_get_with_a_body_and_an_unsupported_method() {
+    let url = "http://127.0.0.1:1/";
+    let body = meow_net::PageRequest {
+        url,
+        method: "GET",
+        headers: &[],
+        body: Some(("text/plain", b"x")),
+    };
+    let get = meow_net::fetch_page(url, body).unwrap_err().to_string();
+    assert!(get.contains("GET") && get.contains("body"), "{get}");
+
+    let put = meow_net::PageRequest {
+        url,
+        method: "PUT",
+        headers: &[],
+        body: None,
+    };
+    let unsupported = meow_net::fetch_page(url, put).unwrap_err().to_string();
+    assert!(unsupported.contains("PUT"), "{unsupported}");
+}
