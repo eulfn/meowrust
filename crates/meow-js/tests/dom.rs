@@ -96,6 +96,30 @@ fn infinite_loop_is_interrupted() {
 }
 
 #[test]
+fn document_title_is_created_when_the_page_has_none() {
+    let (doc, errs) = run("<head></head><body><script>document.title='made';</script></body>");
+    assert!(errs.is_empty(), "{errs:?}");
+    let title = doc.find_title_node().expect("a title node was created");
+    assert_eq!(title.text_content(), "made");
+    let head = doc.query_selector("head").unwrap().unwrap();
+    assert_eq!(title.parent, Some(head), "the title is in <head>");
+}
+
+#[test]
+fn a_page_gets_at_most_five_seconds_of_script_time_in_total() {
+    let spin = "<script>while(true){}</script>";
+    let html = [spin, spin, spin, spin].concat();
+    let t = Instant::now();
+    let (_, errs) = run(&html);
+    let elapsed = t.elapsed();
+    // Four scripts at 2 s each would take 8 s; the page's 5 s budget caps them.
+    assert!(elapsed >= Duration::from_secs(4), "too quick: {elapsed:?}");
+    assert!(elapsed < Duration::from_secs(7), "over budget: {elapsed:?}");
+    assert_eq!(errs.len(), 4, "{errs:?}");
+    assert!(errs.iter().all(|e| e.contains("budget")), "{errs:?}");
+}
+
+#[test]
 fn memory_bomb_hits_the_limit() {
     let (_, errs) =
         run("<script>var a = []; for (;;) a.push('x'.repeat(1 << 20) + a.length);</script>");

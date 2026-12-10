@@ -16,10 +16,20 @@ use rquickjs::{CatchResultExt, Coerced, Context, Ctx, Error, Function, Object, R
 pub const MEMORY_LIMIT: usize = 64 << 20;
 /// Wall-clock budget for one script (and for the microtasks it queued); past it the script is interrupted.
 pub const SCRIPT_BUDGET: Duration = Duration::from_secs(2);
+/// Wall-clock budget for one whole page, across all of its scripts and callbacks. A callback's
+/// [`SCRIPT_BUDGET`] is clamped to what is left of this.
+pub const PAGE_BUDGET: Duration = Duration::from_secs(5);
 
 const PRELUDE: &str = include_str!("prelude.js");
 
 type Doc = Rc<RefCell<BaseDocument>>;
+
+// The engine's natives need a `BaseDocument` to borrow while JS runs, but the window owns the
+// real one. That placeholder used to be built per script page, and `BaseDocument::new` scans the
+// system fonts; make one per thread and swap the real document in and out of it instead.
+thread_local! {
+    static PLACEHOLDER: Doc = Rc::new(RefCell::new(BaseDocument::new(DocumentConfig::default())));
+}
 
 /// Callbacks one `tick` may run, so a 0 ms `setInterval` cannot freeze the UI.
 pub const MAX_TIMERS_PER_TICK: usize = 100;
@@ -47,6 +57,8 @@ pub struct Js {
     shared: Doc,
     errors: Rc<RefCell<Vec<String>>>,
     t0: Instant,
+    /// Scripts and callbacks stop at `t0 + PAGE_BUDGET`, however often a budget is reset.
+    page_deadline: Instant,
 }
 
 impl Js {
@@ -59,8 +71,18 @@ impl Js {
         let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
         let errors: Rc<RefCell<Vec<String>>> = Rc::default();
         let t0 = Instant::now();
-        ctx.with(|ctx| install(&ctx, doc.clone(), deadline.clone(), errors.clone(), t0))
-            .map_err(|e| e.to_string())?;
+        let page_deadline = t0 + PAGE_BUDGET;
+        ctx.with(|ctx| {
+            install(
+                &ctx,
+                doc.clone(),
+                deadline.clone(),
+                errors.clone(),
+                t0,
+                page_deadline,
+            )
+        })
+        .map_err(|e| e.to_string())?;
         Ok(Js {
             ctx,
             _rt: rt,
@@ -68,7 +90,14 @@ impl Js {
             shared: doc,
             errors,
             t0,
+            page_deadline,
         })
+    }
+
+    /// A callback gets at most `SCRIPT_BUDGET`, but never past the page's total deadline.
+    fn reset_budget(&self) {
+        self.deadline
+            .set((Instant::now() + SCRIPT_BUDGET).min(self.page_deadline));
     }
 
     /// Run `f` with the page's document swapped into the engine's `Rc` (what the natives read), then swap it
@@ -96,7 +125,7 @@ impl Js {
         name: &str,
         args: impl for<'js> FnOnce(&Ctx<'js>) -> rquickjs::Result<rquickjs::Value<'js>>,
     ) -> Option<R> {
-        self.deadline.set(Instant::now() + SCRIPT_BUDGET);
+        self.reset_budget();
         let timed_out = || Instant::now() > self.deadline.get();
         let r = self.ctx.with(|ctx| {
             let run = || -> rquickjs::Result<R> {
@@ -185,7 +214,7 @@ impl Js {
 
     /// Run one script, then its microtasks. The error is `meow-js: <label>:<line>: <message>`.
     pub fn eval(&self, label: &str, src: &str) -> Result<(), String> {
-        self.deadline.set(Instant::now() + SCRIPT_BUDGET);
+        self.reset_budget();
         let timed_out = || Instant::now() > self.deadline.get();
         self.ctx.with(|ctx| {
             let mut opts = rquickjs::context::EvalOptions::default();
@@ -273,6 +302,7 @@ fn install<'js>(
     deadline: Rc<Cell<Instant>>,
     errors: Rc<RefCell<Vec<String>>>,
     t0: Instant,
+    page_deadline: Instant,
 ) -> rquickjs::Result<()> {
     let n = Object::new(ctx.clone())?;
     macro_rules! native {
@@ -392,13 +422,29 @@ fn install<'js>(
             .unwrap_or_default()
     ));
     native!("setTitle", |_c, d, s: String| {
-        // shortcut: a page with no <title> ignores the assignment; create one in <head> when it matters.
-        if let Some(id) = d.find_title_node().map(|n| n.id) {
-            let mut m = d.mutate();
-            m.remove_and_drop_all_children(id);
-            let t = m.create_text_node(&s);
-            m.append_children(id, &[t]);
-        }
+        // A page with no <title> gets one in <head>, so the assignment is not silently dropped.
+        let existing = d.find_title_node().map(|n| n.id);
+        let head = if existing.is_some() {
+            None
+        } else {
+            d.query_selector("head").ok().flatten()
+        };
+        let mut m = d.mutate();
+        let id = match existing {
+            Some(id) => id,
+            None => match head {
+                Some(head) => {
+                    let name = QualName::new(None, ns!(html), LocalName::from("title"));
+                    let id = m.create_element(name, vec![]);
+                    m.append_children(head, &[id]);
+                    id
+                }
+                None => return Ok(()),
+            },
+        };
+        m.remove_and_drop_all_children(id);
+        let t = m.create_text_node(&s);
+        m.append_children(id, &[t]);
         Ok::<_, Error>(())
     });
 
@@ -505,11 +551,11 @@ fn install<'js>(
         "now",
         Function::new(ctx.clone(), move || t0.elapsed().as_secs_f64() * 1000.0)?,
     )?;
-    // Each handler/timer callback gets a fresh interrupt budget (the host call itself starts with one).
+    // Each handler/timer callback gets a fresh interrupt budget, still capped by the page's total.
     n.set(
         "budget",
         Function::new(ctx.clone(), move || {
-            deadline.set(Instant::now() + SCRIPT_BUDGET)
+            deadline.set((Instant::now() + SCRIPT_BUDGET).min(page_deadline))
         })?,
     )?;
     n.set(
@@ -606,8 +652,9 @@ pub fn start(doc: &mut BaseDocument, base: Option<&str>) -> (Option<Js>, Vec<Str
         return (None, vec![]);
     }
     // The bindings need the document for as long as the engine lives, and a `&mut` cannot be 'static, so it
-    // is moved into an Rc and swapped in and out (`Js::enter`). The placeholder is only held meanwhile.
-    let shared: Doc = Rc::new(RefCell::new(BaseDocument::new(DocumentConfig::default())));
+    // is moved into an Rc and swapped in and out (`Js::enter`). The placeholder is made once per thread,
+    // not once per page: BaseDocument::new scans the system fonts.
+    let shared = PLACEHOLDER.with(Rc::clone);
     let mut errors = vec![];
     let js = match Js::new(shared) {
         Err(e) => {
@@ -639,4 +686,36 @@ pub fn start(doc: &mut BaseDocument, base: Option<&str>) -> (Option<Js>, Vec<Str
 /// [`start`] for callers that only want the scripts' effect on the document (the engine is dropped).
 pub fn run_document_scripts(doc: &mut BaseDocument, base: Option<&str>) -> Vec<String> {
     start(doc, base).1
+}
+
+#[cfg(test)]
+mod tests {
+    use blitz_html::HtmlDocument;
+
+    use super::{Js, PAGE_BUDGET, PLACEHOLDER, SCRIPT_BUDGET, start};
+
+    #[test]
+    fn script_pages_reuse_the_placeholder_document() {
+        // BaseDocument::new scans the fonts, so a page must not build its own placeholder.
+        let mut a = HtmlDocument::from_html("<script>1</script>", Default::default()).into_inner();
+        let (ja, _) = start(&mut a, None);
+        let mut b = HtmlDocument::from_html("<script>2</script>", Default::default()).into_inner();
+        let (jb, _) = start(&mut b, None);
+        let (Some(ja), Some(jb)) = (ja, jb) else {
+            panic!("both pages have a script");
+        };
+        let id = ja.shared.borrow().id();
+        assert_eq!(id, jb.shared.borrow().id());
+        assert_ne!(id, a.id());
+        assert_ne!(id, b.id());
+    }
+
+    #[test]
+    fn a_callback_budget_never_passes_the_page_deadline() {
+        let mut js = Js::new(PLACEHOLDER.with(|d| d.clone())).expect("engine");
+        js.page_deadline = std::time::Instant::now() - SCRIPT_BUDGET;
+        js.reset_budget();
+        assert_eq!(js.deadline.get(), js.page_deadline);
+        assert!(PAGE_BUDGET > SCRIPT_BUDGET);
+    }
 }
