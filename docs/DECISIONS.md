@@ -2499,3 +2499,60 @@ Not covered: there is still one suggestion at a time (no list to cycle), so the 
 accepts the top-ranked match; a page can still *show* a suggestion, which the review accepts; and the
 window's own `typed` flag is exercised by the tests through `Shell`'s field only indirectly, since a
 window is not opened in a test. Date: 2026-12-11.
+## D93: the depth guard measures the parsed tree, and the scan is only the early exit in front of it
+
+Alternatives rejected: another round of modelling the markup — three markup-only models in a row were
+bypassed by a pattern nobody had modelled (`<div/>`, then the levels the parser inserts for a table, then
+active-formatting reconstruction), and a fourth would only be the fourth; measuring only the markup the page
+arrives with — the reconstruction case builds 24 000 levels from 300 KB of markup, so size is not a proxy;
+a recursive DOM walk — the recursion the guard exists to prevent would be in the guard; walking the DOM after
+the scripts instead of after the parse — a script may build a deep tree too, but the guard is about what the
+page asked for, JS has its own node budget, and refusing after scripts means paying for the scripts; and
+dropping the scan entirely — it is what refuses a 20 000-deep page before the parser spends 108 s on it.
+
+Why: T2 and T1 of the batch 6 review. T2: `</div>` pops `<b>` elements off the parser's stack but leaves them
+in its list of active formatting elements, and the next `<b>` start tag reopens all of them, so
+`<div><b id=0>…<b id=7999></div>` three times builds about 24 000 levels and 48 000 elements from 300 KB — past
+the 20 000 the 256 MiB stack aborts at, and with one `<b>` per phase the same shape builds O(N²) elements from
+O(N) bytes, which is an out-of-memory the markup scan cannot see. T1: `Open::close` walked the stack twice per
+end tag — `rposition` for the match and then a scan for an open table above it — so `<kbd><table>` followed by
+8 100 divs and 1 MiB of `</kbd>` cost 43.6 s, the shape of the two hangs already fixed.
+
+How: `crates/meow-shell/src/lib.rs` calls `depth::measure` on the document immediately after the parse and
+before any style or layout pass: an iterative walk of the DOM (an explicit stack, no recursion) that stops at
+`MAX_DEPTH + 3` levels or `MAX_NODES` nodes and replaces the document with a refusal page. `crates/meow-shell/
+src/depth.rs` keeps the markup scan as the early exit and gives it an element bound for the reconstruction
+class: one element per start tag, plus one per element a formatting start tag would reopen, where the reopened
+count is the scan's over-estimate of the parser's active-formatting list (it only grows on a formatting start
+tag, shrinks on a matching end tag, and clears on a marker). `Open` now keeps the stack position of every open
+name and of every open `<table>`, so an end tag costs one hash lookup and one comparison — matched, unmatched
+or ignored behind a table — and the scan is linear again.
+
+The node cap is enforced on both sides of the parse rather than inside its sink, and this is the one part of
+the review's recommendation the tree cannot do as written: `blitz_html::HtmlDocument` exposes only
+`from_html`/`from_xml` (its `parse_with` is private) and no `From<BaseDocument>`, so a document cannot be built
+around a sink of ours, and `DocumentHtmlParser` — public, but constructed inside `parse_into_mutator` — cannot
+be wrapped for the document parse. `build_page` therefore bounds the elements *before* the parse (which is what
+stops the allocation) and counts them *after* it (which is what refuses the page). The sink itself does not
+recurse: `create_element` is `DocumentMutator::create_node`, a `Vec` push, `append_children` is
+`children.extend_from_slice`, and html5ever's tree builder keeps its open elements in a `Vec` — a 10 000-deep
+document parses on an ordinary test thread (`depth_reconstruction.rs`).
+
+Covered: `crates/meow-shell/tests/depth_reconstruction.rs` is the review's P9 — `end_tags_ignored_behind_a_
+table_are_linear` (43.6 s before, 220 ms now), `reconstructed_formatting_elements_cannot_pass_the_cap` (built
+9 003 levels for a page the guard let through before; the ten-phase bound now refuses the input before the
+parser allocates), `reconstruction_is_refused_not_aborted_end_to_end` (`#[ignore]`d; aborted the process
+before), plus `the_markup_bound_counts_reconstruction_pressure` (the bound reads 40 504 504 elements for
+100 KB, and 2 000 closed `<b>` tags stay under 10 000) and `the_walk_measures_a_tree_the_markup_understates`
+(`measure` reports a 10 000-level tree). The suites that were there pass unchanged: `depth_scan` (1.04 MiB of
+unmatched end tags in 15 ms, 1 MiB in 168 ms, tables 8000/8003), `depth_abort --ignored` (20 000 self-closing
+divs and 4 096 nested tables refused), `depth_html5lib` (the scan against the parser over all 1 973 cases) and
+`deep_pages`. No new dependency and no `unsafe`.
+
+Not covered: no cap inside the parse sink (see above) — the bound in front of the parse is sound but can be
+eager, so a page with a thousand-plus unclosed formatting tags and a very large element count elsewhere may be
+refused before its true size is known; `MAX_NODES` (1 000 000) is a judgement between bbc's 30 000 and the
+200 000 the JS budget allows a page to create; the walk runs after the parse but before the scripts, so a DOM
+a *script* builds is still uncapped (`KNOWN_ISSUES`); and the scan's own model is unchanged, so an end tag the
+parser's generic rule would stop at a special element other than a table is still honoured there.
+Date: 2026-12-11.

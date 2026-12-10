@@ -182,22 +182,29 @@
   The 256 MiB worker stack (below) moved the abort from about 450 levels on an 8 MiB stack into the tens of
   thousands but not out of reach: re-measured by the batch 3 security review (S10) on that stack in a debug
   build, 20 000 nested `<div>` (about 100 KB of HTML) end in `has overflowed its stack`, SIGABRT, and 12 000
-  complete but take 108 s. The recursion is per level and lives in blitz/stylo/parley, not in our code, so
-  `meow_shell::build_page` now refuses markup deeper than `depth::MAX_DEPTH` (8192, between the two
-  measurements with room on both sides) *before* the parser runs, and shows a page naming the limit instead.
-  The scan keeps the markup's stack of open element names (D76): `/>` opens a non-void element, an end tag
-  closes only the element it names, the nine raw-text elements are skipped, and a formatting element closed
-  from underneath keeps its level (the parser reinvents it). Since D87 it also counts the `<tbody><tr>` a
-  `<td>`/`<th>` makes the parser insert and the `<colgroup>` a `<col>` does, stops at the first level past
-  the cap instead of counting the rest of the page, keeps a count per open name so an unmatched end tag costs
-  one lookup instead of a stack walk, and a generic end tag no longer closes through an open `<table>` (the
-  parser stops at a special element). Proof, and the reviewers' own probes: `cargo test -p meow-shell --test
-  deep_pages` builds the 20 000-deep page on a 256 MiB thread, which aborted the test process (signal 6)
-  before the cap and now passes in 0.1 s; `--test depth_scan` holds `<div/>`, `<div></i>`, `<div></>`,
-  `<div><xmp></div></xmp>`, `<b><div></b>` and 2 000 nested tables against the tree the parser builds, and
-  scans 1 MiB in about 100 ms (337 s before D76) and 1 MiB of unmatched end tags in 13 ms (53 s before D87);
-  `--test depth_html5lib` asserts `nesting_depth + 3 >= the built nesting depth` over all 1 973 html5lib
-  tree-construction cases (it skips when the gitignored `ref/wpt` clone is absent).
+  complete but take 108 s. The recursion is per level and lives in blitz/stylo/parley, not in our code, so `meow_shell::build_page`
+  now measures the tree the parser built — `depth::measure`, an iterative walk of the DOM right after the
+  parse and before any style or layout pass — and replaces a page past `depth::MAX_DEPTH` (8192, between the
+  two measurements with room on both sides) or `depth::MAX_NODES` (1 000 000) with a page naming the limit.
+  Measuring instead of predicting is the fix for T2: three markup-only models in a row were bypassed by a
+  pattern nobody had modelled, `<div/>`, then the table levels the parser inserts (R3), then active-formatting
+  reconstruction (`<div><b>…</div>` repeated reopens every `<b>` the list still holds, 24 000 levels from
+  300 KB of markup). The markup scan survives as the *early exit*: it still keeps the open-element stack,
+  skips raw text, counts the `<tbody><tr>` a cell implies, stops at the first level past the cap, keeps the
+  stack position of every open name so a matched or ignored end tag costs one lookup (R2) and the position of
+  every open `<table>` so an end tag ignored behind one costs a comparison (T1), and it now also bounds the
+  elements the parse can create — one per start tag plus one per element a formatting tag would reopen — so
+  a reconstruction is refused *before* the parser spends the memory (the same input bounds to 40 504 504
+  elements from 100 KB).
+  Proof, and the reviewers' own probes: `cargo test -p meow-shell --test deep_pages` builds the 20 000-deep
+  page on a 256 MiB thread, which aborted the test process (signal 6) before the cap and now passes in
+  0.1 s; `--test depth_scan` holds `<div/>`, `<div></i>`, `<div></>`, `<div><xmp></div></xmp>`, `<b><div></b>`
+  and 2 000 nested tables against the tree the parser builds, and scans 1 MiB in about 100 ms and 1 MiB of
+  unmatched end tags in 13 ms; `--test depth_reconstruction` is T1 and T2 (`--ignored` for the end-to-end
+  one: 4 × 8 000 formatting elements, which aborted the test process before the fix) and the walk test
+  measures a 10 000-level tree; `--test depth_abort --ignored` refuses 20 000 self-closing divs and 4 096
+  nested tables; `--test depth_html5lib` asserts `nesting_depth + 3 >= the built nesting depth` over all
+  1 973 html5lib tree-construction cases (it skips when the gitignored `ref/wpt` clone is absent).
   Still open: the scan is a *model* of the parser, not a port of it, so an end tag that the parser's generic
   rule would stop at a special element other than a table is still honoured here (html5lib shows no such
   case, and over-counting implied end tags and foreign content is the safe direction); a page whose *script*

@@ -1,40 +1,57 @@
-//! How deeply a document may nest (S10/D64; the scan's own rules are D76).
+//! How deeply a document may nest, and how many nodes it may have (S10, B3; T1, T2).
 //!
 //! Building, styling and laying out a tree are recursive per level — in blitz, stylo and taffy, not in
 //! our code — so a page nested tens of thousands of elements deep runs out of stack however large the
 //! stack is. The window thread already has 256 MiB (`main.rs`), which moved the abort from about 450
 //! levels (an 8 MiB stack) into the tens of thousands but not out of reach: measured on this build
 //! (debug, 256 MiB, the same work the window does — parse, style, layout, two resolves), 12 000 nested
-//! `<div>` complete (about 108 s) and 20 000 abort with "has overflowed its stack". So the shell refuses
-//! markup past [`MAX_DEPTH`] *before* the parser builds the tree, and says why.
+//! `<div>` complete (about 108 s) and 20 000 abort with "has overflowed its stack".
 //!
-//! The scan is a conservative upper bound on the depth the parser will build, taken from the markup alone.
-//! It keeps the names it has seen opened: every start tag that is not void pushes one — `/>` included,
-//! because HTML ignores that slash and opens the element (`<div/>` nests) — and an end tag closes the
-//! nearest open element of its name, or is ignored when there is none, so an unmatched `</i>`, the
-//! tokenizer-dropped `</>`, and a `</div>` inside a raw-text element can never lower the count. A
-//! formatting element (`<b>`, `<i>`, `<a>`, …) closed while another element is still open above it comes
-//! back one level down instead, because the parser's adoption agency reinvents it there: without that,
-//! `<b><div></b>` repeated nests twice as fast as it counts and walks past the guard. In a table, a `<td>`
-//! or `<th>` pushes the `<tbody>` and `<tr>` the parser inserts around it, and a `<tr>` pushes its
-//! `<tbody>`, so the count matches the tree rather than the markup (R3/D87). Nothing inside `<script>`,
+//! **The guard is a measurement, not a prediction** (T2). Three times a markup-only model of the parser was
+//! bypassed by a pattern nobody had modelled — `<div/>`, then the table levels the parser inserts, then
+//! active-formatting reconstruction — so the decision is taken from the tree the parser actually built:
+//! [`measure`] walks the DOM iteratively, right after the parse and before the first style or layout pass,
+//! and `build_page` refuses past [`MAX_DEPTH`] levels or [`MAX_NODES`] nodes. The walk is iterative on
+//! purpose: the recursion it is there to prevent would otherwise be in the guard itself.
+//!
+//! [`scan`] remains as a cheap early exit in front of the parse, for the two things it can still do well:
+//! refuse absurd markup without paying for the parse, and refuse it before the parse allocates. Its depth is
+//! the deepest the open-element stack gets: every start tag that is not void pushes one — `/>` included,
+//! because HTML ignores that slash and opens the element — and an end tag closes the nearest open element of
+//! its name, or is ignored when there is none, so an unmatched `</i>`, the tokenizer-dropped `</>`, and a
+//! `</div>` inside a raw-text element can never lower the count. A formatting element (`<b>`, `<i>`, `<a>`,
+//! …) closed while another element is still open above it comes back one level down instead, because the
+//! parser's adoption agency reinvents it there. In a table, a `<td>` or `<th>` pushes the `<tbody>` and
+//! `<tr>` the parser inserts around it, and a `<tr>` pushes its `<tbody>` (R3). Nothing inside `<script>`,
 //! `<style>`, `<textarea>`, `<title>`, `<xmp>`, `<iframe>`, `<noembed>`, `<noframes>` or `<plaintext>` is
 //! counted (there it is text, not an element). It over-counts where the parser implies or reparents
 //! (`<p><p><p>` counts 3 and builds a flat tree), in a cell outside any table, and where foreign content
-//! honours `/>`, which is the safe direction: the guard refuses absurd markup and never deepens what it
-//! lets through. A script that builds a deep DOM is a different path and not covered here (`KNOWN_ISSUES`).
+//! honours `/>`, which is the safe direction. A script that builds a deep DOM is a different path and not
+//! covered here (`KNOWN_ISSUES`).
 //!
-//! The scan is linear in the page size and stops at the cap. It walks the bytes once, and a raw-text
-//! element's end tag is found by an in-place ASCII-case-insensitive search; before D76 that search
-//! lowercased a copy of the rest of the document for every raw-text element, so a 1 MiB page of
-//! `<title></title>` took 337 s to scan. How many elements of each name are open is counted, so an end tag
-//! with no matching element costs one lookup instead of a walk over the whole stack (before D87, 1 MiB of
-//! unmatched end tags behind a 9 000-deep stack took 53 s); and the scan returns at the first level past
-//! [`MAX_DEPTH`] rather than counting the rest of the page, which also bounds the stack it keeps.
+//! The scan also bounds the *elements the parse can create* (T2): one per start tag, plus, for a formatting
+//! start tag, one per element in the active-formatting list it would reopen. `<div><b>…</b></div>` leaves
+//! the `<b>`s in that list, so the next `<b>` reopens all of them — O(N²) nodes from O(N) bytes. The bound
+//! over-counts (the list is only ever shrunk on a matching end tag or a marker) and is all a scan can do:
+//! it refuses before the parser allocates. The real count comes from [`measure`] afterwards.
+//!
+//! The scan is linear in the page size and stops at either cap. It walks the bytes once, and a raw-text
+//! element's end tag is found by an in-place ASCII-case-insensitive search (before that search stopped
+//! copying the rest of the document, 1 MiB of `<title></title>` took 337 s to scan). The stack position of
+//! every open name and of every open `<table>` is kept, so an end tag — matched or ignored — costs one
+//! lookup and a comparison, and cannot make the scan walk the stack (R2, T1: 1 MiB of end tags ignored
+//! behind an open table cost 52 s before, and 1 MiB of unmatched ones 53 s).
+
+use blitz_dom::BaseDocument;
 
 /// The deepest markup nesting the shell parses. Between the two measurements above with room on both
 /// sides, and far above anything a page has a reason to build (browsers stop nested markup at 512).
 pub const MAX_DEPTH: usize = 8192;
+
+/// The most nodes a page may build. `bbc.com/news` is about 30 000 and a long article about 50 000; the
+/// scripting budget stops a page at 200 000 nodes it creates itself (`meow-js`'s `DOM_NODES`), and this is
+/// the markup's own ceiling — a page past it is refused rather than handed to style and layout.
+pub const MAX_NODES: usize = 1_000_000;
 
 /// What [`nesting_depth`] answers once it has seen more than [`MAX_DEPTH`] levels: it stops there, so a
 /// deeper page gets this rather than its exact depth. [`refusal`] says "more than the limit" for it, since
@@ -62,12 +79,12 @@ const RAW_TEXT: [&str; 9] = [
 
 /// The elements the parser keeps in its list of active formatting elements. Closing one of these when it
 /// is not the innermost open element runs the adoption agency, which puts a fresh copy of it inside the
-/// element above — so that level comes straight back and the markup can nest without nesting (D76).
+/// element above — so that level comes straight back and the markup can nest without nesting (S10).
 const FORMATTING: [&str; 14] = [
     "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
 ];
 
-/// Table cells: in table mode the parser inserts `<tbody><tr>` around one (R3/D87).
+/// Table cells: in table mode the parser inserts `<tbody><tr>` around one (R3).
 const CELLS: [&str; 2] = ["td", "th"];
 
 /// The table sections a row can be inserted into directly.
@@ -142,8 +159,14 @@ const CLOSES_PAST_TABLE: [&str; 60] = [
     "u",
 ];
 
-/// Foreign content: inside `<svg>` or `<math>` a `<title>` is an element, not raw text (R3/D87).
+/// Foreign content: inside `<svg>` or `<math>` a `<title>` is an element, not raw text (R3).
 const FOREIGN_ROOTS: [&str; 2] = ["svg", "math"];
+
+/// Elements that clear the parser's list of active formatting elements, which is where its reconstruction
+/// of `<b>`, `<a>` and the rest stops (T2).
+const MARKERS: [&str; 7] = [
+    "applet", "object", "marquee", "template", "td", "th", "caption",
+];
 
 /// Is `name` one of `set`'s names, ASCII-case-insensitively (the tokenizer's own comparison)?
 fn named(set: &[&str], name: &[u8]) -> bool {
@@ -156,11 +179,12 @@ fn named(set: &[&str], name: &[u8]) -> bool {
 struct Open<'a> {
     /// The open elements, innermost last.
     names: Vec<&'a [u8]>,
-    /// How many elements of each ASCII-lowercased name are open. An end tag for a name that is not here is
-    /// ignored without touching the stack, so a page cannot make the scan walk it (R2/D87).
-    counts: std::collections::HashMap<Vec<u8>, usize>,
-    /// How many `<table>` elements are open, so the implied-level rule costs nothing (R3/D87).
-    tables: usize,
+    /// The stack positions of each ASCII-lowercased open name, so "is this name open, and where" is one
+    /// lookup and an end tag never walks the stack (R2, T1).
+    positions: std::collections::HashMap<Vec<u8>, Vec<usize>>,
+    /// The stack positions of the open `<table>` elements, so "is there a table above the match" is a
+    /// comparison rather than a walk (T1).
+    tables: Vec<usize>,
     /// How many `<svg>`/`<math>` elements are open: raw text is HTML's, not their content model.
     foreign: usize,
     /// Reused by [`Open::fold`], so a scan allocates once per distinct name, not once per tag.
@@ -171,8 +195,8 @@ impl<'a> Open<'a> {
     fn new() -> Self {
         Self {
             names: Vec::new(),
-            counts: std::collections::HashMap::new(),
-            tables: 0,
+            positions: std::collections::HashMap::new(),
+            tables: Vec::new(),
             foreign: 0,
             key: Vec::new(),
         }
@@ -183,30 +207,32 @@ impl<'a> Open<'a> {
     }
 
     /// `name` folded to ASCII lowercase, in `self.key` (the map's own key type, borrowed).
-    fn folded(&mut self, name: &[u8]) -> &[u8] {
+    fn fold(&mut self, name: &[u8]) {
         self.key.clear();
         self.key.extend(name.iter().map(u8::to_ascii_lowercase));
-        &self.key
     }
 
-    fn is_open(&mut self, name: &[u8]) -> bool {
-        self.folded(name);
-        self.counts
+    /// The stack position of the innermost open element called `name`, if any: one hash lookup and the
+    /// top of that name's position stack.
+    fn last_index(&mut self, name: &[u8]) -> Option<usize> {
+        self.fold(name);
+        self.positions
             .get(&self.key[..])
-            .is_some_and(|count| *count > 0)
+            .and_then(|stack| stack.last().copied())
     }
 
     fn push(&mut self, name: &'a [u8]) {
-        self.folded(name);
-        match self.counts.get_mut(&self.key[..]) {
-            Some(count) => *count += 1,
+        self.fold(name);
+        let index = self.names.len();
+        match self.positions.get_mut(&self.key[..]) {
+            Some(stack) => stack.push(index),
             None => {
                 let key = self.key.clone();
-                self.counts.insert(key, 1);
+                self.positions.insert(key, vec![index]);
             }
         }
         if named(&["table"], name) {
-            self.tables += 1;
+            self.tables.push(index);
         }
         if named(&FOREIGN_ROOTS, name) {
             self.foreign += 1;
@@ -217,12 +243,12 @@ impl<'a> Open<'a> {
     /// Closes the innermost open element, whatever it is.
     fn pop(&mut self) -> Option<&'a [u8]> {
         let gone = self.names.pop()?;
-        self.folded(gone);
-        if let Some(count) = self.counts.get_mut(&self.key[..]) {
-            *count -= 1;
+        self.fold(gone);
+        if let Some(stack) = self.positions.get_mut(&self.key[..]) {
+            stack.pop();
         }
         if named(&["table"], gone) {
-            self.tables -= 1;
+            self.tables.pop();
         }
         if named(&FOREIGN_ROOTS, gone) {
             self.foreign -= 1;
@@ -234,21 +260,14 @@ impl<'a> Open<'a> {
     /// an unmatched end tag takes); otherwise whether a fresh copy has to go back on the stack, which is
     /// the parser's adoption agency reinventing a formatting element it closed from underneath.
     fn close(&mut self, name: &[u8]) -> Option<bool> {
-        if !self.is_open(name) {
-            return None;
-        }
-        let opened = self
-            .names
-            .iter()
-            .rposition(|o| o.eq_ignore_ascii_case(name))?;
+        let opened = self.last_index(name)?;
         // The parser's generic end-tag rule stops at a special element: an end tag whose element sits below
         // an open `<table>` is ignored unless it has a rule of its own, and honouring those is how
-        // `<kbd><table></kbd>` repeated nests without the count moving. `Some(false)` says "ignored", which
-        // the caller treats like a close that reinvents nothing: no pop, no push.
+        // `<kbd><table></kbd>` repeated nests without the count moving. Both halves are O(1) — the match's
+        // index and the innermost table's — so a page cannot make an ignored end tag walk the stack (T1).
+        // `Some(false)` says "ignored": no pop, no push.
         if !named(&CLOSES_PAST_TABLE, name)
-            && self.names[opened + 1..]
-                .iter()
-                .any(|above| named(&["table"], above))
+            && self.tables.last().is_some_and(|table| *table > opened)
         {
             return Some(false);
         }
@@ -266,11 +285,11 @@ impl<'a> Open<'a> {
 
 /// A start tag as the parser sees it: the element itself, plus the levels it inserts around it in a table.
 /// In "in table" mode a `<td>` or `<th>` makes html5ever add `<tbody><tr>` and a `<tr>` adds `<tbody>`, so
-/// `"<table><td>"` builds four levels where the markup opens two (R3/D87). The implied names go on the
+/// `"<table><td>"` builds four levels where the markup opens two (R3). The implied names go on the
 /// stack, so their own end tags close them and a `<td>` after `</td>` finds the row already open. Outside a
 /// table a cell is left at one level, the same over-count every stray tag gets.
 fn push_start<'a>(open: &mut Open<'a>, name: &'a [u8]) {
-    if open.tables == 0 {
+    if open.tables.is_empty() {
         open.push(name);
         return;
     }
@@ -304,13 +323,36 @@ fn push_start<'a>(open: &mut Open<'a>, name: &'a [u8]) {
     }
 }
 
+/// What the cheap markup scan says about a page, before it is parsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scan {
+    /// The deepest the open-element stack gets, capped at [`TOO_DEEP`].
+    pub depth: usize,
+    /// An upper bound on the elements the parse can create, capped at `MAX_NODES + 1`: one per start tag,
+    /// plus the elements an active-formatting reconstruction can add (T2).
+    pub nodes: usize,
+}
+
 /// The deepest nesting `html` can produce, as an upper bound (see the module doc). Stops at
 /// [`TOO_DEEP`] rather than counting the rest of a page that is already past the limit.
 pub fn nesting_depth(html: &str) -> usize {
+    scan(html).depth
+}
+
+/// What the markup itself says, in one pass: the depth the open-element stack reaches and an upper bound
+/// on the elements the parser will build. Cheap by design — it is an early exit, not the guard: the page
+/// is measured again from the DOM it actually produced (T2).
+pub fn scan(html: &str) -> Scan {
     let bytes = html.as_bytes();
     let mut at = 0;
     let mut open = Open::new();
     let mut deepest = 0usize;
+    // T2: `<b>` stays in the parser's list of active formatting elements after `</div>` pops it off the
+    // stack, and the next formatting start tag reopens every listed element. `active` over-counts that
+    // list — it only ever grows on a formatting start tag and shrinks on a matching end tag or a marker —
+    // so `nodes` is an upper bound and a page cannot slip under it.
+    let mut active = 0usize;
+    let mut nodes = 1usize;
     while at < bytes.len() {
         let Some(offset) = bytes[at..].iter().position(|byte| *byte == b'<') else {
             break;
@@ -329,19 +371,20 @@ pub fn nesting_depth(html: &str) -> usize {
         }
         if next == Some(b'/') {
             let end = past_gt(bytes, at);
-            // Close the nearest open element of that name; an end tag with no name (`</>`, which the
-            // tokenizer drops) or none open is ignored, so it cannot lower the count. A formatting element
-            // closed from underneath is reinvented inside the element above it, so its level is not lost:
-            // `<b><div></b>` × 20 000 nests 20 000 levels deep while the markup's own stack never exceeds
-            // 2 (D76). That push cannot raise the maximum, which the close has already set.
-            if let Some(name) = tag_name(bytes, at + 2)
-                && open.close(name) == Some(true)
-            {
-                // `close` popped the element and everything above it; when it reports that the
-                // element must be reinvented (`<b><div></b>` × 20 000 nests 20 000 levels deep while
-                // the markup's own stack never exceeds 2, D76), put it back inside the element above
-                // it. That push cannot raise the maximum, which the close has already set.
-                open.push(name);
+            // An end tag closes the nearest open element of that name; one with no name (`</>`, which the
+            // tokenizer drops) or none open is ignored. A formatting element closed from underneath is
+            // reinvented inside the element above it, so its level is not lost: `<b><div></b>` × 20 000
+            // nests 20 000 levels deep while the markup's own stack never exceeds 2 (S10, B3).
+            if let Some(name) = tag_name(bytes, at + 2) {
+                if named(&FORMATTING, name) {
+                    active = active.saturating_sub(1);
+                }
+                if open.close(name) == Some(true) {
+                    // `close` popped the element and everything above it; when it reports that the
+                    // element must be reinvented, put it back inside the element above it. That push
+                    // cannot raise the maximum, which the close has already set (S10, B3).
+                    open.push(name);
+                }
             }
             at = end;
             continue;
@@ -355,24 +398,78 @@ pub fn nesting_depth(html: &str) -> usize {
         at = end;
         if named(&VOID, name) {
             // A `<col>` in a table makes the parser insert a `<colgroup>` around it: the col itself is void
-            // and opens nothing, but the section it lands in is a level (R3/D87).
-            if named(&["col"], name) && open.tables > 0 && !open.top_is(&["colgroup"]) {
+            // and opens nothing, but the section it lands in is a level (R3).
+            if named(&["col"], name) && !open.tables.is_empty() && !open.top_is(&["colgroup"]) {
                 open.push(b"colgroup");
             }
         } else {
             // `/>` does not close an HTML element — only foreign content honours it — so `<div/>` opens a
             // div, and counting it as open everywhere over-estimates at worst.
+            nodes = nodes.saturating_add(1 + if named(&FORMATTING, name) { active } else { 0 });
+            if named(&FORMATTING, name) {
+                active = active.saturating_add(1);
+            } else if named(&MARKERS, name) {
+                active = 0;
+            }
             push_start(&mut open, name);
         }
         deepest = deepest.max(open.depth());
         if deepest > MAX_DEPTH {
-            return TOO_DEEP;
+            return Scan {
+                depth: TOO_DEEP,
+                nodes,
+            };
+        }
+        if nodes > MAX_NODES {
+            return Scan {
+                depth: deepest,
+                nodes: MAX_NODES + 1,
+            };
         }
         if !named(&VOID, name) && open.foreign == 0 && named(&RAW_TEXT, name) {
             at = skip_raw_text(bytes, at, name);
         }
     }
-    deepest
+    Scan {
+        depth: deepest,
+        nodes,
+    }
+}
+
+/// What the DOM a page parsed into actually measures (T2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Built {
+    /// The deepest node, the document itself at 1, capped at `MAX_DEPTH + IMPLIED + 1`.
+    pub depth: usize,
+    /// Every node, capped at `MAX_NODES + 1`.
+    pub nodes: usize,
+}
+
+/// The levels the parser puts above the markup: the document node, `html` and `body`.
+pub const IMPLIED: usize = 3;
+
+/// Walk `doc` and measure it — the guard the scan can only predict (T2). Iterative, so a deep tree cannot
+/// overflow the stack it is meant to protect, and it stops as soon as either limit is passed.
+pub fn measure(doc: &BaseDocument) -> Built {
+    let root = doc.root_node().id;
+    let mut stack = vec![(root, 1usize)];
+    let mut built = Built { depth: 0, nodes: 0 };
+    while let Some((id, depth)) = stack.pop() {
+        built.nodes += 1;
+        built.depth = built.depth.max(depth);
+        if built.depth > MAX_DEPTH + IMPLIED {
+            built.depth = MAX_DEPTH + IMPLIED + 1;
+            return built;
+        }
+        if built.nodes > MAX_NODES {
+            built.nodes = MAX_NODES + 1;
+            return built;
+        }
+        if let Some(node) = doc.get_node(id) {
+            stack.extend(node.children.iter().map(|child| (*child, depth + 1)));
+        }
+    }
+    built
 }
 
 /// The index just past the `-->` that ends the comment starting at `at` (the end of the input when it
@@ -414,7 +511,7 @@ fn tag_name(bytes: &[u8], at: usize) -> Option<&[u8]> {
 
 /// The index of the `</name` that ends a raw-text element whose content starts at `at`, so its content is
 /// skipped; the end of the input when there is none (`<plaintext>` never closes). Searched in place and
-/// ASCII-case-insensitively, one byte at a time, so the whole scan stays linear (D76).
+/// ASCII-case-insensitively, one byte at a time, so the whole scan stays linear (N2).
 fn skip_raw_text(bytes: &[u8], at: usize, name: &[u8]) -> usize {
     let mut probe = at;
     while probe + 2 + name.len() <= bytes.len() {
@@ -447,6 +544,24 @@ pub fn refusal(nesting: usize) -> String {
          <h1>Page nests too deeply</h1>\
          <p id=\"reason\">This page nests elements {deep} levels deep. The limit is {MAX_DEPTH}: building, styling \
          and laying out a tree costs stack per level, and a deeper page would crash the browser.</p>\
+         <p>Alt+Left goes back.</p></body></html>"
+    )
+}
+
+/// The page shown instead of one that builds more than [`MAX_NODES`] elements (T2). Same shape and the same
+/// title, because the reason the user cares about is the same — the page was refused, not loaded.
+pub fn refusal_nodes(nodes: usize) -> String {
+    let many = if nodes > MAX_NODES {
+        format!("more than {MAX_NODES}")
+    } else {
+        nodes.to_string()
+    };
+    format!(
+        "<!doctype html><html><head><title>Page nests too deeply (limit {MAX_DEPTH})</title></head>\
+         <body style=\"font-family:sans-serif;margin:48px;max-width:640px\">\
+         <h1>Page nests too deeply</h1>\
+         <p id=\"nodes\">This page builds {many} elements. The limit is {MAX_NODES}: styling and laying out \
+         a tree that size would exhaust the browser's memory, so it is refused.</p>\
          <p>Alt+Left goes back.</p></body></html>"
     )
 }
@@ -514,7 +629,7 @@ mod tests {
 
     #[test]
     fn a_table_counts_the_levels_the_parser_inserts() {
-        // A `<td>` in table mode builds `<tbody><tr><td>`: four levels for two tags (R3/D87).
+        // A `<td>` in table mode builds `<tbody><tr><td>`: four levels for two tags (R3).
         assert_eq!(nesting_depth("<table><td>x</td></table>"), 4);
         assert_eq!(nesting_depth("<table><tr><td>x</td></tr></table>"), 4);
         assert_eq!(
@@ -536,7 +651,7 @@ mod tests {
     #[test]
     fn the_scan_stops_at_the_cap() {
         // Past the limit the answer is the saturated one, not the page's real depth: counting the rest of
-        // a 32 MiB page is what the early return exists to avoid (R2/D87).
+        // a 32 MiB page is what the early return exists to avoid (R2).
         assert_eq!(nesting_depth(&"<div>".repeat(MAX_DEPTH)), MAX_DEPTH);
         assert_eq!(nesting_depth(&"<div>".repeat(MAX_DEPTH + 1)), TOO_DEEP);
         assert_eq!(nesting_depth(&"<div>".repeat(50_000)), TOO_DEEP);
