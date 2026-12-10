@@ -1,6 +1,6 @@
 // The DOM surface over the native `n` functions (node ids in, node ids out). Wrappers are cached per id so
 // `getElementById("a") === getElementById("a")`. A native call on a dead id throws, which is the stale handle.
-// Events, timers and `__meow` (the host object the Rust side calls) live here too (D26).
+// Events, timers and `__meow` (the host object the Rust side calls) live here too (D27).
 (function (n, g) {
   const cache = new Map();
   const kebab = (s) => s.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());

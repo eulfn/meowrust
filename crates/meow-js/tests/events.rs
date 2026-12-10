@@ -1,4 +1,4 @@
-//! M6 part 2 (D26), window-free: timers, listeners and the extra DOM, driven straight through `Js`.
+//! M6 part 2 (D27), window-free: timers, listeners and the extra DOM, driven straight through `Js`.
 
 use std::time::{Duration, Instant};
 

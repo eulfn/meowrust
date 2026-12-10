@@ -1,7 +1,7 @@
 //! JavaScript for a document (M6, D25): one rquickjs Runtime+Context per document, a small DOM over
 //! blitz-dom, and the page's `<script>`s run in order. A bad script is a logged error, never a panic or hang.
 //!
-//! The engine outlives the scripts (D26): [`Js::start`] hands it back so the shell can feed it events and
+//! The engine outlives the scripts (D27): [`Js::start`] hands it back so the shell can feed it events and
 //! timer ticks. While it runs, the page's `BaseDocument` is swapped into the engine's `Rc` ([`Js::enter`]).
 
 use std::cell::{Cell, RefCell};
