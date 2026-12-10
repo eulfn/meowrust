@@ -757,6 +757,19 @@ fn install<'js>(
             .and_then(|n| n.attr(LocalName::from(name.to_ascii_lowercase().as_str())))
             .map(str::to_owned))
     });
+    native!("attrNames", |c, d, id: f64| {
+        let id = element(&c, d, id)?;
+        Ok::<_, Error>(
+            d.get_node(id)
+                .and_then(|n| n.attrs())
+                .map(|a| {
+                    a.iter()
+                        .map(|x| x.name.local.to_string())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
+        )
+    });
     native_write!("setAttr", |c, d, b, id: f64, name: String, v: String| {
         b.capped_text(&c, v.len())?;
         let id = element(&c, d, id)?;
@@ -791,6 +804,35 @@ fn install<'js>(
             return throw(&c, "node is not a child of this element");
         }
         d.mutate().remove_node(ch);
+        Ok(())
+    });
+    native!("insertBefore", |c,
+                             d,
+                             parent: f64,
+                             child: f64,
+                             before: f64| {
+        let (p, ch, b) = (
+            node(&c, d, parent)?,
+            node(&c, d, child)?,
+            node(&c, d, before)?,
+        );
+        if ch == b {
+            return Ok(());
+        }
+        // A node cannot go inside itself or its own descendants.
+        let mut up = Some(p);
+        while let Some(a) = up {
+            if a == ch {
+                return throw(&c, "cannot insert a node into itself");
+            }
+            up = d.get_node(a).and_then(|n| n.parent);
+        }
+        if d.get_node(b).and_then(|n| n.parent) != Some(p) {
+            return throw(&c, "the reference node is not a child of this element");
+        }
+        let mut m = d.mutate();
+        m.remove_node(ch);
+        m.insert_nodes_before(b, &[ch]);
         Ok(())
     });
     native!("getTitle", |_c, d| Ok::<_, Error>(
@@ -927,6 +969,34 @@ fn install<'js>(
     // The one string every request sends is the one `navigator.userAgent` reports (D52), read from
     // the same constant so the page and the wire cannot disagree (F011 failure 4, D77).
     native!("userAgent", |_c, _d| Ok::<_, Error>(meow_net::USER_AGENT));
+    // F011 failure 5 (D80): `document.currentScript` is the `<script>` whose code is running; `start`
+    // sets it around each eval, and it is empty for an inline handler or a timer, as a browser reports.
+    native!("currentScript", |_c, _d| {
+        Ok::<_, Error>(CURRENT_SCRIPT.with(|c| c.get().map(fid)))
+    });
+    // Resolve a relative `src`/`href` against the page's URL for `HTMLScriptElement.src` (D78).
+    native!("resolve", |_c, d, s: String| {
+        Ok::<_, Error>(
+            d.url()
+                .join(&s)
+                .map_or_else(|_| s.clone(), |u| u.to_string()),
+        )
+    });
+    // F011 failure 5 (D80): in a debug build the prelude wraps the objects a page's script sees, and a
+    // read of a member the bindings do not know is printed as `meow-js: missing <interface>.<member>`,
+    // so the compat survey says what to implement. It is a diagnostic, not a page error: it is not
+    // pushed into `errors`. The proxy is opt-in even in a debug build (`MEOW_JS_TRACE_MISSING=1`,
+    // which the survey sets) so its overhead cannot move a script-budget test; a release build never
+    // wraps anything.
+    native!("debug", |_c, _d| {
+        Ok::<_, Error>(
+            cfg!(debug_assertions) && std::env::var_os("MEOW_JS_TRACE_MISSING").is_some(),
+        )
+    });
+    native!("missing", |_c, _d, what: String| {
+        to_stderr(&format!("meow-js: missing {what}"));
+        Ok::<_, Error>(())
+    });
     native!("navigate", |c, d, href: String| {
         let Ok(url) = d.url().join(&href) else {
             return throw(&c, "invalid url");
@@ -1114,6 +1184,7 @@ fn install<'js>(
 
 /// A `<script>` we run: how it is named in logs and its source (or why it could not be read).
 struct Script {
+    id: NodeId,
     label: String,
     source: Result<String, String>,
 }
@@ -1142,10 +1213,12 @@ fn collect(doc: &BaseDocument, base: Option<&str>) -> Vec<Script> {
         }
         out.push(match node.attr(LocalName::from("src")) {
             None => Script {
+                id,
                 label: format!("inline #{}", i + 1),
                 source: Ok(node.text_content()),
             },
             Some(src) => Script {
+                id,
                 label: src.to_owned(),
                 source: fetch(base.as_ref(), src),
             },
@@ -1187,6 +1260,12 @@ thread_local! {
     static SCRIPT_NAVIGATION: Cell<bool> = const { Cell::new(false) };
 }
 
+thread_local! {
+    /// The `<script>` whose code is running, for `document.currentScript` (D78); `None` in an inline
+    /// handler or a timer, which is what a browser reports.
+    static CURRENT_SCRIPT: Cell<Option<NodeId>> = const { Cell::new(None) };
+}
+
 /// Takes the "a script asked for this navigation" mark: `true` once, for the navigation a page's
 /// `location.href = …`, `location.assign()` or `navigate()` requested on this thread, and `false`
 /// after that — or when the last navigation on this thread was not a script's.
@@ -1216,10 +1295,12 @@ pub fn start(doc: &mut BaseDocument, base: Option<&str>) -> (Option<Js>, Vec<Str
         Ok(js) => {
             js.enter(doc, |_| {
                 for s in scripts {
+                    CURRENT_SCRIPT.with(|c| c.set(Some(s.id)));
                     let r = s
                         .source
                         .map_err(|e| format!("meow-js: {}:0: {e}", s.label))
                         .and_then(|src| js.eval(&s.label, &src));
+                    CURRENT_SCRIPT.with(|c| c.set(None));
                     errors.extend(r.err());
                 }
                 js.lifecycle("DOMContentLoaded");

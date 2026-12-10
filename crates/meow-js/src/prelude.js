@@ -4,10 +4,52 @@
 (function (n, g) {
   const cache = new Map();
   const kebab = (s) => s.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
+  // `el.dataset` is a view of the `data-*` attributes; property reads and writes go to the element
+  // (D78). It has no ownKeys, so a spread or `Object.keys` sees nothing — pages read named members.
+  const datasetOf = (el) =>
+    new Proxy({}, {
+      get(_, p) {
+        if (typeof p === "symbol") return undefined;
+        const v = el.getAttribute("data-" + kebab(String(p)));
+        return v == null ? undefined : v;
+      },
+      set(_, p, v) { el.setAttribute("data-" + kebab(String(p)), String(v)); return true; },
+      has(_, p) { return el.getAttribute("data-" + kebab(String(p))) != null; },
+    });
+
+  // F011 failure 5 (D80): a debug build run with `MEOW_JS_TRACE_MISSING=1` records every read of a
+  // member the bindings do not know as `meow-js: missing <interface>.<member>`, so the compat survey
+  // names what a page wanted. Otherwise nothing is wrapped. Symbols and the engine's own probes
+  // (`then`, `toJSON`, `$$typeof`, …) are not page reads and are passed through.
+  const DEBUG = n.debug();
+  const PROBES = new Set(["then", "toJSON", "inspect", "$$typeof", "__esModule"]);
+  const watch = (target, name) =>
+    DEBUG
+      ? new Proxy(target, {
+          get(t, prop, recv) {
+            if (typeof prop === "symbol" || PROBES.has(prop) || prop in t) {
+              return Reflect.get(t, prop, recv);
+            }
+            n.missing(name + "." + String(prop));
+            return undefined;
+          },
+        })
+      : target;
+
   const wrap = (id) => {
     if (id == null) return null;
     let e = cache.get(id);
-    if (!e) cache.set(id, (e = n.kind(id) === 3 ? new Text(id) : new Element(id)));
+    if (!e) {
+      if (n.kind(id) === 3) e = new Text(id);
+      else {
+        const tag = n.tag(id);
+        e = tag === "link" ? new HTMLLinkElement(id)
+          : tag === "script" ? new HTMLScriptElement(id)
+          : new HTMLElement(id);
+      }
+      e = watch(e, e.constructor.name);
+      cache.set(id, e);
+    }
     return e;
   };
   const idOf = (e) => {
@@ -49,6 +91,12 @@
     preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
     stopPropagation() { this._stop = true; }
     stopImmediatePropagation() { this._stop = this._imm = true; }
+    // For `document.createEvent("Event")`; a browser's createEvent returns an uninitialized event.
+    initEvent(type, bubbles, cancelable) {
+      this.type = String(type);
+      this.bubbles = !!bubbles;
+      this.cancelable = cancelable === undefined ? false : !!cancelable;
+    }
   }
   // An inline `onclick="..."` becomes a function once per (element, source).
   const attrHandler = (el, type) => {
@@ -64,7 +112,8 @@
   const invoke = (t, ev) => {
     ev.currentTarget = t;
     const calls = [];
-    let h = t["on" + ev.type];
+    // `hasOwnProperty` so the read-watch proxy does not report a missing `onX` handler (D78).
+    let h = Object.prototype.hasOwnProperty.call(t, "on" + ev.type) ? t["on" + ev.type] : undefined;
     if (typeof h !== "function" && t instanceof Element) h = attrHandler(t, ev.type);
     if (typeof h === "function") calls.push({ f: h, prop: true });
     const a = t._l && t._l[ev.type];
@@ -95,7 +144,7 @@
   };
 
   class Node {
-    constructor(id) { this._id = id; }
+    constructor(id) { this._id = id; this._l = {}; }
     get parentNode() {
       const p = n.parent(this._id);
       if (p != null) return wrap(p);
@@ -163,12 +212,68 @@
     getAttribute(name) { return n.getAttr(this._id, String(name)) ?? null; }
     setAttribute(name, v) { n.setAttr(this._id, String(name), String(v)); }
     appendChild(c) { n.append(this._id, idOf(c)); return c; }
+    insertBefore(c, ref) {
+      if (ref == null) { n.append(this._id, idOf(c)); return c; }
+      n.insertBefore(this._id, idOf(c), idOf(ref));
+      return c;
+    }
     removeChild(c) { n.remove(this._id, idOf(c)); return c; }
     querySelector(s) { return wrap(n.queryIn(this._id, String(s))); }
     querySelectorAll(s) { return n.queryAllIn(this._id, String(s)).map(wrap); }
+    get innerText() { return this.textContent; }
+    set innerText(v) { this.textContent = v; }
+    // A page's script runs before the document has been laid out, so the box is zero here — a layout
+    // query would read the same (D78).
+    get offsetWidth() { return 0; }
+    get offsetHeight() { return 0; }
+    canPlayType() { return ""; }
+    get firstElementChild() { return this.children[0] ?? null; }
+    get nextElementSibling() {
+      for (let e = this.nextSibling; e; e = e.nextSibling) if (e.nodeType === 1) return e;
+      return null;
+    }
+    get previousElementSibling() {
+      for (let e = this.previousSibling; e; e = e.previousSibling) if (e.nodeType === 1) return e;
+      return null;
+    }
+    getAttributeNames() { return n.attrNames(this._id); }
+    get dataset() { return datasetOf(this); }
+    // No canvas backend here; a browser without one answers null and the caller must cope.
+    getContext() { return null; }
+    // A template's real `.content` is a DocumentFragment; the element stands in, so the fragment's
+    // child APIs (querySelector, appendChild) still work (D78).
+    get content() { return this; }
+    insertAdjacentHTML(pos, html) {
+      const t = document.createElement("div");
+      t.innerHTML = String(html);
+      const kids = t.childNodes.slice();
+      const p = String(pos).toLowerCase();
+      if (p === "beforeend") kids.forEach((k) => this.appendChild(k));
+      else if (p === "afterbegin") { const ref = this.firstChild; kids.forEach((k) => this.insertBefore(k, ref)); }
+      else if (p === "beforebegin" && this.parentNode) kids.forEach((k) => this.parentNode.insertBefore(k, this));
+      else if (p === "afterend" && this.parentNode) { const ref = this.nextSibling; kids.forEach((k) => this.parentNode.insertBefore(k, ref)); }
+      else throw new Error("insertAdjacentHTML: bad position " + pos);
+    }
   }
-  const document = {
+  // F011 failure 5 (D80): the DOM interface objects a bundle feature-detects (`x instanceof
+  // HTMLElement`), as subclasses of Element; `wrap` builds the one the tag names.
+  class HTMLElement extends Element {}
+  class HTMLLinkElement extends HTMLElement {}
+  class HTMLScriptElement extends HTMLElement {
+    // `document.currentScript.src` is how a loader finds its own URL; an inline script reports the
+    // document's URL (D78).
+    get src() {
+      const s = n.getAttr(this._id, "src");
+      return s == null || s === "" ? n.getHref() : n.resolve(s);
+    }
+    set src(v) { n.setAttr(this._id, "src", String(v)); }
+  }
+  g.HTMLElement = HTMLElement;
+  g.HTMLLinkElement = HTMLLinkElement;
+  g.HTMLScriptElement = HTMLScriptElement;
+  const document = watch({
     nodeType: 9,
+    _l: {},
     getElementById: (id) => wrap(n.byId(String(id))),
     querySelector: (s) => wrap(n.query(String(s))),
     querySelectorAll: (s) => n.queryAll(String(s)).map(wrap),
@@ -179,8 +284,24 @@
     get documentElement() { return wrap(n.query("html")); },
     get title() { return n.getTitle(); },
     set title(v) { n.setTitle(String(v)); },
+    // F011 failure 5 (D80): what the survey's pages asked the document for.
+    get currentScript() { const id = n.currentScript(); return id == null ? null : wrap(id); },
+    get readyState() { return "complete"; },
+    get hidden() { return false; },
+    get cookie() { return ""; },
+    set cookie(_v) {},
+    get all() { return undefined; },
+    get fonts() { return { ready: Promise.resolve() }; },
+    getElementsByTagName(t) { return document.querySelectorAll(String(t)); },
+    getElementsByClassName(c) {
+      const sel = String(c).trim().split(/\s+/).filter(Boolean).map((x) => "." + x).join("");
+      return sel ? document.querySelectorAll(sel) : [];
+    },
+    // A single-window shell is the focused window; a headless run has nothing else to focus.
+    hasFocus() { return true; },
+    createEvent(_type) { return new Ev(""); },
     get location() { return g.location; },
-  };
+  }, "Document");
   Object.assign(document, ET);
   const fmt = (a) => a.map((x) => { try { return String(x); } catch (_) { return "?"; } }).join(" ");
   g.document = document;

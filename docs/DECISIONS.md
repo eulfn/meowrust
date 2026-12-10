@@ -1997,3 +1997,47 @@ the `cookie` crate rejects but `cookie_store` accepts would still be missed (the
 no such case is known); the cookie is visible to a concurrent request between ureq storing it inside
 `call()` and the drop, a fraction of one hop, unchanged from before; and a cookie whose `Expires` has
 passed is dropped by the jar itself, not by us. Date: 2026-12-10.
+
+## D80: a read-watch names the members a page misses, the survey's list is implemented, and the DOM interfaces exist
+
+Alternatives rejected: a hand-written list of "members a browser has" — a guess at the next page, not
+what these 25 asked for; wrapping every native from Rust — the read is on the prelude's objects, not a
+native call; a proxy in release builds — every property access pays for it and it is a survey tool, not a
+feature; throwing on a missing member — a page that feature-detects (`typeof x.y`) must get `undefined`,
+as a browser answers.
+
+Why: F011 failure 5. The survey could count JavaScript errors but not say which member a page wanted:
+10 of 34 errors were `not a function` (a call into a member the bindings leave undefined) and two were
+`HTMLElement is not defined` / `HTMLLinkElement is not defined` (an `instanceof` feature check).
+
+How: the prelude's `wrap` and the `document` object go through `watch(name, target)`, a `Proxy` whose
+`get` prints `meow-js: missing <interface>.<member>` and returns `undefined` for a name not `in` the
+target. It is on only when `n.debug()` is true — `cfg!(debug_assertions)` and `MEOW_JS_TRACE_MISSING=1`
+— so a release run and the gate never wrap anything (a property-access proxy in every test moved the
+5 s script-budget test at its boundary). Symbols and the engine's probes (`then`, `toJSON`, `$$typeof`,
+`__esModule`) pass through. The prelude's own reads are not reported: `_l` is allocated on every node and
+on `document`, and the `onX` handler read checks `hasOwnProperty` first.
+
+The 25-page survey (debug shell, tracing on) printed 154 reads over 19 names, led by
+`HTMLScriptElement.src` (58) and `Document.currentScript` (43); after implementing them the runs printed
+7, then 1 (`nextElementSibling`), then 1 (`dataset`), then 0. The same day's bbc-news run fell from 115
+JavaScript errors to 10.
+
+Implemented: `HTMLElement`, `HTMLLinkElement` and `HTMLScriptElement` as subclasses of `Element`, with
+`wrap` building the one the tag names so `instanceof` answers; `HTMLScriptElement.src` (the attribute
+resolved against the page URL, the page URL for an inline script); `document.currentScript` (a
+thread-local set around each script's eval); `document.readyState`/`hidden`/`cookie`/`all`/`fonts`/
+`getElementsByTagName`/`getElementsByClassName`/`hasFocus`/`createEvent`; `Element.innerText`,
+`offsetWidth`/`offsetHeight` (0: a script runs before layout), `insertBefore`, `insertAdjacentHTML`,
+`getAttributeNames`, `firstElementChild`, `nextElementSibling`, `previousElementSibling`, `dataset`,
+`canPlayType` (""), `getContext` (null) and `content` (the element itself).
+
+Covered: `crates/meow-js/tests/compat_interfaces.rs` reads every one from a page script and asserts the
+exact result string. The survey is the network run that named them; it is not in the gate.
+
+Not covered: `document.cookie` is always empty and a set is ignored (no cookie store is exposed to
+scripts); `offsetWidth`/`offsetHeight` are always 0 (scripts run before layout, and no layout native is
+exposed); `getContext` is always null (no canvas backend); `content` is the template element, not a
+DocumentFragment; `createEvent` only supports `initEvent` (no `initMouseEvent`); `document.all` is
+`undefined`, not the falsy object; `dataset` has no `ownKeys`/`delete`; and `window` is not wrapped, so a
+missing global is not reported. Date: 2026-12-11.
