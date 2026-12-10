@@ -2091,3 +2091,41 @@ process exits, with no way to revoke it from the UI — "this run only" is the w
 certificate failure inside a sub-resource shows no page (a broken image stays a broken image), since only a
 top-level load reaches `LoadError::Certificate`; and the reason text is rustls's own Display, which reads
 like `UnknownIssuer` rather than a sentence. Date: 2026-12-10.
+
+## D82: a response that came through a redirect is not stored in the HTTP cache
+
+Alternatives rejected: keying the entry by the final URL plus the jar it used — the review's other half,
+and it would file a response under a URL no caller asked for, so a later load of that URL would need the
+same jar identity to hit it while the redirect is still not cached, which buys nothing (`cache::Key`
+would grow a jar field for an entry nothing looks up); keying by the final URL alone — the jar matters,
+`first_party` is already in the key because a third-party hop used a different agent and a different
+cookie jar; caching the redirect itself and answering it without asking — a larger feature with its own
+rules for status and `Location`, and not what R5 asks for.
+
+Why: R5, batch-5 review. A top-level load of `A/r` that redirects to `V/data` stored V's body, fetched
+with V's cookies and carrying V's `ETag`, under `(A/r, first_party = true)`. A later load of `A/r` was
+then answered from V's copy without asking A at all, and a stale one was revalidated against A with V's
+`ETag`. Nothing readable came of it (`fetch()` skips the cache and no sub-resource body is read), but it
+is the wrong entry: the page shown for A's URL is another site's response.
+
+How: `send` stores a `200` only when the request reached it without a redirect (`redirects == 0`). A
+redirected `200` falls through to `cache::remove(key)`, so a direct copy this URL had from earlier is
+dropped — the URL no longer answers for itself — and the request is made again next time. `validators`
+was already cleared on a redirect, so a redirected response can never be revalidated into the first
+URL's entry either.
+
+Cost: a URL that redirects now costs one request per load instead of being answered from the cache under
+the wrong key. That is what a private cache without redirect caching owes, and the final response is
+cached under whatever URL is asked for it directly.
+
+Covered: `crates/meow-net/tests/redirect_proxy.rs` ->
+`a_redirected_response_is_not_cached_under_the_url_that_redirected`, on the loopback proxy harness its
+P6 probes use: the first load of `svc.example/r` redirects to `cdn.example/data` (`max-age=60`, body
+`V-SECRET`), and the second load must show `svc.example`'s own answer (`A-OWN`). Before the change the
+second load returned `<p>V-SECRET</p>` with no request at all. The review shipped no probe for R5 (P6-P8
+cover R1, R2/R3 and R4/S7), so this test is written here rather than copied.
+
+Not covered: a `30x` is still never cached, so a redirect is re-followed on every load (unchanged, and
+the cost above); `cache::Hit::final_url` now always equals the key URL for a stored entry but is left in
+place; a copy stored by an earlier *direct* `200` is dropped when the URL's next response is processed,
+not before that request is made, so one load may still be answered from it. Date: 2026-12-10.
