@@ -1166,3 +1166,11 @@ and exit code must survive the missing directory. Both mutations were checked by
 no-op the URL assertion fails, and with the report written twice the "exactly one" assertion fails.
 Date: 2026-12-10.
 
+
+## D55: alpha is defined by docs/ALPHA.md, and a status line needs a file or a test behind it
+`docs/ALPHA.md` holds the alpha definition (the owner's nine items in docs/HANDOFF.md), the M0-M8 exit criteria as they
+stand, a per-feature status (done / partial / missing) and what is left before an "alpha 1" tag. A status line is only
+written when a test file or a doc section backs it; "done (logic)" means window-free tests only, because no GPU run is
+possible on the checking machine. Why: the milestone text had drifted from the tests (`--test history`, `--test
+forms_post`), so a checklist that cites tests is the cheap way to notice drift. No code changed.
+Date: 2026-12-10.

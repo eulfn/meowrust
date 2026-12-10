@@ -7,6 +7,9 @@ scripts) rather than new engine code. It has a window, links, history, tabs, sim
 **Using it: [docs/USER_GUIDE.md](docs/USER_GUIDE.md)** (build, keyboard shortcuts, what works, what does not, how
 to report a bug).
 
+**Where it stands: [docs/ALPHA.md](docs/ALPHA.md)** (what alpha means, the feature checklist with the test behind each
+line, and what is left before an alpha 1 tag).
+
 Functionality and performance first; visual polish is not a goal. The roadmap is docs/MILESTONES.md and the open
 problems are in docs/KNOWN_ISSUES.md.
 
@@ -78,4 +81,5 @@ ref/              reference source clones, gitignored, never inside src/
 - docs/ARCHITECTURE.md — the two crates, the data flow, the failure modes.
 - docs/DECISIONS.md — why ureq, why html5ever, why the gate works the way it does.
 - docs/WORKFLOW_LOG.md — what the pilot cost and what it got wrong.
+- docs/ALPHA.md — alpha exit criteria, feature status with tests, what is left before a tag.
 - AGENTS.md — conventions and the working agreement for anyone (or anything) changing code here.
