@@ -17,6 +17,7 @@ use blitz_dom::Document;
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
 use meow_nav::view::{self, Kind};
 use meow_shell::crash;
+use meow_shell::exit::{EXIT_WAIT, quiet_before_exit};
 use meow_shell::find::{find_matches, match_y, next_index};
 use meow_shell::interact::{
     Activation, LinkNav, activate, apply_scroll, focus_step, hovered_link, page_wants_keys,
@@ -223,6 +224,14 @@ fn run() -> ExitCode {
     if let Err(error) = event_loop.run_app(Box::new(application)) {
         eprintln!("meow-shell: {error}");
         return ExitCode::from(1);
+    }
+
+    // F011 (1): a sub-resource or a page's `fetch()` can still be inside the network here (a TLS
+    // handshake, in the survey's crash). Tearing the process down under one aborts inside aws-lc-rs and
+    // is a signal, not a panic, so nothing else reports it. Give the network a bounded chance to go
+    // quiet, and say what was left when it does not.
+    if let Some(in_flight) = quiet_before_exit(EXIT_WAIT) {
+        eprintln!("meow-shell: exiting with {in_flight} requests still in flight");
     }
 
     let rendered_count = rendered.load(Ordering::Relaxed);

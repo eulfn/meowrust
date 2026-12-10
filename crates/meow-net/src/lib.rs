@@ -9,10 +9,12 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 pub use encoding::decode;
+mod inflight;
 mod provider;
 mod site;
 
 pub use error::NetError;
+pub use inflight::{inflight, wait_until_quiet};
 pub use provider::MeowNetProvider;
 
 /// How long a fetch may spend establishing a connection. This is fetch policy, not a tunable.
@@ -147,6 +149,9 @@ pub fn fetch_for(doc_url: &str, url: &str) -> Result<Vec<u8>, NetError> {
 /// The one place an agent is configured, so the test-only [`fetch_with_timeout`] agent cannot drift
 /// from the shared one in anything but its timeouts.
 fn build_agent(connect: Duration, total: Duration) -> ureq::Agent {
+    // Building ureq's client also builds its TLS configuration, which is where the crypto provider is
+    // first set up (F011 1): count it, so an exit cannot tear the process down inside it.
+    let _inflight = inflight::InFlight::enter();
     ureq::Agent::with_parts(
         ureq::Agent::config_builder()
             .timeout_connect(Some(connect))
@@ -549,6 +554,9 @@ fn send(
     cache: Option<bool>,
     accept: &str,
 ) -> Result<Raw, NetError> {
+    // F011 (1): everything below runs inside the network — DNS, the TLS handshake, the body — and a
+    // process that tears down here aborts in aws-lc-rs, so the exit path counts on this guard.
+    let _inflight = inflight::InFlight::enter();
     use ureq::ResponseExt;
     let key = match (&shape.post, cache) {
         (None, Some(first_party)) => Some(cache::Key {

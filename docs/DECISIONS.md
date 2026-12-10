@@ -1555,3 +1555,36 @@ From the batch-3 review (S6-S9), each reproduced by a test that failed first and
 Limits: wall-clock is still the interrupt's clock, so a page that is descheduled counts the stall; a 16 KiB cap rejects
 big legitimate `innerHTML` strings; S7's real cause (Blitz's superlinear parse) is untouched.
 Date: 2026-12-10.
+
+## D63: A bounded wait on a process-wide in-flight count before the shell exits (F011 failure 1)
+Alternatives rejected: join every fetch thread at exit — ureq's blocking calls have no cancel, so a request
+stuck against its 30 s timeout would hang a window close, and a thread that has not entered a request yet is
+not reachable from the exit path; do nothing and accept a one-in-100 SIGABRT — a lost session that the D54
+crash report cannot see because it is a signal, not a panic; shorten `TOTAL_TIMEOUT` — harmless but it does
+not make teardown safe.
+Why: the survey's first `https://www.gnu.org/` run printed `rendered 2 frames` and died with SIGABRT, exit
+134, core dumped. The main thread was in `__run_exit_handlers` → `_dl_fini` → libEGL's finaliser while a
+worker thread was in `rustls::client::hs::ClientHelloInput::new` → `aws_lc_rs::rand::fill`, aws-lc-rs
+aborting while installing its entropy source during teardown. The unsafe window is exactly a request inside
+the network — DNS, handshake or body — so making those requests visible and letting them drain is the
+smallest change that closes it.
+How: `crates/meow-net/src/inflight.rs` keeps one process-wide count behind a `Mutex` plus a `Condvar` and
+hands out a RAII `InFlight` guard. `send` takes one guard for the whole request (the TLS handshake included)
+and `build_agent` one while the crypto provider is first configured, so a request is counted exactly once
+while it can abort. `wait_until_quiet(Duration)` waits on the condvar until the count reaches zero or a
+deadline passes. `meow-shell`'s `exit::quiet_before_exit` uses a 2 s bound after `run_app` returns and before
+the process leaves, reporting the number still in flight when the bound wins. Two seconds is well under the
+30 s request timeout but longer than a healthy handshake; the caller keeps the decision about what to do
+with a request that outlives it.
+Covered window-free: `crates/meow-net/tests/inflight.rs` and `crates/meow-shell/tests/exit_wait.rs` fail to
+compile against the pre-fix tree (the API did not exist) and pass here; they prove an idle exit does not
+sleep, a request in flight is counted and waited for, and the wait gives up at its deadline leaving the
+count intact. `scripts/exit_loop.sh` runs `meow-shell --frames 2 <page>` 50 times under one headless weston
+and fails on any exit code ≥ 128, a timeout or any other non-zero exit. A run whose fetch failed never
+reached the network and so cannot test the exit path; only that case is retried (up to four times), never
+a signal, timeout or other failure.
+Not covered: the wait is bounded, not a join, so a request that outlives 2 s still leaves with the process —
+the shell reports it, but a signal in that window is still possible; a `fetch()` thread spawned by meow-js
+after the wait has observed zero is not waited on; and the counter is process-wide and shared by every test
+in one process, so the tests serialize on a lock rather than rely on isolation.
+Date: 2026-12-10.

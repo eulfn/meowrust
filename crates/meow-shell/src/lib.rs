@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 pub mod crash;
 pub mod depth;
+pub mod exit;
 pub mod find;
 pub mod interact;
 pub mod nav;
