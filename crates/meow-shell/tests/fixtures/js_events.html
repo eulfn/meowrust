@@ -1,0 +1,23 @@
+<!doctype html>
+<html>
+<head><title>js events</title></head>
+<body style="font-family:sans-serif;margin:48px">
+<h1>Events and timers (meow-js)</h1>
+<p>Clicks: <span id="count">0</span></p>
+<button id="btn" style="padding:12px 24px">Click me</button>
+<p id="later">waiting for the 500 ms timer</p>
+<p><a id="stay" href="nav_b.html">link whose click is cancelled by script</a></p>
+<p><a id="go" href="nav_b.html">plain link</a></p>
+<script>
+  var clicks = 0;
+  document.getElementById('btn').addEventListener('click', function () {
+    clicks++;
+    document.getElementById('count').textContent = String(clicks);
+  });
+  document.getElementById('stay').addEventListener('click', function (e) { e.preventDefault(); });
+  setTimeout(function () {
+    document.getElementById('later').textContent = 'timer fired after 500 ms';
+  }, 500);
+</script>
+</body>
+</html>

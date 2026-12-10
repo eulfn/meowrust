@@ -139,12 +139,21 @@
   tab strip (title only), background tabs load on the UI thread, and a closed tab's document is simply dropped. The
   Ctrl/middle-click and tab swap paths run only in a real window and are not covered headless. | minor | M5 lane A |
   open
-- JavaScript (M6 part 1, D25) gaps: no timers (`setTimeout`), no events (`addEventListener`, `onclick`), no `fetch`/XHR,
-  no `localStorage`, no modules or `async`/`defer` ordering (every classic script is run in document order); the DOM is
-  `getElementById`, `querySelector(All)` (document only), `createElement`, `title`, `body`, and on elements `tagName`,
-  `textContent`, `innerHTML` (set only), `get/setAttribute`, `appendChild`, `removeChild`, `style.<prop> =` (set only);
-  no `firstChild`/`parentNode`/`children`/`insertBefore`/`classList`/`id`/`className` properties, `createTextNode`, or
-  `element.querySelector`. Scripts added by script are not run. `document.title = x` is ignored when the page has no
-  `<title>`. A page with scripts costs one throwaway `BaseDocument::new` (system font scan) per load. A script that
-  never returns is cut at 2 s per script, but the UI thread is blocked until then (scripts run synchronously in
-  `build_document`). | minor | M6 part 1 | open
+- JavaScript (M6, D25/D26) gaps: no `fetch`/XHR, no `localStorage`, no modules or `async`/`defer` ordering (every classic
+  script runs in document order, before first paint); the DOM is `getElementById`, `querySelector(All)` (document and
+  element), `createElement`, `createTextNode`, `title`, `body`/`head`/`documentElement`, and on nodes `parentNode`,
+  `firstChild`/`lastChild`/`childNodes`/`children`, `nextSibling`/`previousSibling`, `textContent`, `innerHTML`, `id`,
+  `className`, `classList`, `value` (text fields), `get/setAttribute`, `appendChild`, `removeChild`, `style.<prop> =`
+  (set only); no `insertBefore`/`removeAttribute`/`remove()`/`dataset`/`getComputedStyle`/`checked`, and no `select`.
+  Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`;
+  no capture phase (`capture` is treated as bubble), no `mousemove`/`mouseover`/`scroll`/`resize`/`wheel`, no touch,
+  `change` only for text fields (on blur), `submit` is synthesized from a click on a submit button or Enter in a text
+  field (nearest `<form>` ancestor; the `form=` attribute and implicit-submission blocking are ignored). Timers: a
+  repeating timer is clamped to >= 4 ms and runs once per tick; a tick runs at most 100 callbacks; `requestAnimationFrame`
+  is a 16 ms timer, not vsync. Only the active tab's timers run (a background tab's pause). `location.href = x`
+  navigates through the same queue as a link, but not before the first paint (the provider is installed after
+  `build_page`); there is no `history`, `location.reload`, or `window.open`. Scripts added by script are not run.
+  `document.title = x` is ignored when the page has no `<title>`. A page with scripts costs one throwaway
+  `BaseDocument::new` (system font scan) per load. A script, handler or timer callback that never returns is cut at
+  2 s each, but the UI thread is blocked until then (everything runs synchronously on the event loop).
+  | minor | M6 | open

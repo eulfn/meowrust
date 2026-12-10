@@ -1,14 +1,15 @@
 //! JavaScript for a document (M6, D25): one rquickjs Runtime+Context per document, a small DOM over
 //! blitz-dom, and the page's `<script>`s run in order. A bad script is a logged error, never a panic or hang.
 //!
-//! Timers and events (a later task) belong on [`Js`]: it owns the Context and would be kept alive by the
-//! caller instead of dropped at the end of [`run_document_scripts`], which is the only thing that changes.
+//! The engine outlives the scripts (D26): [`Js::start`] hands it back so the shell can feed it events and
+//! timer ticks. While it runs, the page's `BaseDocument` is swapped into the engine's `Rc` ([`Js::enter`]).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use blitz_dom::{BaseDocument, DocumentConfig, LocalName, NodeId, QualName, ns};
+use blitz_traits::navigation::NavigationOptions;
 use rquickjs::{CatchResultExt, Coerced, Context, Ctx, Error, Function, Object, Runtime};
 
 /// Heap ceiling for one document's runtime; a script past it gets an "out of memory" exception.
@@ -20,12 +21,32 @@ const PRELUDE: &str = include_str!("prelude.js");
 
 type Doc = Rc<RefCell<BaseDocument>>;
 
+/// Callbacks one `tick` may run, so a 0 ms `setInterval` cannot freeze the UI.
+pub const MAX_TIMERS_PER_TICK: usize = 100;
+
+/// A value in an event's init data (`key`, `clientX`, ...).
+pub enum Val {
+    Num(f64),
+    Str(String),
+    Bool(bool),
+}
+
+/// What the page's listeners did to an event.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Outcome {
+    pub prevented: bool,
+    pub stopped: bool,
+}
+
 /// One document's JavaScript engine.
 pub struct Js {
     // Field order matters: the context drops before the runtime.
     ctx: Context,
     _rt: Runtime,
     deadline: Rc<Cell<Instant>>,
+    shared: Doc,
+    errors: Rc<RefCell<Vec<String>>>,
+    t0: Instant,
 }
 
 impl Js {
@@ -36,13 +57,127 @@ impl Js {
         let d = deadline.clone();
         rt.set_interrupt_handler(Some(Box::new(move || Instant::now() > d.get())));
         let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
-        ctx.with(|ctx| install(&ctx, doc))
+        let errors: Rc<RefCell<Vec<String>>> = Rc::default();
+        let t0 = Instant::now();
+        ctx.with(|ctx| install(&ctx, doc.clone(), deadline.clone(), errors.clone(), t0))
             .map_err(|e| e.to_string())?;
         Ok(Js {
             ctx,
             _rt: rt,
             deadline,
+            shared: doc,
+            errors,
+            t0,
         })
+    }
+
+    /// Run `f` with the page's document swapped into the engine's `Rc` (what the natives read), then swap it
+    /// back. Everything that can call into JS (events, timers) goes through here.
+    pub fn enter<R>(&self, doc: &mut BaseDocument, f: impl FnOnce(&Doc) -> R) -> R {
+        std::mem::swap(doc, &mut *self.shared.borrow_mut());
+        let r = f(&self.shared);
+        std::mem::swap(doc, &mut *self.shared.borrow_mut());
+        r
+    }
+
+    /// Errors logged since the last call (handlers, timers; each is `meow-js: <what>: <message>`).
+    pub fn take_errors(&self) -> Vec<String> {
+        std::mem::take(&mut *self.errors.borrow_mut())
+    }
+
+    fn log_error(&self, e: String) {
+        eprintln!("{e}");
+        self.errors.borrow_mut().push(e);
+    }
+
+    /// Call `__meow.<name>` (the prelude's host object) under the interrupt budget, then drain microtasks.
+    fn host<R: for<'js> rquickjs::FromJs<'js>>(
+        &self,
+        name: &str,
+        args: impl for<'js> FnOnce(&Ctx<'js>) -> rquickjs::Result<rquickjs::Value<'js>>,
+    ) -> Option<R> {
+        self.deadline.set(Instant::now() + SCRIPT_BUDGET);
+        let timed_out = || Instant::now() > self.deadline.get();
+        let r = self.ctx.with(|ctx| {
+            let run = || -> rquickjs::Result<R> {
+                let host: Object = ctx.globals().get("__meow")?;
+                let f: Function = host.get(name)?;
+                f.call((args(&ctx)?,))
+            };
+            let out = run()
+                .catch(&ctx)
+                .map_err(|e| describe(name, &e.to_string(), timed_out()))?;
+            if let Err(job) = ctx.drain_jobs() {
+                let msg = job
+                    .into_value(&ctx)
+                    .map(|v| coerce(&v))
+                    .unwrap_or_else(|e| e.to_string());
+                return Err(describe(name, &msg, timed_out()));
+            }
+            Ok(out)
+        });
+        match r {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.log_error(e);
+                None
+            }
+        }
+    }
+
+    /// Deliver one event to the page: target first, then up `chain` (ancestors, target first) and, when it
+    /// bubbles, `document` and `window`. Listener exceptions are logged, never thrown.
+    pub fn dispatch(
+        &self,
+        ty: &str,
+        bubbles: bool,
+        chain: &[NodeId],
+        init: &[(&str, Val)],
+    ) -> Outcome {
+        let bits: Option<u32> = self.host("dispatch", |ctx| {
+            let o = Object::new(ctx.clone())?;
+            o.set("type", ty)?;
+            o.set("bubbles", bubbles)?;
+            o.set(
+                "chain",
+                chain.iter().map(|i| i.as_u64() as f64).collect::<Vec<_>>(),
+            )?;
+            for (k, v) in init {
+                match v {
+                    Val::Num(x) => o.set(*k, *x)?,
+                    Val::Str(x) => o.set(*k, x.as_str())?,
+                    Val::Bool(x) => o.set(*k, *x)?,
+                }
+            }
+            Ok(o.into_value())
+        });
+        let bits = bits.unwrap_or(0);
+        Outcome {
+            prevented: bits & 1 != 0,
+            stopped: bits & 2 != 0,
+        }
+    }
+
+    /// `DOMContentLoaded` (on document) or `load` (on window).
+    pub fn lifecycle(&self, ty: &str) {
+        let _: Option<()> = self.host("lifecycle", |ctx| {
+            Ok(rquickjs::String::from_str(ctx.clone(), ty)?.into_value())
+        });
+    }
+
+    /// Run the timers due at `now`, at most [`MAX_TIMERS_PER_TICK`] callbacks; returns how many ran.
+    pub fn tick(&self, now: Instant) -> usize {
+        let ms = now.saturating_duration_since(self.t0).as_secs_f64() * 1000.0;
+        self.host::<u32>("tick", |c| Ok(rquickjs::Value::new_number(c.clone(), ms)))
+            .unwrap_or(0) as usize
+    }
+
+    /// When the next timer is due (a timer in the past is due now).
+    pub fn next_due(&self) -> Option<Instant> {
+        let ms: Option<f64> = self
+            .host::<Option<f64>>("next", |c| Ok(rquickjs::Value::new_undefined(c.clone())))
+            .flatten();
+        ms.map(|m| self.t0 + Duration::from_secs_f64(m.max(0.0) / 1000.0))
     }
 
     /// Run one script, then its microtasks. The error is `meow-js: <label>:<line>: <message>`.
@@ -117,7 +252,25 @@ fn element(ctx: &Ctx<'_>, d: &BaseDocument, id: f64) -> rquickjs::Result<NodeId>
     }
 }
 
-fn install<'js>(ctx: &Ctx<'js>, doc: Doc) -> rquickjs::Result<()> {
+/// Any live node (element or text), or a JS exception.
+fn node(ctx: &Ctx<'_>, d: &BaseDocument, id: f64) -> rquickjs::Result<NodeId> {
+    match d.get_node(NodeId::from_u64(id as u64)) {
+        Some(n) if n.is_element() || n.is_text_node() => Ok(n.id),
+        _ => throw(ctx, "stale or invalid node handle"),
+    }
+}
+
+fn fid(i: NodeId) -> f64 {
+    i.as_u64() as f64
+}
+
+fn install<'js>(
+    ctx: &Ctx<'js>,
+    doc: Doc,
+    deadline: Rc<Cell<Instant>>,
+    errors: Rc<RefCell<Vec<String>>>,
+    t0: Instant,
+) -> rquickjs::Result<()> {
     let n = Object::new(ctx.clone())?;
     macro_rules! native {
         ($name:literal, |$c:ident, $d:ident $(, $a:ident : $t:ty)*| $body:expr) => {{
@@ -168,11 +321,15 @@ fn install<'js>(ctx: &Ctx<'js>, doc: Doc) -> rquickjs::Result<()> {
             .unwrap_or_default())
     });
     native!("getText", |c, d, id: f64| {
-        let id = element(&c, d, id)?;
+        let id = node(&c, d, id)?;
         Ok(d.get_node(id).map(|n| n.text_content()).unwrap_or_default())
     });
     native!("setText", |c, d, id: f64, s: String| {
-        let id = element(&c, d, id)?;
+        let id = node(&c, d, id)?;
+        if d.get_node(id).is_some_and(|n| n.is_text_node()) {
+            d.mutate().set_node_text(id, &s);
+            return Ok(());
+        }
         let mut m = d.mutate();
         m.remove_and_drop_all_children(id);
         if !s.is_empty() {
@@ -204,7 +361,7 @@ fn install<'js>(ctx: &Ctx<'js>, doc: Doc) -> rquickjs::Result<()> {
         Ok(())
     });
     native!("append", |c, d, parent: f64, child: f64| {
-        let (p, ch) = (element(&c, d, parent)?, element(&c, d, child)?);
+        let (p, ch) = (element(&c, d, parent)?, node(&c, d, child)?);
         // A node cannot go inside itself or its own descendants.
         let mut up = Some(p);
         while let Some(a) = up {
@@ -219,7 +376,7 @@ fn install<'js>(ctx: &Ctx<'js>, doc: Doc) -> rquickjs::Result<()> {
         Ok(())
     });
     native!("remove", |c, d, parent: f64, child: f64| {
-        let (p, ch) = (element(&c, d, parent)?, element(&c, d, child)?);
+        let (p, ch) = (element(&c, d, parent)?, node(&c, d, child)?);
         if d.get_node(ch).and_then(|n| n.parent) != Some(p) {
             return throw(&c, "node is not a child of this element");
         }
@@ -241,6 +398,108 @@ fn install<'js>(ctx: &Ctx<'js>, doc: Doc) -> rquickjs::Result<()> {
         }
         Ok::<_, Error>(())
     });
+
+    native!("kind", |_c, d, id: f64| Ok::<_, Error>(
+        match d.get_node(NodeId::from_u64(id as u64)) {
+            Some(n) if n.is_element() => 1,
+            Some(n) if n.is_text_node() => 3,
+            _ => 0,
+        }
+    ));
+    native!("parent", |c, d, id: f64| {
+        let id = node(&c, d, id)?;
+        Ok(d.get_node(id)
+            .and_then(|n| n.parent)
+            .and_then(|p| d.get_node(p))
+            .filter(|p| p.is_element())
+            .map(|p| fid(p.id)))
+    });
+    native!("kids", |c, d, id: f64| {
+        let id = element(&c, d, id)?;
+        Ok(d.get_node(id)
+            .map(|n| {
+                n.children
+                    .iter()
+                    .filter_map(|&k| d.get_node(k))
+                    .filter(|k| k.is_element() || k.is_text_node())
+                    .map(|k| fid(k.id))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default())
+    });
+    native!("createText", |_c, d, s: String| Ok::<_, Error>(fid(d
+        .mutate()
+        .create_text_node(&s))));
+    native!("queryIn", |c, d, id: f64, s: String| {
+        let id = element(&c, d, id)?;
+        match d.query_selector_in(id, &s) {
+            Ok(r) => Ok(r.map(fid)),
+            Err(_) => throw(&c, "invalid selector"),
+        }
+    });
+    native!("queryAllIn", |c, d, id: f64, s: String| {
+        let id = element(&c, d, id)?;
+        match d.query_selector_all_in(id, &s) {
+            Ok(r) => Ok(r.iter().map(|&i| fid(i)).collect::<Vec<_>>()),
+            Err(_) => throw(&c, "invalid selector"),
+        }
+    });
+    native!("getHtml", |c, d, id: f64| {
+        let id = element(&c, d, id)?;
+        Ok(d.get_node(id)
+            .map(|n| {
+                n.children
+                    .iter()
+                    .filter_map(|&k| d.get_node(k))
+                    .map(|k| k.outer_html())
+                    .collect::<String>()
+            })
+            .unwrap_or_default())
+    });
+    // Text fields hold their text in the editor, not the attribute; everything else reads `value`.
+    native!("getValue", |c, d, id: f64| {
+        let id = element(&c, d, id)?;
+        let Some(e) = d.get_node(id).and_then(|n| n.element_data()) else {
+            return Ok(None);
+        };
+        Ok(match e.text_input_data() {
+            Some(t) => Some(t.editor.raw_text().to_string()),
+            None => e.attr(LocalName::from("value")).map(str::to_owned),
+        })
+    });
+    native!("setValue", |c, d, id: f64, s: String| {
+        let id = element(&c, d, id)?;
+        d.mutate().set_attribute(id, qn("value"), &s);
+        Ok(())
+    });
+    native!("getHref", |_c, d| Ok::<_, Error>(d.url().to_string()));
+    native!("navigate", |c, d, href: String| {
+        let Ok(url) = d.url().join(&href) else {
+            return throw(&c, "invalid url");
+        };
+        let opts = NavigationOptions::new(url, None, d.id());
+        d.navigation_provider.clone().navigate_to(opts);
+        Ok(())
+    });
+    n.set(
+        "now",
+        Function::new(ctx.clone(), move || t0.elapsed().as_secs_f64() * 1000.0)?,
+    )?;
+    // Each handler/timer callback gets a fresh interrupt budget (the host call itself starts with one).
+    n.set(
+        "budget",
+        Function::new(ctx.clone(), move || {
+            deadline.set(Instant::now() + SCRIPT_BUDGET)
+        })?,
+    )?;
+    n.set(
+        "err",
+        Function::new(ctx.clone(), move |what: String, msg: String| {
+            let e = format!("meow-js: {what}: {msg}");
+            eprintln!("{e}");
+            errors.borrow_mut().push(e);
+        })?,
+    )?;
     n.set(
         "log",
         Function::new(ctx.clone(), |level: String, msg: String| {
@@ -311,35 +570,53 @@ fn fetch(base: Option<&url::Url>, src: &str) -> Result<String, String> {
     Ok(meow_net::decode(&bytes, None).0)
 }
 
-/// Run every classic `<script>` of `doc` in document order against a fresh engine. Errors are printed to
-/// stderr and returned (one `meow-js: <file/inline #n>:<line>: <message>` each); the page still shows.
-pub fn run_document_scripts(doc: &mut BaseDocument, base: Option<&str>) -> Vec<String> {
+/// True when an element carries an inline `on...=` handler, so a page without `<script>` still gets an engine.
+fn has_inline_handlers(doc: &BaseDocument) -> bool {
+    doc.query_selector("[onclick],[oninput],[onchange],[onsubmit],[onkeydown],[onkeyup],[onload]")
+        .is_ok_and(|r| r.is_some())
+}
+
+/// Run every classic `<script>` of `doc` in document order against a fresh engine, then fire
+/// `DOMContentLoaded` and `load`. Errors are printed to stderr and returned (one
+/// `meow-js: <file/inline #n>:<line>: <message>` each); the page still shows. The engine is returned so
+/// the caller can keep feeding it events and timers (`None`: the page has no script and no inline handler).
+pub fn start(doc: &mut BaseDocument, base: Option<&str>) -> (Option<Js>, Vec<String>) {
     let scripts = collect(doc, base);
-    if scripts.is_empty() {
-        return vec![];
+    if scripts.is_empty() && !has_inline_handlers(doc) {
+        return (None, vec![]);
     }
     // The bindings need the document for as long as the engine lives, and a `&mut` cannot be 'static, so it
-    // is moved into an Rc for the run and swapped back. The placeholder is only held meanwhile.
-    let shared: Doc = Rc::new(RefCell::new(std::mem::replace(
-        doc,
-        BaseDocument::new(DocumentConfig::default()),
-    )));
+    // is moved into an Rc and swapped in and out (`Js::enter`). The placeholder is only held meanwhile.
+    let shared: Doc = Rc::new(RefCell::new(BaseDocument::new(DocumentConfig::default())));
     let mut errors = vec![];
-    match Js::new(shared.clone()) {
-        Err(e) => errors.push(format!("meow-js: cannot start: {e}")),
-        Ok(js) => {
-            for s in scripts {
-                let r = s
-                    .source
-                    .map_err(|e| format!("meow-js: {}:0: {e}", s.label))
-                    .and_then(|src| js.eval(&s.label, &src));
-                errors.extend(r.err());
-            }
+    let js = match Js::new(shared) {
+        Err(e) => {
+            errors.push(format!("meow-js: cannot start: {e}"));
+            None
         }
-    }
-    std::mem::swap(doc, &mut *shared.borrow_mut());
+        Ok(js) => {
+            js.enter(doc, |_| {
+                for s in scripts {
+                    let r = s
+                        .source
+                        .map_err(|e| format!("meow-js: {}:0: {e}", s.label))
+                        .and_then(|src| js.eval(&s.label, &src));
+                    errors.extend(r.err());
+                }
+                js.lifecycle("DOMContentLoaded");
+                js.lifecycle("load");
+            });
+            errors.extend(js.take_errors());
+            Some(js)
+        }
+    };
     for e in &errors {
         eprintln!("{e}");
     }
-    errors
+    (js, errors)
+}
+
+/// [`start`] for callers that only want the scripts' effect on the document (the engine is dropped).
+pub fn run_document_scripts(doc: &mut BaseDocument, base: Option<&str>) -> Vec<String> {
+    start(doc, base).1
 }

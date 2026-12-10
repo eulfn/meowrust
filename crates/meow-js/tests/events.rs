@@ -1,0 +1,206 @@
+//! M6 part 2 (D26), window-free: timers, listeners and the extra DOM, driven straight through `Js`.
+
+use std::time::{Duration, Instant};
+
+use blitz_dom::{BaseDocument, DocumentConfig};
+use blitz_html::HtmlDocument;
+use meow_js::{Js, MAX_TIMERS_PER_TICK, Val};
+
+fn start(html: &str) -> (BaseDocument, Js) {
+    let mut doc = HtmlDocument::from_html(
+        html,
+        DocumentConfig {
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let (js, errs) = meow_js::start(&mut doc, None);
+    assert!(errs.is_empty(), "{errs:?}");
+    (doc, js.expect("engine"))
+}
+
+fn text(doc: &BaseDocument, id: &str) -> String {
+    let n = doc.get_element_by_id(id).expect("element");
+    doc.get_node(n).unwrap().text_content()
+}
+
+/// Run the timers due `ms` after start; returns how many callbacks ran.
+fn tick(doc: &mut BaseDocument, js: &Js, ms: u64) -> usize {
+    js.enter(doc, |_| js.tick(Instant::now() + Duration::from_millis(ms)))
+}
+
+#[test]
+fn timers_fire_in_order_and_clear_cancels() {
+    let (mut doc, js) = start(
+        "<p id=o></p><script>
+          var log = [];
+          var out = function (s) { return function () { log.push(s); document.getElementById('o').textContent = log.join(','); }; };
+          setTimeout(out('c'), 300);
+          setTimeout(out('a'), 100);
+          setTimeout(out('b'), 100);
+          var dead = setTimeout(out('X'), 200);
+          clearTimeout(dead);
+          var n = 0;
+          var iv = setInterval(function () { n++; log.push('i'); if (n == 2) clearInterval(iv); }, 150);
+        </script>",
+    );
+    assert_eq!(tick(&mut doc, &js, 50), 0);
+    assert_eq!(tick(&mut doc, &js, 120), 2);
+    assert_eq!(text(&doc, "o"), "a,b");
+    tick(&mut doc, &js, 400);
+    tick(&mut doc, &js, 800);
+    tick(&mut doc, &js, 1200);
+    assert_eq!(text(&doc, "o"), "a,b,i,c");
+    assert!(js.next_due().is_none(), "interval was cleared");
+}
+
+#[test]
+fn a_runaway_interval_cannot_freeze_a_tick() {
+    let (mut doc, js) = start(
+        "<script>
+          var n = 0;
+          setInterval(function () { n++; }, 0);
+          for (var i = 0; i < 1000; i++) setTimeout(function () { n++; }, 0);
+        </script>",
+    );
+    let ran = tick(&mut doc, &js, 50);
+    assert_eq!(ran, MAX_TIMERS_PER_TICK);
+    // The interval is still alive for the next frame.
+    assert!(js.next_due().is_some());
+}
+
+#[test]
+fn a_timer_that_throws_is_logged_and_the_rest_still_run() {
+    let (mut doc, js) = start(
+        "<p id=o>0</p><script>
+          setTimeout(function () { throw new Error('tick boom'); }, 0);
+          setTimeout(function () { document.getElementById('o').textContent = 'ok'; }, 0);
+        </script>",
+    );
+    tick(&mut doc, &js, 10);
+    assert_eq!(text(&doc, "o"), "ok");
+    let errs = js.take_errors();
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("timer callback") && e.contains("tick boom")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn microtasks_raf_and_lifecycle_events() {
+    let (mut doc, js) = start(
+        "<p id=o></p><script>
+          var log = [];
+          var show = function () { document.getElementById('o').textContent = log.join(','); };
+          document.addEventListener('DOMContentLoaded', function () { log.push('dcl'); show(); });
+          window.addEventListener('load', function () { log.push('load'); show(); });
+          window.onload = function () { log.push('onload'); show(); };
+          queueMicrotask(function () { log.push('micro'); show(); });
+          requestAnimationFrame(function (t) { log.push(typeof t); show(); });
+        </script>",
+    );
+    assert_eq!(text(&doc, "o"), "micro,dcl,onload,load");
+    tick(&mut doc, &js, 100);
+    assert_eq!(text(&doc, "o"), "micro,dcl,onload,load,number");
+}
+
+#[test]
+fn listeners_bubble_stop_remove_and_attribute_handlers() {
+    let (mut doc, js) = start(
+        "<div id=outer><button id=b onclick=\"log.push('attr')\">b</button></div><p id=o></p><p id=s></p><script>
+          var log = [];
+          var b = document.getElementById('b');
+          var once = function () { log.push('once'); };
+          b.addEventListener('click', once);
+          b.addEventListener('click', once); // same fn twice: one listener
+          b.addEventListener('click', function (e) { log.push('b:' + e.type + ':' + (e.target === b) + ':' + (e.currentTarget === b)); });
+          document.getElementById('outer').addEventListener('click', function () { log.push('outer'); });
+          document.addEventListener('click', function () { log.push('doc'); });
+          window.addEventListener('click', function () { log.push('win'); document.getElementById('s').textContent = log.join(','); });
+          b.removeEventListener('click', once);
+          document.getElementById('o').addEventListener('click', function (e) { e.stopPropagation(); log.push('o'); });
+          document.addEventListener('keydown', function (e) { document.getElementById('o').textContent = e.key + e.shiftKey + e.type; });
+        </script>",
+    );
+    let b = doc.get_element_by_id("b").unwrap();
+    let chain = doc.node_chain(b);
+    let out = js.enter(&mut doc, |_| js.dispatch("click", true, &chain, &[]));
+    assert!(!out.prevented);
+    assert_eq!(text(&doc, "s"), "attr,b:click:true:true,outer,doc,win");
+
+    let o = doc.get_element_by_id("o").unwrap();
+    let chain = doc.node_chain(o);
+    let out = js.enter(&mut doc, |_| js.dispatch("click", true, &chain, &[]));
+    assert!(out.stopped);
+    assert_eq!(
+        text(&doc, "s"),
+        "attr,b:click:true:true,outer,doc,win",
+        "window never saw the stopped click"
+    );
+
+    let init = [("key", Val::Str("k".into())), ("shiftKey", Val::Bool(true))];
+    js.enter(&mut doc, |_| js.dispatch("keydown", true, &[o], &init));
+    assert_eq!(text(&doc, "o"), "ktruekeydown");
+    assert!(js.take_errors().is_empty());
+}
+
+#[test]
+fn prevent_default_is_reported_and_return_false_counts() {
+    let (mut doc, js) = start(
+        "<a id=a href=x>a</a><a id=c href=y>c</a><script>
+          document.getElementById('a').addEventListener('click', function (e) { e.preventDefault(); });
+          document.getElementById('c').onclick = function () { return false; };
+        </script>",
+    );
+    for (id, want) in [("a", true), ("c", true)] {
+        let n = doc.get_element_by_id(id).unwrap();
+        let chain = doc.node_chain(n);
+        let out = js.enter(&mut doc, |_| js.dispatch("click", true, &chain, &[]));
+        assert_eq!(out.prevented, want, "{id}");
+    }
+}
+
+#[test]
+fn dom_navigation_classlist_text_nodes_and_values() {
+    let (doc, js) = start(
+        "<body><ul id=u><li id=a class='x y'>A</li><li id=b>B</li><li id=c>C</li></ul>
+         <input id=i type=text value=start><textarea id=t></textarea><p id=o></p><script>
+          var u = document.getElementById('u'), a = document.getElementById('a'), b = document.getElementById('b');
+          var r = [];
+          r.push(b.parentNode === u, u.firstChild === a, u.lastChild.id, u.children.length, u.childNodes.length);
+          r.push(b.nextSibling.id, b.previousSibling.id, a.previousSibling, document.documentElement.tagName, document.head.tagName);
+          r.push(document.documentElement.parentNode === document);
+          a.classList.add('z'); a.classList.remove('x'); r.push(a.classList.toggle('y'), a.classList.toggle('w'), a.classList.contains('z'), a.className);
+          a.className = 'q'; r.push(a.getAttribute('class')); a.id = 'a2'; r.push(document.getElementById('a2') === a);
+          var t = document.createTextNode('hi'); u.appendChild(t);
+          r.push(t.nodeType, u.lastChild === t, t.parentNode === u, u.textContent);
+          t.data = 'yo'; r.push(u.lastChild.textContent);
+          r.push(u.querySelector('li:last-child').id, u.querySelectorAll('li').length, document.querySelector('#u li') === a);
+          var i = document.getElementById('i'); r.push(i.value); i.value = 'typed'; r.push(i.value);
+          var ta = document.getElementById('t'); ta.value = 'multi'; r.push(ta.value);
+          r.push(b.innerHTML, u.innerHTML.indexOf('<li id=\"b\">B</li>') >= 0);
+          r.push(window.location.href, location.href === document.location.href);
+          document.getElementById('o').textContent = r.join('|');
+        </script></body>",
+    );
+    assert!(js.take_errors().is_empty());
+    let out = text(&doc, "o");
+    let parts: Vec<&str> = out.split('|').collect();
+    assert_eq!(&parts[..4], ["true", "true", "c", "3"], "{out}");
+    assert!(out.contains("|HTML|HEAD|true|"), "{out}");
+    assert!(out.contains("|z w|q|true|3|true|true|"), "{out}");
+    assert!(
+        out.contains("|yo|c|3|true|start|typed|multi|B|true|"),
+        "{out}"
+    );
+}
+
+#[test]
+fn location_href_assignment_asks_the_navigation_provider() {
+    let (mut doc, js) = start("<script>function go() { location.href = 'next.html'; }</script>");
+    // The default provider is a dummy, so this must simply not throw.
+    js.enter(&mut doc, |_| js.lifecycle("load"));
+    assert!(js.take_errors().is_empty());
+}

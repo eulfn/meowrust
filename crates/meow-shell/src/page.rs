@@ -1,0 +1,218 @@
+//! A page's document plus its JavaScript engine (M6 part 2, D26). `PageDoc` is what the window shows: it
+//! implements `Document` by delegating to the parsed document, but routes every UI event through a Blitz
+//! `EventHandler` that feeds the page's listeners, and gives the event loop a timer tick.
+
+use std::ops::{Deref, DerefMut};
+use std::time::Instant;
+
+use blitz_dom::{DocGuard, DocGuardMut, Document, EventDriver, EventHandler};
+use blitz_html::HtmlDocument;
+use blitz_traits::events::{
+    BlitzPointerEvent, DomEvent, DomEventData, EventState, MouseEventButton, UiEvent,
+};
+use blitz_traits::node_id::NodeId;
+use meow_js::{Js, Val};
+
+pub struct PageDoc {
+    html: HtmlDocument,
+    js: Option<Js>,
+}
+
+impl PageDoc {
+    pub fn new(html: HtmlDocument, js: Option<Js>) -> Self {
+        Self { html, js }
+    }
+
+    /// The plain document, dropping the engine (timers and listeners die with it).
+    pub fn into_html(self) -> HtmlDocument {
+        self.html
+    }
+
+    /// Run the timers due at `now`; true when any callback ran (the page may have changed).
+    pub fn tick(&mut self, now: Instant) -> bool {
+        let Some(js) = &self.js else { return false };
+        js.enter(&mut self.html, |_| js.tick(now)) > 0
+    }
+
+    /// When the next timer is due, if the page has any.
+    pub fn next_timer(&self) -> Option<Instant> {
+        self.js.as_ref()?.next_due()
+    }
+
+    /// Errors logged by listeners and timers since the last call.
+    pub fn take_js_errors(&self) -> Vec<String> {
+        self.js.as_ref().map(Js::take_errors).unwrap_or_default()
+    }
+
+    fn drive(&mut self, f: impl FnOnce(&mut EventDriver<'_, JsHandler<'_>>)) {
+        let Some(js) = &self.js else { return };
+        js.enter(&mut self.html, |shared| {
+            let mut doc = shared.clone();
+            let mut driver = EventDriver::new(&mut doc, JsHandler { js });
+            f(&mut driver);
+        });
+    }
+}
+
+impl Deref for PageDoc {
+    type Target = HtmlDocument;
+    fn deref(&self) -> &HtmlDocument {
+        &self.html
+    }
+}
+
+impl DerefMut for PageDoc {
+    fn deref_mut(&mut self) -> &mut HtmlDocument {
+        &mut self.html
+    }
+}
+
+impl Document for PageDoc {
+    fn inner(&self) -> DocGuard<'_> {
+        self.html.inner()
+    }
+
+    fn inner_mut(&mut self) -> DocGuardMut<'_> {
+        self.html.inner_mut()
+    }
+
+    fn handle_ui_event(&mut self, event: UiEvent) {
+        if self.js.is_some() {
+            self.drive(|d| d.handle_ui_event(event));
+        } else {
+            self.html.handle_ui_event(event);
+        }
+    }
+
+    fn poll(&mut self, task_context: Option<std::task::Context<'_>>) -> bool {
+        // Events queued by the document itself (focus, input) still reach the page's listeners.
+        if self.js.is_some() && self.html.has_pending_events() {
+            self.drive(|d| d.flush_pending_events());
+        }
+        self.html.poll(task_context)
+    }
+}
+
+struct JsHandler<'a> {
+    js: &'a Js,
+}
+
+type Init = Vec<(&'static str, Val)>;
+
+fn mouse(e: &BlitzPointerEvent) -> Init {
+    let button = match e.button {
+        MouseEventButton::Main => 0.0,
+        MouseEventButton::Auxiliary => 1.0,
+        MouseEventButton::Secondary => 2.0,
+        _ => 3.0,
+    };
+    vec![
+        ("clientX", Val::Num(f64::from(e.coords.client_x))),
+        ("clientY", Val::Num(f64::from(e.coords.client_y))),
+        ("pageX", Val::Num(f64::from(e.coords.page_x))),
+        ("pageY", Val::Num(f64::from(e.coords.page_y))),
+        ("button", Val::Num(button)),
+        ("shiftKey", Val::Bool(e.mods.shift())),
+        ("ctrlKey", Val::Bool(e.mods.ctrl())),
+        ("altKey", Val::Bool(e.mods.alt())),
+        ("metaKey", Val::Bool(e.mods.meta())),
+    ]
+}
+
+/// The DOM event name and init data for the Blitz events pages listen to (no `mousemove`: one JS call per
+/// pointer move is not worth it yet).
+fn describe(data: &DomEventData) -> Option<(&'static str, Init)> {
+    Some(match data {
+        DomEventData::Click(e) => ("click", mouse(e)),
+        DomEventData::DoubleClick(e) => ("dblclick", mouse(e)),
+        DomEventData::MouseDown(e) => ("mousedown", mouse(e)),
+        DomEventData::MouseUp(e) => ("mouseup", mouse(e)),
+        DomEventData::KeyDown(e) | DomEventData::KeyUp(e) => {
+            let ty = if matches!(data, DomEventData::KeyDown(_)) {
+                "keydown"
+            } else {
+                "keyup"
+            };
+            (
+                ty,
+                vec![
+                    ("key", Val::Str(e.key.to_string())),
+                    ("code", Val::Str(e.code.to_string())),
+                    ("repeat", Val::Bool(e.is_auto_repeating)),
+                    ("shiftKey", Val::Bool(e.modifiers.shift())),
+                    ("ctrlKey", Val::Bool(e.modifiers.ctrl())),
+                    ("altKey", Val::Bool(e.modifiers.alt())),
+                    ("metaKey", Val::Bool(e.modifiers.meta())),
+                ],
+            )
+        }
+        DomEventData::Input(e) => ("input", vec![("data", Val::Str(e.value.clone()))]),
+        DomEventData::Focus(_) => ("focus", vec![]),
+        DomEventData::Blur(_) => ("blur", vec![]),
+        _ => return None,
+    })
+}
+
+impl JsHandler<'_> {
+    /// The `submit` a click on a submit button, or Enter in a text field, is about to cause: fired on the
+    /// form; true when a listener prevented it. shortcut: the form is the nearest `<form>` ancestor (the
+    /// `form=` attribute is ignored) and an Enter that implicit submission would block still fires it.
+    fn submit(&self, chain: &[NodeId], doc: &dyn Document, key: bool) -> bool {
+        let d = doc.inner();
+        let tag = |i: usize| {
+            d.get_node(chain[i])
+                .and_then(|n| n.element_data())
+                .map(|e| {
+                    (
+                        e.name.local.to_string(),
+                        e.attr(blitz_dom::LocalName::from("type")),
+                    )
+                })
+        };
+        let trigger = (0..chain.len()).find(|&i| match tag(i) {
+            Some((t, ty)) if key => {
+                t == "input" && !matches!(ty, Some("submit" | "button" | "checkbox" | "radio"))
+            }
+            Some((t, ty)) => {
+                (t == "button" && !matches!(ty, Some("button" | "reset")))
+                    || (t == "input" && ty == Some("submit"))
+            }
+            None => false,
+        });
+        let Some(i) = trigger else { return false };
+        let Some(f) = (i..chain.len()).find(|&j| tag(j).is_some_and(|(t, _)| t == "form")) else {
+            return false;
+        };
+        drop(d);
+        self.js.dispatch("submit", true, &chain[f..], &[]).prevented
+    }
+}
+
+impl EventHandler for JsHandler<'_> {
+    fn handle_event(
+        &mut self,
+        chain: &[NodeId],
+        event: &mut DomEvent,
+        doc: &mut dyn Document,
+        state: &mut EventState,
+    ) {
+        let Some((ty, init)) = describe(&event.data) else {
+            return;
+        };
+        let out = self.js.dispatch(ty, event.bubbles, chain, &init);
+        if out.stopped {
+            state.stop_propagation();
+        }
+        let mut prevented = out.prevented;
+        if !prevented {
+            let is_enter =
+                matches!(&event.data, DomEventData::KeyDown(k) if k.key.to_string() == "Enter");
+            if matches!(event.data, DomEventData::Click(_)) || is_enter {
+                prevented = self.submit(chain, doc, is_enter);
+            }
+        }
+        if prevented {
+            state.prevent_default();
+        }
+    }
+}

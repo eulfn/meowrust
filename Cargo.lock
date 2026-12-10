@@ -1685,6 +1685,7 @@ version = "0.1.0"
 dependencies = [
  "blitz-dom",
  "blitz-html",
+ "blitz-traits",
  "meow-net",
  "rquickjs",
  "url",
