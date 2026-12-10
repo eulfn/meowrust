@@ -43,7 +43,7 @@ The workspace is `crates/*` (`Cargo.toml:2`); `vendor/` is excluded from it (`Ca
 
 | crate | job | depends on (workspace) |
 |---|---|---|
-| `meow-net` | The only code that touches the network or the disk for page bytes: `load`/`fetch`/`post` over a shared `ureq` agent (cookie jar, DNS and timeout wording), `read_file`, decode by declared encoding (`encoding.rs`), the `NetError` enum, and `MeowNetProvider`, Blitz's sub-resource loader (`provider.rs`). No HTML, no stdout. | - |
+| `meow-net` | The only code that touches the network or the disk for page bytes: `load`/`load_with_final_url`/`fetch`/`post` over a shared `ureq` agent (cookie jar, DNS and timeout wording), `read_file`, decode by declared encoding (`encoding.rs`), the `NetError` enum, and `MeowNetProvider`, Blitz's sub-resource loader (`provider.rs`). No HTML, no stdout. | - |
 | `meow-nav` | Window-free navigation vocabulary: `parse_entry` (what a typed address means), `History` (back/forward/reload stack), `LoadError` (what went wrong, worded for the error page). | `meow-net` |
 | `meow-js` | The JavaScript host: one rquickjs runtime per document, a small DOM over `blitz-dom` node ids (`prelude.js` + natives), events, timers, `localStorage`, the budgets of D32. | `meow-net` |
 | `meow-shell` | The browser. `lib.rs` builds a page (`build_page`); `nav.rs` is the window-free navigation controller (`Navigator`, `Tabs`, `key_action`, error pages); `interact.rs` link clicks and scrolling; `page.rs` feeds Blitz's events and timers to the page's JS (`PageDoc`); `find.rs` find-in-page; `store.rs` bookmarks and visit history as TSV files plus the generated `meow://bookmarks` and `meow://history` pages; `main.rs` is the winit event loop (`meow-shell` binary). | `meow-net`, `meow-nav`, `meow-js` |
@@ -62,9 +62,9 @@ decode and R23's body cap in one place (D15). With `DocumentConfig.net_provider`
     Ctrl+L                       key_action -> Action::Focus            nav.rs:239, 264;  main.rs:490
     type, Enter                  UrlEntry -> Action::Submit             nav.rs:297;       main.rs:566
       -> Navigator::enter        parse_entry: what the text means       nav.rs:83;  meow-nav/src/lib.rs:33
-      -> load(&Url)              file:  meow_net::load -> read_file_limited      nav.rs:148-166
-                                 http(s): load_http -> MeowNetProvider::fetch    nav.rs:27, 167
-      -> Page { html, url, target }   decoded text, final URL after redirects    nav.rs:45
+      -> load(&Url)              file:  meow_net::load -> read_file_limited      nav.rs:152-176
+                                 http(s): load_http -> meow_net::load_with_final_url   nav.rs:14;  meow-net/src/lib.rs:132
+      -> Page { html, url, target }   decoded text or a generated image/text page, final URL after redirects   nav.rs:23, 34
       -> Shell::show / make_doc  main.rs:328, 327
       -> build_page              lib.rs:45: HtmlDocument::from_html(text, DocumentConfig {
                                    net_provider: MeowNetProvider::new_for(base), base_url, shell_provider,
@@ -96,7 +96,7 @@ request.
 | process main thread | spawns the worker and `join`s it; exits `FAILURE` if the worker did not return | `main.rs:39-54` |
 | **`meow-shell` worker** (256 MiB stack, Linux) | everything else that is not a fetch: the adapter probe, the winit event loop, `build_page` (parse, **all page JavaScript**), key and mouse handling, `Navigator` calls, style/layout/text/paint driven from `RedrawRequested`, JS events and timer ticks | `main.rs:35` (`STACK`), `main.rs:44-47`, `main.rs:64` (`run`) |
 | `meow-net` fetch threads | one OS thread per sub-resource request, created before the handler is sent over a channel so a failed spawn still calls `handler.error()`; `bytes`/`error` are called from this thread | `provider.rs:70-92` |
-| the page-navigation fetch | the same provider thread, but the caller (the worker) blocks on `rx.recv()` until it answers, so a slow server stalls the window for up to the 30 s total timeout | `nav.rs:27-41`, `lib.rs:21` |
+| the page-navigation fetch | a direct `meow_net::load_with_final_url` call on the worker thread (no provider thread, no channel), so a slow server stalls the window for up to the 30 s total timeout | `nav.rs:14-21`, `lib.rs:21` |
 
 The 256 MiB stack exists because Blitz's style and layout recursion overflows the 8 MiB main-thread stack on deeply nested pages
 (`main.rs:32-35`); winit refuses an event loop off the main thread unless `with_any_thread` is set (`main.rs:213-223`). Not
@@ -142,19 +142,19 @@ What a page, a link or a server can make the browser do, and where each limit is
 
 These are facts about the code, listed so nobody assumes the opposite from the table.
 
-1. **Top-level navigations do not use the cookie jar.** `load_http` builds `MeowNetProvider::new()` (`nav.rs:29`), which has no
-   document URL, and `agent_for(None, ..)` treats that as third-party (`meow-net/src/lib.rs:45`, `site.rs:34`). A cookie set by
-   a page reached by link click, back, forward or the address bar is not stored, and none is sent. Only the first page of a
-   run (`meow_net::load`, `main.rs:96`) and form POSTs through `meow_net::post` use the jar. Measured with a loopback server:
-   `/login` sets a cookie, the next `Navigator::go` to `/me` sends none.
+1. **Top-level navigations reach the cookie jar (fixed in D46).** `load_http` now goes through `meow_net::load_with_final_url`, whose
+   shared agent carries the jar (`nav.rs:14`); it used to build `MeowNetProvider::new()`, which has no document URL, and
+   `agent_for(None, ..)` treated that as third-party (`meow-net/src/lib.rs:45`, `site.rs:34`), so a cookie set by a page reached by
+   link click, back, forward or the address bar was not stored and none was sent. The old measurement: a loopback `/login` set a
+   cookie and the next `Navigator::go` to `/me` sent none.
 2. **A page's `<title>` reaches stderr unescaped.** `Shell::report_tabs` prints `Tabs::list` (`main.rs:351`, `nav.rs:459`) whose
    labels are page titles cut to 24 characters (`nav.rs:477`), with no `sanitize`. `\x1b]52;c;aGk=\x07` fits in 24 characters, so
    opening or switching tabs can write the clipboard or clear the screen of the terminal the browser runs from. `meow-js`'s
    `sanitize` covers console output only.
-3. **A navigation ignores the response's `charset`.** `load_http` decodes with `meow_net::decode(&bytes, None)` (`nav.rs:31`)
-   because the sub-resource provider returns bytes without headers; only the first page and `file://` loads carry the
-   `Content-Type` charset.
-4. **The window thread waits for navigation fetches** (`nav.rs:30`): up to 30 s of frozen window on a slow server.
+3. **A navigation honours the response's `charset` (fixed in D46).** `page_html` decodes with `meow_net::decode(&bytes,
+   loaded.charset.as_deref())` (`nav.rs:23`); `load_http` used to decode with `None`, because the sub-resource provider returned
+   bytes without headers.
+4. **The window thread waits for navigation fetches** (`nav.rs:15`): up to 30 s of frozen window on a slow server.
 5. **Deep nesting still aborts the process** at some depth; the 256 MiB stack only moves the limit (docs/KNOWN_ISSUES.md).
 
 ## External dependencies (post-M1)

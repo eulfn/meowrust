@@ -105,12 +105,14 @@ fn transport_error(url: &str, err: ureq::Error) -> NetError {
     }
 }
 
-/// What [`load`] read: the bytes, plus the `charset` label of a response's `Content-Type` header,
-/// which outranks a `<meta>` declaration when decoding. A file has no such label.
+/// What [`load`] read: the bytes, the `charset` label of a response's `Content-Type` header, which
+/// outranks a `<meta>` declaration when decoding, and the `Content-Type` itself, which says whether
+/// the body is a page, an image or text (a file read from disk has neither).
 #[derive(Debug)]
 pub struct Loaded {
     pub bytes: Vec<u8>,
     pub charset: Option<String>,
+    pub content_type: Option<String>,
 }
 
 /// Fetches `http://`/`https://` targets and reads anything else from disk.
@@ -121,7 +123,20 @@ pub fn load(target: &str) -> Result<Loaded, NetError> {
         read_file(target).map(|bytes| Loaded {
             bytes,
             charset: None,
+            content_type: None,
         })
+    }
+}
+
+/// Like [`load`], also returning the URL the body came from after redirects: the top-level
+/// navigation needs both that URL (for the document base, the title bar and history) and the
+/// response's `Content-Type`, without fetching the target twice. First-party, like [`load`]: the
+/// shared agent's cookie jar and HTTP cache both apply (D30, D40).
+pub fn load_with_final_url(target: &str) -> Result<(Loaded, String), NetError> {
+    if is_url(target) {
+        get_final(agent(), target, MAX_BODY_BYTES, Some(true))
+    } else {
+        load(target).map(|loaded| (loaded, target.to_owned()))
     }
 }
 
@@ -228,6 +243,7 @@ fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<(Loaded, 
         Loaded {
             bytes: hit.bytes.as_ref().clone(),
             charset: hit.charset,
+            content_type: hit.content_type,
         },
         hit.final_url,
     ))
@@ -306,6 +322,11 @@ fn send(
 
     let meta = key.as_ref().map(|_| cache_meta(resp.headers()));
     let final_url = resp.get_uri().to_string();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     let mut body = resp.into_body();
     // ureq keeps any quotes around the label (`charset="utf-8"`); encoding_rs would reject them.
     let charset = body
@@ -328,6 +349,7 @@ fn send(
                 bytes: Arc::new(bytes.clone()),
                 charset: charset.clone(),
                 final_url: final_url.clone(),
+                content_type: content_type.clone(),
             };
             cache::store(key, hit, &meta);
         } else {
@@ -338,7 +360,14 @@ fn send(
         // An unsafe method makes the cached copies of its URL untrustworthy (RFC 9111 4.4).
         cache::invalidate(url);
     }
-    Ok((Loaded { bytes, charset }, final_url))
+    Ok((
+        Loaded {
+            bytes,
+            charset,
+            content_type,
+        },
+        final_url,
+    ))
 }
 
 /// Reads `path` whole, at most [`MAX_BODY_BYTES`]. The error names the path.
