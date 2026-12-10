@@ -204,3 +204,38 @@ fn location_href_assignment_asks_the_navigation_provider() {
     js.enter(&mut doc, |_| js.lifecycle("load"));
     assert!(js.take_errors().is_empty());
 }
+
+/// A page can pass any number as a delay. `next_due` turns the earliest due time into an `Instant` for
+/// the shell's event loop, so an absurd delay must not panic there (it would take the browser down).
+#[test]
+fn an_absurd_timer_delay_does_not_panic_next_due() {
+    for delay in ["Infinity", "1e300", "1e22", "NaN", "-Infinity", "-1e300"] {
+        let (mut doc, js) = start(&format!(
+            "<script>var hit = 0; setTimeout(function () {{ hit++; }}, {delay});</script>"
+        ));
+        let due = js.next_due(); // must not panic
+        if delay.starts_with('-') || delay == "NaN" {
+            assert!(due.is_some(), "{delay}: clamps to 'now' and is due");
+        }
+        // Whatever the clamp, nothing absurd fires early, and ticking is still sound.
+        let ran = tick(&mut doc, &js, 100);
+        assert_eq!(
+            ran,
+            usize::from(delay.starts_with('-') || delay == "NaN"),
+            "{delay}"
+        );
+    }
+}
+
+#[test]
+fn a_script_reads_back_the_value_it_assigned_to_a_text_field() {
+    let (doc, _js) = start(
+        "<input id=t type=text value=old><textarea id=a>old</textarea><p id=o></p><script>
+          var t = document.getElementById('t'), a = document.getElementById('a');
+          var before = t.value + '/' + a.value;
+          t.value = 'new'; a.value = 'newer';
+          document.getElementById('o').textContent = before + '|' + t.value + '/' + a.value;
+        </script>",
+    );
+    assert_eq!(text(&doc, "o"), "old/old|new/newer");
+}
