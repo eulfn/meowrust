@@ -520,3 +520,21 @@ timer callback gets its own 2 s interrupt budget (`n.budget()`), exceptions are 
 catchable, it aborts the whole call and is logged by the host). Microtasks drain after every host call.
 DOM redraws: natives mutate through `DocumentMutator`, which asks the shell provider for a redraw (D25). Tests drive
 `PageDoc::tick(Instant)` with future instants, no sleeping. Gaps are in KNOWN_ISSUES. Date: 2026-12-10.
+
+## D28: conformance is an in-process `.dat` runner over `blitz_html::HtmlDocument` (M7, F006)
+
+Why: the tree-construction cases moved out of html5lib-tests into WPT, and the only parser worth certifying is the one the
+window uses. `crates/meow-conformance` reads the 1973 `#data` cases in the 62 `html/syntax/parsing/resources/*.dat` files
+of the sparse WPT clone pinned at `0f9391c` (D14), parses each through `HtmlDocument::from_html` — or through
+`HtmlProvider::parse_inner_html` for the 206 `#document-fragment` cases — and serializes the resulting blitz-dom tree in
+html5lib's `#document` format (two spaces per level, `<prefix local>` for foreign elements, `content` for templates).
+This deliberately does **not** use `meow-cli`'s `markup5ever_rcdom`, which is only a debug dump (M1 finding).
+
+How: the WPT clone is gitignored (`ref/`) and offline (R19), so the directory comes from `MEOW_HTML5LIB_DIR`, defaulting
+to `~/meowrust/ref/wpt/html/syntax/parsing/resources`; absent data prints a visible `SKIP` line and the test passes.
+The harness is a workspace member, its test folds into `cargo test --workspace` and therefore into the gate's `tests=`,
+and `scripts/gate.sh` surfaces the `CONFORMANCE ok html5lib=<passed>/<total>` step line before `GATE ok`. Blitz
+0.3.0-beta.7 drops doctypes and processing instructions and disables scripting, so a checked-in
+`expected-failures.txt` (id|reason) records the 816 cases that cannot pass today; the step fails only on a regression
+or an expected failure that starts passing, so the count can only go up. First run: 1157/1973 passing, ~0.6 s.
+Date: 2026-12-10.

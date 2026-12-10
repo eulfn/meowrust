@@ -1680,6 +1680,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "meow-conformance"
+version = "0.1.0"
+dependencies = [
+ "blitz-dom",
+ "blitz-html",
+]
+
+[[package]]
 name = "meow-corpus"
 version = "0.1.0"
 dependencies = [
