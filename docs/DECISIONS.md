@@ -801,3 +801,22 @@ Decision, M8 proceeds in this order: (1) one process-wide `FontContext` passed t
 construction in a vendored blitz-dom, the only candidate with an order-of-magnitude effect on long pages; (3) leave layout and
 style alone until a realistic page shows them. Paint/rasterization time is still unmeasured and needs a machine with a GPU.
 Date: 2026-12-10.
+
+## D44: one renderer for every error page, in `meow-nav`
+
+Why: the shell built its error page from `error.to_string()` in one function and a second, separate function for refused links, each
+with its own wording and the same cryptic technical sentence ("could not connect to X: io: ..."). `meow_nav::error_page_html` now
+renders every `LoadError` kind: the title `Cannot load page`, the heading `Cannot load this page`, one plain sentence saying what
+happened, the address, the technical detail (small, "Details: ..."), a hint when one helps (DNS errors and bad addresses say to
+check for typos), a "Try again" link, and the key reminder. "Try again" is an ordinary link to the same address: clicking it goes
+through `Navigator::go`, which loads it afresh and, if it now succeeds, adds it to history like any link (a failed load
+adds nothing, so the error page itself is never an entry). It is offered only for `http(s)` and `file` addresses and never for `BadUrl` or a refused link, so it cannot be
+turned into `javascript:` or the like. All text and the `href` are escaped (`& < > " '`). A new `LoadError::Refused { url, reason }`
+carries what used to be the shell's ad-hoc "unsupported link scheme" page, so refusals look like every other error; the shell's
+`error_page` is now a thin wrapper and its old `message_page`/`escape` are gone.
+Limits: a failed `file://` address retried from a web page is refused again by the scheme rule (`go_from`: "a web page cannot open a
+local file"), because the page the link sits on is the error page and the document before it decides; the retry works from the
+address bar. HTTP status wording covers the common codes only (400, 401, 403, 404, 410, 429, 500, 502, 503, 504).
+Tests: `meow-nav/tests/error_page.rs` (a table over every variant, escaping with `<script>`, quotes and `&` in every position,
+retry-link rules).
+Date: 2026-12-10.

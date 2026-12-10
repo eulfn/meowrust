@@ -1,9 +1,12 @@
 //! Window-free navigation model: address-bar entry parsing, the history stack, and load errors.
 
+mod error_page;
+
 use std::fmt;
 use std::path::Path;
 use url::Host;
 
+pub use error_page::error_page_html;
 pub use url::Url;
 
 /// Why an address-bar entry could not become a URL.
@@ -177,13 +180,37 @@ impl History {
 /// What went wrong loading a target, for the error page. `Display` names the target.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LoadError {
-    Dns { url: String },
-    Connect { url: String, detail: String },
-    Timeout { url: String },
-    Status { url: String, code: u16 },
-    TooLarge { url: String, limit: usize },
-    FileUnreadable { path: String, detail: String },
-    BadUrl { input: String },
+    Dns {
+        url: String,
+    },
+    Connect {
+        url: String,
+        detail: String,
+    },
+    Timeout {
+        url: String,
+    },
+    Status {
+        url: String,
+        code: u16,
+    },
+    TooLarge {
+        url: String,
+        limit: usize,
+    },
+    FileUnreadable {
+        path: String,
+        detail: String,
+    },
+    BadUrl {
+        input: String,
+    },
+    /// A link or form the browser chose not to open (an unsupported scheme, a web page naming a local
+    /// file); `reason` says why.
+    Refused {
+        url: String,
+        reason: String,
+    },
 }
 
 impl fmt::Display for LoadError {
@@ -202,6 +229,7 @@ impl fmt::Display for LoadError {
                 write!(f, "could not read file {path}: {detail}")
             }
             LoadError::BadUrl { input } => write!(f, "{input:?} is not a valid address"),
+            LoadError::Refused { url, reason } => write!(f, "{url}: {reason}"),
         }
     }
 }
