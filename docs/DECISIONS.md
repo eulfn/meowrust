@@ -271,7 +271,7 @@ weston headless with `WAYLAND_DEBUG=client` and saw wgpu/Vulkan present through 
 cannot present" does not hold in general; the renderer table above is still what weston offers on this machine,
 and what anv does on the Iris Xe is not verified. What stands, and stays: with the default (`auto`) renderer
 weston composites nothing, so a pass proves only that buffers were attached — hence `--renderer=gl` stays in
-`scripts/headless_window.sh` — and the script fails on a `DeviceType::Cpu` adapter (M1 finding 3).
+`scripts/headless_window.sh` — and the script fails on a `DeviceType::Cpu` adapter (M2 code review finding 3).
 
 ## D17: the window path's pins and its failure contract (M2)
 Alternatives rejected:

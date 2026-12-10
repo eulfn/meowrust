@@ -37,7 +37,12 @@ fn main() -> ExitCode {
             .copied()
             .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
             .unwrap_or("panicked");
-        eprintln!("meow-shell: {message}");
+        // The location makes a field report actionable; on a payload-only panic it is absent.
+        let location = info
+            .location()
+            .map(|location| format!(" at {location}"))
+            .unwrap_or_default();
+        eprintln!("meow-shell: {message}{location}");
         std::process::exit(1);
     }));
 
@@ -63,7 +68,7 @@ fn main() -> ExitCode {
     // window exists, not inside the renderer's `expect("Error creating DeviceHandle")`. The probe
     // runs first because building the loop fails without a compositor, which would otherwise mask
     // the missing adapter on a headless machine. Its `AdapterInfo` is kept so the run can report
-    // which adapter it used (R30).
+    // which adapter the probe selected (R30).
     let adapter = match check_adapter() {
         Ok(adapter) => adapter,
         Err(error) => {
@@ -98,9 +103,10 @@ fn main() -> ExitCode {
     if frames.is_some() {
         println!("rendered {rendered_count} frames");
     }
-    // R30: name the adapter the run actually used, after the frame count, so the headless proof
-    // can tell the laptop's Intel GPU from a software device (`DeviceType::Cpu`, e.g. llvmpipe).
-    // The probe reachable-adapter check proves one exists; this reports which.
+    // R30: name the adapter the probe selected, after the frame count, so the headless proof can
+    // tell the laptop's Intel GPU from a software device (`DeviceType::Cpu`, e.g. llvmpipe). The
+    // probe proves one is reachable; this reports which. The renderer selects again with a surface
+    // (`Some(&surface)`) and the two agree in practice, but the adapter reported here is the probe's.
     println!(
         "adapter: {} {:?} {:?}",
         adapter.name, adapter.backend, adapter.device_type
@@ -151,8 +157,8 @@ fn parse_args(args: &[String]) -> Option<(String, Option<u32>)> {
 
 /// Prove a wgpu adapter is reachable without a window, so R28's no-adapter case is an error we
 /// name rather than a panic in the renderer, and hand back its `AdapterInfo` so the run can report
-/// which adapter it used (R30). `anyrender_vello` re-exports wgpu, so this costs no dependency of
-/// our own (R27).
+/// which adapter the probe selected (R30). `anyrender_vello` re-exports wgpu, so this costs no
+/// dependency of our own (R27).
 ///
 /// It selects through `initialize_adapter_from_env_or_default` — the exact call the renderer makes
 /// (`wgpu_context::DeviceHandle::new_from_compatible_surface`), so probe and renderer agree on the
@@ -339,6 +345,15 @@ mod tests {
 
     #[test]
     fn the_adapter_probe_completes_rather_than_panicking_or_hanging() {
+        // The probe selects through `initialize_adapter_from_env_or_default`, which panics when
+        // `WGPU_ADAPTER_NAME` matches nothing — and a unit test installs no panic hook, so an
+        // ambient `WGPU_ADAPTER_NAME` in a developer's shell would fail this suite for the wrong
+        // reason. Clearing it here makes the test independent of the environment. `remove_var` is
+        // `unsafe` in edition 2024 (a concurrent reader of the environment is a data race); no test
+        // in this binary reads `WGPU_ADAPTER_NAME`, and this is the crate's only `unsafe`.
+        unsafe {
+            std::env::remove_var("WGPU_ADAPTER_NAME");
+        }
         // Whether an adapter exists is a property of the machine, so the outcome is not
         // asserted. What this covers is that the probe runs to completion (its `block_on`) and
         // reports a missing adapter as a message rather than a panic.

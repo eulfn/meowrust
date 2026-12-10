@@ -7,9 +7,9 @@
 # `zwp_linux_dmabuf_v1`, D16) in its own XDG_RUNTIME_DIR, runs `meow-shell --frames 2` against that
 # socket, and fails unless the shell rendered exactly 2 frames on a non-CPU adapter.
 #
-# Exit codes: 0 the proof held; the shell's own code when it fails; 3 when a prerequisite is missing
-# (weston or its headless backend) — the M2 exit criterion must not pass without the proof, so a
-# missing compositor is a non-zero exit, not a skip that reports success.
+# Exit codes: 0 the proof held; the shell's own code when the run fails (1 or 2); 1 when the run
+# timed out; 3 when weston is not on PATH — the M2 exit criterion must not pass without the proof, so
+# a missing compositor is a non-zero exit, not a skip that reports success.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -24,17 +24,13 @@ SHELL_BIN=$TARGET_DIR/debug/meow-shell
 say() { echo "headless_window: $*" >&2; }
 fail() { say "FAIL $*"; exit 1; }
 
-# 1. Prerequisites: weston and the headless backend module it loads. A caller that wants to tolerate
-#    a missing compositor (T25's test) checks `command -v weston` itself; here it is a non-zero exit.
+# 1. Prerequisite: weston on PATH. A caller that wants to tolerate a missing compositor (T25's test)
+#    checks `command -v weston` itself; here it is a non-zero exit. The headless backend module is
+#    not looked up by path: weston keeps it under its own prefix (NixOS, e.g.), not under `/usr/lib`,
+#    and a weston that cannot load it dies before creating its socket — the wait below names it and
+#    prints its log, so a missing backend still fails loudly without hard-coding a prefix.
 if ! command -v weston >/dev/null 2>&1; then
   say "SKIP weston not found on PATH"
-  exit 3
-fi
-shopt -s nullglob
-BACKENDS=(/usr/lib/*/libweston-*/headless-backend.so /usr/lib/libweston-*/headless-backend.so)
-shopt -u nullglob
-if [ "${#BACKENDS[@]}" -eq 0 ]; then
-  say "SKIP no weston headless backend module (libweston-*/headless-backend.so)"
   exit 3
 fi
 WESTON_VERSION=$(weston --version 2>/dev/null | head -n1)
@@ -47,7 +43,9 @@ fi
 
 # 2. Its own runtime dir and its own weston. Never touch another script's or the user's
 #    XDG_RUNTIME_DIR, and never `pkill weston` — only the PID started here is killed (trap below).
-RUNTIME_DIR=$(mktemp -d "${TMPDIR:-/tmp}/meowrust-headless.XXXXXX")
+#    A short, fixed `/tmp/mw.XXXXXX` prefix, not `$TMPDIR`: a deep TMPDIR (a nix-shell, say) makes
+#    the socket path exceed the 108-byte `sun_path` limit and weston refuses to start.
+RUNTIME_DIR=$(mktemp -d /tmp/mw.XXXXXX)
 SOCKET="mw-$$"
 SOCKET_PATH=$RUNTIME_DIR/$SOCKET
 WESTON_LOG=$RUNTIME_DIR/weston.log
@@ -87,17 +85,25 @@ while [ ! -S "$SOCKET_PATH" ]; do
 done
 say "compositor up after $((waited * 100)) ms"
 
-# 3. Run the shell against that socket. Its own XDG_RUNTIME_DIR/WAYLAND_DISPLAY, and DISPLAY/
-#    WAYLAND_SOCKET cleared so a real session's compositor can never be what is measured.
-if env -u DISPLAY -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$RUNTIME_DIR" WAYLAND_DISPLAY="$SOCKET" \
-  "$SHELL_BIN" --frames "$FRAMES" "$PAGE" >"$STDOUT_LOG" 2>"$STDERR_LOG"; then
+# 3. Run the shell against that socket, under a 60 s timeout: a window that never gets a frame
+#    callback (occluded, or a compositor that stops sending frame events) must not hang the proof.
+#    Its own XDG_RUNTIME_DIR/WAYLAND_DISPLAY, and DISPLAY/WAYLAND_SOCKET cleared so a real session's
+#    compositor can never be what is measured.
+if timeout 60 env -u DISPLAY -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$RUNTIME_DIR" \
+  WAYLAND_DISPLAY="$SOCKET" "$SHELL_BIN" --frames "$FRAMES" "$PAGE" \
+  >"$STDOUT_LOG" 2>"$STDERR_LOG"; then
   SHELL_RC=0
 else
   SHELL_RC=$?
 fi
-say "meow-shell exited $SHELL_RC"
 cat "$STDOUT_LOG"
 cat "$STDERR_LOG" >&2
+# `timeout` uses 124 for "it timed out", which is not one of the shell's own codes, so name the
+# timeout as the timeout rather than passing 124 off as the shell's failure.
+if [ "$SHELL_RC" -eq 124 ]; then
+  fail "meow-shell timed out after 60 s (timeout's own exit code, not the shell's)"
+fi
+say "meow-shell exited $SHELL_RC"
 
 # A weston that died under the run is not the shell's failure to report.
 if ! kill -0 "$WESTON_PID" 2>/dev/null; then

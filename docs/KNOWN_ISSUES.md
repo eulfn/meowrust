@@ -109,9 +109,9 @@
 - **`target/` on this machine is shared with other worktrees, so a stale test binary can fail the gate for no
   source reason.** T24's first `cargo test --workspace` failed 3/3 in `crates/meow-cli/tests/bench_pages.rs`
   (`dump … exit: 1`) although the same test passed in isolation and `meow dump <path>` worked by hand: the binary
-  `target/debug/deps/bench_pages-*` had `CARGO_MANIFEST_DIR` baked in as
-  `/tmp/claude-1000/s/…/scratchpad/wt/crates/meow-cli`, a deleted worktree that shared this `target/`, so it read
-  a fixture that is not here. ~16 such stale binaries were present. `cargo clean -p meow-cli -p meow-net -p
+  `target/debug/deps/bench_pages-*` had `CARGO_MANIFEST_DIR` baked in as a path inside a since-deleted git
+  worktree under `/tmp` that shared this `target/`, so it read a fixture that is not here. ~16 such stale binaries
+  were present. `cargo clean -p meow-cli -p meow-net -p
   meow-shell` cleared it and the suite then passed 75/75. A gate run taken before such a clean is untrustworthy,
   and the hazard returns whenever another worktree builds into this `target/`. | minor | T24 Developer, confirmed
   by the Orchestrator's green `scripts/gate.sh --perf` afterwards | environmental: use a per-worktree

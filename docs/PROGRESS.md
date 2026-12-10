@@ -69,7 +69,8 @@ Recorded (R30a): command `scripts/headless_window.sh`; exit code **0**; frame co
 name `Intel(R) Iris(R) Xe Graphics (TGL GT2)`, backend `Vulkan`, device type `IntegratedGpu` — a real GPU,
 not `DeviceType::Cpu` (so llvmpipe passing as the Intel GPU is impossible); weston **14.0.2**. The script
 fails unless the frame count is exactly 2 and the adapter is not a CPU device, kills only the weston it
-started (by PID, via a `trap`), and exits **3** when weston or its headless backend is absent — the M2 exit
+started (by PID, via a `trap`), and exits **3** only when weston is not on `PATH` — a backend weston cannot load
+is not looked up by path, so it dies before creating its socket and the wait names it with its log (T36) — the M2 exit
 criterion must not pass without the proof. The M2 milestone row is **not** added here; it waits until a
 review approves the milestone (R16, "How to add a row").
 

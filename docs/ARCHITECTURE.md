@@ -136,14 +136,14 @@ question the decision had to settle was whether that page is pathological. Two m
 
 - **Linear, not superlinear.** The same page generator at 200/400/800/1614 articles: layout 636 / 1268 /
   2534 / 5157 ms — a flat ~3.18 ms per article (1.00x, 0.99x, 1.00x, 1.01x per article), so there is no
-  quadratic term. `large.html` is a synthetic **box-density** stress page, not an algorithmic cliff.
+  quadratic term. `large.html` is a synthetic stress page, not an algorithmic cliff.
 - **Not tables.** An equivalent page with the same box count and text but every `<table>`/`<th>`/`<td>`
   replaced by a plain `<div>` lays out just as slowly (5.11-5.13 s, same as large.html's 5.08-5.42 s). So
   table layout is *not* the specific culprit. (The brief's "table layout is the expensive path" is a
   plausible hypothesis the measurement refutes.)
 
 M1 attributed the time to "per-box style+layout". **That cause is wrong.** The M1 review measured the
-opposite (M1 review, issue #5, `/home/eulfen/orch/reviews/20261209T234521Z-m1-review.md` — blitz-dom
+opposite (the M1 review, issue #5 — blitz-dom
 0.3.0-beta.7 built with its `log-phase-times` feature, `from_html` + `resolve_at_time_origin` at a 1200x800
 viewport, on the reviewer's i5-4300U, ~2.7x slower than F007's machine):
 
