@@ -27,6 +27,9 @@ impl fmt::Display for EntryError {
 impl std::error::Error for EntryError {}
 
 /// Turns what the user typed into a URL. No search fallback: unparseable input is an error.
+///
+/// Known gaps: `about:blank` is a `BadUrl`; `user@host` becomes a URL with userinfo; `mailto:a@b`
+/// becomes `https://mailto:a@b/`.
 pub fn parse_entry(input: &str, cwd: &Path) -> Result<Url, EntryError> {
     let s = input.trim();
     if s.is_empty() {
@@ -78,6 +81,9 @@ impl History {
     pub fn push(&mut self, url: Url) {
         if !self.entries.is_empty() {
             self.entries.truncate(self.pos + 1);
+            if self.current() == Some(&url) {
+                return; // same URL again replaces the entry, as browsers do
+            }
             self.pos = self.entries.len();
         }
         self.entries.push(url);
@@ -116,6 +122,7 @@ impl History {
 pub enum LoadError {
     Dns { url: String },
     Connect { url: String, detail: String },
+    Timeout { url: String },
     Status { url: String, code: u16 },
     TooLarge { url: String, limit: usize },
     FileUnreadable { path: String, detail: String },
@@ -129,6 +136,7 @@ impl fmt::Display for LoadError {
                 write!(f, "could not find the server for {url} (DNS lookup failed)")
             }
             LoadError::Connect { url, detail } => write!(f, "could not connect to {url}: {detail}"),
+            LoadError::Timeout { url } => write!(f, "failed to load {url}: timed out"),
             LoadError::Status { url, code } => write!(f, "{url} answered with HTTP status {code}"),
             LoadError::TooLarge { url, limit } => {
                 write!(f, "{url} is larger than the {limit} byte limit")
@@ -166,6 +174,7 @@ impl From<meow_net::NetError> for LoadError {
             },
             N::Transport { url, source } => match source {
                 ureq::Error::HostNotFound => LoadError::Dns { url },
+                ureq::Error::Timeout(_) => LoadError::Timeout { url },
                 ureq::Error::BadUri(_) => LoadError::BadUrl { input: url },
                 other => LoadError::Connect {
                     url,

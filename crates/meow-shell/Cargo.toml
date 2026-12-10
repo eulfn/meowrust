@@ -27,4 +27,5 @@ anyrender_vello.workspace = true
 winit.workspace = true
 # Never named in code: blitz-dom depends on `image` with no decoders, so without this feature
 # every <img> fails to decode. shortcut: PNG only; add jpeg/gif/webp when a page needs them.
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { workspace = true, features = ["png"] }
+url.workspace = true

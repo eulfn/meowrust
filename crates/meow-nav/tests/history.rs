@@ -137,6 +137,10 @@ fn net_error_mapping() {
         }
     );
     assert!(matches!(
+        t(ureq::Error::Timeout(ureq::Timeout::Global)),
+        LoadError::Timeout { .. }
+    ));
+    assert!(matches!(
         t(ureq::Error::ConnectionFailed),
         LoadError::Connect { .. }
     ));
@@ -149,4 +153,16 @@ fn net_error_mapping() {
     ] {
         assert!(e.to_string().contains("http://x/"));
     }
+}
+
+#[test]
+fn pushing_the_current_url_replaces_instead_of_duplicating() {
+    let mut h = History::new();
+    h.push(u("http://a/"));
+    h.push(u("http://a/"));
+    assert!(h.back().is_none());
+    h.push(u("http://b/"));
+    h.push(u("http://b/"));
+    assert_eq!(h.back(), Some(&u("http://a/")));
+    assert!(h.back().is_none());
 }

@@ -23,10 +23,8 @@ pub fn base_url(target: &str) -> Option<String> {
     if is_http {
         return Some(target.to_owned());
     }
-    // shortcut: a path containing `?` or `#` is parsed as a query/fragment; percent-encode when
-    // such a file name shows up.
     let path = std::path::absolute(target).ok()?;
-    Some(format!("file://{}", path.display()))
+    url::Url::from_file_path(&path).ok().map(String::from)
 }
 
 /// Build the page's document with sub-resources fetched through `MeowNetProvider`.
@@ -79,5 +77,14 @@ impl ShellProvider for EarlyRedraw {
                 doc_id: self.doc_id.load(Ordering::Acquire),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn base_url_percent_encodes_path_specials() {
+        let b = super::base_url("/tmp/a#b?c%d.html").unwrap();
+        assert_eq!(b, "file:///tmp/a%23b%3Fc%25d.html");
     }
 }

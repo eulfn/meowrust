@@ -1711,6 +1711,7 @@ dependencies = [
  "image",
  "meow-nav",
  "meow-net",
+ "url",
  "winit",
 ]
 

@@ -8,6 +8,8 @@ edition = "2024"
 [workspace.dependencies]
 ureq = "3.6.0"
 url = "2.5.9"
+# Decoders are chosen per crate; meow-shell enables png only.
+image = { version = "0.25", default-features = false }
 html5ever = "0.40.1"
 markup5ever_rcdom = "0.40.1"
 encoding_rs = "0.8.44"
