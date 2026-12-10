@@ -2,9 +2,10 @@
 
 Date: 2026-12-10. Machine: Intel i5-1135G7 (8 threads, 4.2 GHz), Iris Xe Graphics (TGL GT2, Vulkan), no
 interactive session (a private headless weston), rustc 1.99.0 (b940084d7 2026-09-28), **release** build of
-this branch (no source change: a script and this finding). Load average 10.63 when the run started, 7.66 when
-it ended — the laptop was compiling other work during the earlier runs of this survey, so every wall time
-below is an upper bound, not a benchmark; the same run under load 17 took 60.9 s instead of 46.4 s.
+the tree at the time of the run (this branch changes no source: a script and this finding, and the merges that
+landed around it do not touch the loader). Load average 10.63 when the run started, 7.66 when it ended — the
+laptop was compiling other work during the earlier runs of this survey, so every wall time below is an upper
+bound, not a benchmark; the same 25 pages under load 17 took 60.9 s instead of 46.4 s.
 
 Command (the script is `scripts/compat_survey.sh`, which builds `meow-shell --release` itself unless told
 `--no-build`, starts one private `weston --backend=headless --renderer=gl` and runs one page at a time):
