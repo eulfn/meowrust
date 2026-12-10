@@ -423,6 +423,78 @@ fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<Raw, NetE
     })
 }
 
+/// Whether `domain` is a public suffix: a name shared by unrelated sites, which no single site
+/// may set a cookie for (`co.uk`, `github.io`). `psl` embeds Mozilla's list at compile time, so
+/// the check needs no runtime file or network (S3, F012).
+fn is_public_suffix(domain: &str) -> bool {
+    let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+    !domain.is_empty() && psl::suffix_str(&domain) == Some(domain.as_str())
+}
+
+/// The strings cookie_store keys a cookie by — domain, path, name — read from a `Set-Cookie`
+/// value and the request URL. `None` for a host-only cookie, which cannot be a public-suffix
+/// cookie: its domain is the request host, not an attribute naming a shared suffix.
+fn cookie_key(set_cookie: &str, url: &str) -> Option<(String, String, String)> {
+    let mut parts = set_cookie.split(';');
+    let (name, _) = parts.next()?.trim().split_once('=')?;
+    let mut domain = None;
+    let mut path = None;
+    for attribute in parts {
+        let attribute = attribute.trim();
+        let (key, value) = attribute.split_once('=').unwrap_or((attribute, ""));
+        if key.eq_ignore_ascii_case("domain") {
+            domain = Some(
+                value
+                    .trim()
+                    .trim_start_matches('.')
+                    .trim_end_matches('.')
+                    .to_ascii_lowercase(),
+            );
+        } else if key.eq_ignore_ascii_case("path") {
+            path = Some(value.trim().to_owned());
+        }
+    }
+    let domain = domain.filter(|domain| !domain.is_empty())?;
+    // cookie_store uses the attribute's path when it starts with `/`, else RFC 6265 5.1.4's
+    // default path from the request URL. Match both exactly so `jar.remove` finds the entry.
+    let path = path
+        .filter(|path| path.starts_with('/'))
+        .unwrap_or_else(|| default_path(url));
+    Some((name.trim().to_owned(), domain, path))
+}
+
+/// RFC 6265 5.1.4's default path when `Set-Cookie` has no `Path` attribute.
+fn default_path(url: &str) -> String {
+    let path = ureq::http::Uri::try_from(url)
+        .map(|uri| uri.path().to_owned())
+        .unwrap_or_default();
+    match path.rfind('/') {
+        Some(0) | None => "/".to_owned(),
+        Some(last) => path[..last].to_owned(),
+    }
+}
+
+/// ureq copies every `Set-Cookie` into the agent's jar inside `call()`, before `send` sees the
+/// response, and its jar has no public-suffix check. Remove what it just stored when the
+/// cookie's `Domain` names a public suffix (S3): otherwise a cookie set by `evil.co.uk` for
+/// `co.uk` is sent to `bank.co.uk`, and one set by `attacker.github.io` for `github.io` is
+/// sent to `victim.github.io`.
+fn drop_public_suffix_cookies(agent: &ureq::Agent, headers: &ureq::http::HeaderMap, url: &str) {
+    let mut jar = agent.cookie_jar_lock();
+    for value in headers
+        .get_all(ureq::http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+    {
+        let Some((name, domain, path)) = cookie_key(value, url) else {
+            continue;
+        };
+        if is_public_suffix(&domain) {
+            jar.remove(&domain, &path, &name);
+        }
+    }
+}
+
 /// One request: a GET, or a POST when `shape.post` is `(content type, body)`, with `shape.headers` set.
 /// A GET with `cache` set goes through the HTTP cache (D40): a fresh stored copy is returned without a
 /// request, a stale one is revalidated with its `ETag`/`Last-Modified` and a `304` returns the stored
@@ -485,6 +557,10 @@ fn send(
         .send(body),
     }
     .map_err(|err| transport_error(url, err))?;
+
+    // The jar already stored this response's Set-Cookie headers inside `call()`; drop any
+    // cookie scoped to a public suffix before the next request can pick it up (S3).
+    drop_public_suffix_cookies(agent, resp.headers(), url);
 
     let status = resp.status().as_u16();
     // The response headers, copied before the body is consumed: the cache reads some of them, and a
@@ -760,7 +836,156 @@ fn is_url(target: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
     use super::*;
+
+    /// An agent that reaches its targets through `proxy`, so a test can name a host that only the
+    /// proxy knows (`evil.co.uk`) without editing DNS or the process environment (S3).
+    fn agent_via(proxy: &str) -> ureq::Agent {
+        ureq::Agent::with_parts(
+            ureq::Agent::config_builder()
+                .proxy(Some(ureq::Proxy::new(proxy).unwrap()))
+                .timeout_connect(Some(CONNECT_TIMEOUT))
+                .timeout_global(Some(TOTAL_TIMEOUT))
+                .http_status_as_error(false)
+                .user_agent(USER_AGENT)
+                .build(),
+            ureq::unversioned::transport::DefaultConnector::default(),
+            DnsResolver::default(),
+        )
+    }
+
+    /// S3: a `Set-Cookie` whose `Domain` names a public suffix must not be stored, so a sibling
+    /// site cannot receive it (cookie tossing: `evil.co.uk` -> `bank.co.uk`, and
+    /// `attacker.github.io` -> `victim.github.io`). Written before the fix, it fails because
+    /// ureq's jar has no public-suffix check.
+    #[test]
+    fn a_cookie_naming_a_public_suffix_is_not_sent_to_a_sibling_site() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => raw.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let mut head = String::from_utf8_lossy(&raw).into_owned();
+                if head.starts_with("CONNECT ") {
+                    // ureq tunnels even plain HTTP through an HTTP proxy. Complete the tunnel,
+                    // then read the request that follows on the same connection.
+                    stream
+                        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                        .ok();
+                    raw.clear();
+                    while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => raw.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    head = String::from_utf8_lossy(&raw).into_owned();
+                }
+                log.lock().unwrap().push(head.clone());
+                let host = head
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("host:"))
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let target = head.split_whitespace().nth(1).unwrap_or("").to_owned();
+                let response = if target.starts_with("/set") {
+                    let (name, domain) = if host.contains("co.uk") {
+                        ("psl_co", "co.uk")
+                    } else {
+                        ("psl_gh", "github.io")
+                    };
+                    format!(
+                        "HTTP/1.1 200 OK\r\nSet-Cookie: {name}=1; Domain={domain}; Path=/\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    )
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".into()
+                };
+                stream.write_all(response.as_bytes()).ok();
+            }
+        });
+
+        let agent = agent_via(&proxy);
+        for url in [
+            "http://evil.co.uk/set",
+            "http://bank.co.uk/me",
+            "http://attacker.github.io/set",
+            "http://victim.github.io/me",
+        ] {
+            send(
+                &agent,
+                url,
+                MAX_BODY_BYTES,
+                Shape::get(),
+                None,
+                Accept::Document.value(),
+            )
+            .unwrap();
+        }
+        let seen = seen.lock().unwrap();
+        let head = |host: &str, path: &str| {
+            seen.iter()
+                .find(|h| {
+                    h.to_ascii_lowercase().contains(&format!("host: {host}"))
+                        && h.split_whitespace().nth(1) == Some(path)
+                })
+                .unwrap_or_else(|| panic!("the proxy never saw a request for {host}{path}"))
+                .clone()
+        };
+        assert!(
+            !head("bank.co.uk", "/me")
+                .to_ascii_lowercase()
+                .contains("psl_co="),
+            "a cookie set for co.uk reached bank.co.uk"
+        );
+        assert!(
+            !head("victim.github.io", "/me")
+                .to_ascii_lowercase()
+                .contains("psl_gh="),
+            "a cookie set for github.io reached victim.github.io"
+        );
+    }
+
+    #[test]
+    fn the_psl_knows_shared_suffixes_but_not_registrable_domains() {
+        assert!(is_public_suffix("co.uk"));
+        assert!(is_public_suffix("github.io"));
+        assert!(!is_public_suffix("bank.co.uk"));
+        assert!(!is_public_suffix("victim.github.io"));
+        assert!(!is_public_suffix("example.com"));
+        assert!(!is_public_suffix(""));
+    }
+
+    #[test]
+    fn cookie_key_uses_the_stored_domain_path_and_name() {
+        let (name, domain, path) =
+            cookie_key("sid=1; Domain=.Example.COM; Path=/app", "http://x/set").unwrap();
+        assert_eq!(
+            (name.as_str(), domain.as_str(), path.as_str()),
+            ("sid", "example.com", "/app")
+        );
+        // No Path attribute: RFC 6265's default path from the request URL.
+        let (_, _, path) = cookie_key("sid=1; domain=example.com", "http://x/a/b/c").unwrap();
+        assert_eq!(path, "/a/b");
+        let (_, _, path) = cookie_key("sid=1; domain=example.com", "http://x/a").unwrap();
+        assert_eq!(path, "/");
+        // A host-only cookie has no Domain attribute and cannot name a public suffix.
+        assert!(cookie_key("sid=1", "http://x/set").is_none());
+    }
 
     #[test]
     fn accept_follows_the_url_extension() {
