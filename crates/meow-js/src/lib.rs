@@ -172,12 +172,15 @@ impl Js {
             .unwrap_or(0) as usize
     }
 
-    /// When the next timer is due (a timer in the past is due now).
+    /// When the next timer is due (a timer in the past is due now); `None` if there is none or it is too far off.
     pub fn next_due(&self) -> Option<Instant> {
         let ms: Option<f64> = self
             .host::<Option<f64>>("next", |c| Ok(rquickjs::Value::new_undefined(c.clone())))
             .flatten();
-        ms.map(|m| self.t0 + Duration::from_secs_f64(m.max(0.0) / 1000.0))
+        // A page can pick any delay (`setTimeout(f, Infinity)`); one that no `Instant` can hold is never due,
+        // so it is no deadline at all rather than a panic in the event loop.
+        ms.and_then(|m| Duration::try_from_secs_f64(m.max(0.0) / 1000.0).ok())
+            .and_then(|d| self.t0.checked_add(d))
     }
 
     /// Run one script, then its microtasks. The error is `meow-js: <label>:<line>: <message>`.
@@ -464,12 +467,29 @@ fn install<'js>(
         };
         Ok(match e.text_input_data() {
             Some(t) => Some(t.editor.raw_text().to_string()),
+            // Before the first layout there is no editor yet; Blitz then builds it from the child text
+            // for a <textarea> (not from `value`), so that is what the field holds.
+            None if &*e.name.local == "textarea" => d.get_node(id).map(|n| n.text_content()),
             None => e.attr(LocalName::from("value")).map(str::to_owned),
         })
     });
     native!("setValue", |c, d, id: f64, s: String| {
         let id = element(&c, d, id)?;
-        d.mutate().set_attribute(id, qn("value"), &s);
+        let textarea_without_editor = d
+            .get_node(id)
+            .and_then(|n| n.element_data())
+            .is_some_and(|e| &*e.name.local == "textarea" && e.text_input_data().is_none());
+        let mut m = d.mutate();
+        if textarea_without_editor {
+            // Layout will build the editor from the child text and ignore `value`, so set the text.
+            m.remove_and_drop_all_children(id);
+            if !s.is_empty() {
+                let t = m.create_text_node(&s);
+                m.append_children(id, &[t]);
+            }
+        } else {
+            m.set_attribute(id, qn("value"), &s);
+        }
         Ok(())
     });
     native!("getHref", |_c, d| Ok::<_, Error>(d.url().to_string()));
