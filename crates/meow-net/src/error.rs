@@ -28,6 +28,14 @@ pub enum NetError {
 impl fmt::Display for NetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            NetError::Transport {
+                url,
+                source: ureq::Error::HostNotFound,
+            } => write!(f, "could not resolve the host of {url}"),
+            NetError::Transport {
+                url,
+                source: source @ ureq::Error::Timeout(_),
+            } => write!(f, "timed out fetching {url}: {source}"),
             NetError::Transport { url, source } => write!(f, "failed to fetch {url}: {source}"),
             NetError::Status { url, status } => write!(f, "HTTP status {status} for {url}"),
             NetError::BodyTooLarge { url, limit } => {

@@ -159,6 +159,10 @@ fn fetch_with_timeout_gives_up_on_a_silent_socket() {
         "message does not name the URL: {message}"
     );
     assert!(
+        message.contains("timed out"),
+        "not worded as a timeout: {message}"
+    );
+    assert!(
         elapsed < Duration::from_secs(5),
         "fetch hung rather than timing out: {elapsed:?}"
     );
@@ -235,4 +239,26 @@ fn fetch_with_limit_returns_a_body_under_the_cap() {
     let bytes = meow_net::fetch_with_limit(&url, limit).unwrap();
 
     assert_eq!(bytes, vec![b'a'; limit / 4]);
+}
+
+/// Real input, no network needed: `.invalid` never resolves (RFC 6761), with or without a network,
+/// and the failed lookup must be a DNS error, not a generic transport one (review N1).
+#[test]
+fn a_failed_lookup_is_a_dns_error() {
+    let err = meow_net::fetch("http://nonexistent.invalid/").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            meow_net::NetError::Transport {
+                source: ureq::Error::HostNotFound,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    let msg = err.to_string();
+    assert!(
+        msg.contains("could not resolve") && msg.contains("nonexistent.invalid"),
+        "{msg}"
+    );
 }

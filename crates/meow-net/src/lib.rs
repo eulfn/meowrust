@@ -39,12 +39,48 @@ fn agent() -> &'static ureq::Agent {
 /// The one place an agent is configured, so the test-only [`fetch_with_timeout`] agent cannot drift
 /// from the shared one in anything but its timeouts.
 fn build_agent(connect: Duration, total: Duration) -> ureq::Agent {
-    ureq::Agent::new_with_config(
+    ureq::Agent::with_parts(
         ureq::Agent::config_builder()
             .timeout_connect(Some(connect))
             .timeout_global(Some(total))
             .build(),
+        ureq::unversioned::transport::DefaultConnector::default(),
+        DnsResolver::default(),
     )
+}
+
+/// ureq's own resolver, with a failed lookup reported as [`ureq::Error::HostNotFound`]. ureq only
+/// raises that when a lookup succeeds with zero addresses; a real NXDOMAIN fails inside
+/// `to_socket_addrs` and surfaces as `Error::Io`, indistinguishable from a socket error. The only
+/// `Io` this resolver can produce is that lookup failure (a timeout is `Error::Timeout`).
+#[derive(Debug, Default)]
+struct DnsResolver(ureq::unversioned::resolver::DefaultResolver);
+
+impl ureq::unversioned::resolver::Resolver for DnsResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        self.0
+            .resolve(uri, config, timeout)
+            .map_err(|err| match err {
+                ureq::Error::Io(_) => ureq::Error::HostNotFound,
+                other => other,
+            })
+    }
+}
+
+/// Names a ureq failure for `url`. A failed lookup stays `Transport { source: HostNotFound }` (see
+/// [`DnsResolver`]) and a timeout `Transport { source: Timeout(_) }`; `Display` words both
+/// distinctly and callers match on the ureq variant.
+fn transport_error(url: &str, err: ureq::Error) -> NetError {
+    let url = url.to_owned();
+    match err {
+        ureq::Error::StatusCode(status) => NetError::Status { url, status },
+        source => NetError::Transport { url, source },
+    }
 }
 
 /// What [`load`] read: the bytes, plus the `charset` label of a response's `Content-Type` header,
@@ -85,16 +121,16 @@ pub fn fetch_with_limit(url: &str, limit: usize) -> Result<Vec<u8>, NetError> {
 }
 
 fn get(agent: &ureq::Agent, url: &str, limit: usize) -> Result<Loaded, NetError> {
-    let resp = agent.get(url).call().map_err(|err| match err {
-        ureq::Error::StatusCode(status) => NetError::Status {
-            url: url.to_owned(),
-            status,
-        },
-        other => NetError::Transport {
-            url: url.to_owned(),
-            source: other,
-        },
-    })?;
+    get_final(agent, url, limit).map(|(loaded, _)| loaded)
+}
+
+/// Like [`get`], also returning the URL the body came from after redirects.
+fn get_final(agent: &ureq::Agent, url: &str, limit: usize) -> Result<(Loaded, String), NetError> {
+    use ureq::ResponseExt;
+    let resp = agent
+        .get(url)
+        .call()
+        .map_err(|err| transport_error(url, err))?;
 
     // ureq already errors on 4xx/5xx by default; this keeps R4 true if that config ever changes.
     let status = resp.status();
@@ -105,6 +141,7 @@ fn get(agent: &ureq::Agent, url: &str, limit: usize) -> Result<Loaded, NetError>
         });
     }
 
+    let final_url = resp.get_uri().to_string();
     let mut body = resp.into_body();
     // ureq keeps any quotes around the label (`charset="utf-8"`); encoding_rs would reject them.
     let charset = body
@@ -119,20 +156,45 @@ fn get(agent: &ureq::Agent, url: &str, limit: usize) -> Result<Loaded, NetError>
                 url: url.to_owned(),
                 limit,
             },
-            other => NetError::Transport {
-                url: url.to_owned(),
-                source: other,
-            },
+            other => transport_error(url, other),
         })?;
-    Ok(Loaded { bytes, charset })
+    Ok((Loaded { bytes, charset }, final_url))
 }
 
-/// Reads `path` whole. The error names the path.
+/// Reads `path` whole, at most [`MAX_BODY_BYTES`]. The error names the path.
 pub fn read_file(path: &str) -> Result<Vec<u8>, NetError> {
-    std::fs::read(path).map_err(|source| NetError::Io {
+    read_file_limited(path, MAX_BODY_BYTES)
+}
+
+/// Reads a regular file of at most `limit` bytes. Anything else (a directory, FIFO, `/dev/zero`,
+/// `/proc` entry that reports size 0) is refused: `metadata.is_file()` is checked before opening,
+/// so a writer-less FIFO cannot block the open, and the read itself stops at `limit + 1` bytes so
+/// the cap holds for files whose reported size lies.
+fn read_file_limited(path: &str, limit: usize) -> Result<Vec<u8>, NetError> {
+    use std::io::Read;
+    let io = |source| NetError::Io {
         path: path.to_owned(),
         source,
-    })
+    };
+    let not_regular = || io(std::io::Error::other("not a regular file"));
+    if !std::fs::metadata(path).map_err(io)?.is_file() {
+        return Err(not_regular());
+    }
+    let file = std::fs::File::open(path).map_err(io)?;
+    if !file.metadata().map_err(io)?.is_file() {
+        return Err(not_regular());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io)?;
+    if bytes.len() > limit {
+        return Err(NetError::BodyTooLarge {
+            url: path.to_owned(),
+            limit,
+        });
+    }
+    Ok(bytes)
 }
 
 /// URL schemes are case-insensitive, so `HTTP://` is a URL too, not a file name.

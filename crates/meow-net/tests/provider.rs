@@ -56,7 +56,7 @@ fn serve(body: &'static str) -> String {
 fn http_stylesheet_bytes_reach_the_handler() {
     let base = serve("body{color:red}");
     let url = format!("{base}/ok");
-    let (got_url, bytes) = run(&MeowNetProvider::new(), &url).unwrap();
+    let (got_url, bytes) = run(&MeowNetProvider::new_for("file:///doc.html"), &url).unwrap();
     assert_eq!(got_url, url);
     assert_eq!(&bytes[..], b"body{color:red}");
 }
@@ -64,7 +64,11 @@ fn http_stylesheet_bytes_reach_the_handler() {
 #[test]
 fn http_404_calls_error_without_panic() {
     let base = serve("x");
-    let (url, msg) = run(&MeowNetProvider::new(), &format!("{base}/nope")).unwrap_err();
+    let (url, msg) = run(
+        &MeowNetProvider::new_for("file:///doc.html"),
+        &format!("{base}/nope"),
+    )
+    .unwrap_err();
     assert!(url.ends_with("/nope"));
     assert!(msg.contains("404"), "{msg}");
 }
@@ -72,7 +76,11 @@ fn http_404_calls_error_without_panic() {
 #[test]
 fn http_body_over_the_cap_is_dropped() {
     let base = serve("0123456789");
-    let (_, msg) = run(&MeowNetProvider::with_limit(4), &format!("{base}/ok")).unwrap_err();
+    let (_, msg) = run(
+        &MeowNetProvider::with_limit("file:///doc.html", 4),
+        &format!("{base}/ok"),
+    )
+    .unwrap_err();
     assert!(msg.contains("larger than"), "{msg}");
 }
 
@@ -81,8 +89,11 @@ fn file_url_reads_off_disk() {
     let path = std::env::temp_dir().join(format!("meow-net-prov-{}.css", std::process::id()));
     std::fs::write(&path, b"p{margin:0}").unwrap();
     let url = Url::from_file_path(&path).unwrap();
-    let got = run(&MeowNetProvider::new(), url.as_str());
-    let over = run(&MeowNetProvider::with_limit(3), url.as_str());
+    let got = run(&MeowNetProvider::new_for("file:///doc.html"), url.as_str());
+    let over = run(
+        &MeowNetProvider::with_limit("file:///doc.html", 3),
+        url.as_str(),
+    );
     std::fs::remove_file(&path).ok();
     assert_eq!(&got.unwrap().1[..], b"p{margin:0}");
     assert!(over.unwrap_err().1.contains("larger than"));
@@ -90,8 +101,110 @@ fn file_url_reads_off_disk() {
 
 #[test]
 fn missing_file_and_unreachable_host_do_not_panic() {
-    let p = MeowNetProvider::new();
+    let p = MeowNetProvider::new_for("file:///doc.html");
     assert!(run(&p, "file:///definitely/not/here.css").is_err());
     assert!(run(&p, "http://127.0.0.1:1/x").is_err());
     assert!(run(&p, "ftp://example.invalid/x").is_err());
+}
+
+const FILE_DOC: &str = "file:///doc.html";
+
+#[test]
+fn file_sub_resources_are_refused_for_a_remote_document() {
+    let path = std::env::temp_dir().join(format!("meow-net-remote-{}.css", std::process::id()));
+    std::fs::write(&path, b"p{}").unwrap();
+    let url = Url::from_file_path(&path).unwrap();
+    let remote = run(
+        &MeowNetProvider::new_for("https://example.com/"),
+        url.as_str(),
+    );
+    let none = run(&MeowNetProvider::new(), url.as_str());
+    std::fs::remove_file(&path).ok();
+    assert!(remote.unwrap_err().1.contains("not a local file"));
+    assert!(none.is_err());
+}
+
+#[test]
+fn non_regular_files_are_refused_and_never_hang() {
+    let p = MeowNetProvider::with_limit(FILE_DOC, 4);
+    // /proc entries stat as regular files of size 0 but have content: the read cap catches them.
+    let err = run(&p, "file:///proc/self/status").unwrap_err().1;
+    assert!(err.contains("larger than"), "{err}");
+    // /dev/zero never ends and a directory has no bytes: both are refused before reading.
+    for target in ["file:///dev/zero", "file:///tmp/"] {
+        let err = run(&p, target).unwrap_err().1;
+        assert!(err.contains("not a regular file"), "{target}: {err}");
+    }
+    let fifo = std::env::temp_dir().join(format!("meow-net-fifo-{}", std::process::id()));
+    std::fs::remove_file(&fifo).ok();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let got = run(&p, Url::from_file_path(&fifo).unwrap().as_str());
+    std::fs::remove_file(&fifo).ok();
+    assert!(got.unwrap_err().1.contains("not a regular file"));
+}
+
+#[test]
+fn shared_read_file_refuses_non_regular_files() {
+    assert!(meow_net::read_file("/dev/zero").is_err());
+    assert!(meow_net::read_file("/tmp").is_err());
+}
+
+#[test]
+fn non_get_requests_are_an_error_naming_the_method() {
+    let base = serve("x");
+    let (tx, rx) = channel();
+    let mut req = Request::get(Url::parse(&format!("{base}/ok")).unwrap());
+    req.method = blitz_traits::net::Method::POST;
+    MeowNetProvider::new().fetch(0, req, Box::new(Probe(tx)));
+    let (_, msg) = rx
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap()
+        .unwrap_err();
+    assert!(msg.contains("POST"), "{msg}");
+}
+
+#[test]
+fn the_handler_gets_the_final_url_after_a_redirect() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut buf = [0u8; 1024];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let resp = if buf[..n].starts_with(b"GET /redir") {
+                "HTTP/1.1 302 Found\r\nLocation: /css/final.css\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi".to_owned()
+            };
+            stream.write_all(resp.as_bytes()).ok();
+        }
+    });
+    let (url, bytes) = run(&MeowNetProvider::new(), &format!("{base}/redir")).unwrap();
+    assert_eq!(url, format!("{base}/css/final.css"));
+    assert_eq!(&bytes[..], b"hi");
+}
+
+#[test]
+fn data_urls_decode() {
+    let p = MeowNetProvider::new();
+    let ok = |u: &str| run(&p, u).unwrap().1;
+    assert_eq!(&ok("data:text/css,p%7Bmargin%3A0%7D")[..], b"p{margin:0}");
+    assert_eq!(&ok("data:text/plain;base64,aGVsbG8=")[..], b"hello");
+    assert_eq!(&ok("data:;base64,aGVsbG8#frag")[..], b"hello");
+    assert!(run(&p, "data:text/plain;base64,@@@").is_err());
+    assert!(run(&p, "data:nocomma").is_err());
+    let small = MeowNetProvider::with_limit(FILE_DOC, 3);
+    assert!(
+        run(&small, "data:,hello")
+            .unwrap_err()
+            .1
+            .contains("larger than")
+    );
 }
