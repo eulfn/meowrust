@@ -1374,7 +1374,7 @@ focused by Tab not toggling on Space/Enter (KNOWN_ISSUES), and a fragment-only l
 page instead of scrolling to the fragment, which is what Blitz's own click does.
 Date: 2026-12-10.
 
-## D61: markup deeper than 8192 levels is refused at parse time instead of aborting the window (S10)
+## D64: markup deeper than 8192 levels is refused at parse time instead of aborting the window (S10)
 
 Why: the batch 3 security review's S10. The window thread already runs on a 256 MiB stack (`main.rs`,
 `STACK`), which moved the deep-nesting abort from roughly 450 levels (an 8 MiB stack) into the tens of
@@ -1449,7 +1449,7 @@ whose response is an attachment is still decoded and rendered as text rather tha
 name and is unchanged here.
 Date: 2026-12-10.
 
-## D62: an https document does not load http sub-resources (S5)
+## D65: an https document does not load http sub-resources (S5)
 
 Why: the batch 3 security review's S5 — a page at `https://…` with `<script src="http://…/app.js">` ran the
 script, and the page ended with the text "injected over http". Any network attacker can put script into a
@@ -1474,4 +1474,34 @@ Not covered: a top-level navigation from an https page to an http page is a navi
 and stays allowed (the review lists it as unprobed, not as a finding); an https sub-resource that *redirects*
 to http belongs to S1/S2, since this rule sees the requested URL only; and a form POSTing to http from an
 https page is the S4 path (`post_for`), not this one.
+## D63: a 4xx/5xx HTML body is the page; only transport and non-HTML errors stay errors
+
+Alternatives rejected: make `Raw::success` return the body alongside the error — that changes `load`/`fetch`'s R4
+contract for every caller, including the CLI and sub-resources; let `meow-net` decide HTML-ness — it has no HTML
+parser by design, and `meow-nav::view::kind` already owns the `Content-Type`/name rule; wrap the body in a
+generated error page — the server's own document is what a browser shows, and a rewrite changes the DOM its
+scripts see.
+
+Why: F011/3. `text.npr.org` answered 403 and the shell stopped at `meow-shell: HTTP status 403 for …`, throwing
+away an ordinary HTML document. R4's "cannot be read" was about an unreadable target, not a server that answered;
+a browser renders the server's own 403 page.
+
+How: `meow_net::load_document` returns a top-level GET's body, final URL and status without discarding a 4xx/5xx
+body. `Raw::success` and `load`/`fetch` are untouched, so R4 still holds for `meow dump` and sub-resources. Both
+document paths — the first-page load in `main.rs` and `Navigator::load_http` — use the new path. A status in
+400..=599 whose `view::kind` is `Page` and which is not an attachment becomes the page; `nav::status_title`
+prefixes `HTTP <status>` to its `<title>` (or adds one) so the tab and window name it, and the startup path keeps
+a stderr line naming the status. Transport failures still return from `load_document` as errors; a non-HTML
+body, an attachment and every other non-2xx keep today's error page / exit 1.
+
+Covered window-free: `crates/meow-shell/tests/http_error_body.rs` was written first and failed in three of its
+four cases on the old tree; it drives loopback 403/500 responses through `Navigator::enter` and checks the body
+survives with `403`/`500` in `page_label`, that a 403 without a `<title>` gets one, that a `text/plain` 403 is
+still an error page, and that the startup binary gets past a 403 HTML response into the adapter probe.
+`crates/meow-net/tests/net.rs` checks `load_document` keeps the body and status while `load` still refuses the
+same response.
+
+Not covered: `view::kind` treats an unknown or missing `Content-Type` as a page, so a 4xx/5xx carrying
+`application/json` or no header is rendered as HTML rather than refused; a `<title` inside a comment or a script
+string can be mistaken for the real element; POST responses keep `Raw::success` and still error on 4xx/5xx.
 Date: 2026-12-10.

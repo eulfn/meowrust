@@ -132,6 +132,43 @@ fn fetch_rejects_non_2xx() {
     );
 }
 
+/// The document path keeps an error response's body and status for the caller to render; `load`
+/// and `fetch` keep R4 and still refuse the very same response.
+#[test]
+fn load_document_keeps_an_error_status_and_its_body() {
+    let body = "<title>blocked</title><h1>no</h1>";
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let response = format!(
+        "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+            }
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+    });
+
+    let document = meow_net::load_document(&url).unwrap();
+    assert_eq!(document.status, 403);
+    assert_eq!(document.final_url, url);
+    assert_eq!(document.loaded.bytes, body.as_bytes());
+    assert_eq!(document.loaded.content_type.as_deref(), Some("text/html"));
+
+    let err = meow_net::load(&url).unwrap_err().to_string();
+    assert!(err.contains("403"), "R4 must still refuse it: {err}");
+}
+
 /// Accepts one connection and never writes a byte back.
 fn silent_socket() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

@@ -19,9 +19,26 @@ fn load_http(
     downloads: &Path,
     download: Download,
 ) -> Result<(String, String, bool), LoadError> {
-    let (loaded, final_url) = meow_net::load_with_final_url(url.as_str())?;
+    let response = meow_net::load_document(url.as_str())?;
+    let loaded = &response.loaded;
+    let final_url = response.final_url;
     let final_parsed = Url::parse(&final_url).unwrap_or_else(|_| url.clone());
-    if download::should_download(&loaded) {
+    // F011/3: a 4xx/5xx server answered with something, so show its HTML body as the page and
+    // keep the status in the title. A transport failure already returned above; a body that is
+    // not a page (or is an attachment) keeps today's error instead.
+    if (400..=599).contains(&response.status) {
+        if view::kind(&final_parsed, loaded.content_type.as_deref()) == Kind::Page
+            && !download::should_download(loaded)
+        {
+            let html = status_title(&page_html(&final_parsed, loaded), response.status);
+            return Ok((final_url, html, false));
+        }
+        return Err(LoadError::Status {
+            url: url.to_string(),
+            code: response.status,
+        });
+    }
+    if download::should_download(loaded) {
         let name = download::file_name(loaded.content_disposition.as_deref(), &final_parsed);
         // S11: a navigation the user did not start does not write a file. The page names what the
         // response is and offers the link, and a click on that link is the user's own navigation.
@@ -39,7 +56,7 @@ fn load_http(
             })?;
         return Ok((final_url, downloaded_html(&path), true));
     }
-    Ok((final_url.clone(), page_html(&final_parsed, &loaded), false))
+    Ok((final_url.clone(), page_html(&final_parsed, loaded), false))
 }
 
 /// Whether a top-level response that is not a page may be saved (S11). Only the user's own
@@ -60,6 +77,51 @@ fn page_html(url: &Url, loaded: &meow_net::Loaded) -> String {
         Kind::Page => text(),
         Kind::Text => view::text_page(url, &text()),
         Kind::Image => view::image_page(url),
+    }
+}
+
+/// Put an error response's status in the document's `<title>`, so the tab and window name it too.
+/// The server's own title survives after the status; a body with no title gets one. The status is
+/// a number we format here, so nothing from the response is interpolated into markup unescaped.
+pub fn status_title(html: &str, status: u16) -> String {
+    let prefix = format!("HTTP {status} ");
+    let lower = html.to_ascii_lowercase();
+    // `<title` can be followed by attributes, so stop at the `>` that opens the element. Find a
+    // whole element, not just the opening tag: a bare `<title` in a comment or script is not one.
+    let mut from = 0;
+    while let Some(rel) = lower[from..].find("<title") {
+        let start = from + rel;
+        let after = start + "<title".len();
+        if !html[after..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_whitespace() || c == '>')
+        {
+            from = after;
+            continue;
+        }
+        let (Some(open), Some(close)) = (
+            lower[after..].find('>').map(|at| after + at + 1),
+            lower[after..].find("</title").map(|at| after + at),
+        ) else {
+            break;
+        };
+        let mut out = String::with_capacity(html.len() + prefix.len());
+        out.push_str(&html[..open]);
+        out.push_str(&prefix);
+        out.push_str(&html[open..close]);
+        out.push_str(&html[close..]);
+        return out;
+    }
+    let tag = format!("<title>HTTP {status}</title>");
+    if let Some(head) = lower.find("</head") {
+        let mut out = String::with_capacity(html.len() + tag.len());
+        out.push_str(&html[..head]);
+        out.push_str(&tag);
+        out.push_str(&html[head..]);
+        out
+    } else {
+        format!("{tag}{html}")
     }
 }
 

@@ -15,13 +15,16 @@ use std::time::{Duration, Instant};
 use anyrender_vello::{VelloWindowRenderer, wgpu};
 use blitz_dom::Document;
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
+use meow_nav::view::{self, Kind};
 use meow_shell::crash;
 use meow_shell::find::{find_matches, match_y, next_index};
 use meow_shell::interact::{
     Activation, LinkNav, activate, apply_scroll, focus_step, hovered_link, page_wants_keys,
     scroll_for_key, select_all_text,
 };
-use meow_shell::nav::{Action, Navigator, Page, Tabs, UrlEntry, key_action, mouse_action};
+use meow_shell::nav::{
+    Action, Navigator, Page, Tabs, UrlEntry, key_action, mouse_action, status_title,
+};
 use meow_shell::page::PageDoc;
 use meow_shell::screenshot;
 use meow_shell::store::{BOOKMARKS_URL, HISTORY_URL, START_URL, Store};
@@ -115,14 +118,34 @@ fn run() -> ExitCode {
     let (target, text) = match target {
         None => (START_URL.to_owned(), store.start_page()),
         Some(target) => {
-            let loaded = match meow_net::load(&target) {
-                Ok(loaded) => loaded,
+            let response = match meow_net::load_document(&target) {
+                Ok(response) => response,
                 Err(error) => {
                     eprintln!("meow-shell: {error}");
                     return ExitCode::from(1);
                 }
             };
+            let loaded = &response.loaded;
             let (text, _encoding) = meow_net::decode(&loaded.bytes, loaded.charset.as_deref());
+            // F011/3: this is the survey's repro. A 4xx/5xx HTML body is a page like any other,
+            // with the status in its title and still on stderr. A transport failure was an error
+            // above; a body that is not HTML keeps today's error and no window opens.
+            let text = if (400..=599).contains(&response.status) {
+                if Url::parse(&target)
+                    .is_ok_and(|u| view::kind(&u, loaded.content_type.as_deref()) == Kind::Page)
+                {
+                    eprintln!(
+                        "meow-shell: HTTP status {} for {target}, showing the response body",
+                        response.status
+                    );
+                    status_title(&text, response.status)
+                } else {
+                    eprintln!("meow-shell: HTTP status {} for {target}", response.status);
+                    return ExitCode::from(1);
+                }
+            } else {
+                text
+            };
             (target, text)
         }
     };

@@ -240,6 +240,44 @@ pub fn load_with_final_url(target: &str) -> Result<(Loaded, String), NetError> {
     }
 }
 
+/// A top-level document response as the wire gave it: the body, the final URL after redirects and
+/// the status, including a 4xx/5xx status. The caller decides whether an error status's body is
+/// shown (a browser renders the server's own error page); [`load`] and [`fetch`] keep R4 and still
+/// refuse a non-2xx. Transport failures and an oversized body are errors here too.
+#[derive(Debug)]
+pub struct DocumentResponse {
+    pub loaded: Loaded,
+    pub final_url: String,
+    pub status: u16,
+}
+
+/// The document path: GET a top-level document without throwing away a 4xx/5xx body. A local file
+/// has no status and is reported as 200, like [`load`]. First-party, like [`load`]: the shared
+/// agent's cookie jar and HTTP cache both apply (D30, D40).
+pub fn load_document(target: &str) -> Result<DocumentResponse, NetError> {
+    if is_url(target) {
+        send(
+            agent(),
+            target,
+            MAX_BODY_BYTES,
+            Shape::get(),
+            Some(true),
+            Accept::Document.value(),
+        )
+        .map(|raw| DocumentResponse {
+            loaded: raw.body,
+            final_url: raw.final_url,
+            status: raw.status,
+        })
+    } else {
+        load(target).map(|loaded| DocumentResponse {
+            loaded,
+            final_url: target.to_owned(),
+            status: 200,
+        })
+    }
+}
+
 /// GETs `url` and returns the response body, erroring on any non-2xx status or an oversized body.
 pub fn fetch(url: &str) -> Result<Vec<u8>, NetError> {
     get_shared(url, MAX_BODY_BYTES, Accept::Document.value()).map(|loaded| loaded.bytes)
