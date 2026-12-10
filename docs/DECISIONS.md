@@ -1875,3 +1875,49 @@ the review noted); the per-origin quota is counted in JS key+value bytes while t
 bytes, so JSON overhead counts toward the total but not the per-origin number; the cap is scoped to one
 storage directory (a second browser profile has its own); and a `.tmp` left by a crash is not cleaned up on
 the next run. Date: 2026-12-10.
+## D76: the depth scan keeps the markup's open elements, so `/>`, unmatched end tags and raw text cannot hide nesting — and it is linear in the page
+
+Why: B3 and N2 of the batch 4 review. The guard added by D64 was itself bypassable four ways, and quadratic:
+`<div/>` scanned as **0** because `/>` was treated as self-closing, though HTML ignores it and html5ever opens
+the div (`"<div/>".repeat(20_000)` builds 20 000 levels — the batch 3 SIGABRT); every end tag lowered the
+count including `</i>` with no `i` open and `</>`, which the tokenizer drops (`"<div></i>".repeat(20_000)`
+scanned as 1); `xmp`, `iframe`, `noembed` and `noframes` are raw text to the tokenizer and were not skipped, so
+a `</div>` inside them lowered the count; and `skip_raw_text` lowercased a copy of the rest of the document for
+every raw-text element, so 1 MiB of `<title></title>` took 337 s to scan on the window thread before any parse
+(146 KB 5.4 s, 292 KB 21 s, 585 KB 131 s).
+
+How: `nesting_depth` keeps a stack of the element names it has seen opened, as byte slices borrowed from the
+document — `tag_name` hands back `&[u8]` instead of an owned `String`, so a 20 000-tag page allocates nothing
+per tag. A non-void start tag pushes, `/>` included (only foreign content honours the slash, and over-counting
+there is the safe direction); an end tag closes the nearest open element of its name and is ignored when
+nothing matches, so `</i>`, `</>` and `</div>` inside raw text cannot lower the count; the nine raw-text
+elements (`script`, `style`, `textarea`, `title`, `xmp`, `iframe`, `noembed`, `noframes`, `plaintext`) are
+skipped, and their end tag is found by an in-place ASCII-case-insensitive byte walk from the content start,
+which is what makes the scan linear. One case the review did not name: an end tag for a formatting element
+(`a`, `b`, `i`, `em`, …) that is not the innermost open element runs the parser's adoption agency, which
+reinvents the element inside the one above it — the level comes straight back, and without that the guard is
+still bypassable at double speed. Measured: `<b><div></b>` × 10 builds 13 levels and scanned 2 before this
+change, 11 now.
+
+Probes run before and after: the review's appendix P1 tests are `crates/meow-shell/tests/depth_scan.rs`
+(renamed `the_depth_scan_is_an_upper_bound_on_the_built_tree` and `the_depth_scan_is_linear_in_the_page_size`).
+Before the fix they failed — scan 0/1/1/2 against a built 3003 levels (3000 `<div/>` plus the document, `html`
+and `body` the parser inserts), and a 1 MiB page scanned in 337 s; after, 3000/3000/3000/3001 and 1 MiB in
+43–101 ms. The probe's assertion adds those three implied levels, because no markup-only scan can count nodes
+the markup never mentions, so `scanned >= built` on the raw numbers is unpassable by any fix. P5 is
+`crates/meow-shell/tests/depth_abort.rs`, `#[ignore]`d and run alone with `--ignored`: it aborted the test
+process with "has overflowed its stack" before the fix and shows the refusal page in 0.06 s now. A third test
+there, `the_scan_grows_with_the_formatting_reinvention`, holds the adoption-agency case against the built tree
+at three sizes. Unit tests in `depth.rs` cover each rule by name (end tags, the four new raw-text elements,
+`/>`, case folding, the reinvention, and a non-formatting end tag that must not keep its level).
+
+One existing assertion changed because it pinned the bug: `nesting_depth("<div><custom/></div>")` was 1 with the
+comment "self-closing elements open nothing", and is 2 now, which is the depth the parser builds.
+
+Not covered: the reviewer's stronger cross-check — `nesting_depth(input) >= built depth` over every html5lib
+tree-construction case — is not run, because the `.dat` files live in the gitignored `ref/wpt` clone and that
+clone is absent here; the scan models the parser rather than simulating it, so implied end tags (`<p><p><p>`
+counts 3) and foreign content (`<svg>`, where `/>` does self-close) are over-counted, which is the safe
+direction and unchanged; a page whose *script* builds a deep DOM is still uncapped (`KNOWN_ISSUES`); and the
+`</name` search ends raw text at that prefix without checking the character after the name, so `</scriptx>`
+also ends it — over-counting what follows, again the safe direction. Date: 2026-12-10.
