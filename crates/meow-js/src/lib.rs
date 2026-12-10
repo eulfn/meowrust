@@ -4,6 +4,7 @@
 //! The engine outlives the scripts (D27): [`Js::start`] hands it back so the shell can feed it events and
 //! timer ticks. While it runs, the page's `BaseDocument` is swapped into the engine's `Rc` ([`Js::enter`]).
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -115,7 +116,7 @@ impl Js {
     }
 
     fn log_error(&self, e: String) {
-        eprintln!("{e}");
+        to_stderr(&e);
         self.errors.borrow_mut().push(e);
     }
 
@@ -233,6 +234,40 @@ impl Js {
             Ok(())
         })
     }
+}
+
+/// `s` with control characters escaped (`\u{1b}`), except `\n` and `\t`. Page text reaches the terminal
+/// through stderr, and a raw ESC from a page runs as an escape sequence (OSC 52 sets the clipboard, OSC 8
+/// a hyperlink, `[2J` clears the screen), so every page-controlled string is printed through [`to_stderr`].
+pub fn sanitize(s: &str) -> Cow<'_, str> {
+    let control = |c: char| c.is_control() && c != '\n' && c != '\t';
+    if !s.contains(control) {
+        return Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if control(c) {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// One line of output, with the page-controlled text escaped ([`sanitize`]).
+fn write_line(out: &mut impl std::io::Write, line: &str) -> std::io::Result<()> {
+    writeln!(out, "{}", sanitize(line))
+}
+
+/// [`write_line`] to stderr, for the page-controlled strings meow-js logs.
+fn to_stderr(line: &str) {
+    let _ = write_line(&mut std::io::stderr(), line);
+}
+
+/// The stderr line for a page's `console.*` call: `meow-js console: <level>: <message>`.
+fn console_line(level: &str, msg: &str) -> String {
+    format!("meow-js console: {level}: {msg}")
 }
 
 fn coerce(v: &rquickjs::Value<'_>) -> String {
@@ -562,14 +597,14 @@ fn install<'js>(
         "err",
         Function::new(ctx.clone(), move |what: String, msg: String| {
             let e = format!("meow-js: {what}: {msg}");
-            eprintln!("{e}");
+            to_stderr(&e);
             errors.borrow_mut().push(e);
         })?,
     )?;
     n.set(
         "log",
         Function::new(ctx.clone(), |level: String, msg: String| {
-            eprintln!("meow-js console: {level}: {msg}");
+            to_stderr(&console_line(&level, &msg));
         })?,
     )?;
     let prelude: Function = ctx.eval(PRELUDE)?;
@@ -678,7 +713,7 @@ pub fn start(doc: &mut BaseDocument, base: Option<&str>) -> (Option<Js>, Vec<Str
         }
     };
     for e in &errors {
-        eprintln!("{e}");
+        to_stderr(e);
     }
     (js, errors)
 }
@@ -692,7 +727,41 @@ pub fn run_document_scripts(doc: &mut BaseDocument, base: Option<&str>) -> Vec<S
 mod tests {
     use blitz_html::HtmlDocument;
 
-    use super::{Js, PAGE_BUDGET, PLACEHOLDER, SCRIPT_BUDGET, start};
+    use super::{
+        Js, PAGE_BUDGET, PLACEHOLDER, SCRIPT_BUDGET, console_line, sanitize, start, write_line,
+    };
+
+    #[test]
+    fn console_output_prints_no_raw_escape_byte() {
+        // The exact text the console native writes for a page's
+        // `console.log("\x1b]52;c;cHduZWQ=\x07")`: the OSC 52 clipboard payload must reach stderr only
+        // as visible text, so the printed bytes carry no raw ESC (or BEL).
+        let mut out = Vec::new();
+        write_line(&mut out, &console_line("log", "\x1b]52;c;cHduZWQ=\x07")).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            !text.as_bytes().contains(&0x1b),
+            "raw ESC printed: {text:?}"
+        );
+        assert!(
+            !text.as_bytes().contains(&0x07),
+            "raw BEL printed: {text:?}"
+        );
+        assert!(text.contains("\\u{1b}]52;c;cHduZWQ=\\u{7}"), "{text:?}");
+        assert!(text.starts_with("meow-js console: log: "), "{text:?}");
+    }
+
+    #[test]
+    fn sanitize_keeps_newline_and_tab_and_escapes_the_rest() {
+        assert_eq!(sanitize("a\nb\tc"), "a\nb\tc");
+        assert_eq!(
+            sanitize("x\u{1b}]8;;http://e\u{7}y"),
+            "x\\u{1b}]8;;http://e\\u{7}y"
+        );
+        assert_eq!(sanitize("plain"), "plain");
+        // A cursor move from a page's console output survives only as printout.
+        assert_eq!(sanitize("\u{1b}[2J"), "\\u{1b}[2J");
+    }
 
     #[test]
     fn script_pages_reuse_the_placeholder_document() {
