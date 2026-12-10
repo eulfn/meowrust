@@ -2555,4 +2555,52 @@ refused before its true size is known; `MAX_NODES` (1 000 000) is a judgement be
 200 000 the JS budget allows a page to create; the walk runs after the parse but before the scripts, so a DOM
 a *script* builds is still uncapped (`KNOWN_ISSUES`); and the scan's own model is unchanged, so an end tag the
 parser's generic rule would stop at a special element other than a table is still honoured there.
+## D94: a navigation fetches on a worker thread, so a slow server cannot freeze the window; Esc stops it
+
+Why: every fetch ran on the UI thread. A server that accepted the connection and then said nothing
+blocked the event loop in the read: the window did not repaint, did not answer input, and there was no
+way to give up short of killing the process. The address bar, a clicked link, a form POST, a history move,
+a meta refresh and a new background tab were all on that path.
+
+How: a navigation is now a value and its execution. `Navigator`'s navigation methods gained a `*_next`
+form that returns `Next` — `Page(p)` for a page that needs no network (an error page, a resubmit notice,
+an internal page), or `Load` for a request to run — beside the old synchronous forms, which now run the
+`Load` on the calling thread. `Load::run` performs the GET (`meow-net`) or the POST (`post_http`) and
+returns a `Completed`, touching no shared state. `Navigator::land(Completed)` applies it on the UI
+thread: it records the page in history (as a GET, or as a POST for a form result) or moves the position,
+per the `Step` the load carries, then hands back the `Page` to show. A history move is `peek`ed before
+its request runs, not taken — so a move stopped with Esc leaves the position where it was; `History::peek`
+was added for that.
+
+`crates/meow-shell/src/loading.rs` runs the load: `Loading::start(load, wake)` spawns a named thread that
+calls `Load::run` and then wakes the event loop (`wake` is the shell's own proxy) unless it was stopped;
+`Loading::poll` yields the `Completed` once. The shell keeps at most one `Pending` per window, collects it
+in `proxy_wake_up` and in `about_to_wait`, and lands it there. Esc while a load is pending (and while the
+address bar and find are closed) stops it and puts the tab's own title back; a tab switch, a tab close and
+any new navigation stop it too, so a late page can never land in the wrong tab. While a load is in flight
+the title reads `Loading <url> …` — the URL with whitespace collapsed to spaces and control characters
+escaped (`meow_js::sanitize`), capped like a tab label — so a page's own title cannot be a multi-line one,
+and the tab's title returns when the load lands or is stopped.
+
+Alternatives rejected: a per-request timeout (it hides a slow server instead of letting the user decide,
+and the window still freezes until it fires); the fetch staying synchronous with a painting watchdog
+thread (a second copy of the event loop's work); a cancellable socket read (needs a timeout or
+non-blocking IO through `meow-net`, a wider change than the shell's threading); and aborting the request
+for real on Esc (the blocking fetch has no cancel, so the thread is detached and its result dropped).
+
+Covered: `crates/meow-shell/tests/loading.rs` — a loopback server that reads the request and then stalls
+for two seconds: the load is in flight on another thread while the test thread runs on, history has not
+moved, and after a stop nothing lands and the UI is never woken; a served page is collected off the thread
+and recorded in history; a stopped history move leaves the position where it was; a forward onto a POST
+entry moves at once with no request; the loading title is one sanitised line.
+`crates/meow-nav/tests/history.rs` covers `History::peek`. The window path is proven in
+`crates/meow-shell/tests/window_path.rs`: a real window under a private weston is sent by a meta refresh
+to a loopback server that reads the request and then holds the connection for 60 s, and the shell still
+renders its three frames and exits 0 (with the load run on the UI thread instead, the same page is killed
+at the 30 s deadline — that comparison is how the test was shown to discriminate).
+
+Not covered: the launch load (an explicit target, or the restored session) is still fetched synchronously
+before the window exists, so a dead server delays the first frame rather than freezing a live window; a
+stopped load's thread is not joined — it ends when its socket read does, bounded by the fetch's own
+timeouts; and only one navigation is in flight per window, since a second one stops the first.
 Date: 2026-12-11.

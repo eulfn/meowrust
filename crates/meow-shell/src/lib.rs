@@ -8,6 +8,7 @@ pub mod depth;
 pub mod exit;
 pub mod find;
 pub mod interact;
+pub mod loading;
 pub mod nav;
 pub mod page;
 pub mod scheme;
