@@ -9,6 +9,7 @@ use std::time::Duration;
 
 pub use encoding::decode;
 mod provider;
+mod site;
 
 pub use error::NetError;
 pub use provider::MeowNetProvider;
@@ -34,6 +35,25 @@ static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 /// The shared agent. Built once so later fetches skip TLS setup.
 fn agent() -> &'static ureq::Agent {
     AGENT.get_or_init(|| build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT))
+}
+
+/// The agent for a request made on behalf of the document at `doc_url`: the shared one (with the cookie
+/// jar) for the document's own site, a fresh agent with its own empty jar for any other site, so a
+/// third-party request sends no cookies and keeps none (D30). `Agent` is a cheap handle.
+// shortcut: a third-party request gets a new agent, so it neither reuses connections nor TLS sessions;
+// pool them in a second, jar-clearing agent if third-party subresources turn out to be many.
+fn agent_for(doc_url: Option<&str>, url: &str) -> ureq::Agent {
+    if site::same_site(doc_url, url) {
+        agent().clone()
+    } else {
+        build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT)
+    }
+}
+
+/// GETs `url` as a sub-resource of the document at `doc_url`: cookies only if it is the same site.
+/// Same cap, timeouts and error naming as [`fetch`]. (Scripts loaded by the page use this.)
+pub fn fetch_for(doc_url: &str, url: &str) -> Result<Vec<u8>, NetError> {
+    get(&agent_for(Some(doc_url), url), url, MAX_BODY_BYTES).map(|loaded| loaded.bytes)
 }
 
 /// The one place an agent is configured, so the test-only [`fetch_with_timeout`] agent cannot drift

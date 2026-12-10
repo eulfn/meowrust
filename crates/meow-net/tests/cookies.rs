@@ -1,0 +1,180 @@
+//! Cookies (D30): one in-memory jar for the whole run, first-party only. Loopback servers; the cookie
+//! jar is process-wide, so every test uses its own cookie names.
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request, Url};
+use meow_net::MeowNetProvider;
+
+type Seen = Arc<Mutex<Vec<String>>>;
+
+/// Serves every request with `respond(path)` (full raw HTTP response) and records each request head.
+fn serve(respond: impl Fn(&str) -> String + Send + 'static) -> (String, Seen) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen: Seen = Arc::default();
+    let log = seen.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => raw.extend_from_slice(&buf[..n]),
+                }
+            }
+            let head = String::from_utf8_lossy(&raw).into_owned();
+            let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+            let response = respond(&path);
+            log.lock().unwrap().push(head);
+            stream.write_all(response.as_bytes()).ok();
+        }
+    });
+    (base, seen)
+}
+
+fn ok(extra_headers: &str) -> String {
+    format!("HTTP/1.1 200 OK\r\n{extra_headers}Content-Length: 2\r\nConnection: close\r\n\r\nok")
+}
+
+/// The `name=value` pairs of the `Cookie:` header of the last request for `path` (the jar is shared by
+/// every test in this process, so tests look for their own cookie names, never an exact header).
+fn cookies_sent(seen: &Seen, path: &str) -> Vec<String> {
+    let seen = seen.lock().unwrap();
+    let Some(head) = seen
+        .iter()
+        .rev()
+        .find(|h| h.split_whitespace().nth(1) == Some(path))
+    else {
+        panic!("the server never saw a request for {path}");
+    };
+    head.lines()
+        .find(|l| l.to_ascii_lowercase().starts_with("cookie:"))
+        .map(|l| l[7..].split(';').map(|c| c.trim().to_owned()).collect())
+        .unwrap_or_default()
+}
+
+fn sent(seen: &Seen, path: &str, cookie: &str) -> bool {
+    cookies_sent(seen, path).iter().any(|c| c == cookie)
+}
+
+struct Got(std::sync::mpsc::Sender<bool>);
+impl NetHandler for Got {
+    fn bytes(self: Box<Self>, _: String, _: Bytes) {
+        self.0.send(true).unwrap();
+    }
+    fn error(self: Box<Self>, _: String, _: String) {
+        self.0.send(false).unwrap();
+    }
+}
+
+/// A sub-resource fetch for a document at `doc_url`.
+fn subresource(doc_url: &str, url: &str) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    MeowNetProvider::new_for(doc_url).fetch(
+        0,
+        Request::get(Url::parse(url).unwrap()),
+        Box::new(Got(tx)),
+    );
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(),
+        "{url} failed"
+    );
+}
+
+#[test]
+fn a_cookie_set_on_login_comes_back_on_me() {
+    let (base, seen) = serve(|path| match path {
+        "/login" => ok("Set-Cookie: sid_login=abc; Path=/\r\n"),
+        _ => ok(""),
+    });
+    meow_net::fetch(&format!("{base}/login")).unwrap();
+    meow_net::fetch(&format!("{base}/me")).unwrap();
+    assert!(sent(&seen, "/me", "sid_login=abc"));
+    assert!(
+        !sent(&seen, "/login", "sid_login=abc"),
+        "not sent before it was set"
+    );
+}
+
+#[test]
+fn a_cookie_set_by_a_redirect_is_sent_on_the_next_hop() {
+    let (base, seen) = serve(|path| {
+        match path {
+        "/go" => "HTTP/1.1 302 Found\r\nSet-Cookie: sid_hop=1; Path=/\r\nLocation: /landed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+        _ => ok(""),
+    }
+    });
+    meow_net::fetch(&format!("{base}/go")).unwrap();
+    assert!(sent(&seen, "/landed", "sid_hop=1"));
+}
+
+#[test]
+fn a_form_post_carries_the_cookie() {
+    let (base, seen) = serve(|path| match path {
+        "/login" => ok("Set-Cookie: sid_post=xyz; Path=/\r\n"),
+        _ => ok(""),
+    });
+    meow_net::fetch(&format!("{base}/login")).unwrap();
+    meow_net::post(
+        &format!("{base}/submit"),
+        "application/x-www-form-urlencoded",
+        b"a=1",
+    )
+    .unwrap();
+    assert!(sent(&seen, "/submit", "sid_post=xyz"));
+}
+
+#[test]
+fn a_cookie_respects_its_path_and_max_age_zero_deletes_it() {
+    let (base, seen) = serve(|path| match path {
+        "/set" => ok("Set-Cookie: scoped=1; Path=/app\r\n"),
+        "/unset" => ok("Set-Cookie: scoped=; Path=/app; Max-Age=0\r\n"),
+        _ => ok(""),
+    });
+    meow_net::fetch(&format!("{base}/set")).unwrap();
+    meow_net::fetch(&format!("{base}/other")).unwrap();
+    meow_net::fetch(&format!("{base}/app/x")).unwrap();
+    assert!(!sent(&seen, "/other", "scoped=1"));
+    assert!(sent(&seen, "/app/x", "scoped=1"));
+    meow_net::fetch(&format!("{base}/unset")).unwrap();
+    meow_net::fetch(&format!("{base}/app/y")).unwrap();
+    assert!(!sent(&seen, "/app/y", "scoped=1"));
+}
+
+#[test]
+fn only_a_same_site_subresource_gets_the_cookie() {
+    let (base, seen) = serve(|path| match path {
+        "/login" => ok("Set-Cookie: sid_site=1; Path=/\r\n"),
+        _ => ok(""),
+    });
+    meow_net::fetch(&format!("{base}/login")).unwrap(); // the user logged in to 127.0.0.1
+
+    // A page on another site embeds a resource from 127.0.0.1: third-party, no cookie.
+    subresource("http://localhost:1/page", &format!("{base}/pixel"));
+    assert!(!sent(&seen, "/pixel", "sid_site=1"));
+
+    // A page on 127.0.0.1 itself: first-party, cookie sent.
+    subresource("http://127.0.0.1:1/page", &format!("{base}/style.css"));
+    assert!(sent(&seen, "/style.css", "sid_site=1"));
+
+    // A local file page has no site: nothing is sent either.
+    subresource("file:///tmp/p.html", &format!("{base}/from-file"));
+    assert!(!sent(&seen, "/from-file", "sid_site=1"));
+}
+
+#[test]
+fn a_third_party_response_cannot_set_a_cookie() {
+    let (base, seen) = serve(|path| match path {
+        "/track" => ok("Set-Cookie: sid_track=1; Path=/\r\n"),
+        _ => ok(""),
+    });
+    subresource("http://localhost:1/page", &format!("{base}/track"));
+    meow_net::fetch(&format!("{base}/later")).unwrap();
+    assert!(!sent(&seen, "/later", "sid_track=1"));
+}

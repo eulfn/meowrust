@@ -637,4 +637,20 @@ origins — including http vs https — isolated with one file each, `sessionSto
 disk, the quota rollback, and the shared `file` origin); each runs against its own directory through
 `set_storage_dir`, so no test touches the real data directory. Both halves were falsified: a no-op quota fails
 exactly the quota test, and a non-persistent `localStorage` fails all five.
+## D30: cookies are one in-memory jar, first-party only (alpha)
+
+Why: login-style pages need `Set-Cookie` honoured and sent back, including on redirect hops and form POSTs, but a browser that sends
+every cookie to every embedded resource is a tracker. ureq 3.6's own `cookies` feature fits: it adds `cookie_store` 0.22.1
+(MIT OR Apache-2.0, released 2026-02-16, `default-features = false` so no public-suffix list) and keeps one jar per `Agent`, applying
+RFC 6265 domain, path, `Secure` and expiry rules on every hop, including cookies set by a 302. The workspace line is
+`ureq = { version = "3.6.0", features = ["cookies"] }`.
+How: the shared agent in `meow-net` owns the jar, so `load`, `fetch` and `post` (top-level navigations and form submits) use it
+for the whole run; nothing is written to disk. A sub-resource is first-party when its host shares the document's registrable
+domain (`site::same_site`); the provider and `fetch_for` (used for `<script src>`) give any other request a fresh agent with its
+own empty jar, so it sends no cookies and its `Set-Cookie` is dropped. A `file://` or unknown document has no site, so its remote
+sub-resources get no cookies. Tests: a loopback server sets a cookie on `/login` and checks it on `/me`, on a 302 hop, on a POST,
+path scope and `Max-Age=0`, plus the cross-site cases.
+Gaps: the registrable domain is "last two labels (three under a country code with co/com/...)", not the Public Suffix List
+(`*.github.io` sites count as one); no `SameSite` handling beyond what cookie_store does; no persistence, no way for a user to
+see or clear cookies; a third-party request builds a new agent (no connection reuse).
 Date: 2026-12-10.
