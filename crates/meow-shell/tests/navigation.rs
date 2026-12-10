@@ -7,7 +7,8 @@ use std::thread;
 use meow_nav::Url;
 use meow_shell::build_document;
 use meow_shell::interact::link_at;
-use meow_shell::nav::{Action, Navigator, key_action};
+use meow_shell::nav::{Action, Navigator, key_action, mouse_action};
+use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
 fn dir() -> PathBuf {
@@ -223,4 +224,53 @@ fn a_redirected_page_bases_links_history_and_its_url_on_the_final_url() {
         link_at(&doc, id).unwrap().as_str(),
         format!("{base}dir/c.html")
     );
+}
+
+#[test]
+fn alt_home_f5_and_escape_map_to_the_right_actions() {
+    let k = |ctrl, alt, key| key_action(false, ctrl, alt, false, key, None);
+    assert_eq!(k(false, true, KeyCode::Home), Action::Home);
+    // Home with no modifier still scrolls the page.
+    assert_eq!(k(false, false, KeyCode::Home), Action::Pass);
+    // F5 is Reload, exactly like Ctrl+R.
+    assert_eq!(k(false, false, KeyCode::F5), Action::Reload);
+    assert_eq!(k(true, false, KeyCode::KeyR), Action::Reload);
+    // A top-level load is synchronous here, so Escape while not editing stays inert: it is the
+    // page's key, never Cancel.
+    assert_eq!(k(false, false, KeyCode::Escape), Action::Pass);
+    assert_eq!(
+        key_action(true, false, false, false, KeyCode::Escape, None),
+        Action::Cancel
+    );
+}
+
+#[test]
+fn mouse_side_buttons_map_to_history_actions() {
+    assert_eq!(mouse_action(MouseButton::Back), Some(Action::Back));
+    assert_eq!(mouse_action(MouseButton::Forward), Some(Action::Forward));
+    for button in [
+        MouseButton::Left,
+        MouseButton::Right,
+        MouseButton::Middle,
+        MouseButton::Button6,
+    ] {
+        assert_eq!(mouse_action(button), None, "{button:?} is not ours");
+    }
+}
+
+#[test]
+fn alt_home_returns_to_the_page_the_window_opened_with() {
+    let mut nav = nav(); // started on nav_a.html
+    nav.enter(&url("nav_b.html"));
+    let home = nav.home().expect("the start target is kept");
+    assert!(home.html.contains("page a"), "{}", home.html);
+    // It lands as a new history entry, so Back goes to where we were.
+    assert_eq!(nav.current().unwrap().as_str(), url("nav_a.html"));
+    assert!(nav.back().unwrap().html.contains("page b"));
+}
+
+#[test]
+fn a_navigator_without_a_start_target_has_no_home() {
+    let mut nav = Navigator::new(dir());
+    assert!(nav.home().is_none());
 }

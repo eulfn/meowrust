@@ -7,6 +7,7 @@ use std::sync::mpsc;
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
 use meow_nav::{History, LoadError, Url, parse_entry};
 use meow_net::MeowNetProvider;
+use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
 /// `NetProvider::fetch` reports the URL the bytes came from after redirects. The top-level load
@@ -52,6 +53,9 @@ pub struct Page {
 pub struct Navigator {
     history: History,
     cwd: PathBuf,
+    /// The page the window opened with (Alt+Home). `None` when it was not parseable, in which case
+    /// Alt+Home does nothing.
+    home: Option<Url>,
 }
 
 impl Navigator {
@@ -59,13 +63,16 @@ impl Navigator {
         Self {
             history: History::new(),
             cwd,
+            home: None,
         }
     }
 
-    /// Record the page the window opened with, which the caller already loaded.
+    /// Record the page the window opened with, which the caller already loaded, and keep it as the
+    /// start page for Alt+Home.
     /// shortcut: a start target `parse_entry` rejects is not in history; Back then has nowhere to go.
     pub fn start(&mut self, target: &str) {
         if let Ok(url) = parse_entry(target, &self.cwd) {
+            self.home = Some(url.clone());
             self.history.push(url);
         }
     }
@@ -142,6 +149,15 @@ impl Navigator {
 
     pub fn reload(&self) -> Option<Page> {
         self.history.reload().map(load)
+    }
+
+    /// Alt+Home: load the page the window opened with again, as a new history entry. `None` when the
+    /// start target was not parseable at open time (so nothing was recorded).
+    pub fn home(&mut self) -> Option<Page> {
+        let url = self.home.clone()?;
+        let page = load(&url);
+        self.push_loaded(url, &page);
+        Some(page)
     }
 }
 
@@ -228,6 +244,8 @@ pub enum Action {
     Back,
     Forward,
     Reload,
+    /// Alt+Home: back to the page the window opened with.
+    Home,
     NewTab,
     CloseTab,
     NextTab,
@@ -285,9 +303,21 @@ pub fn key_action(
             GotoTab(key as usize - KeyCode::Digit1 as usize)
         }
         KeyCode::F5 => Reload,
+        KeyCode::Home if alt => Home,
         KeyCode::ArrowLeft if alt => Back,
         KeyCode::ArrowRight if alt => Forward,
         _ => Pass,
+    }
+}
+
+/// What a mouse button means to the shell. The two side buttons (browser "back"/"forward", BS4/BS5
+/// on X11) are history moves, as in other browsers; every other button is the page's or the tab
+/// logic's business.
+pub fn mouse_action(button: MouseButton) -> Option<Action> {
+    match button {
+        MouseButton::Back => Some(Action::Back),
+        MouseButton::Forward => Some(Action::Forward),
+        _ => None,
     }
 }
 

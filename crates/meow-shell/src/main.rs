@@ -16,7 +16,7 @@ use blitz_dom::Document;
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
 use meow_shell::find::{find_matches, match_y, next_index};
 use meow_shell::interact::{LinkNav, apply_scroll, hovered_link, page_wants_keys, scroll_for_key};
-use meow_shell::nav::{Action, Navigator, Page, Tabs, UrlEntry, key_action};
+use meow_shell::nav::{Action, Navigator, Page, Tabs, UrlEntry, key_action, mouse_action};
 use meow_shell::page::PageDoc;
 use meow_shell::store::{BOOKMARKS_URL, HISTORY_URL, Store};
 use meow_shell::{BLANK_PAGE, EarlyRedraw, build_document, build_page, page_label};
@@ -570,6 +570,7 @@ impl Shell {
             Action::Back => self.tabs.tab_mut().nav.back(),
             Action::Forward => self.tabs.tab_mut().nav.forward(),
             Action::Reload => self.tabs.tab().nav.reload(),
+            Action::Home => self.tabs.tab_mut().nav.home(),
         };
         if let Some(page) = page {
             self.finding = None;
@@ -675,6 +676,23 @@ impl ApplicationHandler for Shell {
                     held || self.editing.is_some() || self.finding.is_some()
                 };
                 if ours {
+                    return;
+                }
+            }
+            // The mouse side buttons move through history, as in other browsers. Only the press
+            // acts; the release reaches the page like any event we did not handle.
+            WindowEvent::PointerButton {
+                state,
+                button: ButtonSource::Mouse(button),
+                ..
+            } if *state == ElementState::Pressed && mouse_action(*button).is_some() => {
+                let page = match mouse_action(*button) {
+                    Some(Action::Back) => self.tabs.tab_mut().nav.back(),
+                    Some(Action::Forward) => self.tabs.tab_mut().nav.forward(),
+                    _ => None,
+                };
+                if let Some(page) = page {
+                    self.show(window_id, page);
                     return;
                 }
             }

@@ -697,3 +697,18 @@ bypass the cookie jar (`nav.rs:29`, measured with a loopback server), a page `<t
 list (`main.rs:351`), navigations ignore the response charset (`nav.rs:31`), the window thread waits for navigation fetches, and
 deep nesting still aborts at some depth. They are recorded, not fixed here (this change touches only the two doc files).
 Date: 2026-12-10.
+
+## D38: the mouse side buttons are Back/Forward, Alt+Home is the start page, F5 reloads, Escape is inert
+
+Why: the window had no mouse history navigation, and no key that returned to the page it opened with, so a
+five-button mouse or a Home key could not reach either.
+
+How: `nav::mouse_action` maps `MouseButton::Back`/`Forward` to `Action::Back`/`Forward`, and `main` acts on
+the button press in `PointerButton` (the release falls through like any other unhandled event). `Alt+Home`
+maps to a new `Action::Home`, which loads the page the window opened with again as a new history entry:
+`Navigator` keeps that start URL from `start()`, and does nothing when the start target was not parseable.
+F5 was already `Reload`, the same action as Ctrl+R. Escape is not special while not editing: it stays the
+page's key (`Pass`, which scrolls nowhere), so a keypress during the synchronous top-level load does nothing.
+The key/button mapping is covered window-free in `tests/navigation.rs` (the mapping is the testable unit);
+the `main.rs` event wiring itself is not unit-tested.
+Date: 2026-12-10.
