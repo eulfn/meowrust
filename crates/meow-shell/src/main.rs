@@ -1,0 +1,291 @@
+//! `meow-shell <target> [--frames N]`: open a Blitz window, load one page through `meow-net`, then
+//! either render N frames and exit 0, or run until the window is closed.
+//!
+//! Exit codes follow `meow`: 0 ok, 1 the target is unreadable or the window cannot start, 2 usage.
+
+use std::future::Future;
+use std::pin::pin;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::Receiver;
+use std::task::{Context, Poll, Wake, Waker};
+
+use anyrender_vello::{VelloWindowRenderer, wgpu};
+use blitz_dom::DocumentConfig;
+use blitz_html::HtmlDocument;
+use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
+use winit::application::ApplicationHandler;
+use winit::event::{StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::window::WindowId;
+
+const USAGE: &str = "usage: meow-shell <target> [--frames N]";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some((target, frames)) = parse_args(&args) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+
+    // R29/D15: load and decode through `meow-net` before any window exists, so an unreadable
+    // target is an error naming it and no window is ever opened.
+    let loaded = match meow_net::load(&target) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            eprintln!("meow-shell: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let (text, _encoding) = meow_net::decode(&loaded.bytes, loaded.charset.as_deref());
+    let doc = HtmlDocument::from_html(&text, DocumentConfig::default());
+
+    // R28: build the loop here instead of `blitz_shell::create_default_event_loop`, whose
+    // `EventLoop::builder().build().unwrap()` panics when there is no compositor. It sets
+    // `ControlFlow::Wait`, so this does too.
+    let event_loop = match EventLoop::builder().build() {
+        Ok(event_loop) => event_loop,
+        Err(error) => {
+            eprintln!("meow-shell: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    event_loop.set_control_flow(ControlFlow::Wait);
+
+    // R28: a machine with no adapter must fail here, before a window exists, not inside the
+    // renderer's `expect("Error creating DeviceHandle")`.
+    if let Err(error) = check_adapter() {
+        eprintln!("meow-shell: {error}");
+        return ExitCode::from(1);
+    }
+
+    let (proxy, receiver) = BlitzShellProxy::new(event_loop.create_proxy());
+    let rendered = Arc::new(AtomicUsize::new(0));
+    let mut application = Shell::new(proxy, receiver, frames, Arc::clone(&rendered));
+    application.add_window(WindowConfig::new(Box::new(doc), VelloWindowRenderer::new()));
+
+    if let Err(error) = event_loop.run_app(Box::new(application)) {
+        eprintln!("meow-shell: {error}");
+        return ExitCode::from(1);
+    }
+
+    if frames.is_some() {
+        println!("rendered {} frames", rendered.load(Ordering::Relaxed));
+    }
+    ExitCode::SUCCESS
+}
+
+/// `<target>` and an optional `--frames N` (N >= 1), in any order. `None` is a usage error.
+fn parse_args(args: &[String]) -> Option<(String, Option<u32>)> {
+    let mut target = None;
+    let mut frames = None;
+    let mut rest = args.iter();
+
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--frames" if frames.is_none() => {
+                let n: u32 = rest.next()?.parse().ok()?;
+                if n == 0 {
+                    return None;
+                }
+                frames = Some(n);
+            }
+            _ if arg.starts_with('-') => return None,
+            _ if target.is_none() => target = Some(arg.clone()),
+            _ => return None,
+        }
+    }
+
+    target.map(|target| (target, frames))
+}
+
+/// Prove a wgpu adapter is reachable without a window, so R28's no-adapter case is an error we
+/// name rather than a panic in the renderer. `anyrender_vello` re-exports wgpu, so this costs no
+/// dependency of our own (R27).
+fn check_adapter() -> Result<(), String> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        .map(|_| ())
+        .map_err(|error| format!("no usable wgpu adapter: {error}"))
+}
+
+/// `request_adapter` is async and this crate takes no runtime dependency, so park the thread and
+/// let the future's own waker unpark it.
+fn block_on<F: Future>(future: F) -> F::Output {
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut context = Context::from_waker(&waker);
+    let mut future = pin!(future);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(output) => return output,
+            Poll::Pending => std::thread::park(),
+        }
+    }
+}
+
+/// Wraps `BlitzApplication` to count frames and stop the loop once `--frames N` is reached.
+///
+/// "N frames" means N redraws: blitz-shell 0.3.0-beta.7 emits no post-frame callback, so the
+/// embedder counts the only event it can see, `WindowEvent::RedrawRequested`. The first paint
+/// happens inside `View::complete_resume`, which emits no event and is therefore not counted.
+struct Shell {
+    inner: BlitzApplication<VelloWindowRenderer>,
+    frames: Arc<AtomicUsize>,
+    target: Option<u32>,
+}
+
+impl Shell {
+    fn new(
+        proxy: BlitzShellProxy,
+        receiver: Receiver<BlitzShellEvent>,
+        target: Option<u32>,
+        frames: Arc<AtomicUsize>,
+    ) -> Self {
+        Self {
+            inner: BlitzApplication::new(proxy, receiver),
+            frames,
+            target,
+        }
+    }
+
+    fn add_window(&mut self, window: WindowConfig<VelloWindowRenderer>) {
+        self.inner.add_window(window);
+    }
+
+    fn more_frames(&self) -> bool {
+        self.target
+            .is_some_and(|target| self.frames.load(Ordering::Relaxed) < target as usize)
+    }
+}
+
+impl ApplicationHandler for Shell {
+    fn new_events(&mut self, event_loop: &dyn ActiveEventLoop, cause: StartCause) {
+        self.inner.new_events(event_loop, cause);
+    }
+
+    fn resumed(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.inner.resumed(event_loop);
+    }
+
+    fn suspended(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.inner.suspended(event_loop);
+    }
+
+    fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.inner.can_create_surfaces(event_loop);
+    }
+
+    fn destroy_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.inner.destroy_surfaces(event_loop);
+    }
+
+    fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.inner.proxy_wake_up(event_loop);
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        let redraw = matches!(&event, WindowEvent::RedrawRequested);
+        self.inner.window_event(event_loop, window_id, event);
+
+        if redraw {
+            let rendered = self.frames.fetch_add(1, Ordering::Relaxed) + 1;
+            if self
+                .target
+                .is_some_and(|target| rendered >= target as usize)
+            {
+                // Drop the view (and its GPU surface) before the loop shuts down, as blitz-shell
+                // does on a window close: dropping the surface afterwards segfaults on Wayland.
+                self.inner.windows.remove(&window_id);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.inner.about_to_wait(event_loop);
+
+        // A static document queues exactly one redraw (`View::resume`) and an animating one
+        // re-arms itself, so neither reliably produces N. Ask for the next frame ourselves.
+        if self.more_frames()
+            && let Some(view) = self.inner.windows.values().next()
+        {
+            view.request_redraw();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{check_adapter, parse_args};
+
+    fn parse(args: &[&str]) -> Option<(String, Option<u32>)> {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        parse_args(&args)
+    }
+
+    #[test]
+    fn a_target_alone_has_no_frame_limit() {
+        assert_eq!(parse(&["page.html"]), Some(("page.html".into(), None)));
+    }
+
+    #[test]
+    fn frames_may_come_before_or_after_the_target() {
+        let expected = Some(("page.html".into(), Some(3)));
+        assert_eq!(parse(&["page.html", "--frames", "3"]), expected);
+        assert_eq!(parse(&["--frames", "3", "page.html"]), expected);
+    }
+
+    #[test]
+    fn no_target_is_a_usage_error() {
+        assert_eq!(parse(&[]), None);
+        assert_eq!(parse(&["--frames", "3"]), None);
+    }
+
+    #[test]
+    fn an_unknown_flag_is_a_usage_error() {
+        assert_eq!(parse(&["--bogus", "page.html"]), None);
+        assert_eq!(parse(&["page.html", "--bogus"]), None);
+    }
+
+    #[test]
+    fn a_missing_or_non_numeric_frame_count_is_a_usage_error() {
+        assert_eq!(parse(&["page.html", "--frames"]), None);
+        assert_eq!(parse(&["page.html", "--frames", "many"]), None);
+    }
+
+    #[test]
+    fn zero_frames_is_a_usage_error() {
+        assert_eq!(parse(&["page.html", "--frames", "0"]), None);
+    }
+
+    #[test]
+    fn two_targets_are_a_usage_error() {
+        assert_eq!(parse(&["one.html", "two.html"]), None);
+    }
+
+    #[test]
+    fn the_adapter_probe_completes_rather_than_panicking_or_hanging() {
+        // Whether an adapter exists is a property of the machine, so the outcome is not
+        // asserted. What this covers is that the probe runs to completion (its `block_on`) and
+        // reports a missing adapter as a message rather than a panic.
+        if let Err(message) = check_adapter() {
+            assert!(
+                message.starts_with("no usable wgpu adapter:"),
+                "unexpected message: {message}"
+            );
+        }
+    }
+}

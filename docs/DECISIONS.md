@@ -212,3 +212,40 @@ renders through it, and gives the earliest possible real window with a page (doc
 does not need an interactive session: `weston --backend=headless-backend.so` (present here, verified this
 session) supplies a real Wayland compositor, so M2's exit criterion is a script that opens a window under it and
 exits 0 (R26, R30), plus one explicit human step on the real desktop. Date: 2026-12-10.
+
+## D17: the window path's pins and its failure contract (M2)
+Alternatives rejected:
+- **Naming a `wgpu` version in the workspace** — R27 forbids it, and it would be a second, driftable pin:
+  `anyrender_vello` 0.17.0 pulls wgpu 30.0.2 and re-exports it as `anyrender_vello::wgpu`, so meow-shell reaches
+  wgpu types (for the adapter probe) without a line of our own.
+- **Using `blitz_shell::create_default_event_loop()`** — it is `EventLoop::builder().build().unwrap()`
+  (`blitz-shell/src/lib.rs:66`), which panics when there is no compositor, so R28's "error naming the cause,
+  exit non-zero" could not be met from it.
+- **Waiting for a blitz-shell post-frame callback for `--frames N`** — 0.3.0-beta.7 has none (F008 §4/§8);
+  meow-shell wraps `BlitzApplication` in its own `ApplicationHandler` and counts the only event an embedder sees.
+- **Falling back to the CPU/softbuffer renderer when no adapter exists** — R26 asks for a vello/wgpu renderer and
+  R27 pins wgpu; the repo's `cpu-softbuffer` advice is a feature of Blitz's own `apps/`, not of `blitz-shell`
+  (F008 §6), so a missing adapter is an error, not a silent downgrade.
+
+Why (versions from F008, `cargo info` plus the crates.io versions API): `blitz-dom`/`blitz-html`/`blitz-shell`
+0.3.0-beta.7 (2026-12-09, MIT OR Apache-2.0, MSRV 1.96.0), `anyrender_vello` 0.17.0 (2026-12-08, MIT OR
+Apache-2.0), `vello` 0.12.1 (2026-12-07, Apache-2.0 OR MIT), **`wgpu` 30.0.2 as resolved** (2026-11-12, MIT OR
+Apache-2.0 — note `cargo info wgpu` prints 31.0.1, the newest published, which is *not* what the tree resolves),
+`winit` 0.31.0-beta.5 (2026-12-08, Apache-2.0). On the committed tree `cargo tree -i wgpu` matches exactly one
+`wgpu` (30.0.2) and one `winit` (0.31.0-beta.5). The `=0.3.0-beta.7` and `=0.31.0-beta.5` pins are exact because
+both are prereleases on a weekly cadence: `"0.3.0-beta.7"` would admit a later beta, and a bare `"0.31"` does not
+match a prerelease at all.
+
+Failure contract (R28/R29, F008 §5): every failure inside blitz-shell/anyrender_vello is a panic and not a
+`Result` — no compositor: `create_default_event_loop`'s unwrap; no adapter: `expect("Error creating DeviceHandle")`
+in the renderer's `resume`. `meow-shell` therefore builds its own `EventLoop` (mapping `EventLoopError` to a
+message and exit 1, and setting `ControlFlow::Wait` as that helper did), probes for an adapter through
+`anyrender_vello::wgpu` before any window exists, and loads and decodes the page first as well, so an unreadable
+target exits 1 naming it and no window is opened. Exit codes: 0 ok, 1 target unreadable or the window cannot
+start, 2 usage.
+
+`--frames N` counts N `WindowEvent::RedrawRequested` events: the first paint happens inside
+`View::complete_resume` and emits no event, so it is not counted, and the wrapper asks for the next redraw from
+`about_to_wait` because a static document queues only one. It drops the `View` before `event_loop.exit()`
+(F008 §8: dropping the GPU surface after the loop has shut down segfaults on Wayland), then prints
+`rendered <N> frames` and exits 0. Date: 2026-12-10.

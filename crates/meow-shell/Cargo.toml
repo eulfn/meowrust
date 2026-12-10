@@ -1,0 +1,16 @@
+[package]
+name = "meow-shell"
+version = "0.1.0"
+edition.workspace = true
+
+[[bin]]
+name = "meow-shell"
+path = "src/main.rs"
+
+[dependencies]
+meow-net = { path = "../meow-net" }
+blitz-dom.workspace = true
+blitz-html.workspace = true
+blitz-shell.workspace = true
+anyrender_vello.workspace = true
+winit.workspace = true

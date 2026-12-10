@@ -10,3 +10,11 @@ ureq = "3.6.0"
 html5ever = "0.40.1"
 markup5ever_rcdom = "0.40.1"
 encoding_rs = "0.8.44"
+# The Blitz window path for `meow-shell` (M2). Versions are F008; the missing `wgpu` line is R27:
+# anyrender_vello pulls the wgpu pin and re-exports it as `anyrender_vello::wgpu`, so none is named here.
+blitz-dom = "=0.3.0-beta.7"
+blitz-html = "=0.3.0-beta.7"
+blitz-shell = "=0.3.0-beta.7"
+anyrender_vello = "0.17.0"
+# Must match blitz-shell's exact pin, so the `ApplicationHandler` wrapper sees the same winit.
+winit = "=0.31.0-beta.5"
