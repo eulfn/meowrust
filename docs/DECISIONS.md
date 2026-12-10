@@ -1110,6 +1110,7 @@ caller's own headers, `Raw` for the whole response), so the per-request `Accept`
 sent once (`fetch_page` hands it to `send` as the request's `Accept` and keeps it out of the
 per-request headers), and the GET and POST paths both go through the one helper.
 Date: 2026-12-10.
+
 ## D53: page title cleaning and meta refresh live in meow-nav as pure functions
 `meow_nav::display_title(raw, url)` collapses whitespace and control characters, trims, cuts at 80 characters with `…`,
 and falls back to the URL's host (else the URL). `meow_nav::parse_refresh(content, base)` reads `N; url=...`: `N` whole
