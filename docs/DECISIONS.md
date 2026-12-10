@@ -1538,3 +1538,49 @@ key, including RFC 6265's default path.
 Not covered: `Set-Cookie` on an intermediate redirect hop is stored by ureq before `send` sees the final
 response, and `site.rs` keeps its two-label heuristic for sub-resource isolation. Both are recorded in
 KNOWN_ISSUES rather than folded into a cookie fix. Date: 2026-12-10.
+
+## D67: the address bar and the history stack have properties, and the properties were shown to bite
+
+Why: `parse_entry` and `History` are the two meow-nav pieces a window cannot be asked about — a misreading of
+either shows up as the wrong page, as a page that never loads, or as a Back that lands somewhere else. The
+examples in `tests/history.rs` cover one case per rule; what was missing are the ranges: input nobody types by
+hand (control characters, an IDN, a paste-bomb) and operation sequences nobody enumerates by hand (Back, push,
+Forward, the same URL reached two ways).
+
+How: `proptest` is a dev-dependency of `meow-nav` only, pinned `=1.12.0` in `[workspace.dependencies]` and taken
+with `default-features = false, features = ["std"]` — `fork` (a process per case) and `timeout` are off, so
+rusty-fork, tempfile and libc stay out of the tree, and neither is missed because nothing in `parse_entry` or
+`History` blocks. Checked before pinning: `cargo info proptest` reports 1.12.0, rust-version 1.88, MIT OR
+Apache-2.0; crates.io dates 1.12.0 at 2026-10-10; the lockfile grows by 8 packages (chacha20, cpufeatures,
+proptest, rand, rand_core, rand_xorshift, regex-syntax, unarray). The check is this paragraph, not a finding file.
+
+`crates/meow-nav/tests/properties.rs` holds 8 properties, four of them `parse_entry`'s: no string makes it panic
+and its answer is always `Ok` or `Empty`/`BadUrl` with the trimmed input (`parse_entry_answers_every_string`,
+generating arbitrary Unicode and control characters, long repeats of one shape, and the awkward cases it used to
+misread); a returned URL always has scheme `http`, `https`, `file` or `about:blank`, and anything on the search
+host is exactly `search_url(input.trim())` (`a_parsed_entry_is_a_url_the_shell_can_load`); a typed `http(s)` URL
+round-trips, white space around it and all (`a_typed_http_url_round_trips`); and a name that is a file in `cwd`
+wins over its scheme, host and search readings (`an_existing_file_in_cwd_becomes_a_file_url`). Three are
+`History`'s: over any sequence of pushes, Backs, Forwards and Reloads the stack holds exactly what a model written
+from the documented rules holds and the position stays inside the list (`history_over_random_steps`); Back and
+Forward land one entry up and down that list, name the end they are at, undo each other, and Reload never moves
+(`back_forward_and_reload_move_exactly_as_far_as_they_say`); and a push of the entry the position is on, reached
+the same way, is not a second entry (while the same URL reached the other way is one)
+(`pushing_the_entry_the_position_is_on_is_not_a_second_entry`). The eighth is a floor rather than a property: a
+megabyte of one repeated shape (`a`, `http://`, `é`, NUL, `[`, `%`) answers instead of hanging or panicking
+(`parse_entry_survives_megabyte_inputs`). The only view of the stack the public API offers is a walk, so the
+properties read it through `snapshot`, which collects every entry with its index and leaves the position where it
+found it.
+
+No bug: nothing in this tree fails these properties, so nothing was fixed and no regression test was added. 20 000
+cases per property pass. The properties were shown to bite instead: three mutations of `src/lib.rs`, each reverted
+afterwards and none left behind — the re-visit test moved above the truncate (2 History properties failed), a
+`scheme:rest` entry returned as its own URL instead of a search (the loadable property failed on `mailto:a@b.com`),
+and the trim removed (3 properties failed, among them the round trip and `Empty` for a lone space).
+
+Not covered: the `cwd` handed to `parse_entry` is an empty temp directory, so the existing-path branch is covered
+by the file-name property and by `tests/history.rs`; only the URL's scheme is pinned, not that `file://host/x` (a
+file URL naming another machine) is treated as a local path; the search URL is pinned by equality with
+`search_url`, so the engine itself and its query encoding are not; `meow-shell`'s own callers (`nav.rs`) are not
+exercised; and with `fork` off a case that hangs would fail as the test runner's own timeout rather than as a
+shrunk case, which cannot happen while neither function blocks. Date: 2026-12-10.
