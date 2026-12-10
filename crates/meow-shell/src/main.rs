@@ -793,10 +793,19 @@ impl ApplicationHandler for Shell {
             let page = match request.post {
                 // A form POST: the body was encoded when the submit was queued.
                 Some((content_type, body)) => {
+                    // The page the form was submitted from decides whether this POST is cross-site
+                    // (S4); it is the active tab's page, the one the form was clicked in.
+                    let doc_url = self
+                        .tabs
+                        .tab()
+                        .nav
+                        .current()
+                        .map(ToString::to_string)
+                        .unwrap_or_default();
                     self.tabs
                         .tab_mut()
                         .nav
-                        .submit(request.url, &content_type, &body)
+                        .submit(&doc_url, request.url, &content_type, &body)
                 }
                 None => self.tabs.tab_mut().nav.go(request.url),
             };

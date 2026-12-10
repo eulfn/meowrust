@@ -1299,4 +1299,31 @@ takes those five in that order: the exit under live fetch threads, the certifica
 the 4xx/5xx body that is thrown away, `self` and `navigator` missing from the JavaScript prelude, and the "not
 a function" surface the bindings do not have. Re-running the survey is the check that a fix helped, and its
 numbers are the only thing that says so.
+## D60: a cross-site form POST carries no cookies and names the submitting document (S4)
+
+Why: the batch 3 security review's S4 — a form on a hostile page posting to the victim's own site went out
+through the shared agent, so the site's `SameSite=Strict` session cookie rode along and no `Origin` said
+where the request came from. One click on a button is CSRF, and every other browser's Lax default prevents
+exactly this. Reproduced before it was fixed, as a failing test:
+`a_cross_site_form_post_sends_no_cookies_and_names_the_submitting_origin` in
+`crates/meow-shell/tests/post_forms.rs` — a page on 127.0.0.1 (127.0.0.2 counts as another site to
+`meow_net::site::same_site`) posts to the site that had set `sid=abc123; SameSite=Strict`, and the request
+head the second server recorded showed `cookie: ***` and no `origin:`.
+
+How: `Navigator::submit` now takes the submitting document's URL (`main.rs` passes the active tab's page,
+which is the document the form was clicked in), and `meow_net::post_for(doc_url, url, content_type, body)`
+picks the agent per *site*: the shared one (with the cookie jar) only when `site::same_site(doc_url, url)`,
+otherwise a fresh cookie-less agent whose jar is dropped with the response. So a cross-site POST sends none
+of the target's cookies — the plain equivalent of the Lax default, since the jar has no `SameSite` semantics
+of its own — and keeps none from a `Set-Cookie`. Either way the request carries
+`Origin: <scheme>://<host>[:port]` for the submitting document (`site::origin`, a default port left out), so
+the target can tell a request a page of its own made from one that was forged. `meow_net::post` stays as the
+document-less POST for callers with no document and for its own tests; the shell no longer uses it.
+
+The test pins both halves, so the fix cannot decay into "stop sending cookies on POSTs": a same-site POST
+still carries that site's cookie and still names its own origin.
+
+Not covered: the jar ignores the `SameSite` attribute entirely (Lax and Strict cookies behave alike here;
+this removes only the cross-site case), a page's `fetch()` POST sends no `Origin` yet (its own path, where
+D30 picks the agent per site), and S1/S2/S3/S5 of the same review are not touched.
 Date: 2026-12-10.

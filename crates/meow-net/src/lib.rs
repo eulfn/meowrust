@@ -287,6 +287,48 @@ pub fn post_with_limit(
     .and_then(|raw| raw.success(url))
 }
 
+/// POSTs `body` as a form submission made by the document at `doc_url` (S4/D58). Same cap, timeouts,
+/// status handling and error naming as [`post`], plus the two rules a cross-site POST needs: the shared
+/// agent — and so the cookies the *target's* site stored — only when `url` is on the document's own
+/// site, and an `Origin` header naming the submitting document's origin either way. A cross-site POST
+/// therefore sends no cookies at all, which is the plain equivalent of the Lax default browsers apply
+/// to a form POST, and the target can still see that no page of its own made the request.
+pub fn post_for(
+    doc_url: &str,
+    url: &str,
+    content_type: &str,
+    body: &[u8],
+) -> Result<(Loaded, String), NetError> {
+    post_for_with_limit(doc_url, url, content_type, body, MAX_BODY_BYTES)
+}
+
+/// Like [`post_for`] with the cap set to `limit` bytes for both bodies, so a test can prove it without
+/// 32 MiB. Production always uses [`post_for`].
+pub fn post_for_with_limit(
+    doc_url: &str,
+    url: &str,
+    content_type: &str,
+    body: &[u8],
+    limit: usize,
+) -> Result<(Loaded, String), NetError> {
+    if body.len() > limit {
+        return Err(NetError::BodyTooLarge {
+            url: url.to_owned(),
+            limit,
+        });
+    }
+    let (agent, _first_party) = agent_for(Some(doc_url), url);
+    // The header borrows its value for the length of the request, so the string outlives the shape.
+    let origin = site::origin(doc_url);
+    let mut origin_header: [(&str, &str); 1] = [("origin", "")];
+    let mut shape = Shape::post(content_type, body);
+    if let Some(origin) = &origin {
+        origin_header[0] = ("origin", origin.as_str());
+        shape = shape.headers(&origin_header);
+    }
+    send(&agent, url, limit, shape, None, Accept::Document.value()).and_then(|raw| raw.success(url))
+}
+
 /// Like [`get`], also returning the URL the body came from after redirects. `cache` is `Some(true)`
 /// for a first-party request (it used the cookie jar) and `Some(false)` for a cookie-less one, which
 /// the HTTP cache keeps apart (D40); `None` bypasses the cache. `accept` is the request's `Accept`,

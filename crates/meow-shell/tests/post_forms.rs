@@ -153,7 +153,7 @@ fn a_login_form_posts_a_body_and_the_cookie_rides_the_next_get() {
         },
     ]);
     let (content_type, body) = encode_form("application/x-www-form-urlencoded", &data);
-    let page = nav.submit(login.parse().unwrap(), &content_type, &body);
+    let page = nav.submit(&login, login.parse().unwrap(), &content_type, &body);
     assert!(!page.failed, "{}", page.html);
     assert!(page.html.contains("logged in"), "{}", page.html);
 
@@ -232,4 +232,114 @@ fn encode_form_makes_urlencoded_and_multipart_bodies() {
     let text = String::from_utf8(body).unwrap();
     assert!(!text.contains("name=\"upload\""), "{text}");
     assert!(text.ends_with("--\r\n"), "{text}");
+}
+
+/// A second loopback site that hands out one cookie on `GET` and records every request it sees.
+/// Bound to `addr`, so `127.0.0.2` is a different site from `127.0.0.1` (`meow_net::site::same_site`
+/// compares registrable domains, and an IP address is its own).
+fn serve_on(addr: &str, cookie: &str, page: &str) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind(addr).expect("bind a loopback address");
+    let base = format!("http://{}/", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (seen_out, cookie, page, stop) = (
+        seen.clone(),
+        cookie.to_owned(),
+        page.to_owned(),
+        Arc::new(AtomicBool::new(false)),
+    );
+    thread::spawn(move || {
+        while !stop.load(Ordering::SeqCst) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let (head, _body) = read_request(&mut stream);
+            let set = format!("Set-Cookie: {cookie}\r\n");
+            seen_out.lock().unwrap().push(head.clone());
+            let _ = stream.write_all(response("200 OK", &set, &page).as_bytes());
+        }
+    });
+    (base, seen)
+}
+
+#[test]
+fn a_cross_site_form_post_sends_no_cookies_and_names_the_submitting_origin() {
+    // S4 of the batch 3 security review: a form on a hostile page posting to the victim's own site
+    // went out through the shared agent, so the victim's `SameSite=Strict` cookie rode along and no
+    // `Origin` said where the request came from — one click of CSRF. 127.0.0.1 and 127.0.0.2 are
+    // two sites, and the cookie belongs to the site the request goes to, which is the leak.
+    let (base_b, seen_b) = serve_on(
+        "127.0.0.2:0",
+        "sid=abc123; SameSite=Strict",
+        "<!doctype html><title>B</title><body>B",
+    );
+    let hostile = format!(
+        "<!doctype html><title>A</title><body><form action=\"{base_b}transfer\" method=\"post\">\
+         <input name=\"to\" value=\"mallory\"><input type=\"submit\"></form></body>"
+    );
+    let (base_a, seen_a) = serve_on("127.0.0.1:0", "sid=abc123; SameSite=Strict", &hostile);
+    let origin_a = base_a.trim_end_matches('/').to_owned();
+
+    let mut nav = Navigator::new(PathBuf::from("."));
+    // The victim's site is visited first, so the jar holds a cookie for it.
+    let page = nav.enter(&base_b);
+    assert!(!page.failed, "{}", page.html);
+
+    let data = FormData(vec![Entry {
+        name: "to".into(),
+        value: EntryValue::String("mallory".into()),
+    }]);
+    let (content_type, body) = encode_form("application/x-www-form-urlencoded", &data);
+
+    // The hostile page posts to the other site: that POST must carry no cookie of that site's and
+    // must say which document it came from.
+    let page = nav.enter(&format!("{base_a}form"));
+    assert!(page.html.contains("</form>"), "{}", page.html);
+    let page = nav.submit(
+        &format!("{base_a}form"),
+        format!("{base_b}transfer").parse().unwrap(),
+        &content_type,
+        &body,
+    );
+    assert!(!page.failed, "{}", page.html);
+    let seen = seen_b.lock().unwrap().clone();
+    let head = seen
+        .iter()
+        .find(|head| head.starts_with("POST /transfer"))
+        .unwrap_or_else(|| panic!("site B saw no POST: {seen:?}"));
+    assert_eq!(
+        header(head, "cookie"),
+        None,
+        "a cross-site form POST must send no cookies: {head}"
+    );
+    assert_eq!(
+        header(head, "origin").as_deref(),
+        Some(origin_a.as_str()),
+        "a cross-site form POST must name the submitting origin: {head}"
+    );
+    // The same form posted to the site it came from still carries that site's cookie: the rule is
+    // the site, not "stop sending cookies on POSTs".
+    let page = nav.enter(&format!("{base_a}form"));
+    assert!(page.html.contains("</form>"), "{}", page.html);
+    let page = nav.submit(
+        &format!("{base_a}form"),
+        format!("{base_a}transfer").parse().unwrap(),
+        &content_type,
+        &body,
+    );
+    assert!(!page.failed, "{}", page.html);
+    let seen = seen_a.lock().unwrap().clone();
+    let head = seen
+        .iter()
+        .find(|head| head.starts_with("POST /transfer"))
+        .unwrap_or_else(|| panic!("site A saw no POST: {seen:?}"));
+    assert_eq!(
+        header(head, "cookie").as_deref(),
+        Some("sid=abc123"),
+        "a same-site form POST keeps its cookies: {head}"
+    );
+    assert_eq!(
+        header(head, "origin").as_deref(),
+        Some(origin_a.as_str()),
+        "a form POST names its origin: {head}"
+    );
 }
