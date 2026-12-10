@@ -1268,3 +1268,35 @@ projects ("package ID specification `fontique` did not match").
 stderr (a Mesa driver warning may come first), with a test of that helper. The reviewer's S1-S13 are separate work; this
 branch fixes none of them.
 Date: 2026-12-10.
+
+## D61: markup deeper than 8192 levels is refused at parse time instead of aborting the window (S10)
+
+Why: the batch 3 security review's S10. The window thread already runs on a 256 MiB stack (`main.rs`,
+`STACK`), which moved the deep-nesting abort from roughly 450 levels (an 8 MiB stack) into the tens of
+thousands but not out of reach: measured on that stack in a debug build, 12 000 nested `<div>` complete in
+about 108 s and 20 000 (about 100 KB of HTML) end in `has overflowed its stack`, SIGABRT. The recursion is
+per level and lives in blitz, stylo and taffy, so a larger stack only buys a constant factor. Reproduced
+first: `cargo test -p meow-shell --test deep_pages` builds the 20 000-deep page (parse, style, layout and two
+resolves) on a thread with the window's own stack; before the cap the test process aborted — `thread
+'<unknown>' has overflowed its stack`, signal 6 — and the same case now passes in 0.1 s.
+
+How: `crates/meow-shell/src/depth.rs` scans the markup before the parser sees it: a running count of start
+tags, one less per end tag, nothing counted inside a comment, a doctype or a raw-text element (`script`,
+`style`, `textarea`, `title`, `plaintext`), and void or self-closing elements skipped. `build_page` — and so
+`build_document`, and so every navigation, every tab and the first page — replaces a page whose upper-bound
+depth exceeds `depth::MAX_DEPTH` (8192) with a generated page that names the limit, instead of handing it to
+the parser. The scan is an upper bound and can over-count (`<p><p><p>` counts 3 and builds a flat tree),
+which is the safe direction: it must never let a deeper tree through than it measured. The refusal page is
+flat and carries an `id="reason"` paragraph, which the test reads instead of trusting a title.
+
+Refusing rather than reshaping is the deliberate trade: reshaping needs a rewriter over the token stream and
+changes the DOM the page and its scripts see, while a page nested 8192 levels deep has no legitimate use
+(browsers stop nested markup at 512). 8192 sits between the two measurements with room on both sides, and it
+is above the corpus's 5 000-level markup regression guards, which still pass unchanged
+(`cargo test -p meow-corpus -- --ignored known_issue`: three cases, 23.4 s in debug).
+
+Not covered: a script that builds a deep DOM (`innerHTML` or `createElement` in a loop) is not capped, so
+`j5_2000_deep_js_nesting_does_not_crash` stays `#[ignore]`d and KNOWN_ISSUES keeps that half open; `meow-cli`
+parses with markup5ever_rcdom rather than `build_page` and has no guard; and below the cap the html5ever tree
+builder is still quadratic in nesting depth (the upstream item in KNOWN_ISSUES).
+Date: 2026-12-10.
