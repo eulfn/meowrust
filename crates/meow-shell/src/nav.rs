@@ -131,7 +131,13 @@ impl Navigator {
             s => Some(format!("unsupported link scheme {s}")),
         };
         if let Some(msg) = refusal {
-            return message_page(url.as_str(), &msg);
+            return error_page(
+                url.as_str(),
+                &LoadError::Refused {
+                    url: url.to_string(),
+                    reason: msg,
+                },
+            );
         }
         let page = load(&url);
         self.push_loaded(url, &page);
@@ -199,31 +205,12 @@ fn load(url: &Url) -> Page {
     }
 }
 
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
-/// The built-in page for a failed load; names the target and the reason.
+/// The built-in page for a failed load (rendered by `meow_nav::error_page_html`).
 pub fn error_page(target: &str, error: &LoadError) -> Page {
-    message_page(target, &error.to_string())
-}
-
-fn message_page(target: &str, message: &str) -> Page {
-    let html = format!(
-        "<!doctype html><html><head><title>Cannot load page</title></head>\
-         <body style=\"font-family:sans-serif;margin:48px;max-width:640px\">\
-         <h1>Cannot load this page</h1><p><b>{}</b></p><p>{}</p>\
-         <p>Ctrl+L enter another address, Alt+Left back, F5 try again.</p></body></html>",
-        escape(target),
-        escape(message)
-    );
     Page {
         target: target.to_owned(),
         url: target.to_owned(),
-        html,
+        html: meow_nav::error_page_html(error),
         failed: true,
     }
 }
