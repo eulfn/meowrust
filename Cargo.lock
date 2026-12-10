@@ -1697,6 +1697,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "meow-css-smoke"
+version = "0.1.0"
+dependencies = [
+ "blitz-dom",
+ "blitz-html",
+]
+
+[[package]]
 name = "meow-js"
 version = "0.1.0"
 dependencies = [
