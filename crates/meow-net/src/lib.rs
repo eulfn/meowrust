@@ -549,36 +549,34 @@ fn is_public_suffix(domain: &str) -> bool {
     !domain.is_empty() && psl::suffix_str(&domain) == Some(domain.as_str())
 }
 
-/// The strings cookie_store keys a cookie by — domain, path, name — read from a `Set-Cookie`
+/// The strings cookie_store files a cookie under — name, domain, path — read from a `Set-Cookie`
 /// value and the request URL. `None` for a host-only cookie, which cannot be a public-suffix
 /// cookie: its domain is the request host, not an attribute naming a shared suffix.
+///
+/// R1/D79: the attributes are read with the parser the jar's setter uses (`cookie`, which
+/// `cookie_store` calls) and normalised the way it normalises them, because a hand-written scan is a
+/// second parser that can disagree. It did: `Domain =co.uk` (the attribute name with a space before
+/// the `=`) is stored as a suffix cookie, and the old scan read no `Domain` at all, so the drop
+/// removed nothing and the cookie went to another site.
 fn cookie_key(set_cookie: &str, url: &str) -> Option<(String, String, String)> {
-    let mut parts = set_cookie.split(';');
-    let (name, _) = parts.next()?.trim().split_once('=')?;
-    let mut domain = None;
-    let mut path = None;
-    for attribute in parts {
-        let attribute = attribute.trim();
-        let (key, value) = attribute.split_once('=').unwrap_or((attribute, ""));
-        if key.eq_ignore_ascii_case("domain") {
-            domain = Some(
-                value
-                    .trim()
-                    .trim_start_matches('.')
-                    .trim_end_matches('.')
-                    .to_ascii_lowercase(),
-            );
-        } else if key.eq_ignore_ascii_case("path") {
-            path = Some(value.trim().to_owned());
-        }
+    let parsed = cookie::Cookie::parse(set_cookie).ok()?;
+    // cookie_store stores `idna::domain_to_ascii(cookie.domain().trim())`: lowercased ASCII, no
+    // leading dot. Only a `Domain` attribute reaches this, which is the whole point.
+    let domain = parsed
+        .domain()?
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    if domain.is_empty() {
+        return None;
     }
-    let domain = domain.filter(|domain| !domain.is_empty())?;
     // cookie_store uses the attribute's path when it starts with `/`, else RFC 6265 5.1.4's
     // default path from the request URL. Match both exactly so `jar.remove` finds the entry.
-    let path = path
+    let path = parsed
+        .path()
         .filter(|path| path.starts_with('/'))
+        .map(str::to_owned)
         .unwrap_or_else(|| default_path(url));
-    Some((name.trim().to_owned(), domain, path))
+    Some((parsed.name().to_owned(), domain, path))
 }
 
 /// RFC 6265 5.1.4's default path when `Set-Cookie` has no `Path` attribute.

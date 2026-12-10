@@ -77,18 +77,22 @@ fn a_fetch_redirect_cannot_read_another_site_with_its_cookies() {
             body: None,
         },
     );
-    if let Ok(resp) = got {
-        let body = String::from_utf8_lossy(&resp.body);
-        assert!(!body.contains("SECRET42"), "fetch() read: {body}");
-    }
+    let err = got.expect_err("a fetch() must not follow a redirect off its origin");
+    let text = err.to_string();
+    assert!(
+        text.contains("leaves the request's origin"),
+        "the fetch failed for another reason: {text}"
+    );
 }
 
 #[test]
 fn a_subresource_redirect_does_not_carry_the_victims_cookie() {
     let attacker = setup();
-    let got = meow_net::fetch_for(&format!("{attacker}/page"), &format!("{attacker}/r"));
-    if let Ok(bytes) = got {
-        let body = String::from_utf8_lossy(&bytes);
-        assert!(!body.contains("SECRET42"), "sub-resource got: {body}");
-    }
+    let bytes = meow_net::fetch_for(&format!("{attacker}/page"), &format!("{attacker}/r"))
+        .expect("a sub-resource redirect is followed");
+    let body = String::from_utf8_lossy(&bytes);
+    assert!(
+        body.contains("[cookie: ]"),
+        "the hop to the victim must be made, without a cookie: {body}"
+    );
 }

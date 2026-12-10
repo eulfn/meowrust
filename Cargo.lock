@@ -1831,6 +1831,7 @@ name = "meow-net"
 version = "0.1.0"
 dependencies = [
  "blitz-traits",
+ "cookie",
  "encoding_rs",
  "psl",
  "ureq",
