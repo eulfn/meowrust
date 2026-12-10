@@ -1,0 +1,243 @@
+//! `window.fetch()` (M6), window-free: the request runs on a thread of its own, the promise settles when
+//! the poller the event loop runs collects the result, and the page gets a Response. Loopback only.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use blitz_dom::{BaseDocument, DocumentConfig};
+use blitz_html::HtmlDocument;
+use meow_js::{Js, start};
+
+/// Reads one whole request (the head, then `Content-Length` bytes of body) as text. The read timeout is
+/// what ends it, so a request with no body does not wait for more.
+fn read_request(stream: &mut TcpStream) -> String {
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 1024];
+    let mut wanted = None;
+    loop {
+        if wanted.is_none()
+            && let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+        {
+            let head = String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase();
+            let length = head
+                .split_once("content-length:")
+                .and_then(|(_, rest)| rest.split("\r\n").next())
+                .and_then(|n| n.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            wanted = Some(end + 4 + length);
+        }
+        if wanted.is_some_and(|total| raw.len() >= total) {
+            break;
+        }
+        match stream.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => raw.extend_from_slice(&buf[..n]),
+        }
+    }
+    String::from_utf8_lossy(&raw).into_owned()
+}
+
+/// Answers every request with `respond(request)` and hands back each request it read.
+fn serve(respond: impl Fn(&str) -> String + Send + 'static) -> (String, Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = channel();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let request = read_request(&mut stream);
+            let response = respond(&request);
+            stream.write_all(response.as_bytes()).ok();
+            // Dropping the stream closes it: one request per connection.
+            tx.send(request).ok();
+        }
+    });
+    (base, rx)
+}
+
+/// A 200 with a JSON body.
+fn ok_json(body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// A page at `url` with its scripts already run, plus its engine.
+fn page(html: &str, url: &str) -> (BaseDocument, Js) {
+    let mut doc = HtmlDocument::from_html(
+        html,
+        DocumentConfig {
+            base_url: Some(url.to_owned()),
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let (js, errors) = start(&mut doc, Some(url));
+    assert!(errors.is_empty(), "{errors:?}");
+    (doc, js.expect("engine"))
+}
+
+/// What the event loop does: poll until the page has no fetch in flight. Panics rather than hang.
+fn settle(doc: &mut BaseDocument, js: &Js) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while js.has_pending_fetches() {
+        js.enter(doc, |_| js.poll_fetches());
+        assert!(Instant::now() < deadline, "the fetch never settled");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn text(doc: &BaseDocument, id: &str) -> String {
+    let node = doc.get_element_by_id(id).expect("element");
+    doc.get_node(node).unwrap().text_content()
+}
+
+#[test]
+fn a_get_response_reaches_the_page() {
+    let (base, seen) = serve(|_| ok_json("{\"n\":7}"));
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          fetch("/data.json").then(function (r) {
+            document.getElementById("o").textContent = r.status + " " + r.ok + " " + r.headers.get("Content-Type");
+            return r.text();
+          }).then(function (t) {
+            document.getElementById("o").textContent += " " + t;
+          }).catch(function (e) { document.getElementById("o").textContent = "ERR " + e; });
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+
+    settle(&mut doc, &js);
+
+    // Both `.then`s have run by the time the poll returns: the microtasks were drained with the
+    // resolution, not on some later turn.
+    assert_eq!(text(&doc, "o"), "200 true application/json {\"n\":7}");
+    let request = seen.recv().unwrap();
+    assert!(request.starts_with("GET /data.json "), "{request}");
+    assert!(request.to_ascii_lowercase().contains("host: "), "{request}");
+}
+
+#[test]
+fn a_404_is_a_response_that_carries_its_body() {
+    let (base, _) = serve(|_| {
+        "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope"
+            .to_owned()
+    });
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          fetch("/missing").then(function (r) {
+            document.getElementById("o").textContent = r.status + " " + r.ok + "[";
+            return r.text();
+          }).then(function (t) {
+            document.getElementById("o").textContent += t + "]";
+          }).catch(function (e) { document.getElementById("o").textContent = "ERR " + e; });
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+
+    settle(&mut doc, &js);
+
+    assert_eq!(text(&doc, "o"), "404 false[nope]");
+}
+
+#[test]
+fn json_parses_the_body() {
+    let (base, _) = serve(|_| ok_json("{\"n\":7}"));
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          fetch("/data.json").then(function (r) { return r.json(); }).then(function (o) {
+            document.getElementById("o").textContent = "n=" + o.n;
+          }).catch(function (e) { document.getElementById("o").textContent = "ERR " + e; });
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+
+    settle(&mut doc, &js);
+
+    assert_eq!(text(&doc, "o"), "n=7");
+}
+
+#[test]
+fn a_post_sends_its_method_headers_and_body() {
+    let (base, seen) = serve(|_| ok_json("{}"));
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          fetch("/submit", {
+            method: "post",
+            headers: { "X-Test": "1", "Content-Type": "application/json" },
+            body: "{\"a\":1}",
+          }).then(function (r) {
+            document.getElementById("o").textContent = "status " + r.status;
+          }).catch(function (e) { document.getElementById("o").textContent = "ERR " + e; });
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+
+    settle(&mut doc, &js);
+
+    assert_eq!(text(&doc, "o"), "status 200");
+    let request = seen.recv().unwrap();
+    let lower = request.to_ascii_lowercase();
+    assert!(request.starts_with("POST /submit "), "{request}");
+    assert!(lower.contains("\r\nx-test: 1"), "{request}");
+    assert!(
+        lower.contains("\r\ncontent-type: application/json"),
+        "{request}"
+    );
+    assert!(lower.contains("\r\ncontent-length: 7"), "{request}");
+    assert!(request.ends_with("\r\n\r\n{\"a\":1}"), "{request}");
+}
+
+#[test]
+fn a_cross_origin_fetch_rejects_with_a_type_error() {
+    let (base, seen) = serve(|_| ok_json("{}"));
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          fetch("http://localhost:1/x").then(function () {
+            document.getElementById("o").textContent = "RESOLVED";
+          }, function (e) {
+            document.getElementById("o").textContent = (e instanceof TypeError ? "TypeError: " : "other: ") + e.message;
+          });
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+
+    settle(&mut doc, &js);
+
+    assert_eq!(
+        text(&doc, "o"),
+        "TypeError: cross-origin fetch not supported yet"
+    );
+    assert!(seen.try_recv().is_err(), "nothing was sent");
+}
+
+#[test]
+fn a_refused_request_rejects_and_sends_nothing() {
+    let (base, seen) = serve(|_| ok_json("{}"));
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          var out = [];
+          function note(e) { out.push((e instanceof TypeError ? "" : "not a TypeError: ") + e.message); }
+          Promise.all([
+            fetch("/x", { method: "PUT" }).catch(note),
+            fetch("/x", { body: "nope" }).catch(note),
+            fetch("/x", { headers: { "X-Bad": "a\r\nX-Injected: 1" } }).catch(note),
+          ]).then(function () { document.getElementById("o").textContent = out.join(" | "); });
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+
+    settle(&mut doc, &js);
+
+    assert_eq!(
+        text(&doc, "o"),
+        "fetch method PUT is not supported yet | a GET fetch cannot carry a body | invalid header X-Bad"
+    );
+    assert!(seen.try_recv().is_err(), "nothing was sent");
+}

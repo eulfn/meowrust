@@ -1,9 +1,10 @@
 //! A page's document plus its JavaScript engine (M6 part 2, D26). `PageDoc` is what the window shows: it
 //! implements `Document` by delegating to the parsed document, but routes every UI event through a Blitz
-//! `EventHandler` that feeds the page's listeners, and gives the event loop a timer tick.
+//! `EventHandler` that feeds the page's listeners, gives the event loop a timer tick, and settles the
+//! page's `fetch()`es when their responses arrive.
 
 use std::ops::{Deref, DerefMut};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use blitz_dom::{DocGuard, DocGuardMut, Document, EventDriver, EventHandler};
 use blitz_html::HtmlDocument;
@@ -12,6 +13,11 @@ use blitz_traits::events::{
 };
 use blitz_traits::node_id::NodeId;
 use meow_js::{Js, Val};
+
+/// How often the event loop re-checks a `fetch()` in flight: the request runs on its own thread and has
+/// no way to wake the loop, so [`PageDoc::next_timer`] hands the loop a deadline this far out while one
+/// is pending (D47).
+const FETCH_POLL: Duration = Duration::from_millis(5);
 
 pub struct PageDoc {
     html: HtmlDocument,
@@ -28,15 +34,27 @@ impl PageDoc {
         self.html
     }
 
-    /// Run the timers due at `now`; true when any callback ran (the page may have changed).
+    /// Settle the page's `fetch()`es, then run the timers due at `now`; true when anything ran (the page
+    /// may have changed, so the caller redraws). D47: the resolution and the microtasks it queued happen
+    /// here, on the event loop.
     pub fn tick(&mut self, now: Instant) -> bool {
         let Some(js) = &self.js else { return false };
-        js.enter(&mut self.html, |_| js.tick(now)) > 0
+        let (settled, ran) = js.enter(&mut self.html, |_| (js.poll_fetches(), js.tick(now)));
+        settled > 0 || ran > 0
     }
 
-    /// When the next timer is due, if the page has any.
+    /// When the event loop should next wake: the next timer, or a [`FETCH_POLL`] from now while a
+    /// `fetch()` is in flight (the request runs on its own thread and cannot wake the loop itself yet).
+    /// The earlier of the two wins.
     pub fn next_timer(&self) -> Option<Instant> {
-        self.js.as_ref()?.next_due()
+        let js = self.js.as_ref()?;
+        let fetch = js
+            .has_pending_fetches()
+            .then(|| Instant::now() + FETCH_POLL);
+        match (js.next_due(), fetch) {
+            (Some(timer), Some(fetch)) => Some(timer.min(fetch)),
+            (timer, fetch) => timer.or(fetch),
+        }
     }
 
     /// Errors logged by listeners and timers since the last call.

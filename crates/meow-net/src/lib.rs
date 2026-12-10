@@ -65,6 +65,10 @@ fn build_agent(connect: Duration, total: Duration) -> ureq::Agent {
         ureq::Agent::config_builder()
             .timeout_connect(Some(connect))
             .timeout_global(Some(total))
+            // The status is judged here, not by ureq: `send` raises it for the document paths (R4), and a
+            // page's `fetch()` keeps it as a response — and a status ureq turned into an error takes its
+            // headers and body with it.
+            .http_status_as_error(false)
             .build(),
         ureq::unversioned::transport::DefaultConnector::default(),
         DnsResolver::default(),
@@ -162,12 +166,12 @@ pub fn fetch_with_limit(url: &str, limit: usize) -> Result<Vec<u8>, NetError> {
 
 /// A GET on the shared agent (cookie jar, HTTP cache).
 fn get_shared(url: &str, limit: usize) -> Result<Loaded, NetError> {
-    send(agent(), url, limit, None, Some(true)).map(|(loaded, _)| loaded)
+    get_final(agent(), url, limit, Some(true)).map(|(loaded, _)| loaded)
 }
 
 /// A GET that neither uses nor fills the HTTP cache (the test agents with their own timeouts).
 fn get(agent: &ureq::Agent, url: &str, limit: usize) -> Result<Loaded, NetError> {
-    send(agent, url, limit, None, None).map(|(loaded, _)| loaded)
+    get_final(agent, url, limit, None).map(|(loaded, _)| loaded)
 }
 
 /// POSTs `body` (declared as `content_type`) to `url` and returns the response with the URL it came
@@ -192,7 +196,8 @@ pub fn post_with_limit(
             limit,
         });
     }
-    send(agent(), url, limit, Some((content_type, body)), None)
+    send(agent(), url, limit, Shape::post(content_type, body), None)
+        .and_then(|raw| raw.success(url))
 }
 
 /// Like [`get`], also returning the URL the body came from after redirects. `cache` is `Some(true)`
@@ -204,7 +209,7 @@ fn get_final(
     limit: usize,
     cache: Option<bool>,
 ) -> Result<(Loaded, String), NetError> {
-    send(agent, url, limit, None, cache)
+    send(agent, url, limit, Shape::get(), cache).and_then(|raw| raw.success(url))
 }
 
 /// The response headers the HTTP cache reads, copied before the body is consumed.
@@ -234,38 +239,44 @@ fn cache_meta(headers: &ureq::http::HeaderMap) -> cache::Meta {
     }
 }
 
-/// A stored response as if it had just come off the wire, held to the caller's size limit.
-fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<(Loaded, String), NetError> {
+/// A stored response as if it had just come off the wire, held to the caller's size limit. The cache
+/// keeps no status and no headers, so a hit is a `200` with none: the document paths never read them, and
+/// a page's `fetch()` bypasses the cache rather than be told a body has no headers (D47).
+fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<Raw, NetError> {
     if hit.bytes.len() > limit {
         return Err(NetError::BodyTooLarge {
             url: url.to_owned(),
             limit,
         });
     }
-    Ok((
-        Loaded {
+    Ok(Raw {
+        status: 200,
+        headers: Vec::new(),
+        body: Loaded {
             bytes: hit.bytes.as_ref().clone(),
             charset: hit.charset,
             content_type: hit.content_type,
             content_disposition: hit.content_disposition,
         },
-        hit.final_url,
-    ))
+        final_url: hit.final_url,
+    })
 }
 
-/// One request: a GET, or a POST when `post` is `(content type, body)`. A GET with `cache` set goes
-/// through the HTTP cache (D40): a fresh stored copy is returned without a request, a stale one is
-/// revalidated with its `ETag`/`Last-Modified` and a `304` returns the stored body, and a cacheable
-/// `200` is stored.
+/// One request: a GET, or a POST when `shape.post` is `(content type, body)`, with `shape.headers` set.
+/// A GET with `cache` set goes through the HTTP cache (D40): a fresh stored copy is returned without a
+/// request, a stale one is revalidated with its `ETag`/`Last-Modified` and a `304` returns the stored
+/// body, and a cacheable `200` is stored. The response comes back whole — status and headers included —
+/// so a page's `fetch()` can report them; [`Raw::success`] turns a non-2xx into an error for the
+/// document paths.
 fn send(
     agent: &ureq::Agent,
     url: &str,
     limit: usize,
-    post: Option<(&str, &[u8])>,
+    shape: Shape<'_>,
     cache: Option<bool>,
-) -> Result<(Loaded, String), NetError> {
+) -> Result<Raw, NetError> {
     use ureq::ResponseExt;
-    let key = match (&post, cache) {
+    let key = match (&shape.post, cache) {
         (None, Some(first_party)) => Some(cache::Key {
             url: url.to_owned(),
             first_party,
@@ -283,9 +294,9 @@ fn send(
             cache::Lookup::Miss => {}
         }
     }
-    let resp = match post {
+    let resp = match shape.post {
         None => {
-            let mut request = agent.get(url);
+            let mut request = with_headers(agent.get(url), shape.headers);
             if let Some((etag, last_modified)) = &validators {
                 if let Some(etag) = etag {
                     request = request.header("If-None-Match", etag.as_str());
@@ -293,35 +304,41 @@ fn send(
                 if let Some(last_modified) = last_modified {
                     request = request.header("If-Modified-Since", last_modified.as_str());
                 }
-                // A 304 is the answer a conditional request waits for, not an error; every other
-                // non-2xx status is still an error just below.
-                request.config().http_status_as_error(false).build().call()
-            } else {
-                request.call()
             }
+            // ureq is told not to raise the status: a conditional request waits for its `304`, and a
+            // page's `fetch()` reports whatever it got. `Raw::success` is what keeps R4 for the
+            // document paths, and the cache below still drops a non-2xx entry.
+            request.config().http_status_as_error(false).build().call()
         }
-        Some((content_type, body)) => agent.post(url).content_type(content_type).send(body),
+        Some((content_type, body)) => {
+            with_headers(agent.post(url).content_type(content_type), shape.headers)
+                .config()
+                .http_status_as_error(false)
+                .build()
+                .send(body)
+        }
     }
     .map_err(|err| transport_error(url, err))?;
 
-    let status = resp.status();
+    let status = resp.status().as_u16();
+    // The response headers, copied before the body is consumed: the cache reads some of them, and a
+    // page's `fetch()` reports all of them.
+    let headers: Vec<(String, String)> = resp
+        .headers()
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.as_str().to_owned(),
+                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+            )
+        })
+        .collect();
     if let Some(key) = &key
         && validators.is_some()
-        && status.as_u16() == 304
+        && status == 304
         && let Some(hit) = cache::revalidated(key, &cache_meta(resp.headers()))
     {
         return cached_response(hit, url, limit);
-    }
-    // ureq already errors on 4xx/5xx by default; this keeps R4 true if that config ever changes (and
-    // for the conditional requests above, which turn the default off).
-    if !status.is_success() {
-        if let Some(key) = &key {
-            cache::remove(key);
-        }
-        return Err(NetError::Status {
-            url: url.to_owned(),
-            status: status.as_u16(),
-        });
     }
 
     let meta = key.as_ref().map(|_| cache_meta(resp.headers()));
@@ -350,33 +367,165 @@ fn send(
             },
             other => transport_error(url, other),
         })?;
-    if let (Some(key), Some(meta)) = (key, meta) {
-        if status.as_u16() == 200 && cache::storable(&meta, bytes.len()) {
-            let hit = cache::Hit {
-                bytes: Arc::new(bytes.clone()),
-                charset: charset.clone(),
-                final_url: final_url.clone(),
-                content_type: content_type.clone(),
-                content_disposition: content_disposition.clone(),
-            };
-            cache::store(key, hit, &meta);
-        } else {
-            cache::remove(&key);
+    // RFC 9111: a cacheable 200 replaces the stored copy, and anything else drops it.
+    if let Some(key) = &key {
+        match (&meta, status) {
+            (Some(meta), 200) if cache::storable(meta, bytes.len()) => {
+                let hit = cache::Hit {
+                    bytes: Arc::new(bytes.clone()),
+                    charset: charset.clone(),
+                    final_url: final_url.clone(),
+                    content_type: content_type.clone(),
+                    content_disposition: content_disposition.clone(),
+                };
+                cache::store(key.clone(), hit, meta);
+            }
+            _ => cache::remove(key),
         }
     }
-    if post.is_some() {
+    if shape.post.is_some() {
         // An unsafe method makes the cached copies of its URL untrustworthy (RFC 9111 4.4).
         cache::invalidate(url);
     }
-    Ok((
-        Loaded {
+    Ok(Raw {
+        status,
+        headers,
+        body: Loaded {
             bytes,
             charset,
             content_type,
             content_disposition,
         },
         final_url,
-    ))
+    })
+}
+
+/// One page `fetch()` request: the method, the request headers the page named, and an optional body.
+pub struct PageRequest<'a> {
+    pub url: &'a str,
+    /// `GET` or `POST`; anything else is refused before anything is sent.
+    pub method: &'a str,
+    pub headers: &'a [(&'a str, &'a str)],
+    /// `Some((content type, body))` for a POST with a body. A GET with one is refused.
+    pub body: Option<(&'a str, &'a [u8])>,
+}
+
+/// What a page's `fetch()` got back: the status and headers of the response, and its body with the
+/// charset label [`decode`] should use. A non-2xx status is a response here, not an error: the page's
+/// `Response` reports it through `status` and `ok` (and keeps its headers and body, which a raised
+/// error would lose).
+#[derive(Debug)]
+pub struct PageResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub charset: Option<String>,
+}
+
+/// `fetch()` for the page at `doc_url`: the agent for that page's site (so the same cookies as the
+/// document, D30), the same timeouts and body cap as [`load`], and the response whatever its status.
+pub fn fetch_page(doc_url: &str, request: PageRequest<'_>) -> Result<PageResponse, NetError> {
+    let shape = match request.method {
+        "GET" if request.body.is_none() => Shape::get(),
+        "POST" => match request.body {
+            Some((content_type, body)) => Shape::post(content_type, body),
+            // A bodyless POST still is a POST: no body bytes, and nothing guessed about them.
+            None => Shape::post("", &[]),
+        },
+        "GET" => {
+            return Err(NetError::Io {
+                path: request.url.to_owned(),
+                source: std::io::Error::other("a GET fetch cannot carry a body"),
+            });
+        }
+        other => {
+            return Err(NetError::Io {
+                path: request.url.to_owned(),
+                source: std::io::Error::other(format!("fetch method {other} is not supported yet")),
+            });
+        }
+    };
+    let (agent, _first_party) = agent_for(Some(doc_url), request.url);
+    // `None`: the HTTP cache (D40) keeps no status or headers, so a page's `fetch()` goes to the network
+    // rather than be handed a body with nothing to report about it.
+    send(
+        &agent,
+        request.url,
+        MAX_BODY_BYTES,
+        shape.headers(request.headers),
+        None,
+    )
+    .map(|raw| PageResponse {
+        status: raw.status,
+        headers: raw.headers,
+        body: raw.body.bytes,
+        charset: raw.body.charset,
+    })
+}
+
+/// One request's shape: the method with its body, and any request headers of its own (`fetch()` is the
+/// only caller that sets any).
+struct Shape<'a> {
+    /// `Some((content type, body))` makes it a POST; `None` a GET.
+    post: Option<(&'a str, &'a [u8])>,
+    headers: &'a [(&'a str, &'a str)],
+}
+
+impl<'a> Shape<'a> {
+    /// A GET with no request headers of its own.
+    fn get() -> Self {
+        Self {
+            post: None,
+            headers: &[],
+        }
+    }
+
+    /// A POST of `body`, declared as `content_type`.
+    fn post(content_type: &'a str, body: &'a [u8]) -> Self {
+        Self {
+            post: Some((content_type, body)),
+            headers: &[],
+        }
+    }
+
+    /// The same request with `headers` added. A name the caller repeats (`accept`, say) is sent as the
+    /// caller gave it, once.
+    fn headers(self, headers: &'a [(&'a str, &'a str)]) -> Self {
+        Self { headers, ..self }
+    }
+}
+
+/// A response as the wire gave it, status and headers of a non-2xx included.
+struct Raw {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Loaded,
+    final_url: String,
+}
+
+impl Raw {
+    /// The contract [`load`] and [`fetch`] keep (R4): a non-2xx status is an error naming the URL, not a
+    /// page, and its body is dropped with it.
+    fn success(self, url: &str) -> Result<(Loaded, String), NetError> {
+        if !(200..=299).contains(&self.status) {
+            return Err(NetError::Status {
+                url: url.to_owned(),
+                status: self.status,
+            });
+        }
+        Ok((self.body, self.final_url))
+    }
+}
+
+/// Sets `headers` on `request`, whichever body state it is in (a GET and a POST are different ureq
+/// builder types, so this has to be generic over that state).
+fn with_headers<B>(
+    request: ureq::RequestBuilder<B>,
+    headers: &[(&str, &str)],
+) -> ureq::RequestBuilder<B> {
+    headers.iter().fold(request, |request, (name, value)| {
+        request.header(*name, *value)
+    })
 }
 
 /// Reads `path` whole, at most [`MAX_BODY_BYTES`]. The error names the path.

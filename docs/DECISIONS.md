@@ -883,6 +883,55 @@ attachment winning over its type, and a repeat download numbered rather than ove
 `should_download`'s matrix, header/URL naming, `filename*` decoding and the numbering.
 Date: 2026-12-10.
 
+## D47: a page's `fetch()` runs on its own thread and settles on the event loop
+
+Alternatives rejected: doing the request inside the native (the UI thread would wait on the network, which
+is the one thing this must not do); a `XMLHttpRequest`-style poll owned by the page with `setTimeout` (the
+page would decide when the result is looked at, and a pending request would be invisible to the loop);
+streaming the body as it arrives (nothing reads a partial body yet, so a `Response` holds the whole thing);
+letting `fetch()` see cross-origin responses (CORS would have to be implemented on the same day: as it is,
+one rule — same origin — is the whole policy).
+
+Why: pages use `fetch()` for everything from a comment box to a game, and a browser without it is the
+static half of the web. The request must not block the window, and the promise must settle where the page
+can safely touch the DOM — the event loop.
+
+How: `meow-js` installs a `fetchStart` native; the prelude's `window.fetch` validates the call, hands the
+URL, method, headers and body to it and keeps the promise's `resolve`/`reject` in a map keyed by a request
+id. The native refuses what the page cannot have — an invalid URL, a method other than GET or POST, a GET
+with a body, a header whose name is not an HTTP token or whose value carries CR, LF or NUL (so a page
+cannot smuggle a header into the request) — by *returning a message*, which the prelude turns into a
+rejected `TypeError`, rather than throwing. Anything else runs on a `meow-fetch` thread through
+`meow_net::fetch_page`: the agent for the page's own site, so the same cookies (D30), the same timeouts and
+`MAX_BODY_BYTES` cap as a document, and — new here — the response even when its status is not 2xx, with its
+status and headers. That last part is why `send` turns ureq's status-as-error off for that request (as the
+conditional requests of D40 already did for theirs) and the status is judged here instead: `Raw::success`
+keeps R4 for `load`/`fetch`/`post` (a non-2xx is still an error there), while a page's `fetch()` sees
+`status` and `ok`, with a 404's headers and body intact. Only
+same-origin http(s) targets are allowed: `same_origin` compares scheme, host and port with the document's
+URL, so a `file://` page (opaque origin) can fetch nothing. The event loop collects results in
+`PageDoc::tick`, which polls `Js::poll_fetches` before running timers; each settled fetch resolves or
+rejects its promise and drains the microtasks in one `Js::host` call, so a `.then` chain is complete before
+`tick` returns, and `tick`'s `true` is what makes the window redraw. While a request is in flight
+`PageDoc::next_timer` reports `FETCH_POLL` (5 ms) ahead, because the fetch thread cannot wake the loop
+itself.
+
+Covered window-free: `crates/meow-js/tests/fetch.rs` runs a loopback server and asserts the request line,
+method, headers and body on the wire, a 200 with its `status`/`ok`/`Content-Type`/`text()`, `json()`, a 404
+with its body (the case the status-as-error config would have swallowed), a cross-origin refusal with the
+exact `TypeError` text, and three synchronous refusals that must send nothing.
+`crates/meow-shell/tests/js_fetch.rs` proves the driver: `tick` settles the promise and reports work, and
+`next_timer` is `Some` while the fetch is in flight and `None` after. Shortcuts, each a thing to revisit:
+the loop polls a pending fetch every 5 ms instead of being woken by it; the body is copied into one JS
+string (a 32 MiB response costs that much of the engine's 64 MiB heap, and there is no streaming); a page's
+`fetch()` bypasses the HTTP cache of D40 (a stored entry has no status or headers to report); only a
+string body is accepted (no `FormData`, `Blob` or `ReadableStream`); no `AbortSignal`, no `credentials` /
+`mode` / `redirect` options; `Headers` is one-shot for `get`/`has`/`forEach`, not iterable as a spec
+`Headers` is; and there is no forbidden-header list, so a page can name `Host` or `Content-Length` and have
+it sent as the page gave it.
+
+Date: 2026-12-10.
+
 ## D48: a form POST goes through `meow_net::post`, and its history entry never re-sends it
 
 Why: a POST form was logged and dropped, so every login form was a dead end. `meow_net::post` already existed;
