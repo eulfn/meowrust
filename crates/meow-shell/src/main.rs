@@ -15,7 +15,9 @@ use anyrender_vello::{VelloWindowRenderer, wgpu};
 use blitz_dom::Document;
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
 use meow_shell::find::{find_matches, match_y, next_index};
-use meow_shell::interact::{LinkNav, apply_scroll, hovered_link, page_wants_keys, scroll_for_key};
+use meow_shell::interact::{
+    LinkNav, apply_scroll, hovered_link, page_wants_keys, scroll_for_key, select_all_text,
+};
 use meow_shell::nav::{Action, Navigator, Page, Tabs, UrlEntry, key_action, mouse_action};
 use meow_shell::page::PageDoc;
 use meow_shell::store::{BOOKMARKS_URL, HISTORY_URL, Store};
@@ -519,6 +521,23 @@ impl Shell {
                 }
                 self.sync_zoom(window_id);
                 return true;
+            }
+            Action::SelectAllPage => {
+                // select-all is the page's, unless a text field has focus: then the field selects its
+                // own text and the key must reach it (blitz-dom's text-input handling).
+                let Some(view) = self.inner.windows.get_mut(&window_id) else {
+                    return false;
+                };
+                let mut doc = view.doc.inner_mut();
+                if page_wants_keys(&doc) {
+                    return false;
+                }
+                let selected = select_all_text(&mut doc);
+                drop(doc);
+                if selected {
+                    view.request_redraw();
+                }
+                return selected;
             }
             Action::Pass => return self.scroll_key(window_id, code),
             Action::Swallow => None,

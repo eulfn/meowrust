@@ -341,7 +341,11 @@ pub enum Action {
     ShowHistory,
     Type(String),
     Backspace,
+    /// Ctrl+A while editing the shell's own entry.
     SelectAll,
+    /// Ctrl+A on a page: select all of its text (a focused text field selects its own, and the shell
+    /// hands the key to the page instead — see `interact::page_wants_keys`).
+    SelectAllPage,
     Submit,
     Cancel,
     Back,
@@ -392,6 +396,7 @@ pub fn key_action(
         KeyCode::KeyD if ctrl && !alt => Bookmark,
         KeyCode::KeyB if ctrl && !alt => ShowBookmarks,
         KeyCode::KeyH if ctrl && !alt => ShowHistory,
+        KeyCode::KeyA if ctrl && !alt => SelectAllPage,
         KeyCode::KeyR if ctrl => Reload,
         KeyCode::Equal if ctrl => ZoomIn,
         KeyCode::Minus if ctrl => ZoomOut,

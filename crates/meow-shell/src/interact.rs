@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use blitz_dom::{BaseDocument, NodeId};
+use blitz_dom::{BaseDocument, NodeId, traversal::TreeTraverser};
 use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
 use blitz_traits::net::{Body, EntryValue, FormData, Method};
 use meow_nav::Url;
@@ -172,6 +172,35 @@ pub fn page_wants_keys(doc: &BaseDocument) -> bool {
         .and_then(|id| doc.get_node(id))
         .and_then(|n| n.element_data())
         .is_some_and(|e| e.text_input_data().is_some())
+}
+
+/// Select every piece of the page's text (Ctrl+A), from the start of its first inline root to the end of
+/// its last one — which is what `get_selected_text` then reads back, and what Ctrl+C copies. False when
+/// there is nothing selected to select: nothing is laid out yet, or the page has no text.
+///
+/// A focused text field is not this: it selects its own text, so the caller hands the key to the page
+/// ([`page_wants_keys`]) instead of calling this.
+pub fn select_all_text(doc: &mut BaseDocument) -> bool {
+    let roots: Vec<(NodeId, usize)> = TreeTraverser::new(doc)
+        .filter_map(|id| inline_text_len(doc, id).map(|len| (id, len)))
+        .collect();
+    let Some(&(first, _)) = roots.first() else {
+        return false;
+    };
+    let (last, end) = roots[roots.len() - 1];
+    doc.set_text_selection(first, 0, last, end);
+    true
+}
+
+/// The length of an inline root's layout text, which is what a selection offset counts bytes into;
+/// `None` for any other node, and for a root whose text is empty (nothing to select there).
+fn inline_text_len(doc: &BaseDocument, id: NodeId) -> Option<usize> {
+    let layout = doc
+        .get_node(id)?
+        .element_data()?
+        .inline_layout_data
+        .as_ref()?;
+    (!layout.text.is_empty()).then_some(layout.text.len())
 }
 
 /// Scroll the viewport; Blitz clamps to the document. `viewport_h` is in CSS px.

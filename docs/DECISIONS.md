@@ -912,3 +912,50 @@ form exactly once), `tests/tabs_forms.rs` (urlencoded and multipart bodies queue
 `tests/interaction.rs` (a POST is queued with a body, PUT is still dropped). Not covered: the `main.rs` event
 wiring, file inputs, forms on `file://` pages, and a POST whose answer is a redirect (ureq follows it as a GET).
 Date: 2026-12-10.
+
+## D49: text selection is blitz-dom's, the clipboard is winit's, and only select-all is ours
+
+Alternatives rejected: a selection model and hit test of our own over `TextLayout` (blitz-dom already has
+both, including the anonymous-inline-root handling we would have had to re-derive: `find_text_position`,
+`set_text_selection`, `extend_text_selection_to_point`, `get_selected_text`); painting the highlight
+ourselves (blitz-paint draws it from `get_text_selection_ranges`, and the text-input selection from the
+editor's own geometry); an `arboard` dependency for the clipboard (the text already goes to the document's
+shell provider, and a document in a window has blitz-shell's, which hands it to winit's own clipboard API —
+`winit_core`'s `data_transfer` — so no crate was added); and letting the shell swallow Ctrl+A whenever it is
+pressed (a focused text field selects its own text, and only the page can do that).
+
+Why: a browser that cannot select text is not usable for reading, and nothing can be copied without a
+selection. A drag, Ctrl+C, and a field's own Ctrl+C/X/V and Ctrl+A already existed in the libraries; what the
+shell owed them was the events, because it is the shell that decides which keys and pointer moves are its own.
+
+How: `main.rs` already forwards every event it does not handle to blitz-shell (`self.inner.window_event`),
+which turns winit's `PointerMoved` into `UiEventData::PointerMove` and a key into a `BlitzKeyEvent`, and
+`PageDoc::handle_ui_event` routes both through blitz-dom's `EventDriver`. So a drag selects (the anchor is set
+on pointerdown, the focus extended on pointermove past a 2px threshold) and requests its own redraw; Ctrl+C
+on a page is `Action::Pass` in `key_action`, so the shell never takes it (while its own entry is being edited
+it swallows it, like every key it does not type), and blitz-dom copies a page selection through
+`doc.shell_provider.set_clipboard_text`. That provider is `BlitzShellProvider` for a document in a window
+(installed when the window is created, carried to the next document by `View::replace_document`, which is how
+a tab switch keeps it), and it becomes `BlitzShellEvent::SetClipboardText` for the event loop and winit. A
+focused text field is copied by its own editor: `apply_keypress_event` sends Ctrl+C/Ctrl+X to the clipboard,
+requests it for Ctrl+V, and selects all on Ctrl+A.
+New here: `Action::SelectAllPage` — Ctrl+A with no alt, while the shell's own entry does not have the
+keyboard — and `interact::select_all_text`, which selects from the start of the page's first laid-out inline
+root to the end of its last (`TreeTraverser` plus `set_text_selection`, the endpoints a drag makes), and asks
+for a redraw when it selected anything. main.rs checks `interact::page_wants_keys` first — the same predicate
+keyboard scrolling uses — and hands Ctrl+A to the page when a text field has focus, so the field selects its
+own text instead.
+
+Covered window-free: `tests/selection.rs` drives a real drag through `PageDoc::handle_ui_event` (down, move,
+up at points the document's own `find_text_position` maps to the wanted offsets, so no glyph position is
+guessed) and reads the text back with `get_selected_text`: the whole two-paragraph page, and `"alpha"` alone
+for a drag inside one paragraph. `select_all_text` selects the whole page, and selects nothing on a page with
+no text. A click into an `<input>` turns `page_wants_keys` on, which is what makes the shell leave Ctrl+A (and
+Ctrl+C) to the page. `tests/navigation.rs` pins the key mapping: Ctrl+A is `SelectAllPage` on a page and
+`SelectAll` while editing, and Ctrl+C is `Pass` on a page.
+Not covered: the `main.rs` wiring itself (it needs a window), and the copy to the clipboard — pressing Ctrl+C
+in a test needs a `BlitzKeyEvent` carrying the CONTROL bit, whose type (`keyboard_types`) blitz-traits does not
+re-export, so it would need a dev-dependency on that crate; the copy is upstream code read, not exercised
+here. Double-click word and triple-click line selection: blitz-dom's pointer handling has double-click
+detection and word/line selection for text inputs; whether the same is wired for page text is not verified.
+Date: 2026-12-10.

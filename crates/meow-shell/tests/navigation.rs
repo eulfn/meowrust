@@ -123,6 +123,17 @@ fn keys_map_to_actions() {
 }
 
 #[test]
+fn select_all_and_copy_keys_map_to_actions() {
+    let k = |editing, ctrl, key| key_action(editing, ctrl, false, false, key, None);
+    // On a page, Ctrl+A is the page's select-all; while editing the entry it selects the entry.
+    assert_eq!(k(false, true, KeyCode::KeyA), Action::SelectAllPage);
+    assert_eq!(k(true, true, KeyCode::KeyA), Action::SelectAll);
+    // Ctrl+C is never the shell's: a page selection or a focused text field copies through the page.
+    assert_eq!(k(false, true, KeyCode::KeyC), Action::Pass);
+    assert_eq!(k(true, true, KeyCode::KeyC), Action::Swallow);
+}
+
+#[test]
 fn zoom_keys_map_to_actions() {
     let k = |ctrl, alt, key| key_action(false, ctrl, alt, false, key, None);
     assert_eq!(k(true, false, KeyCode::Equal), Action::ZoomIn);
