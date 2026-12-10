@@ -1,13 +1,17 @@
 //! M4/M5: link clicks, form submits and keyboard scrolling, window-free. `main.rs` drains
 //! `LinkNav::take` on the event loop and applies `scroll_for_key` to the document.
 
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use blitz_dom::{BaseDocument, Document, NodeId, traversal::TreeTraverser};
+use blitz_dom::{
+    BaseDocument, Document, NodeId,
+    traversal::{AncestorTraverser, TreeTraverser},
+};
 use blitz_traits::events::{UiEvent, UiEventData};
 use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
-use blitz_traits::net::{Body, EntryValue, FormData, Method};
+use blitz_traits::net::{Body, Entry, EntryValue, FormData, Method};
 use meow_nav::Url;
 use winit::keyboard::KeyCode;
 
@@ -17,6 +21,182 @@ const LINE_PX: f64 = 40.0;
 /// The default form encoding; a form's `enctype` overrides it.
 const URLENCODED: &str = "application/x-www-form-urlencoded";
 const MULTIPART: &str = "multipart/form-data";
+
+thread_local! {
+    /// The form data collected for the submit blitz-dom is about to queue. Its own entry list omits
+    /// `<select>` and every submit control (both are TODOs in `construct_entry_list`), so the shell
+    /// walks the DOM instead (D67). The snapshot is taken from the very event that dispatches the
+    /// submit, on the event loop's thread, and is consumed by the one navigation that follows it:
+    /// `navigate_to` always takes it, so no submit can leak into a later navigation.
+    static FORM_SNAPSHOT: RefCell<Option<FormData>> = const { RefCell::new(None) };
+}
+
+/// Snapshot the form that owns `node`, taken before the event reaches Blitz. A node outside a form
+/// leaves no snapshot, and `navigate_to` then keeps Blitz's own entries, which is what a link or a
+/// script navigation has anyway.
+pub fn snapshot_form(doc: &BaseDocument, node: NodeId) {
+    let entries = form_entries(doc, node);
+    FORM_SNAPSHOT.with(|slot| *slot.borrow_mut() = entries);
+}
+
+/// An event that cannot submit must not leave an earlier snapshot for a later navigation.
+pub fn clear_form_snapshot() {
+    FORM_SNAPSHOT.with(|slot| *slot.borrow_mut() = None);
+}
+
+fn take_form_snapshot() -> Option<FormData> {
+    FORM_SNAPSHOT.with(|slot| slot.borrow_mut().take())
+}
+
+/// An element's attribute, looked up the way the rest of this module does (no attribute macros).
+fn attr<'a>(doc: &'a BaseDocument, node: NodeId, name: &str) -> Option<&'a str> {
+    doc.get_node(node)?
+        .element_data()?
+        .attrs()
+        .iter()
+        .find(|a| &*a.name.local == name)
+        .map(|a| &*a.value)
+}
+
+fn is_tag(doc: &BaseDocument, node: NodeId, tag: &str) -> bool {
+    doc.get_node(node)
+        .and_then(|n| n.element_data())
+        .is_some_and(|el| &*el.name.local == tag)
+}
+
+fn form_owner(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
+    if let Some(id) = attr(doc, node, "form")
+        && let Some(owner) = doc.get_element_by_id(id)
+        && is_tag(doc, owner, "form")
+    {
+        return Some(owner);
+    }
+    AncestorTraverser::new(doc, node).find(|id| is_tag(doc, *id, "form"))
+}
+
+fn in_form(doc: &BaseDocument, node: NodeId, form: NodeId) -> bool {
+    form_owner(doc, node) == Some(form)
+}
+
+fn in_datalist(doc: &BaseDocument, node: NodeId) -> bool {
+    AncestorTraverser::new(doc, node).any(|id| is_tag(doc, id, "datalist"))
+}
+
+/// A node's text: what an `<option>` without a `value` sends, and what a `<textarea>` that has no
+/// editor yet sends.
+fn text_of(doc: &BaseDocument, node: NodeId) -> String {
+    doc.get_node(node)
+        .map(|node| node.text_content())
+        .unwrap_or_default()
+}
+
+/// The successful controls of one form, in tree order, as name/value entries (D67). Disabled
+/// controls, datalist descendants, unchecked checkboxes and radios, unclicked submit controls and
+/// file inputs are left out; a select contributes its selected options. This is the browser's form
+/// data set, of which Blitz's private `construct_entry_list` implements all but the selects and the
+/// submit controls.
+fn form_entries(doc: &BaseDocument, submitter: NodeId) -> Option<FormData> {
+    let form = form_owner(doc, submitter)?;
+    let mut entries = FormData::new();
+    let mut push = |name: &str, value: &str| {
+        entries.0.push(Entry {
+            name: name.to_owned(),
+            value: EntryValue::String(value.to_owned()),
+        });
+    };
+
+    for id in TreeTraverser::new(doc) {
+        let Some(el) = doc.get_node(id).and_then(|n| n.element_data()) else {
+            continue;
+        };
+        let tag = &*el.name.local;
+        let kind = attr(doc, id, "type")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        // A control without a name contributes nothing; check that before the walks below.
+        let Some(name) = attr(doc, id, "name").filter(|name| !name.is_empty()) else {
+            continue;
+        };
+        if attr(doc, id, "disabled").is_some() || in_datalist(doc, id) || !in_form(doc, id, form) {
+            continue;
+        }
+
+        if tag == "select" {
+            // blitz-dom tracks no option selectedness (its entry list has this as a TODO), so the
+            // `selected` attribute is the only state there is: every marked option for a `multiple`
+            // select, the last marked one otherwise, and the first option when none is marked,
+            // which is the selectedness a browser's form data set ends up reporting.
+            let mut marked: Vec<NodeId> = Vec::new();
+            let mut first: Option<NodeId> = None;
+            for option in TreeTraverser::new_with_root(doc, id) {
+                if !is_tag(doc, option, "option")
+                    || attr(doc, option, "disabled").is_some()
+                    || !in_form(doc, option, form)
+                {
+                    continue;
+                }
+                first.get_or_insert(option);
+                if attr(doc, option, "selected").is_some() {
+                    marked.push(option);
+                }
+            }
+            let chosen: Vec<NodeId> = if attr(doc, id, "multiple").is_some() {
+                marked
+            } else {
+                marked.pop().or(first).into_iter().collect()
+            };
+            for option in chosen {
+                let value = attr(doc, option, "value")
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| text_of(doc, option));
+                push(name, &value);
+            }
+            continue;
+        }
+
+        if tag == "input" {
+            match kind.as_str() {
+                "checkbox" | "radio" => {
+                    if el.checkbox_input_checked() != Some(true) {
+                        continue;
+                    }
+                    push(name, attr(doc, id, "value").unwrap_or("on"));
+                }
+                "submit" | "image" | "button" | "reset" => {
+                    // Only the submit control that was clicked contributes its name=value.
+                    if id == submitter && kind != "reset" {
+                        push(name, attr(doc, id, "value").unwrap_or_default());
+                    }
+                }
+                "file" => {}
+                "hidden" if name.eq_ignore_ascii_case("_charset_") => push(name, "UTF-8"),
+                _ => push(
+                    name,
+                    el.text_input_data()
+                        .map(|data| data.editor.text().to_string())
+                        .or_else(|| attr(doc, id, "value").map(str::to_owned))
+                        .unwrap_or_default()
+                        .as_str(),
+                ),
+            }
+            continue;
+        }
+
+        if tag == "textarea" {
+            let value = el
+                .text_input_data()
+                .map(|data| data.editor.text().to_string())
+                .unwrap_or_else(|| text_of(doc, id));
+            push(name, &value);
+            continue;
+        }
+
+        if tag == "button" && id == submitter && el.is_submit_button() {
+            push(name, attr(doc, id, "value").unwrap_or_default());
+        }
+    }
+    Some(entries)
+}
 
 /// A navigation the page asked for: a URL (a link or a GET form), or a form POST with its body
 /// already encoded. `main.rs` sends a `post` one through `Navigator::submit` and a `None` one
@@ -58,15 +238,28 @@ impl LinkNav {
 
 impl NavigationProvider for LinkNav {
     fn navigate_to(&self, options: NavigationOptions) {
+        // Blitz's GET query and POST entry list miss selects and submit inputs (D67). The form
+        // snapshot from the click replaces both; a navigation from a script has none, so its
+        // entries from Blitz stand. Always take it: a link must not inherit an earlier form.
+        let entries = take_form_snapshot();
         let request = if options.method == Method::GET {
-            NavRequest {
-                url: options.url,
-                post: None,
+            let mut url = options.url.clone();
+            // Only a form submit brings entries here: blitz-dom passes the form's `enctype` for one
+            // and nothing for a link or a script navigation. Replacing the query Blitz built from
+            // its own entry list is also what drops the action's own query, as a browser does.
+            if let Some(entries) = entries.filter(|_| options.content_type.is_some()) {
+                url.set_query(None);
+                url.query_pairs_mut().extend_pairs(pairs(&entries));
             }
+            NavRequest { url, post: None }
         } else if options.method == Method::POST {
-            // GET forms arrive with `action?name=value` already built by Blitz; POST forms arrive
-            // as the entry list, which this encodes into the body the form's enctype names.
-            let (content_type, body) = form_body(&options);
+            // A POST form arrives as the entry list, which this encodes into the body the form's
+            // `enctype` names (the snapshot when there is one, Blitz's list otherwise).
+            let content_type = options.content_type.as_deref().unwrap_or(URLENCODED);
+            let (content_type, body) = match &entries {
+                Some(entries) => encode_form(content_type, entries),
+                None => form_body(&options),
+            };
             NavRequest {
                 url: options.url,
                 post: Some((content_type, body)),
@@ -98,16 +291,10 @@ fn form_body(options: &NavigationOptions) -> (String, Vec<u8>) {
 /// `multipart/form-data` gets one part per entry, anything else is urlencoded (the HTML default).
 /// Text fields only: a file entry would need a filename and the file's bytes, so it is left out.
 pub fn encode_form(content_type: &str, entries: &FormData) -> (String, Vec<u8>) {
-    let text = || {
-        entries.0.iter().filter_map(|entry| match &entry.value {
-            EntryValue::String(value) => Some((entry.name.as_str(), value.as_str())),
-            _ => None,
-        })
-    };
     if content_type.to_ascii_lowercase().starts_with(MULTIPART) {
         let boundary = boundary();
         let mut body = String::new();
-        for (name, value) in text() {
+        for (name, value) in pairs(entries) {
             body.push_str(&format!(
                 "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{value}\r\n",
                 part_name(name)
@@ -120,9 +307,17 @@ pub fn encode_form(content_type: &str, entries: &FormData) -> (String, Vec<u8>) 
         )
     } else {
         let mut body = String::new();
-        url::form_urlencoded::Serializer::new(&mut body).extend_pairs(text());
+        url::form_urlencoded::Serializer::new(&mut body).extend_pairs(pairs(entries));
         (URLENCODED.to_owned(), body.into_bytes())
     }
+}
+
+/// The text entries of a form: file entries need a filename and bytes, so they are left out.
+fn pairs(entries: &FormData) -> impl Iterator<Item = (&str, &str)> {
+    entries.0.iter().filter_map(|entry| match &entry.value {
+        EntryValue::String(value) => Some((entry.name.as_str(), value.as_str())),
+        _ => None,
+    })
 }
 
 /// A multipart part's name cannot carry a quote or a line break; percent-escape them rather than
@@ -285,6 +480,10 @@ pub enum Activation {
 /// Space scrolls a page, in this browser as in others), a focused button is clicked. The click is
 /// the pointer sequence a mouse click sends, so Blitz's own activation is what runs: a form submit
 /// reaches the navigation provider, exactly as it does for the pointer.
+///
+/// The caller hands this the plain document, so the click below does not pass through
+/// `PageDoc::handle_ui_event`, which is what takes the form snapshot for a real click (D67). The
+/// focused button is the submitter, so the snapshot is taken here instead.
 pub fn activate(doc: &mut BaseDocument, space: bool) -> Activation {
     let Some(id) = doc.get_focussed_node_id() else {
         return Activation::None;
@@ -301,6 +500,7 @@ pub fn activate(doc: &mut BaseDocument, space: bool) -> Activation {
     else {
         return Activation::None;
     };
+    snapshot_form(doc, id);
     doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
     doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
     Activation::Clicked

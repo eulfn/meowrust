@@ -9,10 +9,12 @@ use std::time::{Duration, Instant};
 use blitz_dom::{DocGuard, DocGuardMut, Document, EventDriver, EventHandler};
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{
-    BlitzPointerEvent, DomEvent, DomEventData, EventState, MouseEventButton, UiEvent,
+    BlitzPointerEvent, DomEvent, DomEventData, EventState, MouseEventButton, UiEvent, UiEventData,
 };
 use blitz_traits::node_id::NodeId;
 use meow_js::{Js, Val};
+
+use crate::interact::{clear_form_snapshot, snapshot_form};
 
 /// How often the event loop re-checks a `fetch()` in flight: the request runs on its own thread and has
 /// no way to wake the loop, so [`PageDoc::next_timer`] hands the loop a deadline this far out while one
@@ -95,6 +97,21 @@ impl Document for PageDoc {
     }
 
     fn handle_ui_event(&mut self, event: UiEvent) {
+        // D67: two events can submit a form, and the form's data set has to be read before either
+        // reaches Blitz: the click, which blitz-dom dispatches on PointerUp (the PointerDown before
+        // it has already put the pointer's node in hover, and a synthetic click sends both), and
+        // Enter in a field, which submits the form the focused field belongs to.
+        let submitter = match &event.data {
+            UiEventData::PointerUp(_) => self.inner().get_hover_node_id(),
+            UiEventData::KeyDown(key) if key.key.to_string() == "Enter" => {
+                self.inner().get_focussed_node_id()
+            }
+            _ => None,
+        };
+        match submitter {
+            Some(id) => snapshot_form(&self.inner(), id),
+            None => clear_form_snapshot(),
+        }
         if self.js.is_some() {
             self.drive(|d| d.handle_ui_event(event));
         } else {

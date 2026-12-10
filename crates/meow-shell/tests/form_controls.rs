@@ -1,0 +1,219 @@
+//! Form controls (D67), window-free: every successful control must reach the request, GET or POST.
+//!
+//! The page is a `PageDoc`, the document the window shows and the one that takes the form snapshot.
+//! The clicks and keys are Blitz's own event path, so this also pins what Blitz does by itself: it
+//! toggles a checkbox or a radio on a click, and its entry list carries neither a `<select>` nor a
+//! submit control.
+
+use std::sync::Arc;
+
+use blitz_dom::{BaseDocument, Document, DocumentConfig, NodeId};
+use blitz_html::HtmlDocument;
+use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent, UiEventData};
+use blitz_traits::shell::{ColorScheme, Viewport};
+use meow_shell::interact::{LinkNav, NavRequest};
+use meow_shell::page::PageDoc;
+
+/// One form with every control a submission must carry, and four that must not be sent: an
+/// unchecked checkbox, a disabled (checked) one, a checked radio of another group, and a selected
+/// but disabled option. The last select has no `selected` at all: a browser sends the last marked
+/// option of a single select, and the first option when none is marked.
+const FORM: &str = "<!doctype html><title>Form</title><body>\
+    <form action=\"http://example.test/submit\" method=\"post\">\
+    <input type=\"hidden\" id=\"hid\" name=\"hid\" value=\"h\">\
+    <input type=\"text\" id=\"user\" name=\"user\" value=\"alice\">\
+    <input type=\"checkbox\" id=\"cc\" name=\"cc\" value=\"yes\" checked>\
+    <input type=\"checkbox\" id=\"off\" name=\"off\">\
+    <input type=\"checkbox\" id=\"no\" name=\"no\" value=\"x\" checked disabled>\
+    <input type=\"radio\" id=\"free\" name=\"plan\" value=\"free\">\
+    <input type=\"radio\" id=\"pro\" name=\"plan\" value=\"pro\" checked>\
+    <select id=\"color\" name=\"color\" multiple>\
+    <option value=\"r\" selected>Red</option>\
+    <option value=\"g\">Green</option>\
+    <option value=\"b\" selected>Blue</option>\
+    <option value=\"d\" selected disabled>Disabled</option>\
+    </select>\
+    <select id=\"size\" name=\"size\"><option value=\"s\" selected>Small</option></select>\
+    <select id=\"mode\" name=\"mode\"><option>Fast</option><option>Slow</option></select>\
+    <textarea id=\"note\" name=\"note\">hello world</textarea>\
+    <button type=\"submit\" id=\"go\" name=\"go\" value=\"save\">Save</button>\
+    <input type=\"submit\" id=\"alt\" name=\"alt\" value=\"other\">\
+    </form></body>";
+
+/// The body a submit of `FORM` must have, in tree order: each select's options in place, the
+/// clicked `<button>` at the end, and none of the unchecked, disabled or unclicked controls.
+const BODY: &str = "hid=h&user=alice&cc=yes&plan=pro&color=r&color=b&size=s&mode=Fast\
+                    &note=hello+world&go=save";
+
+fn build(html: &str) -> (PageDoc, LinkNav) {
+    let html = HtmlDocument::from_html(
+        html,
+        DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..DocumentConfig::default()
+        },
+    );
+    let mut doc = PageDoc::new(html, None);
+    let links = LinkNav::new(|| {});
+    doc.set_navigation_provider(Arc::new(links.clone()));
+    // Pointer clicks hit-test the laid-out boxes, and a checkbox only learns its `checked`
+    // attribute when its box is built.
+    doc.resolve_at_frame_time();
+    (doc, links)
+}
+
+fn page() -> (PageDoc, LinkNav) {
+    build(FORM)
+}
+
+fn node(doc: &BaseDocument, selector: &str) -> NodeId {
+    doc.query_selector(selector)
+        .expect("selector")
+        .unwrap_or_else(|| panic!("no {selector}"))
+}
+
+/// The full pointer sequence Blitz uses for a click; the form submit happens on this path.
+fn click(doc: &mut PageDoc, selector: &str) {
+    let node = node(doc, selector);
+    let event = doc
+        .get_node(node)
+        .expect("node")
+        .synthetic_click_event_data(Default::default());
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
+}
+
+/// Enter, pressed and released, on whatever has focus.
+fn press_enter(doc: &mut PageDoc) {
+    let event = |state| BlitzKeyEvent {
+        key: "Enter".parse().unwrap(),
+        code: "Enter".parse().unwrap(),
+        modifiers: Default::default(),
+        location: Default::default(),
+        is_auto_repeating: false,
+        is_composing: false,
+        state,
+        text: None,
+    };
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::KeyDown(event(
+        KeyState::Pressed,
+    ))));
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::KeyUp(event(
+        KeyState::Released,
+    ))));
+}
+
+fn checked(doc: &BaseDocument, selector: &str) -> bool {
+    doc.get_node(node(doc, selector))
+        .and_then(|n| n.element_data())
+        .and_then(|el| el.checkbox_input_checked())
+        .unwrap_or(false)
+}
+
+fn post_body(request: &NavRequest) -> String {
+    let (content_type, body) = request.post.clone().expect("a POST carries a body");
+    assert_eq!(content_type, "application/x-www-form-urlencoded");
+    String::from_utf8(body).expect("utf8 body")
+}
+
+/// Blitz toggles checkboxes and radio groups on a pointer click already: the shell must not do it a
+/// second time, or a checked control would be sent unchecked.
+#[test]
+fn blitz_toggles_checkboxes_and_radios() {
+    let (mut doc, links) = page();
+    assert!(
+        checked(&doc, "#cc"),
+        "the fixture's checkbox starts checked"
+    );
+    assert!(!checked(&doc, "#off"));
+    assert!(checked(&doc, "#pro"));
+
+    click(&mut doc, "#cc");
+    assert!(!checked(&doc, "#cc"), "a checked checkbox unchecks");
+    click(&mut doc, "#off");
+    assert!(checked(&doc, "#off"), "an unchecked checkbox checks");
+    click(&mut doc, "#free");
+    assert!(checked(&doc, "#free"), "a radio checks");
+    assert!(!checked(&doc, "#pro"), "and unchecks its group");
+    assert!(
+        links.take_last().is_none(),
+        "none of those clicks submits a form"
+    );
+}
+
+/// A POST carries every successful control, in tree order, including the options of a multiple
+/// select and the clicked submit button — neither of which Blitz's own entry list has.
+#[test]
+fn a_post_carries_every_successful_control() {
+    let (mut doc, links) = page();
+    click(&mut doc, "#go");
+    let request = links.take_last().expect("the form submitted");
+    assert_eq!(request.url.as_str(), "http://example.test/submit");
+    assert_eq!(post_body(&request), BODY);
+}
+
+/// A GET builds the same pairs into the query string, replacing the query the action carried.
+#[test]
+fn a_get_carries_every_successful_control() {
+    let get = FORM.replace("method=\"post\"", "method=\"get\"").replace(
+        "action=\"http://example.test/submit\"",
+        "action=\"http://example.test/go?a=1\"",
+    );
+    let (mut doc, links) = build(&get);
+    click(&mut doc, "#go");
+    let request = links.take_last().expect("the form submitted");
+    assert!(request.post.is_none(), "a GET has no body");
+    assert_eq!(
+        request.url.as_str(),
+        format!("http://example.test/go?{BODY}")
+    );
+}
+
+/// The submit control that was clicked is the one whose name=value is sent.
+#[test]
+fn the_clicked_submit_control_is_the_one_sent() {
+    let (mut doc, links) = page();
+    click(&mut doc, "#alt");
+    let request = links.take_last().expect("the form submitted");
+    assert_eq!(
+        post_body(&request),
+        "hid=h&user=alice&cc=yes&plan=pro&color=r&color=b&size=s&mode=Fast\
+         &note=hello+world&alt=other"
+    );
+}
+
+/// Enter in a text field submits the form the field belongs to, with every control.
+#[test]
+fn enter_in_a_text_field_submits_the_whole_form() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>One</title><body><form action=\"http://example.test/one\" \
+         method=\"post\"><input type=\"text\" id=\"q\" name=\"q\" value=\"x\">\
+         <select name=\"k\"><option value=\"a\" selected>A</option></select>\
+         <input type=\"checkbox\" name=\"on\" value=\"1\" checked>\
+         <input type=\"submit\" name=\"sent\" value=\"Go\"></form></body>",
+    );
+    click(&mut doc, "#q");
+    assert!(
+        links.take_last().is_none(),
+        "clicking a field sends nothing"
+    );
+    press_enter(&mut doc);
+    let request = links.take_last().expect("Enter submitted the form");
+    assert_eq!(request.url.as_str(), "http://example.test/one");
+    assert_eq!(post_body(&request), "q=x&k=a&on=1");
+}
+
+/// The shell's own activation of a focused submit button (Enter or Space, D61) takes the plain
+/// document, so it bypasses `PageDoc::handle_ui_event` and must take the snapshot itself.
+#[test]
+fn activating_a_focused_submit_button_sends_the_whole_form() {
+    let (mut doc, links) = page();
+    let go = node(&doc, "#go");
+    assert!(doc.set_focus_to(go), "the button takes focus");
+    assert_eq!(
+        meow_shell::interact::activate(&mut doc.inner_mut(), false),
+        meow_shell::interact::Activation::Clicked
+    );
+    let request = links.take_last().expect("activating it submitted the form");
+    assert_eq!(post_body(&request), BODY);
+}
