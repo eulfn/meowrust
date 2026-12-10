@@ -72,6 +72,19 @@ fn table() -> Vec<Row> {
             typo_hint: false,
         },
         Row {
+            error: LoadError::Download {
+                path: "/tmp/downloads/report.pdf".into(),
+                detail: "Permission denied (os error 13)".into(),
+            },
+            contains: &[
+                "The download could not be saved.",
+                "/tmp/downloads/report.pdf",
+                "os error 13",
+            ],
+            retry: None,
+            typo_hint: false,
+        },
+        Row {
             error: LoadError::FileUnreadable {
                 path: "/tmp/no such file.html".into(),
                 detail: "No such file or directory (os error 2)".into(),

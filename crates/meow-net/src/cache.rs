@@ -46,9 +46,11 @@ pub(crate) struct Hit {
     pub bytes: Arc<Vec<u8>>,
     pub charset: Option<String>,
     pub final_url: String,
-    /// The stored `Content-Type`: a cache hit must answer the same as the response it replaces, or
-    /// a cached image would be parsed as HTML (D40, D46).
+    /// The stored `Content-Type`/`Content-Disposition`: a cache hit must answer the same as the
+    /// response it replaces, or a cached image would be parsed as HTML and a cached PDF would render
+    /// instead of downloading (D40, D45, D46).
     pub content_type: Option<String>,
+    pub content_disposition: Option<String>,
 }
 
 #[derive(Debug)]
@@ -363,6 +365,7 @@ mod tests {
             charset: None,
             final_url: String::new(),
             content_type: None,
+            content_disposition: None,
         }
     }
 

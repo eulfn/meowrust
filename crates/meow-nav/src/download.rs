@@ -1,0 +1,249 @@
+//! Download decisions, file naming and writes for top-level responses. The bytes and headers
+//! come from `meow_net::load_with_final_url`, so the existing body cap and timeouts apply here
+//! unchanged; this module only decides *whether* to save and *where*.
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use meow_net::Loaded;
+use url::Url;
+
+/// A top-level response is saved rather than rendered when it declares `attachment`, or when
+/// its media type is neither HTML nor a `text/*` or `image/*` type. A missing `Content-Type`
+/// stays renderable: treating it as a download would turn header-less loopback pages into files.
+pub fn should_download(loaded: &Loaded) -> bool {
+    let attachment = loaded.content_disposition.as_deref().is_some_and(|value| {
+        value
+            .split(';')
+            .any(|part| part.trim().eq_ignore_ascii_case("attachment"))
+    });
+    if attachment {
+        return true;
+    }
+    let Some(value) = loaded.content_type.as_deref() else {
+        return false;
+    };
+    let essence = value
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if essence == "application/xhtml+xml" {
+        return false;
+    }
+    let Some((kind, _)) = essence.split_once('/') else {
+        return true;
+    };
+    !matches!(kind, "text" | "image")
+}
+
+/// `~/Downloads`, from the environment. Without `HOME` there is no home directory to write to,
+/// so the current directory is the least surprising fallback for a test runner.
+pub fn downloads_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Downloads")
+}
+
+/// The name to save: `filename` from Content-Disposition (or `filename*`), then the last URL
+/// path segment, then `download`. Only ASCII letters, digits, space, `.`, `-`, `_`, `(` and `)`
+/// survive, so a header cannot name a path or a dotfile.
+pub fn file_name(disposition: Option<&str>, url: &Url) -> String {
+    if let Some(name) = disposition
+        .and_then(header_filename)
+        .map(|name| sanitize(&name))
+        .filter(|name| !name.is_empty())
+    {
+        return name;
+    }
+    let last = url
+        .path_segments()
+        .and_then(|mut segments| segments.next_back())
+        .unwrap_or("");
+    let name = sanitize(last);
+    if name.is_empty() {
+        "download".to_owned()
+    } else {
+        name
+    }
+}
+
+fn header_filename(value: &str) -> Option<String> {
+    for part in value.split(';').skip(1) {
+        let part = part.trim();
+        if let Some(rest) = part
+            .strip_prefix("filename*=")
+            .or_else(|| part.strip_prefix("filename* ="))
+        {
+            let rest = rest.trim().trim_matches('"');
+            let rest = match rest.split_once("''") {
+                Some((_charset, encoded)) => encoded,
+                None => rest,
+            };
+            let decoded = percent_decode(rest);
+            if !decoded.is_empty() {
+                return Some(decoded);
+            }
+        }
+        if let Some(rest) = part.strip_prefix("filename=") {
+            let rest = rest.trim().trim_matches('"');
+            if !rest.is_empty() {
+                return Some(rest.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let (Some(&high), Some(&low)) = (bytes.get(i + 1), bytes.get(i + 2))
+            && let (Some(high), Some(low)) = (hex(high), hex(low))
+        {
+            out.push(high << 4 | low);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn sanitize(raw: &str) -> String {
+    let raw = raw.trim();
+    let raw = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    let mut out: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_' | '(' | ')') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    while out.starts_with('.') {
+        out.remove(0);
+    }
+    out.trim().to_owned()
+}
+
+/// Writes `bytes` into `dir`, never replacing an existing file: later writes get
+/// `name (1).ext`, `name (2).ext`, and so on. `create_new` makes the check race-free.
+pub fn save(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    for n in 0.. {
+        let path = dir.join(if n == 0 {
+            name.to_owned()
+        } else {
+            numbered(name, n)
+        });
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                file.write_all(bytes)?;
+                return Ok(path);
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    unreachable!("the loop above always returns or errors")
+}
+
+fn numbered(name: &str, n: usize) -> String {
+    match name.rfind('.') {
+        Some(dot) if dot > 0 => format!("{} ({n}).{}", &name[..dot], &name[dot + 1..]),
+        _ => format!("{name} ({n})"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn loaded(content_type: Option<&str>, disposition: Option<&str>) -> Loaded {
+        Loaded {
+            bytes: Vec::new(),
+            charset: None,
+            content_type: content_type.map(str::to_owned),
+            content_disposition: disposition.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn only_non_renderable_types_and_attachments_are_downloaded() {
+        assert!(should_download(&loaded(Some("application/pdf"), None)));
+        assert!(should_download(&loaded(
+            Some("APPLICATION/ZIP; charset=binary"),
+            None
+        )));
+        assert!(should_download(&loaded(
+            Some("application/octet-stream"),
+            None
+        )));
+        assert!(should_download(&loaded(
+            None,
+            Some("attachment; filename=\"a.pdf\"")
+        )));
+        assert!(!should_download(&loaded(
+            Some("text/html; charset=utf-8"),
+            None
+        )));
+        assert!(!should_download(&loaded(Some("image/png"), None)));
+        assert!(!should_download(&loaded(
+            Some("application/xhtml+xml"),
+            None
+        )));
+        assert!(!should_download(&loaded(None, None)));
+        assert!(!should_download(&loaded(
+            Some("text/html"),
+            Some("inline; filename=a.html")
+        )));
+    }
+
+    #[test]
+    fn names_come_from_the_header_then_the_url_and_are_sanitized() {
+        let url = Url::parse("http://host/dir/report.pdf?q=1").unwrap();
+        assert_eq!(
+            file_name(Some("attachment; filename=\"../../evil?.pdf\""), &url),
+            "evil_.pdf"
+        );
+        assert_eq!(
+            file_name(Some("attachment; filename*=UTF-8''my%20file.pdf"), &url),
+            "my file.pdf"
+        );
+        assert_eq!(file_name(None, &url), "report.pdf");
+        assert_eq!(
+            file_name(None, &Url::parse("http://host/").unwrap()),
+            "download"
+        );
+    }
+
+    #[test]
+    fn saving_never_overwrites_and_numbers_before_the_extension() {
+        let dir = std::env::temp_dir().join(format!("meow-download-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = save(&dir, "a.pdf", b"one").unwrap();
+        let second = save(&dir, "a.pdf", b"two").unwrap();
+        let third = save(&dir, "a.pdf", b"three").unwrap();
+        assert_eq!(first.file_name().unwrap(), "a.pdf");
+        assert_eq!(second.file_name().unwrap(), "a (1).pdf");
+        assert_eq!(third.file_name().unwrap(), "a (2).pdf");
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
+        assert_eq!(std::fs::read(&second).unwrap(), b"two");
+        assert_eq!(std::fs::read(&third).unwrap(), b"three");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
