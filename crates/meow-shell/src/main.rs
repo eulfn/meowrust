@@ -332,6 +332,11 @@ impl Shell {
         doc
     }
 
+    /// Print the tab list to stderr; without a tab strip this is how a user sees the other tabs.
+    fn report_tabs(&self) {
+        eprintln!("tabs: {}", self.tabs.list());
+    }
+
     fn refresh_title(&self, window_id: WindowId) {
         if self.finding.is_some() {
             self.set_title(window_id, &self.find_title());
@@ -396,12 +401,15 @@ impl Shell {
         let doc = self.make_doc(&page);
         let label = page_label(&doc, &page.url);
         self.tabs.open(nav, Box::new(doc), label);
+        self.report_tabs();
     }
 
     /// Show tab `i`: its document goes into the view, the one it replaces is kept for its tab.
     fn switch_tab(&mut self, window_id: WindowId, i: usize) {
         let windows = &mut self.inner.windows;
-        self.tabs.switch(i, |new| swap_doc(windows, window_id, new));
+        if self.tabs.switch(i, |new| swap_doc(windows, window_id, new)) {
+            self.report_tabs();
+        }
     }
 
     fn set_title(&self, window_id: WindowId, title: &str) {
@@ -445,6 +453,7 @@ impl Shell {
             Action::CloseTab => {
                 let windows = &mut self.inner.windows;
                 if self.tabs.close(|new| swap_doc(windows, window_id, new)) {
+                    self.report_tabs();
                     self.refresh_title(window_id);
                 } else {
                     self.quit = true;

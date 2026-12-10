@@ -30,7 +30,7 @@ fn tabs_open_switch_and_close() {
     let b = tabs.open(nav_at("nav_b.html"), "doc-b".into(), "B".into());
     let c = tabs.open(nav_at("links.html"), "doc-c".into(), "C".into());
     assert_eq!((b, c, tabs.len(), tabs.active()), (1, 2, 3, 0));
-    assert_eq!(tabs.title(), "[1/3] A - meow");
+    assert_eq!(tabs.title(), "[1/3] A - meow | next: B, C");
 
     // switching moves the documents, and nothing is lost or reloaded
     let mut go = |tabs: &mut Tabs<String>, i| {
@@ -38,7 +38,7 @@ fn tabs_open_switch_and_close() {
         view.clone()
     };
     assert_eq!(go(&mut tabs, 2), "doc-c");
-    assert_eq!(tabs.title(), "[3/3] C - meow");
+    assert_eq!(tabs.title(), "[3/3] C - meow | next: A, B");
     assert_eq!(
         go(&mut tabs, 2),
         "doc-c",
@@ -68,7 +68,7 @@ fn tabs_open_switch_and_close() {
     assert_eq!(go(&mut tabs, 1), "doc-b");
     assert!(tabs.close(|new| std::mem::replace(&mut view, new)));
     assert_eq!((view.as_str(), tabs.len(), tabs.active()), ("doc-c", 2, 1));
-    assert_eq!(tabs.title(), "[2/2] C - meow");
+    assert_eq!(tabs.title(), "[2/2] C - meow | next: A");
     assert!(tabs.close(|new| std::mem::replace(&mut view, new)));
     assert_eq!((view.as_str(), tabs.len(), tabs.active()), ("doc-a", 1, 0));
 }

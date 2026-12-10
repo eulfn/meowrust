@@ -426,14 +426,103 @@ impl<D> Tabs<D> {
         true
     }
 
-    /// `[2/3] <label> - meow`
+    /// `[2/3] <label> - meow | next: <label>, <label>` — the next two tabs after the active one,
+    /// wrapping around. Each label is at most 24 characters so a long URL cannot swallow the bar.
     pub fn title(&self) -> String {
-        format!(
+        let mut title = format!(
             "[{}/{}] {} - meow",
             self.active + 1,
             self.tabs.len(),
-            self.tab().label
-        )
+            shorten(&self.tab().label)
+        );
+        let next = (1..self.tabs.len())
+            .map(|offset| shorten(&self.tabs[(self.active + offset) % self.tabs.len()].label))
+            .take(2)
+            .collect::<Vec<_>>();
+        if !next.is_empty() {
+            title.push_str(" | next: ");
+            title.push_str(&next.join(", "));
+        }
+        title
+    }
+
+    /// `[1] a | [2*] b | [3] c` for the stderr list on open/close/switch.
+    pub fn list(&self) -> String {
+        self.tabs
+            .iter()
+            .enumerate()
+            .map(|(i, tab)| {
+                format!(
+                    "[{}{}] {}",
+                    i + 1,
+                    if i == self.active { "*" } else { "" },
+                    shorten(&tab.label)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+}
+
+/// Titles are URLs when a page has no `<title>`, so cap what goes into the window bar and list.
+fn shorten(label: &str) -> String {
+    label.chars().take(24).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tabs(labels: &[&str], active: usize) -> Tabs<()> {
+        let mut tabs = Tabs::new(Navigator::new(PathBuf::from("/")), labels[0].to_owned());
+        for label in &labels[1..] {
+            tabs.open(Navigator::new(PathBuf::from("/")), (), (*label).to_owned());
+        }
+        for i in 1..=active {
+            tabs.switch(i, |doc| doc);
+        }
+        tabs
+    }
+
+    #[test]
+    fn title_lists_the_current_and_next_two_tabs() {
+        let tabs = tabs(&["A", "Current", "C", "D"], 1);
+        assert_eq!(tabs.title(), "[2/4] Current - meow | next: C, D");
+    }
+
+    #[test]
+    fn title_wraps_around_to_the_first_tabs() {
+        let tabs = tabs(&["A", "B", "C", "D"], 3);
+        assert_eq!(tabs.title(), "[4/4] D - meow | next: A, B");
+    }
+
+    #[test]
+    fn title_shows_only_one_next_tab_when_there_is_one() {
+        let tabs = tabs(&["A", "B"], 0);
+        assert_eq!(tabs.title(), "[1/2] A - meow | next: B");
+    }
+
+    #[test]
+    fn title_with_one_tab_has_no_next_suffix() {
+        let tabs = tabs(&["Only"], 0);
+        assert_eq!(tabs.title(), "[1/1] Only - meow");
+    }
+
+    #[test]
+    fn long_titles_are_cut_to_24_characters() {
+        let long = "x".repeat(40);
+        let tabs = tabs(&[&long, "B"], 0);
+        assert_eq!(
+            tabs.title(),
+            format!("[1/2] {} - meow | next: B", "x".repeat(24))
+        );
+        assert_eq!(tabs.list(), format!("[1*] {} | [2] B", "x".repeat(24)));
+    }
+
+    #[test]
+    fn list_marks_the_active_tab() {
+        let tabs = tabs(&["A", "B", "C"], 1);
+        assert_eq!(tabs.list(), "[1] A | [2*] B | [3] C");
     }
 }
 
