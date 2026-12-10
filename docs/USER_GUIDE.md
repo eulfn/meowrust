@@ -1,135 +1,267 @@
 # meowrust user guide (alpha)
 
-meowrust is a small web browser in Rust built on the Blitz engine. This guide covers what you can do with it
-today. Everything here was checked against the code (`crates/meow-shell/src/main.rs`, `nav.rs`, `interact.rs`,
-`crates/meow-nav`) and `docs/KNOWN_ISSUES.md`; a window could not be driven by hand while writing it, so the
-behaviour of real key presses and clicks comes from reading that code, not from watching it run.
+meowrust is a web browser: a window that loads a page over `https`, or a file from your disk, and lets you
+click links, use tabs, fill in forms and run a page's JavaScript. It is an early version — an *alpha* — so
+expect pages that look wrong and features that are missing; the last section lists what does not work.
 
-## Build and run
+This guide is written for someone who is not a programmer. You need to type two commands once to build the
+browser; after that it is one command to start it.
 
-You need a recent stable Rust (the project is built with 1.99.0, edition 2024), a C toolchain, `pkg-config`, and
-the fontconfig and freetype development libraries. On NixOS:
-`nix-shell -p cargo rustc gcc pkg-config fontconfig freetype`.
+Everything here was checked against the code in this repository (`crates/meow-shell/src/main.rs`, `nav.rs`,
+`interact.rs`, `store.rs`, `crates/meow-nav`, `crates/meow-net`) and against `docs/KNOWN_ISSUES.md`, on
+2026-12-11. Where the code and an older document disagreed, the code won.
+
+## Build it (once)
+
+You need Linux with a graphical desktop (Wayland or X11) and a graphics card with a driver the renderer can
+use — Vulkan or OpenGL through wgpu; the project is developed and tested on Intel integrated graphics. Only
+to *build* it you also need a Rust toolchain.
+
+1. Install Rust, if you do not have it: follow https://rustup.rs (one command, then close and reopen your
+   terminal). The project is built with the stable toolchain, version 1.99.0, edition 2024.
+2. Install the build tools your distribution needs. On Debian/Ubuntu:
+
+   ```sh
+   sudo apt install build-essential pkg-config libfontconfig-dev libfreetype-dev
+   ```
+
+   On NixOS: `nix-shell -p cargo rustc gcc pkg-config fontconfig freetype`.
+3. In the folder you downloaded the project into, run:
+
+   ```sh
+   cargo build --release
+   ```
+
+   The first build downloads and compiles a lot (the rendering engine, the layout engine, the JavaScript
+   engine); on a laptop it takes tens of minutes. Later builds are seconds.
+
+The result is one program: `./target/release/meow-shell`.
+
+## Start it
 
 ```sh
-cargo build --release --workspace
-./target/release/meow-shell <page>            # the browser window
-./target/release/meow dump <page>             # no window: print the parsed tree and the title
+./target/release/meow-shell                  # opens the start page
+./target/release/meow-shell example.com      # or any address or file
+./target/release/meow-shell ~/notes/page.html
 ```
 
-`<page>` is an `http://` or `https://` URL, or a path to a local HTML file. The window needs a display and a
-graphics adapter that wgpu can use (Vulkan or similar). With none, `meow-shell` prints
-`meow-shell: no usable wgpu adapter ...` and exits with status 1 instead of opening a window.
+- With no address it shows a small **start page**: a search box and your most recent bookmarks. It also
+  reopens the tabs of your last run (up to 16 of them, http/https pages only).
+- An address can be a full URL (`https://example.com/`), a bare host name (`example.com`), `localhost` or an
+  IP address, or a path to a file on your disk.
+- If the window cannot open — no display server, or no usable graphics adapter — the program prints one
+  line starting `meow-shell:` that says why, and exits with status 1. It does not hang and it does not
+  leave a half-open window.
 
-Exit codes of both programs: `0` ok, `1` the page could not be read (for `meow-shell`, also: the window cannot
-start), `2` wrong usage. `meow-shell <page> --frames N` draws N frames and exits; it exists for tests.
+There is one extra option, for scripts and tests: `--frames N` draws N frames and then exits, printing
+`rendered N frames` and the graphics adapter it used — that is how the project's own headless check
+(`scripts/headless_window.sh`) proves the window works without a screen. You will not need it as a user.
+
+Exit status: `0` means it ran, `1` means the page could not be read or the window could not start, `2` means
+the command line was wrong (for example a misspelled option).
+
+## The window
+
+There is one window, no menus and no toolbar. What a browser usually draws in two places is drawn in the
+window title:
+
+- **The address is the title.** With nothing being typed the title says `[active/total] Page title - meow`,
+  for example `[2/3] Rust (programming language) - meow`.
+- **While a page loads** the title says `Loading <address> …`; you can keep using the window, and **Esc**
+  stops the load and leaves you on the page you were on.
+- **While you type an address** the title is the address editor: `Go to: example.com_  (Enter loads, Esc
+  cancels)`. A match from your history or bookmarks is shown beside it with an arrow: `Go to: exam_  →
+  https://example.com/one  — Example One`.
+- **While you search the page** the title shows the search and its result: `find: rust (2/17)`.
+
+Tabs have no visible strip; the `[active/total]` at the start of the title is the only permanent sign that
+there is more than one, and every tab change prints a `tabs:` line to the terminal you started the browser
+from (`[1*] Hacker News  [2] Rust` — the star is the tab you are looking at).
 
 ## Keyboard
 
-Shortcuts the browser itself handles:
+### While typing an address
 
 | Keys | What it does |
 |---|---|
-| Ctrl+L | Start typing an address (the current URL is pre-selected, so typing replaces it) |
-| Enter | Load the address you typed |
-| Esc | Cancel typing an address |
-| Backspace or Delete | Delete in the address (it deletes from the end) |
-| Ctrl+A | Select the whole typed address |
-| Alt+Left / Alt+Right | Back / forward |
-| Alt+Home | Go to the page the browser opened with |
-| Ctrl+= / Ctrl+- | Zoom the page in / out, 10% a step (25% to 500%) |
-| Ctrl+0 | Zoom back to 100% |
+| Ctrl+L | Start typing an address; the current address is selected, so your first keystroke replaces it |
+| Enter | Load what is in the address (or the match shown beside it — see "Finishing an address") |
+| ↓ | Accept the match shown in the title, so that Enter loads it |
+| Esc | Stop typing and go back to the page |
+| Backspace or Delete | Delete the last character |
+| Ctrl+A | Select the whole address |
+| printable keys | Type |
+
+There is no mouse focus, no cursor movement inside the address, and no paste: `Ctrl+V` does nothing. If you
+want to visit an address you copied, type it.
+
+### On a page
+
+| Keys | What it does |
+|---|---|
+| Alt+Left / Alt+Right | Back / forward in this tab |
+| Alt+Home | The page the browser opened with |
 | Ctrl+R or F5 | Reload |
-| Ctrl+T | New tab, then type its address |
-| Ctrl+W | Close the tab (closing the last tab quits) |
-| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
-| Ctrl+1 ... Ctrl+9 | Go to tab 1 ... 9 |
+| Ctrl+= / Ctrl+- | Zoom in / out, 10% a step, from 25% to 500%; zoom belongs to the tab |
+| Ctrl+0 | Zoom back to 100% |
+| Ctrl+F | Search the page (see below) |
+| Ctrl+A | Select all of the page's text |
+| Ctrl+D | Bookmark the page |
+| Ctrl+B | Show the bookmarks page |
+| Ctrl+H | Show the history page |
+| Ctrl+Shift+D | Switch the colour scheme (dark/light) for the rest of the run |
+| Ctrl+Shift+S | Save a screenshot of the window to `~/Pictures/meowrust-<time>.png` |
+| Tab / Shift+Tab | Move to the next / previous link or form field on the page |
+| Enter, Space | Activate the focused link or button |
+| Esc | Stop the page loading; leave find mode |
 
-Scrolling keys (they go to the page instead when a text field on the page has focus):
+### Scrolling
+
+These go to the page unless a text box on the page has the keyboard focus.
 
 | Keys | What it does |
 |---|---|
-| Up / Down | Scroll 40 px |
-| Page Up / Page Down | Scroll 90% of the window height |
+| Up / Down | Scroll one line (40 px) |
+| Page Up / Page Down | Scroll 90% of the window |
 | Space / Shift+Space | Page down / page up |
 | Home / End | Top / bottom of the page |
 
-While you are typing an address, only the address keys above work; the tab shortcuts are ignored until you
-press Enter or Esc. Pasting into the address is not supported.
+There is no zoom with the mouse wheel; scrolling with the wheel is the window library's.
 
-The address you type is shown in the window title (`Go to: ...`), not in a box. With no address being typed the
-title reads `[tab/tabs] page title - meow`.
+### Searching in a page (Ctrl+F)
 
-Note for small keyboards: back and forward are Alt+Left / Alt+Right (and the mouse's side buttons); the start
-page is Alt+Home, and scrolling is only the keys in the second table (Space and Shift+Space work without
-arrow, Page or Home/End keys). Reload also has Ctrl+R. There are no other alternative bindings yet.
+Ctrl+F turns the title into `Find: [_]  (Enter finds, Esc leaves)`. Type the text and press Enter: the page
+scrolls to the next match at or below the top of the window, wrapping to the first one, and the title shows
+`find: <text> (<n>/<total>)`. Press Enter again for the next match. Esc leaves.
+
+The search ignores case and skips text in scripts, styles and the page head. Matches are not highlighted —
+the page only scrolls.
+
+### Tabs
+
+| Keys | What it does |
+|---|---|
+| Ctrl+T | New tab (the start page), and type its address |
+| Ctrl+W | Close the tab; closing the last one quits |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+| Ctrl+1 … Ctrl+9 | Go to tab 1 … 9 |
+
+Middle-click or Ctrl+click a link to open it in a tab behind the current one (see below).
 
 ## Mouse
 
-- Left click a link: open it in the current tab.
-- Middle click, or Ctrl+left click, a link: open it in a new tab behind the current one.
-- Back and forward side buttons (the mouse's buttons 4 and 5, if it has them): back and forward.
-- Wheel: scrolls the page (handled by the window library).
-- Click a text box on a page and type into it.
+- **Left click a link**: open it in this tab.
+- **Middle click, or Ctrl+left click, a link**: open it in a new tab behind this one.
+- **The mouse's back and forward side buttons** (buttons 4 and 5): back and forward.
+- **Wheel**: scroll the page.
+- **Click a text box on a page and type**: works, and Enter in it submits the form.
+- **Click a certificate or error page's links**: they are ordinary links (see "When a page will not load").
 
-## What you can type as an address
+## Typing an address
 
-- `https://example.com/` or `http://...`: used as is.
-- `example.com`: becomes `https://example.com/`. `localhost` and IP addresses become `http://...` instead.
-- A path to a file that exists (relative to where you started the browser) or `file:///...`: opens the file.
-- Anything else is an error page. There is no search; the address bar never turns text into a web search.
+What happens to what you type, in this order:
 
-A link on a web page may open `http`/`https` pages. A link to a `file://` page works only from a page that is
-itself a local file; other link types (such as `javascript:`) are refused with a message.
+- `http://…`, `https://…` and `file:///…` are used as they are. `about:blank` gives a blank page.
+- A path that exists on your disk — `notes.html`, `/home/you/page.html` — opens that file.
+- If what you typed has a space in it, an `@` in it, or a colon before a scheme-like word (`mailto:…`), it
+  becomes a **web search**: `https://html.duckduckgo.com/html/?q=<your text>`.
+- Otherwise it is treated as a host: `example.com` becomes `https://example.com/`, `localhost` and IP
+  addresses become `http://…` (local servers rarely have certificates), and a single word with no dot —
+  `rust` — becomes a web search.
+- A scheme it does not know, like `ftp://host/`, is an error page.
 
-When a page cannot be loaded you get a "Cannot load this page" page that names the address and says why
-(server not found, could not connect, timed out, HTTP status, too large, file unreadable, bad address). A
-failed load is not added to history, so Alt+Left still returns to the previous page.
+### Finishing an address: the match in the title
 
-## What works
+While you type, the browser looks in your history and bookmarks and shows the best match beside the
+address. **Enter does not always load it**, and this is deliberate: page titles and page addresses are
+chosen by the page, so a hostile page must not be able to make Enter take you somewhere you did not type.
 
-- HTML and CSS rendering through Blitz (box model, flexbox, floats, margin collapsing, positioning, overflow).
-- External stylesheets and images load for web pages and for local files (web fonts from `@font-face` go
-  through the same loader but have not been checked by hand). Images: **PNG only**.
-- History: back, forward, reload. Several tabs, each with its own history.
-- Page zoom with Ctrl+= / Ctrl+- / Ctrl+0. It belongs to the tab: switching tabs and loading a page in
-  the same tab keep it.
-- Text boxes, and forms submitted with GET or POST (on `http`/`https` pages). A POST sends the fields the way the
-  form's `enctype` says (`application/x-www-form-urlencoded`, or `multipart/form-data` for text fields), with the
-  site's cookies, and the page that answers becomes the new page. Going back, forward or reloading onto that page
-  shows a "This page was the result of a form submit" notice instead of sending the form again.
-- JavaScript (an embedded QuickJS): inline and external classic scripts, DOM lookups and edits, events
-  (`click`, `keydown`, `input`, `submit`, `DOMContentLoaded`, `load`, ...), `setTimeout`/`setInterval`/
-  `requestAnimationFrame`. A script is stopped after 2 seconds and a page's script memory is capped at 64 MiB.
-- Broken HTML, odd encodings, hostile CSS and very large pages are covered by the project's bad-page tests
-  (`cargo test -p meow-corpus`) and do not crash it, with the exception below.
+- Enter loads the match only when it is a **prefix of what you typed** — of its address or of its host name
+  (`exam` matches `https://example.test/…`) — **and** the browser learned that address from you: you typed
+  it before, or you bookmarked it.
+- Any other match (a title match, a match in the middle of an address) is shown with `(↓ accepts, Esc
+  cancels)`. Press **↓** to accept it; Enter then loads it. Any further typing cancels the acceptance.
+- If you press Enter on a match you did not accept, you go exactly to what you typed.
+
+## What the browser does with pages
+
+- **HTML and CSS** are rendered by Blitz: the box model, flexbox, floats, margins, absolute positioning and
+  overflow all work. It is not pixel-perfect like Chrome or Firefox; expect layouts to differ.
+- **Images**: PNG is displayed. JPEG, GIF and WebP are recognised as images but not decoded, so they show as
+  nothing (the build enables only the PNG decoder).
+- **Text and other files.** A response that says it is text (`text/plain`, a `.txt`, a stylesheet) is shown as
+  text in a monospaced view. Anything else that is neither HTML, XHTML nor an image — JSON, XML, PDF — is
+  shown as text too, so a PDF or a JSON reply appears as its raw content rather than as a document or a page.
+  A response with *no* content type falls back to the file name: images and `.txt`/`.md` by extension, and
+  everything else is parsed as HTML.
+- **JavaScript** is an embedded QuickJS engine: inline and external scripts run in document order before
+  the first paint, with a working DOM subset, events, timers, `fetch` (same origin only), `localStorage` and
+  `sessionStorage` (per site, capped), `URL`, `URLSearchParams`, `matchMedia` and `navigator`. A script is
+  cut off after 2 seconds and a page's script memory is capped at 64 MiB.
+- **Forms** work on `http` and `https` pages, with GET and POST. After a form has been submitted, Back,
+  Forward and Reload show "This page was the result of a form submit" instead of sending it again.
+- **Cookies** are kept per site, for the run: logging in works, and a site's cookies are sent back to that
+  site only. Nothing is written to disk, so closing the browser logs you out.
+- **Downloads**: clicking a link that leads to a file (a PDF, an archive) saves it in `~/Downloads` and
+  shows a "Downloaded" page naming the file. A file a *page* starts by itself is never saved: the page names
+  it and offers a link for you to click. Downloaded files are not recorded in history.
+- **History, bookmarks and the session**: every page you successfully load goes into history (the last 500
+  are shown by Ctrl+H), Ctrl+D bookmarks the page, and the tabs you have open are saved so a launch with no
+  address reopens them. All of it lives in `~/.local/share/meowrust` (`history.tsv`, `bookmarks.tsv`,
+  `session`) and is plain text.
+- **The page cache** is in memory and lasts for the run, per site.
+- **The colour scheme**: the desktop's dark/light setting is read at startup and pages that ask for
+  `prefers-color-scheme` get it. Ctrl+Shift+D flips it.
+- **Very deep markup** — more than 8 192 nested elements — is refused before it is rendered, with a page
+  that says so. A *script* that builds a deep page can still overflow the stack and close the window (see
+  below).
+
+### When a page will not load
+
+You get a page that names the address and the reason: server not found, could not connect, timed out, an
+HTTP error status, too large, file unreadable, bad address. A failed load is not added to history, so
+Alt+Left still takes you back to where you were.
+
+If the reason is a **certificate** the site cannot prove is its own (expired, self-signed, wrong name), the
+page also offers **Continue anyway** and **Go back**. "Continue anyway" accepts *that host's* certificate
+for the rest of the run and loads the page; nothing is saved, so the next start forgets it.
 
 ## What does not work yet
 
-From `docs/KNOWN_ISSUES.md`:
+These are real gaps, not bugs in a setting. They come from `docs/KNOWN_ISSUES.md`, corrected against the
+code where that document was out of date.
 
-- **Very deep nesting crashes the browser.** About 450 nested block elements (or thousands of nested inline
-  ones) overflow the stack and close the program. Measured in a debug build.
-- Forms on a `file://` page do nothing, forms that ask for PUT/DELETE are dropped, and a file input is not uploaded.
-- `target="_blank"` is ignored: every link opens in the same tab.
-- The address bar is the window title: no mouse focus, cursor movement, paste or selection.
-- Loading is done on the window's own thread, so a slow server freezes the window for up to 30 seconds.
-- No visible tab strip; background tabs load synchronously.
-- JavaScript has no `fetch`/XHR, `localStorage`, modules, `history`, `window.open`, or `getComputedStyle`;
-  see the long entry in `docs/KNOWN_ISSUES.md` for the exact list.
-- Images other than PNG show as nothing.
-- No bookmarks, downloads, history page, settings, or cookies/login handling that you can rely on.
+- **No visible tab strip.** Tabs exist and the title counts them, but you cannot click a tab.
+- **The address bar is a title-bar mode**, not a drawn field: no mouse focus, no cursor movement, no
+  selection with the mouse, no paste.
+- **`target="_blank"` is ignored**: a link that asks for a new window opens in the current tab. Middle-click
+  or Ctrl+click is the way to open a link in a background tab.
+- **Images other than PNG are not decoded** (JPEG, GIF, WebP show as nothing).
+- **No PDF viewer and no JSON viewer**: both are shown as plain text. A response with no content type at
+  all and an unrecognised file name is still parsed as HTML.
+- **A script-built deep page can still crash the window.** Markup past 8 192 levels is refused, but a page
+  whose script builds thousands of nested elements can overflow the stack.
+- **Forms**: a form on a `file://` page does nothing, a form that asks for PUT or DELETE is dropped, and a
+  file input is not uploaded.
+- **JavaScript is a subset**: no modules, no XHR, no `history`, no `window.open`, no `getComputedStyle`, no
+  text selection API, no capture-phase listeners, no mouse-move/scroll/resize events. `fetch` works only for
+  the page's own site. Scripts a script adds are not run.
+- **No printing, no "view source", no find highlight**, no download manager or progress display, and no
+  settings: every choice is a key press for the current run.
+- **Not every page looks right.** Layout, fonts and CSS support come from Blitz and are younger than the
+  browsers you are used to; `docs/findings/013-compat-survey-rerun.md` is the project's own count: on one
+  day, 24 of 25 real pages drew, and 11 script errors were left across 6 of them.
 
 ## Reporting a bug
 
-Open an issue on the project's repository (https://github.com/eulfn/meowrust). If issues are not enabled
-there, send the same details to whoever gave you the build. Please include:
+Open an issue at https://github.com/eulfn/meowrust. If issues are not enabled, send the same details to
+whoever gave you the build. Please include:
 
-1. The exact command, and the address or file you opened. For a page that crashes or looks wrong, the smallest
-   HTML you can reduce it to is the most useful thing you can attach.
-2. Everything the program printed to the terminal. `meow-shell` prints one `meow-shell: ...` line on a failure
-   and exits with status 1; JavaScript errors are printed as `meow-js: ...`.
-3. Whether `./target/release/meow dump <page>` also fails. If it does, the problem is in loading or parsing
-   rather than in the window.
-4. The commit you built (`git rev-parse --short HEAD`), your operating system, and your graphics adapter if
+1. The exact command you ran and the address or file you opened. For a page that crashes or looks wrong,
+   the smallest HTML you can reduce it to is the most useful thing to attach.
+2. Everything the program printed in the terminal. A failure is one `meow-shell: …` line; JavaScript errors
+   are printed as `meow-js: …` lines and the page still draws.
+3. Whether `./target/release/meow dump <address>` also fails. If it does, the problem is in downloading or
+   parsing rather than in the window.
+4. The commit you built (`git rev-parse --short HEAD`), your Linux distribution, and your graphics adapter if
    the window did not open.

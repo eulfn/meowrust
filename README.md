@@ -1,25 +1,42 @@
 # meowrust
 
-A web browser in Rust, built on existing engine crates (Blitz for layout and painting, html5ever, QuickJS for
-scripts) rather than new engine code. It has a window, links, history, tabs, simple forms and basic JavaScript;
-`meow dump` prints a page's parsed tree without a window.
+A web browser in Rust, built on existing engine crates (Blitz for style, layout and painting, html5ever for
+parsing, QuickJS for scripts) rather than new engine code. It opens a window, loads `http(s)` addresses and
+local files, and has the things a browser needs to be usable: tabs, back/forward/reload, page find, page
+zoom, bookmarks, a history page, downloads, forms, cookies per site, a certificate page you can overrule, and
+a working subset of JavaScript. `meow dump` prints a page's parsed tree without a window.
 
-**Using it: [docs/USER_GUIDE.md](docs/USER_GUIDE.md)** (build, keyboard shortcuts, what works, what does not, how
-to report a bug).
+It is an alpha: functionality and performance first, visual polish not a goal. Expect pages that look wrong
+and features that are missing.
 
-**Where it stands: [docs/ALPHA.md](docs/ALPHA.md)** (what alpha means, the feature checklist with the test behind each
-line, and what is left before an alpha 1 tag).
+**Using it — build, start, every shortcut, what does not work: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).**
+It is written for someone who is not a programmer.
 
-Functionality and performance first; visual polish is not a goal. The roadmap is docs/MILESTONES.md and the open
-problems are in docs/KNOWN_ISSUES.md.
+**Where it stands: [docs/ALPHA.md](docs/ALPHA.md)** — what alpha means, the feature checklist with the test
+behind each line, and what is left before an alpha 1 tag. Open problems are in
+[docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md); the roadmap is [docs/MILESTONES.md](docs/MILESTONES.md).
+
+## Start the browser
+
+```sh
+cargo build --release                 # once; the first build takes a while
+./target/release/meow-shell           # the start page, and the tabs of your last run
+./target/release/meow-shell example.com
+./target/release/meow-shell ~/notes/page.html
+```
+
+The window needs a display server (Wayland or X11) and a graphics adapter wgpu can use. With neither, the
+program prints one `meow-shell: …` line saying why and exits 1. The address bar is the window title: Ctrl+L,
+type, Enter. The full keyboard list is in the user guide.
 
 ## Build, test, run
 
 ```sh
 cargo build --workspace
 scripts/gate.sh                    # the definition of done: fmt, clippy -D warnings, tests
-scripts/gate.sh -p meow-cli        # the same, one crate
+scripts/gate.sh -p meow-shell      # the same, one crate
 scripts/gate.sh --perf             # adds the bench and the regression check
+bash scripts/headless_window.sh    # proves the window renders with no screen: starts its own weston
 ```
 
 `cargo run -q -p meow-cli -- dump <url|file>` prints the tree of a local file or an http(s) URL. Exit codes:
@@ -48,7 +65,7 @@ title: Example Domain
 ## Bench
 
 ```sh
-$ scripts/bench.sh
+$ scripts/bench.sh             # an example run; every number varies with the machine and its load
 stage=load page=small wall_ms=0.95 peak_kib=11816 runs=5
 stage=load page=medium wall_ms=0.91 peak_kib=12116 runs=5
 stage=load page=large wall_ms=1.38 peak_kib=12012 runs=5
@@ -60,26 +77,41 @@ $ scripts/bench.sh --save     # record bench/baseline.json
 ```
 
 `load` is `meow-net` alone, reading the page file (no network); `parse` is the whole `meow dump` over a 1 MiB
-page. `wall_ms` is the minimum of four runs after a warm-up, `peak_kib` the peak RSS. Read docs/WORKFLOW_LOG.md before trusting the comparison:
-wall clock on this laptop swings 1.2–1.9× between runs, so the 10 % rule can fire on noise.
+page. `wall_ms` is the minimum of four runs after a warm-up, `peak_kib` the peak RSS. Read
+docs/WORKFLOW_LOG.md before trusting the comparison: wall clock on this laptop swings 1.2–1.9× between runs,
+so the 10 % rule can fire on noise.
 
 ## Layout
 
 ```
-crates/meow-net   fetch a URL or read a local file, return bytes; no HTML, no stdout
-crates/meow-cli   the `meow` binary: argv, html5ever parse, tree print, title
-scripts/          gate.sh, bench.sh, release.sh, perf_compare.py, gen_pages.py, tests/workflow_selftest.sh
-bench/            pages/{small,medium,large}.html fixtures, baseline.json
-docs/             requirements, architecture, decisions, milestones, progress, findings, workflow log
-ref/              reference source clones, gitignored, never inside src/
+crates/meow-net          fetch a URL or read a local file, decode it to text, cookies, the HTTP cache,
+                         the public suffix list; no HTML, no stdout
+crates/meow-nav          URLs and the address parser, history, view kinds (page/text/image), the
+                         one-renderer error and certificate pages, the download decision
+crates/meow-shell        the window: Blitz + anyrender_vello on winit/wgpu, tabs, the address entry,
+                         find, zoom, the colour scheme, the session, the bookmarks and history store
+crates/meow-js           QuickJS behind the page: the DOM bindings, the prelude, timers, fetch,
+                         storage, the script budget
+crates/meow-cli          the `meow` binary: argv, html5ever parse, tree print, title
+crates/meow-corpus       the bad-page corpus and its tests
+crates/meow-conformance  the html5lib tree-construction and tokenizer suites
+crates/meow-css-smoke    a CSS smoke test over the style path
+scripts/                 gate.sh, bench.sh, headless_window.sh, compat_survey.sh, release.sh,
+                         perf_compare.py, gen_pages.py, tests/workflow_selftest.sh
+bench/                   pages/{small,medium,large}.html fixtures, baseline.json
+docs/                    requirements, architecture, decisions, milestones, findings, known issues
+ref/                     reference source clones, gitignored, never inside src/
 ```
 
 ## Docs
 
-- docs/REQUIREMENTS.md — the contract, R1–R22.
+- docs/USER_GUIDE.md — build, start, every shortcut, what works, what does not.
+- docs/REQUIREMENTS.md — the contract, R1–R33.
 - docs/INSTALL.md — installing a release tarball for one user, without root.
-- docs/ARCHITECTURE.md — the two crates, the data flow, the failure modes.
-- docs/DECISIONS.md — why ureq, why html5ever, why the gate works the way it does.
+- docs/ARCHITECTURE.md — the crates, the data flow, the failure modes.
+- docs/DECISIONS.md — why each engine, and why the gate works the way it does.
+- docs/KNOWN_ISSUES.md — the open defects, with what a user sees and what a fix would touch.
+- docs/findings/ — measurements on real pages and on the engines (F001–F014).
 - docs/WORKFLOW_LOG.md — what the pilot cost and what it got wrong.
 - docs/ALPHA.md — alpha exit criteria, feature status with tests, what is left before a tag.
 - AGENTS.md — conventions and the working agreement for anyone (or anything) changing code here.
