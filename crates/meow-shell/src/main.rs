@@ -18,6 +18,7 @@ use meow_shell::interact::{LinkNav, apply_scroll, hovered_link, page_wants_keys,
 use meow_shell::nav::{Action, Navigator, Page, Tabs, UrlEntry, key_action};
 use meow_shell::page::PageDoc;
 use meow_shell::{BLANK_PAGE, EarlyRedraw, build_document, build_page, page_label};
+use url::Url;
 use winit::application::ApplicationHandler;
 use winit::event::{ButtonSource, ElementState, MouseButton, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -285,9 +286,8 @@ impl Shell {
     }
 
     /// Load `url` into a new tab behind the active one.
-    fn open_background(&mut self, url: &str) {
-        let mut nav = self.tabs.tab().nav.sibling();
-        let page = nav.enter(url);
+    fn open_background(&mut self, url: Url) {
+        let (nav, page) = self.tabs.tab().nav.open_link(url);
         let doc = self.make_doc(&page);
         let label = page_label(&doc, &page.url);
         self.tabs.open(nav, Box::new(doc), label);
@@ -516,7 +516,7 @@ impl ApplicationHandler for Shell {
                     .get(&window_id)
                     .and_then(|v| hovered_link(&v.doc.inner()))
                 {
-                    self.open_background(url.as_str());
+                    self.open_background(url);
                     self.swallow_release = true;
                     self.refresh_title(window_id);
                     return;
