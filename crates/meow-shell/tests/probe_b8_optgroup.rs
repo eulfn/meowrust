@@ -7,7 +7,10 @@ use meow_shell::depth::{MAX_DEPTH, scan};
 fn siblings_the_parser_nests_still_count_as_depth() {
     for (label, html) in [
         ("optgroup outside select", "<optgroup>".repeat(9_000)),
-        ("option in svg", format!("<svg>{}", "<option>".repeat(9_000))),
+        (
+            "option in svg",
+            format!("<svg>{}", "<option>".repeat(9_000)),
+        ),
         (
             "optgroup in math",
             format!("<math>{}", "<optgroup>".repeat(9_000)),
