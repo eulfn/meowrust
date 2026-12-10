@@ -219,7 +219,7 @@ fn activating_a_focused_submit_button_sends_the_whole_form() {
 }
 
 /// A click on a `<label>` is the click on the control it stands for, so the form that control belongs
-/// to is the one whose fields are sent (R7/D82). The label here sits in form A and names a submit
+/// to is the one whose fields are sent (R7). The label here sits in form A and names a submit
 /// button in form B: before the fix the snapshot took the label's own form owner and posted A's field
 /// to B's action.
 #[test]
@@ -244,7 +244,7 @@ fn a_label_click_submits_the_form_its_control_belongs_to() {
 }
 
 /// A control that names the form with `form=` is sent even from outside it, in tree order, and a
-/// control that belongs to no form is not (R7/D82). The outsider here comes first in the document, so
+/// control that belongs to no form is not (R7). The outsider here comes first in the document, so
 /// this also pins the ordering the `form=` pass has to restore.
 #[test]
 fn a_control_that_names_the_form_from_outside_is_sent_in_tree_order() {
@@ -259,4 +259,21 @@ fn a_control_that_names_the_form_from_outside_is_sent_in_tree_order() {
     click(&mut doc, "[type=submit]");
     let request = links.take_last().expect("the form submitted");
     assert_eq!(post_body(&request), "early=1&inside=2&go=g");
+}
+
+/// A control inside the form that also names it with `form=` is sent once, not twice (R7): the form's
+/// own walk and the `form=` pass both reach it, and the snapshot drops the duplicate after the sort
+/// instead of paying an ancestor walk per control to prevent it.
+#[test]
+fn a_control_that_names_its_own_form_is_sent_once() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>Inside</title><body>\
+         <form id=\"f\" action=\"http://example.test/f\" method=\"post\">\
+         <input form=\"f\" name=\"a\" value=\"1\">\
+         <input name=\"b\" value=\"2\">\
+         <input type=\"submit\" name=\"go\" value=\"g\"></form></body>",
+    );
+    click(&mut doc, "[type=submit]");
+    let request = links.take_last().expect("the form submitted");
+    assert_eq!(post_body(&request), "a=1&b=2&go=g");
 }

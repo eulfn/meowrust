@@ -23,6 +23,10 @@ pub const START_BOOKMARKS: usize = 8;
 
 const BOOKMARKS_FILE: &str = "bookmarks.tsv";
 const HISTORY_FILE: &str = "history.tsv";
+/// The history file's ceiling (T7, batch 6): the address bar reads and parses it on every keystroke, and
+/// a page can add a record per navigation (script and refresh chains), so past this the oldest records
+/// are dropped and the file rewritten. Half a megabyte is about [`HISTORY_LIMIT`] records.
+const HISTORY_MAX_BYTES: u64 = 512 << 10;
 
 /// `$XDG_DATA_HOME` (or `~/.local/share` when unset), as the XDG spec defines it.
 pub fn data_home() -> PathBuf {
@@ -108,12 +112,40 @@ impl Store {
     /// shell made for it (a restored tab): shown as a completion, never loaded by Enter alone (T4).
     pub fn record_visit(&self, url: &str, title: &str) {
         self.append(HISTORY_FILE, url, title, false);
+        self.trim_history();
     }
 
     /// An address the user typed into the entry and submitted: the one kind of history record Enter
     /// may complete to (T4).
     pub fn record_typed(&self, url: &str, title: &str) {
         self.append(HISTORY_FILE, url, title, true);
+        self.trim_history();
+    }
+
+    /// Keep the history file under [`HISTORY_MAX_BYTES`] (T7): past it only the newest
+    /// [`HISTORY_LIMIT`] records are kept. Written beside the file and renamed over it, so a crash
+    /// leaves either the old file or the new one — never half a line.
+    fn trim_history(&self) {
+        let path = self.dir.join(HISTORY_FILE);
+        let Ok(len) = fs::metadata(&path).map(|meta| meta.len()) else {
+            return;
+        };
+        if len <= HISTORY_MAX_BYTES {
+            return;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            return;
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        let keep = lines.len().saturating_sub(HISTORY_LIMIT);
+        let mut body = String::with_capacity(text.len().min(HISTORY_MAX_BYTES as usize));
+        for line in &lines[keep..] {
+            let _ = writeln!(body, "{line}");
+        }
+        let tmp = self.dir.join("history.tsv.tmp");
+        if fs::write(&tmp, body).is_ok() {
+            let _ = fs::rename(&tmp, &path);
+        }
     }
 
     /// All records of `file`, oldest first; malformed lines are skipped.
@@ -154,7 +186,7 @@ impl Store {
         all[start..].iter().rev().cloned().collect()
     }
 
-    /// The best completion for what has been typed (`D84`): history and bookmarks, ranked by where the
+    /// The best completion for what has been typed (T4): history and bookmarks, ranked by where the
     /// text matches — a URL that starts with it, then a title that does, then either containing it —
     /// and within a rank a bookmark before a visit-record and the newer record before the older.
     ///

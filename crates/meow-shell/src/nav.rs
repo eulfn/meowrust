@@ -45,7 +45,7 @@ fn load_http(
         let name = download::file_name(loaded.content_disposition.as_deref(), &final_parsed);
         // S11: a navigation the user did not start does not write a file. The page names what the
         // response is and offers the link, and a click on that link is the user's own navigation.
-        // It is not a history entry either (B2/D74): recorded under the attachment's URL, Back,
+        // It is not a history entry either (B2): recorded under the attachment's URL, Back,
         // Forward and Reload would fetch the attachment again with `Download::Allow` and save it.
         if download == Download::Refuse {
             return Ok((
@@ -91,7 +91,7 @@ fn page_html(url: &Url, loaded: &meow_net::Loaded) -> String {
 /// a number we format here, so nothing from the response is interpolated into markup unescaped.
 ///
 /// Only a whole element is rewritten: `<title` in a comment or script, or one whose `>` never
-/// comes, leaves the body untouched and the status goes into a title of its own (N1/D72).
+/// comes, leaves the body untouched and the status goes into a title of its own (N1).
 pub fn status_title(html: &str, status: u16) -> String {
     let prefix = format!("HTTP {status} ");
     let lower = html.to_ascii_lowercase();
@@ -296,7 +296,7 @@ impl Navigator {
         self.history.current()
     }
 
-    /// The URL to reopen after a restart or a crash (D84): the current page only when it was reached
+    /// The URL to reopen after a restart or a crash (T3): the current page only when it was reached
     /// by GET and is an `http`/`https` URL. A form POST's result must not be reopened by a cold GET
     /// (it would show the request without the form), and a local file would put a path in the session
     /// file and re-read local contents, so both are `None`.
@@ -351,7 +351,7 @@ impl Navigator {
     }
 
     /// A `<meta http-equiv="refresh">` that has come due. The page asked for it, not the user, so
-    /// what it lands on may not be saved (S11/B2/D74) — the bypass was `<meta http-equiv=refresh
+    /// what it lands on may not be saved (S11/B2) — the bypass was `<meta http-equiv=refresh
     /// content="0;url=/run.desktop">` writing a file with no click. Every other rule is a link's.
     pub fn follow_refresh_next(&mut self, url: Url) -> Next {
         self.go_next(url, Download::Refuse)
@@ -871,7 +871,7 @@ pub fn mouse_action(button: MouseButton) -> Option<Action> {
 pub struct UrlEntry {
     pub text: String,
     pub selected: bool,
-    /// The best completion from history and bookmarks for `text` (D84): shown in the title, and the URL
+    /// The best completion from history and bookmarks for `text` (T4): shown in the title, and the URL
     /// Enter loads when it is one Enter may take (T4, batch 6 — a prefix of the typed text, from an
     /// address the user typed or bookmarked). [`UrlEntry::refresh`] computes it from the store's local
     /// files, so typing never reaches the network; find's entry never asks for one.
@@ -922,7 +922,7 @@ impl UrlEntry {
         self.selected = true;
     }
 
-    /// Recompute the completion for the current text (D84), after an edit and before the title is
+    /// Recompute the completion for the current text (T4), after an edit and before the title is
     /// shown. Nothing is suggested while the whole text is still selected — there is nothing typed yet
     /// — and an entry whose URL is already exactly the text is not a completion of it.
     pub fn refresh(&mut self, store: &Store) {
@@ -948,7 +948,7 @@ impl UrlEntry {
         })
     }
 
-    /// What Enter loads (D84, T4): the completion the title is showing when Enter may take it, else
+    /// What Enter loads (T4): the completion the title is showing when Enter may take it, else
     /// exactly what was typed. A match is never accepted unless it was on screen.
     pub fn accept(&self) -> String {
         match &self.hint {
@@ -979,7 +979,7 @@ impl UrlEntry {
         };
         match &self.hint {
             // The match and the title are shown, so what Enter loads is what the user read; both are
-            // flattened first, because a page's title is the page's to choose (D84).
+            // flattened first, because a page's title is the page's to choose (T4).
             Some(suggestion) => {
                 let entry = &suggestion.entry;
                 let mut shown = format!("Go to: {typed}  → {}", flat(&entry.url, 120));
@@ -995,7 +995,7 @@ impl UrlEntry {
 
 /// `s` with every control character and every run of spaces collapsed to one space, cut to `cap`
 /// characters with an ellipsis: a title is the page's to choose, and the window title is not a place a
-/// newline or an escape sequence may reach (D84, the S9 lesson).
+/// newline or an escape sequence may reach (T4; the S9 lesson).
 fn flat(s: &str, cap: usize) -> String {
     let mut out = String::with_capacity(s.len().min(cap) + 1);
     let mut space = false;
@@ -1201,7 +1201,7 @@ impl<D> Tabs<D> {
             .collect()
     }
 
-    /// Every tab's URL that a cold GET can reopen, in tab order, for the saved session (D84). A tab
+    /// Every tab's URL that a cold GET can reopen, in tab order, for the saved session (T3). A tab
     /// whose current page is a form POST's result, a local file, an internal page or still empty is
     /// skipped — see [`Navigator::restore_url`].
     pub fn restore_urls(&self) -> Vec<String> {
@@ -1329,7 +1329,7 @@ mod tests {
 
     #[test]
     fn only_a_get_web_page_is_restored() {
-        // D84: a cold GET can reopen a page the user reached with GET over http(s) and nothing else.
+        // T3: a cold GET can reopen a page the user reached with GET over http(s) and nothing else.
         let mut nav = Navigator::new(PathBuf::from("/"));
         nav.start("https://a.example/");
         assert_eq!(

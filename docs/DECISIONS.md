@@ -2604,3 +2604,46 @@ before the window exists, so a dead server delays the first frame rather than fr
 stopped load's thread is not joined — it ends when its socket read does, bounded by the fetch's own
 timeouts; and only one navigation is in flight per window, since a second one stops the first.
 Date: 2026-12-11.
+## D95: the small batch-6 findings — a linear form snapshot, a bounded history file, text for non-HTML types, and findings cited instead of decision numbers
+
+Why: T5-T10, R7 and N4 of the batch-6 review. Each is small on its own; they are one change because they
+are one review's leftovers.
+
+R7's cost: `form_controls` collected every `<datalist>` descendant into a `Vec` and tested each named
+control against it, and paid one ancestor walk per `form=` control. The descendants are a `HashSet` now,
+and a control that is both inside the form and named from outside it is added twice and removed by the
+`dedup` that already sorts the list — cheaper than the walk that used to prevent it. The review's own P10
+page (50 000 inputs, 50 000 options) does not parse on this tree at all: the depth scan counts each
+`<option>` as a nesting level, so a `<datalist>` with more than 8 191 options is refused as "nests too
+deeply" for a page whose real depth is about four. That is a new finding, recorded here and not fixed in
+this change. The probe therefore runs at the largest size that parses — 30 000 controls against 8 000
+options, 240 million comparisons on the old code — where it took 974 ms before the fix and 30 ms after.
+
+T9: `view::kind` mapped any content type that was not HTML, XHTML or an image to `Kind::Page`, so
+`application/json` and `application/xml` were parsed as HTML with scripts on. Every API that reflects a
+parameter was an XSS. Such a type is `Kind::Text` now; a download is decided before the question is
+asked, so an attachment is unaffected, and a page named `.html` or served `text/html` is unchanged.
+
+T7: the address bar reads and parses the history file on every keystroke, and a page can add a record per
+navigation. The file is capped at 512 KiB: past it, the newest `HISTORY_LIMIT` records are kept, written
+beside the file and renamed over it.
+
+T5, point 3: the accepted host's comment said "a page at another origin gets nothing from it". What
+another origin does not get is this browser's cookies; the connection to the accepted host is unverified
+for its sub-resources too, and a script from it runs in the including page's origin. The comment says that
+now. T5's other two points — pinning the certificate, and binding the click to the source document and
+`Download::Allow` — are not done: the review calls them low and could not show the ordering it worried
+about, and pinning means a custom `ServerCertVerifier`, which is a task of its own.
+
+T8 and T10: T10's missing P8 test (`a_16_kib_inner_html_stays_inside_the_script_budget`) is in
+`budgets.rs`; T8's probe is in `dom.rs` and pins what a window-free test can see — a page can move
+`<html>` under a detached element, and the engine survives the run. Style and layout on a root-less
+document are the window's and stay untested.
+
+N4: the code now cites finding tags, not decision numbers. The numbers drift on every merge — this batch
+renumbered five entries that the review had already checked — and the finding tags do not. The `D` numbers
+remain where the finding *is* the decision record and there is no finding tag to cite.
+
+Not covered: T5's two hardening points, T6 (the public-suffix drop's window, unchanged and low), the
+depth scan's `<option>` over-count, and the sort in `form_controls`, which the review did not name and
+which a `form=`-heavy page with deep nesting can still make quadratic. Date: 2026-12-11.

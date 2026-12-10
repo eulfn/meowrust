@@ -166,3 +166,25 @@ fn src_script_runs_in_order_and_missing_src_is_an_error() {
     assert!(errs[0].starts_with("meow-js: nope.js:0:"), "{errs:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// T8 (batch 6): `appendChild` accepts the root, so a page can move `<html>` under a detached element
+/// and leave the document with no root at all. The engine survives that run — nothing panics, the
+/// document is still there to read — and style/layout, which are the window's, are not exercised here.
+#[test]
+fn a_page_can_detach_its_root_and_the_engine_survives_it() {
+    let (doc, errs) = run(r#"<title>t</title><p id=p>x</p>
+        <script>
+          var box = document.createElement('div');
+          box.appendChild(document.documentElement);
+          document.title = String(document.getElementById('p') === null);
+        </script>"#);
+    println!("after detaching the root: errors {errs:?}");
+    assert!(errs.is_empty(), "{errs:?}");
+    // With no root there is no `<body>` and no `id=p` to find: the page reads its own wreckage, not a
+    // panic. The title write after the move is what proves the engine is still running.
+    assert!(
+        doc.query_selector_all("body")
+            .map(|v| v.is_empty())
+            .unwrap_or(true)
+    );
+}

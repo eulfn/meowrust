@@ -79,3 +79,18 @@ fn one_inner_html_call_is_capped_far_below_what_blitz_parses_slowly() {
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(caught(&doc), "RangeError");
 }
+
+/// T10 (batch 6): the missing half of P8. An `innerHTML` just *under* the 16 KiB cap must finish inside
+/// the 2 s script budget in a debug build too — the cap bounds one call, and this is the size it allows
+/// (2 340 × `<i></i>` = 16 380 bytes).
+#[test]
+fn a_16_kib_inner_html_stays_inside_the_script_budget() {
+    let (doc, errs, took) = run(r#"<title>t</title><div id=d></div><script>
+          document.getElementById('d').innerHTML = '<i></i>'.repeat(2340);
+          document.title = String(document.getElementById('d').querySelectorAll('i').length);
+        </script>"#);
+    println!("one 16 KiB innerHTML: {took:?}, errors {errs:?}");
+    assert!(took < Duration::from_secs(2), "took {took:?}");
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(caught(&doc), "2340");
+}

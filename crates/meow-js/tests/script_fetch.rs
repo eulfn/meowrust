@@ -1,4 +1,4 @@
-//! External scripts (F014/D85): the page's `<script src>` files are fetched at the same time and then
+//! External scripts (F014): the page's `<script src>` files are fetched at the same time and then
 //! run in document order. Before the fix each fetch waited for the one before it, so `bbc.com/news` —
 //! 50 script tags, 3.0 MB — spent 13.8 s of round-trips before its first frame.
 //!
