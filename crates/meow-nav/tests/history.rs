@@ -1,4 +1,4 @@
-use meow_nav::{EntryError, History, LoadError, parse_entry};
+use meow_nav::{EntryError, History, LoadError, Reached, parse_entry};
 use meow_net::NetError;
 use std::path::Path;
 use url::Url;
@@ -45,6 +45,31 @@ fn push_after_back_truncates_forward() {
     assert!(h.forward().is_none());
     assert_eq!(h.back().unwrap().as_str(), "https://a.test/");
     assert_eq!(h.forward().unwrap().as_str(), "https://d.test/");
+}
+
+#[test]
+fn a_posted_entry_is_marked_and_an_entry_is_its_url_and_how_it_was_reached() {
+    let mut h = History::new();
+    assert_eq!(h.reached(), Reached::Get, "no entry is a plain GET");
+
+    h.push(u("https://a.test/login"));
+    assert_eq!(h.reached(), Reached::Get);
+    // The same URL reached by a POST is a new entry, not a replacement of the GET one.
+    h.push_post(u("https://a.test/login"));
+    assert_eq!(h.reached(), Reached::Post);
+    assert_eq!(h.back().unwrap().as_str(), "https://a.test/login");
+    assert_eq!(h.reached(), Reached::Get, "the GET entry is still there");
+    assert_eq!(h.forward().unwrap().as_str(), "https://a.test/login");
+    assert_eq!(h.reached(), Reached::Post);
+    assert_eq!(h.reload().unwrap().as_str(), "https://a.test/login");
+    assert_eq!(h.reached(), Reached::Post);
+
+    // Re-posting the same URL replaces the POST entry rather than growing the list.
+    h.push_post(u("https://a.test/login"));
+    assert!(h.forward().is_none());
+    assert_eq!(h.back().unwrap().as_str(), "https://a.test/login");
+    assert_eq!(h.reached(), Reached::Get);
+    assert!(h.back().is_none());
 }
 
 fn entry(s: &str) -> Result<String, EntryError> {

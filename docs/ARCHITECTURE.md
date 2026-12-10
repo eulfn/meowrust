@@ -80,11 +80,13 @@ The first page of a run takes a shorter road: `main.rs:96-103` calls `meow_net::
 `charset`) before any window exists, so an unreadable target is an error naming it and no window opens (R29); the same
 `build_page` then builds the document (`main.rs:134`).
 
-Link clicks, GET form submits and middle/Ctrl-clicks do not start from the address bar: Blitz's click handler calls
-`LinkNav::navigate_to` (`interact.rs:42`), which only queues the URL and wakes the loop (non-GET is logged and dropped,
-`interact.rs:45`); `proxy_wake_up` then calls `Navigator::go` (`main.rs:641-651`), whose scheme rules are in "Security
-boundaries". A background tab goes through `Navigator::open_link` (`nav.rs:112`). Any failure along the way becomes the built-in
-"Cannot load this page" page naming the target and the reason (`nav.rs:186-199`), never a panic (R29).
+Link clicks, form submits and middle/Ctrl-clicks do not start from the address bar: Blitz's click handler calls
+`LinkNav::navigate_to` (`interact.rs:59`), which only queues the request and wakes the loop — a GET as its URL, a POST
+with the body `encode_form` builds (`interact.rs:99`); any other method is logged and dropped (`interact.rs:75`);
+`proxy_wake_up` then calls `Navigator::go` for a GET or `Navigator::submit` for a POST (`main.rs:677-689`), whose scheme
+rules are in "Security boundaries". A background tab goes through `Navigator::open_link` (`nav.rs:147`). Any failure along
+the way becomes the built-in "Cannot load this page" page naming the target and the reason (`nav.rs:310, 314`), never a
+panic (R29).
 
 Find-in-page (Ctrl+F) reads text nodes of the current document and scrolls the viewport (`find.rs`, `main.rs:379`); it makes no
 request.
@@ -118,11 +120,11 @@ What a page, a link or a server can make the browser do, and where each limit is
 | boundary | rule | enforced at |
 |---|---|---|
 | **Response body size** | 32 MiB per response; over it is `NetError::BodyTooLarge`, never a truncated page | const `meow-net/src/lib.rs:27` (R23 range checked at compile time `:31`); read with `.limit(..)` `:208`; applies to `load`, `fetch`, `post`, `fetch_for`, sub-resources, `<script src>` |
-| **Request body size** | a POST body over the same cap is refused before anything is sent | `post_with_limit`, `meow-net/src/lib.rs:157` |
+| **Request body size** | a POST body over the same cap is refused before anything is sent | `post_with_limit`, `meow-net/src/lib.rs:165` |
 | **Timeouts** | 10 s to connect, 30 s end to end including the body | `lib.rs:18`, `:21`, `build_agent` `:61` |
 | **Local files** | only regular files are read: `metadata().is_file()` before opening and again on the handle, then a read of at most `limit + 1` bytes, so `/dev/zero`, FIFOs and `/proc` entries cannot hang or exhaust memory | `read_file_limited`, `lib.rs:229-254` (shared by `read_file`) |
 | **`file://` sub-resources** | served only when the document itself is `file://`; a web page naming `file:///etc/passwd` gets an error | `MeowNetProvider::new_for`, `provider.rs:26-31`; check `provider.rs:131-141` |
-| **`file://` links** | a link or form may open `http(s)`, and `file://` only from a page that is itself a file; anything else is refused with no request (`javascript:`, `mailto:`, `data:` ...) | `Navigator::go_from`, `nav.rs:119-125`; background tabs judge against the opener, `nav.rs:112` |
+| **`file://` links** | a link or form may open `http(s)`, and `file://` only from a page that is itself a file; anything else is refused with no request (`javascript:`, `mailto:`, `data:` ...) | `Navigator::go_from`, `nav.rs:156-163`; background tabs judge against the opener, `nav.rs:147` |
 | **`file://` scripts** | `<script src>` reads a local file only from a local page, `http(s)` through `fetch_for`, any other scheme is an error | `meow-js/src/lib.rs:838-850` |
 | **Typed addresses** | the user may type `http(s)://`, `file://`, an existing path, or a host (https; http for `localhost` and IPs); there is no search fallback and no other scheme | `parse_entry`, `meow-nav/src/lib.rs:33-66` |
 | **Sub-resource schemes and methods** | only GET, over `http`, `https`, `file` (above) and `data:` (decoded in process, capped); anything else is `unsupported scheme` | `provider.rs:118`, `:142-143`, `decode_data_url` `:149` |
@@ -271,10 +273,10 @@ review's, and the confirming T20 re-run is in docs/PROGRESS.md ("M1 layout measu
 | non-regular local file (FIFO, device, directory) | refused as "not a regular file" before it is opened (`meow-net/src/lib.rs:236`) |
 | no compositor, or no wgpu adapter (window) | `meow-shell: ...` line naming the cause, exit 1, no panic (R28; probe `main.rs:236`, loop `main.rs:215`) |
 | a panic anywhere on the window thread | one `meow-shell: <message> at <location>` line, exit 1 (`main.rs:72-86`) |
-| a page that fails to load in the window | the built-in "Cannot load this page" page naming the target and reason, history unchanged (`nav.rs:186-199`, R29) |
+| a page that fails to load in the window | the built-in "Cannot load this page" page naming the target and reason, history unchanged (`nav.rs:310, 314`, R29) |
 | a script that throws, loops or overspends | one `meow-js: ...` line (escaped), the page still shows; the engine for that document stops at its budgets |
 | a failed thread spawn for a sub-resource | `handler.error()` is still called, so Blitz does not wait forever (`provider.rs:85-92`) |
-| a link or form with an unsupported scheme | message page, no request (`nav.rs:119-128`) |
+| a link or form with an unsupported scheme | message page, no request (`nav.rs:156-163`) |
 | document has no `<title>` (`meow dump`) | the tree prints; title line reads `title: (none)` (R6) |
 
 ## Boundaries

@@ -94,7 +94,10 @@ failed load is not added to history, so Alt+Left still returns to the previous p
 - History: back, forward, reload. Several tabs, each with its own history.
 - Page zoom with Ctrl+= / Ctrl+- / Ctrl+0. It belongs to the tab: switching tabs and loading a page in
   the same tab keep it.
-- Text boxes, and forms submitted with GET (on `http`/`https` pages).
+- Text boxes, and forms submitted with GET or POST (on `http`/`https` pages). A POST sends the fields the way the
+  form's `enctype` says (`application/x-www-form-urlencoded`, or `multipart/form-data` for text fields), with the
+  site's cookies, and the page that answers becomes the new page. Going back, forward or reloading onto that page
+  shows a "This page was the result of a form submit" notice instead of sending the form again.
 - JavaScript (an embedded QuickJS): inline and external classic scripts, DOM lookups and edits, events
   (`click`, `keydown`, `input`, `submit`, `DOMContentLoaded`, `load`, ...), `setTimeout`/`setInterval`/
   `requestAnimationFrame`. A script is stopped after 2 seconds and a page's script memory is capped at 64 MiB.
@@ -107,7 +110,7 @@ From `docs/KNOWN_ISSUES.md`:
 
 - **Very deep nesting crashes the browser.** About 450 nested block elements (or thousands of nested inline
   ones) overflow the stack and close the program. Measured in a debug build.
-- Forms that POST do nothing (the request is logged and dropped); GET forms do not work on `file://` pages.
+- Forms on a `file://` page do nothing, forms that ask for PUT/DELETE are dropped, and a file input is not uploaded.
 - `target="_blank"` is ignored: every link opens in the same tab.
 - The address bar is the window title: no mouse focus, cursor movement, paste or selection.
 - Loading is done on the window's own thread, so a slow server freezes the window for up to 30 seconds.

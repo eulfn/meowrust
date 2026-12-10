@@ -124,6 +124,8 @@ const FORM: &str = r#"<!doctype html><title>Form</title><body>
 <form id="solo" action="/one"><input id="only" type="text" name="s"></form>
 <form id="p" action="/post" method="post"><input id="pq" type="text" name="a" value="1">
   <input id="pgo" type="submit"></form>
+<form id="m" action="/upload" method="post" enctype="multipart/form-data">
+  <input id="mq" type="text" name="q" value="x y"><input id="mgo" type="submit"></form>
 <textarea id="ta"></textarea>
 </body>"#;
 
@@ -185,7 +187,11 @@ fn type_str(doc: &mut HtmlDocument, text: &str) {
 }
 
 fn urls(links: &LinkNav) -> Vec<String> {
-    links.take().iter().map(|u| u.to_string()).collect()
+    links
+        .take()
+        .iter()
+        .map(|request| request.url.to_string())
+        .collect()
 }
 
 fn field(doc: &HtmlDocument, selector: &str) -> String {
@@ -247,11 +253,35 @@ fn enter_in_a_lone_text_field_submits_the_form() {
 }
 
 #[test]
-fn a_post_form_is_dropped() {
+fn a_post_form_queues_its_encoded_body() {
     let (mut doc, links, wakes) = page();
     click(&mut doc, "#pgo");
-    assert!(urls(&links).is_empty());
-    assert_eq!(wakes.load(Ordering::SeqCst), 0);
+    let request = links.take_last().expect("the submit is queued");
+    assert_eq!(request.url.as_str(), "http://example.com/post");
+    let (content_type, body) = request.post.expect("a POST carries a body");
+    assert_eq!(content_type, "application/x-www-form-urlencoded");
+    assert_eq!(String::from_utf8(body).unwrap(), "a=1");
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_multipart_form_queues_multipart_parts() {
+    let (mut doc, links, _) = page();
+    click(&mut doc, "#mgo");
+    let request = links.take_last().expect("the submit is queued");
+    assert_eq!(request.url.as_str(), "http://example.com/upload");
+    let (content_type, body) = request.post.expect("a POST carries a body");
+    let boundary = content_type
+        .strip_prefix("multipart/form-data; boundary=")
+        .unwrap_or_else(|| panic!("no boundary in {content_type}"));
+    let text = String::from_utf8(body).unwrap();
+    assert_eq!(
+        text,
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\nx y\r\n\
+             --{boundary}--\r\n"
+        )
+    );
 }
 
 #[test]

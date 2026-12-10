@@ -119,7 +119,11 @@ fn assigning_location_href_navigates_through_the_link_queue() {
         </script>",
     );
     click(&mut doc, "#b");
-    let urls: Vec<String> = links.take().iter().map(|u| u.to_string()).collect();
+    let urls: Vec<String> = links
+        .take()
+        .iter()
+        .map(|request| request.url.to_string())
+        .collect();
     assert_eq!(urls, ["http://example.com/dir/nav_b.html"]);
 }
 

@@ -1,21 +1,38 @@
-//! M4: link clicks and keyboard scrolling, window-free. `main.rs` drains `LinkNav::take` on the
-//! event loop and applies `scroll_for_key` to the document.
+//! M4/M5: link clicks, form submits and keyboard scrolling, window-free. `main.rs` drains
+//! `LinkNav::take` on the event loop and applies `scroll_for_key` to the document.
 
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use blitz_dom::{BaseDocument, NodeId};
 use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
+use blitz_traits::net::{Body, EntryValue, FormData, Method};
 use meow_nav::Url;
 use winit::keyboard::KeyCode;
 
 /// Line step of the arrow keys, in CSS px.
 const LINE_PX: f64 = 40.0;
 
-/// Blitz calls `navigate_to` from inside event dispatch, so a click only queues the URL and wakes
-/// the event loop; the load happens there. Fragment-only links never get here (Blitz scrolls).
+/// The default form encoding; a form's `enctype` overrides it.
+const URLENCODED: &str = "application/x-www-form-urlencoded";
+const MULTIPART: &str = "multipart/form-data";
+
+/// A navigation the page asked for: a URL (a link or a GET form), or a form POST with its body
+/// already encoded. `main.rs` sends a `post` one through `Navigator::submit` and a `None` one
+/// through `Navigator::go`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NavRequest {
+    pub url: Url,
+    /// `Some((content type, body))` for a POST, `None` for a GET.
+    pub post: Option<(String, Vec<u8>)>,
+}
+
+/// Blitz calls `navigate_to` from inside event dispatch, so a navigation only queues the request
+/// and wakes the event loop; the load happens there. Fragment-only links never get here (Blitz
+/// scrolls).
 #[derive(Clone)]
 pub struct LinkNav {
-    queue: Arc<Mutex<Vec<Url>>>,
+    queue: Arc<Mutex<Vec<NavRequest>>>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -27,31 +44,102 @@ impl LinkNav {
         }
     }
 
-    /// The links clicked since the last call, oldest first.
-    pub fn take(&self) -> Vec<Url> {
+    /// The navigations requested since the last call, oldest first.
+    pub fn take(&self) -> Vec<NavRequest> {
         std::mem::take(&mut *self.queue.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// Only the most recent click since the last call; earlier ones are dropped.
-    pub fn take_last(&self) -> Option<Url> {
+    /// Only the most recent request since the last call; earlier ones are dropped.
+    pub fn take_last(&self) -> Option<NavRequest> {
         self.take().pop()
     }
 }
 
 impl NavigationProvider for LinkNav {
     fn navigate_to(&self, options: NavigationOptions) {
-        // GET forms arrive here with `action?name=value` already built by Blitz. POST is dropped
-        // until meow-net can send one (KNOWN_ISSUES).
-        if options.method != blitz_traits::net::Method::GET {
+        let request = if options.method == Method::GET {
+            NavRequest {
+                url: options.url,
+                post: None,
+            }
+        } else if options.method == Method::POST {
+            // GET forms arrive with `action?name=value` already built by Blitz; POST forms arrive
+            // as the entry list, which this encodes into the body the form's enctype names.
+            let (content_type, body) = form_body(&options);
+            NavRequest {
+                url: options.url,
+                post: Some((content_type, body)),
+            }
+        } else {
+            // PUT, DELETE and the rest have no form to send (KNOWN_ISSUES).
             eprintln!("meow-shell: ignoring {} {}", options.method, options.url);
             return;
-        }
+        };
         self.queue
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push(options.url);
+            .push(request);
         (self.wake)();
     }
+}
+
+/// The body of a form POST: `(content type, body)` for whatever the submit carried.
+fn form_body(options: &NavigationOptions) -> (String, Vec<u8>) {
+    let content_type = options.content_type.as_deref().unwrap_or(URLENCODED);
+    match &options.document_resource {
+        Body::Form(entries) => encode_form(content_type, entries),
+        Body::Bytes(bytes) => (content_type.to_owned(), bytes.to_vec()),
+        Body::Empty => (content_type.to_owned(), Vec::new()),
+    }
+}
+
+/// Encodes a form's entries as the request body. `content_type` is the form's `enctype`:
+/// `multipart/form-data` gets one part per entry, anything else is urlencoded (the HTML default).
+/// Text fields only: a file entry would need a filename and the file's bytes, so it is left out.
+pub fn encode_form(content_type: &str, entries: &FormData) -> (String, Vec<u8>) {
+    let text = || {
+        entries.0.iter().filter_map(|entry| match &entry.value {
+            EntryValue::String(value) => Some((entry.name.as_str(), value.as_str())),
+            _ => None,
+        })
+    };
+    if content_type.to_ascii_lowercase().starts_with(MULTIPART) {
+        let boundary = boundary();
+        let mut body = String::new();
+        for (name, value) in text() {
+            body.push_str(&format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{value}\r\n",
+                part_name(name)
+            ));
+        }
+        body.push_str(&format!("--{boundary}--\r\n"));
+        (
+            format!("{MULTIPART}; boundary={boundary}"),
+            body.into_bytes(),
+        )
+    } else {
+        let mut body = String::new();
+        url::form_urlencoded::Serializer::new(&mut body).extend_pairs(text());
+        (URLENCODED.to_owned(), body.into_bytes())
+    }
+}
+
+/// A multipart part's name cannot carry a quote or a line break; percent-escape them rather than
+/// let a page-controlled name break the framing.
+fn part_name(name: &str) -> String {
+    name.replace('%', "%25")
+        .replace('"', "%22")
+        .replace(['\r', '\n'], " ")
+}
+
+/// A boundary for one request. Any value that does not appear in the entries is valid, so the
+/// clock and the pid are enough to keep two submits in one run apart.
+fn boundary() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    format!("----meow{nanos:x}{:x}", std::process::id())
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]

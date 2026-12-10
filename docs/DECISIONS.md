@@ -787,6 +787,8 @@ Not done (marked `shortcut:` in `cache.rs`): heuristic freshness from `Last-Modi
 `s-maxage`, `Pragma`, a copy per `Vary` variant, persistence, and a linear scan for the LRU victim. The shell's page navigations
 (`nav.rs` `load_http`) build `MeowNetProvider::new()`, which has no document and so counts as third-party: they use neither the
 cookie jar nor the first-party cache partition, only a cookie-less one. Giving them a document-aware provider fixes both.
+Status: fixed — `load_http` now goes through `meow_net::load_with_final_url`, so a page navigation uses the shared agent and both
+apply (the cookie jar and the first-party cache partition); the document-aware provider this note asked for was not needed (D45, D46).
 Tests: unit tests of dates, lifetimes, revalidation and LRU order in `cache.rs`; loopback tests in `tests/http_cache.rs`.
 
 ## D43: M8 order of work, from the first measurement after the fontique fix (F010)
@@ -879,4 +881,34 @@ keeps its `content_type` field and its own `load_with_final_url`, which D46 also
 Tests: three over loopback with a temp download directory — a PDF saved and replaced by the status page, HTML still rendered with an
 attachment winning over its type, and a repeat download numbered rather than overwritten; the `meow-nav` unit tests cover
 `should_download`'s matrix, header/URL naming, `filename*` decoding and the numbering.
+Date: 2026-12-10.
+
+## D48: a form POST goes through `meow_net::post`, and its history entry never re-sends it
+
+Why: a POST form was logged and dropped, so every login form was a dead end. `meow_net::post` already existed;
+what was missing was the encoded body, a page built from the answer, and a history entry that does not replay the
+request.
+
+How: blitz-dom hands the submit to `NavigationProvider::navigate_to` as a `NavigationOptions` carrying
+`method = POST`, the form's `enctype` and `Body::Form(entries)`. `interact::encode_form` turns the entries into
+the request body: `application/x-www-form-urlencoded` (space as `+`, via `url::form_urlencoded`), or
+`multipart/form-data` with a boundary per request when the enctype says so. Text fields only: a file entry would
+need the file's bytes, so it is left out. `LinkNav` queues the request with its body, and `Navigator::submit`
+sends it with `meow_net::post` — the shared agent, so the site's cookies go out with the request and the
+response's `Set-Cookie` comes back into the jar — then shows the response as the page, named by the final URL
+after redirects. History entries now record `meow_nav::Reached::Post`, and Back/Forward/Reload onto one show a
+built-in "This page was the result of a form submit" page instead of sending the form again (browsers ask first;
+there is no dialog here). The same URL reached once by a GET and once by a POST is two entries.
+
+A POST was the one top-level request that used the jar while page navigation did not, which made the flow
+useless: the next page load dropped the session cookie. In the merged code that is fixed where page navigation
+itself was fixed (D45, D46): `load_http` goes through `meow_net::load_with_final_url` on the shared agent, so a
+top-level load always uses the cookie jar and the first-party cache partition, and the cookie a POST set rides the
+next GET. The branch's own shape for this — handing the page a navigation started from to
+`MeowNetProvider::new_for`, so that only a same-site load was first-party — was dropped in the merge, because the
+shared agent is first-party for every top-level navigation. Covered window-free: `tests/post_forms.rs` (loopback login:
+the body arrives, the answer becomes the page, the cookie rides the next GET, and back/forward/reload send the
+form exactly once), `tests/tabs_forms.rs` (urlencoded and multipart bodies queued from a real submit) and
+`tests/interaction.rs` (a POST is queued with a body, PUT is still dropped). Not covered: the `main.rs` event
+wiring, file inputs, forms on `file://` pages, and a POST whose answer is a redirect (ureq follows it as a GET).
 Date: 2026-12-10.
