@@ -341,6 +341,14 @@ fn a_compositor_that_never_answers_is_killed_at_the_deadline_not_left_to_wedge_t
         &dir,
     );
 
+    // Without a wgpu adapter (no GPU, no Vulkan loader) the shell exits at once with this message,
+    // before it ever reaches the compositor, so the deadline cannot be exercised: say so visibly.
+    if !run.timed_out() && run.stderr.contains("no usable wgpu adapter") {
+        drop(held);
+        note("SKIP: no usable wgpu adapter, compositor deadline not tested");
+        return;
+    }
+
     assert!(
         run.timed_out(),
         "the run must be killed at the deadline instead of exiting; exited {:?} in {:?}; stderr: {}",

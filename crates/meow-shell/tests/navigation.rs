@@ -144,3 +144,24 @@ fn url_entry_selection_semantics() {
         Action::SelectAll
     );
 }
+
+#[test]
+fn a_link_opened_in_a_new_tab_follows_the_same_rules_as_a_click() {
+    let nav = nav(); // on a file:// page, so file links are allowed
+    let (mut tab, page) = nav.open_link(url("nav_b.html").parse().unwrap());
+    assert!(!page.failed && page.html.contains("page b"));
+    assert_eq!(tab.current().unwrap().as_str(), url("nav_b.html"));
+    assert!(tab.back().is_none(), "a new tab starts its own history");
+    // The opener is untouched.
+    assert_eq!(nav.current().unwrap().as_str(), url("nav_a.html"));
+
+    // Unsupported schemes are refused with no request, exactly like `go`.
+    let (tab, page) = nav.open_link("javascript:alert(1)".parse().unwrap());
+    assert!(page.html.contains("unsupported link scheme javascript"));
+    assert!(tab.current().is_none());
+
+    // From a web page a file link is refused; from no page at all too.
+    let web = Navigator::new(dir());
+    let (_, page) = web.open_link(url("nav_b.html").parse().unwrap());
+    assert!(page.html.contains("cannot open a local file"));
+}

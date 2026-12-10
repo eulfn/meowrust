@@ -63,6 +63,19 @@ impl Navigator {
     /// http(s) and (from a file page) file load; any other scheme is refused with no request.
     pub fn go(&mut self, url: Url) -> Page {
         let from_file = self.current().is_some_and(|u| u.scheme() == "file");
+        self.go_from(from_file, url)
+    }
+
+    /// A link opened in a new tab (middle or Ctrl click): the same rules as [`go`](Self::go), judged
+    /// against the page the click came from, since the new tab has no history of its own yet.
+    pub fn open_link(&self, url: Url) -> (Navigator, Page) {
+        let from_file = self.current().is_some_and(|u| u.scheme() == "file");
+        let mut nav = self.sibling();
+        let page = nav.go_from(from_file, url);
+        (nav, page)
+    }
+
+    fn go_from(&mut self, from_file: bool, url: Url) -> Page {
         let refusal = match url.scheme() {
             "http" | "https" => None,
             "file" if from_file => None,
