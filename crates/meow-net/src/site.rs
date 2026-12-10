@@ -3,30 +3,21 @@
 
 use blitz_traits::net::Url;
 
-/// Second-level labels that act as part of a public suffix under a two-letter country code
-/// (`example.co.uk`, `example.com.au`).
-// shortcut: this stands in for the Public Suffix List (the `publicsuffix` crate is not a dependency):
-// it misjudges suffixes outside the pattern (`*.github.io` pages count as one site, `co.jp`-style
-// names under a 3-letter TLD are missed); replace it when a finding approves the crate.
-const CC_SECOND_LEVEL: [&str; 8] = ["co", "com", "org", "net", "gov", "edu", "ac", "ne"];
-
-/// The part of `host` that identifies the site: the host itself for an IP address, `localhost` or any
-/// single label, else the last two labels (three under a country code such as `co.uk`).
-fn registrable_domain(host: &str) -> String {
+/// The part of `host` that identifies the site: its registrable domain from the Public Suffix List
+/// (`example.co.uk`, not `co.uk`; `a.github.io`, not `github.io`), so `attacker.github.io` and
+/// `victim.github.io` are two sites, not one (B4/S4, D73). `psl` keeps that list compiled in, so the
+/// check needs no runtime file or network. A host the list has no registrable domain for — an IP
+/// address, `localhost`, or a bare public suffix — is its own site, which is right for those.
+fn site_key(host: &str) -> String {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    // IPv6 hosts arrive in brackets and contain colons; IPv4 are all digits and dots.
+    // An IP address (v4 all digits and dots, v6 with a colon) and a single-label host (`localhost`)
+    // are their own site: the PSL has no entry for them and would read `127.0.0.1` as `0.1`, which
+    // would make every `…0.1` address one site.
     let is_ip = host.contains(':') || host.bytes().all(|b| b.is_ascii_digit() || b == b'.');
-    let labels: Vec<&str> = host.split('.').collect();
-    if is_ip || labels.len() <= 2 {
+    if is_ip || !host.contains('.') {
         return host;
     }
-    let keep = match labels[labels.len() - 1].len() == 2
-        && CC_SECOND_LEVEL.contains(&labels[labels.len() - 2])
-    {
-        true => 3,
-        false => 2,
-    };
-    labels[labels.len() - keep..].join(".")
+    psl::domain_str(&host).map(str::to_owned).unwrap_or(host)
 }
 
 /// True when `url` is plain `http` while the document at `doc_url` is `https`: mixed content, which this
@@ -57,11 +48,7 @@ pub fn origin(doc_url: &str) -> Option<String> {
 /// True when `url` is on the same site as the document at `doc_url`. No document, an unparseable URL or
 /// a host-less document (`file://`, `data:`) is never the same site.
 pub fn same_site(doc_url: Option<&str>, url: &str) -> bool {
-    let host = |s: &str| {
-        Url::parse(s)
-            .ok()
-            .and_then(|u| u.host_str().map(registrable_domain))
-    };
+    let host = |s: &str| Url::parse(s).ok().and_then(|u| u.host_str().map(site_key));
     match (doc_url.and_then(host), host(url)) {
         (Some(a), Some(b)) => a == b,
         _ => false,
@@ -128,13 +115,17 @@ mod tests {
     }
 
     #[test]
-    fn registrable_domains() {
-        assert_eq!(registrable_domain("www.example.com"), "example.com");
-        assert_eq!(registrable_domain("a.b.example.co.uk"), "example.co.uk");
-        assert_eq!(registrable_domain("example.com."), "example.com");
-        assert_eq!(registrable_domain("localhost"), "localhost");
-        assert_eq!(registrable_domain("127.0.0.1"), "127.0.0.1");
-        assert_eq!(registrable_domain("[::1]"), "[::1]");
+    fn site_keys_are_registrable_domains_from_the_psl() {
+        assert_eq!(site_key("www.example.com"), "example.com");
+        assert_eq!(site_key("a.b.example.co.uk"), "example.co.uk");
+        assert_eq!(site_key("example.com."), "example.com");
+        // Private suffixes are real suffixes: two pages under *.github.io are two sites (B4).
+        assert_eq!(site_key("attacker.github.io"), "attacker.github.io");
+        assert_eq!(site_key("victim.github.io"), "victim.github.io");
+        assert_eq!(site_key("a.herokuapp.com"), "a.herokuapp.com");
+        assert_eq!(site_key("localhost"), "localhost");
+        assert_eq!(site_key("127.0.0.1"), "127.0.0.1");
+        assert_eq!(site_key("[::1]"), "[::1]");
     }
 
     #[test]
@@ -145,6 +136,15 @@ mod tests {
         assert!(!same_site(doc, "https://example.org/a.css"));
         assert!(!same_site(doc, "https://evilexample.com/a.css"));
         assert!(!same_site(Some("https://a.co.uk/"), "https://b.co.uk/"));
+        // B4/S4: private suffixes used to be one site under the two-label shortcut.
+        assert!(!same_site(
+            Some("https://attacker.github.io/page"),
+            "https://victim.github.io/transfer"
+        ));
+        assert!(same_site(
+            Some("https://a.github.io/page"),
+            "https://a.github.io/transfer"
+        ));
         assert!(!same_site(
             Some("file:///tmp/p.html"),
             "https://example.com/"

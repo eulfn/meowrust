@@ -23,6 +23,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a fetch may take end to end, body included. This is fetch policy, not a tunable.
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How many redirects a request follows before it gives up. ureq follows none on its own (D73); the
+/// loop in [`send`] follows this many, matching the browser default, so a redirect loop is bounded.
+const MAX_REDIRECTS: usize = 20;
+
 /// How many body bytes a fetch will hold in memory. This is fetch policy, not a tunable: a page
 /// above it is refused whole with [`NetError::BodyTooLarge`], which names the URL and the limit.
 /// ureq's own `read_to_vec` caps at 10 MiB — below real pages — and its overflow error names the
@@ -128,20 +132,75 @@ fn agent_for(doc_url: Option<&str>, url: &str) -> (ureq::Agent, bool) {
     }
 }
 
+/// Which cookie jar a request may use, and so which agent each redirect hop picks (D73). A redirect is
+/// ordinary: the hop that lands picks its own jar, so a hop to another site carries none.
+#[derive(Clone, Copy)]
+enum Jar<'a> {
+    /// A top-level request (a navigation, a typed `fetch`): the shared jar for whatever site the hop
+    /// lands on. `agent_for`'s first-party decision does not apply — the target is the page.
+    TopLevel,
+    /// Made for the document at this URL: the shared jar on its site, a fresh one otherwise, and mixed
+    /// content is judged against it on every hop.
+    ForDocument(&'a str),
+    /// No document at all: a fresh, cookie-less agent for every hop.
+    Isolated,
+}
+
+/// The per-request rules every redirect hop re-checks (D73): the jar it may use, and — for a page's
+/// `fetch()` — that a hop may not leave the request's origin.
+#[derive(Clone, Copy)]
+struct Route<'a> {
+    jar: Jar<'a>,
+    same_origin: bool,
+}
+
+impl<'a> Route<'a> {
+    /// A top-level request: the shared jar, and redirects may go anywhere.
+    fn top() -> Route<'static> {
+        Route {
+            jar: Jar::TopLevel,
+            same_origin: false,
+        }
+    }
+
+    /// A sub-resource of the document at `doc`: its own site's jar, no cookies elsewhere.
+    fn for_document(doc: &'a str) -> Route<'a> {
+        Route {
+            jar: Jar::ForDocument(doc),
+            same_origin: false,
+        }
+    }
+
+    /// A page's `fetch()`: as [`for_document`](Self::for_document), and a hop off its origin is an error.
+    fn for_fetch(doc: &'a str) -> Route<'a> {
+        Route {
+            jar: Jar::ForDocument(doc),
+            same_origin: true,
+        }
+    }
+
+    /// No document at all: a fresh, cookie-less agent for every hop.
+    fn isolated() -> Route<'static> {
+        Route {
+            jar: Jar::Isolated,
+            same_origin: false,
+        }
+    }
+}
+
 /// GETs `url` as a sub-resource of the document at `doc_url`: cookies only if it is the same site.
 /// Same cap, timeouts, `Accept` by URL and error naming as [`fetch`]. (Scripts loaded by the page use
-/// this.) An http URL on an https document is refused before any request is made (S5/D62).
+/// this.) Each redirect hop re-checks mixed content and re-picks the agent (D73), so a hop to another
+/// site carries no cookie.
 pub fn fetch_for(doc_url: &str, url: &str) -> Result<Vec<u8>, NetError> {
-    if let Some(why) = mixed_content_refusal(Some(doc_url), url) {
-        return Err(refused(url, why));
-    }
-    let (agent, first_party) = agent_for(Some(doc_url), url);
+    let first_party = site::same_site(Some(doc_url), url);
     get_final(
-        &agent,
+        agent(),
         url,
         MAX_BODY_BYTES,
         Some(first_party),
         accept_for_url(url).value(),
+        Route::for_document(doc_url),
     )
     .map(|(loaded, _)| loaded.bytes)
 }
@@ -156,6 +215,9 @@ fn build_agent(connect: Duration, total: Duration) -> ureq::Agent {
         ureq::Agent::config_builder()
             .timeout_connect(Some(connect))
             .timeout_global(Some(total))
+            // D73: redirects are followed by hand in `send`, so each hop re-runs the cookie/agent/mixed
+            // content rules; ureq must not follow or collapse them into one `call()`.
+            .max_redirects(0)
             // The status is judged here, not by ureq: `send` raises it for the document paths (R4), and a
             // page's `fetch()` keeps it as a response — and a status ureq turned into an error takes its
             // headers and body with it.
@@ -239,6 +301,7 @@ pub fn load_with_final_url(target: &str) -> Result<(Loaded, String), NetError> {
             MAX_BODY_BYTES,
             Some(true),
             Accept::Document.value(),
+            Route::top(),
         )
     } else {
         load(target).map(|loaded| (loaded, target.to_owned()))
@@ -268,6 +331,7 @@ pub fn load_document(target: &str) -> Result<DocumentResponse, NetError> {
             Shape::get(),
             Some(true),
             Accept::Document.value(),
+            Route::top(),
         )
         .map(|raw| DocumentResponse {
             loaded: raw.body,
@@ -308,12 +372,12 @@ pub fn fetch_with_limit(url: &str, limit: usize) -> Result<Vec<u8>, NetError> {
 
 /// A GET on the shared agent (cookie jar, HTTP cache).
 fn get_shared(url: &str, limit: usize, accept: &str) -> Result<Loaded, NetError> {
-    get_final(agent(), url, limit, Some(true), accept).map(|(loaded, _)| loaded)
+    get_final(agent(), url, limit, Some(true), accept, Route::top()).map(|(loaded, _)| loaded)
 }
 
 /// A GET that neither uses nor fills the HTTP cache (the test agents with their own timeouts).
 fn get(agent: &ureq::Agent, url: &str, limit: usize, accept: &str) -> Result<Loaded, NetError> {
-    get_final(agent, url, limit, None, accept).map(|(loaded, _)| loaded)
+    get_final(agent, url, limit, None, accept, Route::top()).map(|(loaded, _)| loaded)
 }
 
 /// POSTs `body` (declared as `content_type`) to `url` and returns the response with the URL it came
@@ -345,6 +409,7 @@ pub fn post_with_limit(
         Shape::post(content_type, body),
         None,
         Accept::Document.value(),
+        Route::top(),
     )
     .and_then(|raw| raw.success(url))
 }
@@ -379,8 +444,6 @@ pub fn post_for_with_limit(
             limit,
         });
     }
-    let (agent, _first_party) = agent_for(Some(doc_url), url);
-    // The header borrows its value for the length of the request, so the string outlives the shape.
     let origin = site::origin(doc_url);
     let mut origin_header: [(&str, &str); 1] = [("origin", "")];
     let mut shape = Shape::post(content_type, body);
@@ -388,7 +451,18 @@ pub fn post_for_with_limit(
         origin_header[0] = ("origin", origin.as_str());
         shape = shape.headers(&origin_header);
     }
-    send(&agent, url, limit, shape, None, Accept::Document.value()).and_then(|raw| raw.success(url))
+    // D73: the jar is picked per hop against `doc_url`, so a POST — or a redirect of one — to another
+    // site carries no cookie, and a 307/308 that keeps the method keeps that rule.
+    send(
+        agent(),
+        url,
+        limit,
+        shape,
+        None,
+        Accept::Document.value(),
+        Route::for_document(doc_url),
+    )
+    .and_then(|raw| raw.success(url))
 }
 
 /// Like [`get`], also returning the URL the body came from after redirects. `cache` is `Some(true)`
@@ -401,8 +475,9 @@ fn get_final(
     limit: usize,
     cache: Option<bool>,
     accept: &str,
+    route: Route<'_>,
 ) -> Result<(Loaded, String), NetError> {
-    send(agent, url, limit, Shape::get(), cache, accept).and_then(|raw| raw.success(url))
+    send(agent, url, limit, Shape::get(), cache, accept, route).and_then(|raw| raw.success(url))
 }
 
 /// The headers every request carries, whatever its body state is: what this caller can use, and the
@@ -553,11 +628,11 @@ fn send(
     shape: Shape<'_>,
     cache: Option<bool>,
     accept: &str,
+    route: Route<'_>,
 ) -> Result<Raw, NetError> {
     // F011 (1): everything below runs inside the network — DNS, the TLS handshake, the body — and a
     // process that tears down here aborts in aws-lc-rs, so the exit path counts on this guard.
     let _inflight = inflight::InFlight::enter();
-    use ureq::ResponseExt;
     let key = match (&shape.post, cache) {
         (None, Some(first_party)) => Some(cache::Key {
             url: url.to_owned(),
@@ -576,37 +651,67 @@ fn send(
             cache::Lookup::Miss => {}
         }
     }
-    let resp = match shape.post {
-        None => {
-            let mut request =
-                with_common_headers(with_headers(agent.get(url), shape.headers), accept);
-            if let Some((etag, last_modified)) = &validators {
-                if let Some(etag) = etag {
-                    request = request.header("If-None-Match", etag.as_str());
+    // The origin a `fetch()` must stay on, if it is one, and whether the original request was a POST
+    // (a 301/302/303 turns it into a GET, but the cached copies are still invalidated below).
+    let origin = if route.same_origin {
+        site::origin(url)
+    } else {
+        None
+    };
+    let was_post = shape.post.is_some();
+    let mut current = url.to_owned();
+    let mut shape = shape;
+    let mut redirects = 0usize;
+    let resp = loop {
+        // The agent for this hop: a top-level request keeps the one it was given (the shared jar), a
+        // document-scoped one re-picks against that document for the hop's own site, and an isolated
+        // one is a fresh, cookie-less agent every time (D73).
+        let hop = match route.jar {
+            Jar::TopLevel => agent.clone(),
+            Jar::ForDocument(doc) => {
+                if let Some(why) = mixed_content_refusal(Some(doc), &current) {
+                    return Err(refused(&current, why));
                 }
-                if let Some(last_modified) = last_modified {
-                    request = request.header("If-Modified-Since", last_modified.as_str());
-                }
+                agent_for(Some(doc), &current).0
             }
-            // ureq is told not to raise the status: a conditional request waits for its `304`, and a
-            // page's `fetch()` reports whatever it got. `Raw::success` is what keeps R4 for the
-            // document paths, and the cache below still drops a non-2xx entry.
-            request.config().http_status_as_error(false).build().call()
+            Jar::Isolated => build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT),
+        };
+        let resp = request(&hop, &current, &shape, accept, validators.as_ref())
+            .map_err(|err| transport_error(&current, err))?;
+        // ureq stored this hop's Set-Cookie in its jar inside `call()`; drop a public-suffix one now,
+        // before this hop's redirect — or the next request — can send it (S3/B1).
+        drop_public_suffix_cookies(&hop, resp.headers(), &current);
+        let Some(location) = redirect_target(&resp) else {
+            break resp;
+        };
+        let next = resolve_location(&current, &location).ok_or_else(|| {
+            refused(
+                &current,
+                format!("redirect Location {location:?} is not a URL"),
+            )
+        })?;
+        // A page's `fetch()` may not be redirected off its origin: that is a network error, not a
+        // request that silently carries the page's place elsewhere (S1/B1).
+        if let Some(origin) = &origin
+            && site::origin(&next).as_deref() != Some(origin.as_str())
+        {
+            return Err(refused(
+                &next,
+                "redirect leaves the request's origin: a fetch() may not follow it".to_owned(),
+            ));
         }
-        Some((content_type, body)) => with_common_headers(
-            with_headers(agent.post(url).content_type(content_type), shape.headers),
-            accept,
-        )
-        .config()
-        .http_status_as_error(false)
-        .build()
-        .send(body),
-    }
-    .map_err(|err| transport_error(url, err))?;
-
-    // The jar already stored this response's Set-Cookie headers inside `call()`; drop any
-    // cookie scoped to a public suffix before the next request can pick it up (S3).
-    drop_public_suffix_cookies(agent, resp.headers(), url);
+        redirects += 1;
+        if redirects > MAX_REDIRECTS {
+            return Err(refused(
+                url,
+                format!("too many redirects (more than {MAX_REDIRECTS})"),
+            ));
+        }
+        shape = shape.redirect(resp.status().as_u16());
+        current = next;
+        // Validators belong to the original URL's stored entry; a followed URL has none.
+        validators = None;
+    };
 
     let status = resp.status().as_u16();
     // The response headers, copied before the body is consumed: the cache reads some of them, and a
@@ -630,7 +735,7 @@ fn send(
     }
 
     let meta = key.as_ref().map(|_| cache_meta(resp.headers()));
-    let final_url = resp.get_uri().to_string();
+    let final_url = current;
     let header = |name: &str| {
         resp.headers()
             .get(name)
@@ -671,7 +776,7 @@ fn send(
             _ => cache::remove(key),
         }
     }
-    if shape.post.is_some() {
+    if was_post {
         // An unsafe method makes the cached copies of its URL untrustworthy (RFC 9111 4.4).
         cache::invalidate(url);
     }
@@ -686,6 +791,63 @@ fn send(
         },
         final_url,
     })
+}
+
+/// One hop: the request for `url`, GET or POST, with the caller's headers, `Accept` and any conditional
+/// validators. The status is not raised (`http_status_as_error(false)`), so a redirect or a `304` comes
+/// back as a response, not an error.
+fn request(
+    agent: &ureq::Agent,
+    url: &str,
+    shape: &Shape<'_>,
+    accept: &str,
+    validators: Option<&(Option<String>, Option<String>)>,
+) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    match shape.post {
+        None => {
+            let mut request =
+                with_common_headers(with_headers(agent.get(url), shape.headers), accept);
+            if let Some((etag, last_modified)) = validators {
+                if let Some(etag) = etag {
+                    request = request.header("If-None-Match", etag.as_str());
+                }
+                if let Some(last_modified) = last_modified {
+                    request = request.header("If-Modified-Since", last_modified.as_str());
+                }
+            }
+            request.config().http_status_as_error(false).build().call()
+        }
+        Some((content_type, body)) => with_common_headers(
+            with_headers(agent.post(url).content_type(content_type), shape.headers),
+            accept,
+        )
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .send(body),
+    }
+}
+
+/// The `Location` of a redirect response, or `None` when it is not one. Only the statuses a browser
+/// follows are followed (`304 Not Modified` is not a redirect).
+fn redirect_target(resp: &ureq::http::Response<ureq::Body>) -> Option<String> {
+    if !matches!(resp.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+        return None;
+    }
+    resp.headers()
+        .get(ureq::http::header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// `location` (absolute, or relative as RFC 3986 allows) resolved against the URL that answered it.
+fn resolve_location(base: &str, location: &str) -> Option<String> {
+    blitz_traits::net::Url::parse(base)
+        .ok()?
+        .join(location)
+        .ok()
+        .map(String::from)
 }
 
 /// One page `fetch()` request: the method, the request headers the page named, and an optional body.
@@ -733,11 +895,8 @@ pub fn fetch_page(doc_url: &str, request: PageRequest<'_>) -> Result<PageRespons
             });
         }
     };
-    // S5/D62: a page's own `fetch()` is a sub-resource request too, so the same rule applies to it.
-    if let Some(why) = mixed_content_refusal(Some(doc_url), request.url) {
-        return Err(refused(request.url, why));
-    }
-    let (agent, _first_party) = agent_for(Some(doc_url), request.url);
+    // S5/D65: a page's own `fetch()` is a sub-resource request too, so the mixed-content rule (and
+    // every other per-hop rule) is enforced by `send` with the document it is made for (D73).
     // A page's own `accept` header wins over ours, and is sent once: it is handed to `send` as the
     // request's `Accept` and kept out of the per-request headers. Without one, the spec's `*/*` is
     // what a `fetch()` sends (D49's per-caller `Accept`).
@@ -755,12 +914,13 @@ pub fn fetch_page(doc_url: &str, request: PageRequest<'_>) -> Result<PageRespons
     // `None`: the HTTP cache (D40) keeps no status or headers, so a page's `fetch()` goes to the network
     // rather than be handed a body with nothing to report about it.
     send(
-        &agent,
+        agent(),
         request.url,
         MAX_BODY_BYTES,
         shape.headers(&headers),
         None,
         accept,
+        Route::for_fetch(doc_url),
     )
     .map(|raw| PageResponse {
         status: raw.status,
@@ -772,6 +932,7 @@ pub fn fetch_page(doc_url: &str, request: PageRequest<'_>) -> Result<PageRespons
 
 /// One request's shape: the method with its body, and any request headers of its own (`fetch()` is the
 /// only caller that sets any).
+#[derive(Clone, Copy)]
 struct Shape<'a> {
     /// `Some((content type, body))` makes it a POST; `None` a GET.
     post: Option<(&'a str, &'a [u8])>,
@@ -799,6 +960,19 @@ impl<'a> Shape<'a> {
     /// caller gave it, once.
     fn headers(self, headers: &'a [(&'a str, &'a str)]) -> Self {
         Self { headers, ..self }
+    }
+
+    /// The request after a redirect response (D73): `303`, and a POST answered by a `301`/`302`,
+    /// become a GET with no body, as browsers do; `307`/`308` keep the method and body. A GET stays a
+    /// GET either way.
+    fn redirect(self, status: u16) -> Self {
+        match status {
+            301..=303 if self.post.is_some() => Self {
+                post: None,
+                headers: self.headers,
+            },
+            _ => self,
+        }
     }
 }
 
@@ -897,6 +1071,7 @@ mod tests {
                 .proxy(Some(ureq::Proxy::new(proxy).unwrap()))
                 .timeout_connect(Some(CONNECT_TIMEOUT))
                 .timeout_global(Some(TOTAL_TIMEOUT))
+                .max_redirects(0)
                 .http_status_as_error(false)
                 .user_agent(USER_AGENT)
                 .build(),
@@ -979,6 +1154,7 @@ mod tests {
                 Shape::get(),
                 None,
                 Accept::Document.value(),
+                Route::top(),
             )
             .unwrap();
         }

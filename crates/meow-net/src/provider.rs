@@ -121,11 +121,6 @@ fn fetch_one(
     doc_url: Option<&str>,
 ) -> Result<(String, Vec<u8>), NetError> {
     let url = &request.url;
-    // S5/D62: mixed content is refused before anything is sent, for every kind Blitz asks for —
-    // stylesheet, image, font or iframe alike.
-    if let Some(why) = crate::mixed_content_refusal(doc_url, url.as_str()) {
-        return Err(crate::refused(url.as_str(), why));
-    }
     // shortcut: only GET with no body or abort signal (the one header read is `Accept`, which Blitz
     // sets for the kinds it knows); forms and fetch() arrive in M5.
     if request.method != Method::GET {
@@ -136,11 +131,24 @@ fn fetch_one(
     }
     match url.scheme() {
         "http" | "https" => {
-            // First-party sub-resources share the cookie jar; third-party ones get none (D30).
-            let (agent, first_party) = crate::agent_for(doc_url, url.as_str());
+            // First-party sub-resources share the cookie jar; third-party ones get none (D30). `send`
+            // re-picks this for every redirect hop and re-checks mixed content on each (S5, D73).
+            let first_party =
+                doc_url.is_some_and(|doc| crate::site::same_site(Some(doc), url.as_str()));
+            let route = match doc_url {
+                Some(doc) => crate::Route::for_document(doc),
+                None => crate::Route::isolated(),
+            };
             let accept = request_accept(request, url.as_str());
-            crate::get_final(&agent, url.as_str(), limit, Some(first_party), accept)
-                .map(|(loaded, final_url)| (final_url, loaded.bytes))
+            crate::get_final(
+                crate::agent(),
+                url.as_str(),
+                limit,
+                Some(first_party),
+                accept,
+                route,
+            )
+            .map(|(loaded, final_url)| (final_url, loaded.bytes))
         }
         "file" if allow_file => {
             let path = url
