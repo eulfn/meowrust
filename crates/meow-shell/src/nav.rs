@@ -246,6 +246,11 @@ pub enum Action {
     Reload,
     /// Alt+Home: back to the page the window opened with.
     Home,
+    /// Ctrl+= / Ctrl+-: page zoom for this tab.
+    ZoomIn,
+    ZoomOut,
+    /// Ctrl+0: page zoom back to 100%.
+    ZoomReset,
     NewTab,
     CloseTab,
     NextTab,
@@ -285,6 +290,9 @@ pub fn key_action(
         KeyCode::KeyB if ctrl && !alt => ShowBookmarks,
         KeyCode::KeyH if ctrl && !alt => ShowHistory,
         KeyCode::KeyR if ctrl => Reload,
+        KeyCode::Equal if ctrl => ZoomIn,
+        KeyCode::Minus if ctrl => ZoomOut,
+        KeyCode::Digit0 if ctrl && !alt => ZoomReset,
         KeyCode::KeyT if ctrl && !alt => NewTab,
         KeyCode::KeyW if ctrl && !alt => CloseTab,
         KeyCode::Tab if ctrl && !alt && shift => PrevTab,
@@ -368,14 +376,30 @@ impl UrlEntry {
     }
 }
 
-/// One tab: its own history, and its document while it is not the one in the window (the active
-/// tab's document lives in the `View`, so `doc` is `None` for it). `D` is `Box<dyn Document>` in
-/// the shell and a stand-in in tests.
+/// One tab: its own history, its own zoom, and its document while it is not the one in the window
+/// (the active tab's document lives in the `View`, so `doc` is `None` for it). `D` is
+/// `Box<dyn Document>` in the shell and a stand-in in tests.
 pub struct Tab<D> {
     pub nav: Navigator,
     pub doc: Option<D>,
     /// Page title, or the URL when it has none.
     pub label: String,
+    /// Page zoom (D39): 1.0 is 100%, and it belongs to the tab, not the document, so a navigation
+    /// in this tab keeps it. The window applies it through the document's viewport.
+    pub zoom: f32,
+}
+
+/// One Ctrl+= / Ctrl+- step, in tenths: the same 0.1 blitz-shell's own shortcut uses.
+const ZOOM_STEP: f32 = 0.1;
+/// Zoom limits: a stuck key must not shrink the page to a blank or blow it up past usefulness.
+const ZOOM_MIN: f32 = 0.25;
+const ZOOM_MAX: f32 = 5.0;
+
+/// `zoom` moved by `steps` tenths, kept on the tenth grid (so 1.0 - 0.1 - 0.1 ... does not drift
+/// off it) and clamped to [`ZOOM_MIN`]/[`ZOOM_MAX`].
+fn zoom_after(zoom: f32, steps: i32) -> f32 {
+    let raw = zoom + ZOOM_STEP * steps as f32;
+    ((raw * 10.0).round() / 10.0).clamp(ZOOM_MIN, ZOOM_MAX)
 }
 
 /// The tabs of the window (D24). Moving documents in and out of the view is the caller's `swap`.
@@ -392,6 +416,7 @@ impl<D> Tabs<D> {
                 nav,
                 doc: None,
                 label,
+                zoom: 1.0,
             }],
             active: 0,
         }
@@ -423,6 +448,7 @@ impl<D> Tabs<D> {
             nav,
             doc: Some(doc),
             label,
+            zoom: 1.0,
         });
         self.tabs.len() - 1
     }
@@ -483,6 +509,22 @@ impl<D> Tabs<D> {
             title.push_str(&next.join(", "));
         }
         title
+    }
+
+    /// The active tab's page zoom (1.0 = 100%).
+    pub fn zoom(&self) -> f32 {
+        self.tab().zoom
+    }
+
+    /// Ctrl+= / Ctrl+-: move the active tab's zoom by `steps` tenths. Only that tab changes.
+    pub fn zoom_by(&mut self, steps: i32) {
+        let tab = self.tab_mut();
+        tab.zoom = zoom_after(tab.zoom, steps);
+    }
+
+    /// Ctrl+0: the active tab's zoom back to 100%.
+    pub fn zoom_reset(&mut self) {
+        self.tab_mut().zoom = 1.0;
     }
 
     /// `[1] a | [2*] b | [3] c` for the stderr list on open/close/switch.

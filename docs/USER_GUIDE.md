@@ -37,6 +37,8 @@ Shortcuts the browser itself handles:
 | Ctrl+A | Select the whole typed address |
 | Alt+Left / Alt+Right | Back / forward |
 | Alt+Home | Go to the page the browser opened with |
+| Ctrl+= / Ctrl+- | Zoom the page in / out, 10% a step (25% to 500%) |
+| Ctrl+0 | Zoom back to 100% |
 | Ctrl+R or F5 | Reload |
 | Ctrl+T | New tab, then type its address |
 | Ctrl+W | Close the tab (closing the last tab quits) |
@@ -90,6 +92,8 @@ failed load is not added to history, so Alt+Left still returns to the previous p
 - External stylesheets and images load for web pages and for local files (web fonts from `@font-face` go
   through the same loader but have not been checked by hand). Images: **PNG only**.
 - History: back, forward, reload. Several tabs, each with its own history.
+- Page zoom with Ctrl+= / Ctrl+- / Ctrl+0. It belongs to the tab: switching tabs and loading a page in
+  the same tab keep it.
 - Text boxes, and forms submitted with GET (on `http`/`https` pages).
 - JavaScript (an embedded QuickJS): inline and external classic scripts, DOM lookups and edits, events
   (`click`, `keydown`, `input`, `submit`, `DOMContentLoaded`, `load`, ...), `setTimeout`/`setInterval`/
