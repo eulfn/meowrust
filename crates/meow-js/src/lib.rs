@@ -8,6 +8,9 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use blitz_dom::{BaseDocument, DocumentConfig, LocalName, NodeId, QualName, ns};
@@ -1371,12 +1374,19 @@ struct Script {
     source: Result<String, String>,
 }
 
+/// A script the page has, before its text is known: inline text is ready, an external one is a `src` to
+/// fetch.
+enum ScriptSource {
+    Inline(String),
+    External(String),
+}
+
 fn collect(doc: &BaseDocument, base: Option<&str>) -> Vec<Script> {
     let Ok(ids) = doc.query_selector_all("script") else {
         return vec![];
     };
     let base = base.and_then(|b| url::Url::parse(b).ok());
-    let mut out = vec![];
+    let mut planned: Vec<(NodeId, String, ScriptSource)> = vec![];
     for (i, id) in ids.into_iter().enumerate() {
         let Some(node) = doc.get_node(id) else {
             continue;
@@ -1393,20 +1403,76 @@ fn collect(doc: &BaseDocument, base: Option<&str>) -> Vec<Script> {
         ) {
             continue;
         }
-        out.push(match node.attr(LocalName::from("src")) {
-            None => Script {
+        planned.push(match node.attr(LocalName::from("src")) {
+            None => (
                 id,
-                label: format!("inline #{}", i + 1),
-                source: Ok(node.text_content()),
-            },
-            Some(src) => Script {
-                id,
-                label: src.to_owned(),
-                source: fetch(base.as_ref(), src),
-            },
+                format!("inline #{}", i + 1),
+                ScriptSource::Inline(node.text_content()),
+            ),
+            Some(src) => (id, src.to_owned(), ScriptSource::External(src.to_owned())),
         });
     }
-    out
+
+    // Every external script is fetched concurrently, at most `SCRIPT_THREADS` at a time, and the
+    // results are put back in document order below: execution order is the document's (which is what a
+    // classic script's order rule is about), but a page with 50 script tags — `bbc.com/news` is one,
+    // 3.0 MB — otherwise spends its whole load in 50 serial round-trips before the first frame
+    // (F014/D87). The cap is a burst limit, not a thread limit: one connection per script makes the
+    // host throttle the whole set (bbc's CDN stalled a 50-way burst past 40 s in one run of six).
+    const SCRIPT_THREADS: usize = 6;
+    let mut fetched: Vec<Option<Result<String, String>>> = planned.iter().map(|_| None).collect();
+    let external: Vec<(usize, &str)> = planned
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (_, _, source))| match source {
+            ScriptSource::External(src) => Some((index, src.as_str())),
+            ScriptSource::Inline(_) => None,
+        })
+        .collect();
+    if !external.is_empty() {
+        let cursor = AtomicUsize::new(0);
+        let slots = Mutex::new(&mut fetched);
+        thread::scope(|scope| {
+            for _ in 0..SCRIPT_THREADS.min(external.len()) {
+                let worker = || loop {
+                    let at = cursor.fetch_add(1, Ordering::Relaxed);
+                    let Some((index, src)) = external.get(at) else {
+                        break;
+                    };
+                    let result = fetch(base.as_ref(), src);
+                    let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
+                    slots[*index] = Some(result);
+                };
+                // No thread to be had: the loop below finishes whatever is left, one at a time.
+                if thread::Builder::new()
+                    .name("meow-js".into())
+                    .spawn_scoped(scope, worker)
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        for (index, src) in &external {
+            if fetched[*index].is_none() {
+                fetched[*index] = Some(fetch(base.as_ref(), src));
+            }
+        }
+    }
+    planned
+        .into_iter()
+        .enumerate()
+        .map(|(index, (id, label, source))| Script {
+            id,
+            label,
+            source: match source {
+                ScriptSource::Inline(text) => Ok(text),
+                ScriptSource::External(_) => fetched[index]
+                    .take()
+                    .unwrap_or_else(|| Err("script was not fetched".into())),
+            },
+        })
+        .collect()
 }
 
 /// A script's text through meow-net (same body cap). A local file is only readable from a local page.

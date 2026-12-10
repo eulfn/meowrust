@@ -2424,3 +2424,40 @@ that is F013's second and third tasks, not this one; a `MediaQueryList`'s listen
 called (nothing dispatches `change` when the scheme flips); `URL`'s setters take what `url` accepts, and a
 name or scheme it refuses throws where a browser might normalise instead; and the shell's own
 `set_prefers_dark` call sites are covered only by the shell running, not by a test. Date: 2026-12-11.
+## D91: a page's external scripts are fetched six at a time, then run in document order
+
+Alternatives rejected: keeping the serial fetch and capping the total (a per-page fetch clock) — it would
+stop the page *loading* its own scripts, so a page with 50 tags would half-render; one thread per script —
+50 simultaneous connections to one host made bbc's CDN stall the set (one run of six took 14.5 s against a
+5.5 s median, and an independent 50-thread fetch stalled past 40 s), so the burst itself had to be bounded;
+fetching `async`/`defer`-style on demand while the page renders — there is no `async`/`defer` support to
+hang it on (KNOWN_ISSUES) and it changes when scripts run relative to layout, which is a separate decision;
+a shared connection pool in meow-js — ureq's agent already pools and is shared through meow-net, so a
+second pool would be a second set of idle connections; and a crate (`rayon`, an async runtime) — a
+dependency for six threads inside one function.
+
+Why: F014. `bbc.com/news` is 50 `<script src>` tags and 3.0 MB, and `meow_js::collect` fetched every one of
+them synchronously, in document order, before any of them ran, so 12 125 ms of a 13 365 ms load was 50
+round-trips (fetching the same files one request at a time elsewhere takes 14.2 s). Parse is 41 ms and the
+first resolve 108 ms on the same page, so the load was one phase.
+
+How: `crates/meow-js/src/lib.rs`'s `collect` plans the scripts in document order (inline text kept as it
+is, external ones as a `src`), then fetches the external ones on up to six scoped threads sharing a cursor
+into a `Mutex`-guarded slot per script, and puts the results back in document order; `start` runs them in
+that order, so only the waiting overlaps. A thread that cannot be spawned leaves its scripts to the serial
+fallback after the scope, and a fetch error is still that script's `Err`, reported the way it was.
+
+Covered: `crates/meow-js/tests/script_fetch.rs` serves six scripts from a loopback server that holds each
+request 300 ms and counts the ones in flight: before the fix it failed with "max 1 in flight" after 1.95 s,
+after it reports two or more and finishes in 0.43 s, and it asserts the scripts ran in document order
+(`0;1;2;3;4;5;`). `crates/meow-shell/examples/load_phases.rs` is the probe the numbers came from: bbc's
+script phase 12 125 ms (median of 3) → 6 361 ms (median of 6), and the released shell's `--frames 2` run
+on that page 14 235 ms → 9 451 ms. The tests that were already there (`meow-js`'s local-file and inline
+script paths, `meow-shell`'s events, storage and fetch suites) pass unchanged.
+
+Not covered: execution is untouched — bbc still spends the 5 s page budget (D77/S6) in its bundles, which
+is now most of what is left of the phase; six is a constant, with no per-host or global accounting and no
+sharing with the connections the page's other sub-resources open; `<script type=module>` is still skipped
+and `async`/`defer` still have no meaning; and the wall numbers are noisy on this laptop (a control page
+with no scripts went from 658 ms to 1 707 ms across the session), so F014 quotes the phase split and treats
+the wall column as indicative. Date: 2026-12-11.
