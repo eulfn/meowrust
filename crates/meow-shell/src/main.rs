@@ -21,7 +21,7 @@ use meow_shell::interact::{
 use meow_shell::nav::{Action, Navigator, Page, Tabs, UrlEntry, key_action, mouse_action};
 use meow_shell::page::PageDoc;
 use meow_shell::store::{BOOKMARKS_URL, HISTORY_URL, START_URL, Store};
-use meow_shell::{EarlyRedraw, build_document, build_page, page_label};
+use meow_shell::{EarlyRedraw, build_document, build_page, page_label, page_refresh};
 use url::Url;
 use winit::application::ApplicationHandler;
 use winit::event::{ButtonSource, ElementState, MouseButton, StartCause, WindowEvent};
@@ -159,8 +159,12 @@ fn run() -> ExitCode {
     if let Some(url) = navigator.current() {
         store.record_visit(url.as_str(), &label);
     }
+    let first_refresh = page_refresh(&doc, &target)
+        .filter(|r| r.url.as_str() != target)
+        .map(|r| (std::time::Instant::now() + r.delay, r.url));
     let tabs = Tabs::new(navigator, label);
     let mut application = Shell::new(proxy, receiver, frames, Arc::clone(&rendered), tabs, links);
+    application.refresh = first_refresh;
     application.add_window(WindowConfig::new(Box::new(doc), VelloWindowRenderer::new()));
 
     if let Err(error) = event_loop.run_app(Box::new(application)) {
@@ -307,6 +311,9 @@ struct Shell {
     /// Keys whose press we handled; their release must not reach the page either.
     held_ours: std::collections::HashSet<KeyCode>,
     titled: bool,
+    /// A `<meta http-equiv="refresh">` of the page in the window: when to follow it and where. Any
+    /// later page swap replaces or clears it, so a tab switch or a navigation cancels it.
+    refresh: Option<(std::time::Instant, meow_nav::Url)>,
     /// Ctrl+W on the last tab: `window_event` closes the window.
     quit: bool,
 }
@@ -335,6 +342,7 @@ impl Shell {
             swallow_release: false,
             held_ours: Default::default(),
             titled: false,
+            refresh: None,
             quit: false,
         }
     }
@@ -348,6 +356,14 @@ impl Shell {
             self.store.record_visit(&page.url, &label);
         }
         self.tabs.tab_mut().label = label;
+        self.refresh = if page.failed {
+            None
+        } else {
+            page_refresh(&doc, &page.target)
+                // A refresh to the page itself at 0 s would be a fetch loop.
+                .filter(|r| r.url.as_str() != page.target)
+                .map(|r| (std::time::Instant::now() + r.delay, r.url))
+        };
         if let Some(view) = self.inner.windows.get_mut(&window_id) {
             view.replace_document(Box::new(doc), false);
         }
@@ -459,6 +475,7 @@ impl Shell {
             self.tabs.switch(i, |new| swap_doc(windows, window_id, new))
         };
         if switched {
+            self.refresh = None;
             self.report_tabs();
             // The document moved into the view carries the outgoing tab's viewport; the tab we
             // switched to has its own zoom.
@@ -507,6 +524,7 @@ impl Shell {
             Action::CloseTab => {
                 let windows = &mut self.inner.windows;
                 if self.tabs.close(|new| swap_doc(windows, window_id, new)) {
+                    self.refresh = None;
                     self.report_tabs();
                     // The neighbour that took the closed tab's place has its own zoom.
                     self.sync_zoom(window_id);
@@ -827,12 +845,30 @@ impl ApplicationHandler for Shell {
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.inner.about_to_wait(event_loop);
 
+        // A meta refresh that has come due loads through the navigator like a clicked link.
+        if let Some((due, _)) = &self.refresh
+            && *due <= std::time::Instant::now()
+            && let Some((_, url)) = self.refresh.take()
+            && let Some(window_id) = self.inner.windows.keys().next().copied()
+        {
+            let page = self.tabs.tab_mut().nav.go(url);
+            self.show(window_id, page);
+        }
+
         // D26: run the active page's due timers, then sleep until the next one (never a busy loop).
         let mut timers = None;
         if let Some(view) = self.inner.windows.values_mut().next()
             && let Some(page) = (&mut *view.doc as &mut dyn std::any::Any).downcast_mut::<PageDoc>()
         {
             timers = Some((page.tick(std::time::Instant::now()), page.next_timer()));
+        }
+        let refresh_due = self.refresh.as_ref().map(|(t, _)| *t);
+        if let Some(due) = refresh_due {
+            let flow = match event_loop.control_flow() {
+                ControlFlow::WaitUntil(t) => ControlFlow::WaitUntil(t.min(due)),
+                _ => ControlFlow::WaitUntil(due),
+            };
+            event_loop.set_control_flow(flow);
         }
         if let Some((ran, due)) = timers {
             if ran && let Some(view) = self.inner.windows.values().next() {

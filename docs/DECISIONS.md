@@ -1069,3 +1069,18 @@ Limits: no bookmark management from the page, and no ordering but append order (
 `docs/ARCHITECTURE.md` and `docs/USER_GUIDE.md` still need a line each for the page and for a launch without a
 target no longer being a usage error; both are the Orchestrator's files.
 Date: 2026-12-10.
+
+## D53: page title cleaning and meta refresh live in meow-nav as pure functions
+`meow_nav::display_title(raw, url)` collapses whitespace and control characters, trims, cuts at 80 characters with `…`,
+and falls back to the URL's host (else the URL). `meow_nav::parse_refresh(content, base)` reads `N; url=...`: `N` whole
+seconds clamped to 0..3600, `;` or `,`, `url=` case-insensitive with optional quotes, resolved against the page URL. A bare
+`N` (reload) and any malformed value are ignored, and the title is text only, so markup in it stays literal characters.
+The shell only extracts the title text and the meta from the document (`page_label`, `page_refresh`) and, when the delay
+is due, follows the URL with `Navigator::go` like a clicked link (same scheme rules, same tab). A refresh to the page's
+own URL is dropped, and a tab switch, close or any other page swap cancels a pending one.
+Why: both rules are string logic, so they are testable without a window; the shell keeps only the timing. A reload-style
+`N` alone is skipped because `0` would be a fetch loop and nothing needs it.
+Test: `crates/meow-nav/tests/page_meta.rs` (cleaning, truncation, fallbacks, every refresh form, cap, rejects) and
+`title_and_refresh_come_from_the_document` in meow-shell. The timing in `about_to_wait` and the window title are not
+covered window-free.
+Date: 2026-12-10.

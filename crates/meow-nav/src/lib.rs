@@ -6,12 +6,14 @@ pub mod download;
 pub mod view;
 
 mod error_page;
+mod page_meta;
 
 use std::fmt;
 use std::path::Path;
 use url::Host;
 
 pub use error_page::error_page_html;
+pub use page_meta::{REFRESH_MAX_SECS, Refresh, TITLE_MAX, display_title, parse_refresh};
 pub use url::Url;
 
 /// Why an address-bar entry could not become a URL.
