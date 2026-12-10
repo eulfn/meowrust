@@ -180,6 +180,157 @@ const CASES: &[Case] = &[
         r#"<div id=t style="line-height:20px;font-size:16px">a<br>b</div>"#,
         [0., 0., 800., 40.],
     ),
+    // --- second set: grid, flex wrap/align, floats, text wrapping, min/max, box-sizing, fixed/sticky ---
+    c(
+        "grid_fixed_columns",
+        r#"<div style="display:grid;grid-template-columns:100px 200px"><div style="height:50px"></div><div id=t style="height:50px"></div></div>"#,
+        [100., 0., 200., 50.],
+    ),
+    c(
+        "grid_fr_columns",
+        r#"<div style="display:grid;grid-template-columns:1fr 3fr;width:400px"><div style="height:50px"></div><div id=t style="height:50px"></div></div>"#,
+        [100., 0., 300., 50.],
+    ),
+    c(
+        "grid_gap_rows_and_columns",
+        r#"<div style="display:grid;grid-template-columns:100px 100px;gap:20px 10px"><div style="height:30px"></div><div style="height:30px"></div><div style="height:30px"></div><div id=t style="height:30px"></div></div>"#,
+        [110., 50., 100., 30.],
+    ),
+    c(
+        "grid_column_span",
+        r#"<div style="display:grid;grid-template-columns:repeat(3,100px)"><div id=t style="grid-column:span 2;height:40px"></div></div>"#,
+        [0., 0., 200., 40.],
+    ),
+    c(
+        "grid_row_span",
+        r#"<div style="display:grid;grid-template-columns:100px 100px;grid-template-rows:50px 50px"><div id=t style="grid-row:span 2"></div></div>"#,
+        [0., 0., 100., 100.],
+    ),
+    c(
+        "grid_explicit_placement",
+        r#"<div style="display:grid;grid-template-columns:100px 100px;grid-template-rows:30px 30px"><div id=t style="grid-column:2;grid-row:2"></div></div>"#,
+        [100., 30., 100., 30.],
+    ),
+    c(
+        "grid_align_items_center",
+        r#"<div style="display:grid;grid-template-columns:100px;grid-template-rows:100px;align-items:center"><div id=t style="height:40px"></div></div>"#,
+        [0., 30., 100., 40.],
+    ),
+    c(
+        "flex_wrap_row_gap",
+        r#"<div style="display:flex;flex-wrap:wrap;gap:10px;width:250px"><div style="width:100px;height:20px"></div><div style="width:100px;height:20px"></div><div id=t style="width:100px;height:20px"></div></div>"#,
+        [0., 30., 100., 20.],
+    ),
+    c(
+        "flex_align_items_flex_end",
+        r#"<div style="display:flex;align-items:flex-end;height:100px"><div id=t style="width:50px;height:30px"></div></div>"#,
+        [0., 70., 50., 30.],
+    ),
+    c(
+        "flex_align_self_overrides",
+        r#"<div style="display:flex;align-items:flex-start;height:100px"><div id=t style="align-self:center;width:50px;height:20px"></div></div>"#,
+        [0., 40., 50., 20.],
+    ),
+    c(
+        "flex_items_shrink_equally",
+        r#"<div style="display:flex;width:200px"><div style="width:150px;height:20px"></div><div id=t style="width:150px;height:20px"></div></div>"#,
+        [100., 0., 100., 20.],
+    ),
+    c(
+        "flex_basis_no_grow_no_shrink",
+        r#"<div style="display:flex;width:400px"><div style="width:50px;height:20px"></div><div id=t style="flex:0 0 100px;height:20px"></div></div>"#,
+        [50., 0., 100., 20.],
+    ),
+    c(
+        "float_right",
+        r#"<div style="width:400px"><div id=t style="float:right;width:100px;height:50px"></div></div>"#,
+        [300., 0., 100., 50.],
+    ),
+    c(
+        "float_clear_moves_below",
+        r#"<div style="float:left;width:100px;height:50px"></div><div id=t style="clear:left;height:20px"></div>"#,
+        [0., 50., 800., 20.],
+    ),
+    c(
+        "floats_sit_side_by_side",
+        r#"<div style="float:left;width:100px;height:50px"></div><div id=t style="float:left;width:100px;height:50px"></div>"#,
+        [100., 0., 100., 50.],
+    ),
+    c(
+        "float_does_not_move_a_following_block_box",
+        r#"<div style="float:left;width:100px;height:50px"></div><div id=t style="height:20px"></div>"#,
+        [0., 0., 800., 20.],
+    ),
+    c(
+        "overflow_hidden_contains_a_float",
+        r#"<div id=t style="overflow:hidden"><div style="float:left;width:100px;height:50px"></div></div>"#,
+        [0., 0., 800., 50.],
+    ),
+    c(
+        "text_wraps_each_word_in_a_1px_box",
+        r#"<div id=t style="width:1px;line-height:20px;font-size:16px">aa bb cc</div>"#,
+        [0., 0., 1., 60.],
+    ),
+    c(
+        "short_text_fits_one_line",
+        r#"<div id=t style="line-height:20px;font-size:16px">hello world</div>"#,
+        [0., 0., 800., 20.],
+    ),
+    c(
+        "nowrap_keeps_one_line",
+        r#"<div id=t style="width:1px;white-space:nowrap;line-height:20px;font-size:16px">aa bb cc</div>"#,
+        [0., 0., 1., 20.],
+    ),
+    c(
+        "max_width_caps_width",
+        r#"<div id=t style="width:500px;max-width:300px;height:10px"></div>"#,
+        [0., 0., 300., 10.],
+    ),
+    c(
+        "min_width_floors_width",
+        r#"<div id=t style="width:100px;min-width:200px;height:10px"></div>"#,
+        [0., 0., 200., 10.],
+    ),
+    c(
+        "max_width_percent",
+        r#"<div style="width:400px"><div id=t style="max-width:50%;height:10px"></div></div>"#,
+        [0., 0., 200., 10.],
+    ),
+    c(
+        "max_height_caps_height",
+        r#"<div id=t style="height:100px;max-height:30px"></div>"#,
+        [0., 0., 800., 30.],
+    ),
+    c(
+        "border_box_percent_width",
+        r#"<div style="width:400px"><div id=t style="box-sizing:border-box;width:50%;padding:10px;border:5px solid"></div></div>"#,
+        [0., 0., 200., 30.],
+    ),
+    c(
+        "flex_item_margins_do_not_collapse",
+        r#"<div style="display:flex;flex-direction:column"><div style="height:50px;margin:20px 0"></div><div id=t style="height:50px;margin:20px 0"></div></div>"#,
+        [0., 110., 800., 50.],
+    ),
+    c(
+        "flex_container_stops_margin_collapse",
+        r#"<div id=t style="display:flex;flex-direction:column"><div style="margin-top:40px;height:10px"></div></div>"#,
+        [0., 0., 800., 50.],
+    ),
+    c(
+        "fixed_is_placed_in_the_viewport",
+        r#"<div style="margin:100px"><div id=t style="position:fixed;top:10px;left:20px;width:30px;height:30px"></div></div>"#,
+        [20., 10., 30., 30.],
+    ),
+    c(
+        "fixed_right_bottom_of_the_viewport",
+        r#"<div id=t style="position:fixed;right:0;bottom:0;width:50px;height:50px"></div>"#,
+        [750., 550., 50., 50.],
+    ),
+    c(
+        "sticky_stays_in_flow_at_scroll_zero",
+        r#"<div style="height:40px"></div><div id=t style="position:sticky;top:0;height:30px"></div>"#,
+        [0., 40., 800., 30.],
+    ),
 ];
 
 fn measure(html: &str) -> Result<[f32; 4], String> {
@@ -203,7 +354,11 @@ fn same(a: [f32; 4], b: [f32; 4]) -> bool {
 
 #[test]
 fn layout_matches_the_hand_derived_boxes() {
-    assert_eq!(CASES.len(), 30, "the smoke set is 30 cases");
+    assert_eq!(
+        CASES.len(),
+        60,
+        "the smoke set is 60 cases (30 + 30 in css-smoke-2)"
+    );
     for (name, _) in EXPECTED_FAILURES {
         assert!(
             CASES.iter().any(|c| c.name == *name),
