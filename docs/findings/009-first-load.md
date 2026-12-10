@@ -195,3 +195,17 @@ BLOCKERS:
    a docs/KNOWN_ISSUES.md line, both of which are outside my rights — the Orchestrator should record it.
 4. `docs/findings/` is outside my rights, so this section is only in `docs/PROGRESS.md` as instructed; copy the
    detail above into `docs/findings/009-first-load.md` and index it as F009.
+
+## Cause and fix (L2/L3, 2026-12-10)
+
+Cause, from the fontique 0.14.0 source: `canonical_locale` (`src/fallback.rs:214`) tracks only a few scripts, so a Latin or Common
+run with `lang="en"` has an untracked `FallbackKey` (`is_tracked == false`, locale dropped). `FallbackMap::set_or_append`
+(`fallback.rs:78`) refuses to store it, so `Inner::fallback_families` (`src/collection/mod.rs:447`) goes to
+`SystemFonts::fallback` (`backend/fontconfig.rs:741`, `FcFontMatch`) and keeps only the one-entry `fallback_cache`
+(`mod.rs:651`), which is reset each time the script changes (Latin letters alternate with Common spaces and punctuation).
+Without `lang` the key is the script's tracked default and lands in the map, so one match per script. The script-alternation
+part is inferred from the code and the counts above, not traced.
+Fix: normalise an untracked key to `FallbackKey::new(script, None)` in `fallback_families` (6 lines; D26, `vendor/fontique`).
+Before/after on the i5-4300U, `medium.html`, release `phase_times`: first resolve 1381 ms -> 67 and 76 ms. The `FcFontMatch`
+count was not re-measured there (no gdb); the 1,910 above is from the original probe. Guard: `fallback_key_tests` in the vendored
+crate fails without the fix and runs in `scripts/gate.sh`.
