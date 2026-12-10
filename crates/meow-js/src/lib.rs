@@ -623,7 +623,7 @@ fn fetch(base: Option<&url::Url>, src: &str) -> Result<String, String> {
     let base = base.ok_or("no base url")?;
     let url = base.join(src).map_err(|e| e.to_string())?;
     let bytes = match url.scheme() {
-        "http" | "https" => meow_net::fetch(url.as_str()),
+        "http" | "https" => meow_net::fetch_for(base.as_str(), url.as_str()),
         "file" if base.scheme() == "file" => {
             let path = url
                 .to_file_path()

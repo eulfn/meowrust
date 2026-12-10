@@ -16,6 +16,8 @@ pub struct MeowNetProvider {
     /// `file://` sub-resources are served only for a document that is itself a local file, so a
     /// remote page cannot name `file:///etc/...`.
     allow_file: bool,
+    /// The document's URL: sub-resources on its site use the cookie jar, others do not (D30).
+    doc_url: Option<String>,
 }
 
 impl MeowNetProvider {
@@ -25,6 +27,7 @@ impl MeowNetProvider {
         Self {
             limit: MAX_BODY_BYTES,
             allow_file: has_scheme(doc_url, "file"),
+            doc_url: Some(doc_url.to_owned()),
         }
     }
 
@@ -34,6 +37,7 @@ impl MeowNetProvider {
         Self {
             limit: MAX_BODY_BYTES,
             allow_file: false,
+            doc_url: None,
         }
     }
 
@@ -61,6 +65,7 @@ fn has_scheme(url: &str, scheme: &str) -> bool {
 impl NetProvider for MeowNetProvider {
     fn fetch(&self, _doc_id: usize, request: Request, handler: Box<dyn NetHandler>) {
         let (limit, allow_file) = (self.limit, self.allow_file);
+        let doc_url = self.doc_url.clone();
         let url = request.url.to_string();
         // The thread is created first and gets the handler over a channel, so a failed spawn still
         // leaves the handler in hand: Blitz waits on `bytes`/`error` for critical resources.
@@ -72,7 +77,7 @@ impl NetProvider for MeowNetProvider {
             .name("meow-net".into())
             .spawn(move || {
                 let Ok(handler) = rx.recv() else { return };
-                match fetch_one(&request, limit, allow_file) {
+                match fetch_one(&request, limit, allow_file, doc_url.as_deref()) {
                     Ok((final_url, bytes)) => handler.bytes(final_url, Bytes::from(bytes)),
                     Err(err) => fail(handler, request.url.to_string(), err.to_string()),
                 }
@@ -106,6 +111,7 @@ fn fetch_one(
     request: &Request,
     limit: usize,
     allow_file: bool,
+    doc_url: Option<&str>,
 ) -> Result<(String, Vec<u8>), NetError> {
     let url = &request.url;
     // shortcut: only GET with no body, headers or abort signal; forms and fetch() arrive in M5.
@@ -116,8 +122,12 @@ fn fetch_one(
         ));
     }
     match url.scheme() {
-        "http" | "https" => crate::get_final(crate::agent(), url.as_str(), limit)
-            .map(|(loaded, final_url)| (final_url, loaded.bytes)),
+        "http" | "https" => {
+            // First-party sub-resources share the cookie jar; third-party ones get none (D30).
+            let agent = crate::agent_for(doc_url, url.as_str());
+            crate::get_final(&agent, url.as_str(), limit)
+                .map(|(loaded, final_url)| (final_url, loaded.bytes))
+        }
         "file" if allow_file => {
             let path = url
                 .to_file_path()

@@ -7,7 +7,7 @@ resolver = "3"
 edition = "2024"
 
 [workspace.dependencies]
-ureq = "3.6.0"
+ureq = { version = "3.6.0", features = ["cookies"] }
 url = "2.5.9"
 # D25: the JavaScript engine (D13).
 rquickjs = "=0.15.0"
