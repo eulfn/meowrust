@@ -12,7 +12,7 @@ use meow_nav::Url;
 use meow_shell::build_document;
 use meow_shell::interact::Scroll::{Bottom, Lines, Pages, Top};
 use meow_shell::interact::{LinkNav, Scroll, apply_scroll, scroll_for_key};
-use meow_shell::nav::Navigator;
+use meow_shell::nav::{Download, Navigator};
 use winit::keyboard::KeyCode;
 
 const PAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/links.html");
@@ -199,12 +199,12 @@ fn go_refuses_unsupported_schemes_and_http_to_file_without_a_request() {
             "a web page cannot open a local file",
         ),
     ] {
-        let page = nav.go(Url::parse(link).unwrap());
+        let page = nav.go(Url::parse(link).unwrap(), Download::Allow);
         assert!(page.failed && page.html.contains(msg), "{link}");
     }
     assert_eq!(nav.current().unwrap().as_str(), url);
     // refused links never reached the listener; an http link still navigates
-    let page = nav.go(Url::parse(&url).unwrap());
+    let page = nav.go(Url::parse(&url).unwrap(), Download::Allow);
     assert!(!page.failed && page.html.contains("http"));
     assert!(served.join().unwrap());
 }
@@ -215,7 +215,7 @@ fn a_clicked_file_link_loads_via_go_from_a_file_page() {
     click(&mut doc, "#rel");
     let mut nav = Navigator::new(".".into());
     nav.start(PAGE);
-    let page = nav.go(links.take_last().unwrap().url);
+    let page = nav.go(links.take_last().unwrap().url, Download::Allow);
     assert!(!page.failed, "{}", page.html);
 }
 

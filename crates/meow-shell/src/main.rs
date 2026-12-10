@@ -25,7 +25,7 @@ use meow_shell::interact::{
     scroll_for_key, select_all_text,
 };
 use meow_shell::nav::{
-    Action, Navigator, Page, Tabs, UrlEntry, key_action, mouse_action, status_title,
+    Action, Download, Navigator, Page, Tabs, UrlEntry, key_action, mouse_action, status_title,
 };
 use meow_shell::page::PageDoc;
 use meow_shell::scheme;
@@ -830,7 +830,8 @@ impl Shell {
             };
             match activation {
                 Activation::Link(url) => {
-                    let page = self.tabs.tab_mut().nav.go(url);
+                    // Enter on a focused link is the user's own navigation, so it may download.
+                    let page = self.tabs.tab_mut().nav.go(url, Download::Allow);
                     self.show(window_id, page);
                     return true;
                 }
@@ -924,7 +925,7 @@ impl ApplicationHandler for Shell {
                         .nav
                         .submit(&doc_url, request.url, &content_type, &body)
                 }
-                None => self.tabs.tab_mut().nav.go(request.url),
+                None => self.tabs.tab_mut().nav.go(request.url, request.download),
             };
             self.show(window_id, page);
         }
@@ -1030,13 +1031,14 @@ impl ApplicationHandler for Shell {
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.inner.about_to_wait(event_loop);
 
-        // A meta refresh that has come due loads through the navigator like a clicked link.
+        // A meta refresh that has come due: the page's navigation, not the user's, so it goes through
+        // the navigator's refresh path and may not save what it lands on (S11/B2).
         if let Some((due, _)) = &self.refresh
             && *due <= std::time::Instant::now()
             && let Some((_, url)) = self.refresh.take()
             && let Some(window_id) = self.inner.windows.keys().next().copied()
         {
-            let page = self.tabs.tab_mut().nav.go(url);
+            let page = self.tabs.tab_mut().nav.follow_refresh(url);
             self.show(window_id, page);
         }
 

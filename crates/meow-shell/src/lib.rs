@@ -76,6 +76,11 @@ pub fn build_page(
     // M6/D25: the one place JavaScript runs: after parse, before the first paint, fresh per document
     // (every navigation and tab builds its document here). Errors are logged by meow-js, the page shows.
     let (js, _errors) = meow_js::start(&mut doc, base.as_deref());
+    // S11/B2/D73: a load-time script that asks to navigate reaches this document before the window has
+    // installed its `LinkNav`, so that navigation goes nowhere. Its "the page asked for this" mark
+    // must not outlive the scripts, or the next navigation — the user's, once the provider is in —
+    // would inherit it and lose a download the user asked for.
+    let _ = meow_js::take_script_navigation();
     page::PageDoc::new(doc, js)
 }
 

@@ -7,7 +7,7 @@ use std::thread;
 use meow_nav::Url;
 use meow_shell::build_document;
 use meow_shell::interact::link_at;
-use meow_shell::nav::{Action, Navigator, key_action, mouse_action};
+use meow_shell::nav::{Action, Download, Navigator, key_action, mouse_action};
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
@@ -247,7 +247,7 @@ fn a_redirected_page_bases_links_history_and_its_url_on_the_final_url() {
     let final_url = format!("{base}dir/b.html");
     let mut nav = Navigator::new(".".into());
 
-    let page = nav.go(requested.clone());
+    let page = nav.go(requested.clone(), Download::Allow);
     assert!(!page.failed, "{}", page.html);
     assert!(page.html.contains("c.html"));
     assert_eq!(page.url, final_url, "the title-bar URL is the final URL");
