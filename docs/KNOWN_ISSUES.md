@@ -171,16 +171,21 @@
   never on disk); two live tabs of one origin are last-writer-wins, an opaque-origin page (the default document
   URL) shares one `null` store, and a file that does not parse is treated as empty.
   | minor | M6 | open
-- **Deeply nested pages overflowed the stack and aborted the browser (fixed).** Measured by the bad-page corpus (B2)
-  in a debug build on an 8 MiB stack: about 450 nested block elements (500 `<div>`, 250 `<ul><li>` pairs) aborted the
-  process with "has overflowed its stack"; 5,000 nested `<span>`s or unclosed `<b>`s did the same, and 1,500 still worked.
-  The recursion is in blitz/stylo/parley, not our code; html5ever and the HTML spec set no depth limit. Fixed by running
-  the whole window path — document build, JS, style, layout and the event-loop resolves — on a 256 MiB worker stack in
-  `meow-shell/src/main.rs` (Linux/winit's `with_any_thread` opts the event loop onto that thread), and by giving the
-  corpus's worker the same stack. No parse-time cap was needed: it would change the rendered tree, while the larger
-  stack keeps the parser's and spec's unlimited depth. Proof: `cargo test -p meow-corpus -- --ignored known_issue`
-  passes 5,000 nested `<div>`, `<span>` and `<ul><li>` cases (18.5 s in debug); those three tests are now regression
-  guards. | major | B2 | fixed 2026-12-10; window path also checked by `scripts/headless_window.sh` PROVED
+- **Deeply nested *markup* is refused at parse time; a *script*-built deep DOM still overflows the stack.**
+  The 256 MiB worker stack (below) moved the abort from about 450 levels on an 8 MiB stack into the tens of
+  thousands but not out of reach: re-measured by the batch 3 security review (S10) on that stack in a debug
+  build, 20 000 nested `<div>` (about 100 KB of HTML) end in `has overflowed its stack`, SIGABRT, and 12 000
+  complete but take 108 s. The recursion is per level and lives in blitz/stylo/parley, not in our code, so
+  `meow_shell::build_page` now refuses markup deeper than `depth::MAX_DEPTH` (8192, between the two
+  measurements with room on both sides) *before* the parser runs, and shows a page naming the limit instead
+  (`depth.rs`; the scan under-counts nothing it lets through and is documented as an upper bound). Proof, and
+  the reviewer's own probe: `cargo test -p meow-shell --test deep_pages` builds the 20 000-deep page on a
+  256 MiB thread, which aborted the test process (signal 6) before the cap and now passes in 0.1 s.
+  Still open: a page whose *script* builds a deep DOM is not capped, so
+  `j5_2000_deep_js_nesting_does_not_crash` (`crates/meow-corpus/tests/js_corpus.rs`) stays `#[ignore]`d; the
+  markup cases are unchanged and still pass, since the cap is above their 5 000 levels
+  (`cargo test -p meow-corpus -- --ignored known_issue`). | major | B2, S10 | markup: fixed 2026-12-10 with `tests/deep_pages.rs`; script-built DOM:
+  open
 - The M7 conformance runner (D28) measures the **tree**, not parse errors or quirks mode. Blitz ignores doctypes
   (`append_doctype_to_document` is a no-op), maps processing instructions to empty comments, parses with
   `scripting_enabled: false`, and does not expose quirks mode in the DOM, so all 694 doctype cases, 84 PI cases, the

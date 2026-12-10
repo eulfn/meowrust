@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 pub mod crash;
+pub mod depth;
 pub mod find;
 pub mod interact;
 pub mod nav;
@@ -49,6 +50,12 @@ pub fn build_page(
     target: &str,
     shell: Option<Arc<dyn ShellProvider>>,
 ) -> page::PageDoc {
+    // S10/D61: markup nested past what the stack can carry is refused before the parser builds a tree
+    // the renderer would then recurse over. The refusal page is the one thing that must never be
+    // refused itself, and it is flat.
+    let nesting = depth::nesting_depth(html);
+    let refusal = (nesting > depth::MAX_DEPTH).then(|| depth::refusal(nesting));
+    let html = refusal.as_deref().unwrap_or(html);
     let base = base_url(target);
     let mut doc = HtmlDocument::from_html(
         html,
