@@ -667,4 +667,18 @@ font metric enters; a run showed all 60 equal, and flipping one value made the t
 (name, reason) stays the place for a case the engine gets wrong: the test fails on any unlisted failure and prints a case that
 starts passing. Not covered: text that depends on font widths, painting, writing modes, `position: sticky` once the page has scrolled
 (the window-free probe never scrolls), subgrid, and anything the 800x600 viewport does not exercise.
+## D36: bookmarks and visits are TSV files under $XDG_DATA_HOME, listed by generated internal pages
+
+Why: a browser needs to get back to a page it marked or visited. Persisting plain TSV files keeps the
+format greppable and needs no dependency or database; the listing pages must not be fetched from the
+network, since they are built from data the user already has.
+
+How: `$XDG_DATA_HOME/meowrust` (or `~/.local/share/meowrust`) holds `bookmarks.tsv` and `history.tsv`,
+one `url<TAB>title<TAB>unix-seconds` record per line; tabs and newlines in page-controlled text become
+spaces. Ctrl+D appends the active tab's URL and label to bookmarks; every successful top-level load
+(including the initial page, link clicks, address entry, Back/Forward and Reload) appends to history.
+Ctrl+B and Ctrl+H show self-contained HTML built in-process at the internal URLs `meow://bookmarks` and
+`meow://history`; those pages carry only absolute links, no sub-resources, and are never fetched. History
+shows the last 500 visits, newest first. Tests use a temporary data home through `Store::for_data_home`,
+so no environment variable or ambient file is touched.
 Date: 2026-12-10.

@@ -7,6 +7,7 @@ pub mod find;
 pub mod interact;
 pub mod nav;
 pub mod page;
+pub mod store;
 
 use blitz_dom::DocumentConfig;
 use blitz_html::HtmlDocument;

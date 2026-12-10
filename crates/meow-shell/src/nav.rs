@@ -214,6 +214,12 @@ pub enum Action {
     Focus,
     /// Ctrl+F: enter the title-bar find entry.
     Find,
+    /// Ctrl+D: bookmark the current page.
+    Bookmark,
+    /// Ctrl+B: show the generated bookmarks page.
+    ShowBookmarks,
+    /// Ctrl+H: show the generated history page.
+    ShowHistory,
     Type(String),
     Backspace,
     SelectAll,
@@ -257,6 +263,9 @@ pub fn key_action(
     match key {
         KeyCode::KeyL if ctrl => Focus,
         KeyCode::KeyF if ctrl && !alt => Find,
+        KeyCode::KeyD if ctrl && !alt => Bookmark,
+        KeyCode::KeyB if ctrl && !alt => ShowBookmarks,
+        KeyCode::KeyH if ctrl && !alt => ShowHistory,
         KeyCode::KeyR if ctrl => Reload,
         KeyCode::KeyT if ctrl && !alt => NewTab,
         KeyCode::KeyW if ctrl && !alt => CloseTab,

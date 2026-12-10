@@ -1,0 +1,162 @@
+//! Bookmarks and visit history as TSV files under `$XDG_DATA_HOME/meowrust`, plus the generated
+//! local pages that list them. Window-free so a test can use a temporary data home.
+
+use std::fmt::Write as _;
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The internal URL shown in the title bar for the generated bookmarks page.
+pub const BOOKMARKS_URL: &str = "meow://bookmarks";
+/// The internal URL shown in the title bar for the generated history page.
+pub const HISTORY_URL: &str = "meow://history";
+/// How many visits the history page shows, newest first.
+pub const HISTORY_LIMIT: usize = 500;
+
+const BOOKMARKS_FILE: &str = "bookmarks.tsv";
+const HISTORY_FILE: &str = "history.tsv";
+
+/// `$XDG_DATA_HOME` (or `~/.local/share` when unset), as the XDG spec defines it.
+pub fn data_home() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// One TSV record: who (URL), what (title) and when (Unix seconds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub url: String,
+    pub title: String,
+    pub time: String,
+}
+
+/// Files under one data home. `new` uses the process environment; tests pass a temp data home.
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    pub fn new() -> Self {
+        Self::for_data_home(data_home())
+    }
+
+    pub fn for_data_home(home: impl AsRef<Path>) -> Self {
+        Self {
+            dir: home.as_ref().join("meowrust"),
+        }
+    }
+
+    fn append(&self, file: &str, url: &str, title: &str) {
+        let time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs().to_string())
+            .unwrap_or_else(|_| "0".to_owned());
+        let _ = fs::create_dir_all(&self.dir);
+        let line = format!("{}\t{}\t{time}\n", cell(url), cell(title));
+        let result = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join(file))
+            .and_then(|mut f| f.write_all(line.as_bytes()));
+        if let Err(e) = result {
+            eprintln!("meow-shell: cannot write {file}: {e}");
+        }
+    }
+
+    pub fn bookmark(&self, url: &str, title: &str) {
+        self.append(BOOKMARKS_FILE, url, title);
+    }
+
+    pub fn record_visit(&self, url: &str, title: &str) {
+        self.append(HISTORY_FILE, url, title);
+    }
+
+    /// All records of `file`, oldest first; malformed lines are skipped.
+    fn read(&self, file: &str) -> Vec<Entry> {
+        let Ok(text) = fs::read_to_string(self.dir.join(file)) else {
+            return vec![];
+        };
+        text.lines()
+            .filter_map(|line| {
+                let mut cells = line.splitn(3, '\t');
+                Some(Entry {
+                    url: cells.next()?.to_owned(),
+                    title: cells.next()?.to_owned(),
+                    time: cells.next()?.to_owned(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn bookmarks(&self) -> Vec<Entry> {
+        self.read(BOOKMARKS_FILE)
+    }
+
+    /// The last [`HISTORY_LIMIT`] visits, newest first.
+    pub fn history(&self) -> Vec<Entry> {
+        let all = self.read(HISTORY_FILE);
+        let start = all.len().saturating_sub(HISTORY_LIMIT);
+        all[start..].iter().rev().cloned().collect()
+    }
+
+    /// A self-contained HTML list of absolute links: no sub-resources, scripts or network fetches.
+    fn listing(title: &str, entries: &[Entry]) -> String {
+        let mut html = format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head>\
+             <body><h1>{title}</h1><ul>"
+        );
+        for entry in entries {
+            let _ = write!(
+                html,
+                "<li><a href=\"{}\">{}</a> <small>{}</small></li>",
+                attr(&entry.url),
+                text(&entry.title),
+                text(&entry.time)
+            );
+        }
+        html.push_str("</ul></body></html>");
+        html
+    }
+
+    pub fn bookmarks_page(&self) -> String {
+        Self::listing("Bookmarks", &self.bookmarks())
+    }
+
+    pub fn history_page(&self) -> String {
+        Self::listing("History", &self.history())
+    }
+}
+
+impl Default for Store {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// TSV cells cannot contain tabs or newlines; drop them rather than corrupt the record.
+fn cell(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if matches!(c, '\t' | '\r' | '\n') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+fn text(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn attr(s: &str) -> String {
+    text(s).replace('\'', "&#39;")
+}
