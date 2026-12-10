@@ -18,8 +18,9 @@ use blitz_html::HtmlDocument;
 /// Debug builds are slow: this bounds a hang, it is not a performance target.
 const LIMIT: Duration = Duration::from_secs(120);
 
-/// The main thread's usual stack, so a recursion that fits the shell fits here.
-const STACK: usize = 8 << 20;
+/// The shell now runs the same work on a 256 MiB worker stack, so the corpus must match it or it
+/// would report a crash the browser no longer has.
+const STACK: usize = 256 << 20;
 
 fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus")
@@ -95,39 +96,47 @@ file_cases! {
     layout_modes => "layout-modes.html",
 }
 
-// Nesting depths: a page this deep must lay out. Block-level nesting past ~450 elements overflows the
-// 8 MiB stack in a debug build (KNOWN_ISSUES: deep-nesting stack overflow), so these stay below it and
-// the `known_issue_*` tests below, `#[ignore]`d because they abort the process, reproduce the crash.
+// Nesting depths: the window runs parse, style and layout on a 256 MiB stack, and the corpus
+// mirrors it. All four generated cases now use the 5,000 depth that used to abort the process.
 #[test]
 fn generated_deep_div_nesting() {
-    survive("deep_div_nesting", repeat("<div>", 400));
+    survive("deep_div_nesting", repeat("<div>", 5_000));
 }
 
 #[test]
 fn generated_deep_inline_nesting() {
-    survive("deep_inline_nesting", repeat("<span>x", 1_500));
+    survive("deep_inline_nesting", repeat("<span>x", 5_000));
 }
 
 #[test]
 fn generated_deep_list_nesting() {
-    survive("deep_list_nesting", repeat("<ul><li>", 150));
+    survive("deep_list_nesting", repeat("<ul><li>", 5_000));
 }
 
 #[test]
 fn generated_unclosed_formatting() {
-    survive("unclosed_formatting", repeat("<b>", 1_500));
+    survive("unclosed_formatting", repeat("<b>", 5_000));
+}
+
+/// Kept `#[ignore]`d (and named `known_issue`) so `cargo test -p meow-corpus -- --ignored
+/// known_issue` remains the one-command proof of the old stack overflow; it is now a regression
+/// guard that must pass.
+#[test]
+#[ignore = "depth regression guard: used to abort the process; run with --ignored known_issue"]
+fn known_issue_deep_div_nesting_regression() {
+    survive("known_issue_deep_div", repeat("<div>", 5_000));
 }
 
 #[test]
-#[ignore = "aborts the process: stack overflow at ~500 nested blocks (KNOWN_ISSUES)"]
-fn known_issue_deep_div_nesting_overflows_the_stack() {
-    survive("known_issue_deep_div", repeat("<div>", 2_000));
+#[ignore = "depth regression guard: used to abort the process; run with --ignored known_issue"]
+fn known_issue_deep_span_nesting_regression() {
+    survive("known_issue_deep_span", repeat("<span>x", 5_000));
 }
 
 #[test]
-#[ignore = "aborts the process: stack overflow at ~500 nested blocks (KNOWN_ISSUES)"]
-fn known_issue_deep_list_nesting_overflows_the_stack() {
-    survive("known_issue_deep_list", repeat("<ul><li>", 1_000));
+#[ignore = "depth regression guard: used to abort the process; run with --ignored known_issue"]
+fn known_issue_deep_list_nesting_regression() {
+    survive("known_issue_deep_list", repeat("<ul><li>", 5_000));
 }
 
 #[test]
