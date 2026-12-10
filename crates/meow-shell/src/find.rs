@@ -22,9 +22,15 @@ pub fn find_matches(doc: &BaseDocument, needle: &str) -> Vec<TextMatch> {
     if needle.is_empty() {
         return Vec::new();
     }
+    // A document can have no root element at all: a page whose whole body is an XML processing
+    // instruction or a DOCTYPE builds one (the html5lib corpus has five such cases). `root_element`
+    // unwraps a `None` there, so Ctrl+F on such a page took the window down; there is nothing to search.
+    let Some(root) = doc.try_root_element() else {
+        return Vec::new();
+    };
     let needle = needle.to_ascii_lowercase();
     let mut out = Vec::new();
-    let mut stack = vec![doc.root_element().id];
+    let mut stack = vec![root.id];
     while let Some(id) = stack.pop() {
         let Some(node) = doc.get_node(id) else {
             continue;
@@ -109,6 +115,22 @@ mod tests {
     #[test]
     fn empty_needle_finds_nothing() {
         assert!(texts("<p>anything</p>", "").is_empty());
+    }
+
+    #[test]
+    fn a_document_with_no_root_element_has_nothing_to_find() {
+        // batch-6 fuzz: `<?xml version="1.0">` alone builds a document with no `html` element (the
+        // html5lib corpus has five such cases), and Ctrl+F used to unwrap the missing root and panic.
+        for html in [
+            "<?xml version=\"1.0\">",
+            "<?xml version",
+            "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\">",
+        ] {
+            let doc = build_document(html, "", None);
+            let doc = doc.inner();
+            assert!(doc.try_root_element().is_none(), "{html:?} has a root");
+            assert!(find_matches(&doc, "needle").is_empty(), "{html:?}");
+        }
     }
 
     #[test]
