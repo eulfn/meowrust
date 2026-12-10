@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use meow_nav::download;
-use meow_nav::view::{self, Kind};
+use meow_nav::view::{self, BUILT_IN_STYLE, Kind};
 use meow_nav::{History, LoadError, Reached, Url, parse_entry};
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
@@ -366,7 +366,7 @@ fn load(url: &Url, downloads: &Path, download: Download) -> Page {
 /// saved; the link is the user's to click, and clicking it is a navigation of their own.
 fn script_download_page(url: &str, name: &str) -> String {
     format!(
-        "<!doctype html><html><head><title>Download not started</title></head>\
+        "<!doctype html><html><head><title>Download not started</title>{BUILT_IN_STYLE}</head>\
          <body style=\"font-family:sans-serif;margin:48px;max-width:640px\">\
          <h1>A script asked for a file</h1>\
          <p><b>{}</b> is a file this page's script navigated to (<code>{}</code>). Nothing is saved \
@@ -383,7 +383,7 @@ fn script_download_page(url: &str, name: &str) -> String {
 /// The small document shown instead of a downloaded response.
 fn downloaded_html(path: &Path) -> String {
     format!(
-        "<!doctype html><html><head><title>Downloaded</title></head>\
+        "<!doctype html><html><head><title>Downloaded</title>{BUILT_IN_STYLE}</head>\
          <body style=\"font-family:sans-serif;margin:48px;max-width:640px\">\
          <h1>Downloaded</h1><p>downloaded to <b>{}</b></p>\
          <p>Ctrl+L enter another address, Alt+Left back.</p></body></html>",
@@ -414,7 +414,7 @@ fn post_http(doc_url: &str, url: &Url, content_type: &str, body: &[u8]) -> Page 
 /// built-in stop page: it is not pushed again and not logged as a visit.
 fn resubmit_page(url: &str) -> Page {
     let html = format!(
-        "<!doctype html><html><head><title>Form resubmission</title></head>\
+        "<!doctype html><html><head><title>Form resubmission</title>{BUILT_IN_STYLE}</head>\
          <body style=\"font-family:sans-serif;margin:48px;max-width:640px\">\
          <h1>This page was the result of a form submit</h1>\
          <p><b>{}</b> answered a form you sent. Going back, forward or reloading here would send \
@@ -461,6 +461,9 @@ pub enum Action {
     Find,
     /// Ctrl+D: bookmark the current page.
     Bookmark,
+    /// Ctrl+Shift+D: flip the desktop colour scheme (D67): pages get `prefers-color-scheme: dark`, and
+    /// the built-in pages wear their dark style, until it is flipped again.
+    ToggleDark,
     /// Ctrl+B: show the generated bookmarks page.
     ShowBookmarks,
     /// Ctrl+H: show the generated history page.
@@ -525,6 +528,7 @@ pub fn key_action(
     match key {
         KeyCode::KeyL if ctrl => Focus,
         KeyCode::KeyF if ctrl && !alt => Find,
+        KeyCode::KeyD if ctrl && shift && !alt => ToggleDark,
         KeyCode::KeyD if ctrl && !alt => Bookmark,
         KeyCode::KeyB if ctrl && !alt => ShowBookmarks,
         KeyCode::KeyH if ctrl && !alt => ShowHistory,

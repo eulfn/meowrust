@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::{LoadError, Url};
+use crate::{LoadError, Url, view::BUILT_IN_STYLE};
 
 /// `s` safe in an HTML text node and in a single- or double-quoted attribute value.
 fn esc(s: &str) -> String {
@@ -142,7 +142,7 @@ pub fn error_page_html(error: &LoadError) -> String {
         body.push_str(&format!("<p><a href=\"{}\">Try again</a></p>", esc(&retry)));
     }
     format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Cannot load page</title></head>\
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Cannot load page</title>{BUILT_IN_STYLE}</head>\
          <body style=\"font-family:sans-serif;margin:48px;max-width:640px\">\
          <h1>Cannot load this page</h1>{body}\
          <p><small>Ctrl+L enter another address, Alt+Left back, F5 reload.</small></p></body></html>"

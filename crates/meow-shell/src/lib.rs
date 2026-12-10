@@ -10,6 +10,7 @@ pub mod find;
 pub mod interact;
 pub mod nav;
 pub mod page;
+pub mod scheme;
 pub mod screenshot;
 pub mod store;
 

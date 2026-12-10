@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use anyrender_vello::{VelloWindowRenderer, wgpu};
 use blitz_dom::Document;
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
+use blitz_traits::shell::ColorScheme;
 use meow_nav::view::{self, Kind};
 use meow_shell::crash;
 use meow_shell::exit::{EXIT_WAIT, quiet_before_exit};
@@ -27,6 +28,7 @@ use meow_shell::nav::{
     Action, Navigator, Page, Tabs, UrlEntry, key_action, mouse_action, status_title,
 };
 use meow_shell::page::PageDoc;
+use meow_shell::scheme;
 use meow_shell::screenshot;
 use meow_shell::store::{BOOKMARKS_URL, HISTORY_URL, START_URL, Store};
 use meow_shell::{EarlyRedraw, build_document, build_page, page_label, page_refresh};
@@ -44,7 +46,8 @@ const USAGE: &str = "usage: meow-shell [<target>] [--frames N]";
 /// resolves the event loop triggers — runs on a worker with a 256 MiB stack instead.
 const STACK: usize = 256 << 20;
 
-/// How long a Ctrl+Shift+S path (or its failure) stays in the title before the tab's own title returns.
+/// How long a transient status (Ctrl+Shift+S's path or failure, Ctrl+Shift+D's scheme) stays in the
+/// title before the tab's own title returns.
 const TITLE_HOLD: Duration = Duration::from_secs(3);
 
 /// `main` is a thin launcher so every Blitz call runs on [`STACK`]. Keeping the event loop on that
@@ -217,7 +220,16 @@ fn run() -> ExitCode {
         .filter(|r| r.url.as_str() != target)
         .map(|r| (std::time::Instant::now() + r.delay, r.url));
     let tabs = Tabs::new(navigator, label);
-    let mut application = Shell::new(proxy, receiver, frames, Arc::clone(&rendered), tabs, links);
+    let scheme = scheme::detect();
+    let mut application = Shell::new(
+        proxy,
+        receiver,
+        frames,
+        Arc::clone(&rendered),
+        tabs,
+        links,
+        scheme,
+    );
     application.refresh = first_refresh;
     application.add_window(WindowConfig::new(Box::new(doc), VelloWindowRenderer::new()));
 
@@ -376,10 +388,14 @@ struct Shell {
     /// A `<meta http-equiv="refresh">` of the page in the window: when to follow it and where. Any
     /// later page swap replaces or clears it, so a tab switch or a navigation cancels it.
     refresh: Option<(std::time::Instant, meow_nav::Url)>,
-    /// The instant a Ctrl+Shift+S path leaves the title (§D55): the tab's own title returns then.
+    /// The instant a transient status (Ctrl+Shift+S, Ctrl+Shift+D) leaves the title: the tab's own
+    /// title returns then (`title_until`).
     title_until: Option<Instant>,
     /// Ctrl+W on the last tab: `window_event` closes the window.
     quit: bool,
+    /// The colour scheme this run shows (D67): detected from the desktop at startup, flipped by
+    /// Ctrl+Shift+D, written onto every document's viewport so `prefers-color-scheme` follows it.
+    scheme: ColorScheme,
 }
 
 impl Shell {
@@ -390,6 +406,7 @@ impl Shell {
         frames: Arc<AtomicUsize>,
         tabs: Tabs<Box<dyn Document>>,
         links: LinkNav,
+        scheme: ColorScheme,
     ) -> Self {
         Self {
             inner: BlitzApplication::new(proxy.clone(), receiver),
@@ -409,6 +426,7 @@ impl Shell {
             refresh: None,
             title_until: None,
             quit: false,
+            scheme,
         }
     }
 
@@ -434,20 +452,23 @@ impl Shell {
         }
         // `replace_document` hands the new document the viewport of the one it replaced, so without
         // this a navigation would keep showing whatever zoom the previous document had.
-        self.sync_zoom(window_id);
+        self.sync_viewport(window_id);
         self.refresh_title(window_id);
     }
 
-    /// Put the active tab's zoom on the document in the window. `replace_document` carries the old
-    /// document's viewport into the new one, so this runs after every document swap, not only after
-    /// a zoom key.
-    fn sync_zoom(&mut self, window_id: WindowId) {
+    /// Put the active tab's zoom and this run's colour scheme on the document in the window.
+    /// `replace_document` carries the old document's viewport into the new one, so this runs after
+    /// every document swap and after the window is first built, not only after a zoom key (which is
+    /// also where Ctrl+Shift+D lands: the scheme lives here, not per tab).
+    fn sync_viewport(&mut self, window_id: WindowId) {
         let zoom = self.tabs.zoom();
+        let scheme = self.scheme;
         let Some(view) = self.inner.windows.get_mut(&window_id) else {
             return;
         };
         let mut doc = view.doc.inner_mut();
         doc.viewport_mut().set_zoom(zoom);
+        doc.viewport_mut().color_scheme = scheme;
         // The viewport change queues a restyle; this repaints from it (as `scroll_key` does).
         drop(doc);
         view.request_redraw();
@@ -547,7 +568,7 @@ impl Shell {
             self.report_tabs();
             // The document moved into the view carries the outgoing tab's viewport; the tab we
             // switched to has its own zoom.
-            self.sync_zoom(window_id);
+            self.sync_viewport(window_id);
         }
     }
 
@@ -596,7 +617,7 @@ impl Shell {
                     self.refresh = None;
                     self.report_tabs();
                     // The neighbour that took the closed tab's place has its own zoom.
-                    self.sync_zoom(window_id);
+                    self.sync_viewport(window_id);
                     self.refresh_title(window_id);
                 } else {
                     self.quit = true;
@@ -620,7 +641,7 @@ impl Shell {
                     Action::ZoomOut => self.tabs.zoom_by(-1),
                     _ => self.tabs.zoom_reset(),
                 }
-                self.sync_zoom(window_id);
+                self.sync_viewport(window_id);
                 return true;
             }
             Action::Screenshot => {
@@ -644,6 +665,20 @@ impl Shell {
                     }
                 };
                 self.set_title(window_id, &shown);
+                self.title_until = Some(Instant::now() + TITLE_HOLD);
+                return true;
+            }
+            Action::ToggleDark => {
+                // D67: flip this run's scheme; `sync_viewport` writes it onto the document in the
+                // window, whose restyle re-evaluates `prefers-color-scheme` for the page and the
+                // built-in pages alike. The title says which way for TITLE_HOLD, then reverts.
+                self.scheme = scheme::toggle(self.scheme);
+                self.sync_viewport(window_id);
+                let shown = match self.scheme {
+                    ColorScheme::Dark => "Dark mode: on",
+                    ColorScheme::Light => "Dark mode: off",
+                };
+                self.set_title(window_id, shown);
                 self.title_until = Some(Instant::now() + TITLE_HOLD);
                 return true;
             }
@@ -831,6 +866,12 @@ impl Shell {
 
     fn add_window(&mut self, window: WindowConfig<VelloWindowRenderer>) {
         self.inner.add_window(window);
+        // The View seeds its viewport from winit's theme (`Light` when the backend reports none); the
+        // scheme this run detected, and Ctrl+Shift+D owns, is written on top before the first paint.
+        let ids: Vec<WindowId> = self.inner.windows.keys().copied().collect();
+        for id in ids {
+            self.sync_viewport(id);
+        }
     }
 
     fn more_frames(&self) -> bool {

@@ -1588,3 +1588,50 @@ the shell reports it, but a signal in that window is still possible; a `fetch()`
 after the wait has observed zero is not waited on; and the counter is process-wide and shared by every test
 in one process, so the tests serialize on a lock rather than rely on isolation.
 Date: 2026-12-10.
+
+## D67: the desktop colour scheme is honoured, and Ctrl+Shift+D flips it
+
+Alternatives rejected: reading only `GTK_THEME` — it is unset on a KDE session (and on most sessions
+that are not GTK), so the browser would stay light on the very desktop where the portal does answer;
+adding a D-Bus crate (`zbus`, `ashpd`) just to read one setting — a whole async stack for a value the
+session already exposes, and a dependency this project would have to find and pin (R17/AGENTS.md);
+reading a "portal settings file" — xdg-desktop-portal keeps no portable file for this (nothing under
+`~/.config/xdg-desktop-portal` on the reference machine); and letting blitz-shell's winit `theme()`
+carry it — that is `Light` whenever the backend reports no theme (`window.rs:202`, `.unwrap_or(Theme::Light)`),
+which is exactly the case the task is about.
+
+Why: on a dark desktop a browser that renders every page with `prefers-color-scheme: light` and shows
+white built-in pages next to the user's dark session is visibly wrong, and pages that ship a dark
+theme never get to use it.
+
+How: `crates/meow-shell/src/scheme.rs` reads `org.freedesktop.appearance color-scheme` over the session
+bus with `gdbus` (the freedesktop portal's own read method; the crate stays dependency-free and the
+value is parsed from its `(<<uint32 N>>,)` output — 1 dark, 2 light, 0 no preference), then
+`GTK_THEME`'s `:dark`/`:light` variant, then defaults to light. `main.rs` detects once at startup and
+keeps the answer on `Shell`; `sync_viewport` writes it onto every document's `Viewport::color_scheme`
+after the window is built and after every document swap (`replace_document` carries the old viewport, so
+this runs on all of them, exactly where zoom already does). Blitz maps that viewport field to stylo's
+`prefers_color_scheme` (`stylo/device.rs:100`), so a page's `@media (prefers-color-scheme: dark)` rule
+resolves against it. Built-in pages (start page, errors, downloads, bookmarks/history, image and text
+pages) carry `meow_nav::view::BUILT_IN_STYLE`, one inline `<style>` with an `@media (prefers-color-scheme:
+dark)` block; its declarations are `!important` because those pages set their colours as inline `style`
+attributes, which an author sheet otherwise loses to. Ctrl+Shift+D is a new `Action::ToggleDark` that
+flips `Shell::scheme` and re-syncs (Ctrl+D stays the bookmark: the `ctrl+shift` arm is matched first);
+the title shows "Dark mode: on/off" for `TITLE_HOLD`, the same transient-status mechanism as
+Ctrl+Shift+S. A `winit` `ThemeChanged` still lands from blitz-shell afterwards and is left to win — a
+desktop theme change is fresh information, and no requirement here asks the toggle to outlive it.
+
+Covered window-free: `crates/meow-shell/tests/dark_mode.rs` resolves a page with a
+`@media (prefers-color-scheme: dark)` rule twice — `resolved_style_value(#probe, "color")` is
+`rgb(10, 20, 30)` with `ColorScheme::Light` and `rgb(200, 210, 220)` with `ColorScheme::Dark`, so the
+dark rule is shown to be *evaluated*, not merely present. It also resolves the generated start page with
+the dark scheme and checks its body `background-color`/`color` are the dark values, and pins that
+Ctrl+Shift+D maps to `Action::ToggleDark` while plain Ctrl+D stays `Action::Bookmark`.
+`scheme.rs`'s unit tests pin the portal and `GTK_THEME` parsing and the toggle.
+
+Not covered: the `gdbus` read has no timeout — a session bus that accepts the connection but never
+answers the portal method would delay startup (gdbus exits in a few milliseconds with no bus, which is
+the headless-proof case, and the portal answers from its own cache in practice); the built-in dark
+colours are fixed rather than drawn from the desktop's palette; and pages that set no dark rule of their
+own stay light, because exposing the media feature is not the same as forcing a background on them.
+Date: 2026-12-10.

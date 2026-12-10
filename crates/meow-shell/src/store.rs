@@ -7,6 +7,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use meow_nav::view::BUILT_IN_STYLE;
+
 /// The internal URL shown in the title bar for the generated bookmarks page.
 pub const BOOKMARKS_URL: &str = "meow://bookmarks";
 /// The internal URL shown in the title bar for the generated history page.
@@ -111,7 +113,7 @@ impl Store {
     /// A self-contained HTML list of absolute links: no sub-resources, scripts or network fetches.
     fn listing(title: &str, entries: &[Entry]) -> String {
         let mut html = format!(
-            "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head>\
+            "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title>{BUILT_IN_STYLE}</head>\
              <body><h1>{title}</h1><ul>"
         );
         for entry in entries {
@@ -140,7 +142,7 @@ impl Store {
     /// and never fetched: a new tab and a launch without a target show it from memory.
     pub fn start_page(&self) -> String {
         let mut html = format!(
-            "<!doctype html><html><head><meta charset=\"utf-8\"><title>Start</title></head>\
+            "<!doctype html><html><head><meta charset=\"utf-8\"><title>Start</title>{BUILT_IN_STYLE}</head>\
              <body><h1>meow</h1><form method=\"get\" action=\"{}\">\
              <input type=\"search\" name=\"q\" placeholder=\"Search the web\" autofocus>\
              <button type=\"submit\">Search</button></form>",
