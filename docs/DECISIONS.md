@@ -574,3 +574,27 @@ integration-point cases), 14 that need scripting (`#script-on` or `scripted_*`; 
 differences that also lack the doctype (quirks mode: blitz-html forces `NoQuirks`, so `quirks01` and `search-element` cannot match).
 None of them can be fixed from `meow-conformance`; the doctype and quirks ones need blitz-html to keep the doctype and quirks mode.
 Date: 2026-12-10.
+
+## D32: a native call checks the document deadline, and each document has a DOM budget (M6 review J2/J3)
+
+Why: QuickJS's interrupt handler only fires between JS instructions, never inside a native. So one call runs
+unbounded: J2's probe `d.innerHTML = '<b>x</b>'.repeat(2e6)` was still running after 120 s at 1.6 GB RSS, and
+`setText`/`setAttr` with huge strings behave the same. J3: the 64 MiB limit is the *JS heap* only; text handed to
+Blitz is copied into native memory with no limit at all — 29 x 16 MB text nodes put 464 MB into the DOM in 2 s with
+no error, reaching GBs and the OOM killer with more scripts or a longer budget.
+
+How: two guards in `meow-js`'s bindings. (a) Every `native!` closure checks `Instant::now() > deadline` (the same
+per-document `Rc<Cell<Instant>>` the interrupt uses) before touching the document and throws `script budget exceeded`
+once it has passed, so a page cannot call natives after its time is up. (b) `native_write!` (the same macro plus
+`DomBudget`) charges the write before Blitz copies anything: `MAX_STRING_BYTES` = 1 MiB per `innerHTML`/`textContent`/
+`setAttribute`/`style` input, throwing a `RangeError` past it (J2); `DOM_TEXT_BYTES` = 64 MiB of text and
+`DOM_NODES` = 200 000 nodes per document, throwing `DOM budget exceeded` past either (J3). Text is charged by
+`setText`, `setHtml`, `createTextNode`, `setValue`, `setTitle` and `setAttr`/`setStyle` values; nodes by `create`,
+`createTextNode`, `setTitle`, a `setValue` that builds a text node, and `setHtml`/`setInnerHTML`, where the count is
+the real `tree().len()` delta around the parse (accurate rather than a guess). The budget lives in `install`'s
+closure set, so it is one per document (per tab) and resets with the page. The tests are the review's two probes:
+each is refused in well under 3 s with the error the page sees (a `RangeError`, and `DOM budget exceeded`) — with the
+caps disabled the first hangs (45 s timeout) and the second fails. The node half is unit-tested: 200 000 nodes cannot
+be created inside the 2 s script budget in a debug build, and blitz's `innerHTML` parse is superlinear (see
+KNOWN_ISSUES), so there is no 3 s end-to-end node probe.
+Date: 2026-12-10.
