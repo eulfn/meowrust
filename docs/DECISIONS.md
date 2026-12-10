@@ -1505,3 +1505,36 @@ Not covered: `view::kind` treats an unknown or missing `Content-Type` as a page,
 `application/json` or no header is rendered as HTML rather than refused; a `<title` inside a comment or a script
 string can be mistaken for the real element; POST responses keep `Raw::success` and still error on 4xx/5xx.
 Date: 2026-12-10.
+
+## D63: cookies may never be scoped to a public suffix
+
+Alternatives rejected: turning on `cookie_store`'s `public_suffix` feature alone — ureq 3.6 builds its jar
+with `from_cookies`, which leaves the store's suffix list as `None`, and exposes no way to install one;
+vendoring the PSL text and parsing it at run time (`publicsuffix 2.3.0`, F012) — a ~200 KB data file and a
+startup lookup for the same answer a compiled-in list gives; and extending `site.rs`'s two-label
+`registrable_domain` shortcut to private suffixes — that only classifies sub-resources, while the jar
+that actually stores the cookie would still accept `Domain=co.uk`.
+
+Why: S3 (blocker, batch3 review). With ureq's `cookies` feature and no suffix list, a response from
+`evil.co.uk` can set `Domain=co.uk` and the next request to `bank.co.uk` carries that cookie; likewise
+`attacker.github.io` can set `Domain=github.io` for `victim.github.io`. This is cookie tossing/session
+fixation across unrelated sites, and the existing first-party check in `site.rs` does not help because
+both hosts share a registrable domain under the two-label heuristic.
+
+How: pin `psl = "=2.1.276"` in the workspace and depend on it in `meow-net` (F012: checked version,
+2026-12-09 release, MIT/Apache-2.0, two new lockfile packages, no `unsafe`, no runtime data file).
+`psl::suffix_str` with the list compiled in answers whether a `Domain` attribute is a public suffix;
+`send` removes just-stored entries from the agent's jar whose domain, path and name match such a
+`Set-Cookie`, using the same three strings `cookie_store` keys on. Host-only cookies are left alone:
+their domain is the request host, not an attribute naming a shared suffix. One check at `send` covers
+pages, scripts and sub-resources, because every HTTP request goes through it.
+
+Covered: `crates/meow-net/src/lib.rs`'s `a_cookie_naming_a_public_suffix_is_not_sent_to_a_sibling_site`
+uses a loopback HTTP proxy with fake `evil.co.uk`/`bank.co.uk` and `attacker.github.io`/`victim.github.io`
+hosts; written before the fix, it failed with "a cookie set for co.uk reached bank.co.uk" and passes now.
+Unit tests pin `psl`'s answer for shared suffixes vs registrable domains and the jar's domain/path/name
+key, including RFC 6265's default path.
+
+Not covered: `Set-Cookie` on an intermediate redirect hop is stored by ureq before `send` sees the final
+response, and `site.rs` keeps its two-label heuristic for sub-resource isolation. Both are recorded in
+KNOWN_ISSUES rather than folded into a cookie fix. Date: 2026-12-10.

@@ -7,3 +7,4 @@ edition.workspace = true
 ureq.workspace = true
 encoding_rs.workspace = true
 blitz-traits.workspace = true
+psl.workspace = true
