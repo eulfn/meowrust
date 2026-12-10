@@ -41,6 +41,29 @@ pub struct Entry {
     pub time: String,
 }
 
+/// How the store came to know an address, which decides what Enter may load (T4, batch 6). A page can
+/// put any URL and any title into history through its own navigations — script, link, redirect, meta
+/// refresh — so only a URL the user typed or bookmarked is a completion Enter may take; anything else
+/// may be shown, but needs the explicit accept key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Known {
+    /// The address bar: the user typed this address and pressed Enter.
+    Typed,
+    /// A bookmark the user made.
+    Bookmarked,
+    /// A navigation the page made, or one this shell made for it.
+    Page,
+}
+
+/// The best completion for what has been typed, and where it came from: the ranking is the store's
+/// (a page may be shown for a title match), and [`Known`] is what [`crate::nav::UrlEntry::accept`]
+/// decides with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    pub entry: Entry,
+    pub known: Known,
+}
+
 /// Files under one data home. `new` uses the process environment; tests pass a temp data home.
 pub struct Store {
     dir: PathBuf,
@@ -57,13 +80,16 @@ impl Store {
         }
     }
 
-    fn append(&self, file: &str, url: &str, title: &str) {
+    /// Append one record. The fourth cell says the user typed this address (T4): files written before
+    /// it have three cells, and a missing cell reads as a page's visit, which is the safe reading.
+    fn append(&self, file: &str, url: &str, title: &str, typed: bool) {
         let time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs().to_string())
             .unwrap_or_else(|_| "0".to_owned());
         let _ = fs::create_dir_all(&self.dir);
-        let line = format!("{}\t{}\t{time}\n", cell(url), cell(title));
+        let typed = if typed { 1 } else { 0 };
+        let line = format!("{}\t{}\t{time}\t{typed}\n", cell(url), cell(title));
         let result = OpenOptions::new()
             .create(true)
             .append(true)
@@ -75,11 +101,19 @@ impl Store {
     }
 
     pub fn bookmark(&self, url: &str, title: &str) {
-        self.append(BOOKMARKS_FILE, url, title);
+        self.append(BOOKMARKS_FILE, url, title, false);
     }
 
+    /// A navigation the page made (a link the page drew, a script, a redirect, a meta refresh) or this
+    /// shell made for it (a restored tab): shown as a completion, never loaded by Enter alone (T4).
     pub fn record_visit(&self, url: &str, title: &str) {
-        self.append(HISTORY_FILE, url, title);
+        self.append(HISTORY_FILE, url, title, false);
+    }
+
+    /// An address the user typed into the entry and submitted: the one kind of history record Enter
+    /// may complete to (T4).
+    pub fn record_typed(&self, url: &str, title: &str) {
+        self.append(HISTORY_FILE, url, title, true);
     }
 
     /// All records of `file`, oldest first; malformed lines are skipped.
@@ -89,13 +123,23 @@ impl Store {
         };
         text.lines()
             .filter_map(|line| {
-                let mut cells = line.splitn(3, '\t');
+                let mut cells = line.splitn(4, '\t');
                 Some(Entry {
                     url: cells.next()?.to_owned(),
                     title: cells.next()?.to_owned(),
                     time: cells.next()?.to_owned(),
                 })
             })
+            .collect()
+    }
+
+    /// The typed flag of every record of `file`, in the same order [`Store::read`] returns them.
+    fn typed_flags(&self, file: &str) -> Vec<bool> {
+        let Ok(text) = fs::read_to_string(self.dir.join(file)) else {
+            return vec![];
+        };
+        text.lines()
+            .map(|line| line.split('\t').nth(3) == Some("1"))
             .collect()
     }
 
@@ -116,19 +160,38 @@ impl Store {
     ///
     /// Reads this data home's two files and nothing else: the suggestion cannot send a request, so
     /// typing in the address bar cannot put anything on the network.
-    pub fn complete(&self, typed: &str) -> Option<Entry> {
+    pub fn complete(&self, typed: &str) -> Option<Suggestion> {
         let typed = typed.trim().to_lowercase();
         if typed.is_empty() {
             return None;
         }
-        let mut best: Option<(u8, u8, std::cmp::Reverse<u64>, Entry)> = None;
+        let mut best: Option<(u8, u8, std::cmp::Reverse<u64>, Suggestion)> = None;
         // Bookmarks first only as the tie-break rank; both lists are read newest-first where it matters.
+        // `history()` is newest first; the typed flags are file order, so walk them from the end.
+        let listed = self.history();
+        let flags = self.typed_flags(HISTORY_FILE);
+        let history: Vec<(Entry, Known)> = listed
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let typed =
+                    flags.len().checked_sub(1 + i).and_then(|k| flags.get(k)) == Some(&true);
+                (
+                    entry.clone(),
+                    if typed { Known::Typed } else { Known::Page },
+                )
+            })
+            .collect();
         let ranked = self
             .bookmarks()
             .into_iter()
-            .map(|entry| (entry, 0u8))
-            .chain(self.history().into_iter().map(|entry| (entry, 1u8)));
-        for (entry, kind) in ranked {
+            .map(|entry| (entry, Known::Bookmarked, 0u8))
+            .chain(
+                history
+                    .into_iter()
+                    .map(|(entry, known)| (entry, known, 1u8)),
+            );
+        for (entry, known, kind) in ranked {
             let Some(rank) = match_rank(&typed, &entry) else {
                 continue;
             };
@@ -138,10 +201,10 @@ impl Store {
                 .as_ref()
                 .is_none_or(|(rank, kind, time, _)| key < (*rank, *kind, *time))
             {
-                best = Some((key.0, key.1, key.2, entry));
+                best = Some((key.0, key.1, key.2, Suggestion { entry, known }));
             }
         }
-        best.map(|(_, _, _, entry)| entry)
+        best.map(|(_, _, _, suggestion)| suggestion)
     }
 
     /// A self-contained HTML list of absolute links: no sub-resources, scripts or network fetches.
@@ -206,6 +269,30 @@ impl Default for Store {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Is `typed` a prefix of `url`, or of its host with or without a leading `www.`? (T4, batch 6.) This
+/// is the only kind of match Enter takes on its own; a title or a substring may be shown and needs the
+/// explicit accept key, because a page chooses its title and its own URL's query.
+pub fn prefix_match(typed: &str, url: &str) -> bool {
+    let typed = typed.trim().to_lowercase();
+    if typed.is_empty() {
+        return false;
+    }
+    if url.to_lowercase().starts_with(&typed) {
+        return true;
+    }
+    let Ok(parsed) = meow_nav::Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host = host.to_lowercase();
+    host.starts_with(&typed)
+        || host
+            .strip_prefix("www.")
+            .is_some_and(|h| h.starts_with(&typed))
 }
 
 /// Where `typed` (already lowercased) matches `entry`, best first: the URL starts with it, the title

@@ -2461,3 +2461,41 @@ sharing with the connections the page's other sub-resources open; `<script type=
 and `async`/`defer` still have no meaning; and the wall numbers are noisy on this laptop (a control page
 with no scripts went from 658 ms to 1 707 ms across the session), so F014 quotes the phase split and treats
 the wall column as indicative. Date: 2026-12-11.
+
+## D92: Enter takes a completion only on a prefix of what was typed, from an address the user typed or bookmarked
+
+Alternatives rejected: keeping today's rule and only marking the suggestion harder to read — the review
+(T4 of batch 6) measured the problem as the *default action*, and a title that starts with the typed text
+still ranked first, so nothing about the key changed; accepting only a URL prefix with no source check —
+a page can navigate the tab to `https://bank.example.evil/`, which is a URL prefix of a typed
+`https://bank.example`, so the look-alike is one script navigation away; refusing to *show* a title match
+— the user loses the one signal that something is in history, and the review asks for it to be shown;
+a cycling list of suggestions — more surface than the finding needs, and the first entry is the only one
+this shell can rank.
+
+Why: T4, batch-6 review. `Store::complete` ranks URL prefix, title prefix, URL substring, title substring,
+and `UrlEntry::accept` loaded whichever one was shown, while every page the user lands on — script
+navigations included — is recorded with the title the page chose. So a page navigated through its own
+pages titled `bank.example` made Enter load `https://evil.example/login` for a user who typed
+`bank.example`; the probe P11 failed with exactly that.
+
+How: a history record now carries whether the user typed the address (`record_typed`, a fourth TSV cell;
+a file written before it has three cells and every record in it reads as a page's visit, the safe
+reading). `Store::complete` returns a `Suggestion` with its `Known` source — `Typed`, `Bookmarked` or
+`Page` — and `UrlEntry::accept` loads the completion only when it is a prefix of the typed text (of the
+URL, or of its host with or without `www.`, through the same `url` parser everything else uses) *and* the
+source is not `Page`. A title or substring match is still shown, and the title says `(↓ accepts, Esc
+cancels)` instead of `(Enter loads, Esc cancels)`; ↓ is the explicit accept and any edit clears it.
+`main.rs` marks the navigation the address bar submitted as typed, consumed by the next `show`, so a
+link, a redirect, a meta refresh or a restored tab can never be recorded as the user's own.
+
+Covered: `crates/meow-shell/tests/address_accept.rs` — the review's P11 (it failed before the fix with
+`Enter would load https://evil.example/login`), the look-alike URL prefix, the explicit accept key, the
+accept cleared by an edit, a typed address surviving a restart, a bookmark, and a pre-fix three-cell
+history file. `tests/address_suggest.rs`'s title-match test keeps "shown" and now asserts Enter does not
+load it, as the finding asks.
+
+Not covered: there is still one suggestion at a time (no list to cycle), so the accept key only ever
+accepts the top-ranked match; a page can still *show* a suggestion, which the review accepts; and the
+window's own `typed` flag is exercised by the tests through `Shell`'s field only indirectly, since a
+window is not opened in a test. Date: 2026-12-11.
