@@ -2162,3 +2162,51 @@ Not covered: files written before this change carry FNV-1a names and are no long
 could find them, but nothing scans); a host long enough that the escaped name passes 255 bytes cannot be
 written at all, so its storage is a no-op; and `removeItem`/`clear` still change the map before a save
 that can throw, so an I/O failure there is not rolled back. Date: 2026-12-11.
+
+## D84: the address bar shows one completion from history and bookmarks, and Enter loads what it shows
+
+Alternatives rejected: a dropdown of several matches — the window title is the only surface the address
+bar has (there is no widget), so a list cannot be shown or chosen from; splicing the completion into the
+text as ghost text under the cursor — a title that a match merely appears in (typing `hacker` for
+`https://news.ycombinator.com/`) has no prefix to splice, and a spliced suffix is indistinguishable from
+what the user typed when Backspace is pressed; completing only when the URL starts with the text — it
+loses title matches, which are most of the reason to keep history; searching the web for anything that
+does not match — that is a request the user did not ask for, and no-match now loads exactly what was
+typed; asking the store on every keystroke through a cached index — the two TSV files are read whole and
+the lists are small (`HISTORY_LIMIT`), and a cache has no invalidation hook (blitz exposes no document
+version, a neighbouring window can edit the files); and a mouse-driven suggestion list — out of scope
+until the address bar is a widget.
+
+Why: the address bar could only load what was typed, so a visit meant retyping a URL from memory, and
+history and bookmarks were only reachable through their generated pages. The two constraints are that
+typing must never put anything on the network (a keystroke is not a request) and that Enter must never
+load something the user was not shown (a completion accepted unseen is a navigation to an unknown page).
+
+How: `crates/meow-shell/src/store.rs` gains `Store::complete`, ranking every record by where the typed
+text matches — the URL starts with it, the title starts with it, the URL contains it, the title contains
+it — then a bookmark before a history record, then the newer record; `match_rank` is that order and the
+tie-break is `(rank, kind, Reverse(time))`. `crates/meow-shell/src/nav.rs`'s `UrlEntry` gains `hint`
+(the winning entry), `refresh` (recompute it after each edit; nothing while the whole text is still
+selected, nothing when the URL is already the text) and `accept` (the shown URL, else exactly the text).
+`title` renders `Go to: <typed>_  → <url>  — <title>`, with both flattened by `flat` — every control
+character to a space, runs collapsed, 120/60 characters with an ellipsis — because a page chooses its
+title and the window title is not a place a newline or an escape sequence may reach (the S9 lesson).
+`crates/meow-shell/src/main.rs` recomputes the hint in `edit_address` after every edit and takes
+`accept()` on Submit, so the two cannot drift.
+
+Covered: `crates/meow-shell/tests/address_suggest.rs` (7 tests) pins that the match is shown and is
+exactly what Enter loads, that a seeded address shows no completion (nothing accepted unseen), that no
+match means the typed text is loaded and nothing is displayed, that a URL prefix beats a substring and
+the newer of two equals wins, that a title match is shown and matching ignores case, that typing records
+no visit and that of the editing keys only Enter can load, and that a hostile title (a script tag, a
+newline, an escape sequence) comes out flat in the title and escaped (`&lt;script&gt;`, `&#39;`) in the
+bookmarks page. Mutations that remove the label — `accept` returning the typed text, and the title
+printing the raw title — fail 3 and 1 tests respectively. No new dependency and no `unsafe`.
+
+Not covered: one match only, on the title bar only — no list, no mouse, no cycling through matches, and
+the completion is never inserted into the text, so it cannot be edited as if typed; ranking is by match
+position and recency (no frecency, no visit count); the store is read in full on every keystroke, which
+is what makes a keystroke unable to reach the network but also costs a file read per key; a URL holding
+a control character is shown flattened while `accept` loads the record as stored — the display is the
+smaller risk, and a record is the browser's own file, not a page's; and nothing suggests from the
+current page's own links (a browser does; out of scope here). Date: 2026-12-11.

@@ -1,6 +1,7 @@
 //! The window-free half of navigation: what a typed entry, back, forward and reload load, and what
 //! the window shows when a load fails. `main.rs` only maps keys to these calls and swaps documents.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use meow_nav::download;
@@ -8,6 +9,8 @@ use meow_nav::view::{self, BUILT_IN_STYLE, Kind};
 use meow_nav::{History, LoadError, Reached, Url, parse_entry};
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
+
+use crate::store::{Entry, Store};
 
 /// GET the top-level URL through meow-net and return its final URL and the HTML to show: the body
 /// for a page, the page this browser generates for an image or a text file, or — when the response is
@@ -657,6 +660,10 @@ pub fn mouse_action(button: MouseButton) -> Option<Action> {
 pub struct UrlEntry {
     pub text: String,
     pub selected: bool,
+    /// The best completion from history and bookmarks for `text` (D84): shown in the title, and the
+    /// URL Enter loads while it is shown. [`UrlEntry::refresh`] computes it from the store's local
+    /// files, so typing never reaches the network; find's entry never asks for one.
+    pub hint: Option<Entry>,
 }
 
 impl UrlEntry {
@@ -664,6 +671,7 @@ impl UrlEntry {
         Self {
             text,
             selected: true,
+            hint: None,
         }
     }
 
@@ -688,14 +696,73 @@ impl UrlEntry {
         self.selected = true;
     }
 
+    /// Recompute the completion for the current text (D84), after an edit and before the title is
+    /// shown. Nothing is suggested while the whole text is still selected — there is nothing typed yet
+    /// — and an entry whose URL is already exactly the text is not a completion of it.
+    pub fn refresh(&mut self, store: &Store) {
+        self.hint = if self.selected || self.text.trim().is_empty() {
+            None
+        } else {
+            store
+                .complete(&self.text)
+                .filter(|entry| entry.url != self.text)
+        };
+    }
+
+    /// What Enter loads (D84): the completion the title is showing, else exactly what was typed. A match
+    /// is never accepted unless it was on screen.
+    pub fn accept(&self) -> String {
+        self.hint
+            .as_ref()
+            .map(|entry| entry.url.clone())
+            .unwrap_or_else(|| self.text.clone())
+    }
+
     pub fn title(&self) -> String {
         let hint = "(Enter loads, Esc cancels)";
-        if self.selected {
-            format!("Go to: [{}]  {hint}", self.text)
+        let typed = if self.selected {
+            format!("[{}]", self.text)
         } else {
-            format!("Go to: {}_  {hint}", self.text)
+            format!("{}_", self.text)
+        };
+        match &self.hint {
+            // The match and the title are shown, so what Enter loads is what the user read; both are
+            // flattened first, because a page's title is the page's to choose (D84).
+            Some(entry) => {
+                let mut shown = format!("Go to: {typed}  → {}", flat(&entry.url, 120));
+                if !entry.title.trim().is_empty() && entry.title != entry.url {
+                    let _ = write!(shown, "  — {}", flat(&entry.title, 60));
+                }
+                format!("{shown}  {hint}")
+            }
+            None => format!("Go to: {typed}  {hint}"),
         }
     }
+}
+
+/// `s` with every control character and every run of spaces collapsed to one space, cut to `cap`
+/// characters with an ellipsis: a title is the page's to choose, and the window title is not a place a
+/// newline or an escape sequence may reach (D84, the S9 lesson).
+fn flat(s: &str, cap: usize) -> String {
+    let mut out = String::with_capacity(s.len().min(cap) + 1);
+    let mut space = false;
+    for c in s.chars() {
+        let c = if c.is_control() { ' ' } else { c };
+        if c == ' ' {
+            if space || out.is_empty() {
+                continue;
+            }
+            space = true;
+        } else {
+            space = false;
+        }
+        if out.chars().count() >= cap {
+            out.push('…');
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// One tab: its own history, its own zoom, and its document while it is not the one in the window
