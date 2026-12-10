@@ -45,10 +45,13 @@ fn files(dir: &Path) -> Vec<String> {
     names
 }
 
+/// The items JSON of the one storage file in `dir`; its first line is the origin it belongs to (S13).
 fn only_file(dir: &Path) -> String {
     let names = files(dir);
     assert_eq!(names.len(), 1, "{names:?}");
-    std::fs::read_to_string(dir.join(&names[0])).unwrap()
+    let text = std::fs::read_to_string(dir.join(&names[0])).unwrap();
+    text.split_once('\n')
+        .map_or_else(String::new, |(_, items)| items.to_owned())
 }
 
 #[test]

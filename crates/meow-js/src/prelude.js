@@ -218,11 +218,13 @@
       for (const [k, v] of data) total += n.storeBytes(k) + n.storeBytes(v);
       return total;
     };
-    const save = () => {
-      if (!persistent) return;
+    const snapshot = () => {
       const o = {};
       for (const [k, v] of data) o[k] = v;
-      n.storeSave(JSON.stringify(o));
+      return JSON.stringify(o);
+    };
+    const save = () => {
+      if (persistent) n.storeSave(snapshot());
     };
     return {
       getItem: (k) => {
@@ -237,14 +239,17 @@
         const had = data.has(k);
         const old = data.get(k);
         data.set(k, v);
-        if (bytes() > QUOTA) {
+        const text = persistent ? snapshot() : "";
+        // The per-origin quota is the map's own bytes; the total across every origin is the native's,
+        // asked here so a refusal is a QuotaExceededError like the per-origin one (S13/D74).
+        if (bytes() > QUOTA || (persistent && !n.storeFits(text.length))) {
           if (had) data.set(k, old);
           else data.delete(k);
           const e = new Error("the storage quota has been exceeded");
           e.name = "QuotaExceededError";
           throw e;
         }
-        save();
+        if (persistent) n.storeSave(text);
       },
       removeItem: (k) => {
         load();

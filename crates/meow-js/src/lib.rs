@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -41,6 +41,12 @@ pub const DOM_NODES: usize = 200_000;
 /// place, so the two can never drift).
 pub const STORAGE_QUOTA: usize = 5 << 20;
 
+/// `localStorage` quota, total across every origin: 10 MiB on disk. A page can name many origins
+/// (`a1.`, `a2.` …), so without a total cap script navigation can fill the disk (S13/D74). Past it
+/// `setItem` throws a `QuotaExceededError` and stores nothing, and [`storeSave`] refuses to grow a
+/// file; shrinking a file is always allowed, so a page can still clear what it already wrote.
+pub const STORAGE_TOTAL_QUOTA: usize = 10 << 20;
+
 thread_local! {
     /// A test seam: [`set_storage_dir`] points `localStorage` at a temporary directory, so a test
     /// run never writes into the real data directory.
@@ -71,6 +77,56 @@ fn storage_dir() -> Option<PathBuf> {
 /// The file one origin's `localStorage` lives in; `None` when there is no data directory at all.
 fn storage_path(origin: &str) -> Option<PathBuf> {
     Some(storage_dir()?.join(format!("{}.json", origin_hash(origin))))
+}
+
+/// The stored JSON for `origin`, or `None` when the file is missing, unreadable, or records a
+/// different origin. The file's first line is the origin it belongs to (S13/D74): the file name is only a
+/// hash, so this is what makes a collision, a renamed file or a planted one unreadable rather than
+/// another origin's data.
+fn read_storage(path: &Path, origin: &str) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let (stored, items) = text.split_once('\n')?;
+    (stored == origin).then(|| items.to_owned())
+}
+
+/// Bytes every *other* origin's storage file accounts for, not counting `keep` (the file about to be
+/// replaced). Only the `*.json` files this module writes are counted (S13/D74's total cap).
+fn storage_total(keep: &Path) -> u64 {
+    let Some(dir) = keep.parent() else {
+        return 0;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path != keep)
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .filter_map(|path| std::fs::metadata(path).ok())
+        .map(|meta| meta.len())
+        .sum()
+}
+
+/// Whether writing `items` (the JSON text, without the origin line) for `origin`'s file would keep
+/// the whole storage directory at or under [`STORAGE_TOTAL_QUOTA`]. `storage_total` already leaves
+/// out `path`, so only the new file's own size — origin line included — is added.
+fn storage_fits(path: &Path, origin: &str, items: usize) -> bool {
+    let total = storage_total(path)
+        .saturating_add(items as u64)
+        .saturating_add(origin.len() as u64 + 1);
+    total <= STORAGE_TOTAL_QUOTA as u64
+}
+
+/// Write `contents` to `path` atomically: a temp file in the same directory, renamed into place, so a
+/// crash or a failed write leaves the old file whole instead of a truncated one (S13/D74).
+fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, contents)?;
+    std::fs::rename(&tmp, path)
 }
 
 /// The origin a page's storage belongs to: `scheme://host[:port]`, or the single origin every
@@ -881,24 +937,39 @@ fn install<'js>(
     });
     // Storage (M6): the object surface and the JSON are the prelude's; the origin, the file and the
     // byte count are here. `storeLoad`/`storeSave` are no-ops with no data directory to write to.
-    native!("storeLoad", |_c, d| Ok::<_, Error>(
-        storage_path(&storage_origin(d.url())).and_then(|p| std::fs::read_to_string(p).ok())
-    ));
+    native!("storeLoad", |_c, d| {
+        let origin = storage_origin(d.url());
+        Ok::<_, Error>(storage_path(&origin).and_then(|p| read_storage(&p, &origin)))
+    });
     native!("storeSave", |c, d, text: String| {
         if text.len() > STORAGE_QUOTA {
             return throw(&c, "storage quota exceeded");
         }
-        let Some(path) = storage_path(&storage_origin(d.url())) else {
+        let origin = storage_origin(d.url());
+        let Some(path) = storage_path(&origin) else {
             return Ok(());
         };
-        let write = || {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            std::fs::write(&path, &text)
-        };
-        write().map_err(|e| rquickjs::Exception::throw_message(&c, &format!("storage: {e}")))?;
+        // S13/D74: the total across every origin is capped too. A write that grows this origin's file
+        // past it is refused; one that shrinks it is always allowed, so clear/removeItem never fail.
+        let existing = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        let new_len = text.len() as u64 + origin.len() as u64 + 1;
+        if new_len > existing && !storage_fits(&path, &origin, text.len()) {
+            return throw(&c, "storage quota exceeded");
+        }
+        // The origin is its own first line, so `read_storage` can check it on the next load (S13/D74).
+        let contents = format!("{origin}\n{text}");
+        write_atomic(&path, &contents)
+            .map_err(|e| rquickjs::Exception::throw_message(&c, &format!("storage: {e}")))?;
         Ok(())
+    });
+    // The page asks before saving whether a value keeps the total under the cap, so `setItem` can
+    // throw its own `QuotaExceededError` instead of surfacing the native's generic error (S13/D74).
+    native!("storeFits", |_c, d, items: f64| {
+        let origin = storage_origin(d.url());
+        let Some(path) = storage_path(&origin) else {
+            return Ok::<_, Error>(true);
+        };
+        Ok::<_, Error>(storage_fits(&path, &origin, items.max(0.0) as usize))
     });
     native!("storeBytes", |_c, _d, s: String| Ok::<_, Error>(
         s.len() as f64
