@@ -1396,13 +1396,13 @@ impl ApplicationHandler for Shell {
         // the navigator's refresh path and may not save what it lands on (S11/B2).
         if let Some((due, _)) = &self.refresh
             && *due <= std::time::Instant::now()
+            // U1: checked before the take, so a refresh held back by a typed load stays queued.
+            && page_may_navigate(self.typed_load_pending())
             && let Some((_, url)) = self.refresh.take()
             && let Some(window_id) = self.inner.windows.keys().next().copied()
         {
-            if page_may_navigate(self.typed_load_pending()) {
-                let next = self.tabs.tab_mut().nav.follow_refresh_next(url);
-                self.apply_next(window_id, next);
-            }
+            let next = self.tabs.tab_mut().nav.follow_refresh_next(url);
+            self.apply_next(window_id, next);
         }
 
         // D27: run the active page's due timers, then sleep until the next one (never a busy loop).
