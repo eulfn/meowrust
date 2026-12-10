@@ -652,6 +652,15 @@ impl Shell {
         }
     }
 
+    /// An edit to the address bar: the completion is recomputed from the store afterwards (D84), so the
+    /// title always shows the match Enter would load.
+    fn edit_address(&mut self, edit: impl FnOnce(&mut UrlEntry)) {
+        if let Some(entry) = self.editing.as_mut() {
+            edit(entry);
+            entry.refresh(&self.store);
+        }
+    }
+
     /// Returns true when the key was ours and must not reach the page.
     fn key(&mut self, window_id: WindowId, key: PhysicalKey, text: Option<&str>) -> bool {
         let PhysicalKey::Code(code) = key else {
@@ -836,24 +845,30 @@ impl Shell {
             Action::Type(t) => {
                 if self.finding.is_some() {
                     self.find_status = None;
-                }
-                if let Some(e) = self.finding.as_mut().or(self.editing.as_mut()) {
-                    e.type_str(&t);
+                    if let Some(e) = self.finding.as_mut() {
+                        e.type_str(&t);
+                    }
+                } else {
+                    self.edit_address(|e| e.type_str(&t));
                 }
                 None
             }
             Action::Backspace => {
                 if self.finding.is_some() {
                     self.find_status = None;
-                }
-                if let Some(e) = self.finding.as_mut().or(self.editing.as_mut()) {
-                    e.backspace();
+                    if let Some(e) = self.finding.as_mut() {
+                        e.backspace();
+                    }
+                } else {
+                    self.edit_address(UrlEntry::backspace);
                 }
                 None
             }
             Action::SelectAll => {
-                if let Some(e) = self.finding.as_mut().or(self.editing.as_mut()) {
+                if let Some(e) = self.finding.as_mut() {
                     e.select_all();
+                } else {
+                    self.edit_address(UrlEntry::select_all);
                 }
                 None
             }
@@ -868,7 +883,7 @@ impl Shell {
                 None
             }
             Action::Submit => {
-                let input = self.editing.take().map(|e| e.text).unwrap_or_default();
+                let input = self.editing.take().map(|e| e.accept()).unwrap_or_default();
                 Some(self.tabs.tab_mut().nav.enter(&input))
             }
             Action::Back => self.tabs.tab_mut().nav.back(),

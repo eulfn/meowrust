@@ -136,7 +136,9 @@
   when a page needs them
 - **The address bar is a title-bar entry mode, not a drawn field (D20).** Ctrl+L, type, Enter/Esc; no click-to-focus,
   caret movement, paste or selection, and the typed text lives only in the window title. The key paths are unit-tested
-  but a real key press into the window is untested headless. | minor | M3 A2 | open
+  but a real key press into the window is untested headless. It completes from history and bookmarks (D84) with one
+  best match, shown in the title; there is no list to cycle through (no widget to draw it in), no frecency beyond
+  recency, and the completion is never spliced into the text. | minor | M3 A2 | open
 - **Navigation loads on the UI thread.** A slow server freezes the window up to the 30 s fetch timeout. | minor | M3 A2 | open
 - **Links: `target=_blank` opens in the same window.** Blitz ignores `target`, so every link navigates in place.
   Keyboard scrolling yields only to a focused text field; wheel scrolling is blitz-shell's. A link click loads on the UI

@@ -110,6 +110,40 @@ impl Store {
         all[start..].iter().rev().cloned().collect()
     }
 
+    /// The best completion for what has been typed (`D84`): history and bookmarks, ranked by where the
+    /// text matches — a URL that starts with it, then a title that does, then either containing it —
+    /// and within a rank a bookmark before a visit-record and the newer record before the older.
+    ///
+    /// Reads this data home's two files and nothing else: the suggestion cannot send a request, so
+    /// typing in the address bar cannot put anything on the network.
+    pub fn complete(&self, typed: &str) -> Option<Entry> {
+        let typed = typed.trim().to_lowercase();
+        if typed.is_empty() {
+            return None;
+        }
+        let mut best: Option<(u8, u8, std::cmp::Reverse<u64>, Entry)> = None;
+        // Bookmarks first only as the tie-break rank; both lists are read newest-first where it matters.
+        let ranked = self
+            .bookmarks()
+            .into_iter()
+            .map(|entry| (entry, 0u8))
+            .chain(self.history().into_iter().map(|entry| (entry, 1u8)));
+        for (entry, kind) in ranked {
+            let Some(rank) = match_rank(&typed, &entry) else {
+                continue;
+            };
+            let time = entry.time.parse::<u64>().unwrap_or(0);
+            let key = (rank, kind, std::cmp::Reverse(time));
+            if best
+                .as_ref()
+                .is_none_or(|(rank, kind, time, _)| key < (*rank, *kind, *time))
+            {
+                best = Some((key.0, key.1, key.2, entry));
+            }
+        }
+        best.map(|(_, _, _, entry)| entry)
+    }
+
     /// A self-contained HTML list of absolute links: no sub-resources, scripts or network fetches.
     fn listing(title: &str, entries: &[Entry]) -> String {
         let mut html = format!(
@@ -171,6 +205,24 @@ impl Store {
 impl Default for Store {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Where `typed` (already lowercased) matches `entry`, best first: the URL starts with it, the title
+/// starts with it, the URL contains it, the title contains it. `None` when neither mentions it.
+fn match_rank(typed: &str, entry: &Entry) -> Option<u8> {
+    let url = entry.url.to_lowercase();
+    let title = entry.title.to_lowercase();
+    if url.starts_with(typed) {
+        Some(0)
+    } else if title.starts_with(typed) {
+        Some(1)
+    } else if url.contains(typed) {
+        Some(2)
+    } else if title.contains(typed) {
+        Some(3)
+    } else {
+        None
     }
 }
 
