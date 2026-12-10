@@ -1007,4 +1007,33 @@ in a test needs a `BlitzKeyEvent` carrying the CONTROL bit, whose type (`keyboar
 re-export, so it would need a dev-dependency on that crate; the copy is upstream code read, not exercised
 here. Double-click word and triple-click line selection: blitz-dom's pointer handling has double-click
 detection and word/line selection for text inputs; whether the same is wired for page text is not verified.
+## D50: a new tab and a launch without a target show a generated start page
+
+Why: a new tab showed a blank page, and `meow-shell` with no target was a usage error, so the two places a browser
+usually offers a way in were dead ends.
+
+How: `store::start_page` — the module that already generates `meow://bookmarks` and `meow://history` — builds a
+self-contained page: a search box, a GET form to `meow_nav::SEARCH_URL` (the DuckDuckGo HTML endpoint the address
+bar's search already uses, so submitting the form is the same query the browser would run), and the
+`START_BOOKMARKS` (8) most recent bookmarks from `bookmarks.tsv` as links, newest first. Both the form action and
+the titles and hrefs go through the existing `text`/`attr` escapers. The page has no sub-resources at all — no
+script, image, stylesheet or iframe — so showing it cannot make a request; it is generated from memory and never
+fetched, and `meow://start` is deliberately not pushed into history or made Alt+Home's target, so nothing later
+tries to load it.
+
+Wiring: `main.rs` shows it for `Action::NewTab` (instead of `BLANK_PAGE`) and for a launch with no target.
+`parse_args` now answers `Some((None, frames))` for "flags but no target", which is no longer a usage error, and
+`USAGE` reads `[<target>] [--frames N]`; a target the user did give still goes through `meow-net` before any window
+exists, so an unreadable target is still an error naming it with no window (R29/D15). Exit code 2 is unchanged for
+real usage errors (unknown flag, bad frame count, two targets), and a launch without a target makes no request.
+
+Tests: `crates/meow-shell/tests/start_page.rs`, six window-free tests over a temporary data home — the GET form and
+its `q` field, the eight most recent bookmarks newest first (of ten, the two oldest left off), no bookmarks meaning
+the form alone, no sub-resources and no `https://` beyond the form action and the links, escaping of a URL with `&`
+and a title with `<script>`/quotes, and the data-home seam itself — plus `parse_args`'s own test for the no-target
+case. Forcing the bookmark list to keep append order fails the newest-first test.
+
+Limits: no bookmark management from the page, and no ordering but append order (no frecency, no thumbnails).
+`docs/ARCHITECTURE.md` and `docs/USER_GUIDE.md` still need a line each for the page and for a launch without a
+target no longer being a usage error; both are the Orchestrator's files.
 Date: 2026-12-10.

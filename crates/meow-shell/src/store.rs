@@ -11,8 +11,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const BOOKMARKS_URL: &str = "meow://bookmarks";
 /// The internal URL shown in the title bar for the generated history page.
 pub const HISTORY_URL: &str = "meow://history";
+/// The internal URL shown in the title bar for the start page a new tab or a launch without a
+/// target shows.
+pub const START_URL: &str = "meow://start";
 /// How many visits the history page shows, newest first.
 pub const HISTORY_LIMIT: usize = 500;
+/// How many bookmarks the start page links, newest first.
+pub const START_BOOKMARKS: usize = 8;
 
 const BOOKMARKS_FILE: &str = "bookmarks.tsv";
 const HISTORY_FILE: &str = "history.tsv";
@@ -128,6 +133,36 @@ impl Store {
 
     pub fn history_page(&self) -> String {
         Self::listing("History", &self.history())
+    }
+
+    /// The start page: a search box that GETs the DuckDuckGo HTML endpoint the address bar already
+    /// searches through, and the [`START_BOOKMARKS`] most recent bookmarks as links. Generated here
+    /// and never fetched: a new tab and a launch without a target show it from memory.
+    pub fn start_page(&self) -> String {
+        let mut html = format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\"><title>Start</title></head>\
+             <body><h1>meow</h1><form method=\"get\" action=\"{}\">\
+             <input type=\"search\" name=\"q\" placeholder=\"Search the web\" autofocus>\
+             <button type=\"submit\">Search</button></form>",
+            attr(meow_nav::SEARCH_URL)
+        );
+        let all = self.bookmarks();
+        let start = all.len().saturating_sub(START_BOOKMARKS);
+        let recent: Vec<&Entry> = all[start..].iter().rev().collect();
+        if !recent.is_empty() {
+            html.push_str("<h2>Bookmarks</h2><ul>");
+            for entry in recent {
+                let _ = write!(
+                    html,
+                    "<li><a href=\"{}\">{}</a></li>",
+                    attr(&entry.url),
+                    text(&entry.title)
+                );
+            }
+            html.push_str("</ul>");
+        }
+        html.push_str("</body></html>");
+        html
     }
 }
 
