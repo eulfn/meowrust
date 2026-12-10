@@ -126,6 +126,7 @@ pub enum Action {
     Focus,
     Type(String),
     Backspace,
+    SelectAll,
     Submit,
     Cancel,
     Back,
@@ -145,7 +146,8 @@ pub fn key_action(
         return match key {
             KeyCode::Enter | KeyCode::NumpadEnter => Submit,
             KeyCode::Escape => Cancel,
-            KeyCode::Backspace => Backspace,
+            KeyCode::Backspace | KeyCode::Delete => Backspace,
+            KeyCode::KeyA if ctrl && !alt => SelectAll,
             _ if !ctrl && !alt => match text {
                 Some(t) if !t.is_empty() && t.chars().all(|c| !c.is_control()) => {
                     Type(t.to_owned())
@@ -162,5 +164,52 @@ pub fn key_action(
         KeyCode::ArrowLeft if alt => Back,
         KeyCode::ArrowRight if alt => Forward,
         _ => Pass,
+    }
+}
+
+/// The Ctrl+L address being typed. Seeded "all selected", as in other browsers: the first edit
+/// replaces the whole text.
+#[derive(Debug, PartialEq, Eq)]
+pub struct UrlEntry {
+    pub text: String,
+    pub selected: bool,
+}
+
+impl UrlEntry {
+    pub fn seed(text: String) -> Self {
+        Self {
+            text,
+            selected: true,
+        }
+    }
+
+    pub fn type_str(&mut self, t: &str) {
+        if self.selected {
+            self.text.clear();
+            self.selected = false;
+        }
+        self.text.push_str(t);
+    }
+
+    pub fn backspace(&mut self) {
+        if self.selected {
+            self.text.clear();
+            self.selected = false;
+        } else {
+            self.text.pop();
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.selected = true;
+    }
+
+    pub fn title(&self) -> String {
+        let hint = "(Enter loads, Esc cancels)";
+        if self.selected {
+            format!("Go to: [{}]  {hint}", self.text)
+        } else {
+            format!("Go to: {}_  {hint}", self.text)
+        }
     }
 }
