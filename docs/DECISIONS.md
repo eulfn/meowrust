@@ -538,3 +538,22 @@ and `scripts/gate.sh` surfaces the `CONFORMANCE ok html5lib=<passed>/<total>` st
 `expected-failures.txt` (id|reason) records the 816 cases that cannot pass today; the step fails only on a regression
 or an expected failure that starts passing, so the count can only go up. First run: 1157/1973 passing, ~0.6 s.
 Date: 2026-12-10.
+
+## D29: page text printed to stderr is escaped, so a page's `console.*` cannot drive the terminal
+
+Why: the JS host printed page text to stderr raw — `console.log/info/warn/error`, script exception
+messages, event-type names, and the script labels (the `src` URLs). A page could therefore emit terminal
+escape sequences: OSC 52 sets the terminal's clipboard (kitty and others), OSC 8 makes a hyperlink, and
+`\u{1b}[2J`/cursor moves clear or move the screen. `meow-cli` already escaped page text in its tree dump
+(M1); the JS side did not.
+
+How: `meow_js::sanitize` replaces every control character except `\n` and `\t` with its visible
+`char::escape_default` form (`\u{1b}`, `\u{7}`), mirroring `meow_cli::escape_controls` but keeping the
+newline and tab. Every stderr line meow-js writes goes through `write_line` (print, escaped) and
+`to_stderr` (that, to `stderr`): the `log` and `err` natives, `Js::log_error` (handler/timer/microtask
+exceptions) and the post-`start` error dump. So every page-controlled string — console message, exception
+text, event type, script URL — is escaped before it reaches the terminal. The test calls `write_line` with
+a `Vec` and asserts the printed bytes carry no raw `0x1b`. The `Vec<String>` returned to callers is
+unchanged: escaping belongs to the printing site, and the one caller (`meow-shell/tests/js_events.rs`,
+which asserts on the text) does not print it to a terminal.
+Date: 2026-12-10.
