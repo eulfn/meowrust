@@ -62,7 +62,7 @@ fn the_depth_scan_is_an_upper_bound_on_the_built_tree() {
 fn the_scan_grows_with_the_formatting_reinvention() {
     // The parser's adoption agency reinvents a formatting element closed from underneath, so this nests
     // in the built tree without nesting in the markup's own stack: 10 repeats built 13 levels while the
-    // scan said 2 before D68, and 20 000 repeats would build a tree the window's stack cannot take.
+    // scan said 2 before D76, and 20 000 repeats would build a tree the window's stack cannot take.
     for reps in [10usize, 100, 1_000] {
         let html = "<b><div></b>".repeat(reps);
         let scanned = meow_shell::depth::nesting_depth(&html);

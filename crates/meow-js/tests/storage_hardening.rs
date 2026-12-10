@@ -1,7 +1,7 @@
-//! S13/D74 (batch-3 security review): `localStorage` is capped in total across origins, every file
+//! S13/D75 (batch-3 security review): `localStorage` is capped in total across origins, every file
 //! records the origin it belongs to and is only read back for that origin, and a save is atomic.
 //!
-//! The review had no ready probe for S13/D74, so these are written here in its style: each asserts the
+//! The review had no ready probe for S13/D75, so these are written here in its style: each asserts the
 //! safe behaviour, and the first two fail on the pre-fix tree (there was no total cap, and the file
 //! was the bare JSON map with no origin line).
 

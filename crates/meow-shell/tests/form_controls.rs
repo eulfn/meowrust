@@ -1,4 +1,4 @@
-//! Form controls (D67), window-free: every successful control must reach the request, GET or POST.
+//! Form controls (D70), window-free: every successful control must reach the request, GET or POST.
 //!
 //! The page is a `PageDoc`, the document the window shows and the one that takes the form snapshot.
 //! The clicks and keys are Blitz's own event path, so this also pins what Blitz does by itself: it

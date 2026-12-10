@@ -168,9 +168,11 @@ fn run() -> ExitCode {
         .map_or_else(|| target.clone(), ToString::to_string);
     crash::remember(&[crash::tab_line(1, true, &first_url)]);
 
-    // A test-only trigger (`tests/crash_report.rs`): panics after the hook is installed and the
-    // first URL is recorded, and before the adapter probe, so the crash-report path runs in a real
-    // child process on a machine with no GPU and no compositor. Nothing sets it in a normal run.
+    // A test-only trigger (`tests/crash_report.rs`), compiled into debug builds only (N3/D78): it panics
+    // after the hook is installed and the first URL is recorded, and before the adapter probe, so the
+    // crash-report path runs in a real child process on a machine with no GPU and no compositor. Nothing
+    // sets it in a normal run, and a release binary has no environment variable that kills the window.
+    #[cfg(debug_assertions)]
     if let Ok(message) = std::env::var("MEOW_SHELL_PANIC") {
         panic!("{message}");
     }
@@ -1042,7 +1044,7 @@ impl ApplicationHandler for Shell {
             self.show(window_id, page);
         }
 
-        // D26: run the active page's due timers, then sleep until the next one (never a busy loop).
+        // D27: run the active page's due timers, then sleep until the next one (never a busy loop).
         let mut timers = None;
         if let Some(view) = self.inner.windows.values_mut().next()
             && let Some(page) = (&mut *view.doc as &mut dyn std::any::Any).downcast_mut::<PageDoc>()
@@ -1071,7 +1073,7 @@ impl ApplicationHandler for Shell {
             }
         }
 
-        // D55: the path Ctrl+Shift+S showed leaves the title after TITLE_HOLD. Waking exactly at the
+        // D57: the path Ctrl+Shift+S showed leaves the title after TITLE_HOLD. Waking exactly at the
         // deadline (merged with whatever blitz-shell already waits for) is what makes the revert
         // happen in a window that is otherwise idle.
         if let Some(until) = self.title_until {

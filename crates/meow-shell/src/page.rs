@@ -1,4 +1,4 @@
-//! A page's document plus its JavaScript engine (M6 part 2, D26). `PageDoc` is what the window shows: it
+//! A page's document plus its JavaScript engine (M6 part 2, D27). `PageDoc` is what the window shows: it
 //! implements `Document` by delegating to the parsed document, but routes every UI event through a Blitz
 //! `EventHandler` that feeds the page's listeners, gives the event loop a timer tick, and settles the
 //! page's `fetch()`es when their responses arrive.
@@ -97,7 +97,7 @@ impl Document for PageDoc {
     }
 
     fn handle_ui_event(&mut self, event: UiEvent) {
-        // D67: two events can submit a form, and the form's data set has to be read before either
+        // D70: two events can submit a form, and the form's data set has to be read before either
         // reaches Blitz: the click, which blitz-dom dispatches on PointerUp (the PointerDown before
         // it has already put the pointer's node in hover, and a synthetic click sends both), and
         // Enter in a field, which submits the form the focused field belongs to.

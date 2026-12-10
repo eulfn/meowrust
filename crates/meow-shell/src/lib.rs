@@ -46,13 +46,13 @@ pub fn build_document(
     build_page(html, target, shell).into_html()
 }
 
-/// [`build_document`] keeping the page's JavaScript engine alive for events and timers (D26).
+/// [`build_document`] keeping the page's JavaScript engine alive for events and timers (D27).
 pub fn build_page(
     html: &str,
     target: &str,
     shell: Option<Arc<dyn ShellProvider>>,
 ) -> page::PageDoc {
-    // S10/D61: markup nested past what the stack can carry is refused before the parser builds a tree
+    // S10/D64: markup nested past what the stack can carry is refused before the parser builds a tree
     // the renderer would then recurse over. The refusal page is the one thing that must never be
     // refused itself, and it is flat.
     let nesting = depth::nesting_depth(html);
@@ -76,7 +76,7 @@ pub fn build_page(
     // M6/D25: the one place JavaScript runs: after parse, before the first paint, fresh per document
     // (every navigation and tab builds its document here). Errors are logged by meow-js, the page shows.
     let (js, _errors) = meow_js::start(&mut doc, base.as_deref());
-    // S11/B2/D73: a load-time script that asks to navigate reaches this document before the window has
+    // S11/B2/D74: a load-time script that asks to navigate reaches this document before the window has
     // installed its `LinkNav`, so that navigation goes nowhere. Its "the page asked for this" mark
     // must not outlive the scripts, or the next navigation — the user's, once the provider is in —
     // would inherit it and lose a download the user asked for.

@@ -5,10 +5,12 @@
 //! Panic safety, since this runs while the process is already unwinding (and the shell's hook then
 //! exits without unwinding at all):
 //!
-//! * Everything that can fail returns a value the hook ignores: no `unwrap`, no `expect`, and no
-//!   panic of our own. A report that cannot be written costs the report, not the message.
-//! * The whole write is wrapped in [`catch_unwind`]: if it panics anyway, the hook still prints the
-//!   payload and exits 1 instead of ending in `panicked while processing panic` and an abort.
+//! * Nothing here may panic, and [`catch_unwind`] does not make that optional: `record` is called *from*
+//!   the panic hook, and a panic raised while a hook runs is `panicked while processing panic`, which std
+//!   turns into an abort before any `catch_unwind` can see it (N3). The wrapper covers the other caller —
+//!   a test, or code that calls `record` outside a panic — where a panic becomes `None` instead of
+//!   unwinding into that caller. So: no `unwrap`, no `expect`, and no panic of our own; a report that
+//!   cannot be written costs the report, not the message.
 //! * The tab list is behind a `Mutex` read with `try_lock`, so a panic that happens *inside* a tab
 //!   update (the only writer) reports "unavailable" instead of deadlocking the hook on a lock this
 //!   thread already holds.
@@ -175,7 +177,8 @@ fn seconds_since_epoch() -> u64 {
 
 /// What the panic hook calls: capture a backtrace, take the recorded tab URLs and write the report.
 /// `None` when no report could be written — no state directory, no permission, or a failure inside
-/// this function itself, which must never become a second panic.
+/// this function itself. It must never panic: called from the hook, a second panic aborts the process,
+/// which the `catch_unwind` inside cannot prevent (see the module doc).
 pub fn record(message: &str, location: Option<&str>) -> Option<PathBuf> {
     catch_unwind(|| {
         let backtrace = std::backtrace::Backtrace::force_capture();

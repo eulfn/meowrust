@@ -1,4 +1,4 @@
-//! M6 part 2 (D26): clicks reach page listeners through Blitz's own event dispatch, timers are driven by
+//! M6 part 2 (D27): clicks reach page listeners through Blitz's own event dispatch, timers are driven by
 //! `PageDoc::tick`, and `preventDefault` stops our navigation. Window-free: synthetic events like M4/M5.
 
 use std::time::{Duration, Instant};

@@ -4,6 +4,11 @@
 //! report on disk and the `meow-shell: …` lines a user would paste into a bug report. `XDG_STATE_HOME`
 //! points at a temporary directory, so nothing is written to the machine's own state directory, and
 //! the child panics before the adapter probe, so neither case needs a GPU or a compositor.
+//!
+//! The child is made to panic by `MEOW_SHELL_PANIC`, which is compiled into debug builds only (N3/D78),
+//! so a release test run has no trigger to drive: the cases below are compiled out there.
+
+#![cfg(debug_assertions)]
 
 use std::fs;
 use std::io;
