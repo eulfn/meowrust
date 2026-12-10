@@ -1759,3 +1759,40 @@ script string can still be taken for the element, as D63 records; and when the e
 attribute value (`<title x="</title>">`) it is what the opening tag's `>` is taken from, so the status is not
 spliced at the tag's real end — no panic, but the source rewrite is approximate there.
 Date: 2026-12-10.
+
+## D73: redirects are followed by hand, so each hop re-checks the jar, mixed content and the fetch origin; a site is its registrable domain from the PSL
+
+Alternatives rejected: keeping ureq's own redirect following and re-running the checks only on the final
+response — that is the hole (S3/B1): ureq stores every hop's `Set-Cookie` inside one `call()`, so a 302 can
+set a public-suffix cookie no later check ever sees, and it collapses a cross-site hop into the same agent,
+which is S1/S2; a per-hop `max_redirects(1)` loop — ureq would still drive redirects between calls and there
+would be no single place the rules run; comparing hosts by two labels — B4: `*.github.io` and every other
+private suffix in the PSL were one site; and adding a crate — `psl` is already in the tree from D68.
+
+Why: B1 (high) and B4 (medium) in the batch-4 review, with S1 and S2 still unfixed. The public-suffix drop ran
+once per `send()` on the final response only, so `evil.co.uk/r` answering a 302 with `Set-Cookie: …;
+Domain=co.uk` left the cookie in the shared jar for `bank.co.uk`. That same one-`call()` following sent a
+Strict session from a redirect target to a page's `fetch()` (S1) and to a sub-resource (S2). And `site.rs`'s
+two-label `registrable_domain` treated `attacker.github.io` and `victim.github.io` as one site, so a
+cross-site form POST carried the victim's cookies (S4).
+
+How: `max_redirects(0)` on every agent (`build_agent`, and the proxy agent in the unit test) and `send` follows
+redirects itself, at most `MAX_REDIRECTS` (20). Each hop is one `request`, and before the next: the
+public-suffix drop runs on that hop's `Set-Cookie`; the agent is re-picked from a `Route` (the shared jar for a
+top-level request, the document's own site's jar for a sub-resource and a fresh one otherwise, a fresh one
+every hop when there is no document); mixed content is re-judged against the document; and, for a page's
+`fetch()`, a `Location` off the request's origin is a network error. `303`, and a POST answered by a
+`301`/`302`, become a GET; `307`/`308` keep the method and body; a relative `Location` resolves against the
+URL that answered. `site.rs`'s `site_key` is `psl::domain_str`'s registrable domain, with an IP address or a
+single-label host as its own site (the PSL would otherwise read `127.0.0.1` as `0.1`).
+
+Covered: `crates/meow-net/tests/redirects.rs` (the review's probe P2) and `tests/redirect_proxy.rs` (probe P3),
+written to assert the safe behaviour and failing on the pre-fix tree (P2's two, P3's S3-hop and S4; P3's
+direct control passed). They drive the real `fetch_page`/`fetch_for`/`load_document`/`post_for` through
+127.0.0.1 vs 127.0.0.2 and a loopback proxy. Unit tests pin `site_key` for `*.github.io` and `*.herokuapp.com`
+and `same_site` across two `github.io` pages.
+
+Not covered: only public-suffix cookies are dropped from a hop, not other `Set-Cookie`s; an `Origin` header
+added for a same-site POST is kept on a redirect hop; the HTTP cache is keyed on the original URL, so a
+redirect whose target changes re-follows until the stored copy expires; and `fetch()`'s rule is stricter than
+Fetch's CORS redirect — any origin change, including a same-host http→https hop, is refused. Date: 2026-12-10.
