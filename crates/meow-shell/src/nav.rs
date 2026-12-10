@@ -524,11 +524,6 @@ mod tests {
         let tabs = tabs(&["A", "B", "C"], 1);
         assert_eq!(tabs.list(), "[1] A | [2*] B | [3] C");
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn ctrl_f_enters_find_and_then_keys_go_to_the_entry() {
