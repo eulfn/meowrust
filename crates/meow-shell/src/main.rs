@@ -14,6 +14,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use anyrender_vello::{VelloWindowRenderer, wgpu};
 use blitz_dom::Document;
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
+use meow_shell::find::{find_matches, match_y, next_index};
 use meow_shell::interact::{LinkNav, apply_scroll, hovered_link, page_wants_keys, scroll_for_key};
 use meow_shell::nav::{Action, Navigator, Page, Tabs, UrlEntry, key_action};
 use meow_shell::page::PageDoc;
@@ -271,6 +272,10 @@ struct Shell {
     tabs: Tabs<Box<dyn Document>>,
     /// The address being typed (Ctrl+L), shown in the window title; `None` when not editing.
     editing: Option<UrlEntry>,
+    /// The find query being typed (Ctrl+F). Enter keeps this mode so Enter cycles matches.
+    finding: Option<UrlEntry>,
+    /// `find: text (n/m)` after a successful search, shown instead of the find prompt.
+    find_status: Option<String>,
     mods: ModifiersState,
     links: LinkNav,
     /// A Ctrl/middle click opened a background tab; its button release must not reach the page.
@@ -298,6 +303,8 @@ impl Shell {
             proxy,
             tabs,
             editing: None,
+            finding: None,
+            find_status: None,
             mods: ModifiersState::empty(),
             links,
             swallow_release: false,
@@ -326,7 +333,61 @@ impl Shell {
     }
 
     fn refresh_title(&self, window_id: WindowId) {
-        self.set_title(window_id, &self.tabs.title());
+        if self.finding.is_some() {
+            self.set_title(window_id, &self.find_title());
+        } else {
+            self.set_title(window_id, &self.tabs.title());
+        }
+    }
+
+    /// Ctrl+F prompt, or the search status while find mode stays open after Enter.
+    fn find_title(&self) -> String {
+        if let Some(status) = &self.find_status {
+            return status.clone();
+        }
+        let Some(entry) = &self.finding else {
+            return String::new();
+        };
+        let hint = "(Enter finds, Esc leaves)";
+        if entry.selected {
+            format!("Find: [{}]  {hint}", entry.text)
+        } else {
+            format!("Find: {}_  {hint}", entry.text)
+        }
+    }
+
+    /// Enter in find mode: the first match at or below the viewport top, wrapping to the first.
+    fn run_find(&mut self, window_id: WindowId) {
+        let needle = self
+            .finding
+            .as_ref()
+            .map(|e| e.text.clone())
+            .unwrap_or_default();
+        if needle.is_empty() {
+            self.find_status = None;
+            return;
+        }
+        let status = {
+            let Some(view) = self.inner.windows.get_mut(&window_id) else {
+                return;
+            };
+            let mut doc = view.doc.inner_mut();
+            let matches = find_matches(&doc, &needle);
+            let ys = matches.iter().map(|m| match_y(&doc, m)).collect::<Vec<_>>();
+            let scroll = doc.viewport_scroll().y;
+            let mut status = format!("find: {needle} (0/{})", matches.len());
+            if let Some(i) = next_index(&ys, scroll) {
+                let delta = (ys[i] - 24.0).max(0.0) - scroll;
+                if delta.abs() > 0.5 {
+                    doc.scroll_viewport_by(0.0, delta);
+                }
+                status = format!("find: {needle} ({}/{})", i + 1, matches.len());
+            }
+            drop(doc);
+            view.request_redraw();
+            status
+        };
+        self.find_status = Some(status);
     }
 
     /// Load `url` into a new tab behind the active one.
@@ -352,10 +413,10 @@ impl Shell {
     /// Returns true when the key was ours and must not reach the page.
     fn key(&mut self, window_id: WindowId, key: PhysicalKey, text: Option<&str>) -> bool {
         let PhysicalKey::Code(code) = key else {
-            return self.editing.is_some();
+            return self.editing.is_some() || self.finding.is_some();
         };
         let action = key_action(
-            self.editing.is_some(),
+            self.editing.is_some() || self.finding.is_some(),
             self.mods.control_key(),
             self.mods.alt_key(),
             self.mods.shift_key(),
@@ -374,6 +435,8 @@ impl Shell {
                 let doc = self.make_doc(&blank);
                 let i = self.tabs.open(nav, Box::new(doc), "New tab".into());
                 self.switch_tab(window_id, i);
+                self.finding = None;
+                self.find_status = None;
                 let entry = UrlEntry::seed(String::new());
                 self.set_title(window_id, &entry.title());
                 self.editing = Some(entry);
@@ -402,6 +465,8 @@ impl Shell {
             Action::Pass => return self.scroll_key(window_id, code),
             Action::Swallow => None,
             Action::Focus => {
+                self.finding = None;
+                self.find_status = None;
                 self.editing = Some(UrlEntry::seed(
                     self.tabs
                         .tab()
@@ -412,26 +477,45 @@ impl Shell {
                 ));
                 None
             }
+            Action::Find => {
+                self.editing = None;
+                self.find_status = None;
+                self.finding = Some(UrlEntry::seed(String::new()));
+                self.set_title(window_id, &self.find_title());
+                return true;
+            }
             Action::Type(t) => {
-                self.editing
-                    .get_or_insert_with(|| UrlEntry::seed(String::new()))
-                    .type_str(&t);
+                if self.finding.is_some() {
+                    self.find_status = None;
+                }
+                if let Some(e) = self.finding.as_mut().or(self.editing.as_mut()) {
+                    e.type_str(&t);
+                }
                 None
             }
             Action::Backspace => {
-                if let Some(e) = &mut self.editing {
+                if self.finding.is_some() {
+                    self.find_status = None;
+                }
+                if let Some(e) = self.finding.as_mut().or(self.editing.as_mut()) {
                     e.backspace();
                 }
                 None
             }
             Action::SelectAll => {
-                if let Some(e) = &mut self.editing {
+                if let Some(e) = self.finding.as_mut().or(self.editing.as_mut()) {
                     e.select_all();
                 }
                 None
             }
             Action::Cancel => {
                 self.editing = None;
+                self.finding = None;
+                self.find_status = None;
+                None
+            }
+            Action::Submit if self.finding.is_some() => {
+                self.run_find(window_id);
                 None
             }
             Action::Submit => {
@@ -442,10 +526,16 @@ impl Shell {
             Action::Forward => self.tabs.tab_mut().nav.forward(),
             Action::Reload => self.tabs.tab().nav.reload(),
         };
-        match (page, &self.editing) {
-            (Some(page), _) => self.show(window_id, page),
-            (None, Some(e)) => self.set_title(window_id, &e.title()),
-            (None, None) => self.refresh_title(window_id),
+        if let Some(page) = page {
+            self.finding = None;
+            self.find_status = None;
+            self.show(window_id, page);
+        } else if self.finding.is_some() {
+            self.set_title(window_id, &self.find_title());
+        } else if let Some(e) = &self.editing {
+            self.set_title(window_id, &e.title());
+        } else {
+            self.refresh_title(window_id);
         }
         true
     }
@@ -537,7 +627,7 @@ impl ApplicationHandler for Shell {
                     ours
                 } else {
                     let held = matches!(key.physical_key, PhysicalKey::Code(c) if self.held_ours.remove(&c));
-                    held || self.editing.is_some()
+                    held || self.editing.is_some() || self.finding.is_some()
                 };
                 if ours {
                     return;
@@ -566,7 +656,7 @@ impl ApplicationHandler for Shell {
                     return;
                 }
             }
-            WindowEvent::Ime(_) if self.editing.is_some() => return,
+            WindowEvent::Ime(_) if self.editing.is_some() || self.finding.is_some() => return,
             _ => {}
         }
         self.inner.window_event(event_loop, window_id, event);
