@@ -139,7 +139,7 @@
   tab strip (title only), background tabs load on the UI thread, and a closed tab's document is simply dropped. The
   Ctrl/middle-click and tab swap paths run only in a real window and are not covered headless. | minor | M5 lane A |
   open
-- JavaScript (M6, D25/D26) gaps: no `fetch`/XHR, no `localStorage`, no modules or `async`/`defer` ordering (every classic
+- JavaScript (M6, D25/D26) gaps: no `fetch`/XHR, no `IndexedDB`, no modules or `async`/`defer` ordering (every classic
   script runs in document order, before first paint); the DOM is `getElementById`, `querySelector(All)` (document and
   element), `createElement`, `createTextNode`, `title`, `body`/`head`/`documentElement`, and on nodes `parentNode`,
   `firstChild`/`lastChild`/`childNodes`/`children`, `nextSibling`/`previousSibling`, `textContent`, `innerHTML`, `id`,
@@ -156,6 +156,10 @@
   `document.title = x` is ignored when the page has no `<title>`. A page with scripts costs one throwaway
   `BaseDocument::new` (system font scan) per load. A script, handler or timer callback that never returns is cut at
   2 s each, but the UI thread is blocked until then (everything runs synchronously on the event loop).
+  Storage (D34) is `localStorage` (one JSON file per origin under the data directory, 5 MiB per origin, read
+  when the document first touches it and written on every change) and `sessionStorage` (that document alone,
+  never on disk); two live tabs of one origin are last-writer-wins, an opaque-origin page (the default document
+  URL) shares one `null` store, and a file that does not parse is treated as empty.
   | minor | M6 | open
 - **Deeply nested pages overflowed the stack and aborted the browser (fixed).** Measured by the bad-page corpus (B2)
   in a debug build on an 8 MiB stack: about 450 nested block elements (500 `<div>`, 250 `<ul><li>` pairs) aborted the
