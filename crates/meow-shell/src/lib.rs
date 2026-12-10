@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
+pub mod interact;
 pub mod nav;
 
 use blitz_dom::DocumentConfig;

@@ -1,0 +1,143 @@
+//! M4: link clicks reach the navigation controller and keys map to scrolling. Window-free.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use blitz_dom::Document;
+use blitz_html::HtmlDocument;
+use blitz_traits::events::{UiEvent, UiEventData};
+use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
+use blitz_traits::net::Method;
+use meow_nav::Url;
+use meow_shell::build_document;
+use meow_shell::interact::Scroll::{Bottom, Lines, Pages, Top};
+use meow_shell::interact::{LinkNav, Scroll, apply_scroll, scroll_for_key};
+use meow_shell::nav::Navigator;
+use winit::keyboard::KeyCode;
+
+const PAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/links.html");
+
+/// The fixture with a `LinkNav` installed, laid out in an 800x600 window.
+fn page() -> (HtmlDocument, LinkNav, Arc<AtomicUsize>) {
+    let html = std::fs::read_to_string(PAGE).unwrap();
+    let mut doc = build_document(&html, PAGE, None);
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let links = LinkNav::new({
+        let wakes = wakes.clone();
+        move || {
+            wakes.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    doc.set_navigation_provider(Arc::new(links.clone()));
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
+    (doc, links, wakes)
+}
+
+fn click(doc: &mut HtmlDocument, selector: &str) {
+    let id = doc.query_selector(selector).unwrap().unwrap();
+    let event = doc
+        .get_node(id)
+        .unwrap()
+        .synthetic_click_event_data(Default::default());
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
+}
+
+#[test]
+fn a_click_queues_the_resolved_url_and_wakes_the_loop() {
+    let (mut doc, links, wakes) = page();
+    click(&mut doc, "#rel");
+    click(&mut doc, "#abs");
+    let urls: Vec<String> = links.take().iter().map(|u| u.to_string()).collect();
+    assert_eq!(urls.len(), 2, "{urls:?}");
+    assert!(urls[0].starts_with("file://") && urls[0].ends_with("/fixtures/subresources.html"));
+    assert_eq!(urls[1], "http://example.com/abs?q=1");
+    assert_eq!(wakes.load(Ordering::SeqCst), 2);
+    assert!(links.take().is_empty());
+}
+
+#[test]
+fn target_blank_navigates_in_place() {
+    let (mut doc, links, _) = page();
+    click(&mut doc, "#blank");
+    assert_eq!(links.take().len(), 1);
+}
+
+#[test]
+fn a_fragment_link_scrolls_and_does_not_navigate() {
+    let (mut doc, links, _) = page();
+    click(&mut doc, "#frag");
+    assert!(links.take().is_empty());
+    assert!(
+        doc.viewport_scroll().y > 1000.0,
+        "{:?}",
+        doc.viewport_scroll()
+    );
+}
+
+#[test]
+fn a_post_is_ignored_and_a_get_is_queued() {
+    let (_, links, wakes) = page();
+    let url: Url = "http://example.com/form".parse().unwrap();
+    links.navigate_to(NavigationOptions::new(url.clone(), None, 0).set_method(Method::POST));
+    assert!(links.take().is_empty());
+    links.navigate_to(NavigationOptions::new(url, None, 0));
+    assert_eq!(links.take().len(), 1);
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_clicked_link_ends_in_a_page_or_an_error_page() {
+    let (mut doc, links, _) = page();
+    let mut nav = Navigator::new(std::env::current_dir().unwrap());
+    nav.start(PAGE);
+    click(&mut doc, "#rel");
+    click(&mut doc, "#missing");
+    let urls = links.take();
+    let ok = nav.enter(urls[0].as_str());
+    assert!(!ok.failed && ok.html.contains("pixel.png"));
+    let bad = nav.enter(urls[1].as_str());
+    assert!(bad.failed && bad.html.contains("no-such-page.html"));
+    // the failed load left history on the good page
+    assert!(
+        nav.current()
+            .unwrap()
+            .as_str()
+            .ends_with("subresources.html")
+    );
+}
+
+#[test]
+fn keys_map_to_scrolls() {
+    let m = scroll_for_key;
+    assert_eq!(m(KeyCode::ArrowDown, false), Some(Lines(1)));
+    assert_eq!(m(KeyCode::ArrowUp, false), Some(Lines(-1)));
+    assert_eq!(m(KeyCode::PageDown, false), Some(Pages(1)));
+    assert_eq!(m(KeyCode::PageUp, false), Some(Pages(-1)));
+    assert_eq!(m(KeyCode::Space, false), Some(Pages(1)));
+    assert_eq!(m(KeyCode::Space, true), Some(Pages(-1)));
+    assert_eq!(m(KeyCode::Home, false), Some(Top));
+    assert_eq!(m(KeyCode::End, false), Some(Bottom));
+    assert_eq!(m(KeyCode::KeyA, false), None);
+}
+
+#[test]
+fn scrolls_move_and_clamp_the_viewport() {
+    let (mut doc, _, _) = page();
+    let y = |d: &HtmlDocument| d.viewport_scroll().y;
+    let go = |d: &mut HtmlDocument, s: Scroll| apply_scroll(d, s, 600.0);
+    go(&mut doc, Lines(1));
+    assert_eq!(y(&doc), 40.0);
+    go(&mut doc, Pages(1));
+    assert!(y(&doc) > 500.0);
+    go(&mut doc, Bottom);
+    let end = y(&doc);
+    assert!(end > 2500.0);
+    go(&mut doc, Lines(1));
+    assert_eq!(y(&doc), end, "clamped at the bottom");
+    go(&mut doc, Top);
+    assert_eq!(y(&doc), 0.0);
+    go(&mut doc, Lines(-1));
+    assert_eq!(y(&doc), 0.0, "clamped at the top");
+}
