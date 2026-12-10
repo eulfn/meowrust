@@ -1255,3 +1255,16 @@ repeated key press builds a fresh device each time (no caching: a screenshot is 
 a resource to manage and free).
 Date: 2026-12-10.
 
+
+## D58: the gate's test count includes the vendored fontique run and names the ignored tests
+Why: `cargo test --workspace` does not see `vendor/fontique` (D26), so the gate ran its 9 tests in a separate step and left
+them out of `tests=`. The gate now sums both logs, so `tests=` is every test the gate ran, and the TEST line adds
+`ignored=N` for `#[ignore]`d tests (they were never in the figure; now a growing pile shows). Checked on 148c071 (the
+reviewed tree): `cargo test --workspace` and the gate both give 326 there, so the gate drops no workspace test; the "316"
+that was reported for it could not be reproduced and is not a figure this script prints for that tree. The fontique step
+also only runs when `vendor/fontique` exists, because it made `scripts/tests/workflow_selftest.sh` fail on its throwaway
+projects ("package ID specification `fontique` did not match").
+`failure_paths::no_target_reaches_the_window_instead_of_a_usage_error` now looks for the `meow-shell:` line anywhere in
+stderr (a Mesa driver warning may come first), with a test of that helper. The reviewer's S1-S13 are separate work; this
+branch fixes none of them.
+Date: 2026-12-10.

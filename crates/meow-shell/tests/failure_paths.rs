@@ -273,7 +273,23 @@ fn no_target_reaches_the_window_instead_of_a_usage_error() {
     assert_ne!(exit_code(&output), 2, "stderr: {stderr}");
     assert!(!stderr.contains("usage:"), "stderr: {stderr}");
     assert_eq!(exit_code(&output), 1, "stderr: {stderr}");
-    assert!(stderr.starts_with("meow-shell: "), "stderr: {stderr}");
+    assert!(has_shell_error(&stderr), "stderr: {stderr}");
+}
+
+/// Some line of `stderr` is the shell's own error. Not the first line: Mesa may print a driver
+/// warning before it (`MESA-INTEL: warning: Haswell Vulkan support is incomplete`).
+fn has_shell_error(stderr: &str) -> bool {
+    stderr.lines().any(|l| l.starts_with("meow-shell: "))
+}
+
+#[test]
+fn a_driver_warning_before_the_error_line_is_tolerated() {
+    let stderr =
+        "MESA-INTEL: warning: Haswell Vulkan support is incomplete\nmeow-shell: no display\n";
+    assert!(has_shell_error(stderr));
+    assert!(!has_shell_error(
+        "MESA-INTEL: warning: meow-shell: not at line start\n"
+    ));
 }
 
 #[test]
