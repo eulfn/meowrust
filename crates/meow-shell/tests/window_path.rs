@@ -1,0 +1,335 @@
+//! R26's window path, driven from the test suite (T25).
+//!
+//! `scripts/headless_window.sh` (T23) is the accepted end-to-end proof, but nothing in `cargo test`
+//! opened the window. This file does: it starts its own headless weston on a private socket, runs
+//! `meow-shell --frames 2` against it, and asserts R26's contract — exit 0 and one `rendered 2
+//! frames` line. The GPU is only *reported*, never required: a `DeviceType::Cpu` adapter (llvmpipe)
+//! must pass here, because the suite has to run on a machine with no GPU; the GPU claim belongs to
+//! `scripts/headless_window.sh`, which fails on a CPU adapter by design (R30a). Every step that can
+//! hang is bounded by a deadline, and nothing here touches the network (R19).
+
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+/// The real binary, built by cargo for this integration test.
+const BIN: &str = env!("CARGO_BIN_EXE_meow-shell");
+
+/// The exact skip line the brief prescribes.
+const SKIP_LINE: &str = "SKIP: weston not found, window path not tested";
+
+/// How long weston gets to create its socket before the run is treated as "no compositor".
+const SOCKET_DEADLINE: Duration = Duration::from_secs(15);
+/// The bound on `meow-shell` itself: a window that never gets a frame callback must not hang.
+const RUN_DEADLINE: Duration = Duration::from_secs(30);
+/// The bound the brief asks a single test to hold: no test here may run longer than this.
+const OVERALL_DEADLINE: Duration = Duration::from_secs(60);
+/// The short bound the deadline proof uses against a target that never yields.
+const WEDGE_DEADLINE: Duration = Duration::from_secs(5);
+
+/// One line straight to the process's stdout, bypassing libtest's per-test capture, so a skip (or
+/// the reported adapter) is visible in a plain `cargo test` run rather than a silent pass.
+fn note(line: &str) {
+    let _ = writeln!(io::stdout(), "{line}");
+}
+
+/// An absolute fixture path under the workspace, independent of the test's working directory.
+fn fixture(relative: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(relative)
+}
+
+/// A fresh, short-named, 0700 private directory under `/tmp`. Deliberately not `$TMPDIR`: the
+/// Wayland socket path must stay far below the 108-byte `sun_path` limit, or weston refuses to start.
+fn runtime_dir(tag: &str) -> PathBuf {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = PathBuf::from(format!("/tmp/mwt.{}.{tag}.{seq}", std::process::id()));
+    fs::create_dir_all(&dir).expect("create the runtime dir");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
+        .expect("chmod 0700 the runtime dir");
+    dir
+}
+
+/// A headless weston on its own socket. It is killed (only it) on drop, so a panicking test still
+/// stops the compositor it started — never a `pkill weston`.
+struct Compositor {
+    child: Child,
+    runtime_dir: PathBuf,
+    socket_name: String,
+}
+
+impl Compositor {
+    fn runtime_dir_str(&self) -> &str {
+        self.runtime_dir.to_str().expect("UTF-8 runtime dir")
+    }
+
+    /// True while the compositor is still running under the shell.
+    fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+}
+
+impl Drop for Compositor {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.runtime_dir);
+    }
+}
+
+/// Start weston headless, or `None` when it is not on `PATH` or does not come up — the brief's two
+/// skip conditions. `None` must never be read as success: the caller prints [`SKIP_LINE`] and
+/// returns, so a test can never fail for "no compositor" reasons.
+fn start_compositor() -> Option<Compositor> {
+    // `weston --version` is the PATH probe: a `NotFound` spawn or a non-zero exit means skip.
+    let present = Command::new("weston")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !present {
+        return None;
+    }
+
+    let dir = runtime_dir("weston");
+    let socket_name = "w".to_owned();
+    let log_path = dir.join("weston.log");
+    let log = File::create(&log_path).expect("create the weston log");
+
+    let mut child = match Command::new("weston")
+        .args([
+            "--backend=headless",
+            "--renderer=gl",
+            "--socket",
+            &socket_name,
+            "--no-config",
+        ])
+        .env("XDG_RUNTIME_DIR", &dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(log))
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => {
+            let _ = fs::remove_dir_all(&dir);
+            return None;
+        }
+    };
+
+    let socket = dir.join(&socket_name);
+    let deadline = Instant::now() + SOCKET_DEADLINE;
+    // Wait for the socket file, not a blind sleep; a weston that dies first is caught here too.
+    loop {
+        if fs::metadata(&socket).is_ok_and(|meta| meta.file_type().is_socket()) {
+            return Some(Compositor {
+                child,
+                runtime_dir: dir,
+                socket_name,
+            });
+        }
+        if !matches!(child.try_wait(), Ok(None)) || Instant::now() >= deadline {
+            break;
+        }
+        sleep(Duration::from_millis(20));
+    }
+
+    // It did not come up. This is a skip, not a failure: name why on stderr so the cause is visible,
+    // but keep stdout to the one prescribed SKIP line.
+    let _ = child.kill();
+    let _ = child.wait();
+    if let Ok(log) = fs::read_to_string(&log_path) {
+        eprintln!(
+            "weston did not create {} within {SOCKET_DEADLINE:?}; its log:\n{log}",
+            socket.display()
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+    None
+}
+
+/// The outcome of one `meow-shell` run, bounded by a deadline.
+struct Run {
+    /// `None` when the deadline fired and the child was killed.
+    status: Option<ExitStatus>,
+    stdout: String,
+    stderr: String,
+    elapsed: Duration,
+}
+
+impl Run {
+    fn timed_out(&self) -> bool {
+        self.status.is_none()
+    }
+
+    fn exit_code(&self) -> i32 {
+        self.status
+            .as_ref()
+            .expect("a completed run has a status")
+            .code()
+            .unwrap_or_else(|| panic!("killed by a signal, not an exit code"))
+    }
+}
+
+/// Run `meow-shell` with stdout/stderr captured to files (no pipe to fill) and a hard deadline: on
+/// expiry the child is killed and `status` is left `None`, so a hang becomes a failed assertion in
+/// the caller rather than a wedged suite.
+fn run_shell(args: &[&str], env: &[(&str, &str)], deadline: Duration, dir: &Path) -> Run {
+    let stdout_path = dir.join("shell.stdout");
+    let stderr_path = dir.join("shell.stderr");
+    let stdout_file = File::create(&stdout_path).expect("create the stdout log");
+    let stderr_file = File::create(&stderr_path).expect("create the stderr log");
+
+    let mut command = Command::new(BIN);
+    command
+        .args(args)
+        // Keep the machine's own session out of the result: the run must use the compositor under
+        // test, never an ambient one, and the adapter probe must not be steered by the environment.
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
+        .env_remove("XDG_SESSION_TYPE")
+        .env_remove("WGPU_BACKEND")
+        .env_remove("WGPU_ADAPTER_NAME")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file));
+    for (key, value) in env {
+        command.env(key, value);
+    }
+
+    let started = Instant::now();
+    let mut child = command.spawn().expect("spawn meow-shell");
+    let status = loop {
+        match child.try_wait().expect("wait for meow-shell") {
+            Some(status) => break Some(status),
+            None if started.elapsed() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            None => sleep(Duration::from_millis(20)),
+        }
+    };
+    let elapsed = started.elapsed();
+
+    Run {
+        status,
+        stdout: fs::read_to_string(&stdout_path).unwrap_or_default(),
+        stderr: fs::read_to_string(&stderr_path).unwrap_or_default(),
+        elapsed,
+    }
+}
+
+#[test]
+fn the_window_opens_under_a_private_compositor_and_renders_two_frames() {
+    let began = Instant::now();
+    let Some(mut compositor) = start_compositor() else {
+        // Not a silent pass: the prescribed line says exactly why nothing was tested.
+        note(SKIP_LINE);
+        return;
+    };
+
+    let page = fixture("bench/pages/medium.html");
+    let page = page.to_str().expect("UTF-8 fixture path");
+
+    let run = run_shell(
+        &["--frames", "2", page],
+        &[
+            ("XDG_RUNTIME_DIR", compositor.runtime_dir_str()),
+            ("WAYLAND_DISPLAY", compositor.socket_name.as_str()),
+        ],
+        RUN_DEADLINE,
+        &compositor.runtime_dir,
+    );
+
+    // A compositor that died under the run is not the shell's failure to report.
+    assert!(compositor.alive(), "weston died during the run");
+
+    assert!(
+        !run.timed_out(),
+        "meow-shell did not exit within {RUN_DEADLINE:?}; stderr: {}",
+        run.stderr
+    );
+    assert_eq!(run.exit_code(), 0, "stderr: {}", run.stderr);
+
+    // R26: parse the `rendered <N> frames` line's count rather than string-matching the whole line,
+    // so a future extra stdout line does not break the claim; assert exactly one and N == 2.
+    let counts: Vec<u32> = run
+        .stdout
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("rendered ")?
+                .strip_suffix(" frames")?
+                .parse()
+                .ok()
+        })
+        .collect();
+    assert_eq!(counts, vec![2], "stdout: {}", run.stdout);
+
+    // R26/R30: exactly one `adapter: ` line, reported but not required. A `DeviceType::Cpu`
+    // (llvmpipe) adapter must pass here — this suite has to run on a machine with no GPU, so the
+    // GPU claim stays with `scripts/headless_window.sh`, which fails on a CPU adapter by design
+    // (R30a, M2 code-review finding 3). That split is deliberate; do not tighten this assertion.
+    let adapters: Vec<&str> = run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with("adapter: "))
+        .collect();
+    assert_eq!(
+        adapters.len(),
+        1,
+        "expected exactly one 'adapter: ' line, stdout: {}",
+        run.stdout
+    );
+    note(adapters[0]);
+
+    assert!(
+        began.elapsed() < OVERALL_DEADLINE,
+        "asserted the whole run returned within {OVERALL_DEADLINE:?}, took {:?}",
+        began.elapsed()
+    );
+}
+
+#[test]
+fn a_target_that_never_yields_is_killed_at_the_deadline_not_left_to_wedge_the_suite() {
+    // R19/host-local: nothing here needs a compositor or the network. The hang is in
+    // `meow-net::load` (`src/main.rs:57`), which runs before the window exists: `std::fs::read`
+    // opens a writer-less FIFO O_RDONLY and blocks forever (verified: `timeout 4 meow-shell <fifo>`
+    // exits 124). The bounded runner must give up at the deadline and report a timeout — if the
+    // deadline is ever removed, this test wedges instead of failing, which is exactly the hazard the
+    // brief names, so the assertion below pins the bound.
+    let dir = runtime_dir("wedge");
+    let fifo = dir.join("hang.html");
+    let mkfifo = Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("run mkfifo");
+    assert!(mkfifo.success(), "mkfifo {fifo:?} failed");
+    let fifo_str = fifo.to_str().expect("UTF-8 fifo path");
+
+    let began = Instant::now();
+    let run = run_shell(&["--frames", "2", fifo_str], &[], WEDGE_DEADLINE, &dir);
+
+    assert!(
+        run.timed_out(),
+        "the run must be killed at the deadline instead of exiting; exited {:?} in {:?}",
+        run.status,
+        run.elapsed
+    );
+    assert!(
+        began.elapsed() < Duration::from_secs(30),
+        "the deadline did not fire; took {:?}",
+        began.elapsed()
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
