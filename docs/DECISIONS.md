@@ -1207,6 +1207,7 @@ written when a test file or a doc section backs it; "done (logic)" means window-
 possible on the checking machine. Why: the milestone text had drifted from the tests (`--test history`, `--test
 forms_post`), so a checklist that cites tests is the cheap way to notice drift. No code changed.
 Date: 2026-12-10.
+
 ## D57: Ctrl+Shift+S paints the frame through the window's own painter and writes a PNG
 
 Alternatives rejected: reading the window surface back (a swapchain readback needs the surface or the
@@ -1267,4 +1268,35 @@ projects ("package ID specification `fontique` did not match").
 `failure_paths::no_target_reaches_the_window_instead_of_a_usage_error` now looks for the `meow-shell:` line anywhere in
 stderr (a Mesa driver warning may come first), with a test of that helper. The reviewer's S1-S13 are separate work; this
 branch fixes none of them.
+## D59: the compatibility survey is a script outside the gate, and it goes before the next round of page fixes
+
+Alternatives rejected: a test in the suite (R19 keeps the whole suite offline — this one needs 25 live sites,
+and their answers change under us, so a green run would say nothing about the next one); folding it into
+`scripts/bench.sh` (that measures this tree's own fixture pages, where nothing can fail for the right
+reason); running the survey by hand and pasting the numbers into a finding (then nobody can re-take it, and
+"which build, which machine, how loaded" is exactly what one needs to read the numbers); reporting only the
+load failures (a page that draws its frames and throws 34 script errors is not a page that works).
+
+Why: every requirement so far has been checked against pages we wrote. Real pages are the only measure of
+compatibility, and the survey is the cheapest instrument that tells the loader, the style/layout path, the
+JavaScript surface and the network apart — per site, in one table.
+
+How: `scripts/compat_survey.sh` loads 25 named, mostly-static pages one at a time with the release
+`meow-shell --frames 2`, under one private `weston --backend=headless --renderer=gl` (the compositor
+`scripts/headless_window.sh` already proves, started once for the whole survey rather than per page), and
+records per site the load result (ok / error / crash / timeout), the frames drawn, the wall time of the run,
+the number of `meow-js:` errors, the number of `meow-net: dropped` sub-resource failures, the `console.*`
+lines and, for a run that did not render, the shell's own first error line. It keeps every run's stdout and
+stderr under `--out` (a temp dir by default), writes the markdown table and a summary, and exits 0 whatever
+the pages did: the script is an instrument, not a test, so nothing here can be gamed. It records the load
+average with the timings, because a laptop compiling other work turns a 1 s page into a 30 s one. It takes
+no screenshot (the offscreen render exists, D57, but the headless path has no trigger that is not a key
+press), and it does not wait for sub-resources: both are named as gaps in F011, each with a proposed task.
+
+One run is recorded in `docs/findings/011-compat-survey.md` (23 of 25 pages rendered, 13 logged JavaScript
+errors, two never loaded; the five failure causes, each with the fix task it implies). The next round of work
+takes those five in that order: the exit under live fetch threads, the certificate error with no way through,
+the 4xx/5xx body that is thrown away, `self` and `navigator` missing from the JavaScript prelude, and the "not
+a function" surface the bindings do not have. Re-running the survey is the check that a fix helped, and its
+numbers are the only thing that says so.
 Date: 2026-12-10.
