@@ -118,7 +118,7 @@ fn a_url_prefix_beats_a_substring_and_the_newer_visit_wins() {
     store.record_visit("http://mid.test/abc", "Mid");
     store.record_visit("http://abc.test/", "Prefix but older");
     assert_eq!(
-        store.complete("abc").map(|e| e.url),
+        store.complete("abc").map(|s| s.entry.url),
         Some("http://abc.test/".to_string()),
         "the prefix match wins even though it is the oldest"
     );
@@ -128,7 +128,7 @@ fn a_url_prefix_beats_a_substring_and_the_newer_visit_wins() {
     store.record_visit("http://tie.test/first", "First");
     store.record_visit("http://tie.test/second", "Second");
     assert_eq!(
-        store.complete("http://tie.test/").map(|e| e.url),
+        store.complete("http://tie.test/").map(|s| s.entry.url),
         Some("http://tie.test/second".to_string()),
         "the newer of two equal matches wins"
     );
@@ -140,8 +140,8 @@ fn a_url_prefix_beats_a_substring_and_the_newer_visit_wins() {
     assert_eq!(bar.accept(), "http://tie.test/second");
 }
 
-/// A title match completes too (the URL is shown, not spliced under the cursor), and matching ignores
-/// case.
+/// A title match is shown (the URL is in the title, not spliced under the cursor) and matching ignores
+/// case — but Enter does not take it: a page chooses its title (T4, batch 6).
 #[test]
 fn a_title_match_is_shown_and_case_is_ignored() {
     let home = Home::new();
@@ -150,12 +150,18 @@ fn a_title_match_is_shown_and_case_is_ignored() {
 
     let mut bar = UrlEntry::seed(String::new());
     type_into(&mut bar, &store, "hacker");
-    assert_eq!(bar.accept(), "https://news.ycombinator.com/");
+    assert_eq!(bar.accept(), "hacker", "Enter must load what was typed");
     assert!(bar.title().contains("Hacker News"));
+    assert!(bar.title().contains("↓ accepts"), "{}", bar.title());
 
     let mut bar = UrlEntry::seed(String::new());
     type_into(&mut bar, &store, "NEWS.YCOMBINATOR");
-    assert_eq!(bar.accept(), "https://news.ycombinator.com/");
+    assert_eq!(bar.accept(), "NEWS.YCOMBINATOR");
+    assert!(
+        bar.title().contains("https://news.ycombinator.com/"),
+        "the case-insensitive match is still shown: {}",
+        bar.title()
+    );
 }
 
 /// Typing reads the store and nothing else: no visit is recorded, no file is written, and of the keys
