@@ -193,6 +193,81 @@
   };
   Object.defineProperty(g, "_l", { value: {}, writable: true });
   for (const k of Object.keys(ET)) g[k] = (...a) => ET[k].apply(g, a);
+
+  // --- storage: window.localStorage lives in one JSON file per origin (the natives own the origin,
+  // the file and the byte count); window.sessionStorage is this document's alone. Both keep
+  // insertion order like the spec, hold strings only, and throw QuotaExceededError past QUOTA.
+  const QUOTA = n.storageQuota;
+  const makeStorage = (persistent) => {
+    const data = new Map();
+    let loaded = false;
+    const load = () => {
+      if (!persistent || loaded) return;
+      loaded = true;
+      const text = n.storeLoad();
+      if (!text) return;
+      try {
+        const o = JSON.parse(text);
+        for (const k of Object.keys(o)) data.set(k, String(o[k]));
+      } catch (_) {
+        // A file we cannot parse is treated as empty; the next write replaces it.
+      }
+    };
+    const bytes = () => {
+      let total = 0;
+      for (const [k, v] of data) total += n.storeBytes(k) + n.storeBytes(v);
+      return total;
+    };
+    const save = () => {
+      if (!persistent) return;
+      const o = {};
+      for (const [k, v] of data) o[k] = v;
+      n.storeSave(JSON.stringify(o));
+    };
+    return {
+      getItem: (k) => {
+        load();
+        k = String(k);
+        return data.has(k) ? data.get(k) : null;
+      },
+      setItem: (k, v) => {
+        load();
+        k = String(k);
+        v = String(v);
+        const had = data.has(k);
+        const old = data.get(k);
+        data.set(k, v);
+        if (bytes() > QUOTA) {
+          if (had) data.set(k, old);
+          else data.delete(k);
+          const e = new Error("the storage quota has been exceeded");
+          e.name = "QuotaExceededError";
+          throw e;
+        }
+        save();
+      },
+      removeItem: (k) => {
+        load();
+        if (data.delete(String(k))) save();
+      },
+      clear: () => {
+        load();
+        data.clear();
+        save();
+      },
+      key: (i) => {
+        load();
+        const ks = Array.from(data.keys());
+        return i >= 0 && i < ks.length ? ks[i] : null;
+      },
+      get length() {
+        load();
+        return data.size;
+      },
+    };
+  };
+  g.localStorage = makeStorage(true);
+  g.sessionStorage = makeStorage(false);
   g.location = {
     get href() { return n.getHref(); },
     set href(v) { n.navigate(String(v)); },

@@ -6,6 +6,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,63 @@ pub const MAX_STRING_BYTES: usize = 1 << 20;
 pub const DOM_TEXT_BYTES: usize = 64 << 20;
 /// Nodes a document's scripts may create in total (J3).
 pub const DOM_NODES: usize = 200_000;
+
+/// `localStorage` quota, per origin: 5 MiB of key and value text. Past it `setItem` throws a
+/// `QuotaExceededError`, and [`storeSave`] refuses a file bigger than this (the same number, in one
+/// place, so the two can never drift).
+pub const STORAGE_QUOTA: usize = 5 << 20;
+
+thread_local! {
+    /// A test seam: [`set_storage_dir`] points `localStorage` at a temporary directory, so a test
+    /// run never writes into the real data directory.
+    static STORAGE_DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// Point `localStorage` at `dir`, or back at the platform default with `None`
+/// (`$XDG_DATA_HOME/meowrust/storage`, i.e. `~/.local/share/meowrust/storage`).
+pub fn set_storage_dir(dir: Option<PathBuf>) {
+    STORAGE_DIR.with(|d| *d.borrow_mut() = dir);
+}
+
+/// Where `localStorage` keeps its files: [`set_storage_dir`]'s value, else the platform data
+/// directory, else `None` (no `XDG_DATA_HOME` and no `HOME`) and storage is a no-op.
+fn storage_dir() -> Option<PathBuf> {
+    if let Some(dir) = STORAGE_DIR.with(|d| d.borrow().clone()) {
+        return Some(dir);
+    }
+    let base = match std::env::var_os("XDG_DATA_HOME") {
+        Some(v) if !v.is_empty() => PathBuf::from(v),
+        _ => PathBuf::from(std::env::var_os("HOME")?)
+            .join(".local")
+            .join("share"),
+    };
+    Some(base.join("meowrust").join("storage"))
+}
+
+/// The file one origin's `localStorage` lives in; `None` when there is no data directory at all.
+fn storage_path(origin: &str) -> Option<PathBuf> {
+    Some(storage_dir()?.join(format!("{}.json", origin_hash(origin))))
+}
+
+/// The origin a page's storage belongs to: `scheme://host[:port]`, or the single origin every
+/// `file://` page shares. A page whose origin is opaque (the default document URL) gets `null`.
+fn storage_origin(url: &url::Url) -> String {
+    if url.scheme() == "file" {
+        return "file".to_owned();
+    }
+    url.origin().ascii_serialization()
+}
+
+/// The file name for an origin: FNV-1a 64 as 16 hex digits. `DefaultHasher` is seeded per process,
+/// so it cannot name a file that the next run has to find again.
+fn origin_hash(origin: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in origin.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
 
 /// What a document's scripts have handed to Blitz beyond the JS heap: text bytes and nodes created
 /// by script (J3). One budget per document; past either cap the binding throws `DOM budget exceeded`.
@@ -680,6 +738,31 @@ fn install<'js>(
         d.navigation_provider.clone().navigate_to(opts);
         Ok(())
     });
+    // Storage (M6): the object surface and the JSON are the prelude's; the origin, the file and the
+    // byte count are here. `storeLoad`/`storeSave` are no-ops with no data directory to write to.
+    native!("storeLoad", |_c, d| Ok::<_, Error>(
+        storage_path(&storage_origin(d.url())).and_then(|p| std::fs::read_to_string(p).ok())
+    ));
+    native!("storeSave", |c, d, text: String| {
+        if text.len() > STORAGE_QUOTA {
+            return throw(&c, "storage quota exceeded");
+        }
+        let Some(path) = storage_path(&storage_origin(d.url())) else {
+            return Ok(());
+        };
+        let write = || {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(&path, &text)
+        };
+        write().map_err(|e| rquickjs::Exception::throw_message(&c, &format!("storage: {e}")))?;
+        Ok(())
+    });
+    native!("storeBytes", |_c, _d, s: String| Ok::<_, Error>(
+        s.len() as f64
+    ));
+    n.set("storageQuota", STORAGE_QUOTA as f64)?;
     n.set(
         "now",
         Function::new(ctx.clone(), move || t0.elapsed().as_secs_f64() * 1000.0)?,

@@ -1,0 +1,222 @@
+//! M6 storage: `window.localStorage` (one JSON file per origin, on disk) and `window.sessionStorage`
+//! (this document only). Each test runs in its own thread with its own storage directory, so no test
+//! sees another's files or the real data directory.
+
+use std::path::{Path, PathBuf};
+
+use blitz_dom::{BaseDocument, DocumentConfig};
+use blitz_html::HtmlDocument;
+
+/// Run `html`'s scripts with `url` as the document URL (which is what decides the origin).
+fn run(url: &str, html: &str) -> (BaseDocument, Vec<String>) {
+    let mut doc = HtmlDocument::from_html(
+        html,
+        DocumentConfig {
+            base_url: Some(url.to_owned()),
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let errs = meow_js::run_document_scripts(&mut doc, Some(url));
+    (doc, errs)
+}
+
+fn text(doc: &BaseDocument, id: &str) -> String {
+    let n = doc.get_element_by_id(id).expect("element");
+    doc.get_node(n).unwrap().text_content()
+}
+
+/// A storage directory of this test's own (the override is per thread).
+fn storage(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("meow-js-storage-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    meow_js::set_storage_dir(Some(dir.clone()));
+    dir
+}
+
+fn files(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn only_file(dir: &Path) -> String {
+    let names = files(dir);
+    assert_eq!(names.len(), 1, "{names:?}");
+    std::fs::read_to_string(dir.join(&names[0])).unwrap()
+}
+
+#[test]
+fn local_storage_persists_per_origin_across_documents() {
+    let dir = storage("persist");
+    let (doc, errs) = run(
+        "https://a.example/one.html",
+        r#"<title>t</title><p id=o></p><script>
+          localStorage.setItem('k', 'v');
+          localStorage.setItem('n', '2');
+          document.getElementById('o').textContent =
+            localStorage.getItem('k') + '/' + localStorage.length + '/' + localStorage.key(1) + '/' + localStorage.getItem('nope');
+        </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "v/2/n/null");
+    assert_eq!(files(&dir).len(), 1, "one file per origin");
+
+    // A later visit to the same origin sees the entries; removeItem and setItem persist.
+    let (doc, errs) = run(
+        "https://a.example/two.html",
+        r#"<p id=o></p><script>
+          var seen = localStorage.getItem('k') + '/' + localStorage.getItem('n');
+          localStorage.removeItem('n');
+          localStorage.setItem('x', 'y');
+          document.getElementById('o').textContent =
+            seen + '|' + localStorage.length + '/' + (localStorage.getItem('n') === null);
+        </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "v/2|2/true");
+    let json = only_file(&dir);
+    assert!(json.contains(r#""k":"v""#), "{json}");
+    assert!(json.contains(r#""x":"y""#), "{json}");
+    assert!(!json.contains(r#""n""#), "{json}");
+
+    // clear() empties it for good.
+    let (doc, errs) = run(
+        "https://a.example/three.html",
+        r#"<p id=o></p><script>
+          localStorage.clear();
+          document.getElementById('o').textContent =
+            localStorage.length + '/' + (localStorage.getItem('k') === null) + '/' + (localStorage.key(0) === null);
+        </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "0/true/true");
+    assert_eq!(only_file(&dir), "{}");
+}
+
+#[test]
+fn two_origins_do_not_see_each_other() {
+    let dir = storage("origins");
+    let (doc, errs) = run(
+        "https://a.example/",
+        r#"<title>t</title><p id=o></p><script>
+          localStorage.setItem('who', 'a');
+          document.getElementById('o').textContent = String(localStorage.length);
+        </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "1");
+
+    // Another host is another origin: it sees nothing and writes its own file.
+    let (doc, errs) = run(
+        "https://b.example/",
+        r#"<p id=o></p><script>
+          var before = localStorage.getItem('who') === null ? 'empty' : 'leak';
+          localStorage.setItem('who', 'b');
+          document.getElementById('o').textContent = before + '/' + localStorage.length;
+        </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "empty/1");
+    assert_eq!(files(&dir).len(), 2, "one file per origin");
+
+    // Back on the first origin: still its own single entry.
+    let (doc, errs) = run(
+        "https://a.example/",
+        r#"<p id=o></p><script>
+          document.getElementById('o').textContent = localStorage.getItem('who') + '/' + localStorage.length;
+        </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "a/1");
+
+    // The scheme is part of the origin, so http:// on the same host is a third origin.
+    let (doc, errs) = run(
+        "http://a.example/",
+        r#"<p id=o></p><script>
+          document.getElementById('o').textContent = localStorage.getItem('who') === null ? 'empty' : 'leak';
+        </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "empty");
+}
+
+#[test]
+fn session_storage_is_per_document_and_never_on_disk() {
+    let dir = storage("session");
+    let (doc, errs) = run(
+        "https://a.example/",
+        r#"<title>t</title><p id=o></p><script>
+          sessionStorage.setItem('s', '1');
+          localStorage.setItem('l', 'x');
+          document.getElementById('o').textContent = sessionStorage.getItem('s') + '/' + sessionStorage.length;
+        </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "1/1");
+
+    // A new document (a new tab) starts with an empty sessionStorage; only localStorage wrote a file.
+    let (doc, errs) = run(
+        "https://a.example/",
+        r#"<p id=o></p><script>
+          document.getElementById('o').textContent = sessionStorage.length + '/' + localStorage.getItem('l');
+        </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "0/x");
+    assert_eq!(files(&dir).len(), 1);
+}
+
+#[test]
+fn a_fifth_mib_of_one_origin_throws_a_quota_exceeded_error() {
+    let dir = storage("quota");
+    let (doc, errs) = run(
+        "https://a.example/",
+        r#"<title>t</title><p id=o></p><script>
+          localStorage.setItem('keep', 'small');
+          var name = 'none';
+          try { localStorage.setItem('big', 'x'.repeat(5 * 1024 * 1024)); }
+          catch (e) { name = e.name + ':' + (e instanceof Error); }
+          document.getElementById('o').textContent = name + '/' + localStorage.length + '/' + localStorage.getItem('keep');
+        </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "QuotaExceededError:true/1/small");
+    // The refused entry was rolled back: it is not in memory and not in the file.
+    let json = only_file(&dir);
+    assert!(!json.contains("big"), "{json}");
+    assert!(json.contains(r#""keep":"small""#), "{json}");
+}
+
+#[test]
+fn every_file_page_shares_one_origin() {
+    let dir = storage("file");
+    let (doc, errs) = run(
+        "file:///tmp/a/page.html",
+        r#"<title>t</title><p id=o></p><script>
+          localStorage.setItem('f', 'from-a');
+          document.getElementById('o').textContent = String(localStorage.length);
+        </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "1");
+
+    let (doc, errs) = run(
+        "file:///home/other/elsewhere.html",
+        r#"<p id=o></p><script>
+          document.getElementById('o').textContent = String(localStorage.getItem('f'));
+        </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "from-a");
+    assert_eq!(
+        files(&dir).len(),
+        1,
+        "every file:// page is the one file origin"
+    );
+}

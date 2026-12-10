@@ -611,3 +611,30 @@ Still failing, `#[ignore]`d with the measurement so the fix un-ignores them: J3 
 lay out within 60 s in a debug build: the budget bounds memory, not layout time) and J5 at 2000 nested divs (SIGABRT, stack
 overflow in taffy's block layout; KNOWN_ISSUES). Run them with `cargo test -p meow-corpus --test js_corpus -- --ignored`.
 Date: 2026-12-10.
+
+## D34: `window.localStorage` and `window.sessionStorage` (M6)
+
+Why: pages had nowhere to keep state — every navigation started from nothing. These are the two stores the
+platform hands out, and the first has to survive the process.
+
+How: the object surface is the prelude's, one pair per document. `getItem`, `setItem`, `removeItem`, `clear`,
+`key(i)` and a `length` getter, strings only, insertion order like the spec's; `window` is the global, so a page
+reaches them through `window.localStorage`/`window.sessionStorage` or bare. The host owns what must be durable
+and correct: `storage_origin` turns the document URL into `scheme://host[:port]`, with every `file://` page
+sharing one `file` origin (the requirement) and an opaque origin (the default document URL) becoming `null`;
+`origin_hash` names the file with FNV-1a 64 as 16 hex digits, because `DefaultHasher` is seeded per process and
+could not name a file the next run has to find again; `storeLoad` reads
+`$XDG_DATA_HOME/meowrust/storage/<hash>.json` (or `~/.local/share/meowrust/storage`; with neither variable set,
+storage is a no-op) and `storeSave` writes it, creating the directory, after refusing any payload over
+`STORAGE_QUOTA`. That quota is 5 MiB of key plus value text per origin, checked in the prelude through
+`storeBytes` (the exact UTF-8 byte count, which JS cannot measure itself): `setItem` rolls its change back and
+throws an `Error` named `QuotaExceededError` — QuickJS has no `DOMException`, and rquickjs prints every caught
+exception as `Error: ...`, so `e.name` is what a page and a test check. `sessionStorage` is the same object with
+`persistent` false: it never touches the disk and dies with the document, which is the tab. The store is loaded
+on first use, so two live tabs of one origin are last-writer-wins rather than synchronised (KNOWN_ISSUES).
+Tests: five in `crates/meow-js/tests/localstorage.rs` (persistence across documents plus the whole API, two
+origins — including http vs https — isolated with one file each, `sessionStorage` per document and nothing on
+disk, the quota rollback, and the shared `file` origin); each runs against its own directory through
+`set_storage_dir`, so no test touches the real data directory. Both halves were falsified: a no-op quota fails
+exactly the quota test, and a non-persistent `localStorage` fails all five.
+Date: 2026-12-10.
