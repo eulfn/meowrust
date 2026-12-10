@@ -43,6 +43,8 @@ pub struct Case {
     pub fragment: Option<(Namespace, String)>,
     /// The `#document` section, joined with `\n` (text nodes may span lines).
     pub expected: String,
+    /// The case is marked `#script-on`: it assumes the parser runs with scripting enabled.
+    pub script_on: bool,
 }
 
 /// Parse one `.dat` file the way html5lib-tests' own `lint_lib/parser.py` does: lines beginning
@@ -62,9 +64,11 @@ fn parse_dat(file: &str, text: &str) -> Vec<Case> {
                 section.clear();
                 section.push_str(key);
                 current = Some((format!("{file}#{}", cases.len() + 1), BTreeMap::new()));
-            } else if current.is_some() {
+            } else if let Some((_, sections)) = current.as_mut() {
                 section.clear();
                 section.push_str(key);
+                // A header with no lines under it (`#script-on`) is still a marker.
+                sections.entry(section.clone()).or_default();
             }
         } else if let Some((_, sections)) = current.as_mut() {
             sections.entry(section.clone()).or_default().push(line);
@@ -77,10 +81,16 @@ fn parse_dat(file: &str, text: &str) -> Vec<Case> {
 }
 
 fn build_case(id: String, mut sections: BTreeMap<String, Vec<&str>>) -> Case {
+    // html5lib's reader keeps every line of `#data`, blank ones included: a blank line before
+    // `#errors` is a newline that ends the input (`<p><code x</code></p>\n`). The other sections end
+    // in a tag or a closing quote, so their trailing blank lines are only separators and are dropped.
+    let script_on = sections.contains_key("script-on");
     let mut take = |key: &str| -> String {
         sections.remove(key).map_or_else(String::new, |mut lines| {
-            while lines.last().is_some_and(|line| line.trim().is_empty()) {
-                lines.pop();
+            if key != "data" {
+                while lines.last().is_some_and(|line| line.trim().is_empty()) {
+                    lines.pop();
+                }
             }
             lines.join("\n")
         })
@@ -91,7 +101,7 @@ fn build_case(id: String, mut sections: BTreeMap<String, Vec<&str>>) -> Case {
     let fragment = fragment.split_whitespace().collect::<Vec<_>>();
     let fragment = match fragment.as_slice() {
         [] => None,
-        [name] => Some((ns!(html), (*name).to_ascii_lowercase())),
+        [name] => Some((ns!(html), (*name).to_owned())),
         [prefix, name] => {
             let namespace = match *prefix {
                 "svg" => ns!(svg).clone(),
@@ -99,7 +109,7 @@ fn build_case(id: String, mut sections: BTreeMap<String, Vec<&str>>) -> Case {
                 "html" => ns!(html).clone(),
                 other => Namespace::from(other),
             };
-            Some((namespace, (*name).to_ascii_lowercase()))
+            Some((namespace, (*name).to_owned()))
         }
         _ => None,
     };
@@ -108,6 +118,7 @@ fn build_case(id: String, mut sections: BTreeMap<String, Vec<&str>>) -> Case {
         data,
         fragment,
         expected,
+        script_on,
     }
 }
 
@@ -125,6 +136,24 @@ fn namespace_label(namespace: &Namespace) -> String {
     }
 }
 
+/// `local` for a plain attribute, `prefix local` for one html5ever put in a namespace (`xlink:href`,
+/// `xml:lang`, `xmlns:xlink`); the prefix falls back to the namespace's usual one.
+fn attribute_label(name: &QualName) -> String {
+    if name.ns == ns!() {
+        return name.local.to_string();
+    }
+    let prefix = name.prefix.as_ref().map_or_else(
+        || match name.ns.as_ref() {
+            "http://www.w3.org/XML/1998/namespace" => "xml".to_owned(),
+            "http://www.w3.org/1999/xlink" => "xlink".to_owned(),
+            "http://www.w3.org/2000/xmlns/" => "xmlns".to_owned(),
+            other => other.to_owned(),
+        },
+        |prefix| prefix.to_string(),
+    );
+    format!("{prefix} {}", name.local)
+}
+
 fn serialize_node(node: &Node, depth: usize, out: &mut String) {
     let indent = "  ".repeat(depth);
     match &node.data {
@@ -136,14 +165,16 @@ fn serialize_node(node: &Node, depth: usize, out: &mut String) {
                 format!("{} {}", namespace_label(&data.name.ns), data.name.local)
             };
             let _ = writeln!(out, "| {indent}<{name}>");
+            // html5lib prints an attribute in a foreign namespace as `prefix name` (`xlink href`,
+            // `xml lang`) and lists attributes sorted by that displayed name, not by the whole line.
             let mut attrs = data
                 .attrs()
                 .iter()
-                .map(|attr| format!("{}=\"{}\"", attr.name.local, attr.value))
+                .map(|attr| (attribute_label(&attr.name), attr.value.as_str()))
                 .collect::<Vec<_>>();
-            attrs.sort();
-            for attr in attrs {
-                let _ = writeln!(out, "|   {indent}{attr}");
+            attrs.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            for (name, value) in attrs {
+                let _ = writeln!(out, "|   {indent}{name}=\"{value}\"");
             }
             // html5lib shows a <template>'s separate contents node as a `content` child, even
             // when the template is empty and Blitz never allocated the contents node.
@@ -221,19 +252,70 @@ fn first_difference(expected: &str, actual: &str) -> String {
     format!("line count: want {want}, got {got}")
 }
 
+/// The expectation with its `| <!DOCTYPE ...>` lines removed: blitz-html never builds them.
+fn without_doctype(expected: &str) -> String {
+    expected
+        .lines()
+        .filter(|line| !line.starts_with("| <!DOCTYPE"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+const CAUSE_DOCTYPE: &str = "doctype: blitz-html drops it (append_doctype_to_document is a no-op)";
+const CAUSE_PI: &str = "processing instruction: blitz-html's sink turns <?..> into a comment";
+const CAUSE_SCRIPT: &str = "scripting: blitz-html parses with scripting_enabled=false";
+const CAUSE_LOSSY: &str = "input has non-UTF-8 bytes; the &str parser path decodes them lossily";
+const CAUSE_OTHER: &str = "tree differs: blitz-html/html5ever builds another tree";
+
+/// Why `case` fails, as a stable cause line (the first word before `:` is the group the cause table
+/// counts) plus, for the catch-all cause, the first differing line.
 fn classify(case: &Case, actual: Result<&str, &str>) -> String {
-    match actual {
-        Err(reason) => reason.to_owned(),
-        Ok(actual) => {
-            if case.expected.contains("<!DOCTYPE") && !actual.contains("<!DOCTYPE") {
-                "blitz-html drops doctypes (append_doctype_to_document is a no-op)".to_owned()
-            } else if case.data.chars().any(|c| c == '\u{fffd}') {
-                "input has non-UTF-8 bytes; the &str parser path decodes them lossily".to_owned()
-            } else {
-                first_difference(&case.expected, actual)
-            }
-        }
+    let actual = match actual {
+        Err(reason) => return reason.to_owned(),
+        Ok(actual) => actual,
+    };
+    let dropped_doctype = case.expected.contains("<!DOCTYPE") && !actual.contains("<!DOCTYPE");
+    let expected = if dropped_doctype {
+        without_doctype(&case.expected)
+    } else {
+        case.expected.clone()
+    };
+    if dropped_doctype && expected == actual {
+        return CAUSE_DOCTYPE.to_owned();
     }
+    if expected
+        .lines()
+        .any(|line| line.trim_start_matches(['|', ' ']).starts_with("<?"))
+    {
+        CAUSE_PI.to_owned()
+    } else if case.script_on || case.id.starts_with("scripted_") {
+        CAUSE_SCRIPT.to_owned()
+    } else if case.data.contains('\u{fffd}') {
+        CAUSE_LOSSY.to_owned()
+    } else {
+        let doctype = if dropped_doctype {
+            " (and the doctype)"
+        } else {
+            ""
+        };
+        format!(
+            "{CAUSE_OTHER}{doctype}; {}",
+            first_difference(&expected, actual)
+        )
+    }
+}
+
+/// The cause table: failing cases grouped by cause, most common first.
+pub fn causes() -> Result<Vec<(String, usize)>, String> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for line in failures()?.lines() {
+        let reason = line.split_once('|').map_or("?", |(_, reason)| reason);
+        let cause = reason.split_once("; ").map_or(reason, |(cause, _)| cause);
+        *counts.entry(cause.to_owned()).or_default() += 1;
+    }
+    let mut rows: Vec<_> = counts.into_iter().collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    Ok(rows)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -352,6 +434,23 @@ pub fn failures() -> Result<String, String> {
     Ok(out)
 }
 
+/// One case as text: its input, the html5lib expectation and what the browser's tree serializes to.
+/// For diagnosing a baseline entry: `cargo run -q -p meow-conformance -- --show comments01.dat#12`.
+pub fn show(id: &str) -> Result<String, String> {
+    let (file, _) = id.split_once('#').ok_or("id is file.dat#n")?;
+    let path = dat_dir().join(file);
+    let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let case = parse_dat(file, &String::from_utf8_lossy(&bytes))
+        .into_iter()
+        .find(|case| case.id == id)
+        .ok_or("no such case")?;
+    let actual = serialized(&case).unwrap_or_else(|error| error);
+    Ok(format!(
+        "--- data (fragment {:?})\n{}\n--- expected\n{}\n--- actual\n{actual}\n",
+        case.fragment, case.data, case.expected
+    ))
+}
+
 /// The reason recorded for a case in the baseline, for diagnostics.
 pub fn baseline_reason(id: &str) -> Option<&'static str> {
     include_str!("../expected-failures.txt")
@@ -404,7 +503,62 @@ mod tests {
             data: "X".to_owned(),
             fragment: Some((ns!(svg), "path".to_owned())),
             expected: String::new(),
+            script_on: false,
         };
         assert_eq!(serialized(&fragment).unwrap(), "| \"X\"");
+    }
+
+    fn case(data: &str) -> Case {
+        Case {
+            id: "t#1".to_owned(),
+            data: data.to_owned(),
+            fragment: None,
+            expected: String::new(),
+            script_on: false,
+        }
+    }
+
+    /// A blank line before `#errors` is a newline of the input; blank lines after `#document` are not
+    /// part of the tree. Without the first rule `<p><code x</code></p>\n` loses the text node
+    /// html5lib expects (tests26.dat#10).
+    #[test]
+    fn data_keeps_its_trailing_newline_and_the_tree_loses_its_blank_lines() {
+        let dat = "#data\n<p>x</p>\n\n#errors\n#document\n| <html>\n\n#data\ny\n#errors\n#document\n| <b>\n";
+        let cases = parse_dat("t.dat", dat);
+        assert_eq!(cases.len(), 2);
+        assert_eq!(cases[0].data, "<p>x</p>\n");
+        assert_eq!(cases[0].expected, "| <html>");
+        assert_eq!(cases[1].data, "y");
+    }
+
+    #[test]
+    fn script_on_is_a_marker_and_svg_context_names_keep_their_case() {
+        let dat = "#data\nx\n#errors\n#document-fragment\nsvg foreignObject\n#script-on\n#document\n| \"x\"\n";
+        let case = &parse_dat("t.dat", dat)[0];
+        assert!(case.script_on);
+        assert_eq!(case.fragment.as_ref().unwrap().1, "foreignObject");
+    }
+
+    /// html5lib prints foreign attributes as `prefix name` and sorts by that name: `a` before `a1`
+    /// (sorting the whole `name="value"` line puts `a1` first because `1` < `=`), `xlink href` before
+    /// `xml:base`.
+    #[test]
+    fn attributes_are_labelled_with_their_prefix_and_sorted_by_name() {
+        let out = serialized(&case("<svg a1=1 a=2 xml:base=b xlink:href=h xml:lang=en>")).unwrap();
+        let attrs: Vec<&str> = out
+            .lines()
+            .filter(|line| line.contains("=\""))
+            .map(|line| line.trim_start_matches(['|', ' ']))
+            .collect();
+        assert_eq!(
+            attrs,
+            [
+                "a=\"2\"",
+                "a1=\"1\"",
+                "xlink href=\"h\"",
+                "xml lang=\"en\"",
+                "xml:base=\"b\""
+            ]
+        );
     }
 }

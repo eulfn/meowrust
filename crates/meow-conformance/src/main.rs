@@ -13,7 +13,39 @@ fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    if std::env::args().any(|arg| arg == "--baseline") {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(id) = args
+        .iter()
+        .position(|a| a == "--show")
+        .and_then(|i| args.get(i + 1))
+    {
+        return match meow_conformance::show(id) {
+            Ok(text) => {
+                print!("{text}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("CONFORMANCE fail: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.iter().any(|arg| arg == "--causes") {
+        return match meow_conformance::causes() {
+            Ok(rows) => {
+                println!("{:>5}  cause", "count");
+                for (cause, count) in rows {
+                    println!("{count:>5}  {cause}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("CONFORMANCE fail: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.iter().any(|arg| arg == "--baseline") {
         return match failures() {
             Ok(out) => {
                 print!("{out}");
