@@ -1377,6 +1377,7 @@ dependencies = [
  "byteorder-lite",
  "moxcms",
  "num-traits",
+ "png",
 ]
 
 [[package]]
@@ -1697,6 +1698,8 @@ dependencies = [
  "blitz-dom",
  "blitz-html",
  "blitz-shell",
+ "blitz-traits",
+ "image",
  "meow-net",
  "winit",
 ]

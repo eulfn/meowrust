@@ -12,9 +12,8 @@ use std::sync::mpsc::Receiver;
 use std::task::{Context, Poll, Wake, Waker};
 
 use anyrender_vello::{VelloWindowRenderer, wgpu};
-use blitz_dom::DocumentConfig;
-use blitz_html::HtmlDocument;
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
+use meow_shell::{EarlyRedraw, build_document};
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -62,7 +61,6 @@ fn main() -> ExitCode {
         }
     };
     let (text, _encoding) = meow_net::decode(&loaded.bytes, loaded.charset.as_deref());
-    let doc = HtmlDocument::from_html(&text, DocumentConfig::default());
 
     // R28: a machine with no adapter must fail here, before the event loop is built and before a
     // window exists, not inside the renderer's `expect("Error creating DeviceHandle")`. The probe
@@ -91,6 +89,10 @@ fn main() -> ExitCode {
 
     let (proxy, receiver) = BlitzShellProxy::new(event_loop.create_proxy());
     let rendered = Arc::new(AtomicUsize::new(0));
+    // R32: built after the loop so sub-resource arrivals have an event loop to wake.
+    let early = EarlyRedraw::new(proxy.clone());
+    let doc = build_document(&text, &target, Some(early.clone()));
+    early.bind(doc.id());
     let mut application = Shell::new(proxy, receiver, frames, Arc::clone(&rendered));
     application.add_window(WindowConfig::new(Box::new(doc), VelloWindowRenderer::new()));
 
