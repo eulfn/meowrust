@@ -162,6 +162,14 @@ impl Navigator {
 }
 
 fn load(url: &Url) -> Page {
+    if url.as_str() == "about:blank" {
+        return Page {
+            target: String::new(),
+            url: url.to_string(),
+            html: crate::BLANK_PAGE.to_owned(),
+            failed: false,
+        };
+    }
     if url.scheme() == "file" {
         let target = match url.to_file_path() {
             Ok(path) => path.to_string_lossy().into_owned(),

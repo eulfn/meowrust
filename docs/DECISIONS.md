@@ -712,3 +712,21 @@ page's key (`Pass`, which scrolls nowhere), so a keypress during the synchronous
 The key/button mapping is covered window-free in `tests/navigation.rs` (the mapping is the testable unit);
 the `main.rs` event wiring itself is not unit-tested.
 Date: 2026-12-10.
+
+## D39: typed text that is not a URL is a web search (DuckDuckGo's HTML page)
+
+Why: the address bar returned `BadUrl` for anything it could not make a host of (`rust lang`, `hello`), made `https://mailto:a@b.com/`
+of `mailto:a@b.com`, and had no `about:blank`. `meow_nav::parse_entry` now decides in this order: explicit `http(s)://` and `file://`
+are taken as written; `about:blank` is itself; a path that exists is a `file://` URL; `scheme:rest` for any other scheme is a search
+(`mailto:`, `javascript:`, `about:config`) except `scheme://` of an unknown scheme, which stays a `BadUrl` because nothing would load
+it; text with whitespace or an `@` is a search; otherwise it is a host (`https`, or `http` for `localhost` and IPs, including
+`localhost:8000` and `127.0.0.1:8000/x`), and a host with no dot is a search. A search is
+`https://html.duckduckgo.com/html/?q=<form-urlencoded text>`: DuckDuckGo's HTML-only page works without JavaScript, and the query
+goes through `url`'s `query_pairs_mut`, so `&`, `+`, `?` and non-ASCII are encoded. The shell shows `BLANK_PAGE` for `about:blank`
+(one branch in `Navigator`'s `load`, `meow-shell/src/nav.rs`), and it enters history like any page.
+What it costs: typing text to a search engine sends that text to DuckDuckGo (nothing is sent for a URL, a host, an existing path or
+`about:blank`); there is no top-level-domain check (`node.js` is a host, `intranet` a search: type `http://intranet/`); the engine is
+a constant, not a setting. The old test that expected `a b c` to be a `BadUrl` was changed on purpose: that input is a search now.
+Table-driven tests: `meow-nav/tests/history.rs` (`entry_table`, `entry_rejections`, `an_existing_path_beats_a_search`) and
+`meow-shell/tests/navigation.rs` (`about_blank_...`).
+Date: 2026-12-10.

@@ -274,3 +274,14 @@ fn a_navigator_without_a_start_target_has_no_home() {
     let mut nav = Navigator::new(dir());
     assert!(nav.home().is_none());
 }
+
+#[test]
+fn about_blank_shows_the_blank_page_and_enters_history() {
+    let mut nav = nav();
+    let page = nav.enter("about:blank");
+    assert!(!page.failed, "{}", page.html);
+    assert_eq!(page.url, "about:blank");
+    assert_eq!(page.html, meow_shell::BLANK_PAGE);
+    assert_eq!(nav.current().unwrap().as_str(), "about:blank");
+    assert!(nav.back().unwrap().html.contains("page a"));
+}
