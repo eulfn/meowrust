@@ -4,6 +4,21 @@
 
 use url::Url;
 
+/// The one stylesheet every page this browser generates for itself carries, so the built-in pages
+/// (errors, downloads, bookmarks, history, the start page, an image or a text file) follow the
+/// desktop colour scheme too (D67). It is inline, so a generated page still fetches nothing.
+///
+/// The dark rules are `!important` because these pages set their colours as inline `style`
+/// attributes, which an author stylesheet otherwise loses to; the scheme itself comes from the
+/// document's viewport (`prefers-color-scheme`), which the shell sets from the portal / `GTK_THEME`.
+pub const BUILT_IN_STYLE: &str = "<style>\
+@media (prefers-color-scheme: dark){\
+html,body{background:#1b1b1b!important;color:#e8e8e8!important}\
+a{color:#6cb6ff}a:visited{color:#c58af9}\
+code,small{color:#b9b9b9}\
+input,button{background:#2a2a2a!important;color:#e8e8e8!important;border:1px solid #5a5a5a}\
+}</style>";
+
 /// What a top-level response is, as far as showing it goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -43,7 +58,7 @@ pub fn kind(url: &Url, content_type: Option<&str>) -> Kind {
 pub fn image_page(url: &Url) -> String {
     let name = escape(&title(url));
     format!(
-        "<!doctype html><html><head><title>{name}</title></head>\
+        "<!doctype html><html><head><title>{name}</title>{BUILT_IN_STYLE}</head>\
          <body style=\"margin:0;background:#3b3b3b;display:flex;align-items:center;\
          justify-content:center;min-height:100vh\">\
          <img src=\"{src}\" alt=\"{name}\" style=\"max-width:100%;max-height:100%\"></body></html>",
@@ -54,7 +69,7 @@ pub fn image_page(url: &Url) -> String {
 /// The page shown for a text response: the text, escaped, in a `<pre>` that wraps long lines.
 pub fn text_page(url: &Url, text: &str) -> String {
     format!(
-        "<!doctype html><html><head><title>{}</title></head>\
+        "<!doctype html><html><head><title>{}</title>{BUILT_IN_STYLE}</head>\
          <body style=\"margin:0;background:#ffffff\">\
          <pre style=\"margin:16px;font-family:monospace;white-space:pre-wrap\">{}</pre></body></html>",
         escape(&title(url)),

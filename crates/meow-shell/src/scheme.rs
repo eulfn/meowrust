@@ -1,0 +1,116 @@
+//! The desktop's colour-scheme preference (D67): the freedesktop portal setting
+//! `org.freedesktop.appearance color-scheme`, with `GTK_THEME` as the fallback, and the Ctrl+Shift+D
+//! toggle the shell keeps at run time. Window-free so the parsing and the toggle are testable.
+
+use blitz_traits::shell::ColorScheme;
+
+/// `scheme` flipped: what Ctrl+Shift+D does.
+pub fn toggle(scheme: ColorScheme) -> ColorScheme {
+    match scheme {
+        ColorScheme::Light => ColorScheme::Dark,
+        ColorScheme::Dark => ColorScheme::Light,
+    }
+}
+
+/// The desktop's preference at startup: the portal setting, else `GTK_THEME`, else light.
+///
+/// `winit`'s own `theme()` is the first source blitz-shell seeds the viewport from, but on a backend
+/// that reports no theme it falls back to light. This is the answer the desktop actually gave.
+pub fn detect() -> ColorScheme {
+    if let Some(scheme) = portal_setting().as_deref().and_then(parse_portal) {
+        return scheme;
+    }
+    if let Ok(theme) = std::env::var("GTK_THEME")
+        && let Some(scheme) = parse_gtk_theme(&theme)
+    {
+        return scheme;
+    }
+    ColorScheme::Light
+}
+
+/// `org.freedesktop.appearance`'s `color-scheme` value, read over the session bus with `gdbus` (a
+/// portal read is D-Bus only; this keeps the crate dependency-free). `None` when there is no session
+/// bus, no portal, or no `gdbus`. Best effort: a failure is a light default, never a startup error.
+fn portal_setting() -> Option<String> {
+    let output = std::process::Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.portal.Desktop",
+            "--object-path",
+            "/org/freedesktop/portal/desktop",
+            "--method",
+            "org.freedesktop.portal.Settings.Read",
+            "org.freedesktop.appearance",
+            "color-scheme",
+        ])
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The portal value in `gdbus`'s output, `(<<uint32 1>>,)`: 1 prefers dark, 2 prefers light, 0 is "no
+/// preference" (light unless the page asks otherwise). Anything unparseable is also no preference.
+pub fn parse_portal(output: &str) -> Option<ColorScheme> {
+    let rest = output.split("uint32").nth(1)?;
+    let digits = rest
+        .trim_start()
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?;
+    match digits.parse::<u32>().ok()? {
+        1 => Some(ColorScheme::Dark),
+        2 => Some(ColorScheme::Light),
+        _ => None,
+    }
+}
+
+/// A `GTK_THEME` value like `Adwaita:dark` or `Breeze-Dark`; the `:dark`/`:light` variant names the
+/// scheme, and a value with neither says nothing. `GTK_THEME=Breeze-Dark` has no `:dark`, matching how
+/// GTK itself reads the variable (the variant suffix is what counts).
+pub fn parse_gtk_theme(name: &str) -> Option<ColorScheme> {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains(":dark") {
+        Some(ColorScheme::Dark)
+    } else if lower.contains(":light") {
+        Some(ColorScheme::Light)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_portal_value_names_the_scheme() {
+        // `gdbus` wraps the variant in a struct: `(<<uint32 1>>,)`.
+        assert_eq!(parse_portal("(<<uint32 1>>,)"), Some(ColorScheme::Dark));
+        assert_eq!(parse_portal("(<<uint32 2>>,)"), Some(ColorScheme::Light));
+        // 0 is "no preference", and anything not a scheme is treated the same.
+        assert_eq!(parse_portal("(<<uint32 0>>,)"), None);
+        assert_eq!(parse_portal("(<<uint32 3>>,)"), None);
+        assert_eq!(parse_portal("garbage"), None);
+        assert_eq!(parse_portal(""), None);
+    }
+
+    #[test]
+    fn gtk_theme_reads_the_variant_suffix() {
+        assert_eq!(parse_gtk_theme("Adwaita:dark"), Some(ColorScheme::Dark));
+        assert_eq!(parse_gtk_theme("Adwaita:Dark"), Some(ColorScheme::Dark));
+        assert_eq!(parse_gtk_theme("Adwaita:light"), Some(ColorScheme::Light));
+        // A name with no variant says nothing about the scheme.
+        assert_eq!(parse_gtk_theme("Adwaita"), None);
+        assert_eq!(parse_gtk_theme("Breeze-Dark"), None);
+    }
+
+    #[test]
+    fn ctrl_shift_d_flips_the_scheme() {
+        assert_eq!(toggle(ColorScheme::Light), ColorScheme::Dark);
+        assert_eq!(toggle(ColorScheme::Dark), ColorScheme::Light);
+    }
+}
