@@ -262,13 +262,18 @@ fn a_body_over_the_cap_exits_1_naming_the_url_and_the_cap() {
 }
 
 #[test]
-fn no_target_is_a_usage_error() {
+fn no_target_reaches_the_window_instead_of_a_usage_error() {
+    // A launch without a target shows the generated start page, so the command line is accepted:
+    // the run only fails here because the test has no compositor — the same R28 failure any target
+    // would hit — and nothing on the start page is fetched.
     let (output, elapsed) = run_shell(&[], &[]);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert_returned_within_5s(elapsed);
-    assert_eq!(exit_code(&output), 2, "stderr: {stderr}");
-    assert!(stderr.contains("usage:"), "stderr: {stderr}");
+    assert_ne!(exit_code(&output), 2, "stderr: {stderr}");
+    assert!(!stderr.contains("usage:"), "stderr: {stderr}");
+    assert_eq!(exit_code(&output), 1, "stderr: {stderr}");
+    assert!(stderr.starts_with("meow-shell: "), "stderr: {stderr}");
 }
 
 #[test]

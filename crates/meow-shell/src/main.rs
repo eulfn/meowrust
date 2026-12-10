@@ -18,8 +18,8 @@ use meow_shell::find::{find_matches, match_y, next_index};
 use meow_shell::interact::{LinkNav, apply_scroll, hovered_link, page_wants_keys, scroll_for_key};
 use meow_shell::nav::{Action, Navigator, Page, Tabs, UrlEntry, key_action, mouse_action};
 use meow_shell::page::PageDoc;
-use meow_shell::store::{BOOKMARKS_URL, HISTORY_URL, Store};
-use meow_shell::{BLANK_PAGE, EarlyRedraw, build_document, build_page, page_label};
+use meow_shell::store::{BOOKMARKS_URL, HISTORY_URL, START_URL, Store};
+use meow_shell::{EarlyRedraw, build_document, build_page, page_label};
 use url::Url;
 use winit::application::ApplicationHandler;
 use winit::event::{ButtonSource, ElementState, MouseButton, StartCause, WindowEvent};
@@ -27,7 +27,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::WindowId;
 
-const USAGE: &str = "usage: meow-shell <target> [--frames N]";
+const USAGE: &str = "usage: meow-shell [<target>] [--frames N]";
 
 /// Blitz's style/layout recursion overflows the 8 MiB main-thread stack on deeply nested pages
 /// (KNOWN_ISSUES: deep nesting). The whole window path — document build, JS, style, layout and the
@@ -91,16 +91,24 @@ fn run() -> ExitCode {
         return ExitCode::from(2);
     };
 
-    // R29/D15: load and decode through `meow-net` before any window exists, so an unreadable
-    // target is an error naming it and no window is ever opened.
-    let loaded = match meow_net::load(&target) {
-        Ok(loaded) => loaded,
-        Err(error) => {
-            eprintln!("meow-shell: {error}");
-            return ExitCode::from(1);
+    // With no target the start page is generated in process — `meow://start` is never fetched —
+    // while a target the user gave still goes through `meow-net` before any window exists
+    // (R29/D15), so an unreadable target is an error naming it and no window is ever opened.
+    let store = Store::new();
+    let (target, text) = match target {
+        None => (START_URL.to_owned(), store.start_page()),
+        Some(target) => {
+            let loaded = match meow_net::load(&target) {
+                Ok(loaded) => loaded,
+                Err(error) => {
+                    eprintln!("meow-shell: {error}");
+                    return ExitCode::from(1);
+                }
+            };
+            let (text, _encoding) = meow_net::decode(&loaded.bytes, loaded.charset.as_deref());
+            (target, text)
         }
     };
-    let (text, _encoding) = meow_net::decode(&loaded.bytes, loaded.charset.as_deref());
 
     // R28: a machine with no adapter must fail here, before the event loop is built and before a
     // window exists, not inside the renderer's `expect("Error creating DeviceHandle")`. The probe
@@ -139,11 +147,15 @@ fn run() -> ExitCode {
     });
     doc.set_navigation_provider(Arc::new(links.clone()));
     let mut navigator = Navigator::new(std::env::current_dir().unwrap_or_default());
-    navigator.start(&target);
+    // Only a page the user asked for becomes a history entry and Alt+Home's target: the start page
+    // is generated locally, so nothing tries to load `meow://start` again.
+    if target != START_URL {
+        navigator.start(&target);
+    }
     let label = page_label(&doc, &target);
     // The first page is a top-level navigation too; it is not a generated internal page.
     if let Some(url) = navigator.current() {
-        Store::new().record_visit(url.as_str(), &label);
+        store.record_visit(url.as_str(), &label);
     }
     let tabs = Tabs::new(navigator, label);
     let mut application = Shell::new(proxy, receiver, frames, Arc::clone(&rendered), tabs, links);
@@ -186,8 +198,10 @@ fn frames_shortfall(target: Option<u32>, rendered: usize) -> Option<String> {
         .then(|| format!("meow-shell: rendered {rendered} of {target} frames"))
 }
 
-/// `<target>` and an optional `--frames N` (N >= 1), in any order. `None` is a usage error.
-fn parse_args(args: &[String]) -> Option<(String, Option<u32>)> {
+/// `<target>` and an optional `--frames N` (N >= 1), in any order. A missing target is `None` inside
+/// the tuple — the start page, not an error; the whole thing is `None` for a usage error: an unknown
+/// flag, a missing or non-numeric frame count, or more than one target.
+fn parse_args(args: &[String]) -> Option<(Option<String>, Option<u32>)> {
     let mut target = None;
     let mut frames = None;
     let mut rest = args.iter();
@@ -207,7 +221,7 @@ fn parse_args(args: &[String]) -> Option<(String, Option<u32>)> {
         }
     }
 
-    target.map(|target| (target, frames))
+    Some((target, frames))
 }
 
 /// Build the event loop for the large-stack worker. Linux/winit requires `with_any_thread` when
@@ -472,13 +486,13 @@ impl Shell {
         let page = match action {
             Action::NewTab => {
                 let nav = self.tabs.tab().nav.sibling();
-                let blank = Page {
-                    target: String::new(),
-                    url: "New tab".into(),
-                    html: BLANK_PAGE.into(),
+                let start = Page {
+                    target: START_URL.into(),
+                    url: START_URL.into(),
+                    html: self.store.start_page(),
                     failed: false,
                 };
-                let doc = self.make_doc(&blank);
+                let doc = self.make_doc(&start);
                 let i = self.tabs.open(nav, Box::new(doc), "New tab".into());
                 self.switch_tab(window_id, i);
                 self.finding = None;
@@ -852,27 +866,30 @@ fn swap_doc(
 mod tests {
     use super::{check_adapter, frames_shortfall, parse_args};
 
-    fn parse(args: &[&str]) -> Option<(String, Option<u32>)> {
+    fn parse(args: &[&str]) -> Option<(Option<String>, Option<u32>)> {
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
         parse_args(&args)
     }
 
     #[test]
     fn a_target_alone_has_no_frame_limit() {
-        assert_eq!(parse(&["page.html"]), Some(("page.html".into(), None)));
+        assert_eq!(
+            parse(&["page.html"]),
+            Some((Some("page.html".into()), None))
+        );
     }
 
     #[test]
     fn frames_may_come_before_or_after_the_target() {
-        let expected = Some(("page.html".into(), Some(3)));
+        let expected = Some((Some("page.html".into()), Some(3)));
         assert_eq!(parse(&["page.html", "--frames", "3"]), expected);
         assert_eq!(parse(&["--frames", "3", "page.html"]), expected);
     }
 
     #[test]
-    fn no_target_is_a_usage_error() {
-        assert_eq!(parse(&[]), None);
-        assert_eq!(parse(&["--frames", "3"]), None);
+    fn no_target_is_the_start_page() {
+        assert_eq!(parse(&[]), Some((None, None)));
+        assert_eq!(parse(&["--frames", "3"]), Some((None, Some(3))));
     }
 
     #[test]
