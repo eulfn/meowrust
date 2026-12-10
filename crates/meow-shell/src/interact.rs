@@ -36,8 +36,13 @@ thread_local! {
 /// Snapshot the form that owns `node`, taken before the event reaches Blitz. A node outside a form
 /// leaves no snapshot, and `navigate_to` then keeps Blitz's own entries, which is what a link or a
 /// script navigation has anyway.
+///
+/// A click on a `<label>` is the click on the control the label stands for (R7/D82), so the label is
+/// resolved first: a label in one form that names a control in another used to send the label's own
+/// form's fields.
 pub fn snapshot_form(doc: &BaseDocument, node: NodeId) {
-    let entries = form_entries(doc, node);
+    let submitter = label_control(doc, node).unwrap_or(node);
+    let entries = form_entries(doc, submitter);
     FORM_SNAPSHOT.with(|slot| *slot.borrow_mut() = entries);
 }
 
@@ -66,22 +71,47 @@ fn is_tag(doc: &BaseDocument, node: NodeId, tag: &str) -> bool {
         .is_some_and(|el| &*el.name.local == tag)
 }
 
+/// The form a `form=` attribute names, when it names a form at all: an unknown id, an id of a
+/// non-form element and an empty value all say nothing.
+fn named_form(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
+    let owner = attr(doc, node, "form").and_then(|id| doc.get_element_by_id(id))?;
+    is_tag(doc, owner, "form").then_some(owner)
+}
+
 fn form_owner(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
-    if let Some(id) = attr(doc, node, "form")
-        && let Some(owner) = doc.get_element_by_id(id)
-        && is_tag(doc, owner, "form")
-    {
-        return Some(owner);
+    named_form(doc, node)
+        .or_else(|| AncestorTraverser::new(doc, node).find(|id| is_tag(doc, *id, "form")))
+}
+
+/// The control a `<label>` stands for: its `for` target, else the first labelable descendant. Blitz
+/// forwards a label's activation to that control, so that is the node a submit is about (R7/D82).
+fn label_control(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
+    let label = if is_tag(doc, node, "label") {
+        node
+    } else {
+        AncestorTraverser::new(doc, node).find(|id| is_tag(doc, *id, "label"))?
+    };
+    if let Some(control) = attr(doc, label, "for").and_then(|id| doc.get_element_by_id(id)) {
+        return Some(control);
     }
-    AncestorTraverser::new(doc, node).find(|id| is_tag(doc, *id, "form"))
+    TreeTraverser::new_with_root(doc, label)
+        .skip(1)
+        .find(|id| is_labelable(doc, *id))
+}
+
+/// The elements a label can stand for.
+fn is_labelable(doc: &BaseDocument, node: NodeId) -> bool {
+    ["input", "select", "textarea", "button"]
+        .iter()
+        .any(|tag| is_tag(doc, node, tag))
+}
+
+fn is_inside(doc: &BaseDocument, node: NodeId, ancestor: NodeId) -> bool {
+    AncestorTraverser::new(doc, node).any(|id| id == ancestor)
 }
 
 fn in_form(doc: &BaseDocument, node: NodeId, form: NodeId) -> bool {
     form_owner(doc, node) == Some(form)
-}
-
-fn in_datalist(doc: &BaseDocument, node: NodeId) -> bool {
-    AncestorTraverser::new(doc, node).any(|id| is_tag(doc, id, "datalist"))
 }
 
 /// A node's text: what an `<option>` without a `value` sends, and what a `<textarea>` that has no
@@ -90,6 +120,34 @@ fn text_of(doc: &BaseDocument, node: NodeId) -> String {
     doc.get_node(node)
         .map(|node| node.text_content())
         .unwrap_or_default()
+}
+
+/// The nodes a submit of `form` carries, in tree order, and the descendants of every `<datalist>` —
+/// which are never successful controls (R7/D82). One walk of the form for its own controls, one flat
+/// walk of the document for the controls that name the form from outside it and for the datalists;
+/// every membership test is then a slice lookup, so no control pays an ancestor walk. The
+/// whole-document pass with two ancestor walks per named control that this replaces ran on every click
+/// inside a form and on every Enter.
+fn form_controls(doc: &BaseDocument, form: NodeId) -> (Vec<NodeId>, Vec<NodeId>) {
+    let mut controls: Vec<NodeId> = TreeTraverser::new_with_root(doc, form)
+        .filter(|id| named_form(doc, *id).is_none_or(|owner| owner == form))
+        .collect();
+    // Only a form with an `id` can be named from outside it.
+    let nameable = attr(doc, form, "id").is_some();
+    let mut named: Vec<NodeId> = Vec::new();
+    let mut datalists: Vec<NodeId> = Vec::new();
+    for id in TreeTraverser::new(doc) {
+        if is_tag(doc, id, "datalist") {
+            datalists.extend(TreeTraverser::new_with_root(doc, id).skip(1));
+        } else if nameable && named_form(doc, id) == Some(form) {
+            named.push(id);
+        }
+    }
+    if !named.is_empty() {
+        controls.extend(named.into_iter().filter(|id| !is_inside(doc, *id, form)));
+        controls.sort_by(|a, b| doc.compare_document_order(*a, *b));
+    }
+    (controls, datalists)
 }
 
 /// The successful controls of one form, in tree order, as name/value entries (D70). Disabled
@@ -107,7 +165,8 @@ fn form_entries(doc: &BaseDocument, submitter: NodeId) -> Option<FormData> {
         });
     };
 
-    for id in TreeTraverser::new(doc) {
+    let (controls, datalists) = form_controls(doc, form);
+    for id in controls {
         let Some(el) = doc.get_node(id).and_then(|n| n.element_data()) else {
             continue;
         };
@@ -119,7 +178,7 @@ fn form_entries(doc: &BaseDocument, submitter: NodeId) -> Option<FormData> {
         let Some(name) = attr(doc, id, "name").filter(|name| !name.is_empty()) else {
             continue;
         };
-        if attr(doc, id, "disabled").is_some() || in_datalist(doc, id) || !in_form(doc, id, form) {
+        if attr(doc, id, "disabled").is_some() || datalists.contains(&id) {
             continue;
         }
 

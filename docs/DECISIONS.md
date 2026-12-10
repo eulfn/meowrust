@@ -2162,3 +2162,44 @@ Not covered: files written before this change carry FNV-1a names and are no long
 could find them, but nothing scans); a host long enough that the escaped name passes 255 bytes cannot be
 written at all, so its storage is a no-op; and `removeItem`/`clear` still change the map before a save
 that can throw, so an I/O failure there is not rolled back. Date: 2026-12-11.
+## D84: the dark-mode probe is bounded, a label submits its control's form, and the proxy test's `unsafe` is recorded
+
+Alternatives rejected: moving the portal read off the startup path — the scheme has to be known before the first
+frame, and a background probe would repaint every window once it answered; `dbus-send` or a crate — a second
+dependency (a dependency needs a finding) for a preference that a timeout already fixes; keeping the
+whole-document form walk and only dropping one of its two ancestor walks — `in_form` and `in_datalist` were both
+per control, so half of an O(N × depth) click is still O(N × depth); collecting the form's controls once and
+caching them — the DOM changes under the cache (a script, a checkbox) and blitz exposes no version to invalidate
+on; and setting `http_proxy` from the gate only for `redirect_proxy.rs` — the gate runs one `cargo test` per
+workspace, so a proxy in its environment would reach every other test's agent.
+
+Why: R6, R7 and R8 of the batch 5 review. R6: `scheme::detect` ran `gdbus call` before the window opens with no
+bound, and `gdbus` waits its default 25 s when the portal service exists but its backend hangs — the normal state
+on a wlroots compositor with no portal backend — so a dark-mode preference could stall startup by half a minute.
+R7: a click on a `<label for=…>` took the label's own form owner, so a label in one form that names a control in
+another posted the wrong form's fields to the right form's action; and the data set walked the whole document with
+two ancestor walks per named control, on every PointerUp inside a form and on every Enter.
+R8: `meow-net/tests/redirect_proxy.rs` keeps `unsafe { set_var }` to point `http_proxy` at its fake proxy before
+the process builds its first agent, against AGENTS.md's "no `unsafe` unless the task says so".
+
+How: `crates/meow-shell/src/scheme.rs` passes `--timeout=1` in `PORTAL_ARGS`, so the probe answers in a second or
+leaves the light default. `crates/meow-shell/src/interact.rs` resolves a `<label>` to its `for` target or its first
+labelable descendant before taking the snapshot, and builds the data set from the form's own subtree plus the
+controls that name the form with `form=` (one flat document pass, one attribute test per node, an ancestor walk
+only for a control that names the form) with every `<datalist>` subtree collected in the same pass, so membership
+is a slice lookup. `docs/DECISIONS.md`, this entry, is the recorded exception for that one `unsafe`: it is test-only,
+runs once behind a `OnceLock` before the first request, and the alternative puts a proxy into every test binary.
+
+Covered: `scheme.rs::the_portal_read_is_bounded_by_a_timeout` pins the flag (a mutation that drops it fails);
+`form_controls.rs::a_label_click_submits_the_form_its_control_belongs_to` fails without the label resolution
+(`which=from-a` instead of `which=from-b&go=b-go`), and
+`form_controls.rs::a_control_that_names_the_form_from_outside_is_sent_in_tree_order` fails if the scoped walk drops
+the `form=` pass (`early=1` goes missing); the six tests that were already there pass unchanged. Ten snapshots on
+a 2 000-deep page with 200 named inputs took 346.6 ms before and 12.3 ms after.
+
+Not covered: no end-to-end measurement of the gdbus stall (it needs a portal service whose backend hangs); the
+flat pass is still O(document) per click — one attribute test per node, which is what blitz-dom's lack of a
+form-owner index leaves, and the reason the click is no longer O(N × depth); the `<label>` resolution does not
+consider a label inside another label's subtree or a `for` that names a non-labelable element, which falls back to
+the label's own node; and the form ordering sort runs only when a `form=` control exists, since the subtree walk is
+already in tree order. Date: 2026-12-11.

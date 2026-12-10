@@ -33,18 +33,7 @@ pub fn detect() -> ColorScheme {
 /// bus, no portal, or no `gdbus`. Best effort: a failure is a light default, never a startup error.
 fn portal_setting() -> Option<String> {
     let output = std::process::Command::new("gdbus")
-        .args([
-            "call",
-            "--session",
-            "--dest",
-            "org.freedesktop.portal.Desktop",
-            "--object-path",
-            "/org/freedesktop/portal/desktop",
-            "--method",
-            "org.freedesktop.portal.Settings.Read",
-            "org.freedesktop.appearance",
-            "color-scheme",
-        ])
+        .args(PORTAL_ARGS)
         .output()
         .ok()?;
     output
@@ -52,6 +41,24 @@ fn portal_setting() -> Option<String> {
         .success()
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
+
+/// The portal read's argv (R6/D82). `--timeout=1` bounds the call: `gdbus` waits its default 25 s when
+/// the portal service exists but its backend hangs, which is the normal state on a wlroots compositor
+/// with no portal backend, and this probe runs before the window opens. A second is plenty for a local
+/// bus; a slower answer leaves the light default rather than stalling startup.
+const PORTAL_ARGS: [&str; 11] = [
+    "call",
+    "--session",
+    "--timeout=1",
+    "--dest",
+    "org.freedesktop.portal.Desktop",
+    "--object-path",
+    "/org/freedesktop/portal/desktop",
+    "--method",
+    "org.freedesktop.portal.Settings.Read",
+    "org.freedesktop.appearance",
+    "color-scheme",
+];
 
 /// The portal value in `gdbus`'s output, `(<<uint32 1>>,)`: 1 prefers dark, 2 prefers light, 0 is "no
 /// preference" (light unless the page asks otherwise). Anything unparseable is also no preference.
@@ -112,5 +119,15 @@ mod tests {
     fn ctrl_shift_d_flips_the_scheme() {
         assert_eq!(toggle(ColorScheme::Light), ColorScheme::Dark);
         assert_eq!(toggle(ColorScheme::Dark), ColorScheme::Light);
+    }
+
+    #[test]
+    fn the_portal_read_is_bounded_by_a_timeout() {
+        // R6/D82: the probe runs before the window opens, and `gdbus`'s default D-Bus timeout is 25 s
+        // when the portal service exists but its backend hangs. One argument, one second.
+        assert!(
+            PORTAL_ARGS.contains(&"--timeout=1"),
+            "the portal read has no bound: {PORTAL_ARGS:?}"
+        );
     }
 }
