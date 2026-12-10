@@ -651,6 +651,21 @@ impl<D> Tabs<D> {
             .collect::<Vec<_>>()
             .join(" | ")
     }
+
+    /// Every tab's current URL, one line each in the same `[2*] <url>` shape as [`Tabs::list`], for
+    /// the crash report (D53). Full URLs, not labels: a report is for diagnosing where the shell
+    /// was, and shortening the only identifying fact is the wrong trade there. A tab that has not
+    /// landed a page yet (a fresh tab) says so rather than being left out.
+    pub fn urls(&self) -> Vec<String> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .map(|(i, tab)| match tab.nav.current() {
+                Some(url) => crate::crash::tab_line(i + 1, i == self.active, url.as_str()),
+                None => crate::crash::tab_line(i + 1, i == self.active, "(no page loaded yet)"),
+            })
+            .collect()
+    }
 }
 
 /// Titles are URLs when a page has no `<title>`, so cap what goes into the window bar and list.
@@ -712,6 +727,34 @@ mod tests {
     fn list_marks_the_active_tab() {
         let tabs = tabs(&["A", "B", "C"], 1);
         assert_eq!(tabs.list(), "[1] A | [2*] B | [3] C");
+    }
+
+    #[test]
+    fn urls_name_every_tab_and_mark_the_active_one() {
+        // D53: the crash report's tab list, in the same `[n*]` shape as `list`, with the full URL
+        // and a placeholder for a tab that has not landed a page yet.
+        let mut tabs = Tabs::new(Navigator::new(PathBuf::from("/")), "A".to_owned());
+        let mut second = Navigator::new(PathBuf::from("/"));
+        second.start("https://second.example/page?q=1");
+        tabs.open(second, (), "B".to_owned());
+        assert_eq!(
+            tabs.urls(),
+            vec![
+                "[1*] (no page loaded yet)".to_owned(),
+                "[2] https://second.example/page?q=1".to_owned(),
+            ]
+        );
+
+        // Switching tabs moves the marker, not the order: a report lists tabs as the window has
+        // them, so the reader can match it to the tab list they saw.
+        assert!(tabs.switch(1, |doc| doc));
+        assert_eq!(
+            tabs.urls(),
+            vec![
+                "[1] (no page loaded yet)".to_owned(),
+                "[2*] https://second.example/page?q=1".to_owned(),
+            ]
+        );
     }
 
     #[test]

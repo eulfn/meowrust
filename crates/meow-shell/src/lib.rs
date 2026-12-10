@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
+pub mod crash;
 pub mod find;
 pub mod interact;
 pub mod nav;
