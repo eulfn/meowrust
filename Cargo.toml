@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/*"]
+exclude = ["vendor"]
 resolver = "3"
 
 [workspace.package]
@@ -24,3 +25,7 @@ blitz-shell = "=0.3.0-beta.7"
 anyrender_vello = "0.17.0"
 # Must match blitz-shell's exact pin, so the `ApplicationHandler` wrapper sees the same winit.
 winit = "=0.31.0-beta.5"
+
+# D25: fontique 0.14.0 with a 6-line fallback-cache fix (vendor/fontique/VENDORED.md).
+[patch.crates-io]
+fontique = { path = "vendor/fontique" }

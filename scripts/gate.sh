@@ -76,6 +76,14 @@ if ! cargo test "${CARGO_ARGS[@]}" >"$TMP/test.log" 2>&1; then
   step_fail TEST "cargo test ${CARGO_ARGS[*]}" "$TMP/test.log"
 fi
 
+# The vendored fontique (D25) is outside the workspace, so --workspace skips its tests: run its
+# fallback-cache regression test. Only in the full gate; `-p <crate>` runs stay scoped.
+if [[ ${#CARGO_ARGS[@]} -eq 1 && ${CARGO_ARGS[0]} == --workspace ]]; then
+  if ! cargo test -p fontique --lib >"$TMP/fontique.log" 2>&1; then
+    step_fail TEST "cargo test -p fontique --lib" "$TMP/fontique.log"
+  fi
+fi
+
 # Sum the per-suite lines cargo prints. A run we cannot count is a gate failure, never a guess.
 counts=$(python3 - "$TMP/test.log" <<'PY'
 import re

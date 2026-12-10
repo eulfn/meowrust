@@ -448,3 +448,20 @@ key is ours. GET forms: blitz-dom builds `action?name=value` and calls the `Navi
 link. Gaps: tab navigators share the one `LinkNav` queue (only the active document gets events, so a click is always
 the active tab's); background tabs load synchronously; no visible tab strip.
 Date: 2026-12-10.
+
+## D25: fontique 0.14.0 is vendored with a 6-line fallback-cache fix (R33, F009)
+
+Why: with `lang="en"` on a Latin page, fontique 0.14.0 re-runs a fontconfig `FcFontMatch` for every script change in the text:
+`canonical_locale` (`src/fallback.rs:214`) lists only Arab/Beng/Deva/Ethi/Hani/Hebr/Tibt, so (Latin, "en") and (Common, "en") are
+"untracked"; `FallbackMap::set_or_append` refuses to store an untracked key, and `Inner::fallback_families`
+(`src/collection/mod.rs`) is left with its one-entry `fallback_cache`, which resets whenever the script changes (Latin letters
+alternate with Common spaces and punctuation). It cannot be fixed from our code: a shared `FontContext` changes nothing (F009)
+and stripping `lang` breaks CJK and hyphenation selection. The fix turns an untracked key into the script's default key before the
+lookup (its locale was already dropped, so the system query is identical). Measured on the i5-4300U, `medium.html` first resolve,
+release `phase_times`: 1381 ms before, 67 and 76 ms after (about 20x); F009 counted 1,910 `FcFontMatch` calls before.
+How: `vendor/fontique` is the crates.io 0.14.0 source (licences kept) plus the fix, a unit test that fails without it, and two
+upstream test modules switched off behind a never-enabled `upstream_test_assets` feature because the tarball lacks their font
+files; `VENDORED.md` there has the exact diff. The root `Cargo.toml` has `[patch.crates-io] fontique = { path = ... }` and
+`exclude = ["vendor"]`, so `cargo fmt --all` and clippy leave it alone; `scripts/gate.sh` runs `cargo test -p fontique --lib`
+in the full gate. Drop the copy when upstream parley/fontique carries the fix (not yet reported).
+Date: 2026-12-10.
