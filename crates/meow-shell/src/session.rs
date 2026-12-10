@@ -4,6 +4,7 @@
 //! file holds URLs, never page content.
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use meow_nav::Url;
 
@@ -74,6 +75,43 @@ impl Session {
             .map(str::to_owned)
             .collect()
     }
+
+    /// Whether the last run crashed, judged from what it left on disk (batch-6 T3): a crash report
+    /// written after the session was saved means the run that saved it died — most likely on one of its
+    /// own tabs, which is exactly what reopening them would do again. A session saved after a crash is
+    /// newer than every report, so the next clean launch restores normally.
+    pub fn after_crash(&self) -> bool {
+        match crate::crash::crashes_dir() {
+            Some(dir) => self.after_crash_in(&dir),
+            None => false,
+        }
+    }
+
+    /// [`after_crash`](Self::after_crash) against a given report directory, so a test (and a caller
+    /// that already resolved it) does not depend on the process environment.
+    pub fn after_crash_in(&self, crashes: &Path) -> bool {
+        let Some(saved) = modified(&self.path) else {
+            // No session on disk: a crash report has nothing to hold back.
+            return false;
+        };
+        newest_report(crashes).is_some_and(|report| report > saved)
+    }
+}
+
+/// A file's modification time, `None` when it is absent or the platform will not say.
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
+}
+
+/// The modification time of the newest `*.txt` report in `dir`, `None` when there is none (or it cannot
+/// be read). Only reports count: anything else in that directory is not evidence of a crash.
+fn newest_report(dir: &Path) -> Option<SystemTime> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "txt"))
+        .filter_map(|entry| entry.metadata().ok()?.modified().ok())
+        .max()
 }
 
 impl Default for Session {
@@ -109,6 +147,50 @@ mod tests {
         )
         .unwrap();
         assert_eq!(session.load(), vec!["https://ok.example/".to_owned()]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Give `path` an explicit modification time, so the comparison under test does not depend on how
+    /// fast two writes landed.
+    fn set_time(path: &Path, at: SystemTime) {
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(at))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_crash_report_newer_than_the_session_holds_it_back() {
+        let home = home("crash");
+        let session = Session::for_data_home(&home);
+        let crashes = home.join("crashes");
+        std::fs::create_dir_all(home.join("meowrust")).unwrap();
+        std::fs::create_dir_all(&crashes).unwrap();
+        let report = crashes.join("2026-12-10T19-34-12Z.txt");
+        let base = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+
+        // No session to reopen: whatever the reports say, nothing is held back.
+        std::fs::write(&report, "a report").unwrap();
+        set_time(&report, base);
+        assert!(!session.after_crash_in(&crashes));
+
+        std::fs::write(session.path(), "https://ok.example/\n").unwrap();
+        // A report older than the save is some earlier run's crash, not this one's.
+        set_time(session.path(), base + std::time::Duration::from_secs(10));
+        assert!(!session.after_crash_in(&crashes));
+
+        // Newer than the save: the run that saved the session died after saving it.
+        set_time(&report, base + std::time::Duration::from_secs(20));
+        assert!(session.after_crash_in(&crashes));
+
+        // Only `*.txt` reports count, and an empty or missing directory is no crash.
+        set_time(&report, base);
+        std::fs::write(crashes.join("notes.md"), "not a report").unwrap();
+        set_time(
+            &crashes.join("notes.md"),
+            base + std::time::Duration::from_secs(20),
+        );
+        assert!(!session.after_crash_in(&crashes));
+        assert!(!session.after_crash_in(&home.join("nowhere")));
         let _ = std::fs::remove_dir_all(&home);
     }
 }

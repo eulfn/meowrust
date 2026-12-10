@@ -191,7 +191,7 @@ impl History {
 
     /// The entry `step` positions from the current one (negative is back), without moving. `None`
     /// past either end. The shell reads it to load a history move off the UI thread before it lands
-    /// (D93), so a cancelled move leaves the position where it was.
+    /// (D94), so a cancelled move leaves the position where it was.
     pub fn peek(&self, step: isize) -> Option<(&Url, Reached)> {
         let at = self.pos.checked_add_signed(step)?;
         self.entries.get(at).map(|(url, reached)| (url, *reached))

@@ -8,7 +8,7 @@ use std::pin::pin;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, channel};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,6 @@ use anyrender_vello::{VelloWindowRenderer, wgpu};
 use blitz_dom::Document;
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
 use blitz_traits::shell::ColorScheme;
-use meow_nav::view::{self, Kind};
 use meow_shell::crash;
 use meow_shell::exit::{EXIT_WAIT, quiet_before_exit};
 use meow_shell::find::{find_matches, match_y, next_index};
@@ -26,8 +25,8 @@ use meow_shell::interact::{
 };
 use meow_shell::loading::{self, Loading};
 use meow_shell::nav::{
-    Action, CertPage, Download, Navigator, Next, Page, Tabs, UrlEntry, certificate_click,
-    key_action, mouse_action, status_title,
+    Action, CertPage, Download, Fetched, Navigator, Next, Page, Tabs, UrlEntry, certificate_click,
+    fetch_page, key_action, mouse_action, status_title,
 };
 use meow_shell::page::PageDoc;
 use meow_shell::scheme;
@@ -118,62 +117,54 @@ fn run() -> ExitCode {
         return ExitCode::from(2);
     };
 
-    // With no target the start page is generated in process — `meow://start` is never fetched —
-    // while a target the user gave still goes through `meow-net` before any window exists
-    // (R29), so an unreadable target is an error naming it and no window is ever opened.
+    // With no target the start page is generated in process — `meow://start` is never fetched — and
+    // nothing is fetched before the window exists (batch-6 T3). A target the user gave still goes
+    // through `meow-net` before any window exists (R29/D15), so an unreadable target is an error
+    // naming it and no window is ever opened.
     let store = Store::new();
     let session = Session::new();
-    // T3: a launch with no target reopens the last run's tabs; an explicit target wins. A saved tab
-    // that no longer loads is skipped rather than stopping the window, and a session with nothing
-    // usable falls back to the start page.
-    let mut restored: Vec<(String, String)> = Vec::new();
+    // batch-6 T3: a crash report newer than the session means the last run died, most likely on one of
+    // the tabs it saved; reopening them would do it again. Drop the session — the report lists the tabs
+    // — so this launch starts clean and the next one is not held back either.
+    if session.after_crash() {
+        eprintln!(
+            "meow-shell: the previous run crashed; not reopening its tabs (its crash report lists them)"
+        );
+        session.save(&[]);
+    }
+    // batch-6 T3: a launch with no target reopens the last run's tabs, but only once the window exists:
+    // they wait here and are fetched one at a time off the UI thread. Until this, up to 16 sequential
+    // fetches — each with the full connect and read timeouts — ran before any window opened.
+    let mut restore: Vec<String> = Vec::new();
     let (target, text) = match target {
         None => {
-            let mut pages = Vec::new();
-            for url in session.load() {
-                match restore_page(&url) {
-                    Ok(text) => pages.push((url, text)),
-                    Err(error) => eprintln!("meow-shell: cannot restore {url}: {error}"),
-                }
-            }
-            if pages.is_empty() {
-                (START_URL.to_owned(), store.start_page())
-            } else {
-                let (url, text) = pages.remove(0);
-                restored = pages;
-                (url, text)
-            }
+            restore = session.load();
+            (START_URL.to_owned(), store.start_page())
         }
         Some(target) => {
-            let response = match meow_net::load_document(&target) {
-                Ok(response) => response,
+            let html = match fetch_page(&target) {
                 Err(error) => {
                     eprintln!("meow-shell: {error}");
                     return ExitCode::from(1);
                 }
-            };
-            let loaded = &response.loaded;
-            let (text, _encoding) = meow_net::decode(&loaded.bytes, loaded.charset.as_deref());
-            // F011/3: this is the survey's repro. A 4xx/5xx HTML body is a page like any other,
-            // with the status in its title and still on stderr. A transport failure was an error
-            // above; a body that is not HTML keeps today's error and no window opens.
-            let text = if (400..=599).contains(&response.status) {
-                if Url::parse(&target)
-                    .is_ok_and(|u| view::kind(&u, loaded.content_type.as_deref()) == Kind::Page)
-                {
-                    eprintln!(
-                        "meow-shell: HTTP status {} for {target}, showing the response body",
-                        response.status
-                    );
-                    status_title(&text, response.status)
-                } else {
-                    eprintln!("meow-shell: HTTP status {} for {target}", response.status);
-                    return ExitCode::from(1);
+                // F011/3: this is the survey's repro. A 4xx/5xx HTML body is a page like any other,
+                // with the status in its title and still on stderr. A body that is not a page keeps
+                // today's error and no window opens.
+                Ok(fetched) if (400..=599).contains(&fetched.status) => {
+                    if fetched.page {
+                        eprintln!(
+                            "meow-shell: HTTP status {} for {target}, showing the response body",
+                            fetched.status
+                        );
+                        status_title(&fetched.html, fetched.status)
+                    } else {
+                        eprintln!("meow-shell: HTTP status {} for {target}", fetched.status);
+                        return ExitCode::from(1);
+                    }
                 }
-            } else {
-                text
+                Ok(fetched) => fetched.html,
             };
-            (target, text)
+            (target, html)
         }
     };
 
@@ -245,20 +236,7 @@ fn run() -> ExitCode {
     let first_refresh = page_refresh(&doc, &target)
         .filter(|r| r.url.as_str() != target)
         .map(|r| (std::time::Instant::now() + r.delay, r.url));
-    let mut tabs: Tabs<Box<dyn Document>> = Tabs::new(navigator, label);
-    // The rest of the restored session, opened behind the first tab so the active one is the first
-    // saved URL (T3). Every one of these loaded above; a URL that failed was skipped there.
-    for (url, text) in restored {
-        let mut nav = Navigator::new(cwd.clone());
-        nav.start(&url);
-        let early = EarlyRedraw::new(proxy.clone());
-        let mut doc = build_page(&text, &url, Some(early.clone()));
-        doc.set_navigation_provider(Arc::new(links.clone()));
-        early.bind(doc.id());
-        let label = page_label(&doc, &url);
-        store.record_visit(&url, &label);
-        tabs.open(nav, Box::new(doc), label);
-    }
+    let tabs: Tabs<Box<dyn Document>> = Tabs::new(navigator, label);
     let scheme = scheme::detect();
     // D90: a page's `matchMedia('(prefers-color-scheme: …)')` answers from the scheme the window
     // renders with, so the two cannot disagree.
@@ -274,6 +252,9 @@ fn run() -> ExitCode {
     );
     application.refresh = first_refresh;
     application.add_window(WindowConfig::new(Box::new(doc), VelloWindowRenderer::new()));
+    // batch-6 T3: only now do the saved tabs start loading, on a worker of their own, so no server's
+    // wait can hold up the window.
+    application.start_restore(restore);
 
     if let Err(error) = event_loop.run_app(Box::new(application)) {
         eprintln!("meow-shell: {error}");
@@ -310,23 +291,6 @@ fn run() -> ExitCode {
         return ExitCode::from(1);
     }
     ExitCode::SUCCESS
-}
-
-/// A saved tab's HTML for the session restore (T3): a 4xx/5xx body is the page, as at startup
-/// (F011/3), and any other failure is a message the caller skips that tab with.
-fn restore_page(target: &str) -> Result<String, String> {
-    let response = meow_net::load_document(target).map_err(|error| error.to_string())?;
-    let loaded = &response.loaded;
-    let (text, _encoding) = meow_net::decode(&loaded.bytes, loaded.charset.as_deref());
-    if (400..=599).contains(&response.status) {
-        if Url::parse(target)
-            .is_ok_and(|u| view::kind(&u, loaded.content_type.as_deref()) == Kind::Page)
-        {
-            return Ok(status_title(&text, response.status));
-        }
-        return Err(format!("HTTP status {}", response.status));
-    }
-    Ok(text)
 }
 
 /// finding 4: the `meow-shell: rendered <k> of <n> frames` line when a `--frames N` run ended
@@ -441,8 +405,10 @@ struct Shell {
     store: Store,
     /// The open tabs' URLs, kept current so a restart or a crash reopens them (T3).
     session: Session,
-    /// A navigation fetching on its own thread (D93); the window stays responsive while it runs.
+    /// A navigation fetching on its own thread (D94); the window stays responsive while it runs.
     pending: Option<Pending>,
+    /// The saved session's tabs, being fetched on a worker after the window opened (batch-6 T3).
+    restoring: Option<Restoring>,
     /// A Ctrl/middle click opened a background tab; its button release must not reach the page.
     swallow_release: bool,
     /// Keys whose press we handled; their release must not reach the page either.
@@ -464,12 +430,20 @@ struct Shell {
     typed: bool,
 }
 
-/// One navigation in flight (D93): the load's worker, and — for a Ctrl/middle-clicked link — the new
+/// One navigation in flight (D94): the load's worker, and — for a Ctrl/middle-clicked link — the new
 /// tab's navigator, which is added to the window only when the page lands.
 struct Pending {
     loading: Loading,
     /// `None` for the window's active tab; `Some(nav)` for a tab opened in the background.
     new_tab: Option<Navigator>,
+}
+
+/// The saved session's tabs, fetched on a worker after the window opened (batch-6 T3). Each page is
+/// handed back through `rx`; `urls` is what has not been shown yet, so a session saved while this runs
+/// still names them.
+struct Restoring {
+    rx: Receiver<(String, Result<Fetched, String>)>,
+    urls: Vec<String>,
 }
 
 impl Shell {
@@ -496,6 +470,7 @@ impl Shell {
             store: Store::new(),
             session: Session::new(),
             pending: None,
+            restoring: None,
             swallow_release: false,
             held_ours: Default::default(),
             titled: false,
@@ -510,7 +485,7 @@ impl Shell {
     /// Swap the window's document for `page` and show its URL in the title. Successful web pages
     /// are visits; the two generated internal pages are not.
     fn show(&mut self, window_id: WindowId, page: Page) {
-        // A page that is shown supersedes any request still in flight (D93).
+        // A page that is shown supersedes any request still in flight (D94).
         self.stop_pending();
         let doc = self.make_doc(&page);
         let label = page_label(&doc, &page.url);
@@ -588,8 +563,9 @@ impl Shell {
         // report's snapshot of every tab's URL is kept current — one place, not one per action.
         crash::remember(&self.tabs.urls());
         // T3: the same changes are when the session file is saved, atomically. Only a URL a cold
-        // GET can reopen is written (never a form POST's result, never a local file).
-        self.session.save(&self.tabs.restore_urls());
+        // GET can reopen is written (never a form POST's result, never a local file), and the saved
+        // tabs still queued for the restore are written too (batch-6 T3).
+        self.session.save(&self.session_urls());
         if self.finding.is_some() {
             self.set_title(window_id, &self.find_title());
         } else {
@@ -597,7 +573,7 @@ impl Shell {
         }
     }
 
-    /// Show a page that needed no network, or start a GET/POST on its own thread (D93).
+    /// Show a page that needed no network, or start a GET/POST on its own thread (D94).
     fn apply_next(&mut self, window_id: WindowId, next: Next) {
         match next {
             Next::Page(page) => self.show(window_id, page),
@@ -652,7 +628,7 @@ impl Shell {
                 let label = page_label(&doc, &page.url);
                 self.tabs.open(nav, Box::new(doc), label);
                 self.report_tabs();
-                self.session.save(&self.tabs.restore_urls());
+                self.session.save(&self.session_urls());
                 self.refresh_title(window_id);
             }
             None => {
@@ -685,6 +661,92 @@ impl Shell {
         {
             self.stop_load(window_id);
         }
+    }
+
+    /// Start fetching the saved tabs on a worker, now that the window exists (batch-6 T3). Each page
+    /// comes back through `Restoring::rx` and `about_to_wait` opens it as a tab; nothing here waits for
+    /// a server, so a dead one costs its own tab and never the window.
+    fn start_restore(&mut self, urls: Vec<String>) {
+        if urls.is_empty() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let proxy = self.proxy.clone();
+        let wanted = urls.clone();
+        std::thread::Builder::new()
+            .name("meow-restore".to_owned())
+            .spawn(move || {
+                for url in wanted {
+                    let page = fetch_page(&url);
+                    if tx.send((url, page)).is_err() {
+                        return; // the window is gone; there is no tab left to open
+                    }
+                    proxy.wake_up();
+                }
+            })
+            // A thread that cannot start costs the restored tabs, never the window.
+            .ok();
+        self.restoring = Some(Restoring { rx, urls });
+    }
+
+    /// Open the next saved tab that has landed (batch-6 T3): the first one takes the start page's place
+    /// in the active tab, the rest open behind it. A tab that cannot be loaded is skipped, as before.
+    fn poll_restore(&mut self, window_id: WindowId) {
+        let Some(restoring) = self.restoring.as_mut() else {
+            return;
+        };
+        let Ok((url, page)) = restoring.rx.try_recv() else {
+            return;
+        };
+        restoring.urls.retain(|wanted| wanted != &url);
+        let html = match page {
+            Ok(fetched) if fetched.page || !(400..=599).contains(&fetched.status) => fetched.html,
+            // F011/3: a 4xx/5xx body is only shown when it is a page. Anything else did not load, and
+            // a saved tab that no longer loads is skipped rather than opened on an error.
+            Ok(_) => return,
+            Err(error) => {
+                eprintln!("meow-shell: cannot restore {url}: {error}");
+                return;
+            }
+        };
+        let page = Page {
+            target: url.clone(),
+            url,
+            html,
+            failed: false,
+            downloaded: false,
+            certificate: None,
+        };
+        // The start page has no history entry yet, so the first saved page takes its place; every later
+        // one is a tab of its own, and that tab's history starts at the URL it shows.
+        if self.tabs.tab().nav.current().is_none() {
+            self.tabs.tab_mut().nav.start(&page.url);
+            self.show(window_id, page);
+        } else {
+            let mut nav = self.tabs.tab().nav.sibling();
+            nav.start(&page.url);
+            self.open_tab(nav, &page);
+        }
+    }
+
+    /// Add `nav`'s page as a tab behind the active one, and save the session: a background tab changes
+    /// the session without changing the active tab's title.
+    fn open_tab(&mut self, nav: Navigator, page: &Page) {
+        let doc = self.make_doc(page);
+        let label = page_label(&doc, &page.url);
+        self.tabs.open(nav, Box::new(doc), label);
+        self.report_tabs();
+        self.session.save(&self.session_urls());
+    }
+
+    /// Every URL a restart should reopen (batch-6 T3): the tabs' own, then the saved ones still queued —
+    /// the window opens before they load, so until their page lands they are not tabs.
+    fn session_urls(&self) -> Vec<String> {
+        let mut urls = self.tabs.restore_urls();
+        if let Some(restoring) = &self.restoring {
+            urls.extend(restoring.urls.iter().cloned());
+        }
+        urls
     }
 
     /// Ctrl+F prompt, or the search status while find mode stays open after Enter.
@@ -737,7 +799,7 @@ impl Shell {
         self.find_status = Some(status);
     }
 
-    /// Load `url` into a new tab behind the active one (D93: the fetch runs off the UI thread, and the
+    /// Load `url` into a new tab behind the active one (D94: the fetch runs off the UI thread, and the
     /// tab is added when its page lands).
     fn open_background(&mut self, window_id: WindowId, url: Url) {
         let (nav, next) = self.tabs.tab().nav.open_link_next(url);
@@ -749,7 +811,7 @@ impl Shell {
                 self.report_tabs();
                 // A background tab changes the saved session even though the active tab (and its
                 // title) did not, so `refresh_title` is not reached here (T3).
-                self.session.save(&self.tabs.restore_urls());
+                self.session.save(&self.session_urls());
             }
             Next::Load(load) => self.start_load(window_id, load, Some(nav)),
         }
@@ -757,7 +819,7 @@ impl Shell {
 
     /// Show tab `i`: its document goes into the view, the one it replaces is kept for its tab.
     fn switch_tab(&mut self, window_id: WindowId, i: usize) {
-        // The old tab's pending navigation belongs to the old tab (D93).
+        // The old tab's pending navigation belongs to the old tab (D94).
         self.cancel_current_load(window_id);
         let switched = {
             let windows = &mut self.inner.windows;
@@ -792,7 +854,7 @@ impl Shell {
         let PhysicalKey::Code(code) = key else {
             return self.editing.is_some() || self.finding.is_some();
         };
-        // D93: Esc on a slow load abandons it and keeps the page on screen. While the address bar or
+        // D94: Esc on a slow load abandons it and keeps the page on screen. While the address bar or
         // find is open, Esc still cancels that entry, so this comes after those checks.
         if code == KeyCode::Escape
             && self.editing.is_none()
@@ -832,7 +894,7 @@ impl Shell {
                 return true;
             }
             Action::CloseTab => {
-                // Closing the active tab abandons its pending navigation (D93).
+                // Closing the active tab abandons its pending navigation (D94).
                 self.cancel_current_load(window_id);
                 let windows = &mut self.inner.windows;
                 if self.tabs.close(|new| swap_doc(windows, window_id, new)) {
@@ -1146,7 +1208,7 @@ impl ApplicationHandler for Shell {
     }
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
-        // A load that finished on its worker is applied here, on the UI thread (D93).
+        // A load that finished on its worker is applied here, on the UI thread (D94).
         self.poll_load();
         // Navigations queued by `LinkNav`: load them here, not inside Blitz's click handler.
         // Only the last one loads; earlier ones in the same batch are dropped.
@@ -1300,8 +1362,12 @@ impl ApplicationHandler for Shell {
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.inner.about_to_wait(event_loop);
-        // A finished load may have woken us without a user event of its own (D93); collect it here too.
+        // A finished load may have woken us without a user event of its own (D94); collect it here too.
         self.poll_load();
+        // batch-6 T3: a saved tab that has landed opens here, on the UI thread.
+        if let Some(window_id) = self.inner.windows.keys().next().copied() {
+            self.poll_restore(window_id);
+        }
 
         // A meta refresh that has come due: the page's navigation, not the user's, so it goes through
         // the navigator's refresh path and may not save what it lands on (S11/B2).

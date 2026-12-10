@@ -1,4 +1,4 @@
-//! A navigation running off the UI thread (D93): the window keeps painting while a server stalls, Esc
+//! A navigation running off the UI thread (D94): the window keeps painting while a server stalls, Esc
 //! can abandon it, and its page is shown only if it was not stopped.
 
 use std::sync::Arc;
