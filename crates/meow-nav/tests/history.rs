@@ -279,3 +279,24 @@ fn pushing_the_current_url_replaces_instead_of_duplicating() {
     assert_eq!(h.back(), Some(&u("http://a/")));
     assert!(h.back().is_none());
 }
+
+#[test]
+fn peek_reads_without_moving_and_stops_at_the_ends() {
+    let mut h = History::new();
+    h.push(u("https://a.test/"));
+    h.push(u("https://b.test/"));
+    assert_eq!(
+        h.peek(-1).map(|(url, _)| url.as_str()),
+        Some("https://a.test/")
+    );
+    assert_eq!(
+        h.peek(0).map(|(url, _)| url.as_str()),
+        Some("https://b.test/")
+    );
+    assert_eq!(h.peek(1), None);
+    // It did not move: Back still goes to a.test, and from there there is no earlier entry.
+    assert_eq!(h.current().unwrap().as_str(), "https://b.test/");
+    assert_eq!(h.back().unwrap().as_str(), "https://a.test/");
+    assert_eq!(h.peek(-1), None);
+    assert_eq!(h.peek(-2), None);
+}

@@ -364,3 +364,97 @@ fn a_compositor_that_never_answers_is_killed_at_the_deadline_not_left_to_wedge_t
 
     drop(held); // detached: the thread ends with the test process
 }
+
+/// D93: the window must keep painting while a server stalls. This serves one page that sends itself
+/// (a meta refresh) to the same server, which reads that second request and then says nothing for
+/// [`STALL_HOLD`]. A fetch on the UI thread would block the event loop in that read and be killed at
+/// the deadline; the load runs on a worker, so the shell renders its frames and exits first.
+const STALL_HOLD: Duration = Duration::from_secs(60);
+
+#[test]
+fn a_page_that_sends_itself_to_a_stalling_server_does_not_freeze_the_window() {
+    let began = Instant::now();
+    let Some(mut compositor) = start_compositor() else {
+        note(SKIP_LINE);
+        return;
+    };
+
+    // Bind first: the page body has to carry the stalling URL, and that needs the port.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let page_url = format!("{base}/page");
+    let slow_url = format!("{base}/slow");
+    let body = format!(
+        "<!doctype html><meta http-equiv=refresh content=\"0;url={slow_url}\"><p>start</p>"
+    );
+    // One thread: answer the first request, then hold every later one silent. It outlives the test
+    // process like the wedge proof's thread; nothing waits on it.
+    std::thread::spawn(move || {
+        use std::io::Read as _;
+        let mut first = true;
+        for stream in listener.incoming() {
+            let Ok(mut socket) = stream else { continue };
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request);
+            if first {
+                first = false;
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(head.as_bytes());
+                let _ = socket.write_all(body.as_bytes());
+                let _ = socket.flush();
+            } else {
+                std::thread::sleep(STALL_HOLD);
+            }
+        }
+    });
+
+    let run = run_shell(
+        &["--frames", "3", &page_url],
+        &[
+            ("XDG_RUNTIME_DIR", compositor.runtime_dir_str()),
+            ("WAYLAND_DISPLAY", compositor.socket_name.as_str()),
+        ],
+        RUN_DEADLINE,
+        &compositor.runtime_dir,
+    );
+
+    assert!(compositor.alive(), "weston died during the run");
+    // The discriminating claim: a stalled fetch did not block the event loop. Had it, the run would
+    // still be inside the read when the deadline fired.
+    assert!(
+        !run.timed_out(),
+        "the window did not finish while a server stalled (killed after {RUN_DEADLINE:?}); stderr: {}",
+        run.stderr
+    );
+    // Without a wgpu adapter the shell exits before it ever opens the window: say so, do not fail.
+    if run.stderr.contains("no usable wgpu adapter") {
+        note("SKIP: no usable wgpu adapter, stalled-server proof not run");
+        return;
+    }
+    assert_eq!(run.exit_code(), 0, "stderr: {}", run.stderr);
+
+    let counts: Vec<u32> = run
+        .stdout
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("rendered ")
+                .and_then(|rest| rest.strip_suffix(" frames"))
+                .and_then(|n| n.parse().ok())
+        })
+        .collect();
+    assert_eq!(
+        counts,
+        vec![3],
+        "the frames after the stalled load started must still render; stdout: {}",
+        run.stdout
+    );
+
+    assert!(
+        began.elapsed() < OVERALL_DEADLINE,
+        "the whole run finished within {OVERALL_DEADLINE:?}, took {:?}",
+        began.elapsed()
+    );
+}

@@ -165,6 +165,93 @@ pub struct CertPage {
     pub url: String,
 }
 
+/// What the shell must do for the next page (D93): show one that needed no network, or run a GET or
+/// POST on its own thread so the window keeps painting while a server stalls.
+pub enum Next {
+    Page(Page),
+    Load(Load),
+}
+
+/// How a landed page enters history.
+enum Step {
+    /// A new page: recorded as a GET.
+    Push,
+    /// A form POST's result: recorded as a POST, so Back/Reload show the notice and do not re-send it.
+    Post,
+    /// A history move: the position changes when the page lands, so a move stopped with Esc leaves
+    /// history where it was.
+    Back,
+    Forward,
+    /// Reload: same entry, no move and no record.
+    None,
+}
+
+/// A navigation ready to run off the UI thread (D93): [`run`](Self::run) performs it on the caller's
+/// thread, and the result goes to [`Navigator::land`] on the UI thread.
+pub struct Load {
+    job: Job,
+    step: Step,
+}
+
+enum Job {
+    Get {
+        url: Url,
+        downloads: PathBuf,
+        download: Download,
+    },
+    Post {
+        doc_url: String,
+        url: Url,
+        content_type: String,
+        body: Vec<u8>,
+    },
+}
+
+/// A request that has finished, waiting to be landed on the UI thread. Built by [`Load::run`].
+pub struct Completed {
+    page: Page,
+    requested: Url,
+    step: Step,
+}
+
+impl Load {
+    /// The URL the user asked for, for the loading title.
+    pub fn url(&self) -> &Url {
+        match &self.job {
+            Job::Get { url, .. } | Job::Post { url, .. } => url,
+        }
+    }
+
+    /// Perform the request on this thread (the shell runs it on a worker). It touches no shared state:
+    /// history is changed only by [`Navigator::land`], on the UI thread.
+    pub fn run(self) -> Completed {
+        let (requested, page) = match self.job {
+            Job::Get {
+                url,
+                downloads,
+                download,
+            } => {
+                let page = load(&url, &downloads, download);
+                (url, page)
+            }
+            Job::Post {
+                doc_url,
+                url,
+                content_type,
+                body,
+            } => {
+                let page = post_http(&doc_url, &url, &content_type, &body);
+                (url, page)
+            }
+        };
+        Completed {
+            page,
+            requested,
+            step: self.step,
+        }
+    }
+}
+
 pub struct Navigator {
     history: History,
     cwd: PathBuf,
@@ -219,15 +306,12 @@ impl Navigator {
             .then_some(url)
     }
 
-    /// Address-bar entry: a bad entry or failed load gives an error page and leaves history alone.
-    pub fn enter(&mut self, input: &str) -> Page {
+    /// Address-bar entry (D93): a bad entry gives an error page (no history); a good one gives a GET to
+    /// run off the UI thread.
+    pub fn enter_next(&mut self, input: &str) -> Next {
         match parse_entry(input, &self.cwd) {
-            Err(e) => error_page(input.trim(), &e.into()),
-            Ok(url) => {
-                let page = load(&url, &self.downloads, Download::Allow);
-                self.push_loaded(url, &page);
-                page
-            }
+            Err(e) => Next::Page(error_page(input.trim(), &e.into())),
+            Ok(url) => Next::Load(self.get(url, Download::Allow, Step::Push)),
         }
     }
 
@@ -256,50 +340,50 @@ impl Navigator {
         }
     }
 
-    /// A clicked link or GET form: already absolute, so it skips the typed-entry rules. Only
+    /// A clicked link or GET form (D93): already absolute, so it skips the typed-entry rules. Only
     /// http(s) and (from a file page) file load; any other scheme is refused with no request.
     /// `download` is whether this navigation is the user's own (S11); the caller knows, because the
     /// request that produced it carries the mark the page's script set when it asked to navigate
     /// ([`crate::interact::NavRequest::download`]).
-    pub fn go(&mut self, url: Url, download: Download) -> Page {
+    pub fn go_next(&mut self, url: Url, download: Download) -> Next {
         let from_file = self.current().is_some_and(|u| u.scheme() == "file");
-        self.go_from(from_file, url, download)
+        self.go_from_next(from_file, url, download)
     }
 
     /// A `<meta http-equiv="refresh">` that has come due. The page asked for it, not the user, so
     /// what it lands on may not be saved (S11/B2/D74) — the bypass was `<meta http-equiv=refresh
     /// content="0;url=/run.desktop">` writing a file with no click. Every other rule is a link's.
-    pub fn follow_refresh(&mut self, url: Url) -> Page {
-        self.go(url, Download::Refuse)
+    pub fn follow_refresh_next(&mut self, url: Url) -> Next {
+        self.go_next(url, Download::Refuse)
     }
 
-    /// A link opened in a new tab (middle or Ctrl click): the same rules as [`go`](Self::go), judged
-    /// against the page the click came from, since the new tab has no history of its own yet.
-    pub fn open_link(&self, url: Url) -> (Navigator, Page) {
+    /// A link opened in a new tab (middle or Ctrl click): the same rules as [`go_next`](Self::go_next),
+    /// judged against the page the click came from, since the new tab has no history of its own yet.
+    pub fn open_link_next(&self, url: Url) -> (Navigator, Next) {
         let from_file = self.current().is_some_and(|u| u.scheme() == "file");
-        let mut nav = self.sibling();
-        let page = nav.go_from(from_file, url, Download::Allow);
-        (nav, page)
+        let nav = self.sibling();
+        let next = nav.go_from_next(from_file, url, Download::Allow);
+        (nav, next)
     }
 
     /// "Continue anyway" on a certificate page (D81): accept that host's certificate for the rest of
     /// the run and load the address again as an ordinary navigation — the user's own, clicked on that
     /// page, so it may download like any other (D74). The certificate page itself is not a history
     /// entry (`failed`), so this is what puts the site in history — once, now that it loads.
-    pub fn certificate_continue(&mut self, page: &CertPage) -> Page {
+    pub fn certificate_continue_next(&mut self, page: &CertPage) -> Next {
         meow_net::accept_certificate(&page.host);
         match Url::parse(&page.url) {
-            Ok(url) => self.go(url, Download::Allow),
-            Err(_) => error_page(
+            Ok(url) => self.go_next(url, Download::Allow),
+            Err(_) => Next::Page(error_page(
                 &page.url,
                 &LoadError::BadUrl {
                     input: page.url.clone(),
                 },
-            ),
+            )),
         }
     }
 
-    fn go_from(&mut self, from_file: bool, url: Url, download: Download) -> Page {
+    fn go_from_next(&self, from_file: bool, url: Url, download: Download) -> Next {
         let refusal = match url.scheme() {
             "http" | "https" => None,
             "file" if from_file => None,
@@ -307,74 +391,187 @@ impl Navigator {
             s => Some(format!("unsupported link scheme {s}")),
         };
         if let Some(msg) = refusal {
-            return error_page(
+            return Next::Page(error_page(
                 url.as_str(),
                 &LoadError::Refused {
                     url: url.to_string(),
                     reason: msg,
                 },
-            );
+            ));
         }
-        let page = load(&url, &self.downloads, download);
-        self.push_loaded(url, &page);
-        page
+        Next::Load(self.get(url, download, Step::Push))
     }
 
-    /// A form POST: `body` is already encoded by the caller (see `interact::encode_form`), `doc_url`
-    /// is the page the form was submitted from, and the response becomes the page. Only http(s) can
-    /// answer a POST; any other action is refused with a message and no request. The submitting
-    /// document is what decides whether the POST is cross-site, and so whether it carries cookies at
-    /// all (S4) — a form on a hostile page must not make the target's site hand over its session.
-    pub fn submit(&mut self, doc_url: &str, url: Url, content_type: &str, body: &[u8]) -> Page {
+    /// A form POST (D93): `body` is already encoded by the caller (see `interact::encode_form`),
+    /// `doc_url` is the page the form was submitted from, and the response becomes the page. Only
+    /// http(s) can answer a POST; any other action is refused with a message and no request. The
+    /// submitting document is what decides whether the POST is cross-site, and so whether it carries
+    /// cookies at all (S4) — a form on a hostile page must not make the target's site hand over its
+    /// session.
+    pub fn submit_next(&self, doc_url: &str, url: Url, content_type: &str, body: &[u8]) -> Next {
         if !matches!(url.scheme(), "http" | "https") {
             let scheme = url.scheme();
-            return error_page(
+            return Next::Page(error_page(
                 url.as_str(),
                 &LoadError::Refused {
                     url: url.to_string(),
                     reason: format!("a form cannot be posted to a {scheme} URL"),
                 },
-            );
+            ));
         }
-        let page = post_http(doc_url, &url, content_type, body);
-        self.push_posted(url, &page);
-        page
+        Next::Load(Load {
+            job: Job::Post {
+                doc_url: doc_url.to_owned(),
+                url,
+                content_type: content_type.to_owned(),
+                body: body.to_vec(),
+            },
+            step: Step::Post,
+        })
     }
 
-    /// `None` at the start of history. A failed load still moves, so Back from an error page works.
-    /// A POST result is not re-sent: see [`landed`](Self::landed).
-    pub fn back(&mut self) -> Option<Page> {
-        self.history.back()?;
-        self.landed()
+    /// `None` at the start of history (D93). The entry is peeked, not moved: the position changes
+    /// when the page lands, so a load stopped with Esc leaves history where it was. A POST entry
+    /// needs no request, so it moves and returns its notice page here.
+    pub fn back_next(&mut self) -> Option<Next> {
+        let (url, reached) = self
+            .history
+            .peek(-1)
+            .map(|(url, reached)| (url.clone(), reached))?;
+        Some(match reached {
+            Reached::Post => {
+                self.history.back();
+                Next::Page(resubmit_page(url.as_str()))
+            }
+            Reached::Get => Next::Load(self.get(url, Download::Allow, Step::Back)),
+        })
     }
 
-    pub fn forward(&mut self) -> Option<Page> {
-        self.history.forward()?;
-        self.landed()
+    pub fn forward_next(&mut self) -> Option<Next> {
+        let (url, reached) = self
+            .history
+            .peek(1)
+            .map(|(url, reached)| (url.clone(), reached))?;
+        Some(match reached {
+            Reached::Post => {
+                self.history.forward();
+                Next::Page(resubmit_page(url.as_str()))
+            }
+            Reached::Get => Next::Load(self.get(url, Download::Allow, Step::Forward)),
+        })
     }
 
-    pub fn reload(&self) -> Option<Page> {
-        self.history.reload()?;
-        self.landed()
-    }
-
-    /// The page a history move lands on: a GET entry is loaded again, a POST entry shows the
-    /// form-submit notice because its bytes are not requested a second time.
-    fn landed(&self) -> Option<Page> {
-        let url = self.history.current()?.clone();
+    pub fn reload_next(&self) -> Option<Next> {
+        let url = self.history.reload()?.clone();
         Some(match self.history.reached() {
-            Reached::Post => resubmit_page(url.as_str()),
-            Reached::Get => load(&url, &self.downloads, Download::Allow),
+            Reached::Post => Next::Page(resubmit_page(url.as_str())),
+            Reached::Get => Next::Load(self.get(url, Download::Allow, Step::None)),
         })
     }
 
     /// Alt+Home: load the page the window opened with again, as a new history entry. `None` when the
     /// start target was not parseable at open time (so nothing was recorded).
-    pub fn home(&mut self) -> Option<Page> {
+    pub fn home_next(&mut self) -> Option<Next> {
         let url = self.home.clone()?;
-        let page = load(&url, &self.downloads, Download::Allow);
-        self.push_loaded(url, &page);
-        Some(page)
+        Some(Next::Load(self.get(url, Download::Allow, Step::Push)))
+    }
+
+    /// A GET job for `url`, to be taken off the UI thread by the shell (D93).
+    fn get(&self, url: Url, download: Download, step: Step) -> Load {
+        Load {
+            job: Job::Get {
+                url,
+                downloads: self.downloads.clone(),
+                download,
+            },
+            step,
+        }
+    }
+
+    /// Apply a load that finished off the UI thread (D93): record or move as its kind says, then hand
+    /// the page back to be shown. A failed or downloaded page records nothing, as before.
+    pub fn land(&mut self, done: Completed) -> Page {
+        match done.step {
+            Step::Push => self.push_loaded(done.requested, &done.page),
+            Step::Post => self.push_posted(done.requested, &done.page),
+            Step::Back => {
+                self.history.back();
+            }
+            Step::Forward => {
+                self.history.forward();
+            }
+            Step::None => {}
+        }
+        done.page
+    }
+
+    /// The synchronous form of a [`Next`] (the tests, and any caller with no event loop): a request
+    /// runs on this thread.
+    fn finish(&mut self, next: Next) -> Page {
+        match next {
+            Next::Page(page) => page,
+            Next::Load(load) => {
+                let done = load.run();
+                self.land(done)
+            }
+        }
+    }
+
+    // --- The synchronous API: a thin wrapper over the above. `main.rs` uses the `*_next` forms so a
+    // load can run on a worker (D93); the tests drive these. ---
+    pub fn enter(&mut self, input: &str) -> Page {
+        let next = self.enter_next(input);
+        self.finish(next)
+    }
+
+    pub fn go(&mut self, url: Url, download: Download) -> Page {
+        let next = self.go_next(url, download);
+        self.finish(next)
+    }
+
+    pub fn follow_refresh(&mut self, url: Url) -> Page {
+        let next = self.follow_refresh_next(url);
+        self.finish(next)
+    }
+
+    pub fn open_link(&self, url: Url) -> (Navigator, Page) {
+        let (mut nav, next) = self.open_link_next(url);
+        let page = nav.finish(next);
+        (nav, page)
+    }
+
+    pub fn certificate_continue(&mut self, page: &CertPage) -> Page {
+        let next = self.certificate_continue_next(page);
+        self.finish(next)
+    }
+
+    pub fn submit(&mut self, doc_url: &str, url: Url, content_type: &str, body: &[u8]) -> Page {
+        let next = self.submit_next(doc_url, url, content_type, body);
+        self.finish(next)
+    }
+
+    pub fn back(&mut self) -> Option<Page> {
+        let next = self.back_next()?;
+        Some(self.finish(next))
+    }
+
+    pub fn forward(&mut self) -> Option<Page> {
+        let next = self.forward_next()?;
+        Some(self.finish(next))
+    }
+
+    /// Reload does not move history, so this needs no `&mut` (and no `land`).
+    pub fn reload(&self) -> Option<Page> {
+        let next = self.reload_next()?;
+        Some(match next {
+            Next::Page(page) => page,
+            Next::Load(load) => load.run().page,
+        })
+    }
+
+    pub fn home(&mut self) -> Option<Page> {
+        let next = self.home_next()?;
+        Some(self.finish(next))
     }
 }
 

@@ -24,9 +24,10 @@ use meow_shell::interact::{
     Activation, LinkNav, activate, apply_scroll, focus_step, hovered_link, page_wants_keys,
     scroll_for_key, select_all_text,
 };
+use meow_shell::loading::{self, Loading};
 use meow_shell::nav::{
-    Action, CertPage, Download, Navigator, Page, Tabs, UrlEntry, certificate_click, key_action,
-    mouse_action, status_title,
+    Action, CertPage, Download, Navigator, Next, Page, Tabs, UrlEntry, certificate_click,
+    key_action, mouse_action, status_title,
 };
 use meow_shell::page::PageDoc;
 use meow_shell::scheme;
@@ -440,6 +441,8 @@ struct Shell {
     store: Store,
     /// The open tabs' URLs, kept current so a restart or a crash reopens them (D84).
     session: Session,
+    /// A navigation fetching on its own thread (D93); the window stays responsive while it runs.
+    pending: Option<Pending>,
     /// A Ctrl/middle click opened a background tab; its button release must not reach the page.
     swallow_release: bool,
     /// Keys whose press we handled; their release must not reach the page either.
@@ -459,6 +462,14 @@ struct Shell {
     /// The next shown page is an address the user typed into the entry (T4): its history record is the
     /// one kind Enter may complete to. Consumed by the next [`Shell::show`], whatever it loads.
     typed: bool,
+}
+
+/// One navigation in flight (D93): the load's worker, and — for a Ctrl/middle-clicked link — the new
+/// tab's navigator, which is added to the window only when the page lands.
+struct Pending {
+    loading: Loading,
+    /// `None` for the window's active tab; `Some(nav)` for a tab opened in the background.
+    new_tab: Option<Navigator>,
 }
 
 impl Shell {
@@ -484,6 +495,7 @@ impl Shell {
             links,
             store: Store::new(),
             session: Session::new(),
+            pending: None,
             swallow_release: false,
             held_ours: Default::default(),
             titled: false,
@@ -498,6 +510,8 @@ impl Shell {
     /// Swap the window's document for `page` and show its URL in the title. Successful web pages
     /// are visits; the two generated internal pages are not.
     fn show(&mut self, window_id: WindowId, page: Page) {
+        // A page that is shown supersedes any request still in flight (D93).
+        self.stop_pending();
         let doc = self.make_doc(&page);
         let label = page_label(&doc, &page.url);
         // T4: only an address the user typed is recorded as such; everything else — a link, a script,
@@ -583,6 +597,96 @@ impl Shell {
         }
     }
 
+    /// Show a page that needed no network, or start a GET/POST on its own thread (D93).
+    fn apply_next(&mut self, window_id: WindowId, next: Next) {
+        match next {
+            Next::Page(page) => self.show(window_id, page),
+            Next::Load(load) => self.start_load(window_id, load, None),
+        }
+    }
+
+    /// Start `load` on a worker so the event loop keeps painting; the title says what is loading. Any
+    /// earlier request is abandoned first: only one navigation is in flight per window.
+    fn start_load(
+        &mut self,
+        window_id: WindowId,
+        load: meow_shell::nav::Load,
+        new_tab: Option<Navigator>,
+    ) {
+        self.stop_pending();
+        let proxy = self.proxy.clone();
+        let Some(pending) = Loading::start(load, move || proxy.wake_up()) else {
+            eprintln!("meow-shell: cannot start the load thread");
+            return;
+        };
+        // A background tab's load does not replace the active tab's title.
+        if new_tab.is_none() {
+            self.set_title(window_id, &loading::title(pending.url()));
+        }
+        self.pending = Some(Pending {
+            loading: pending,
+            new_tab,
+        });
+    }
+
+    /// Collect a finished load: record and show it, or add the background tab it was opening. A load
+    /// that has not answered yet is left alone.
+    fn poll_load(&mut self) {
+        let Some(done) = self
+            .pending
+            .as_ref()
+            .and_then(|pending| pending.loading.poll())
+        else {
+            return;
+        };
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        let Some(window_id) = self.inner.windows.keys().next().copied() else {
+            return;
+        };
+        match pending.new_tab {
+            Some(mut nav) => {
+                let page = nav.land(done);
+                let doc = self.make_doc(&page);
+                let label = page_label(&doc, &page.url);
+                self.tabs.open(nav, Box::new(doc), label);
+                self.report_tabs();
+                self.session.save(&self.tabs.restore_urls());
+                self.refresh_title(window_id);
+            }
+            None => {
+                let page = self.tabs.tab_mut().nav.land(done);
+                self.show(window_id, page);
+            }
+        }
+    }
+
+    /// Abandon the request in flight, if any (Esc, a tab change, or a page that supersedes it).
+    fn stop_pending(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            pending.loading.stop();
+        }
+    }
+
+    /// Esc: stop the load and put the active tab's own title back; the page on screen stays.
+    fn stop_load(&mut self, window_id: WindowId) {
+        self.stop_pending();
+        self.refresh_title(window_id);
+    }
+
+    /// A tab change or close takes the active tab's pending navigation with it: landing it in the new
+    /// active tab would show one tab's page in another.
+    fn cancel_current_load(&mut self, window_id: WindowId) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.new_tab.is_none())
+        {
+            self.stop_load(window_id);
+        }
+    }
+
     /// Ctrl+F prompt, or the search status while find mode stays open after Enter.
     fn find_title(&self) -> String {
         if let Some(status) = &self.find_status {
@@ -633,20 +737,28 @@ impl Shell {
         self.find_status = Some(status);
     }
 
-    /// Load `url` into a new tab behind the active one.
-    fn open_background(&mut self, url: Url) {
-        let (nav, page) = self.tabs.tab().nav.open_link(url);
-        let doc = self.make_doc(&page);
-        let label = page_label(&doc, &page.url);
-        self.tabs.open(nav, Box::new(doc), label);
-        self.report_tabs();
-        // A background tab changes the saved session even though the active tab (and its title) did
-        // not, so `refresh_title` is not reached here (D84).
-        self.session.save(&self.tabs.restore_urls());
+    /// Load `url` into a new tab behind the active one (D93: the fetch runs off the UI thread, and the
+    /// tab is added when its page lands).
+    fn open_background(&mut self, window_id: WindowId, url: Url) {
+        let (nav, next) = self.tabs.tab().nav.open_link_next(url);
+        match next {
+            Next::Page(page) => {
+                let doc = self.make_doc(&page);
+                let label = page_label(&doc, &page.url);
+                self.tabs.open(nav, Box::new(doc), label);
+                self.report_tabs();
+                // A background tab changes the saved session even though the active tab (and its
+                // title) did not, so `refresh_title` is not reached here (D84).
+                self.session.save(&self.tabs.restore_urls());
+            }
+            Next::Load(load) => self.start_load(window_id, load, Some(nav)),
+        }
     }
 
     /// Show tab `i`: its document goes into the view, the one it replaces is kept for its tab.
     fn switch_tab(&mut self, window_id: WindowId, i: usize) {
+        // The old tab's pending navigation belongs to the old tab (D93).
+        self.cancel_current_load(window_id);
         let switched = {
             let windows = &mut self.inner.windows;
             self.tabs.switch(i, |new| swap_doc(windows, window_id, new))
@@ -680,6 +792,16 @@ impl Shell {
         let PhysicalKey::Code(code) = key else {
             return self.editing.is_some() || self.finding.is_some();
         };
+        // D93: Esc on a slow load abandons it and keeps the page on screen. While the address bar or
+        // find is open, Esc still cancels that entry, so this comes after those checks.
+        if code == KeyCode::Escape
+            && self.editing.is_none()
+            && self.finding.is_none()
+            && self.pending.is_some()
+        {
+            self.stop_load(window_id);
+            return true;
+        }
         let action = key_action(
             self.editing.is_some() || self.finding.is_some(),
             self.mods.control_key(),
@@ -688,7 +810,7 @@ impl Shell {
             code,
             text,
         );
-        let page = match action {
+        let next = match action {
             Action::NewTab => {
                 let nav = self.tabs.tab().nav.sibling();
                 let start = Page {
@@ -710,6 +832,8 @@ impl Shell {
                 return true;
             }
             Action::CloseTab => {
+                // Closing the active tab abandons its pending navigation (D93).
+                self.cancel_current_load(window_id);
                 let windows = &mut self.inner.windows;
                 if self.tabs.close(|new| swap_doc(windows, window_id, new)) {
                     self.refresh = None;
@@ -848,14 +972,14 @@ impl Shell {
                 } else {
                     (HISTORY_URL, self.store.history_page())
                 };
-                Some(Page {
+                Some(Next::Page(Page {
                     target: url.into(),
                     url: url.into(),
                     html,
                     failed: false,
                     downloaded: false,
                     certificate: None,
-                })
+                }))
             }
             Action::Type(t) => {
                 if self.finding.is_some() {
@@ -898,10 +1022,12 @@ impl Shell {
                 None
             }
             Action::Submit => {
+                // Both sides: the entry's completion (T4) travels on the async navigation this branch
+                // added, and the address the user typed is marked so its record may complete later.
                 let input = self.editing.take().map(|e| e.accept()).unwrap_or_default();
                 // T4: this is the user's own address, so its record may complete for Enter later.
                 self.typed = true;
-                Some(self.tabs.tab_mut().nav.enter(&input))
+                Some(self.tabs.tab_mut().nav.enter_next(&input))
             }
             Action::AcceptHint => {
                 // T4: ↓ accepts the completion on screen; the title says so from now on.
@@ -912,15 +1038,15 @@ impl Shell {
                 }
                 None
             }
-            Action::Back => self.tabs.tab_mut().nav.back(),
-            Action::Forward => self.tabs.tab_mut().nav.forward(),
-            Action::Reload => self.tabs.tab().nav.reload(),
-            Action::Home => self.tabs.tab_mut().nav.home(),
+            Action::Back => self.tabs.tab_mut().nav.back_next(),
+            Action::Forward => self.tabs.tab_mut().nav.forward_next(),
+            Action::Reload => self.tabs.tab().nav.reload_next(),
+            Action::Home => self.tabs.tab_mut().nav.home_next(),
         };
-        if let Some(page) = page {
+        if let Some(next) = next {
             self.finding = None;
             self.find_status = None;
-            self.show(window_id, page);
+            self.apply_next(window_id, next);
         } else if self.finding.is_some() {
             self.set_title(window_id, &self.find_title());
         } else if let Some(e) = &self.editing {
@@ -1020,6 +1146,8 @@ impl ApplicationHandler for Shell {
     }
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
+        // A load that finished on its worker is applied here, on the UI thread (D93).
+        self.poll_load();
         // Navigations queued by `LinkNav`: load them here, not inside Blitz's click handler.
         // Only the last one loads; earlier ones in the same batch are dropped.
         if let Some(request) = self.links.take_last()
@@ -1030,21 +1158,23 @@ impl ApplicationHandler for Shell {
             // to the same address — is an ordinary navigation.
             let showing = self.showing_certificate();
             if let Some(control) = certificate_click(&request.url, showing.as_ref()) {
-                let page = match control {
+                let next = match control {
                     meow_nav::CertControl::Continue => match showing {
-                        Some(pending) => self.tabs.tab_mut().nav.certificate_continue(&pending),
+                        Some(pending) => {
+                            self.tabs.tab_mut().nav.certificate_continue_next(&pending)
+                        }
                         None => return self.inner.proxy_wake_up(event_loop),
                     },
                     // Nothing to go back to leaves the certificate page where it is.
-                    meow_nav::CertControl::Back => match self.tabs.tab_mut().nav.back() {
-                        Some(page) => page,
+                    meow_nav::CertControl::Back => match self.tabs.tab_mut().nav.back_next() {
+                        Some(next) => next,
                         None => return self.inner.proxy_wake_up(event_loop),
                     },
                 };
-                self.show(window_id, page);
+                self.apply_next(window_id, next);
                 return self.inner.proxy_wake_up(event_loop);
             }
-            let page = match request.post {
+            let next = match request.post {
                 // A form POST: the body was encoded when the submit was queued.
                 Some((content_type, body)) => {
                     // The page the form was submitted from decides whether this POST is cross-site
@@ -1057,13 +1187,17 @@ impl ApplicationHandler for Shell {
                         .map(ToString::to_string)
                         .unwrap_or_default();
                     self.tabs
-                        .tab_mut()
+                        .tab()
                         .nav
-                        .submit(&doc_url, request.url, &content_type, &body)
+                        .submit_next(&doc_url, request.url, &content_type, &body)
                 }
-                None => self.tabs.tab_mut().nav.go(request.url, request.download),
+                None => self
+                    .tabs
+                    .tab_mut()
+                    .nav
+                    .go_next(request.url, request.download),
             };
-            self.show(window_id, page);
+            self.apply_next(window_id, next);
         }
         self.inner.proxy_wake_up(event_loop);
     }
@@ -1103,13 +1237,13 @@ impl ApplicationHandler for Shell {
                 button: ButtonSource::Mouse(button),
                 ..
             } if *state == ElementState::Pressed && mouse_action(*button).is_some() => {
-                let page = match mouse_action(*button) {
-                    Some(Action::Back) => self.tabs.tab_mut().nav.back(),
-                    Some(Action::Forward) => self.tabs.tab_mut().nav.forward(),
+                let next = match mouse_action(*button) {
+                    Some(Action::Back) => self.tabs.tab_mut().nav.back_next(),
+                    Some(Action::Forward) => self.tabs.tab_mut().nav.forward_next(),
                     _ => None,
                 };
-                if let Some(page) = page {
-                    self.show(window_id, page);
+                if let Some(next) = next {
+                    self.apply_next(window_id, next);
                     return;
                 }
             }
@@ -1130,7 +1264,7 @@ impl ApplicationHandler for Shell {
                     .get(&window_id)
                     .and_then(|v| hovered_link(&v.doc.inner()))
                 {
-                    self.open_background(url);
+                    self.open_background(window_id, url);
                     self.swallow_release = true;
                     self.refresh_title(window_id);
                     return;
@@ -1166,6 +1300,8 @@ impl ApplicationHandler for Shell {
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.inner.about_to_wait(event_loop);
+        // A finished load may have woken us without a user event of its own (D93); collect it here too.
+        self.poll_load();
 
         // A meta refresh that has come due: the page's navigation, not the user's, so it goes through
         // the navigator's refresh path and may not save what it lands on (S11/B2).
@@ -1174,8 +1310,8 @@ impl ApplicationHandler for Shell {
             && let Some((_, url)) = self.refresh.take()
             && let Some(window_id) = self.inner.windows.keys().next().copied()
         {
-            let page = self.tabs.tab_mut().nav.follow_refresh(url);
-            self.show(window_id, page);
+            let next = self.tabs.tab_mut().nav.follow_refresh_next(url);
+            self.apply_next(window_id, next);
         }
 
         // D27: run the active page's due timers, then sleep until the next one (never a busy loop).
