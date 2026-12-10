@@ -106,6 +106,20 @@ PY
 }
 echo "TEST ok $counts"
 
+# M7/D28: the harness also runs as a cargo test (so its result folds into `tests=`). Cargo captures a
+# passing test's stdout, so run the binary as its own step to surface the count (or the SKIP line).
+if [[ ${#CARGO_ARGS[@]} -eq 1 && ${CARGO_ARGS[0]} == --workspace ]]; then
+  if ! cargo run -q -p meow-conformance >"$TMP/conformance.log" 2>&1; then
+    step_fail CONFORMANCE "cargo run -q -p meow-conformance" "$TMP/conformance.log"
+  fi
+  grep -E '^(CONFORMANCE ok html5lib=|SKIP CONFORMANCE)' "$TMP/conformance.log" || {
+    echo "CONFORMANCE fail"
+    echo "command: cargo run -q -p meow-conformance"
+    cat "$TMP/conformance.log" || true
+    exit 1
+  }
+fi
+
 perf=skipped
 if [ "$PERF" = 1 ]; then
   # No load guard: peak_kib is the only judged metric (R10) and it holds within +/-2% under load, so

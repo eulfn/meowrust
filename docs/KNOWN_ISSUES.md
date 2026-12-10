@@ -157,3 +157,13 @@
   `BaseDocument::new` (system font scan) per load. A script, handler or timer callback that never returns is cut at
   2 s each, but the UI thread is blocked until then (everything runs synchronously on the event loop).
   | minor | M6 | open
+- The M7 conformance runner (D28) measures the **tree**, not parse errors or quirks mode. Blitz ignores doctypes
+  (`append_doctype_to_document` is a no-op), maps processing instructions to empty comments, parses with
+  `scripting_enabled: false`, and does not expose quirks mode in the DOM, so all 694 doctype cases, 84 PI cases, the
+  scripted cases and several foster-parenting cases are listed in `crates/meow-conformance/expected-failures.txt`
+  with their reason. 816/1973 are expected failures; 1157/1973 pass and the step fails only on a change in either
+  direction. Fragment cases use `innerHTML` on a synthetic context element rather than html5ever's native fragment
+  parser, and one case with invalid UTF-8 in the `.dat` file differs by a U+FFFD. | minor | M7 conformance | open
+- The conformance `.dat` files live in the gitignored `ref/wpt` clone (pinned at `0f9391c`); a checkout without it
+  skips the suite with a visible `SKIP` line rather than failing the gate. Set `MEOW_HTML5LIB_DIR` to run it from a
+  different location. | minor | M7 conformance | fixed by SKIP path, data not vendored into git
