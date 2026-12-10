@@ -1,7 +1,12 @@
 //! Window-free navigation controller: entry -> load -> history, over file:// fixtures.
 
+use std::net::TcpListener;
 use std::path::PathBuf;
+use std::thread;
 
+use meow_nav::Url;
+use meow_shell::build_document;
+use meow_shell::interact::link_at;
 use meow_shell::nav::{Action, Navigator, key_action};
 use winit::keyboard::KeyCode;
 
@@ -164,4 +169,58 @@ fn a_link_opened_in_a_new_tab_follows_the_same_rules_as_a_click() {
     let web = Navigator::new(dir());
     let (_, page) = web.open_link(url("nav_b.html").parse().unwrap());
     assert!(page.html.contains("cannot open a local file"));
+}
+
+/// `/a` redirects to `/dir/b.html`, which carries a relative link. Answers both requests.
+fn serve_redirect() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let base = format!("http://{}/", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        use std::io::{Read, Write};
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            let response = if String::from_utf8_lossy(&request).starts_with("GET /a ") {
+                "HTTP/1.1 302 Found\r\nLocation: /dir/b.html\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+            } else {
+                let body = r#"<html><head><title>b</title></head><body><a id="rel" href="c.html">c</a></body></html>"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    base
+}
+
+#[test]
+fn a_redirected_page_bases_links_history_and_its_url_on_the_final_url() {
+    let base = serve_redirect();
+    let requested = Url::parse(&format!("{base}a")).unwrap();
+    let final_url = format!("{base}dir/b.html");
+    let mut nav = Navigator::new(".".into());
+
+    let page = nav.go(requested.clone());
+    assert!(!page.failed, "{}", page.html);
+    assert!(page.html.contains("c.html"));
+    assert_eq!(page.url, final_url, "the title-bar URL is the final URL");
+    assert_eq!(
+        nav.current().unwrap().as_str(),
+        final_url,
+        "history stores it"
+    );
+
+    // `build_page` builds the document base from `page.target`: a relative link must resolve under
+    // /dir/, not under / (where the redirect was requested).
+    let doc = build_document(&page.html, &page.target, None);
+    let id = doc.query_selector("#rel").unwrap().unwrap();
+    assert_eq!(
+        link_at(&doc, id).unwrap().as_str(),
+        format!("{base}dir/c.html")
+    );
 }
