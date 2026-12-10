@@ -121,16 +121,52 @@ pub fn fetch_with_limit(url: &str, limit: usize) -> Result<Vec<u8>, NetError> {
 }
 
 fn get(agent: &ureq::Agent, url: &str, limit: usize) -> Result<Loaded, NetError> {
-    get_final(agent, url, limit).map(|(loaded, _)| loaded)
+    send(agent, url, limit, None).map(|(loaded, _)| loaded)
+}
+
+/// POSTs `body` (declared as `content_type`) to `url` and returns the response with the URL it came
+/// from after redirects. Same agent, timeouts, status handling, response cap ([`MAX_BODY_BYTES`]) and
+/// error naming as [`load`]; a request body over the same cap is refused before anything is sent.
+/// Form submission (M5) uses this; sub-resources stay GET-only.
+pub fn post(url: &str, content_type: &str, body: &[u8]) -> Result<(Loaded, String), NetError> {
+    post_with_limit(url, content_type, body, MAX_BODY_BYTES)
+}
+
+/// Like [`post`] with the cap set to `limit` bytes for both bodies, so a test can prove it without
+/// 32 MiB. Production always uses [`post`].
+pub fn post_with_limit(
+    url: &str,
+    content_type: &str,
+    body: &[u8],
+    limit: usize,
+) -> Result<(Loaded, String), NetError> {
+    if body.len() > limit {
+        return Err(NetError::BodyTooLarge {
+            url: url.to_owned(),
+            limit,
+        });
+    }
+    send(agent(), url, limit, Some((content_type, body)))
 }
 
 /// Like [`get`], also returning the URL the body came from after redirects.
 fn get_final(agent: &ureq::Agent, url: &str, limit: usize) -> Result<(Loaded, String), NetError> {
+    send(agent, url, limit, None)
+}
+
+/// One request: a GET, or a POST when `post` is `(content type, body)`.
+fn send(
+    agent: &ureq::Agent,
+    url: &str,
+    limit: usize,
+    post: Option<(&str, &[u8])>,
+) -> Result<(Loaded, String), NetError> {
     use ureq::ResponseExt;
-    let resp = agent
-        .get(url)
-        .call()
-        .map_err(|err| transport_error(url, err))?;
+    let resp = match post {
+        None => agent.get(url).call(),
+        Some((content_type, body)) => agent.post(url).content_type(content_type).send(body),
+    }
+    .map_err(|err| transport_error(url, err))?;
 
     // ureq already errors on 4xx/5xx by default; this keeps R4 true if that config ever changes.
     let status = resp.status();
