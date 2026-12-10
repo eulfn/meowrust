@@ -132,3 +132,10 @@
   navigates in place; a POST (or any form) reaching the navigation provider is logged to stderr and dropped until M5.
   Keyboard scrolling yields only to a focused text field; wheel scrolling is blitz-shell's. A link click loads on the UI
   thread like the address bar does. | minor | M4 | open
+- **M5 (tabs, forms): POST forms are logged and dropped; GET forms only work on http(s) pages.** `meow-net` is GET-only
+  and another developer is adding POST there, after which `LinkNav::navigate_to` can send `options.document_resource`.
+  blitz-dom 0.3.0-beta.7 submits a GET form only when the action resolves to http, https, data or mailto, so a form on a
+  `file://` page does nothing; blitz-dom also leaves the submit button's own `name=value` out of the query. Tabs: no visible
+  tab strip (title only), background tabs load on the UI thread, and a closed tab's document is simply dropped. The
+  Ctrl/middle-click and tab swap paths run only in a real window and are not covered headless. | minor | M5 lane A |
+  open

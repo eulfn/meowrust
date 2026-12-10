@@ -12,12 +12,13 @@ use std::sync::mpsc::Receiver;
 use std::task::{Context, Poll, Wake, Waker};
 
 use anyrender_vello::{VelloWindowRenderer, wgpu};
+use blitz_dom::Document;
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
-use meow_shell::interact::{LinkNav, apply_scroll, page_wants_keys, scroll_for_key};
-use meow_shell::nav::{Action, Navigator, Page, UrlEntry, key_action};
-use meow_shell::{EarlyRedraw, build_document};
+use meow_shell::interact::{LinkNav, apply_scroll, hovered_link, page_wants_keys, scroll_for_key};
+use meow_shell::nav::{Action, Navigator, Page, Tabs, UrlEntry, key_action};
+use meow_shell::{BLANK_PAGE, EarlyRedraw, build_document, page_label};
 use winit::application::ApplicationHandler;
-use winit::event::{StartCause, WindowEvent};
+use winit::event::{ButtonSource, ElementState, MouseButton, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::WindowId;
@@ -103,14 +104,8 @@ fn main() -> ExitCode {
     doc.set_navigation_provider(Arc::new(links.clone()));
     let mut navigator = Navigator::new(std::env::current_dir().unwrap_or_default());
     navigator.start(&target);
-    let mut application = Shell::new(
-        proxy,
-        receiver,
-        frames,
-        Arc::clone(&rendered),
-        navigator,
-        links,
-    );
+    let tabs = Tabs::new(navigator, page_label(&doc, &target));
+    let mut application = Shell::new(proxy, receiver, frames, Arc::clone(&rendered), tabs, links);
     application.add_window(WindowConfig::new(Box::new(doc), VelloWindowRenderer::new()));
 
     if let Err(error) = event_loop.run_app(Box::new(application)) {
@@ -227,11 +222,16 @@ struct Shell {
     frames: Arc<AtomicUsize>,
     target: Option<u32>,
     proxy: BlitzShellProxy,
-    nav: Navigator,
+    tabs: Tabs<Box<dyn Document>>,
     /// The address being typed (Ctrl+L), shown in the window title; `None` when not editing.
     editing: Option<UrlEntry>,
     mods: ModifiersState,
     links: LinkNav,
+    /// A Ctrl/middle click opened a background tab; its button release must not reach the page.
+    swallow_release: bool,
+    titled: bool,
+    /// Ctrl+W on the last tab: `window_event` closes the window.
+    quit: bool,
 }
 
 impl Shell {
@@ -240,7 +240,7 @@ impl Shell {
         receiver: Receiver<BlitzShellEvent>,
         target: Option<u32>,
         frames: Arc<AtomicUsize>,
-        nav: Navigator,
+        tabs: Tabs<Box<dyn Document>>,
         links: LinkNav,
     ) -> Self {
         Self {
@@ -248,23 +248,51 @@ impl Shell {
             frames,
             target,
             proxy,
-            nav,
+            tabs,
             editing: None,
             mods: ModifiersState::empty(),
             links,
+            swallow_release: false,
+            titled: false,
+            quit: false,
         }
     }
 
     /// Swap the window's document for `page` and show its URL in the title.
     fn show(&mut self, window_id: WindowId, page: Page) {
+        let doc = self.make_doc(&page);
+        self.tabs.tab_mut().label = page_label(&doc, &page.url);
+        if let Some(view) = self.inner.windows.get_mut(&window_id) {
+            view.replace_document(Box::new(doc), false);
+        }
+        self.refresh_title(window_id);
+    }
+
+    fn make_doc(&self, page: &Page) -> blitz_html::HtmlDocument {
         let early = EarlyRedraw::new(self.proxy.clone());
         let mut doc = build_document(&page.html, &page.target, Some(early.clone()));
         doc.set_navigation_provider(Arc::new(self.links.clone()));
         early.bind(doc.id());
-        if let Some(view) = self.inner.windows.get_mut(&window_id) {
-            view.replace_document(Box::new(doc), false);
-        }
-        self.set_title(window_id, &format!("{} - meow", page.url));
+        doc
+    }
+
+    fn refresh_title(&self, window_id: WindowId) {
+        self.set_title(window_id, &self.tabs.title());
+    }
+
+    /// Load `url` into a new tab behind the active one.
+    fn open_background(&mut self, url: &str) {
+        let mut nav = self.tabs.tab().nav.sibling();
+        let page = nav.enter(url);
+        let doc = self.make_doc(&page);
+        let label = page_label(&doc, &page.url);
+        self.tabs.open(nav, Box::new(doc), label);
+    }
+
+    /// Show tab `i`: its document goes into the view, the one it replaces is kept for its tab.
+    fn switch_tab(&mut self, window_id: WindowId, i: usize) {
+        let windows = &mut self.inner.windows;
+        self.tabs.switch(i, |new| swap_doc(windows, window_id, new));
     }
 
     fn set_title(&self, window_id: WindowId, title: &str) {
@@ -282,15 +310,54 @@ impl Shell {
             self.editing.is_some(),
             self.mods.control_key(),
             self.mods.alt_key(),
+            self.mods.shift_key(),
             code,
             text,
         );
         let page = match action {
+            Action::NewTab => {
+                let nav = self.tabs.tab().nav.sibling();
+                let blank = Page {
+                    target: String::new(),
+                    url: "New tab".into(),
+                    html: BLANK_PAGE.into(),
+                    failed: false,
+                };
+                let doc = self.make_doc(&blank);
+                let i = self.tabs.open(nav, Box::new(doc), "New tab".into());
+                self.switch_tab(window_id, i);
+                let entry = UrlEntry::seed(String::new());
+                self.set_title(window_id, &entry.title());
+                self.editing = Some(entry);
+                return true;
+            }
+            Action::CloseTab => {
+                let windows = &mut self.inner.windows;
+                if self.tabs.close(|new| swap_doc(windows, window_id, new)) {
+                    self.refresh_title(window_id);
+                } else {
+                    self.quit = true;
+                }
+                return true;
+            }
+            Action::NextTab | Action::PrevTab | Action::GotoTab(_) => {
+                let i = match action {
+                    Action::NextTab => self.tabs.next(),
+                    Action::PrevTab => self.tabs.prev(),
+                    Action::GotoTab(n) => n,
+                    _ => unreachable!(),
+                };
+                self.switch_tab(window_id, i);
+                self.refresh_title(window_id);
+                return true;
+            }
             Action::Pass => return self.scroll_key(window_id, code),
             Action::Swallow => None,
             Action::Focus => {
                 self.editing = Some(UrlEntry::seed(
-                    self.nav
+                    self.tabs
+                        .tab()
+                        .nav
                         .current()
                         .map(|u| u.to_string())
                         .unwrap_or_default(),
@@ -321,23 +388,16 @@ impl Shell {
             }
             Action::Submit => {
                 let input = self.editing.take().map(|e| e.text).unwrap_or_default();
-                Some(self.nav.enter(&input))
+                Some(self.tabs.tab_mut().nav.enter(&input))
             }
-            Action::Back => self.nav.back(),
-            Action::Forward => self.nav.forward(),
-            Action::Reload => self.nav.reload(),
+            Action::Back => self.tabs.tab_mut().nav.back(),
+            Action::Forward => self.tabs.tab_mut().nav.forward(),
+            Action::Reload => self.tabs.tab().nav.reload(),
         };
         match (page, &self.editing) {
             (Some(page), _) => self.show(window_id, page),
             (None, Some(e)) => self.set_title(window_id, &e.title()),
-            (None, None) => {
-                let url = self
-                    .nav
-                    .current()
-                    .map(|u| u.to_string())
-                    .unwrap_or_default();
-                self.set_title(window_id, &format!("{url} - meow"));
-            }
+            (None, None) => self.refresh_title(window_id),
         }
         true
     }
@@ -399,7 +459,7 @@ impl ApplicationHandler for Shell {
         // Link clicks queued by `LinkNav`: load them here, not inside Blitz's click handler.
         for url in self.links.take() {
             if let Some(window_id) = self.inner.windows.keys().next().copied() {
-                let page = self.nav.enter(url.as_str());
+                let page = self.tabs.tab_mut().nav.enter(url.as_str());
                 self.show(window_id, page);
             }
         }
@@ -427,10 +487,42 @@ impl ApplicationHandler for Shell {
                     return;
                 }
             }
+            WindowEvent::PointerButton {
+                state,
+                button: ButtonSource::Mouse(button),
+                ..
+            } if matches!(button, MouseButton::Middle)
+                || (matches!(button, MouseButton::Left) && self.mods.control_key()) =>
+            {
+                if *state == ElementState::Released {
+                    if std::mem::take(&mut self.swallow_release) {
+                        return;
+                    }
+                } else if let Some(url) = self
+                    .inner
+                    .windows
+                    .get(&window_id)
+                    .and_then(|v| hovered_link(&v.doc.inner()))
+                {
+                    self.open_background(url.as_str());
+                    self.swallow_release = true;
+                    self.refresh_title(window_id);
+                    return;
+                }
+            }
             WindowEvent::Ime(_) if self.editing.is_some() => return,
             _ => {}
         }
         self.inner.window_event(event_loop, window_id, event);
+        if !self.titled && self.inner.windows.contains_key(&window_id) {
+            self.titled = true;
+            self.refresh_title(window_id);
+        }
+        if self.quit {
+            self.inner.windows.remove(&window_id);
+            event_loop.exit();
+            return;
+        }
 
         if redraw {
             let rendered = self.frames.fetch_add(1, Ordering::Relaxed) + 1;
@@ -457,6 +549,29 @@ impl ApplicationHandler for Shell {
             view.request_redraw();
         }
     }
+}
+
+/// Put `new` in the window's view and hand back the document it replaced. The viewport and shell
+/// provider are carried over through a throwaway document, because `View::replace_document` reads
+/// them from the document being replaced and drops it.
+fn swap_doc(
+    windows: &mut std::collections::HashMap<WindowId, blitz_shell::View<VelloWindowRenderer>>,
+    window_id: WindowId,
+    new: Box<dyn Document>,
+) -> Box<dyn Document> {
+    let Some(view) = windows.get_mut(&window_id) else {
+        return new;
+    };
+    let mut stand_in = build_document("", "", None);
+    {
+        let current = view.doc.inner();
+        let mut inner = stand_in.inner_mut();
+        inner.set_viewport(current.viewport().clone());
+        inner.set_shell_provider(current.shell_provider.clone());
+    }
+    let old = std::mem::replace(&mut view.doc, Box::new(stand_in));
+    view.replace_document(new, false);
+    old
 }
 
 #[cfg(test)]

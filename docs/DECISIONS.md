@@ -429,3 +429,22 @@ custom queue was the smaller route. The provider is installed with `set_navigati
 Keys: arrows 40px, PageUp/PageDown/Space about 0.9 viewport, Home/End, taken after D20's keys and only with no
 Ctrl/Alt/Meta and no focused text field (`get_focussed_node_id` is the body or an anchor otherwise).
 Date: 2026-12-10.
+
+## D24: tabs are Navigators whose documents are swapped in and out of the one View (M5)
+
+Why: D20 (one Document per View, one View per window) rules out several views, so each tab is `nav::Tab { nav: Navigator,
+doc: Option<Box<dyn Document>>, label }` in `nav::Tabs` (window-free, generic over the document type so tests need no window).
+The active tab's document is the one in the `View` (`doc` is `None`); switching `take`s the target tab's document and puts it in
+the view, the replaced document is stored in the tab being left, so nothing reloads and each document keeps its own scroll
+position and focus. `View::replace_document` drops the document it replaces, so `main.rs::swap_doc` first moves the old
+one out (`mem::replace`) and leaves a throwaway document carrying the viewport and shell provider for it to copy.
+Closing the active tab shows its neighbour (same index, or the new last); closing the last tab quits. Keys (D20 rules,
+not while a URL is being typed): Ctrl+T new tab (blank page, then URL entry), Ctrl+W, Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+1..9.
+Middle-click, or Ctrl+click, on a link loads it into a new background tab (appended; the press is swallowed, found by
+walking up from the hovered node to an `<a href>`, and so is the matching release). Title: `[2/3] <page title or URL> - meow`.
+Text fields need no shell code: blitz-dom focuses an `<input>`/`<textarea>` on click and edits it itself (typing,
+Backspace, arrows, Enter); D23's `page_wants_keys` already keeps our scroll keys off a focused field and no single-letter
+key is ours. GET forms: blitz-dom builds `action?name=value` and calls the `NavigationProvider`, so `LinkNav` queues it like a
+link. Gaps: tab navigators share the one `LinkNav` queue (only the active document gets events, so a click is always
+the active tab's); background tabs load synchronously; no visible tab strip.
+Date: 2026-12-10.

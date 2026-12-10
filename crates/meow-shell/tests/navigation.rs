@@ -76,7 +76,7 @@ fn an_entry_after_back_drops_forward() {
 
 #[test]
 fn keys_map_to_actions() {
-    let k = |editing, ctrl, alt, key, text| key_action(editing, ctrl, alt, key, text);
+    let k = |editing, ctrl, alt, key, text| key_action(editing, ctrl, alt, false, key, text);
     assert_eq!(k(false, true, false, KeyCode::KeyL, None), Action::Focus);
     assert_eq!(k(false, true, false, KeyCode::KeyR, None), Action::Reload);
     assert_eq!(k(false, false, false, KeyCode::F5, None), Action::Reload);
@@ -140,7 +140,7 @@ fn url_entry_selection_semantics() {
     e.type_str("z");
     assert_eq!(e.text, "z");
     assert_eq!(
-        key_action(true, true, false, KeyCode::KeyA, Some("a")),
+        key_action(true, true, false, false, KeyCode::KeyA, Some("a")),
         Action::SelectAll
     );
 }
