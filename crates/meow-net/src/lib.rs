@@ -1,10 +1,11 @@
 //! Getting bytes: a URL over HTTP(S), or a local file, plus decoding bytes to text with the
 //! document's declared encoding (R22) — but no HTML and no stdout.
 
+mod cache;
 mod encoding;
 mod error;
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 pub use encoding::decode;
@@ -42,18 +43,19 @@ fn agent() -> &'static ureq::Agent {
 /// third-party request sends no cookies and keeps none (D30). `Agent` is a cheap handle.
 // shortcut: a third-party request gets a new agent, so it neither reuses connections nor TLS sessions;
 // pool them in a second, jar-clearing agent if third-party subresources turn out to be many.
-fn agent_for(doc_url: Option<&str>, url: &str) -> ureq::Agent {
+fn agent_for(doc_url: Option<&str>, url: &str) -> (ureq::Agent, bool) {
     if site::same_site(doc_url, url) {
-        agent().clone()
+        (agent().clone(), true)
     } else {
-        build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT)
+        (build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT), false)
     }
 }
 
 /// GETs `url` as a sub-resource of the document at `doc_url`: cookies only if it is the same site.
 /// Same cap, timeouts and error naming as [`fetch`]. (Scripts loaded by the page use this.)
 pub fn fetch_for(doc_url: &str, url: &str) -> Result<Vec<u8>, NetError> {
-    get(&agent_for(Some(doc_url), url), url, MAX_BODY_BYTES).map(|loaded| loaded.bytes)
+    let (agent, first_party) = agent_for(Some(doc_url), url);
+    get_final(&agent, url, MAX_BODY_BYTES, Some(first_party)).map(|(loaded, _)| loaded.bytes)
 }
 
 /// The one place an agent is configured, so the test-only [`fetch_with_timeout`] agent cannot drift
@@ -114,7 +116,7 @@ pub struct Loaded {
 /// Fetches `http://`/`https://` targets and reads anything else from disk.
 pub fn load(target: &str) -> Result<Loaded, NetError> {
     if is_url(target) {
-        get(agent(), target, MAX_BODY_BYTES)
+        get_shared(target, MAX_BODY_BYTES)
     } else {
         read_file(target).map(|bytes| Loaded {
             bytes,
@@ -125,7 +127,7 @@ pub fn load(target: &str) -> Result<Loaded, NetError> {
 
 /// GETs `url` and returns the response body, erroring on any non-2xx status or an oversized body.
 pub fn fetch(url: &str) -> Result<Vec<u8>, NetError> {
-    get(agent(), url, MAX_BODY_BYTES).map(|loaded| loaded.bytes)
+    get_shared(url, MAX_BODY_BYTES).map(|loaded| loaded.bytes)
 }
 
 /// Like [`fetch`] but with the connect and overall timeouts both set to `timeout`, so a test can
@@ -137,11 +139,17 @@ pub fn fetch_with_timeout(url: &str, timeout: Duration) -> Result<Vec<u8>, NetEr
 /// Like [`fetch`] but with the body cap set to `limit` bytes, so a test can prove [`MAX_BODY_BYTES`]
 /// without a server sending 32 MiB. Production always reads with [`MAX_BODY_BYTES`].
 pub fn fetch_with_limit(url: &str, limit: usize) -> Result<Vec<u8>, NetError> {
-    get(agent(), url, limit).map(|loaded| loaded.bytes)
+    get_shared(url, limit).map(|loaded| loaded.bytes)
 }
 
+/// A GET on the shared agent (cookie jar, HTTP cache).
+fn get_shared(url: &str, limit: usize) -> Result<Loaded, NetError> {
+    send(agent(), url, limit, None, Some(true)).map(|(loaded, _)| loaded)
+}
+
+/// A GET that neither uses nor fills the HTTP cache (the test agents with their own timeouts).
 fn get(agent: &ureq::Agent, url: &str, limit: usize) -> Result<Loaded, NetError> {
-    send(agent, url, limit, None).map(|(loaded, _)| loaded)
+    send(agent, url, limit, None, None).map(|(loaded, _)| loaded)
 }
 
 /// POSTs `body` (declared as `content_type`) to `url` and returns the response with the URL it came
@@ -166,37 +174,137 @@ pub fn post_with_limit(
             limit,
         });
     }
-    send(agent(), url, limit, Some((content_type, body)))
+    send(agent(), url, limit, Some((content_type, body)), None)
 }
 
-/// Like [`get`], also returning the URL the body came from after redirects.
-fn get_final(agent: &ureq::Agent, url: &str, limit: usize) -> Result<(Loaded, String), NetError> {
-    send(agent, url, limit, None)
+/// Like [`get`], also returning the URL the body came from after redirects. `cache` is `Some(true)`
+/// for a first-party request (it used the cookie jar) and `Some(false)` for a cookie-less one, which
+/// the HTTP cache keeps apart (D40); `None` bypasses the cache.
+fn get_final(
+    agent: &ureq::Agent,
+    url: &str,
+    limit: usize,
+    cache: Option<bool>,
+) -> Result<(Loaded, String), NetError> {
+    send(agent, url, limit, None, cache)
 }
 
-/// One request: a GET, or a POST when `post` is `(content type, body)`.
+/// The response headers the HTTP cache reads, copied before the body is consumed.
+fn cache_meta(headers: &ureq::http::HeaderMap) -> cache::Meta {
+    let one = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.trim().to_owned())
+    };
+    let all = |name: &str| {
+        headers
+            .get_all(name)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    cache::Meta {
+        cache_control: all("cache-control"),
+        expires: one("expires"),
+        date: one("date"),
+        age: one("age"),
+        etag: one("etag"),
+        last_modified: one("last-modified"),
+        vary: Some(all("vary")).filter(|v| !v.is_empty()),
+    }
+}
+
+/// A stored response as if it had just come off the wire, held to the caller's size limit.
+fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<(Loaded, String), NetError> {
+    if hit.bytes.len() > limit {
+        return Err(NetError::BodyTooLarge {
+            url: url.to_owned(),
+            limit,
+        });
+    }
+    Ok((
+        Loaded {
+            bytes: hit.bytes.as_ref().clone(),
+            charset: hit.charset,
+        },
+        hit.final_url,
+    ))
+}
+
+/// One request: a GET, or a POST when `post` is `(content type, body)`. A GET with `cache` set goes
+/// through the HTTP cache (D40): a fresh stored copy is returned without a request, a stale one is
+/// revalidated with its `ETag`/`Last-Modified` and a `304` returns the stored body, and a cacheable
+/// `200` is stored.
 fn send(
     agent: &ureq::Agent,
     url: &str,
     limit: usize,
     post: Option<(&str, &[u8])>,
+    cache: Option<bool>,
 ) -> Result<(Loaded, String), NetError> {
     use ureq::ResponseExt;
+    let key = match (&post, cache) {
+        (None, Some(first_party)) => Some(cache::Key {
+            url: url.to_owned(),
+            first_party,
+        }),
+        _ => None,
+    };
+    let mut validators = None;
+    if let Some(key) = &key {
+        match cache::lookup(key) {
+            cache::Lookup::Fresh(hit) => return cached_response(hit, url, limit),
+            cache::Lookup::Stale {
+                etag,
+                last_modified,
+            } => validators = Some((etag, last_modified)),
+            cache::Lookup::Miss => {}
+        }
+    }
     let resp = match post {
-        None => agent.get(url).call(),
+        None => {
+            let mut request = agent.get(url);
+            if let Some((etag, last_modified)) = &validators {
+                if let Some(etag) = etag {
+                    request = request.header("If-None-Match", etag.as_str());
+                }
+                if let Some(last_modified) = last_modified {
+                    request = request.header("If-Modified-Since", last_modified.as_str());
+                }
+                // A 304 is the answer a conditional request waits for, not an error; every other
+                // non-2xx status is still an error just below.
+                request.config().http_status_as_error(false).build().call()
+            } else {
+                request.call()
+            }
+        }
         Some((content_type, body)) => agent.post(url).content_type(content_type).send(body),
     }
     .map_err(|err| transport_error(url, err))?;
 
-    // ureq already errors on 4xx/5xx by default; this keeps R4 true if that config ever changes.
     let status = resp.status();
+    if let Some(key) = &key
+        && validators.is_some()
+        && status.as_u16() == 304
+        && let Some(hit) = cache::revalidated(key, &cache_meta(resp.headers()))
+    {
+        return cached_response(hit, url, limit);
+    }
+    // ureq already errors on 4xx/5xx by default; this keeps R4 true if that config ever changes (and
+    // for the conditional requests above, which turn the default off).
     if !status.is_success() {
+        if let Some(key) = &key {
+            cache::remove(key);
+        }
         return Err(NetError::Status {
             url: url.to_owned(),
             status: status.as_u16(),
         });
     }
 
+    let meta = key.as_ref().map(|_| cache_meta(resp.headers()));
     let final_url = resp.get_uri().to_string();
     let mut body = resp.into_body();
     // ureq keeps any quotes around the label (`charset="utf-8"`); encoding_rs would reject them.
@@ -214,6 +322,22 @@ fn send(
             },
             other => transport_error(url, other),
         })?;
+    if let (Some(key), Some(meta)) = (key, meta) {
+        if status.as_u16() == 200 && cache::storable(&meta, bytes.len()) {
+            let hit = cache::Hit {
+                bytes: Arc::new(bytes.clone()),
+                charset: charset.clone(),
+                final_url: final_url.clone(),
+            };
+            cache::store(key, hit, &meta);
+        } else {
+            cache::remove(&key);
+        }
+    }
+    if post.is_some() {
+        // An unsafe method makes the cached copies of its URL untrustworthy (RFC 9111 4.4).
+        cache::invalidate(url);
+    }
     Ok((Loaded { bytes, charset }, final_url))
 }
 

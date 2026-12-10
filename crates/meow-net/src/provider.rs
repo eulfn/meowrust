@@ -124,8 +124,8 @@ fn fetch_one(
     match url.scheme() {
         "http" | "https" => {
             // First-party sub-resources share the cookie jar; third-party ones get none (D30).
-            let agent = crate::agent_for(doc_url, url.as_str());
-            crate::get_final(&agent, url.as_str(), limit)
+            let (agent, first_party) = crate::agent_for(doc_url, url.as_str());
+            crate::get_final(&agent, url.as_str(), limit, Some(first_party))
                 .map(|(loaded, final_url)| (final_url, loaded.bytes))
         }
         "file" if allow_file => {
