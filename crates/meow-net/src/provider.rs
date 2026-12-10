@@ -106,6 +106,20 @@ fn refuse(url: &str, why: String) -> NetError {
     }
 }
 
+/// The `Accept` for a sub-resource. A value the caller already put on the request is what it can do
+/// with the bytes — Blitz marks a stylesheet request with `text/css,*/*;q=0.1` — so it is forwarded
+/// rather than replaced; anything else is classified by the URL (D49).
+fn request_accept<'a>(request: &'a Request, url: &'a str) -> &'a str {
+    match request
+        .headers
+        .get("accept")
+        .and_then(|value| value.to_str().ok())
+    {
+        Some(set) => set,
+        None => crate::accept_for_url(url).value(),
+    }
+}
+
 /// Returns the URL the bytes came from (the final one after redirects) and the bytes.
 fn fetch_one(
     request: &Request,
@@ -114,7 +128,8 @@ fn fetch_one(
     doc_url: Option<&str>,
 ) -> Result<(String, Vec<u8>), NetError> {
     let url = &request.url;
-    // shortcut: only GET with no body, headers or abort signal; forms and fetch() arrive in M5.
+    // shortcut: only GET with no body or abort signal (the one header read is `Accept`, which Blitz
+    // sets for the kinds it knows); forms and fetch() arrive in M5.
     if request.method != Method::GET {
         return Err(refuse(
             url.as_str(),
@@ -125,7 +140,8 @@ fn fetch_one(
         "http" | "https" => {
             // First-party sub-resources share the cookie jar; third-party ones get none (D30).
             let (agent, first_party) = crate::agent_for(doc_url, url.as_str());
-            crate::get_final(&agent, url.as_str(), limit, Some(first_party))
+            let accept = request_accept(request, url.as_str());
+            crate::get_final(&agent, url.as_str(), limit, Some(first_party), accept)
                 .map(|(loaded, final_url)| (final_url, loaded.bytes))
         }
         "file" if allow_file => {

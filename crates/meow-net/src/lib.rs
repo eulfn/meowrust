@@ -31,6 +31,65 @@ pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 // the build rather than only a test.
 const _: () = assert!(MAX_BODY_BYTES >= 16 << 20 && MAX_BODY_BYTES <= 64 << 20);
 
+/// What every request says this build is (D49): a browser-shaped prefix, so a server that varies
+/// on `User-Agent` hands us the normal page, then our own name and version, so a server log says which
+/// build asked. Set on the agent, which also puts it on a proxy `CONNECT` where a per-request header
+/// cannot reach.
+const USER_AGENT: &str = concat!(
+    "Mozilla/5.0 (X11; Linux x86_64) meowrust/",
+    env!("CARGO_PKG_VERSION")
+);
+
+/// The one language we ask for: the UI has no other, and a server that varies on `Accept-Language`
+/// then has a value to vary on instead of a guess.
+const ACCEPT_LANGUAGE: &str = "en";
+
+/// What a request is for, which decides its `Accept` (D49). Nothing on the wire names a
+/// destination, so the call site states the kind it is making.
+#[derive(Clone, Copy)]
+pub(crate) enum Accept {
+    /// A document: a top-level navigation, or a form post.
+    Document,
+    /// An image, or anything else only an image decoder can use.
+    Image,
+    /// A stylesheet.
+    Stylesheet,
+    /// Everything else: a script, a font, or a sub-resource whose URL says nothing.
+    Any,
+}
+
+impl Accept {
+    /// The value, most wanted first and `*/*` last, as Fetch's own defaults put it.
+    pub(crate) fn value(self) -> &'static str {
+        match self {
+            Accept::Document => "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            Accept::Image => "image/*,*/*;q=0.8",
+            Accept::Stylesheet => "text/css,*/*;q=0.8",
+            Accept::Any => "*/*",
+        }
+    }
+}
+
+/// The `Accept` for a sub-resource. Blitz's `Request` has no destination field, so the URL's extension
+/// is the only signal there is: `.css` and the image extensions are what a page's `<link>` and `<img>`
+/// name, and anything else gets `*/*`, which is also what a script wants.
+pub(crate) fn accept_for_url(url: &str) -> Accept {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let ext = path.rsplit_once('.').map_or("", |(_, ext)| ext);
+    if [
+        "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "svg",
+    ]
+    .iter()
+    .any(|image| ext.eq_ignore_ascii_case(image))
+    {
+        Accept::Image
+    } else if ext.eq_ignore_ascii_case("css") {
+        Accept::Stylesheet
+    } else {
+        Accept::Any
+    }
+}
+
 static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
 /// The shared agent. Built once so later fetches skip TLS setup.
@@ -52,10 +111,18 @@ fn agent_for(doc_url: Option<&str>, url: &str) -> (ureq::Agent, bool) {
 }
 
 /// GETs `url` as a sub-resource of the document at `doc_url`: cookies only if it is the same site.
-/// Same cap, timeouts and error naming as [`fetch`]. (Scripts loaded by the page use this.)
+/// Same cap, timeouts, `Accept` by URL and error naming as [`fetch`]. (Scripts loaded by the page use
+/// this.)
 pub fn fetch_for(doc_url: &str, url: &str) -> Result<Vec<u8>, NetError> {
     let (agent, first_party) = agent_for(Some(doc_url), url);
-    get_final(&agent, url, MAX_BODY_BYTES, Some(first_party)).map(|(loaded, _)| loaded.bytes)
+    get_final(
+        &agent,
+        url,
+        MAX_BODY_BYTES,
+        Some(first_party),
+        accept_for_url(url).value(),
+    )
+    .map(|(loaded, _)| loaded.bytes)
 }
 
 /// The one place an agent is configured, so the test-only [`fetch_with_timeout`] agent cannot drift
@@ -69,6 +136,7 @@ fn build_agent(connect: Duration, total: Duration) -> ureq::Agent {
             // page's `fetch()` keeps it as a response — and a status ureq turned into an error takes its
             // headers and body with it.
             .http_status_as_error(false)
+            .user_agent(USER_AGENT)
             .build(),
         ureq::unversioned::transport::DefaultConnector::default(),
         DnsResolver::default(),
@@ -124,7 +192,7 @@ pub struct Loaded {
 /// Fetches `http://`/`https://` targets and reads anything else from disk.
 pub fn load(target: &str) -> Result<Loaded, NetError> {
     if is_url(target) {
-        get_shared(target, MAX_BODY_BYTES)
+        get_shared(target, MAX_BODY_BYTES, Accept::Document.value())
     } else {
         read_file(target).map(|bytes| Loaded {
             bytes,
@@ -141,7 +209,13 @@ pub fn load(target: &str) -> Result<Loaded, NetError> {
 /// First-party, like [`load`]: the shared agent's cookie jar and HTTP cache both apply (D30, D40).
 pub fn load_with_final_url(target: &str) -> Result<(Loaded, String), NetError> {
     if is_url(target) {
-        get_final(agent(), target, MAX_BODY_BYTES, Some(true))
+        get_final(
+            agent(),
+            target,
+            MAX_BODY_BYTES,
+            Some(true),
+            Accept::Document.value(),
+        )
     } else {
         load(target).map(|loaded| (loaded, target.to_owned()))
     }
@@ -149,29 +223,35 @@ pub fn load_with_final_url(target: &str) -> Result<(Loaded, String), NetError> {
 
 /// GETs `url` and returns the response body, erroring on any non-2xx status or an oversized body.
 pub fn fetch(url: &str) -> Result<Vec<u8>, NetError> {
-    get_shared(url, MAX_BODY_BYTES).map(|loaded| loaded.bytes)
+    get_shared(url, MAX_BODY_BYTES, Accept::Document.value()).map(|loaded| loaded.bytes)
 }
 
 /// Like [`fetch`] but with the connect and overall timeouts both set to `timeout`, so a test can
 /// prove the timeout without waiting out [`TOTAL_TIMEOUT`]. Builds a fresh agent each call.
 pub fn fetch_with_timeout(url: &str, timeout: Duration) -> Result<Vec<u8>, NetError> {
-    get(&build_agent(timeout, timeout), url, MAX_BODY_BYTES).map(|loaded| loaded.bytes)
+    get(
+        &build_agent(timeout, timeout),
+        url,
+        MAX_BODY_BYTES,
+        Accept::Document.value(),
+    )
+    .map(|loaded| loaded.bytes)
 }
 
 /// Like [`fetch`] but with the body cap set to `limit` bytes, so a test can prove [`MAX_BODY_BYTES`]
 /// without a server sending 32 MiB. Production always reads with [`MAX_BODY_BYTES`].
 pub fn fetch_with_limit(url: &str, limit: usize) -> Result<Vec<u8>, NetError> {
-    get_shared(url, limit).map(|loaded| loaded.bytes)
+    get_shared(url, limit, Accept::Document.value()).map(|loaded| loaded.bytes)
 }
 
 /// A GET on the shared agent (cookie jar, HTTP cache).
-fn get_shared(url: &str, limit: usize) -> Result<Loaded, NetError> {
-    get_final(agent(), url, limit, Some(true)).map(|(loaded, _)| loaded)
+fn get_shared(url: &str, limit: usize, accept: &str) -> Result<Loaded, NetError> {
+    get_final(agent(), url, limit, Some(true), accept).map(|(loaded, _)| loaded)
 }
 
 /// A GET that neither uses nor fills the HTTP cache (the test agents with their own timeouts).
-fn get(agent: &ureq::Agent, url: &str, limit: usize) -> Result<Loaded, NetError> {
-    get_final(agent, url, limit, None).map(|(loaded, _)| loaded)
+fn get(agent: &ureq::Agent, url: &str, limit: usize, accept: &str) -> Result<Loaded, NetError> {
+    get_final(agent, url, limit, None, accept).map(|(loaded, _)| loaded)
 }
 
 /// POSTs `body` (declared as `content_type`) to `url` and returns the response with the URL it came
@@ -196,20 +276,40 @@ pub fn post_with_limit(
             limit,
         });
     }
-    send(agent(), url, limit, Shape::post(content_type, body), None)
-        .and_then(|raw| raw.success(url))
+    send(
+        agent(),
+        url,
+        limit,
+        Shape::post(content_type, body),
+        None,
+        Accept::Document.value(),
+    )
+    .and_then(|raw| raw.success(url))
 }
 
 /// Like [`get`], also returning the URL the body came from after redirects. `cache` is `Some(true)`
 /// for a first-party request (it used the cookie jar) and `Some(false)` for a cookie-less one, which
-/// the HTTP cache keeps apart (D40); `None` bypasses the cache.
+/// the HTTP cache keeps apart (D40); `None` bypasses the cache. `accept` is the request's `Accept`,
+/// and the cache path below sends it on any request it makes.
 fn get_final(
     agent: &ureq::Agent,
     url: &str,
     limit: usize,
     cache: Option<bool>,
+    accept: &str,
 ) -> Result<(Loaded, String), NetError> {
-    send(agent, url, limit, Shape::get(), cache).and_then(|raw| raw.success(url))
+    send(agent, url, limit, Shape::get(), cache, accept).and_then(|raw| raw.success(url))
+}
+
+/// The headers every request carries, whatever its body state is: what this caller can use, and the
+/// one language we have. Generic over ureq's builder so the GET and POST paths cannot drift.
+fn with_common_headers<B>(
+    request: ureq::RequestBuilder<B>,
+    accept: &str,
+) -> ureq::RequestBuilder<B> {
+    request
+        .header("accept", accept)
+        .header("accept-language", ACCEPT_LANGUAGE)
 }
 
 /// The response headers the HTTP cache reads, copied before the body is consumed.
@@ -267,13 +367,16 @@ fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<Raw, NetE
 /// request, a stale one is revalidated with its `ETag`/`Last-Modified` and a `304` returns the stored
 /// body, and a cacheable `200` is stored. The response comes back whole — status and headers included —
 /// so a page's `fetch()` can report them; [`Raw::success`] turns a non-2xx into an error for the
-/// document paths.
+/// document paths. Every request carries the agent's [`USER_AGENT`], the caller's `accept` and
+/// `Accept-Language` (see [`with_common_headers`]), and advertises only the content encoding ureq was
+/// built to decode.
 fn send(
     agent: &ureq::Agent,
     url: &str,
     limit: usize,
     shape: Shape<'_>,
     cache: Option<bool>,
+    accept: &str,
 ) -> Result<Raw, NetError> {
     use ureq::ResponseExt;
     let key = match (&shape.post, cache) {
@@ -296,7 +399,8 @@ fn send(
     }
     let resp = match shape.post {
         None => {
-            let mut request = with_headers(agent.get(url), shape.headers);
+            let mut request =
+                with_common_headers(with_headers(agent.get(url), shape.headers), accept);
             if let Some((etag, last_modified)) = &validators {
                 if let Some(etag) = etag {
                     request = request.header("If-None-Match", etag.as_str());
@@ -310,13 +414,14 @@ fn send(
             // document paths, and the cache below still drops a non-2xx entry.
             request.config().http_status_as_error(false).build().call()
         }
-        Some((content_type, body)) => {
-            with_headers(agent.post(url).content_type(content_type), shape.headers)
-                .config()
-                .http_status_as_error(false)
-                .build()
-                .send(body)
-        }
+        Some((content_type, body)) => with_common_headers(
+            with_headers(agent.post(url).content_type(content_type), shape.headers),
+            accept,
+        )
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .send(body),
     }
     .map_err(|err| transport_error(url, err))?;
 
@@ -446,14 +551,29 @@ pub fn fetch_page(doc_url: &str, request: PageRequest<'_>) -> Result<PageRespons
         }
     };
     let (agent, _first_party) = agent_for(Some(doc_url), request.url);
+    // A page's own `accept` header wins over ours, and is sent once: it is handed to `send` as the
+    // request's `Accept` and kept out of the per-request headers. Without one, the spec's `*/*` is
+    // what a `fetch()` sends (D49's per-caller `Accept`).
+    let named_accept = request
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("accept"));
+    let accept = named_accept.map_or(Accept::Any.value(), |(_, value)| *value);
+    let headers: Vec<(&str, &str)> = request
+        .headers
+        .iter()
+        .copied()
+        .filter(|(name, _)| !name.eq_ignore_ascii_case("accept"))
+        .collect();
     // `None`: the HTTP cache (D40) keeps no status or headers, so a page's `fetch()` goes to the network
     // rather than be handed a body with nothing to report about it.
     send(
         &agent,
         request.url,
         MAX_BODY_BYTES,
-        shape.headers(request.headers),
+        shape.headers(&headers),
         None,
+        accept,
     )
     .map(|raw| PageResponse {
         status: raw.status,
@@ -571,4 +691,41 @@ fn is_url(target: &str) -> bool {
             .get(..scheme.len())
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accept_follows_the_url_extension() {
+        assert_eq!(
+            accept_for_url("http://h/a.css").value(),
+            "text/css,*/*;q=0.8"
+        );
+        assert_eq!(
+            accept_for_url("http://h/a.PNG?v=2").value(),
+            "image/*,*/*;q=0.8"
+        );
+        assert_eq!(
+            accept_for_url("http://h/logo.webp#x").value(),
+            "image/*,*/*;q=0.8"
+        );
+        assert_eq!(accept_for_url("http://h/app.js").value(), "*/*");
+        assert_eq!(accept_for_url("http://h/a.bin").value(), "*/*");
+        // A dot in the host is not an extension, and a bare path has none either.
+        assert_eq!(accept_for_url("http://example.com/a").value(), "*/*");
+        assert_eq!(accept_for_url("http://example.com").value(), "*/*");
+    }
+
+    #[test]
+    fn the_user_agent_names_this_build() {
+        assert_eq!(
+            USER_AGENT,
+            format!(
+                "Mozilla/5.0 (X11; Linux x86_64) meowrust/{}",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+    }
 }
