@@ -40,8 +40,8 @@ const _: () = assert!(MAX_BODY_BYTES >= 16 << 20 && MAX_BODY_BYTES <= 64 << 20);
 /// What every request says this build is (D52): a browser-shaped prefix, so a server that varies
 /// on `User-Agent` hands us the normal page, then our own name and version, so a server log says which
 /// build asked. Set on the agent, which also puts it on a proxy `CONNECT` where a per-request header
-/// cannot reach.
-const USER_AGENT: &str = concat!(
+/// cannot reach. `navigator.userAgent` in a page reports this same string (D77).
+pub const USER_AGENT: &str = concat!(
     "Mozilla/5.0 (X11; Linux x86_64) meowrust/",
     env!("CARGO_PKG_VERSION")
 );

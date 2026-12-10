@@ -1921,3 +1921,34 @@ counts 3) and foreign content (`<svg>`, where `/>` does self-close) are over-cou
 direction and unchanged; a page whose *script* builds a deep DOM is still uncapped (`KNOWN_ISSUES`); and the
 `</name` search ends raw text at that prefix without checking the character after the name, so `</scriptx>`
 also ends it — over-counting what follows, again the safe direction. Date: 2026-12-10.
+
+## D77: the prelude has `self` and a browser-shaped `navigator`, and `navigator.userAgent` is the wire's UA
+
+Alternatives rejected: a hand-written UA in the prelude — it would drift from the one `meow-net` sends, so
+a server could see a different string than the page reported; a full `Navigator` interface with the
+feature-policy/plugins surface — nothing the survey's pages need, and each member is more to keep right;
+`self` as a fresh object — a bundler checks `self === window`/`globalThis`, so it must be the global object
+itself; and a per-document `navigator` — the UA is the build's, not the page's.
+
+Why: F011 failure 4. 10 of the survey's 34 JavaScript errors were `self is not defined` (8, on bbc.com's
+Next.js runtime and mozilla.org) and `navigator is not defined` (2), with another four reads of what
+`navigator` would give (`cannot read property 'userAgent' of undefined`, and the
+`navigator.userAgent.match(...)` idiom on wikipedia, arch-wiki and cnn-lite). Both are the first-line
+feature-detection globals a bundler touches, so a missing one turns the bundle into a single error and the
+page into a static picture.
+
+How: `crates/meow-js/src/lib.rs` gains one native, `userAgent`, returning `meow_net::USER_AGENT` (now
+`pub`), the exact string every request sends (D52) — one source, so the page and the wire cannot disagree.
+The prelude sets `g.self = g` beside `g.window = g`, and `g.navigator` with `userAgent`, `appName:
+"Netscape"`, `appVersion` (the UA without its `Mozilla/` prefix), `platform: "Linux x86_64"`, `language:
+"en"`, `languages: ["en"]` frozen, `onLine: true`, `cookieEnabled: true`, and `doNotTrack: null` (not set).
+
+Covered: `crates/meow-js/tests/compat_globals.rs` runs a page script that reads every field and asserts
+`self === window`, `typeof navigator === "object"`, and `navigator.userAgent === meow_net::USER_AGENT`; on
+the pre-fix tree it fails with `self is not defined`, and it passes here. It does not re-run the 25-page
+survey (network and a release build), which is the finding's own follow-up.
+
+Not covered: `navigator` is a plain object, so the `Navigator` prototype, `hardwareConcurrency`, `plugins`,
+`mimeTypes`, `connection`, `serviceWorker` and `geolocation` are absent; `doNotTrack` is always `null` (no
+preference mechanism); `languages` is fixed to `["en"]`; and `self === globalThis` is not separately
+asserted, only `self === window`, which the prelude sets to the same object. Date: 2026-12-10.

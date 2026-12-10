@@ -924,6 +924,9 @@ fn install<'js>(
         Ok(())
     });
     native!("getHref", |_c, d| Ok::<_, Error>(d.url().to_string()));
+    // The one string every request sends is the one `navigator.userAgent` reports (D52), read from
+    // the same constant so the page and the wire cannot disagree (F011 failure 4, D77).
+    native!("userAgent", |_c, _d| Ok::<_, Error>(meow_net::USER_AGENT));
     native!("navigate", |c, d, href: String| {
         let Ok(url) = d.url().join(&href) else {
             return throw(&c, "invalid url");

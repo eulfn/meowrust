@@ -185,6 +185,8 @@
   const fmt = (a) => a.map((x) => { try { return String(x); } catch (_) { return "?"; } }).join(" ");
   g.document = document;
   g.window = g;
+  // F011 failure 4 (D77): a bundle feature-detects `self` on its first line; it is the global object.
+  g.self = g;
   g.console = {
     log: (...a) => n.log("log", fmt(a)),
     info: (...a) => n.log("log", fmt(a)),
@@ -281,6 +283,20 @@
   };
   g.Event = Ev;
   g.performance = { now: () => n.now() };
+  // F011 failure 4 (D77): a browser's `navigator`, so a bundle that feature-detects it (or reads
+  // `userAgent`) runs. `userAgent` is exactly the string every request sends (D52), from one native.
+  const userAgent = n.userAgent();
+  g.navigator = {
+    userAgent,
+    appName: "Netscape",
+    appVersion: userAgent.replace(/^Mozilla\//, ""),
+    platform: "Linux x86_64",
+    language: "en",
+    languages: Object.freeze(["en"]),
+    onLine: true,
+    cookieEnabled: true,
+    doNotTrack: null,
+  };
 
   // --- fetch: the request runs on a Rust thread and the promise settles when the event loop polls for
   // it (`Js::poll_fetches`), so a page never blocks the UI on the network. Same origin only for now; a
