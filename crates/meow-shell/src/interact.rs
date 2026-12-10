@@ -31,6 +31,11 @@ impl LinkNav {
     pub fn take(&self) -> Vec<Url> {
         std::mem::take(&mut *self.queue.lock().unwrap_or_else(|e| e.into_inner()))
     }
+
+    /// Only the most recent click since the last call; earlier ones are dropped.
+    pub fn take_last(&self) -> Option<Url> {
+        self.take().pop()
+    }
 }
 
 impl NavigationProvider for LinkNav {

@@ -141,3 +141,71 @@ fn scrolls_move_and_clamp_the_viewport() {
     go(&mut doc, Lines(-1));
     assert_eq!(y(&doc), 0.0, "clamped at the top");
 }
+
+fn serve_once() -> (String, std::thread::JoinHandle<bool>) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/p", l.local_addr().unwrap());
+    let h = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for _ in 0..150 {
+            if let Ok((mut s, _)) = l.accept() {
+                s.set_nonblocking(false).unwrap();
+                let _ = s.read(&mut [0; 1024]);
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nhttp",
+                );
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    });
+    (url, h)
+}
+
+#[test]
+fn go_refuses_unsupported_schemes_and_http_to_file_without_a_request() {
+    let (url, served) = serve_once();
+    let mut nav = Navigator::new(".".into());
+    nav.start(&url);
+    for (link, msg) in [
+        ("mailto:a@example.com", "unsupported link scheme mailto"),
+        ("ftp://files.example.com/x", "unsupported link scheme ftp"),
+        ("javascript:alert(1)", "unsupported link scheme javascript"),
+        (
+            "file:///etc/hostname",
+            "a web page cannot open a local file",
+        ),
+    ] {
+        let page = nav.go(Url::parse(link).unwrap());
+        assert!(page.failed && page.html.contains(msg), "{link}");
+    }
+    assert_eq!(nav.current().unwrap().as_str(), url);
+    // refused links never reached the listener; an http link still navigates
+    let page = nav.go(Url::parse(&url).unwrap());
+    assert!(!page.failed && page.html.contains("http"));
+    assert!(served.join().unwrap());
+}
+
+#[test]
+fn a_clicked_file_link_loads_via_go_from_a_file_page() {
+    let (mut doc, links, _) = page();
+    click(&mut doc, "#rel");
+    let mut nav = Navigator::new(".".into());
+    nav.start(PAGE);
+    let page = nav.go(links.take_last().unwrap());
+    assert!(!page.failed, "{}", page.html);
+}
+
+#[test]
+fn two_fast_clicks_keep_only_the_last() {
+    let (mut doc, links, _) = page();
+    click(&mut doc, "#rel");
+    click(&mut doc, "#abs");
+    assert_eq!(
+        links.take_last().unwrap().as_str(),
+        "http://example.com/abs?q=1"
+    );
+    assert!(links.take_last().is_none());
+}
