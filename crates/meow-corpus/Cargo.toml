@@ -6,5 +6,6 @@ publish = false
 
 [dev-dependencies]
 meow-net = { path = "../meow-net" }
+meow-shell = { path = "../meow-shell" }
 blitz-dom.workspace = true
 blitz-html.workspace = true
