@@ -2261,3 +2261,45 @@ Not covered: at most 16 tabs are restored (`session::MAX_TABS`) though all are s
 more opens the first 16; a saved URL is fetched synchronously before the window, so a dead network can
 delay startup by the per-request timeout for each saved tab; and the active tab is not saved, so
 restoring always makes the first saved tab active. Date: 2026-12-11.
+## D87: the depth scan stops at the cap, counts a name per lookup, and counts the levels a table inserts
+
+Alternatives rejected: keeping the "match the name by walking the stack" close and only bounding it — the
+unmatched case is O(stack) per end tag, so the fix has to be a count, not a bound; counting a `<td>` as two
+levels and a `<tr>` as one — a `<tr>` directly in a `<table>` gets a `<tbody>` above it, so the level has to
+be counted where it is inserted, not per tag name; reimplementing the parser's insertion modes for implied
+end tags and foreign content — a model that over-counts is the safe direction (D74), and a port is a second
+parser to keep right; and skipping the html5lib property test because the `.dat` files are gitignored — it is
+the one check that covers patterns nobody thought of, and it skips cleanly without the clone.
+
+Why: R2 and R3 of the batch 5 review. The scan is the guard in front of a parser whose recursion is per level
+(D74), so an under-count is a stack overflow (SIGABRT) and an over-count refuses a legitimate page. R2: every
+end tag walked the open stack from the top, and nothing stopped the stack at the cap, so 1 MiB of
+`</xyz>` behind 9 000 divs costs the whole stack per tag — 52 s, against 13 ms now — and 200 000 of each is
+4x10^10 comparisons. R3: two tags in table mode build four levels (`<table><td>` is table/tbody/tr/td), and a
+table inside a cell nests the next table, so 4 096 `<table><td>` pairs build 16 387 levels while the scan says
+8 192 — a page under the cap that aborts the parser.
+
+How: `crates/meow-shell/src/depth.rs` returns `TOO_DEEP` as soon as the deepest level passes `MAX_DEPTH`,
+instead of scanning the rest of the page (R2); keeps a count per open name beside the stack, so an unmatched
+end tag is one hash lookup instead of a stack walk (R2); and counts what the parser inserts — a `<td>`/`<th>`
+in table mode implies `tbody`+`tr` (3 levels), a `<tr>` implies `tbody` when no `tbody`/`thead`/`tfoot`/`tr`
+is open (2), and a `<col>` implies the `colgroup` around it (R3). The property test found two more
+under-counts and one amplification, all fixed here: `<svg><title>` is a foreign element, not raw text, so
+raw-text skipping is off while `svg`/`math` is open; and a generic end tag (`</kbd>`, `</span>`) does not
+close through an open `<table>`, because the parser's rule stops at a special element — honouring it lets
+`<kbd><table></kbd>` repeat to nest without the count moving, the same amplification R3 was about.
+
+Covered: `crates/meow-shell/tests/depth_html5lib.rs` asserts `nesting_depth + 3 >= the built nesting depth`
+over all 1 973 tree-construction cases of the gitignored WPT clone (3 levels for the document, `html` and
+`body`, and the deepest element that has an element inside it — a void leaf cannot nest), and skips with a
+printed line when the clone is absent; it found `<col>`/`<colgroup>` (`tables01.dat#3`), the SVG `<title>`
+(`webkit01.dat#43`) and the table end tag (`webkit01.dat#37`) against 0 cases left. `tests/depth_scan.rs`
+holds the implied table levels against the built tree, 1 MiB of unmatched end tags under 1 s, and the
+formerly-minutes 2.2 MB case at 0.01 s; `tests/depth_abort.rs` builds 4 096 nested tables and 20 000 `<div/>`
+on the worker's 256 MiB stack and gets the refusal page, not a signal (`--ignored`, 0.23 s, both passing).
+
+Not covered: the scan is still a model — an end tag the parser's generic rule would stop at a special element
+other than a table is honoured here, over-counting inserted elements (implied end tags, `<html>`/`<body>`) is
+the direction it errs, and no case in html5lib exercises a fragment context, so a fragment is scanned as a
+document. The property test parses each case on a 256 MiB thread, four at a time, and takes about 40 s, which
+is the largest single test in the gate. Date: 2026-12-10.

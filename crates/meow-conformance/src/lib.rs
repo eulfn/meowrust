@@ -37,6 +37,31 @@ pub fn dat_dir() -> PathBuf {
     std::env::var_os(ENV_DIR).map_or_else(|| PathBuf::from(DEFAULT_DIR), PathBuf::from)
 }
 
+/// Every tree-construction case of every `.dat` file under [`dat_dir`], in file order. The depth guard's
+/// property test (D87) reads them, so the format has one reader in the tree rather than two.
+pub fn cases() -> Result<Vec<Case>, String> {
+    let dir = dat_dir();
+    let mut files = std::fs::read_dir(&dir)
+        .map_err(|error| format!("cannot read {}: {error}", dir.display()))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension() == Some(OsStr::new("dat")))
+        .collect::<Vec<_>>();
+    files.sort();
+
+    let mut cases = Vec::new();
+    for path in files {
+        let name = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .ok_or_else(|| format!("non-UTF-8 file name: {}", path.display()))?;
+        let bytes = std::fs::read(&path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        cases.extend(parse_dat(name, &String::from_utf8_lossy(&bytes)));
+    }
+    Ok(cases)
+}
+
 #[derive(Clone, Debug)]
 pub struct Case {
     /// Stable id, `file.dat#<n>` with n counting `#data` sections from 1.
