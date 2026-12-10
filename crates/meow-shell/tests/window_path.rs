@@ -308,12 +308,22 @@ fn the_window_opens_under_a_private_compositor_and_renders_two_frames() {
     );
 }
 
+/// Removes the directory on drop, so a failed assertion leaves nothing behind.
+struct DirGuard(PathBuf);
+
+impl Drop for DirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn a_compositor_that_never_answers_is_killed_at_the_deadline_not_left_to_wedge_the_suite() {
     // Not a meow-shell defect: a fake compositor accepts the connection and never speaks, so any
     // Wayland client blocks in its first roundtrip. This pins that run_shell's deadline kills a
     // hang and reports a timeout (without it this test wedges instead of failing).
     let dir = runtime_dir("wedge");
+    let _cleanup = DirGuard(dir.clone());
     let listener = UnixListener::bind(dir.join("w")).expect("bind the fake compositor socket");
     // Accept and hold every connection open, silent, until the test ends.
     let held = std::thread::spawn(move || listener.incoming().flatten().collect::<Vec<_>>());
@@ -345,5 +355,4 @@ fn a_compositor_that_never_answers_is_killed_at_the_deadline_not_left_to_wedge_t
     );
 
     drop(held); // detached: the thread ends with the test process
-    let _ = fs::remove_dir_all(&dir);
 }
