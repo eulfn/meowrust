@@ -1260,7 +1260,7 @@ mod tests {
 
     #[test]
     fn a_callback_budget_never_passes_what_is_left_of_the_page_budget() {
-        let mut js = Js::new(PLACEHOLDER.with(|d| d.clone())).expect("engine");
+        let js = Js::new(PLACEHOLDER.with(|d| d.clone())).expect("engine");
         js.spent.set(PAGE_BUDGET);
         js.reset_budget();
         assert_eq!(js.deadline.get(), js.page_deadline.get());
