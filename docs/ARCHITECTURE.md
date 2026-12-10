@@ -110,8 +110,13 @@ around each call (`meow-js/src/lib.rs:211`, `Js::enter`). It runs scripts in `bu
 (`main.rs:732-753`; `PageDoc::tick`, `page.rs:32`). Only the active tab's timers run. The cookie jar is the one piece of state
 shared across threads (a mutex inside `ureq`'s agent).
 
-A panic anywhere on the worker prints `meow-shell: <message> at <location>` and exits 1 (`main.rs:72-86`), so a window-path
-failure never exits 101 (R28).
+A panic anywhere on the worker prints `meow-shell: <message> at <location>` and exits 1 (`main.rs:75-97`), so a window-path
+failure never exits 101 (R28). The same hook writes one crash report — message, location, backtrace, every tab's URL and
+the version — to `$XDG_STATE_HOME/meowrust/crashes/<UTC time>.txt` and prints its path (`crash::record`, `crash.rs:177`;
+call `main.rs:92`), because a field report otherwise loses the backtrace. The tab URLs come from `Tabs::urls` (`nav.rs:659`),
+republished on every title refresh (`main.rs:415`) and once before the adapter probe (`main.rs:136`); a panic inside that
+update reports "unavailable" rather than deadlocking the hook, and a report that cannot be written costs the report only
+(D53).
 
 ## Security boundaries
 

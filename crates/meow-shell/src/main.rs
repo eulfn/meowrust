@@ -14,6 +14,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use anyrender_vello::{VelloWindowRenderer, wgpu};
 use blitz_dom::Document;
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
+use meow_shell::crash;
 use meow_shell::find::{find_matches, match_y, next_index};
 use meow_shell::interact::{
     LinkNav, apply_scroll, hovered_link, page_wants_keys, scroll_for_key, select_all_text,
@@ -79,11 +80,19 @@ fn run() -> ExitCode {
             .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
             .unwrap_or("panicked");
         // The location makes a field report actionable; on a payload-only panic it is absent.
-        let location = info
-            .location()
-            .map(|location| format!(" at {location}"))
-            .unwrap_or_default();
-        eprintln!("meow-shell: {message}{location}");
+        let location = info.location();
+        match location {
+            Some(location) => eprintln!("meow-shell: {message} at {location}"),
+            None => eprintln!("meow-shell: {message}"),
+        }
+        // D53: the same panic leaves a report with the backtrace and every tab's URL, and its path is
+        // printed so a bug report can carry it. `record` never panics (see `crash`), and a report
+        // that could not be written must not change what this hook does: exit 1 either way.
+        let location_text = location.map(ToString::to_string);
+        match crash::record(message, location_text.as_deref()) {
+            Some(path) => eprintln!("meow-shell: crash report {}", path.display()),
+            None => eprintln!("meow-shell: could not write a crash report"),
+        }
         std::process::exit(1);
     }));
 
@@ -111,6 +120,27 @@ fn run() -> ExitCode {
             (target, text)
         }
     };
+
+    // The history entry the window starts with, kept as Alt+Home's target. Built here rather than
+    // further down because the crash report wants the tab's URL before anything can panic (D53):
+    // `Shell::refresh_title` replaces this one-tab snapshot on every later tab or navigation change.
+    // Only a page the user asked for becomes a history entry: the start page is generated locally, so
+    // nothing tries to load `meow://start` again — which is why it is named from `target` instead.
+    let mut navigator = Navigator::new(std::env::current_dir().unwrap_or_default());
+    if target != START_URL {
+        navigator.start(&target);
+    }
+    let first_url = navigator
+        .current()
+        .map_or_else(|| target.clone(), ToString::to_string);
+    crash::remember(&[crash::tab_line(1, true, &first_url)]);
+
+    // A test-only trigger (`tests/crash_report.rs`): panics after the hook is installed and the
+    // first URL is recorded, and before the adapter probe, so the crash-report path runs in a real
+    // child process on a machine with no GPU and no compositor. Nothing sets it in a normal run.
+    if let Ok(message) = std::env::var("MEOW_SHELL_PANIC") {
+        panic!("{message}");
+    }
 
     // R28: a machine with no adapter must fail here, before the event loop is built and before a
     // window exists, not inside the renderer's `expect("Error creating DeviceHandle")`. The probe
@@ -148,12 +178,6 @@ fn run() -> ExitCode {
         move || proxy.wake_up()
     });
     doc.set_navigation_provider(Arc::new(links.clone()));
-    let mut navigator = Navigator::new(std::env::current_dir().unwrap_or_default());
-    // Only a page the user asked for becomes a history entry and Alt+Home's target: the start page
-    // is generated locally, so nothing tries to load `meow://start` again.
-    if target != START_URL {
-        navigator.start(&target);
-    }
     let label = page_label(&doc, &target);
     // The first page is a top-level navigation too; it is not a generated internal page.
     if let Some(url) = navigator.current() {
@@ -402,6 +426,9 @@ impl Shell {
     }
 
     fn refresh_title(&self, window_id: WindowId) {
+        // D53: the title follows every tab and navigation change, so this is where the crash
+        // report's snapshot of every tab's URL is kept current — one place, not one per action.
+        crash::remember(&self.tabs.urls());
         if self.finding.is_some() {
             self.set_title(window_id, &self.find_title());
         } else {

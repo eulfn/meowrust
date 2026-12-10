@@ -1125,3 +1125,44 @@ Test: `crates/meow-nav/tests/page_meta.rs` (cleaning, truncation, fallbacks, eve
 `title_and_refresh_come_from_the_document` in meow-shell. The timing in `about_to_wait` and the window title are not
 covered window-free.
 Date: 2026-12-10.
+## D54: a panic writes one crash report with the backtrace and every tab's URL, and prints its path
+
+Why: the hook from R28 prints the payload and exits 1, which is all a *console* needs and not what a bug
+report needs. Everything that made the panic a mystery — the backtrace, which tabs were open and where —
+was gone the moment the process exited, and the shell is exactly the kind of program whose failures are
+panics deep inside the renderer (F008 §5).
+
+How: `crates/meow-shell/src/crash.rs` owns the whole thing; the hook keeps printing the payload and gains one call to `record`. The report is one
+text file at `$XDG_STATE_HOME/meowrust/crashes/<UTC time>.txt` (the `~/.local/state` fallback of the XDG
+spec when the variable is unset; a relative `XDG_STATE_HOME` is ignored rather than written into), holding
+the version, the time, the panic's location, its message, every tab's current URL in the same `[2*] <url>`
+shape as the tab list, and the backtrace from `Backtrace::force_capture()`. The UTC stamp is computed in
+`utc_stamp` (a dozen lines of civil-from-days arithmetic) rather than by adding a date crate: `AGENTS.md`
+wants a finding for every new dependency and this needs one function. Two crashes in the same second do not
+overwrite each other — the second report gets `-<pid>` appended.
+
+Panic safety, which is most of the design: nothing in the write path can panic (`catch_unwind` around it,
+`let _ =` on every write, no `unwrap`/`expect`), so a failed report costs the report and not the exit; the
+tab list sits behind a `Mutex` read with `try_lock`, so a panic *inside* a tab update reports "unavailable"
+instead of deadlocking the hook on a lock that thread already holds; and a panic caused by memory exhaustion
+may fail to write the report at all, which is accepted — the backtrace is still captured with
+`force_capture`, and nothing here claims to be an out-of-memory path.
+
+The tab URLs are a snapshot, not a live view: a panic hook cannot borrow the window. `Tabs::urls` (nav.rs)
+formats them, `Shell::refresh_title` republishes them (the title already follows every tab and navigation
+change, so this is one call site instead of one per action), and `run` publishes the first page's URL before
+the adapter probe so even a panic during startup names something.
+
+The trigger in the test is a `MEOW_SHELL_PANIC` environment variable, read once in `run` between the first
+URL publish and the adapter probe; nothing sets it in a normal run, and it exists so the whole path is
+exercised in a real child process with no GPU and no compositor.
+
+Covered: `crash.rs`'s unit tests (the stamp against known epochs including a leap day, the report's fields,
+the two empty-tab-list cases told apart, the file name and the no-overwrite rule) and
+`tests/crash_report.rs`, which spawns the binary with `XDG_STATE_HOME` pointed at a temporary directory and
+asserts exit 1, the printed path, exactly one report, and that the report names the fixture's `file://` URL,
+the location and the version — plus a second case with no `XDG_STATE_HOME` and no `HOME`, where the payload
+and exit code must survive the missing directory. Both mutations were checked by hand: with `remember` a
+no-op the URL assertion fails, and with the report written twice the "exactly one" assertion fails.
+Date: 2026-12-10.
+
