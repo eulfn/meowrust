@@ -36,6 +36,7 @@ Shortcuts the browser itself handles:
 | Backspace or Delete | Delete in the address (it deletes from the end) |
 | Ctrl+A | Select the whole typed address |
 | Alt+Left / Alt+Right | Back / forward |
+| Alt+Home | Go to the page the browser opened with |
 | Ctrl+R or F5 | Reload |
 | Ctrl+T | New tab, then type its address |
 | Ctrl+W | Close the tab (closing the last tab quits) |
@@ -57,14 +58,15 @@ press Enter or Esc. Pasting into the address is not supported.
 The address you type is shown in the window title (`Go to: ...`), not in a box. With no address being typed the
 title reads `[tab/tabs] page title - meow`.
 
-Note for small keyboards: back and forward exist only as Alt+Left / Alt+Right, and scrolling only as the keys in
-the second table (Space and Shift+Space work without arrow, Page or Home/End keys). Reload also has Ctrl+R.
-There are no alternative bindings yet.
+Note for small keyboards: back and forward are Alt+Left / Alt+Right (and the mouse's side buttons); the start
+page is Alt+Home, and scrolling is only the keys in the second table (Space and Shift+Space work without
+arrow, Page or Home/End keys). Reload also has Ctrl+R. There are no other alternative bindings yet.
 
 ## Mouse
 
 - Left click a link: open it in the current tab.
 - Middle click, or Ctrl+left click, a link: open it in a new tab behind the current one.
+- Back and forward side buttons (the mouse's buttons 4 and 5, if it has them): back and forward.
 - Wheel: scrolls the page (handled by the window library).
 - Click a text box on a page and type into it.
 
