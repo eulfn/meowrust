@@ -115,3 +115,32 @@ fn keys_map_to_actions() {
     );
     assert_eq!(k(true, false, false, KeyCode::F5, None), Action::Swallow);
 }
+
+#[test]
+fn url_entry_selection_semantics() {
+    use meow_shell::nav::UrlEntry;
+    let seeded = || UrlEntry::seed("file:///a/small.html".into());
+    let mut e = seeded();
+    assert!(e.title().contains("[file:///a/small.html]"));
+    e.type_str("/x");
+    e.type_str("y");
+    assert_eq!(e.text, "/xy");
+    assert!(e.title().contains("/xy_"));
+    let mut e = seeded();
+    e.backspace();
+    assert_eq!(e.text, "");
+    e.type_str("ab");
+    e.backspace();
+    assert_eq!(e.text, "a");
+    // Enter on an untouched seed submits the seeded URL unchanged.
+    assert_eq!(seeded().text, "file:///a/small.html");
+    let mut e = seeded();
+    e.type_str("q");
+    e.select_all();
+    e.type_str("z");
+    assert_eq!(e.text, "z");
+    assert_eq!(
+        key_action(true, true, false, KeyCode::KeyA, Some("a")),
+        Action::SelectAll
+    );
+}

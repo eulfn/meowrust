@@ -13,7 +13,7 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use anyrender_vello::{VelloWindowRenderer, wgpu};
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
-use meow_shell::nav::{Action, Navigator, Page, key_action};
+use meow_shell::nav::{Action, Navigator, Page, UrlEntry, key_action};
 use meow_shell::{EarlyRedraw, build_document};
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
@@ -216,7 +216,7 @@ struct Shell {
     proxy: BlitzShellProxy,
     nav: Navigator,
     /// The address being typed (Ctrl+L), shown in the window title; `None` when not editing.
-    editing: Option<String>,
+    editing: Option<UrlEntry>,
     mods: ModifiersState,
 }
 
@@ -272,20 +272,30 @@ impl Shell {
             Action::Pass => return false,
             Action::Swallow => None,
             Action::Focus => {
-                self.editing = Some(
+                self.editing = Some(UrlEntry::seed(
                     self.nav
                         .current()
                         .map(|u| u.to_string())
                         .unwrap_or_default(),
-                );
+                ));
                 None
             }
             Action::Type(t) => {
-                self.editing.get_or_insert_default().push_str(&t);
+                self.editing
+                    .get_or_insert_with(|| UrlEntry::seed(String::new()))
+                    .type_str(&t);
                 None
             }
             Action::Backspace => {
-                self.editing.get_or_insert_default().pop();
+                if let Some(e) = &mut self.editing {
+                    e.backspace();
+                }
+                None
+            }
+            Action::SelectAll => {
+                if let Some(e) = &mut self.editing {
+                    e.select_all();
+                }
                 None
             }
             Action::Cancel => {
@@ -293,7 +303,7 @@ impl Shell {
                 None
             }
             Action::Submit => {
-                let input = self.editing.take().unwrap_or_default();
+                let input = self.editing.take().map(|e| e.text).unwrap_or_default();
                 Some(self.nav.enter(&input))
             }
             Action::Back => self.nav.back(),
@@ -302,10 +312,7 @@ impl Shell {
         };
         match (page, &self.editing) {
             (Some(page), _) => self.show(window_id, page),
-            (None, Some(text)) => self.set_title(
-                window_id,
-                &format!("Go to: {text}_  (Enter loads, Esc cancels)"),
-            ),
+            (None, Some(e)) => self.set_title(window_id, &e.title()),
             (None, None) => {
                 let url = self
                     .nav
