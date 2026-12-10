@@ -177,3 +177,12 @@
 - The conformance `.dat` files live in the gitignored `ref/wpt` clone (pinned at `0f9391c`); a checkout without it
   skips the suite with a visible `SKIP` line rather than failing the gate. Set `MEOW_HTML5LIB_DIR` to run it from a
   different location. | minor | M7 conformance | fixed by SKIP path, data not vendored into git
+- **A single `innerHTML` (or `setText`) call can still run for minutes inside Blitz, past the JS budget (J2, partly
+  open).** The fix caps one call's *input* at 1 MiB and checks the deadline at every native's entry, but
+  `set_inner_html` itself is superlinear in the elements it creates and a native call cannot be interrupted
+  (QuickJS's handler only fires between JS instructions): `<b></b>` repeated 1k/2k/4k/8k/16k times took
+  0.16/0.31/1.0/4.1/12.7 s in a debug build, so a 1 MiB input (~150 000 minimal elements) admits minutes of work in
+  one call that the 2 s budget cannot cut. This also makes the node half of D32's DOM budget untestable end to end
+  (creating 200 000 nodes needs either >2 s of JS-to-native calls or an `innerHTML` that parses for minutes), so it
+  is unit-tested instead. A real bound needs a faster or parse-time-bounded parser in blitz-dom, or a refuse-by-estimate
+  check before parsing oversized markup. | major | J2 review, js-budgets Developer | open, blitz-dom's parser

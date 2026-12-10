@@ -21,6 +21,53 @@ pub const SCRIPT_BUDGET: Duration = Duration::from_secs(2);
 /// [`SCRIPT_BUDGET`] is clamped to what is left of this.
 pub const PAGE_BUDGET: Duration = Duration::from_secs(5);
 
+/// Largest string one `setHtml`/`setText`/`setAttr`/`setStyle` call may hand to Blitz (J2). A bigger
+/// input throws a `RangeError` before the copy: a native call runs outside the JS interrupt, so it
+/// could otherwise outrun the whole budget.
+pub const MAX_STRING_BYTES: usize = 1 << 20;
+/// Text bytes a document's scripts may hand to Blitz in total (J3); the 64 MiB JS heap does not cover
+/// the native memory Blitz copies page text into.
+pub const DOM_TEXT_BYTES: usize = 64 << 20;
+/// Nodes a document's scripts may create in total (J3).
+pub const DOM_NODES: usize = 200_000;
+
+/// What a document's scripts have handed to Blitz beyond the JS heap: text bytes and nodes created
+/// by script (J3). One budget per document; past either cap the binding throws `DOM budget exceeded`.
+#[derive(Default)]
+struct DomBudget {
+    bytes: usize,
+    nodes: usize,
+}
+
+impl DomBudget {
+    /// Charge `n` text bytes; past [`DOM_TEXT_BYTES`] the document is over budget (J3). Checked
+    /// before Blitz copies the text.
+    fn text(&mut self, ctx: &Ctx<'_>, n: usize) -> rquickjs::Result<()> {
+        if self.bytes.saturating_add(n) > DOM_TEXT_BYTES {
+            return throw(ctx, "DOM budget exceeded");
+        }
+        self.bytes += n;
+        Ok(())
+    }
+
+    /// [`text`](Self::text) for a call whose single input is also capped at [`MAX_STRING_BYTES`] (J2).
+    fn capped_text(&mut self, ctx: &Ctx<'_>, n: usize) -> rquickjs::Result<()> {
+        if n > MAX_STRING_BYTES {
+            return throw_range(ctx, "string is larger than 1 MiB");
+        }
+        self.text(ctx, n)
+    }
+
+    /// Charge `n` nodes created by script; past [`DOM_NODES`] the document is over budget (J3).
+    fn nodes(&mut self, ctx: &Ctx<'_>, n: usize) -> rquickjs::Result<()> {
+        if self.nodes.saturating_add(n) > DOM_NODES {
+            return throw(ctx, "DOM budget exceeded");
+        }
+        self.nodes += n;
+        Ok(())
+    }
+}
+
 const PRELUDE: &str = include_str!("prelude.js");
 
 type Doc = Rc<RefCell<BaseDocument>>;
@@ -306,6 +353,11 @@ fn throw<T>(ctx: &Ctx<'_>, msg: &str) -> rquickjs::Result<T> {
     Err(rquickjs::Exception::throw_message(ctx, msg))
 }
 
+/// A `RangeError`, for an input past a size cap (J2).
+fn throw_range<T>(ctx: &Ctx<'_>, msg: &str) -> rquickjs::Result<T> {
+    Err(rquickjs::Exception::throw_range(ctx, msg))
+}
+
 fn qn(name: &str) -> QualName {
     QualName::new(None, ns!(), LocalName::from(name))
 }
@@ -340,14 +392,44 @@ fn install<'js>(
     page_deadline: Instant,
 ) -> rquickjs::Result<()> {
     let n = Object::new(ctx.clone())?;
+    let budget: Rc<RefCell<DomBudget>> = Rc::default();
+    // A native call runs outside the JS interrupt (QuickJS's handler only fires between JS
+    // instructions), so a single call could outrun the whole budget (J2). Every native checks the
+    // per-document deadline first and throws once it has passed.
     macro_rules! native {
         ($name:literal, |$c:ident, $d:ident $(, $a:ident : $t:ty)*| $body:expr) => {{
             let doc = doc.clone();
+            let deadline = deadline.clone();
             n.set(
                 $name,
                 Function::new(ctx.clone(), move |$c: Ctx<'js> $(, $a: $t)*| {
+                    if Instant::now() > deadline.get() {
+                        return throw(&$c, "script budget exceeded");
+                    }
                     let $d = &mut *doc.borrow_mut();
                     // The closure types the body as an rquickjs Result so bodies can use `?` and `return`.
+                    #[allow(clippy::redundant_closure_call)]
+                    let r: rquickjs::Result<_> = (|| $body)();
+                    r
+                })?,
+            )?;
+        }};
+    }
+    // [`native!`] plus the document's DOM budget, for the bindings that hand page text or nodes to
+    // Blitz. The body charges the budget through `$b` (J2's size caps, J3's totals).
+    macro_rules! native_write {
+        ($name:literal, |$c:ident, $d:ident, $b:ident $(, $a:ident : $t:ty)*| $body:expr) => {{
+            let doc = doc.clone();
+            let deadline = deadline.clone();
+            let budget = budget.clone();
+            n.set(
+                $name,
+                Function::new(ctx.clone(), move |$c: Ctx<'js> $(, $a: $t)*| {
+                    if Instant::now() > deadline.get() {
+                        return throw(&$c, "script budget exceeded");
+                    }
+                    let $d = &mut *doc.borrow_mut();
+                    let $b = &mut *budget.borrow_mut();
                     #[allow(clippy::redundant_closure_call)]
                     let r: rquickjs::Result<_> = (|| $body)();
                     r
@@ -369,7 +451,7 @@ fn install<'js>(
             Err(_) => throw(&c, "invalid selector"),
         }
     );
-    native!("create", |c, d, tag: String| {
+    native_write!("create", |c, d, b, tag: String| {
         let tag = tag.to_ascii_lowercase();
         if tag.is_empty()
             || !tag
@@ -378,6 +460,7 @@ fn install<'js>(
         {
             return throw(&c, "invalid tag name");
         }
+        b.nodes(&c, 1)?;
         let name = QualName::new(None, ns!(html), LocalName::from(tag.as_str()));
         Ok(d.mutate().create_element(name, vec![]).as_u64() as f64)
     });
@@ -392,7 +475,8 @@ fn install<'js>(
         let id = node(&c, d, id)?;
         Ok(d.get_node(id).map(|n| n.text_content()).unwrap_or_default())
     });
-    native!("setText", |c, d, id: f64, s: String| {
+    native_write!("setText", |c, d, b, id: f64, s: String| {
+        b.capped_text(&c, s.len())?;
         let id = node(&c, d, id)?;
         if d.get_node(id).is_some_and(|n| n.is_text_node()) {
             d.mutate().set_node_text(id, &s);
@@ -406,9 +490,13 @@ fn install<'js>(
         }
         Ok(())
     });
-    native!("setHtml", |c, d, id: f64, s: String| {
+    native_write!("setHtml", |c, d, b, id: f64, s: String| {
+        b.capped_text(&c, s.len())?;
         let id = element(&c, d, id)?;
+        let before = d.tree().len();
         d.mutate().set_inner_html(id, &s);
+        let added = d.tree().len().saturating_sub(before);
+        b.nodes(&c, added)?;
         Ok(())
     });
     native!("getAttr", |c, d, id: f64, name: String| {
@@ -417,13 +505,15 @@ fn install<'js>(
             .and_then(|n| n.attr(LocalName::from(name.to_ascii_lowercase().as_str())))
             .map(str::to_owned))
     });
-    native!("setAttr", |c, d, id: f64, name: String, v: String| {
+    native_write!("setAttr", |c, d, b, id: f64, name: String, v: String| {
+        b.capped_text(&c, v.len())?;
         let id = element(&c, d, id)?;
         d.mutate()
             .set_attribute(id, qn(&name.to_ascii_lowercase()), &v);
         Ok(())
     });
-    native!("setStyle", |c, d, id: f64, prop: String, v: String| {
+    native_write!("setStyle", |c, d, b, id: f64, prop: String, v: String| {
+        b.capped_text(&c, v.len())?;
         let id = element(&c, d, id)?;
         d.mutate().set_style_property(id, &prop, &v);
         Ok(())
@@ -456,7 +546,8 @@ fn install<'js>(
             .map(|n| n.text_content().trim().to_owned())
             .unwrap_or_default()
     ));
-    native!("setTitle", |_c, d, s: String| {
+    native_write!("setTitle", |c, d, b, s: String| {
+        b.text(&c, s.len())?;
         // A page with no <title> gets one in <head>, so the assignment is not silently dropped.
         let existing = d.find_title_node().map(|n| n.id);
         let head = if existing.is_some() {
@@ -477,10 +568,11 @@ fn install<'js>(
                 None => return Ok(()),
             },
         };
+        b.nodes(&c, 1)?;
         m.remove_and_drop_all_children(id);
         let t = m.create_text_node(&s);
         m.append_children(id, &[t]);
-        Ok::<_, Error>(())
+        Ok(())
     });
 
     native!("kind", |_c, d, id: f64| Ok::<_, Error>(
@@ -511,9 +603,11 @@ fn install<'js>(
             })
             .unwrap_or_default())
     });
-    native!("createText", |_c, d, s: String| Ok::<_, Error>(fid(d
-        .mutate()
-        .create_text_node(&s))));
+    native_write!("createText", |c, d, b, s: String| {
+        b.text(&c, s.len())?;
+        b.nodes(&c, 1)?;
+        Ok(fid(d.mutate().create_text_node(&s)))
+    });
     native!("queryIn", |c, d, id: f64, s: String| {
         let id = element(&c, d, id)?;
         match d.query_selector_in(id, &s) {
@@ -554,12 +648,16 @@ fn install<'js>(
             None => e.attr(LocalName::from("value")).map(str::to_owned),
         })
     });
-    native!("setValue", |c, d, id: f64, s: String| {
+    native_write!("setValue", |c, d, b, id: f64, s: String| {
+        b.text(&c, s.len())?;
         let id = element(&c, d, id)?;
         let textarea_without_editor = d
             .get_node(id)
             .and_then(|n| n.element_data())
             .is_some_and(|e| &*e.name.local == "textarea" && e.text_input_data().is_none());
+        if textarea_without_editor && !s.is_empty() {
+            b.nodes(&c, 1)?;
+        }
         let mut m = d.mutate();
         if textarea_without_editor {
             // Layout will build the editor from the child text and ignore `value`, so set the text.
@@ -728,7 +826,8 @@ mod tests {
     use blitz_html::HtmlDocument;
 
     use super::{
-        Js, PAGE_BUDGET, PLACEHOLDER, SCRIPT_BUDGET, console_line, sanitize, start, write_line,
+        DOM_NODES, DOM_TEXT_BYTES, DomBudget, Js, MAX_STRING_BYTES, PAGE_BUDGET, PLACEHOLDER,
+        SCRIPT_BUDGET, console_line, sanitize, start, write_line,
     };
 
     #[test]
@@ -761,6 +860,32 @@ mod tests {
         assert_eq!(sanitize("plain"), "plain");
         // A cursor move from a page's console output survives only as printout.
         assert_eq!(sanitize("\u{1b}[2J"), "\\u{1b}[2J");
+    }
+
+    #[test]
+    fn the_dom_budget_caps_text_nodes_and_one_input() {
+        let rt = rquickjs::Runtime::new().expect("runtime");
+        let ctx = rquickjs::Context::full(&rt).expect("context");
+        ctx.with(|ctx| {
+            let mut b = DomBudget::default();
+            assert!(b.text(&ctx, DOM_TEXT_BYTES).is_ok());
+            assert!(b.text(&ctx, 1).is_err(), "text past the budget throws");
+
+            let mut b = DomBudget::default();
+            assert!(b.nodes(&ctx, DOM_NODES).is_ok());
+            assert!(b.nodes(&ctx, 1).is_err(), "nodes past the budget throw");
+
+            let mut b = DomBudget::default();
+            assert!(b.capped_text(&ctx, MAX_STRING_BYTES).is_ok());
+            assert!(
+                b.capped_text(&ctx, MAX_STRING_BYTES + 1).is_err(),
+                "one input past 1 MiB throws (J2)"
+            );
+            assert_eq!(
+                b.bytes, MAX_STRING_BYTES,
+                "the refused input was not charged"
+            );
+        });
     }
 
     #[test]
