@@ -156,6 +156,23 @@ blitz-dom computes all three inside a single `resolve_at_time_origin` call — o
 (`parse` has its own peak because the probe stops before the resolve); and the stage numbers come from a
 **release** build, as F007 and the M1 review used.
 
+## M8 start: first load after the fontique fix (perf-m8, 2026-12-10)
+
+Measured, no source change: `python3 bench/m8_phase_medians.py 5` on the i5-4300U (release, 1,327 fonts, median of 5), detail
+and the top three cost centres in docs/findings/010-m8-first-measurement.md.
+
+| page | parse | first resolve | text (`pconstruct`) | layout | style | load (parse + first) |
+|---|---|---|---|---|---|---|
+| small | 47.1 ms | 4.6 ms | 4.0 ms | 0.15 ms | 0.34 ms | 51.7 ms |
+| medium | 54.2 ms | 66.3 ms | 42.0 ms | 15.0 ms | 5.3 ms | 120.5 ms |
+| large | 129.7 ms | 638.1 ms | 367.0 ms | 159.0 ms | 55.0 ms | 767.7 ms |
+
+Before the fix on this laptop: medium 1,381 ms, large 14.0 s first resolve (about 21x faster now). Dominant costs, in order:
+text construction (413 ms over the three pages; about 20 us per shaped block), document setup + parse (231 ms, of which about
+40 ms per document is the system font scan: 47.1 -> 7-9 ms for the small page with a one-font fontconfig), layout (174 ms).
+Next: share one `FontContext` across documents (about 40 ms each), profile text construction with `perf`/`samply` before touching
+it. Not measured: rasterization (no usable GPU here), peak memory.
+
 ## How to add a row
 1. Run `scripts/gate.sh --perf` on the committed tree and copy its `GATE ok ...` line verbatim.
 2. Copy the `stage=<name> page=<page> wall_ms=<n> peak_kib=<n>` lines from `scripts/bench.sh`.
