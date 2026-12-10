@@ -274,6 +274,7 @@ review's, and the confirming T20 re-run is in docs/PROGRESS.md ("M1 layout measu
 | failure | behaviour |
 |---|---|
 | missing local file / DNS / TLS error / HTTP >= 400 (`meow dump`) | error names the target, exit 1, no tree on stdout (R4) |
+| HTTP 4xx/5xx with an HTML body in the window (D63) | the server's own document is rendered, `HTTP <status>` prefixed to its `<title>`; a non-HTML body or attachment still gets the error page |
 | body over `MAX_BODY_BYTES` | `NetError::BodyTooLarge` names the URL and the cap (R23); in the window, an error page |
 | non-regular local file (FIFO, device, directory) | refused as "not a regular file" before it is opened (`meow-net/src/lib.rs:236`) |
 | no compositor, or no wgpu adapter (window) | `meow-shell: ...` line naming the cause, exit 1, no panic (R28; probe `main.rs:236`, loop `main.rs:215`) |
