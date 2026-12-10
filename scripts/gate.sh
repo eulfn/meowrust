@@ -78,24 +78,32 @@ fi
 
 # The vendored fontique (D25) is outside the workspace, so --workspace skips its tests: run its
 # fallback-cache regression test. Only in the full gate; `-p <crate>` runs stay scoped.
-if [[ ${#CARGO_ARGS[@]} -eq 1 && ${CARGO_ARGS[0]} == --workspace ]]; then
+if [[ ${#CARGO_ARGS[@]} -eq 1 && ${CARGO_ARGS[0]} == --workspace && -d "$ROOT/vendor/fontique" ]]; then
   if ! cargo test -p fontique --lib >"$TMP/fontique.log" 2>&1; then
     step_fail TEST "cargo test -p fontique --lib" "$TMP/fontique.log"
   fi
 fi
 
-# Sum the per-suite lines cargo prints. A run we cannot count is a gate failure, never a guess.
-counts=$(python3 - "$TMP/test.log" <<'PY'
+# Sum the per-suite lines cargo prints, the vendored fontique run included when it ran (it is a
+# separate `cargo test`, so before D56 its tests were run but never counted). A run we cannot count is a
+# gate failure, never a guess. `#[ignore]`d tests are not in the pass/total figure; they are named on the
+# TEST line so a growing pile of them is visible.
+logs=("$TMP/test.log")
+[ -f "$TMP/fontique.log" ] && logs+=("$TMP/fontique.log")
+counts=$(python3 - "${logs[@]}" <<'PY'
 import re
 import sys
 
-text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
-suites = re.findall(r"test result: ok\. (\d+) passed; (\d+) failed", text)
-if not suites:
-    sys.exit(1)
-passed = sum(int(p) for p, _ in suites)
-failed = sum(int(f) for _, f in suites)
-print(f"{passed}/{passed + failed}")
+passed = failed = ignored = 0
+for path in sys.argv[1:]:
+    text = open(path, encoding="utf-8", errors="replace").read()
+    suites = re.findall(r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored", text)
+    if not suites:
+        sys.exit(1)
+    passed += sum(int(p) for p, _, _ in suites)
+    failed += sum(int(f) for _, f, _ in suites)
+    ignored += sum(int(i) for _, _, i in suites)
+print(f"{passed}/{passed + failed} {ignored}")
 PY
 ) || {
   echo "TEST fail"
@@ -104,11 +112,13 @@ PY
   cat "$TMP/test.log" || true
   exit 1
 }
-echo "TEST ok $counts"
+ignored=${counts##* }
+counts=${counts%% *}
+echo "TEST ok $counts ignored=$ignored"
 
 # M7/D28: the harness also runs as a cargo test (so its result folds into `tests=`). Cargo captures a
 # passing test's stdout, so run the binary as its own step to surface the count (or the SKIP line).
-if [[ ${#CARGO_ARGS[@]} -eq 1 && ${CARGO_ARGS[0]} == --workspace ]]; then
+if [[ ${#CARGO_ARGS[@]} -eq 1 && ${CARGO_ARGS[0]} == --workspace && -d "$ROOT/crates/meow-conformance" ]]; then
   if ! cargo run -q -p meow-conformance >"$TMP/conformance.log" 2>&1; then
     step_fail CONFORMANCE "cargo run -q -p meow-conformance" "$TMP/conformance.log"
   fi
