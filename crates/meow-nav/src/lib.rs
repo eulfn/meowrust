@@ -1,4 +1,7 @@
-//! Window-free navigation model: address-bar entry parsing, the history stack, and load errors.
+//! Window-free navigation model: address-bar entry parsing, the history stack, load errors, and the
+//! pages this browser generates itself for an image or a text file.
+
+pub mod view;
 
 mod error_page;
 

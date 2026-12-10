@@ -46,6 +46,9 @@ pub(crate) struct Hit {
     pub bytes: Arc<Vec<u8>>,
     pub charset: Option<String>,
     pub final_url: String,
+    /// The stored `Content-Type`: a cache hit must answer the same as the response it replaces, or
+    /// a cached image would be parsed as HTML (D40, D46).
+    pub content_type: Option<String>,
 }
 
 #[derive(Debug)]
@@ -359,6 +362,7 @@ mod tests {
             bytes: Arc::new(vec![0; len]),
             charset: None,
             final_url: String::new(),
+            content_type: None,
         }
     }
 

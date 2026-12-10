@@ -820,3 +820,30 @@ address bar. HTTP status wording covers the common codes only (400, 401, 403, 40
 Tests: `meow-nav/tests/error_page.rs` (a table over every variant, escaping with `<script>`, quotes and `&` in every position,
 retry-link rules).
 Date: 2026-12-10.
+
+## D46: an image or a text response gets a page this browser generates (M6)
+
+Why: opening `http://host/photo.png` or a `.png` file directly went through the HTML parser, which showed the
+raw bytes as text — nothing like the browsers this project compares itself to. The two things a browser shows
+instead of downloading are an image and plain text.
+
+How: `meow_nav::view::kind(url, content_type)` answers `Page`, `Image` or `Text`. The response's
+`Content-Type` essence decides: `text/html` and `application/xhtml+xml` are pages, `image/png|jpeg|gif|webp`
+are images, any other `text/*` is text. Without a header (a file read from disk has none) the name's
+extension stands in — `png|jpg|jpeg|gif|webp` are images, `txt|text|md` are text — and anything else stays a
+page, which is what parsing it as HTML did before. `view::image_page` builds a tiny wrapper: a grey `#3b3b3b`
+body, flex-centred, one `<img src>` pointing at the URL the body came from, title and alt the file name, all
+escaped; `view::text_page` puts the decoded body, escaped, in a `<pre>` that wraps. Both are pure string work,
+so they live in `meow-nav` (unit-tested there), and `meow-shell/src/nav.rs` only picks between them in
+`page_html`. meow-net gained the plumbing the choice needs: `Loaded.content_type` (the response header, `None`
+for a file) and `load_with_final_url` (body, URL after redirects and header in one request). The top-level
+fetch therefore goes through meow-net rather than Blitz's `NetProvider` plus a channel, which cannot see
+headers at all; that is the same shape the unmerged `hermes/downloads` branch adds, so the two converge
+instead of duplicating when they meet. Tests: five unit tests in `view` (classification by type and by name,
+header outranks name, the wrapper's shape, URL and body escaping) and five window-free integration tests in
+`crates/meow-shell/tests/image_docs.rs` — a PNG response and a `text/plain` response over loopback, a `.png`
+and a `.txt` file, and a `.png` URL served as HTML that must still be parsed as a page. Making `kind` always
+return `Page` fails four of the five integration tests and two of the unit tests. Only PNG decodes: meow-shell
+still enables the `image` crate's `png` feature alone (D19), so a jpeg/gif/webp page is grey until that
+changes (KNOWN_ISSUES).
+Date: 2026-12-10.

@@ -2,42 +2,30 @@
 //! the window shows when a load fails. `main.rs` only maps keys to these calls and swaps documents.
 
 use std::path::PathBuf;
-use std::sync::mpsc;
 
-use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
+use meow_nav::view::{self, Kind};
 use meow_nav::{History, LoadError, Url, parse_entry};
-use meow_net::MeowNetProvider;
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
-/// `NetProvider::fetch` reports the URL the bytes came from after redirects. The top-level load
-/// uses it so the document base, history and title bar all name the final page, not the redirect.
-struct FinalUrl(mpsc::Sender<Result<(String, Vec<u8>), String>>);
-
-impl NetHandler for FinalUrl {
-    fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
-        let _ = self.0.send(Ok((resolved_url, bytes.to_vec())));
-    }
-
-    fn error(self: Box<Self>, _url: String, error: String) {
-        let _ = self.0.send(Err(error));
-    }
+/// GET the top-level URL through meow-net and return its final URL and the HTML to show: the body
+/// for a page, or the page this browser generates for an image or a text file. meow-net reports the
+/// final URL after redirects, so the document base, history and title bar name the real page.
+fn load_http(url: &Url) -> Result<(String, String), LoadError> {
+    let (loaded, final_url) = meow_net::load_with_final_url(url.as_str())?;
+    let final_parsed = Url::parse(&final_url).unwrap_or_else(|_| url.clone());
+    let html = page_html(&final_parsed, &loaded);
+    Ok((final_url, html))
 }
 
-/// GET the page through meow-net's provider and return its final URL and decoded HTML.
-fn load_http(url: &Url) -> Result<(String, String), LoadError> {
-    let (tx, rx) = mpsc::channel();
-    MeowNetProvider::new().fetch(0, Request::get(url.clone()), Box::new(FinalUrl(tx)));
-    match rx.recv() {
-        Ok(Ok((final_url, bytes))) => Ok((final_url, meow_net::decode(&bytes, None).0)),
-        Ok(Err(detail)) => Err(LoadError::Connect {
-            url: url.to_string(),
-            detail,
-        }),
-        Err(_) => Err(LoadError::Connect {
-            url: url.to_string(),
-            detail: "the fetch thread ended without a response".to_owned(),
-        }),
+/// The HTML for a loaded top-level response: the body itself for a page, an image on a grey page, or
+/// text in a `<pre>` ([`meow_nav::view::kind`] decides which, from the `Content-Type` or the name).
+fn page_html(url: &Url, loaded: &meow_net::Loaded) -> String {
+    let text = || meow_net::decode(&loaded.bytes, loaded.charset.as_deref()).0;
+    match view::kind(url, loaded.content_type.as_deref()) {
+        Kind::Page => text(),
+        Kind::Text => view::text_page(url, &text()),
+        Kind::Image => view::image_page(url),
     }
 }
 
@@ -186,7 +174,7 @@ fn load(url: &Url) -> Page {
         };
         return match meow_net::load(&target) {
             Ok(loaded) => Page {
-                html: meow_net::decode(&loaded.bytes, loaded.charset.as_deref()).0,
+                html: page_html(url, &loaded),
                 url: url.to_string(),
                 target,
                 failed: false,
