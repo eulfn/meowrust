@@ -229,6 +229,8 @@ struct Shell {
     links: LinkNav,
     /// A Ctrl/middle click opened a background tab; its button release must not reach the page.
     swallow_release: bool,
+    /// Keys whose press we handled; their release must not reach the page either.
+    held_ours: std::collections::HashSet<KeyCode>,
     titled: bool,
     /// Ctrl+W on the last tab: `window_event` closes the window.
     quit: bool,
@@ -253,6 +255,7 @@ impl Shell {
             mods: ModifiersState::empty(),
             links,
             swallow_release: false,
+            held_ours: Default::default(),
             titled: false,
             quit: false,
         }
@@ -457,11 +460,12 @@ impl ApplicationHandler for Shell {
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
         // Link clicks queued by `LinkNav`: load them here, not inside Blitz's click handler.
-        for url in self.links.take() {
-            if let Some(window_id) = self.inner.windows.keys().next().copied() {
-                let page = self.tabs.tab_mut().nav.enter(url.as_str());
-                self.show(window_id, page);
-            }
+        // Only the last click loads; earlier ones in the same batch are dropped.
+        if let Some(url) = self.links.take_last()
+            && let Some(window_id) = self.inner.windows.keys().next().copied()
+        {
+            let page = self.tabs.tab_mut().nav.go(url);
+            self.show(window_id, page);
         }
         self.inner.proxy_wake_up(event_loop);
     }
@@ -479,9 +483,16 @@ impl ApplicationHandler for Shell {
                 // Released keys of ours (or any key while editing) must not reach the page either.
                 let ours = if key.state.is_pressed() {
                     let text = key.text.as_deref();
-                    self.key(window_id, key.physical_key, text)
+                    let ours = self.key(window_id, key.physical_key, text);
+                    if let PhysicalKey::Code(c) = key.physical_key
+                        && ours
+                    {
+                        self.held_ours.insert(c);
+                    }
+                    ours
                 } else {
-                    self.editing.is_some()
+                    let held = matches!(key.physical_key, PhysicalKey::Code(c) if self.held_ours.remove(&c));
+                    held || self.editing.is_some()
                 };
                 if ours {
                     return;

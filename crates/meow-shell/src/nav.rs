@@ -59,6 +59,26 @@ impl Navigator {
         }
     }
 
+    /// A clicked link or GET form: already absolute, so it skips the typed-entry rules. Only
+    /// http(s) and (from a file page) file load; any other scheme is refused with no request.
+    pub fn go(&mut self, url: Url) -> Page {
+        let from_file = self.current().is_some_and(|u| u.scheme() == "file");
+        let refusal = match url.scheme() {
+            "http" | "https" => None,
+            "file" if from_file => None,
+            "file" => Some("a web page cannot open a local file".to_owned()),
+            s => Some(format!("unsupported link scheme {s}")),
+        };
+        if let Some(msg) = refusal {
+            return message_page(url.as_str(), &msg);
+        }
+        let page = load(&url);
+        if !page.failed {
+            self.history.push(url);
+        }
+        page
+    }
+
     /// `None` at the start of history. A failed load still moves, so Back from an error page works.
     pub fn back(&mut self) -> Option<Page> {
         self.history.back().map(load)
@@ -105,13 +125,17 @@ fn escape(s: &str) -> String {
 
 /// The built-in page for a failed load; names the target and the reason.
 pub fn error_page(target: &str, error: &LoadError) -> Page {
+    message_page(target, &error.to_string())
+}
+
+fn message_page(target: &str, message: &str) -> Page {
     let html = format!(
         "<!doctype html><html><head><title>Cannot load page</title></head>\
          <body style=\"font-family:sans-serif;margin:48px;max-width:640px\">\
          <h1>Cannot load this page</h1><p><b>{}</b></p><p>{}</p>\
          <p>Ctrl+L enter another address, Alt+Left back, F5 try again.</p></body></html>",
         escape(target),
-        escape(&error.to_string())
+        escape(message)
     );
     Page {
         target: target.to_owned(),
