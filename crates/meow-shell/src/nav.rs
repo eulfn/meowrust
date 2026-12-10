@@ -369,6 +369,10 @@ pub enum Action {
     PrevTab,
     /// Ctrl+1..9, zero-based.
     GotoTab(usize),
+    /// Tab: focus the next focusable element (a link, a button, a form field) in document order.
+    FocusNext,
+    /// Shift+Tab: the previous one.
+    FocusPrev,
 }
 
 pub fn key_action(
@@ -413,6 +417,14 @@ pub fn key_action(
         KeyCode::KeyW if ctrl && !alt => CloseTab,
         KeyCode::Tab if ctrl && !alt && shift => PrevTab,
         KeyCode::Tab if ctrl && !alt => NextTab,
+        // Plain Tab walks the page's focusable elements, as in any browser (Ctrl+Tab is above).
+        KeyCode::Tab if !ctrl && !alt => {
+            if shift {
+                FocusPrev
+            } else {
+                FocusNext
+            }
+        }
         KeyCode::Digit1
         | KeyCode::Digit2
         | KeyCode::Digit3

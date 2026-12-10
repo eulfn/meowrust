@@ -1,0 +1,22 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>focus order</title>
+    <style>
+      /* The page's own focus style: proof that the shell drives Blitz's :focus state. */
+      a:focus, button:focus, input:focus { outline: 2px solid #1a73e8; }
+    </style>
+  </head>
+  <body>
+    <p><a id="first" href="page-a.html">A first link</a></p>
+    <p><a id="no-href">no href, not focusable</a></p>
+    <p><button id="go" type="button">A button</button></p>
+    <form id="search" action="results.html" method="get">
+      <input id="q" name="q" value="meow">
+      <button id="submit" type="submit">Search</button>
+    </form>
+    <p><input id="off" name="off" disabled placeholder="disabled (Blitz still focuses it)"></p>
+    <p><a id="last" href="page-z.html">Z last link</a></p>
+  </body>
+</html>
