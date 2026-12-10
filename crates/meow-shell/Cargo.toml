@@ -18,6 +18,7 @@ phase-times = ["blitz-dom/log-phase-times"]
 
 [dependencies]
 meow-net = { path = "../meow-net" }
+meow-nav = { path = "../meow-nav" }
 blitz-dom.workspace = true
 blitz-html.workspace = true
 blitz-traits.workspace = true

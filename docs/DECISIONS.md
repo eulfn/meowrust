@@ -390,3 +390,30 @@ Alternatives: all formats (default features) would add the jpeg, gif and webp de
 pages the milestone does not need yet; a decoder shim in meow-shell was rejected as more code than a feature flag.
 Gap: jpeg, gif and webp still do not decode (see KNOWN_ISSUES). Enable the matching `image` feature when a page needs it.
 Date: 2026-12-10.
+
+## D20: the address bar is a title-bar entry mode (Ctrl+L), not a drawn field (M3 A2)
+
+Why: blitz-shell 0.3.0-beta.7 gives a `View` exactly one `Document` (`View::doc`, `replace_document`) and one window per
+view, so (b) a second chrome view above the page is not possible without a second window. (a) an `<input>` injected
+into each page either overlays page content (`position: fixed`) or shifts its layout, and its focus and key handling
+would compete with the page's own. (c) is the smallest that works: `Shell::window_event` (main.rs) intercepts key
+presses before blitz-shell sees them. Ctrl+L starts an entry seeded with the current URL, typed text, Backspace, Enter
+(load) and Esc (cancel) edit it, and the window title shows `Go to: <text>_`. The rest of the time the title shows the
+page URL. Keys: Alt+Left/Right back/forward, F5 and Ctrl+R reload. Entry -> `meow_nav::parse_entry` -> `meow_net::load`
+-> `build_document` -> `View::replace_document`, with `History` in `meow-nav` (window-free logic in `meow-shell::nav`).
+A failed load shows a built-in HTML error page naming the target and the reason; the window stays usable.
+Gap (KNOWN_ISSUES): no visible field, no click-to-focus, no caret movement, paste or selection. Upgrade path: a
+chrome strip in the page document once a view can hold two documents.
+Date: 2026-12-10.
+
+## D21: meow-nav depends on `url` 2.5.9
+
+Why: `parse_entry` and `History` hold parsed `Url`s; hand-rolled URL parsing for `file://`, ports and IPv6 hosts would
+be more code and more bugs than the crate every other Rust HTTP stack already pulls in (it was already in the graph).
+Date: 2026-12-10.
+
+## D22: meow-nav depends on `ureq` 3.6.0 (the version meow-net pins)
+
+Why: only to name `ureq::Error::{HostNotFound, BadUri}` inside `NetError::Transport` when mapping to `LoadError`, so
+the error page can say "DNS lookup failed" instead of a raw transport string. No new package: meow-net already uses it.
+Date: 2026-12-10.

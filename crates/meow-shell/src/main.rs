@@ -13,10 +13,12 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use anyrender_vello::{VelloWindowRenderer, wgpu};
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
+use meow_shell::nav::{Action, Navigator, Page, key_action};
 use meow_shell::{EarlyRedraw, build_document};
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{ModifiersState, PhysicalKey};
 use winit::window::WindowId;
 
 const USAGE: &str = "usage: meow-shell <target> [--frames N]";
@@ -93,7 +95,9 @@ fn main() -> ExitCode {
     let early = EarlyRedraw::new(proxy.clone());
     let doc = build_document(&text, &target, Some(early.clone()));
     early.bind(doc.id());
-    let mut application = Shell::new(proxy, receiver, frames, Arc::clone(&rendered));
+    let mut navigator = Navigator::new(std::env::current_dir().unwrap_or_default());
+    navigator.start(&target);
+    let mut application = Shell::new(proxy, receiver, frames, Arc::clone(&rendered), navigator);
     application.add_window(WindowConfig::new(Box::new(doc), VelloWindowRenderer::new()));
 
     if let Err(error) = event_loop.run_app(Box::new(application)) {
@@ -209,6 +213,11 @@ struct Shell {
     inner: BlitzApplication<VelloWindowRenderer>,
     frames: Arc<AtomicUsize>,
     target: Option<u32>,
+    proxy: BlitzShellProxy,
+    nav: Navigator,
+    /// The address being typed (Ctrl+L), shown in the window title; `None` when not editing.
+    editing: Option<String>,
+    mods: ModifiersState,
 }
 
 impl Shell {
@@ -217,12 +226,96 @@ impl Shell {
         receiver: Receiver<BlitzShellEvent>,
         target: Option<u32>,
         frames: Arc<AtomicUsize>,
+        nav: Navigator,
     ) -> Self {
         Self {
-            inner: BlitzApplication::new(proxy, receiver),
+            inner: BlitzApplication::new(proxy.clone(), receiver),
             frames,
             target,
+            proxy,
+            nav,
+            editing: None,
+            mods: ModifiersState::empty(),
         }
+    }
+
+    /// Swap the window's document for `page` and show its URL in the title.
+    fn show(&mut self, window_id: WindowId, page: Page) {
+        let early = EarlyRedraw::new(self.proxy.clone());
+        let doc = build_document(&page.html, &page.target, Some(early.clone()));
+        early.bind(doc.id());
+        if let Some(view) = self.inner.windows.get_mut(&window_id) {
+            view.replace_document(Box::new(doc), false);
+        }
+        self.set_title(window_id, &format!("{} - meow", page.url));
+    }
+
+    fn set_title(&self, window_id: WindowId, title: &str) {
+        if let Some(view) = self.inner.windows.get(&window_id) {
+            view.window.set_title(title);
+        }
+    }
+
+    /// Returns true when the key was ours and must not reach the page.
+    fn key(&mut self, window_id: WindowId, key: PhysicalKey, text: Option<&str>) -> bool {
+        let PhysicalKey::Code(code) = key else {
+            return self.editing.is_some();
+        };
+        let action = key_action(
+            self.editing.is_some(),
+            self.mods.control_key(),
+            self.mods.alt_key(),
+            code,
+            text,
+        );
+        let page = match action {
+            Action::Pass => return false,
+            Action::Swallow => None,
+            Action::Focus => {
+                self.editing = Some(
+                    self.nav
+                        .current()
+                        .map(|u| u.to_string())
+                        .unwrap_or_default(),
+                );
+                None
+            }
+            Action::Type(t) => {
+                self.editing.get_or_insert_default().push_str(&t);
+                None
+            }
+            Action::Backspace => {
+                self.editing.get_or_insert_default().pop();
+                None
+            }
+            Action::Cancel => {
+                self.editing = None;
+                None
+            }
+            Action::Submit => {
+                let input = self.editing.take().unwrap_or_default();
+                Some(self.nav.enter(&input))
+            }
+            Action::Back => self.nav.back(),
+            Action::Forward => self.nav.forward(),
+            Action::Reload => self.nav.reload(),
+        };
+        match (page, &self.editing) {
+            (Some(page), _) => self.show(window_id, page),
+            (None, Some(text)) => self.set_title(
+                window_id,
+                &format!("Go to: {text}_  (Enter loads, Esc cancels)"),
+            ),
+            (None, None) => {
+                let url = self
+                    .nav
+                    .current()
+                    .map(|u| u.to_string())
+                    .unwrap_or_default();
+                self.set_title(window_id, &format!("{url} - meow"));
+            }
+        }
+        true
     }
 
     fn add_window(&mut self, window: WindowConfig<VelloWindowRenderer>) {
@@ -267,6 +360,23 @@ impl ApplicationHandler for Shell {
         event: WindowEvent,
     ) {
         let redraw = matches!(&event, WindowEvent::RedrawRequested);
+        match &event {
+            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::KeyboardInput { event: key, .. } => {
+                // Released keys of ours (or any key while editing) must not reach the page either.
+                let ours = if key.state.is_pressed() {
+                    let text = key.text.as_deref();
+                    self.key(window_id, key.physical_key, text)
+                } else {
+                    self.editing.is_some()
+                };
+                if ours {
+                    return;
+                }
+            }
+            WindowEvent::Ime(_) if self.editing.is_some() => return,
+            _ => {}
+        }
         self.inner.window_event(event_loop, window_id, event);
 
         if redraw {

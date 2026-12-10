@@ -124,3 +124,7 @@
 - **`<img>` decodes PNG only.** meow-shell enables just the `image` crate's `png` feature (D19), so jpeg, gif and
   webp images fail to decode and render as nothing. | minor | batch-2 review | open, add the `image` features
   when a page needs them
+- **The address bar is a title-bar entry mode, not a drawn field (D20).** Ctrl+L, type, Enter/Esc; no click-to-focus,
+  caret movement, paste or selection, and the typed text lives only in the window title. The key paths are unit-tested
+  but a real key press into the window is untested headless. | minor | M3 A2 | open
+- **Navigation loads on the UI thread.** A slow server freezes the window up to the 30 s fetch timeout. | minor | M3 A2 | open
