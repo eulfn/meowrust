@@ -113,9 +113,19 @@
   worktree under `/tmp` that shared this `target/`, so it read a fixture that is not here. ~16 such stale binaries
   were present. `cargo clean -p meow-cli -p meow-net -p
   meow-shell` cleared it and the suite then passed 75/75. A gate run taken before such a clean is untrustworthy,
-  and the hazard returns whenever another worktree builds into this `target/`. | minor | T24 Developer, confirmed
-  by the Orchestrator's green `scripts/gate.sh --perf` afterwards | environmental: use a per-worktree
-  `CARGO_TARGET_DIR`, or `cargo clean -p …` when a test fails only inside the workspace run
+  and the hazard returns whenever another worktree builds into this `target/`. The same hazard also breaks a branch
+  that changes a *cross-crate* API: cargo's metadata hash for a workspace member does not include the worktree path,
+  so two worktrees sharing this directory write the same rlib name and whichever built last wins — `hermes/downloads`
+  (which adds `Loaded.content_type` in meow-net, `LoadError::Download` and `pub mod download` in meow-nav, and
+  `Navigator::with_downloads` in meow-shell) failed `cargo test --workspace` and `cargo clippy --all-targets` with
+  `E0432 no download in the root`, `E0599 no with_downloads` and `E0425 cannot find function`, because the linked
+  `libmeow_nav-4fea79ddafb0f2cf.rlib` had `/home/eulfen/meowrust-wt-oc/crates/meow-nav` embedded in it: it came from
+  the `hermes/mouse-nav` worktree, which has none of those items. `cargo clean -p meow-net -p meow-nav -p meow-shell`
+  then a rebuild made both green; the source was never wrong (a build with only `meow-shell` cleaned just shifts the
+  error to the next stale dependency). | minor | T24 Developer, confirmed
+  by the Orchestrator's green `scripts/gate.sh --perf` afterwards; rlib case by the hermes/downloads task | environmental:
+  use a per-worktree `CARGO_TARGET_DIR`, or `cargo clean -p …` (all workspace members that path-depend on an edited
+  crate) when a test fails only inside the workspace run
 - **R31's per-stage peak RSS is only separable for `parse`.** `style`, `text` and `layout` are computed inside one
   `resolve_at_time_origin` call in blitz-dom 0.3.0-beta.7, so the bench reports the same first-resolve peak for
   all three and only their wall times differ (the numbers stay honest; the RSS column does not separate them).
