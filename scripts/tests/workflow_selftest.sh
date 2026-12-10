@@ -241,21 +241,22 @@ else
   bad "bench.sh runs= field: exit $rc, output: $(cat "$OUT")"
 fi
 
-# An impossible baseline must still be caught; with peak_kib 1 any real run (thousands of KiB) is a
-# regression, and wall_ms is not judged at all.
+# An impossible baseline must still be caught; with peak_kib 1 any real run (thousands of KiB) makes
+# the judged key parse/large a regression, and wall_ms is not judged at all.
 write_baseline 0.01 1
 if run_gate "$PERF_DIR" --perf; then rc=0; else rc=$?; fi
-if [ "$rc" -eq 1 ] && grep -q '^PERF regressed parse/small peak_kib' "$OUT" \
+if [ "$rc" -eq 1 ] && grep -q '^PERF regressed parse/large peak_kib' "$OUT" \
   && grep -qx 'GATE fail tests=0/0 perf=regressed' "$OUT" && ! grep -q '^PERF skipped' "$OUT"; then
   ok "--perf against an impossible baseline: exit 1, regression named, perf=regressed"
 else
   bad "--perf regression: exit $rc, output: $(cat "$OUT")"
 fi
 
-# The old <= 0 branch still guards peak_kib: a zero baseline makes any measured value a regression.
+# The <= 0 branch still guards peak_kib on the judged key: a zero baseline makes any measured value a
+# regression.
 write_baseline 100000 0
 if run_gate "$PERF_DIR" --perf; then rc=0; else rc=$?; fi
-if [ "$rc" -eq 1 ] && grep -q '^PERF regressed parse/small peak_kib 0 -> ' "$OUT" && grep -qx 'GATE fail tests=0/0 perf=regressed' "$OUT"; then
+if [ "$rc" -eq 1 ] && grep -q '^PERF regressed parse/large peak_kib 0 -> ' "$OUT" && grep -qx 'GATE fail tests=0/0 perf=regressed' "$OUT"; then
   ok "--perf with a zero peak_kib baseline: exit 1 and a peak_kib 0 -> N regression"
 else
   bad "--perf zero peak_kib baseline: exit $rc, output: $(cat "$OUT")"
@@ -277,42 +278,96 @@ else
   bad "--perf within tolerance: exit $rc, output: $(cat "$OUT")"
 fi
 
-# Only peak_kib is judged (R10). wall_ms is recorded but never fails, however absurd; peak_kib still
-# regresses at +11% and names the key. Fixed inputs keep these off the wall-clock noise bench.sh sees.
-perf_rule() { # perf_rule <old wall_ms> <old peak_kib> <new wall_ms> <new peak_kib>
+# Only peak_kib is judged (R10), and only for parse/large. wall_ms is recorded but never fails,
+# however absurd; parse/large peak_kib still regresses at +11% and names the key. Fixed inputs keep
+# these off the wall-clock noise bench.sh sees.
+perf_rule() { # perf_rule <key> <old wall_ms> <old peak_kib> <new wall_ms> <new peak_kib>
+  local key=$1 old_wall=$2 old_peak=$3 new_wall=$4 new_peak=$5
   local dir=$TMP/rule
   mkdir -p "$dir"
   cat >"$dir/baseline.json" <<EOF
 {
   "version": 1,
   "recorded_at": "2026-12-09T00:00:00Z",
-  "entries": {"parse/small": {"wall_ms": $1, "peak_kib": $2}}
+  "entries": {"$key": {"wall_ms": $old_wall, "peak_kib": $old_peak}}
 }
 EOF
-  printf 'stage=parse page=small wall_ms=%s peak_kib=%s\n' "$3" "$4" >"$dir/bench.log"
+  printf 'stage=%s page=%s wall_ms=%s peak_kib=%s\n' "${key%%/*}" "${key##*/}" "$new_wall" "$new_peak" >"$dir/bench.log"
   python3 "$SCRIPTS/perf_compare.py" "$dir/baseline.json" "$dir/bench.log"
 }
 
-if perf_rule 1.0 1000 1.9 1000 >"$OUT" 2>&1; then rc=0; else rc=$?; fi
+if perf_rule parse/large 1.0 1000 1.9 1000 >"$OUT" 2>&1; then rc=0; else rc=$?; fi
 if [ "$rc" -eq 0 ] && grep -q '^PERF wall_ms recorded only: ' "$OUT" && ! grep -q '^PERF regressed' "$OUT"; then
   ok "wall_ms 1.0 -> 1.9 ms is never judged: exit 0"
 else
   bad "wall_ms 1.0 -> 1.9: exit $rc, output: $(cat "$OUT")"
 fi
 
-if perf_rule 1.0 1000 50.0 1000 >"$OUT" 2>&1; then rc=0; else rc=$?; fi
+if perf_rule parse/large 1.0 1000 50.0 1000 >"$OUT" 2>&1; then rc=0; else rc=$?; fi
 if [ "$rc" -eq 0 ] && ! grep -q '^PERF regressed' "$OUT"; then
   ok "wall_ms 1.0 -> 50.0 ms is still never judged: the absurd case is the point, exit 0"
 else
   bad "wall_ms 1.0 -> 50.0: exit $rc, output: $(cat "$OUT")"
 fi
 
-if perf_rule 1000 1000 1000 1110 >"$OUT" 2>&1; then rc=0; else rc=$?; fi
-if [ "$rc" -eq 1 ] && grep -qx 'PERF regressed parse/small peak_kib 1000 -> 1110 (+11.0%)' "$OUT" \
+if perf_rule parse/large 1000 1000 1000 1110 >"$OUT" 2>&1; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 1 ] && grep -qx 'PERF regressed parse/large peak_kib 1000 -> 1110 (+11.0%)' "$OUT" \
   && grep -q '^PERF wall_ms recorded only: ' "$OUT"; then
-  ok "peak_kib 1000 -> 1110 KiB regresses and names the key"
+  ok "peak_kib 1000 -> 1110 KiB on parse/large regresses and names the key"
 else
   bad "peak_kib regression: exit $rc, output: $(cat "$OUT")"
+fi
+
+# R10 as amended: only parse/large peak_kib is judged; the four cases below fail if the rule is wrong.
+# 1: parse/large +11% over the baseline -> exit 1 and the key is named, in the exact wording gate.sh
+# turns into perf=regressed.
+if perf_rule parse/large 42.31 21448 42.31 23808 >"$OUT" 2>&1; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 1 ] && grep -qx 'PERF regressed parse/large peak_kib 21448 -> 23808 (+11.0%)' "$OUT"; then
+  ok "parse/large +11%: exit 1 and 'PERF regressed parse/large peak_kib 21448 -> 23808 (+11.0%)'"
+else
+  bad "parse/large +11%: exit $rc, output: $(cat "$OUT")"
+fi
+
+# 2: a start-up key (load/small) +19% while parse/large is unchanged -> exit 0, and the moved key is
+# still printed so the reader can see it: its +19% must be visible while the exit code stays 0.
+MULTI=$TMP/multi
+mkdir -p "$MULTI"
+cat >"$MULTI/baseline.json" <<'EOF'
+{
+  "version": 1,
+  "recorded_at": "2026-12-09T00:00:00Z",
+  "entries": {
+    "load/small": {"wall_ms": 0.73, "peak_kib": 11964},
+    "parse/large": {"wall_ms": 42.31, "peak_kib": 21448}
+  }
+}
+EOF
+printf 'stage=load page=small wall_ms=0.73 peak_kib=14237\nstage=parse page=large wall_ms=42.31 peak_kib=21448\n' >"$MULTI/bench.log"
+if python3 "$SCRIPTS/perf_compare.py" "$MULTI/baseline.json" "$MULTI/bench.log" >"$OUT" 2>&1; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 0 ] && grep -qx 'PERF measured load/small peak_kib 11964 -> 14237 (+19.0%) not judged' "$OUT" \
+  && ! grep -q '^PERF regressed' "$OUT"; then
+  ok "load/small +19% (parse/large flat): exit 0 and the +19% is printed, never judged"
+else
+  bad "load/small +19%: exit $rc, output: $(cat "$OUT")"
+fi
+
+# 3: a baseline key the current run did not measure -> exit 1 with 'stage missing', even though the
+# measured key (parse/large) is fine: a lost claim is a failure, and it applies to reported keys too.
+printf 'stage=parse page=large wall_ms=42.31 peak_kib=21448\n' >"$MULTI/bench.log"
+if python3 "$SCRIPTS/perf_compare.py" "$MULTI/baseline.json" "$MULTI/bench.log" >"$OUT" 2>&1; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 1 ] && grep -qx 'stage missing: load/small' "$OUT"; then
+  ok "unmeasured baseline key: exit 1 and 'stage missing: load/small'"
+else
+  bad "unmeasured baseline key: exit $rc, output: $(cat "$OUT")"
+fi
+
+# 4: parse/large improving (or inside tolerance) -> exit 0, never a regression.
+if perf_rule parse/large 42.31 21448 42.31 20000 >"$OUT" 2>&1; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 0 ] && grep -qx 'PERF ok parse/large peak_kib 21448 -> 20000 (-6.8%)' "$OUT" \
+  && ! grep -q '^PERF regressed' "$OUT"; then
+  ok "parse/large -6.8% (improved): exit 0, never a regression"
+else
+  bad "parse/large -6.8%: exit $rc, output: $(cat "$OUT")"
 fi
 
 if [ "$failed" -ne 0 ]; then
