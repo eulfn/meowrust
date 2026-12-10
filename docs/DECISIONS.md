@@ -1683,3 +1683,34 @@ Not covered: a click on a `<label>` bound to a submit control submits through bl
 control without a `value` sends `""` where a browser sends its label; a control inside a disabled
 `<fieldset>`, an `<object>`, and a file input's bytes are not sent; POST bodies keep their own line
 endings rather than CRLF. Recorded in KNOWN_ISSUES. Date: 2026-12-10.
+
+## D71: a title is rewritten only when it is a whole element, and its end tag is searched for after its `>`
+
+Alternatives rejected: clamping the slice with `open.min(close)` — that turns the panic into a slice of the
+wrong bytes and still leaves the question of what to do with a title whose end tag comes first; stripping or
+escaping the offending markup before scanning — the browser shows the server's body, so nothing in it may be
+rewritten; finding the title in the parsed document instead of the source — `status_title` runs on the source
+before the page is built, and a second full parse per error response to prefix a title is not worth its cost.
+
+Why: N1, batch 4 review. `status_title` read `open` as the first `>` after `<title` and `close` as the first
+`</title` in that same suffix, as two independent lookups. A body that puts the end tag inside the opening tag
+— `<title </title>`, or `<title x="</title>">` — makes `close` smaller than `open`, and `html[open..close]`
+panics with "byte range starts at N but ends at M". Any server could do it with a 4xx/5xx `text/html` body,
+through a typed address, a link, a reload, or a script's `location.href`, and the panic hook then exits the
+whole browser: the response is enough, no user action beyond loading it.
+
+How: `open` is found first and `</title` is searched for from `open` onwards, so `close >= open` always holds.
+An occurrence of `<title` with no end tag after its `>` is skipped rather than taken, with the same
+`from = after` step the loop already uses for a `<title` that is not an element, and the status goes into a
+title of its own before `</head` — the path a body with no title already took.
+
+Covered: `crates/meow-shell/tests/status_title.rs`, written as the review's probe P1 `n1_*` and failing before
+this change with "byte range starts at 27 but ends at 19": `status_title("<title </title>", 404)` does not
+panic, and a `Navigator::enter` of a loopback 404 serving that body returns the body's page instead of
+unwinding it.
+
+Not covered: the scan stays a substring search over the source text, so a `<title` inside a comment or a
+script string can still be taken for the element, as D63 records; and when the end tag sits inside an
+attribute value (`<title x="</title>">`) it is what the opening tag's `>` is taken from, so the status is not
+spliced at the tag's real end — no panic, but the source rewrite is approximate there.
+Date: 2026-12-10.
