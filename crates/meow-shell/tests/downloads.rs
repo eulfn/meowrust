@@ -156,9 +156,10 @@ fn click(doc: &mut meow_shell::page::PageDoc, selector: &str) {
     ));
 }
 
-/// S11: a page's script asking to navigate to an attachment must not write a file. The shell cannot
-/// tell a script's request from a click on a link (both reach Blitz's navigation provider), so this
-/// is the request a script produces, followed the way the shell follows one.
+/// S11: a page's script asking to navigate to an attachment must not write a file. A script and a
+/// click both reach Blitz's navigation provider, so the shell marks the navigation the script asked
+/// for when the request is queued (`NavRequest::download`, S11/B2), and the request is followed the
+/// way `main.rs` follows one.
 #[test]
 fn a_script_navigation_does_not_download() {
     let home = temp_home();
@@ -180,7 +181,7 @@ fn a_script_navigation_does_not_download() {
     let request = links.take_last().expect("the script asked to navigate");
 
     let mut nav = Navigator::with_downloads(".".into(), home.join("Downloads"));
-    let page = nav.go(request.url);
+    let page = nav.go(request.url, request.download);
 
     let saved = home.join("Downloads").join("run.desktop");
     assert!(
@@ -256,4 +257,128 @@ fn a_long_file_name_is_saved_truncated_with_its_extension() {
     );
     assert!(names[0].ends_with(".desktop"), "{}", names[0]);
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The file names in a directory; empty when it was never created.
+fn files_in(dir: &std::path::Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// S11 (batch-4 blocker B2): a `<meta http-equiv="refresh">` is the page's navigation, not the
+/// user's, so a refresh that lands on an attachment must not save it. It was followed through
+/// `Navigator::go`, which asked the "a script asked for this" mark for the answer — and a refresh
+/// sets no mark, so the save was allowed. `follow_refresh` is what `main.rs` calls now.
+#[test]
+fn a_meta_refresh_to_an_attachment_writes_no_file() {
+    let home = temp_home();
+    let base = serve_site(vec![
+        ("/page", HTML_HEADERS.to_owned(), PAGE.as_bytes()),
+        ("/run.desktop", DESKTOP_HEADERS.to_owned(), DESKTOP),
+    ]);
+    let page_url = format!("{base}/page");
+    let mut nav = Navigator::with_downloads(".".into(), home.join("Downloads"));
+    nav.enter(&page_url);
+    let doc = meow_shell::build_page(
+        &format!("<meta http-equiv=refresh content=\"0;url={base}/run.desktop\">"),
+        &page_url,
+        None,
+    );
+    let refresh = meow_shell::page_refresh(&doc, &page_url).expect("refresh parsed");
+    let page = nav.follow_refresh(refresh.url);
+    assert!(
+        page.html.contains("Download not started"),
+        "the refresh page must name the file, not save it: {}",
+        page.html
+    );
+    assert!(
+        files_in(&home.join("Downloads")).is_empty(),
+        "a meta refresh saved {:?}",
+        files_in(&home.join("Downloads"))
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// S11 (batch-4 blocker B2): the "Download not started" page used to be recorded under the
+/// attachment's URL, so Reload, Back and Forward fetched the attachment again with
+/// `Download::Allow` and saved it — each pass another `run (N).desktop`. It is not a history entry
+/// now, and the request that gets it there carries its own `Download::Refuse`.
+#[test]
+fn a_refused_script_download_is_not_saved_by_reload_back_or_forward() {
+    let home = temp_home();
+    let base = serve_site(vec![
+        ("/page", HTML_HEADERS.to_owned(), PAGE.as_bytes()),
+        ("/run.desktop", DESKTOP_HEADERS.to_owned(), DESKTOP),
+    ]);
+    let page_url = format!("{base}/page");
+    let mut nav = Navigator::with_downloads(".".into(), home.join("Downloads"));
+    nav.enter(&page_url);
+    let html = format!(
+        "<!doctype html><html><head><title>page</title></head><body>\
+         <button id=\"go\" onclick=\"location.href = '{base}/run.desktop'\">go</button></body></html>"
+    );
+    let mut doc = meow_shell::build_page(&html, &page_url, None);
+    let links = meow_shell::interact::LinkNav::new(|| {});
+    doc.set_navigation_provider(std::sync::Arc::new(links.clone()));
+    doc.viewport_mut().window_size = (320, 200);
+    doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
+    click(&mut doc, "#go");
+    let request = links.take_last().expect("the script asked to navigate");
+    assert_eq!(
+        request.download,
+        meow_shell::nav::Download::Refuse,
+        "the script's request is not the user's"
+    );
+
+    let refused = nav.go(request.url, request.download);
+    assert!(
+        refused.html.contains("Download not started"),
+        "harness: the script mark was not set: {}",
+        refused.html
+    );
+    assert!(files_in(&home.join("Downloads")).is_empty());
+    let _ = nav.reload(); // Ctrl+R on the "Download not started" page
+    let _ = nav.back();
+    let _ = nav.forward();
+    assert!(
+        files_in(&home.join("Downloads")).is_empty(),
+        "history moves saved {:?}",
+        files_in(&home.join("Downloads"))
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// S11/B2, the other half of "the mark belongs to its own request": a script that asks to navigate
+/// while the page loads reaches a document with no `LinkNav` yet, so that navigation is dropped. Its
+/// mark must not be left behind for the next navigation — the user's — to inherit.
+#[test]
+fn a_dropped_load_time_script_navigation_does_not_mark_the_users_next_one() {
+    let base = serve_site(vec![
+        ("/page", HTML_HEADERS.to_owned(), PAGE.as_bytes()),
+        ("/run.desktop", DESKTOP_HEADERS.to_owned(), DESKTOP),
+    ]);
+    let page_url = format!("{base}/page");
+    let html = format!(
+        "<!doctype html><html><head><title>page</title>\
+         <script>location.href = '{base}/run.desktop';</script></head>\
+         <body><a id=\"dl\" href=\"{base}/run.desktop\">download</a></body></html>"
+    );
+    let mut doc = meow_shell::build_page(&html, &page_url, None);
+    let links = meow_shell::interact::LinkNav::new(|| {});
+    doc.set_navigation_provider(std::sync::Arc::new(links.clone()));
+    doc.viewport_mut().window_size = (320, 200);
+    doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
+
+    click(&mut doc, "#dl");
+    let request = links.take_last().expect("the click asked to navigate");
+    assert_eq!(
+        request.download,
+        meow_shell::nav::Download::Allow,
+        "a navigation the shell dropped left its mark on the user's click"
+    );
 }

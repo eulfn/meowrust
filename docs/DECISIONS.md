@@ -1683,3 +1683,47 @@ Not covered: a click on a `<label>` bound to a submit control submits through bl
 control without a `value` sends `""` where a browser sends its label; a control inside a disabled
 `<fieldset>`, an `<object>`, and a file input's bytes are not sent; POST bodies keep their own line
 endings rather than CRLF. Recorded in KNOWN_ISSUES. Date: 2026-12-10.
+
+## D73: the initiator travels on the navigation request, a meta refresh is the page's, and a refused download is not history
+
+Alternatives rejected: keeping the thread-local mark and patching only the two bypasses — the mark is
+consumed by whichever navigation asks next, so a refresh or an Enter-activated link that lands between a
+script's `navigate()` and its queued request still inherits it (B2's low bullet), and the mark outlives a
+load-time script's navigation, which is dropped before the window installs its provider; treating a meta
+refresh as the user's because the user opened the page — the page chose both target and timing, and a
+refresh needs no click, which is exactly what S11 forbids; keeping the answer only on the `Navigator` —
+the request is queued during Blitz's event dispatch and followed on a later event-loop turn, so anything
+kept on the navigator is shared by every navigation in between.
+
+Why: B2, batch 4 review. Two ways a file was written without the user asking. (1) `<meta
+http-equiv=refresh content="0;url=/run.desktop">`: `main.rs` followed a due refresh with
+`Navigator::go`, which answered "may this download?" from the script mark — a refresh sets no mark, so the
+attachment was saved. (2) The "Download not started" page was recorded in history under the attachment's
+URL (`load_http` reported `downloaded: false` for it, and `record` skips only a failed or downloaded page),
+so Ctrl+R, Back and Forward fetched the attachment again through `landed`, which always allows, and every
+pass saved another `run (N).desktop`. The review's probe found both: `a meta refresh saved
+["run.desktop"]`, and `history moves saved ["run.desktop", "run (1).desktop"]`.
+
+How: `interact::NavRequest` carries `download: Download`, and `LinkNav::navigate_to` — the one place a
+Blitz navigation becomes a shell request — takes `meow_js::take_script_navigation()` there, so a page
+script's mark belongs to the request it was set for. `Navigator::go` takes that answer as an argument
+instead of reading the mark; `main.rs`'s drain passes `request.download`; an Enter-activated link passes
+`Download::Allow` (the user's key); and a due meta refresh goes through the new
+`Navigator::follow_refresh`, which is `Download::Refuse`. The refusal page is reported as not a page, so
+`record` leaves the attachment out of history and no history move can reach it. `build_page` discards a
+mark a load-time script left behind: that script's navigation goes to a document with no `LinkNav` yet, so
+the mark would otherwise be inherited by the user's next click.
+
+Covered: `crates/meow-shell/tests/downloads.rs` —
+`a_meta_refresh_to_an_attachment_writes_no_file`,
+`a_refused_script_download_is_not_saved_by_reload_back_or_forward` and
+`a_dropped_load_time_script_navigation_does_not_mark_the_users_next_one`; the first two are the review's
+probe P1 `s11_*` and failed before this change with the two messages quoted above. The existing
+`a_script_navigation_does_not_download` now follows its request the way `main.rs` does and asserts the
+request's own answer.
+
+Not covered: the refusal page is not a history entry, so Reload there reloads the page the user came from
+rather than the attachment — a generated page is transient by design, as the "Downloaded" page already
+was; a POST's response is always rendered, never saved (`post_http` has no download path), so it needs no
+refusal; `Download` is public because `main.rs` is a separate crate and has to name both answers.
+Date: 2026-12-10.

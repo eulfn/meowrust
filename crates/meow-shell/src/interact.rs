@@ -15,6 +15,8 @@ use blitz_traits::net::{Body, Entry, EntryValue, FormData, Method};
 use meow_nav::Url;
 use winit::keyboard::KeyCode;
 
+use crate::nav::Download;
+
 /// Line step of the arrow keys, in CSS px.
 const LINE_PX: f64 = 40.0;
 
@@ -206,6 +208,11 @@ pub struct NavRequest {
     pub url: Url,
     /// `Some((content type, body))` for a POST, `None` for a GET.
     pub post: Option<(String, Vec<u8>)>,
+    /// Whether this navigation is the user's own, which is what decides whether an attachment may be
+    /// saved (S11). A script that asks to navigate marks it, and the mark is taken here, on the
+    /// request that mark belongs to (B2/D73); a thread-local taken by the next navigation instead was
+    /// how a meta refresh or an Enter-activated link could inherit a script's mark.
+    pub download: Download,
 }
 
 /// Blitz calls `navigate_to` from inside event dispatch, so a navigation only queues the request
@@ -238,7 +245,15 @@ impl LinkNav {
 
 impl NavigationProvider for LinkNav {
     fn navigate_to(&self, options: NavigationOptions) {
-        // Blitz's GET query and POST entry list miss selects and submit inputs (D67). The form
+        // S11/B2/D73: the page's script marks the navigation it asks for, and this is where that request
+        // becomes a `NavRequest` — so the mark is bound to its own request and cannot be inherited by
+        // the next navigation (a meta refresh, an Enter-activated link).
+        let download = if meow_js::take_script_navigation() {
+            Download::Refuse
+        } else {
+            Download::Allow
+        };
+        // Blitz's GET query and POST entry list miss selects and submit inputs (D70). The form
         // snapshot from the click replaces both; a navigation from a script has none, so its
         // entries from Blitz stand. Always take it: a link must not inherit an earlier form.
         let entries = take_form_snapshot();
@@ -251,7 +266,11 @@ impl NavigationProvider for LinkNav {
                 url.set_query(None);
                 url.query_pairs_mut().extend_pairs(pairs(&entries));
             }
-            NavRequest { url, post: None }
+            NavRequest {
+                url,
+                post: None,
+                download,
+            }
         } else if options.method == Method::POST {
             // A POST form arrives as the entry list, which this encodes into the body the form's
             // `enctype` names (the snapshot when there is one, Blitz's list otherwise).
@@ -263,6 +282,7 @@ impl NavigationProvider for LinkNav {
             NavRequest {
                 url: options.url,
                 post: Some((content_type, body)),
+                download,
             }
         } else {
             // PUT, DELETE and the rest have no form to send (KNOWN_ISSUES).
