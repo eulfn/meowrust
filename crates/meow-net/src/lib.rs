@@ -8,7 +8,10 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 pub use encoding::decode;
+mod provider;
+
 pub use error::NetError;
+pub use provider::MeowNetProvider;
 
 /// How long a fetch may spend establishing a connection. This is fetch policy, not a tunable.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
