@@ -1,4 +1,4 @@
-//! D53: a panicking child leaves exactly one crash report, and the report names the tab's URL.
+//! D54: a panicking child leaves exactly one crash report, and the report names the tab's URL.
 //!
 //! Both cases spawn the real binary, so what they check is the whole path — the panic hook, the
 //! report on disk and the `meow-shell: …` lines a user would paste into a bug report. `XDG_STATE_HOME`
@@ -146,7 +146,7 @@ fn a_panicking_child_leaves_one_report_naming_the_url() {
 fn with_nowhere_to_write_the_hook_still_exits_1() {
     // No `XDG_STATE_HOME` and no `HOME`: there is no state directory to use, so the report cannot be
     // written. That must cost the report only — the payload, the exit code and the tab URLs are
-    // untouched, which is the panic-safety half of D53.
+    // untouched, which is the panic-safety half of D54.
     let (output, elapsed) = panicking_child(None);
     let stderr = String::from_utf8_lossy(&output.stderr);
 

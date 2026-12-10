@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::task::{Context, Poll, Wake, Waker};
+use std::time::{Duration, Instant};
 
 use anyrender_vello::{VelloWindowRenderer, wgpu};
 use blitz_dom::Document;
@@ -21,6 +22,7 @@ use meow_shell::interact::{
 };
 use meow_shell::nav::{Action, Navigator, Page, Tabs, UrlEntry, key_action, mouse_action};
 use meow_shell::page::PageDoc;
+use meow_shell::screenshot;
 use meow_shell::store::{BOOKMARKS_URL, HISTORY_URL, START_URL, Store};
 use meow_shell::{EarlyRedraw, build_document, build_page, page_label, page_refresh};
 use url::Url;
@@ -36,6 +38,9 @@ const USAGE: &str = "usage: meow-shell [<target>] [--frames N]";
 /// (KNOWN_ISSUES: deep nesting). The whole window path — document build, JS, style, layout and the
 /// resolves the event loop triggers — runs on a worker with a 256 MiB stack instead.
 const STACK: usize = 256 << 20;
+
+/// How long a Ctrl+Shift+S path (or its failure) stays in the title before the tab's own title returns.
+const TITLE_HOLD: Duration = Duration::from_secs(3);
 
 /// `main` is a thin launcher so every Blitz call runs on [`STACK`]. Keeping the event loop on that
 /// worker also covers the first paint and every later resolve, not just the initial document build.
@@ -85,7 +90,7 @@ fn run() -> ExitCode {
             Some(location) => eprintln!("meow-shell: {message} at {location}"),
             None => eprintln!("meow-shell: {message}"),
         }
-        // D53: the same panic leaves a report with the backtrace and every tab's URL, and its path is
+        // D54: the same panic leaves a report with the backtrace and every tab's URL, and its path is
         // printed so a bug report can carry it. `record` never panics (see `crash`), and a report
         // that could not be written must not change what this hook does: exit 1 either way.
         let location_text = location.map(ToString::to_string);
@@ -122,7 +127,7 @@ fn run() -> ExitCode {
     };
 
     // The history entry the window starts with, kept as Alt+Home's target. Built here rather than
-    // further down because the crash report wants the tab's URL before anything can panic (D53):
+    // further down because the crash report wants the tab's URL before anything can panic (D54):
     // `Shell::refresh_title` replaces this one-tab snapshot on every later tab or navigation change.
     // Only a page the user asked for becomes a history entry: the start page is generated locally, so
     // nothing tries to load `meow://start` again — which is why it is named from `target` instead.
@@ -338,6 +343,8 @@ struct Shell {
     /// A `<meta http-equiv="refresh">` of the page in the window: when to follow it and where. Any
     /// later page swap replaces or clears it, so a tab switch or a navigation cancels it.
     refresh: Option<(std::time::Instant, meow_nav::Url)>,
+    /// The instant a Ctrl+Shift+S path leaves the title (§D55): the tab's own title returns then.
+    title_until: Option<Instant>,
     /// Ctrl+W on the last tab: `window_event` closes the window.
     quit: bool,
 }
@@ -367,6 +374,7 @@ impl Shell {
             held_ours: Default::default(),
             titled: false,
             refresh: None,
+            title_until: None,
             quit: false,
         }
     }
@@ -426,7 +434,7 @@ impl Shell {
     }
 
     fn refresh_title(&self, window_id: WindowId) {
-        // D53: the title follows every tab and navigation change, so this is where the crash
+        // D54: the title follows every tab and navigation change, so this is where the crash
         // report's snapshot of every tab's URL is kept current — one place, not one per action.
         crash::remember(&self.tabs.urls());
         if self.finding.is_some() {
@@ -579,6 +587,30 @@ impl Shell {
                     _ => self.tabs.zoom_reset(),
                 }
                 self.sync_zoom(window_id);
+                return true;
+            }
+            Action::Screenshot => {
+                // The key only arrives in a window, though the render itself needs no window
+                // (`tests/screenshot.rs` drives it from a laid-out document); the path stays in the
+                // title for TITLE_HOLD, then the tab's own title comes back.
+                let shown = {
+                    let Some(view) = self.inner.windows.get_mut(&window_id) else {
+                        return true;
+                    };
+                    let mut doc = view.doc.inner_mut();
+                    match screenshot::pictures_dir() {
+                        None => "Screenshot failed: $HOME is not set".to_owned(),
+                        Some(dir) => {
+                            let path = screenshot::path_for(&dir, std::time::SystemTime::now());
+                            match screenshot::save(&mut doc, &path) {
+                                Ok(path) => format!("Saved {}", path.display()),
+                                Err(why) => format!("Screenshot failed: {why}"),
+                            }
+                        }
+                    }
+                };
+                self.set_title(window_id, &shown);
+                self.title_until = Some(Instant::now() + TITLE_HOLD);
                 return true;
             }
             Action::SelectAllPage => {
@@ -906,6 +938,25 @@ impl ApplicationHandler for Shell {
                 let flow = match event_loop.control_flow() {
                     ControlFlow::WaitUntil(t) => ControlFlow::WaitUntil(t.min(due)),
                     _ => ControlFlow::WaitUntil(due),
+                };
+                event_loop.set_control_flow(flow);
+            }
+        }
+
+        // D55: the path Ctrl+Shift+S showed leaves the title after TITLE_HOLD. Waking exactly at the
+        // deadline (merged with whatever blitz-shell already waits for) is what makes the revert
+        // happen in a window that is otherwise idle.
+        if let Some(until) = self.title_until {
+            let now = Instant::now();
+            if now >= until {
+                self.title_until = None;
+                if let Some(window_id) = self.inner.windows.keys().next().copied() {
+                    self.refresh_title(window_id);
+                }
+            } else {
+                let flow = match event_loop.control_flow() {
+                    ControlFlow::WaitUntil(t) => ControlFlow::WaitUntil(t.min(until)),
+                    _ => ControlFlow::WaitUntil(until),
                 };
                 event_loop.set_control_flow(flow);
             }

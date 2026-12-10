@@ -24,6 +24,9 @@ blitz-dom.workspace = true
 blitz-html.workspace = true
 blitz-traits.workspace = true
 blitz-shell.workspace = true
+# D55: the offscreen painter behind Ctrl+Shift+S (the window's own path, to an image buffer).
+blitz-paint.workspace = true
+anyrender.workspace = true
 anyrender_vello.workspace = true
 winit.workspace = true
 # Never named in code: blitz-dom depends on `image` with no decoders, so without this feature
