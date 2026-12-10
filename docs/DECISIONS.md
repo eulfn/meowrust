@@ -1166,3 +1166,51 @@ and exit code must survive the missing directory. Both mutations were checked by
 no-op the URL assertion fails, and with the report written twice the "exactly one" assertion fails.
 Date: 2026-12-10.
 
+## D55: Ctrl+Shift+S paints the frame through the window's own painter and writes a PNG
+
+Alternatives rejected: reading the window surface back (a swapchain readback needs the surface or the
+renderer, and blitz-shell owns both without exposing either, so it would mean an upstream API — or a second
+renderer writing to a texture the shell never hands out); a CPU painter (`anyrender_vello_cpu` paints the
+same scene without a GPU, but the file would then not be the frame on screen — a different rasterizer,
+different text and antialiasing); shelling out to a screenshot tool (`weston-screenshooter`, `spectacle`,
+`gnome-screenshot`: it grabs a rectangle of the compositor's output, which catches other windows too, and
+none of them is on every system); a date-formatting dependency (`chrono`, `time`: the civil-date conversion
+is fifteen lines and exact for every day a `SystemTime` holds).
+
+Why: a browser needs to say "this, here" without a second program, and the honest output is the frame the
+painter produced, at the viewport's size, with the page's own fonts, CSS, scroll position and selection.
+
+How: `screenshot::png` renders through `blitz_paint::paint_scene` into anyrender_vello's
+`VelloImageRenderer` (through the `anyrender::render_to_buffer` helper), which is the same painter, with the
+same arguments, that blitz-shell feeds the window surface with (`blitz_shell::window`'s two `paint_scene`
+calls: the viewport size, `scale_f64()`, and the safe-area offsets, which are zero for a window without a
+safe area). The buffer comes back RGBA8 with straight alpha — anyrender's `ImageRenderer` contract for the
+vello backend, whose `base_color` is transparent — so every pixel is composited over white before encoding:
+a page that paints no background is a white page rather than a transparent one. `image`'s PNG encoder (a
+dependency already, with the `png` feature) writes the file; `screenshot::path_for` names it
+`meowrust-<YYYYMMDDTHHMMSSZ>.png` under `$HOME/Pictures` (created if missing), and the shell shows
+`Saved <path>` in the title for three seconds (`TITLE_HOLD`), waking the event loop at that deadline so an
+otherwise idle window still reverts to the tab's title. Ctrl+Shift+S maps to `Action::Screenshot`; plain
+Ctrl+S stays the page's, and while the shell's own entry has the keyboard the key is swallowed like every
+other shell shortcut.
+Two dependencies are added, both already in the tree at the same versions through blitz-shell:
+`blitz-paint` 0.3.0-beta.7 (the painter) and `anyrender` 0.16.0 (the offscreen render helper and its
+`ImageRenderer` contract). Nothing was patched upstream.
+
+Covered window-free: `tests/screenshot.rs` pins the name at fixed instants — the epoch, a leap day, the
+second before and after a new year, and February 2100 (a century that is not a leap year) — and the path
+shape; encodes a 2x2 RGBA buffer of transparent, half-transparent red, opaque blue and opaque white pixels,
+decodes it and checks the size and each pixel, so the over-white compositing is asserted rather than
+assumed, and rejects a buffer of the wrong size; and saves a real page (built with `build_page`, laid out at
+320x200) into a temp directory, reads the file back and checks the PNG signature, that the image is the
+viewport's size rather than the page's full height, and that at least one pixel is not white. That last test
+renders through anyrender_vello's image renderer, so it needs a Vulkan adapter — it creates its own device
+and no surface — and it is not skipped anywhere: it fails where no GPU can be had, which is the same demand
+the `--frames` headless proof makes. `tests/navigation.rs` pins the key: Ctrl+Shift+S is `Screenshot`,
+Ctrl+S and Alt+Shift+S stay `Pass`.
+Not covered: the `main.rs` wiring itself (a key press cannot be synthesised without an interactive session,
+so the title's three seconds and the key's arrival in a real window are read, not exercised), and a
+repeated key press builds a fresh device each time (no caching: a screenshot is rare, and a cached device is
+a resource to manage and free).
+Date: 2026-12-10.
+

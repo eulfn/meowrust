@@ -123,6 +123,16 @@ fn keys_map_to_actions() {
 }
 
 #[test]
+fn ctrl_shift_s_asks_for_a_screenshot() {
+    let k = |ctrl, shift, alt, key| key_action(false, ctrl, alt, shift, key, None);
+    assert_eq!(k(true, true, false, KeyCode::KeyS), Action::Screenshot);
+    // Plain Ctrl+S is not the shell's: a screenshot is Ctrl+Shift+S, and nothing else binds Ctrl+S.
+    assert_eq!(k(true, false, false, KeyCode::KeyS), Action::Pass);
+    // Nor is Alt+S, whatever Shift says.
+    assert_eq!(k(true, true, true, KeyCode::KeyS), Action::Pass);
+}
+
+#[test]
 fn select_all_and_copy_keys_map_to_actions() {
     let k = |editing, ctrl, key| key_action(editing, ctrl, false, false, key, None);
     // On a page, Ctrl+A is the page's select-all; while editing the entry it selects the entry.

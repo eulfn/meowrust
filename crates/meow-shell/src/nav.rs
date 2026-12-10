@@ -346,6 +346,8 @@ pub enum Action {
     /// Ctrl+A on a page: select all of its text (a focused text field selects its own, and the shell
     /// hands the key to the page instead — see `interact::page_wants_keys`).
     SelectAllPage,
+    /// Ctrl+Shift+S: write the frame on screen to `~/Pictures/meowrust-<UTC time>.png`.
+    Screenshot,
     Submit,
     Cancel,
     Back,
@@ -397,6 +399,9 @@ pub fn key_action(
         KeyCode::KeyB if ctrl && !alt => ShowBookmarks,
         KeyCode::KeyH if ctrl && !alt => ShowHistory,
         KeyCode::KeyA if ctrl && !alt => SelectAllPage,
+        // Shift, so plain Ctrl+S stays the page's (a browser's "save this page" is a different thing
+        // from a screenshot of the viewport, and this key is not the page's to lose).
+        KeyCode::KeyS if ctrl && shift && !alt => Screenshot,
         KeyCode::KeyR if ctrl => Reload,
         KeyCode::Equal if ctrl => ZoomIn,
         KeyCode::Minus if ctrl => ZoomOut,
@@ -653,7 +658,7 @@ impl<D> Tabs<D> {
     }
 
     /// Every tab's current URL, one line each in the same `[2*] <url>` shape as [`Tabs::list`], for
-    /// the crash report (D53). Full URLs, not labels: a report is for diagnosing where the shell
+    /// the crash report (D54). Full URLs, not labels: a report is for diagnosing where the shell
     /// was, and shortening the only identifying fact is the wrong trade there. A tab that has not
     /// landed a page yet (a fresh tab) says so rather than being left out.
     pub fn urls(&self) -> Vec<String> {
@@ -731,7 +736,7 @@ mod tests {
 
     #[test]
     fn urls_name_every_tab_and_mark_the_active_one() {
-        // D53: the crash report's tab list, in the same `[n*]` shape as `list`, with the full URL
+        // D54: the crash report's tab list, in the same `[n*]` shape as `list`, with the full URL
         // and a placeholder for a tab that has not landed a page yet.
         let mut tabs = Tabs::new(Navigator::new(PathBuf::from("/")), "A".to_owned());
         let mut second = Navigator::new(PathBuf::from("/"));

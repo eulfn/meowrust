@@ -1,4 +1,4 @@
-//! Crash reports (D53): when the shell panics, the panic hook writes one text file under
+//! Crash reports (D54): when the shell panics, the panic hook writes one text file under
 //! `$XDG_STATE_HOME/meowrust/crashes/` — the message, the location, a backtrace, every tab's URL and
 //! the crate version — and prints its path, so a field report can carry it.
 //!

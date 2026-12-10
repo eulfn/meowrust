@@ -8,6 +8,7 @@ pub mod find;
 pub mod interact;
 pub mod nav;
 pub mod page;
+pub mod screenshot;
 pub mod store;
 
 use blitz_dom::DocumentConfig;
