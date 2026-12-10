@@ -1,9 +1,10 @@
 # Architecture
 
-M0 shipped two crates and one direction of data flow (`meow-net` bytes -> `meow-cli` tree print); that is
-still exactly what `meow dump` does. M1 chose the real engine stack for everything after M0 (see the
-`## D12` entry in docs/DECISIONS.md) and this file describes the crate layout and data flow from M2 on.
-Requirements are in docs/REQUIREMENTS.md, milestones and their exit commands in docs/MILESTONES.md.
+This file describes the code on `origin/main` as of D35's neighbourhood (the commit it was written against is named in
+the decision entry at the end of docs/DECISIONS.md): what each crate does, how a typed address becomes pixels, which thread
+runs what, and where every security boundary is enforced (`file:line`). The stack choice (M1) and the dependency table are
+kept below as the record they are. Requirements are in docs/REQUIREMENTS.md, milestones and their exit commands in
+docs/MILESTONES.md, decisions in docs/DECISIONS.md. Line numbers drift; when one is wrong, search for the named function.
 
 ## The chosen stack: Blitz (D12)
 
@@ -36,59 +37,125 @@ paint list to us — three of the five components get almost no crate help, and 
 implementation of the stylo DOM contract (`TElement`/`TNode`/`TDocument`, 57 required methods) is Blitz
 itself. The route buys nothing this project needs, so it is rejected (D12).
 
-## Components
+## Crates
 
-`crates/meow-net` (M0) — getting bytes and turning them into text. `load(target) -> Result<Loaded, NetError>`
-fetches `http(s)` or reads a file, caps the body at `MAX_BODY_BYTES` = 32 MiB (R23) and carries a response's
-`charset` label (R22). T28 moved the R22 decoder here from `meow-cli` (`src/encoding.rs`,
-`decode(bytes, charset) -> (String, &'static str)`): the crate that knows the transport's `charset` label is the
-crate that applies it, and both the CLI and the window can now decode without one depending on the other.
+The workspace is `crates/*` (`Cargo.toml:2`); `vendor/` is excluded from it (`Cargo.toml:3`).
 
-`crates/meow-cli` (M0) — the `meow` binary and its `dump` subcommand: fetch (`meow-net`), decode
-(`meow_net::decode`), parse with html5ever + `markup5ever_rcdom`, print the tree and the title. This stays as the
-CLI debug tool and the front-end the conformance harness drives; it is not the browser.
+| crate | job | depends on (workspace) |
+|---|---|---|
+| `meow-net` | The only code that touches the network or the disk for page bytes: `load`/`fetch`/`post` over a shared `ureq` agent (cookie jar, DNS and timeout wording), `read_file`, decode by declared encoding (`encoding.rs`), the `NetError` enum, and `MeowNetProvider`, Blitz's sub-resource loader (`provider.rs`). No HTML, no stdout. | - |
+| `meow-nav` | Window-free navigation vocabulary: `parse_entry` (what a typed address means), `History` (back/forward/reload stack), `LoadError` (what went wrong, worded for the error page). | `meow-net` |
+| `meow-js` | The JavaScript host: one rquickjs runtime per document, a small DOM over `blitz-dom` node ids (`prelude.js` + natives), events, timers, `localStorage`, the budgets of D32. | `meow-net` |
+| `meow-shell` | The browser. `lib.rs` builds a page (`build_page`); `nav.rs` is the window-free navigation controller (`Navigator`, `Tabs`, `key_action`, error pages); `interact.rs` link clicks and scrolling; `page.rs` feeds Blitz's events and timers to the page's JS (`PageDoc`); `find.rs` find-in-page; `store.rs` bookmarks and visit history as TSV files plus the generated `meow://bookmarks` and `meow://history` pages; `main.rs` is the winit event loop (`meow-shell` binary). | `meow-net`, `meow-nav`, `meow-js` |
+| `meow-cli` | The `meow` binary: `meow dump <url|file>` prints the html5ever tree and `<title>`. Not the browser; a debug tool that shares `meow-net`. | `meow-net` |
+| `meow-conformance` | The html5lib tree-construction runner over the browser's own parser (`blitz_html`), its checked-in `expected-failures.txt`, and `--baseline`, `--causes`, `--show` (D28, D31). Run by `scripts/gate.sh` as the `CONFORMANCE` step. | - |
+| `meow-corpus` | Tests only: hostile pages through parse and layout (`tests/corpus.rs`, files in `tests/corpus/`) and the hostile-script probes J1-J5 through the real `build_page`, one child process each (`tests/js_corpus.rs`, D33). | `meow-net`, `meow-shell` |
+| `meow-css-smoke` | Tests only: hand-derived layout boxes for small CSS cases (`tests/layout.rs`). | - |
+| `vendor/fontique` | fontique 0.14.0 with a six-line fallback-cache fix, patched in through `[patch.crates-io]` (`Cargo.toml:32-33`, D26, `vendor/fontique/VENDORED.md`). | - |
 
-`crates/meow-shell` (M2) — the browser window. Opens a Blitz window (`blitz-shell` + `anyrender_vello` on
-winit/wgpu), loads a target through `meow-net`, renders, and (from M3) grows the navigation shell: URL entry,
-history, tabs, forms.
+`meow-net` stays the one place bytes enter. meowrust does **not** use `blitz-net` for fetching: reusing `meow-net` keeps R22's
+decode and R23's body cap in one place (D15). With `DocumentConfig.net_provider` unset, blitz-dom 0.3.0-beta.7 would use
+`DummyNetProvider` and drop every sub-resource, so `build_page` installs `MeowNetProvider` (`meow-shell/src/lib.rs:55`).
 
-`crates/meow-js` (M6) — the rquickjs host (D13) and the DOM bindings that expose `blitz-dom` nodes to
-scripts.
+## Data flow: a typed address to pixels
 
-## Data flow (a page in a window, M2)
+    Ctrl+L                       key_action -> Action::Focus            nav.rs:239, 264;  main.rs:490
+    type, Enter                  UrlEntry -> Action::Submit             nav.rs:297;       main.rs:566
+      -> Navigator::enter        parse_entry: what the text means       nav.rs:83;  meow-nav/src/lib.rs:33
+      -> load(&Url)              file:  meow_net::load -> read_file_limited      nav.rs:148-166
+                                 http(s): load_http -> MeowNetProvider::fetch    nav.rs:27, 167
+      -> Page { html, url, target }   decoded text, final URL after redirects    nav.rs:45
+      -> Shell::show / make_doc  main.rs:328, 327
+      -> build_page              lib.rs:45: HtmlDocument::from_html(text, DocumentConfig {
+                                   net_provider: MeowNetProvider::new_for(base), base_url, shell_provider,
+                                   html_parser_provider })   then meow_js::start(..)  lib.rs:67
+      -> PageDoc                 the document plus its JS engine         page.rs:16
+      -> view.replace_document   blitz-shell's View takes it             main.rs:336
+      -> on RedrawRequested      blitz-dom resolves: style (stylo) -> layout (taffy) -> text (parley);
+                                 blitz-paint paints into anyrender; VelloWindowRenderer draws on a wgpu surface
+      sub-resources              Blitz calls NetProvider::fetch during parse/resolve; each arrives on a fetch
+                                 thread, then EarlyRedraw requests a redraw (lib.rs:75-101)
 
-    argv/URL -> meow-net::load -> bytes -> decode by declared encoding (R22)
-             -> blitz_html::HtmlDocument::from_html(&str, DocumentConfig)
-             -> blitz-dom: style (stylo) -> layout (taffy) -> text (parley)
-             -> blitz-paint / anyrender (vello_cpu headless, vello+wgpu in a window)
-             -> blitz-shell window (winit) -> frame on screen
-    any error on the way -> message naming the target + non-zero exit, never a panic (R28, R29)
+The first page of a run takes a shorter road: `main.rs:96-103` calls `meow_net::load` + `meow_net::decode` (with the response's
+`charset`) before any window exists, so an unreadable target is an error naming it and no window opens (R29); the same
+`build_page` then builds the document (`main.rs:134`).
 
-`meow-net` stays the only module that touches the network or the filesystem; meowrust does **not** use
-`blitz-net` for fetching (`blitz::launch_url` would), because reusing `meow-net` keeps R22's decode and R23's
-body cap in one place (D15). That also means `meow-net` must be **installed** as Blitz's sub-resource fetcher:
-with `DocumentConfig.net_provider` unset, blitz-dom 0.3.0-beta.7 uses `DummyNetProvider`, which drops every
-request, so `<link rel=stylesheet>`, `<img>` and `@font-face` never load (M1 review, issue #5). M3 implements
-`blitz_traits::net::NetProvider` on `meow-net` — a GET through the same `MAX_BODY_BYTES` cap and the same
-error naming — and sets `base_url` on the document so relative URLs resolve (R32).
+Link clicks, GET form submits and middle/Ctrl-clicks do not start from the address bar: Blitz's click handler calls
+`LinkNav::navigate_to` (`interact.rs:42`), which only queues the URL and wakes the loop (non-GET is logged and dropped,
+`interact.rs:45`); `proxy_wake_up` then calls `Navigator::go` (`main.rs:641-651`), whose scheme rules are in "Security
+boundaries". A background tab goes through `Navigator::open_link` (`nav.rs:112`). Any failure along the way becomes the built-in
+"Cannot load this page" page naming the target and the reason (`nav.rs:186-199`), never a panic (R29).
 
-## Files
+Find-in-page (Ctrl+F) reads text nodes of the current document and scrolls the viewport (`find.rs`, `main.rs:379`); it makes no
+request.
 
-    Cargo.toml              workspace, members = ["crates/*"], workspace dependencies pinned here
-    crates/meow-net/        src/lib.rs, src/error.rs, src/encoding.rs (+ tests)  -- M0 + T28 (decoder moved in)
-    crates/meow-cli/        src/lib.rs, src/main.rs (+ tests/)          -- M0, unchanged
-    crates/meow-shell/      the browser window (M2)
-    crates/meow-js/         the rquickjs host + DOM bindings (M6)
-    scripts/gate.sh         the definition of done (fmt, clippy, test, optional bench)
-    scripts/bench.sh        wall time and peak RSS per stage
-    scripts/headless_window.sh  starts a headless weston and runs meow-shell for N frames (M2)
-    scripts/gen_pages.py    generates bench/pages/ (committed fixtures)
-    scripts/gen_scale_pages.py, scripts/gen_bench_variants.py  generate bench/out/ (the scaling/table pages
-                            docs/ARCHITECTURE.md quotes; bench/out/ is gitignored)
-    bench/pages/            small/medium/large fixture pages, generated
-    bench/out/              scale and table-vs-div pages, generated, gitignored
-    bench/baseline.json     the numbers the gate compares against
-    ref/                    reference source clones and spikes, gitignored, never inside src/
+## Threads
+
+| thread | what runs on it | where |
+|---|---|---|
+| process main thread | spawns the worker and `join`s it; exits `FAILURE` if the worker did not return | `main.rs:39-54` |
+| **`meow-shell` worker** (256 MiB stack, Linux) | everything else that is not a fetch: the adapter probe, the winit event loop, `build_page` (parse, **all page JavaScript**), key and mouse handling, `Navigator` calls, style/layout/text/paint driven from `RedrawRequested`, JS events and timer ticks | `main.rs:35` (`STACK`), `main.rs:44-47`, `main.rs:64` (`run`) |
+| `meow-net` fetch threads | one OS thread per sub-resource request, created before the handler is sent over a channel so a failed spawn still calls `handler.error()`; `bytes`/`error` are called from this thread | `provider.rs:70-92` |
+| the page-navigation fetch | the same provider thread, but the caller (the worker) blocks on `rx.recv()` until it answers, so a slow server stalls the window for up to the 30 s total timeout | `nav.rs:27-41`, `lib.rs:21` |
+
+The 256 MiB stack exists because Blitz's style and layout recursion overflows the 8 MiB main-thread stack on deeply nested pages
+(`main.rs:32-35`); winit refuses an event loop off the main thread unless `with_any_thread` is set (`main.rs:213-223`). Not
+measured: how deep a page may nest on 256 MiB (the J5 probes in `meow-corpus` use 8 MiB and abort at about 450 nested blocks).
+
+JavaScript is single-threaded by construction: the engine's document handle is an `Rc<RefCell<BaseDocument>>` swapped in and out
+around each call (`meow-js/src/lib.rs:211`, `Js::enter`). It runs scripts in `build_page` (`lib.rs:67`), listeners from
+`PageDoc::handle_ui_event` (`page.rs:79`, through Blitz's `EventDriver`, `page.rs:47`), and due timers from `about_to_wait`
+(`main.rs:732-753`; `PageDoc::tick`, `page.rs:32`). Only the active tab's timers run. The cookie jar is the one piece of state
+shared across threads (a mutex inside `ureq`'s agent).
+
+A panic anywhere on the worker prints `meow-shell: <message> at <location>` and exits 1 (`main.rs:72-86`), so a window-path
+failure never exits 101 (R28).
+
+## Security boundaries
+
+What a page, a link or a server can make the browser do, and where each limit is enforced.
+
+| boundary | rule | enforced at |
+|---|---|---|
+| **Response body size** | 32 MiB per response; over it is `NetError::BodyTooLarge`, never a truncated page | const `meow-net/src/lib.rs:27` (R23 range checked at compile time `:31`); read with `.limit(..)` `:208`; applies to `load`, `fetch`, `post`, `fetch_for`, sub-resources, `<script src>` |
+| **Request body size** | a POST body over the same cap is refused before anything is sent | `post_with_limit`, `meow-net/src/lib.rs:157` |
+| **Timeouts** | 10 s to connect, 30 s end to end including the body | `lib.rs:18`, `:21`, `build_agent` `:61` |
+| **Local files** | only regular files are read: `metadata().is_file()` before opening and again on the handle, then a read of at most `limit + 1` bytes, so `/dev/zero`, FIFOs and `/proc` entries cannot hang or exhaust memory | `read_file_limited`, `lib.rs:229-254` (shared by `read_file`) |
+| **`file://` sub-resources** | served only when the document itself is `file://`; a web page naming `file:///etc/passwd` gets an error | `MeowNetProvider::new_for`, `provider.rs:26-31`; check `provider.rs:131-141` |
+| **`file://` links** | a link or form may open `http(s)`, and `file://` only from a page that is itself a file; anything else is refused with no request (`javascript:`, `mailto:`, `data:` ...) | `Navigator::go_from`, `nav.rs:119-125`; background tabs judge against the opener, `nav.rs:112` |
+| **`file://` scripts** | `<script src>` reads a local file only from a local page, `http(s)` through `fetch_for`, any other scheme is an error | `meow-js/src/lib.rs:838-850` |
+| **Typed addresses** | the user may type `http(s)://`, `file://`, an existing path, or a host (https; http for `localhost` and IPs); there is no search fallback and no other scheme | `parse_entry`, `meow-nav/src/lib.rs:33-66` |
+| **Sub-resource schemes and methods** | only GET, over `http`, `https`, `file` (above) and `data:` (decoded in process, capped); anything else is `unsupported scheme` | `provider.rs:118`, `:142-143`, `decode_data_url` `:149` |
+| **Cookies** | one in-memory jar for the run, nothing on disk; a sub-resource on another site (different registrable domain, or a `file://` document) gets a fresh agent: no cookies sent, none kept | `agent_for`, `meow-net/src/lib.rs:45`; `same_site`, `site.rs:34` (the registrable domain is a last-two-labels heuristic, `site.rs:8`); used at `provider.rs:127`, `lib.rs:55` (scripts) |
+| **HTTPS certificates** | verified by `ureq`'s rustls with its default roots (nothing overrides them); a bad certificate fails the load, and on this commit it surfaces as a generic `NetError::Transport` ("could not connect" on the error page), not as a certificate error | `build_agent`, `lib.rs:61`; mapping `meow-nav/src/lib.rs:165-186` |
+| **JavaScript: heap** | 64 MiB per document runtime | `MEMORY_LIMIT` `meow-js/src/lib.rs:18`, set `:173` |
+| **JavaScript: time** | 2 s per script or callback and 5 s per page in total, enforced by QuickJS's interrupt handler between instructions and, for native calls, by a deadline check at the top of every native | `SCRIPT_BUDGET` `:20`, `PAGE_BUDGET` `:23`, handler `:176`, natives `:457-497` |
+| **JavaScript: native memory** | one string handed to Blitz is at most 1 MiB, a document's scripts hand over at most 64 MiB of text and create at most 200,000 nodes; past that the binding throws `DOM budget exceeded` | `MAX_STRING_BYTES` `:28`, `DOM_TEXT_BYTES` `:31`, `DOM_NODES` `:33`, `DomBudget` `:95-127` |
+| **JavaScript: timers** | at most 100 callbacks per tick, repeating timers clamped to 4 ms, an absurd delay is "never due" rather than a panic | `MAX_TIMERS_PER_TICK` `:141`; `next_due` `:311` |
+| **JavaScript: what runs** | classic scripts only (modules and data blocks are skipped); the prelude defines no `fetch` or `XMLHttpRequest`; a navigation a script asks for before the first paint is ignored, because the navigation provider is installed after `build_page` | `collect` `:801-835`; `prelude.js`; `main.rs:134-140`, `:341-347` |
+| **`localStorage`** | per origin, 5 MiB quota, files named by an FNV hash of the origin under `$XDG_DATA_HOME/meowrust/storage` (or `~/.local/share/...`); `file://` pages share one origin | `STORAGE_QUOTA` `:38`, `storage_dir` `:54`, `storage_origin` `:74`, `storeSave` `:746` |
+| **Bookmarks and history** | plain-text TSV files under `$XDG_DATA_HOME/meowrust` (`bookmarks.tsv`, `history.tsv`), appended with tabs and newlines in a title replaced by spaces; every successful page load that is not a `meow://` page is logged (URL, title, time) with no size limit and no private mode; the generated pages escape `&`, `<`, `>` and quotes, and list the 500 newest visits | `meow-shell/src/store.rs:53-68` (append), `:141-162` (cleaning and escaping), `main.rs:146` and `:328-336` (what is recorded) |
+| **Terminal output** | page text that reaches stderr from JS (`console.*`, exceptions, script labels) has control characters escaped, so a page cannot drive the user's terminal (OSC 52 clipboard writes, screen clears) | `sanitize`, `meow-js/src/lib.rs:347`, used `:365` |
+| **Process-level** | a deep page cannot overflow the 8 MiB main stack (256 MiB worker); a panic exits 1 with one line | `main.rs:35-47`, `:71-85` |
+
+## Known gaps (found while checking the claims above, open at the time of writing)
+
+These are facts about the code, listed so nobody assumes the opposite from the table.
+
+1. **Top-level navigations do not use the cookie jar.** `load_http` builds `MeowNetProvider::new()` (`nav.rs:29`), which has no
+   document URL, and `agent_for(None, ..)` treats that as third-party (`meow-net/src/lib.rs:45`, `site.rs:34`). A cookie set by
+   a page reached by link click, back, forward or the address bar is not stored, and none is sent. Only the first page of a
+   run (`meow_net::load`, `main.rs:96`) and form POSTs through `meow_net::post` use the jar. Measured with a loopback server:
+   `/login` sets a cookie, the next `Navigator::go` to `/me` sends none.
+2. **A page's `<title>` reaches stderr unescaped.** `Shell::report_tabs` prints `Tabs::list` (`main.rs:351`, `nav.rs:459`) whose
+   labels are page titles cut to 24 characters (`nav.rs:477`), with no `sanitize`. `\x1b]52;c;aGk=\x07` fits in 24 characters, so
+   opening or switching tabs can write the clipboard or clear the screen of the terminal the browser runs from. `meow-js`'s
+   `sanitize` covers console output only.
+3. **A navigation ignores the response's `charset`.** `load_http` decodes with `meow_net::decode(&bytes, None)` (`nav.rs:31`)
+   because the sub-resource provider returns bytes without headers; only the first page and `file://` loads carry the
+   `Content-Type` charset.
+4. **The window thread waits for navigation fetches** (`nav.rs:30`): up to 30 s of frozen window on a slow server.
+5. **Deep nesting still aborts the process** at some depth; the 256 MiB stack only moves the limit (docs/KNOWN_ISSUES.md).
 
 ## External dependencies (post-M1)
 
@@ -129,6 +196,10 @@ relicense the repo; if we ever *modify* an MPL file, that file must be published
 reading of the licence text, not legal advice.
 
 ## The `large.html` layout cost (F007, T20 and the M1 review's phase breakdown)
+
+**Status note (D26, F009):** the finding below is the M1 record. Its cause was fontique caching no fallback for a Latin page with a
+`lang` attribute (`canonical_locale` does not list Latin, so the key is never stored); `vendor/fontique` fixes it with six lines
+(`vendor/fontique/VENDORED.md`). On the i5-4300U, `medium.html`'s first resolve went from 1381 ms to 67 and 76 ms with the fix.
 
 F007 measured 5.17-5.30 s of style+layout on `bench/pages/large.html` (1 MiB), 8.15x M0's peak RSS. The
 question the decision had to settle was whether that page is pathological. Two measurements say it is
@@ -195,16 +266,20 @@ review's, and the confirming T20 re-run is in docs/PROGRESS.md ("M1 layout measu
 
 | failure | behaviour |
 |---|---|
-| missing local file / DNS / TLS error / HTTP >= 400 (dump) | error names the target, exit 1, no tree on stdout (R4) |
-| body over `MAX_BODY_BYTES` | `NetError::BodyTooLarge` names the URL and the cap, exit 1 (R23) |
-| no compositor, or no wgpu adapter (window) | error naming the cause, exit non-zero, no panic (R28) |
-| a page that fails to load in the window | message naming the target, window stays usable or exits non-zero, never a crash (R29) |
-| document has no `<title>` (dump) | the tree prints; title line reads `title: (none)` (R6) |
+| missing local file / DNS / TLS error / HTTP >= 400 (`meow dump`) | error names the target, exit 1, no tree on stdout (R4) |
+| body over `MAX_BODY_BYTES` | `NetError::BodyTooLarge` names the URL and the cap (R23); in the window, an error page |
+| non-regular local file (FIFO, device, directory) | refused as "not a regular file" before it is opened (`meow-net/src/lib.rs:236`) |
+| no compositor, or no wgpu adapter (window) | `meow-shell: ...` line naming the cause, exit 1, no panic (R28; probe `main.rs:236`, loop `main.rs:215`) |
+| a panic anywhere on the window thread | one `meow-shell: <message> at <location>` line, exit 1 (`main.rs:72-86`) |
+| a page that fails to load in the window | the built-in "Cannot load this page" page naming the target and reason, history unchanged (`nav.rs:186-199`, R29) |
+| a script that throws, loops or overspends | one `meow-js: ...` line (escaped), the page still shows; the engine for that document stops at its budgets |
+| a failed thread spawn for a sub-resource | `handler.error()` is still called, so Blitz does not wait forever (`provider.rs:85-92`) |
+| a link or form with an unsupported scheme | message page, no request (`nav.rs:119-128`) |
+| document has no `<title>` (`meow dump`) | the tree prints; title line reads `title: (none)` (R6) |
 
 ## Boundaries
 
-- M0 (done): fetch + parse CLI. M1 (done, this run): the stack decision.
-- M2: **a real window with a page** on the Blitz window path — the one piece F007 left unproven. No URL
-  bar, tabs, forms or JS yet.
-- M3 onward: navigation shell, interaction, tabs/forms, JavaScript, conformance, performance
-  (docs/MILESTONES.md M2-M8, and the alpha checklist mapping there).
+What is deliberately not here: a search provider, bookmarks, downloads, a drawn address bar, cookie persistence, a visible
+certificate-exception flow, a worker pool for fetches (one thread per request, marked `shortcut:` at `provider.rs:73`), and a
+real Public Suffix List (`site.rs:8`). docs/MILESTONES.md has the milestone list and exit commands; docs/KNOWN_ISSUES.md
+the open problems; docs/DECISIONS.md the why.
