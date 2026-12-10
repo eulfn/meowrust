@@ -25,7 +25,8 @@ use meow_shell::interact::{
     scroll_for_key, select_all_text,
 };
 use meow_shell::nav::{
-    Action, Download, Navigator, Page, Tabs, UrlEntry, key_action, mouse_action, status_title,
+    Action, CertPage, Download, Navigator, Page, Tabs, UrlEntry, certificate_click, key_action,
+    mouse_action, status_title,
 };
 use meow_shell::page::PageDoc;
 use meow_shell::scheme;
@@ -480,8 +481,18 @@ impl Shell {
         let early = EarlyRedraw::new(self.proxy.clone());
         let mut doc = build_page(&page.html, &page.target, Some(early.clone()));
         doc.set_navigation_provider(Arc::new(self.links.clone()));
+        doc.set_certificate_page(page.certificate.clone());
         early.bind(doc.id());
         doc
+    }
+
+    /// The certificate page the window is showing, when the document on screen is one (D81). It is
+    /// read from that document, not kept beside it, so a tab switch, a history move or a document swap
+    /// cannot leave a stale grant behind: only the page the user is looking at answers.
+    fn showing_certificate(&self) -> Option<CertPage> {
+        let view = self.inner.windows.values().next()?;
+        let any = view.doc.as_ref() as &dyn std::any::Any;
+        any.downcast_ref::<PageDoc>()?.certificate_page().cloned()
     }
 
     /// Print the tab list to stderr; without a tab strip this is how a user sees the other tabs.
@@ -602,6 +613,7 @@ impl Shell {
                     html: self.store.start_page(),
                     failed: false,
                     downloaded: false,
+                    certificate: None,
                 };
                 let doc = self.make_doc(&start);
                 let i = self.tabs.open(nav, Box::new(doc), "New tab".into());
@@ -757,6 +769,7 @@ impl Shell {
                     html,
                     failed: false,
                     downloaded: false,
+                    certificate: None,
                 })
             }
             Action::Type(t) => {
@@ -910,6 +923,25 @@ impl ApplicationHandler for Shell {
         if let Some(request) = self.links.take_last()
             && let Some(window_id) = self.inner.windows.keys().next().copied()
         {
+            // D81: a certificate page's two controls are the shell's own actions, and they act only
+            // while that page is the document on screen. Anything else — including a page's own link
+            // to the same address — is an ordinary navigation.
+            let showing = self.showing_certificate();
+            if let Some(control) = certificate_click(&request.url, showing.as_ref()) {
+                let page = match control {
+                    meow_nav::CertControl::Continue => match showing {
+                        Some(pending) => self.tabs.tab_mut().nav.certificate_continue(&pending),
+                        None => return self.inner.proxy_wake_up(event_loop),
+                    },
+                    // Nothing to go back to leaves the certificate page where it is.
+                    meow_nav::CertControl::Back => match self.tabs.tab_mut().nav.back() {
+                        Some(page) => page,
+                        None => return self.inner.proxy_wake_up(event_loop),
+                    },
+                };
+                self.show(window_id, page);
+                return self.inner.proxy_wake_up(event_loop);
+            }
             let page = match request.post {
                 // A form POST: the body was encoded when the submit was queued.
                 Some((content_type, body)) => {

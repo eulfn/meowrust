@@ -48,6 +48,34 @@ fn retry_target(url: &str) -> Option<String> {
         .then(|| url.to_owned())
 }
 
+/// The two controls a certificate page carries, as links the shell acts on rather than loads (D81).
+/// They are absolute URLs in this browser's own scheme, so a click on one reaches the shell down the
+/// normal link path; the shell acts on one only while its certificate page is the page on screen.
+pub const CERT_CONTINUE: &str = "meow:cert-continue";
+pub const CERT_BACK: &str = "meow:cert-back";
+
+/// Which certificate-page control `url` is, if any. `None` for every other address, including the
+/// pages' own links to the site: only these two are the shell's own actions.
+pub fn cert_control(url: &Url) -> Option<CertControl> {
+    if url.scheme() != "meow" {
+        return None;
+    }
+    match url.path() {
+        "cert-continue" => Some(CertControl::Continue),
+        "cert-back" => Some(CertControl::Back),
+        _ => None,
+    }
+}
+
+/// What a click on a certificate page asks the shell to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertControl {
+    /// "Continue anyway": accept this host's certificate for the run and load the page again.
+    Continue,
+    /// "Go back": the history step the page took the user away from.
+    Back,
+}
+
 /// The error page for `error`: a title, one plain sentence saying what happened, the address, the
 /// technical detail when there is one, a hint when one helps (a typo check for DNS and bad
 /// addresses), and "Try again" (a link to the same address, which loads it afresh) when there is an
@@ -127,6 +155,14 @@ pub fn error_page_html(error: &LoadError) -> String {
             None,
             None,
         ),
+        // D81: the one failure the user may overrule, so it is the one page with its own controls.
+        LoadError::Certificate { host, reason, .. } => (
+            "The certificate for this site could not be verified.".to_owned(),
+            host,
+            Some(reason),
+            None,
+            None,
+        ),
     };
     let mut body = format!("<p>{}</p>", esc(&sentence));
     if !shown.is_empty() {
@@ -140,6 +176,16 @@ pub fn error_page_html(error: &LoadError) -> String {
     }
     if let Some(retry) = retry {
         body.push_str(&format!("<p><a href=\"{}\">Try again</a></p>", esc(&retry)));
+    }
+    if matches!(error, LoadError::Certificate { .. }) {
+        // The two controls the shell acts on (D81). A plain link each, so a keyboard Enter works, and
+        // no form or script: the exception is granted by a click on this page and by nothing else.
+        body.push_str(&format!(
+            "<p><a href=\"{CERT_CONTINUE}\">Continue anyway</a> · \
+             <a href=\"{CERT_BACK}\">Go back</a></p>\
+             <p><small>Continuing stops meowrust checking this site's certificate until it exits. \
+             Nothing is remembered after that.</small></p>"
+        ));
     }
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>Cannot load page</title>{BUILT_IN_STYLE}</head>\

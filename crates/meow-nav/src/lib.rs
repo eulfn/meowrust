@@ -12,7 +12,7 @@ use std::fmt;
 use std::path::Path;
 use url::Host;
 
-pub use error_page::error_page_html;
+pub use error_page::{CERT_BACK, CERT_CONTINUE, CertControl, cert_control, error_page_html};
 pub use page_meta::{REFRESH_MAX_SECS, Refresh, TITLE_MAX, display_title, parse_refresh};
 pub use url::Url;
 
@@ -252,6 +252,13 @@ pub enum LoadError {
         url: String,
         reason: String,
     },
+    /// The server's certificate could not be verified (D81): `host` is the name that was checked and
+    /// `reason` is TLS's own account of it. The one failure the user may overrule.
+    Certificate {
+        url: String,
+        host: String,
+        reason: String,
+    },
 }
 
 impl fmt::Display for LoadError {
@@ -274,6 +281,12 @@ impl fmt::Display for LoadError {
             }
             LoadError::BadUrl { input } => write!(f, "{input:?} is not a valid address"),
             LoadError::Refused { url, reason } => write!(f, "{url}: {reason}"),
+            LoadError::Certificate { url, host, reason } => {
+                write!(
+                    f,
+                    "the certificate for {host} could not be verified ({url}): {reason}"
+                )
+            }
         }
     }
 }
@@ -294,6 +307,15 @@ impl From<EntryError> for LoadError {
 impl From<meow_net::NetError> for LoadError {
     fn from(e: meow_net::NetError) -> Self {
         use meow_net::NetError as N;
+        // D81: a certificate failure is its own page, because it is the one a user may overrule.
+        // Every other transport failure stays a connection error, which it could not help with.
+        if let Some(failure) = meow_net::certificate_failure(&e) {
+            return LoadError::Certificate {
+                url: failure.url,
+                host: failure.host,
+                reason: failure.reason,
+            };
+        }
         match e {
             N::Status { url, status } => LoadError::Status { url, code: status },
             N::BodyTooLarge { url, limit } => LoadError::TooLarge { url, limit },

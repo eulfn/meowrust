@@ -5,7 +5,7 @@ mod cache;
 mod encoding;
 mod error;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 pub use encoding::decode;
@@ -116,7 +116,7 @@ pub(crate) fn refused(url: &str, why: String) -> NetError {
 
 /// The shared agent. Built once so later fetches skip TLS setup.
 fn agent() -> &'static ureq::Agent {
-    AGENT.get_or_init(|| build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT))
+    AGENT.get_or_init(|| build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT, true))
 }
 
 /// The agent for a request made on behalf of the document at `doc_url`: the shared one (with the cookie
@@ -125,11 +125,106 @@ fn agent() -> &'static ureq::Agent {
 // shortcut: a third-party request gets a new agent, so it neither reuses connections nor TLS sessions;
 // pool them in a second, jar-clearing agent if third-party subresources turn out to be many.
 fn agent_for(doc_url: Option<&str>, url: &str) -> (ureq::Agent, bool) {
-    if site::same_site(doc_url, url) {
-        (agent().clone(), true)
+    let first_party = site::same_site(doc_url, url);
+    // D81: an accepted host is fetched by the one agent that does not verify certificates — but only
+    // a first-party request may use that agent's jar. A third-party request keeps its own empty jar
+    // (D30) and only loses the certificate check, so a page at another site still sends nothing.
+    let accepted = accepted_host(url);
+    if first_party {
+        let agent = if accepted {
+            accepted_agent().clone()
+        } else {
+            agent().clone()
+        };
+        (agent, true)
     } else {
-        (build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT), false)
+        (
+            build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT, !accepted),
+            false,
+        )
     }
+}
+
+/// Hosts whose certificate the user accepted from the certificate page, for this run only (D81): in
+/// memory, never written down. Keyed by host — the name TLS verifies and the only scope rustls can
+/// see — so the exception is an origin's, and a page at another origin gets nothing from it, whether
+/// the request it makes is a navigation, a sub-resource or a `fetch()`. Only the shell adds an entry,
+/// and only from a click on the interstitial's own "Continue anyway": a page cannot reach this.
+static ACCEPTED_CERTIFICATES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Accept whatever certificate `host` presents until this process exits. What "Continue anyway" on a
+/// certificate page asks for, and nothing else calls it.
+pub fn accept_certificate(host: &str) {
+    let host = host.trim().to_ascii_lowercase();
+    if host.is_empty() {
+        return;
+    }
+    let mut accepted = ACCEPTED_CERTIFICATES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !accepted.contains(&host) {
+        accepted.push(host);
+    }
+}
+
+/// Whether `host`'s certificate is already accepted for this run.
+pub fn certificate_accepted(host: &str) -> bool {
+    let host = host.trim().to_ascii_lowercase();
+    ACCEPTED_CERTIFICATES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&host)
+}
+
+/// Whether `url` names an accepted host, in the form the accepted set is keyed by.
+fn accepted_host(url: &str) -> bool {
+    host_of(url).is_some_and(|host| certificate_accepted(&host))
+}
+
+/// `url`'s host, lowercased: the name rustls verifies a certificate against.
+fn host_of(url: &str) -> Option<String> {
+    let uri: ureq::http::Uri = url.parse().ok()?;
+    uri.host().map(str::to_ascii_lowercase)
+}
+
+/// The one agent accepted hosts are fetched with. It does not verify certificates, so nothing but
+/// [`accepted_host`] may choose it; it keeps its own jar, which is the price of not splitting the
+/// shared agent (D81).
+static ACCEPTED_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+fn accepted_agent() -> &'static ureq::Agent {
+    ACCEPTED_AGENT.get_or_init(|| build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT, false))
+}
+
+/// What a certificate failure says: which host, the address that failed, and rustls's own words for
+/// why (an expired certificate, a name that does not match, an unknown issuer).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CertificateFailure {
+    pub host: String,
+    pub url: String,
+    pub reason: String,
+}
+
+/// The certificate failure inside `err`, when that is what it is (D81). Only rustls's
+/// `InvalidCertificate` counts: a bad protocol version or a closed connection is reported as a
+/// connection error, because "Continue anyway" cannot help with either.
+pub fn certificate_failure(err: &NetError) -> Option<CertificateFailure> {
+    let NetError::Transport { url, source } = err else {
+        return None;
+    };
+    let ureq::Error::Io(io) = source else {
+        return None;
+    };
+    let rustls::Error::InvalidCertificate(problem) =
+        io.get_ref()?.downcast_ref::<rustls::Error>()?
+    else {
+        return None;
+    };
+    Some(CertificateFailure {
+        host: host_of(url)?,
+        url: url.clone(),
+        reason: problem.to_string(),
+    })
 }
 
 /// Which cookie jar a request may use, and so which agent each redirect hop picks (D73). A redirect is
@@ -207,7 +302,7 @@ pub fn fetch_for(doc_url: &str, url: &str) -> Result<Vec<u8>, NetError> {
 
 /// The one place an agent is configured, so the test-only [`fetch_with_timeout`] agent cannot drift
 /// from the shared one in anything but its timeouts.
-fn build_agent(connect: Duration, total: Duration) -> ureq::Agent {
+fn build_agent(connect: Duration, total: Duration, verify: bool) -> ureq::Agent {
     // Building ureq's client also builds its TLS configuration, which is where the crypto provider is
     // first set up (F011 1): count it, so an exit cannot tear the process down inside it.
     let _inflight = inflight::InFlight::enter();
@@ -223,6 +318,13 @@ fn build_agent(connect: Duration, total: Duration) -> ureq::Agent {
             // headers and body with it.
             .http_status_as_error(false)
             .user_agent(USER_AGENT)
+            // D81: only the agent that serves an accepted host turns chain and host-name checking off.
+            // Every other agent keeps rustls's own verification.
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .disable_verification(!verify)
+                    .build(),
+            )
             .build(),
         ureq::unversioned::transport::DefaultConnector::default(),
         DnsResolver::default(),
@@ -356,7 +458,7 @@ pub fn fetch(url: &str) -> Result<Vec<u8>, NetError> {
 /// prove the timeout without waiting out [`TOTAL_TIMEOUT`]. Builds a fresh agent each call.
 pub fn fetch_with_timeout(url: &str, timeout: Duration) -> Result<Vec<u8>, NetError> {
     get(
-        &build_agent(timeout, timeout),
+        &build_agent(timeout, timeout, true),
         url,
         MAX_BODY_BYTES,
         Accept::Document.value(),
@@ -665,14 +767,21 @@ fn send(
         // document-scoped one re-picks against that document for the hop's own site, and an isolated
         // one is a fresh, cookie-less agent every time (D73).
         let hop = match route.jar {
-            Jar::TopLevel => agent.clone(),
+            // D81: the user accepted this host's certificate, so the one agent that does not verify
+            // certificates serves it — and every other host keeps the agent it was given.
+            Jar::TopLevel => match host_of(&current) {
+                Some(host) if certificate_accepted(&host) => accepted_agent().clone(),
+                _ => agent.clone(),
+            },
             Jar::ForDocument(doc) => {
                 if let Some(why) = mixed_content_refusal(Some(doc), &current) {
                     return Err(refused(&current, why));
                 }
                 agent_for(Some(doc), &current).0
             }
-            Jar::Isolated => build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT),
+            // A fresh, cookie-less agent for this hop; still unverified for an accepted host, since
+            // that is the host the user granted, not the jar.
+            Jar::Isolated => build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT, !accepted_host(&current)),
         };
         let resp = request(&hop, &current, &shape, accept, validators.as_ref())
             .map_err(|err| transport_error(&current, err))?;
