@@ -31,6 +31,7 @@ use meow_shell::nav::{
 use meow_shell::page::PageDoc;
 use meow_shell::scheme;
 use meow_shell::screenshot;
+use meow_shell::session::Session;
 use meow_shell::store::{BOOKMARKS_URL, HISTORY_URL, START_URL, Store};
 use meow_shell::{EarlyRedraw, build_document, build_page, page_label, page_refresh};
 use url::Url;
@@ -120,8 +121,28 @@ fn run() -> ExitCode {
     // while a target the user gave still goes through `meow-net` before any window exists
     // (R29/D15), so an unreadable target is an error naming it and no window is ever opened.
     let store = Store::new();
+    let session = Session::new();
+    // D84: a launch with no target reopens the last run's tabs; an explicit target wins. A saved tab
+    // that no longer loads is skipped rather than stopping the window, and a session with nothing
+    // usable falls back to the start page.
+    let mut restored: Vec<(String, String)> = Vec::new();
     let (target, text) = match target {
-        None => (START_URL.to_owned(), store.start_page()),
+        None => {
+            let mut pages = Vec::new();
+            for url in session.load() {
+                match restore_page(&url) {
+                    Ok(text) => pages.push((url, text)),
+                    Err(error) => eprintln!("meow-shell: cannot restore {url}: {error}"),
+                }
+            }
+            if pages.is_empty() {
+                (START_URL.to_owned(), store.start_page())
+            } else {
+                let (url, text) = pages.remove(0);
+                restored = pages;
+                (url, text)
+            }
+        }
         Some(target) => {
             let response = match meow_net::load_document(&target) {
                 Ok(response) => response,
@@ -160,7 +181,8 @@ fn run() -> ExitCode {
     // `Shell::refresh_title` replaces this one-tab snapshot on every later tab or navigation change.
     // Only a page the user asked for becomes a history entry: the start page is generated locally, so
     // nothing tries to load `meow://start` again — which is why it is named from `target` instead.
-    let mut navigator = Navigator::new(std::env::current_dir().unwrap_or_default());
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let mut navigator = Navigator::new(cwd.clone());
     if target != START_URL {
         navigator.start(&target);
     }
@@ -222,7 +244,20 @@ fn run() -> ExitCode {
     let first_refresh = page_refresh(&doc, &target)
         .filter(|r| r.url.as_str() != target)
         .map(|r| (std::time::Instant::now() + r.delay, r.url));
-    let tabs = Tabs::new(navigator, label);
+    let mut tabs: Tabs<Box<dyn Document>> = Tabs::new(navigator, label);
+    // The rest of the restored session, opened behind the first tab so the active one is the first
+    // saved URL (D84). Every one of these loaded above; a URL that failed was skipped there.
+    for (url, text) in restored {
+        let mut nav = Navigator::new(cwd.clone());
+        nav.start(&url);
+        let early = EarlyRedraw::new(proxy.clone());
+        let mut doc = build_page(&text, &url, Some(early.clone()));
+        doc.set_navigation_provider(Arc::new(links.clone()));
+        early.bind(doc.id());
+        let label = page_label(&doc, &url);
+        store.record_visit(&url, &label);
+        tabs.open(nav, Box::new(doc), label);
+    }
     let scheme = scheme::detect();
     let mut application = Shell::new(
         proxy,
@@ -271,6 +306,23 @@ fn run() -> ExitCode {
         return ExitCode::from(1);
     }
     ExitCode::SUCCESS
+}
+
+/// A saved tab's HTML for the session restore (D84): a 4xx/5xx body is the page, as at startup
+/// (F011/3), and any other failure is a message the caller skips that tab with.
+fn restore_page(target: &str) -> Result<String, String> {
+    let response = meow_net::load_document(target).map_err(|error| error.to_string())?;
+    let loaded = &response.loaded;
+    let (text, _encoding) = meow_net::decode(&loaded.bytes, loaded.charset.as_deref());
+    if (400..=599).contains(&response.status) {
+        if Url::parse(target)
+            .is_ok_and(|u| view::kind(&u, loaded.content_type.as_deref()) == Kind::Page)
+        {
+            return Ok(status_title(&text, response.status));
+        }
+        return Err(format!("HTTP status {}", response.status));
+    }
+    Ok(text)
 }
 
 /// finding 4: the `meow-shell: rendered <k> of <n> frames` line when a `--frames N` run ended
@@ -383,6 +435,8 @@ struct Shell {
     links: LinkNav,
     /// Bookmarks and visit logs under $XDG_DATA_HOME/meowrust.
     store: Store,
+    /// The open tabs' URLs, kept current so a restart or a crash reopens them (D84).
+    session: Session,
     /// A Ctrl/middle click opened a background tab; its button release must not reach the page.
     swallow_release: bool,
     /// Keys whose press we handled; their release must not reach the page either.
@@ -423,6 +477,7 @@ impl Shell {
             mods: ModifiersState::empty(),
             links,
             store: Store::new(),
+            session: Session::new(),
             swallow_release: false,
             held_ours: Default::default(),
             titled: false,
@@ -504,6 +559,9 @@ impl Shell {
         // D54: the title follows every tab and navigation change, so this is where the crash
         // report's snapshot of every tab's URL is kept current — one place, not one per action.
         crash::remember(&self.tabs.urls());
+        // D84: the same changes are when the session file is saved, atomically. Only a URL a cold
+        // GET can reopen is written (never a form POST's result, never a local file).
+        self.session.save(&self.tabs.restore_urls());
         if self.finding.is_some() {
             self.set_title(window_id, &self.find_title());
         } else {
@@ -568,6 +626,9 @@ impl Shell {
         let label = page_label(&doc, &page.url);
         self.tabs.open(nav, Box::new(doc), label);
         self.report_tabs();
+        // A background tab changes the saved session even though the active tab (and its title) did
+        // not, so `refresh_title` is not reached here (D84).
+        self.session.save(&self.tabs.restore_urls());
     }
 
     /// Show tab `i`: its document goes into the view, the one it replaces is kept for its tab.
