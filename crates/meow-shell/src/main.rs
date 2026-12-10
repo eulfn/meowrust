@@ -18,6 +18,7 @@ use meow_shell::find::{find_matches, match_y, next_index};
 use meow_shell::interact::{LinkNav, apply_scroll, hovered_link, page_wants_keys, scroll_for_key};
 use meow_shell::nav::{Action, Navigator, Page, Tabs, UrlEntry, key_action};
 use meow_shell::page::PageDoc;
+use meow_shell::store::{BOOKMARKS_URL, HISTORY_URL, Store};
 use meow_shell::{BLANK_PAGE, EarlyRedraw, build_document, build_page, page_label};
 use url::Url;
 use winit::application::ApplicationHandler;
@@ -139,7 +140,12 @@ fn run() -> ExitCode {
     doc.set_navigation_provider(Arc::new(links.clone()));
     let mut navigator = Navigator::new(std::env::current_dir().unwrap_or_default());
     navigator.start(&target);
-    let tabs = Tabs::new(navigator, page_label(&doc, &target));
+    let label = page_label(&doc, &target);
+    // The first page is a top-level navigation too; it is not a generated internal page.
+    if let Some(url) = navigator.current() {
+        Store::new().record_visit(url.as_str(), &label);
+    }
+    let tabs = Tabs::new(navigator, label);
     let mut application = Shell::new(proxy, receiver, frames, Arc::clone(&rendered), tabs, links);
     application.add_window(WindowConfig::new(Box::new(doc), VelloWindowRenderer::new()));
 
@@ -278,6 +284,8 @@ struct Shell {
     find_status: Option<String>,
     mods: ModifiersState,
     links: LinkNav,
+    /// Bookmarks and visit logs under $XDG_DATA_HOME/meowrust.
+    store: Store,
     /// A Ctrl/middle click opened a background tab; its button release must not reach the page.
     swallow_release: bool,
     /// Keys whose press we handled; their release must not reach the page either.
@@ -307,6 +315,7 @@ impl Shell {
             find_status: None,
             mods: ModifiersState::empty(),
             links,
+            store: Store::new(),
             swallow_release: false,
             held_ours: Default::default(),
             titled: false,
@@ -314,10 +323,15 @@ impl Shell {
         }
     }
 
-    /// Swap the window's document for `page` and show its URL in the title.
+    /// Swap the window's document for `page` and show its URL in the title. Successful web pages
+    /// are visits; the two generated internal pages are not.
     fn show(&mut self, window_id: WindowId, page: Page) {
         let doc = self.make_doc(&page);
-        self.tabs.tab_mut().label = page_label(&doc, &page.url);
+        let label = page_label(&doc, &page.url);
+        if !page.failed && !page.url.starts_with("meow://") {
+            self.store.record_visit(&page.url, &label);
+        }
+        self.tabs.tab_mut().label = label;
         if let Some(view) = self.inner.windows.get_mut(&window_id) {
             view.replace_document(Box::new(doc), false);
         }
@@ -483,6 +497,28 @@ impl Shell {
                 self.finding = Some(UrlEntry::seed(String::new()));
                 self.set_title(window_id, &self.find_title());
                 return true;
+            }
+            Action::Bookmark => {
+                if let Some(url) = self.tabs.tab().nav.current().map(|u| u.to_string())
+                    && !url.starts_with("meow://")
+                {
+                    let title = self.tabs.tab().label.clone();
+                    self.store.bookmark(&url, &title);
+                }
+                return true;
+            }
+            Action::ShowBookmarks | Action::ShowHistory => {
+                let (url, html) = if action == Action::ShowBookmarks {
+                    (BOOKMARKS_URL, self.store.bookmarks_page())
+                } else {
+                    (HISTORY_URL, self.store.history_page())
+                };
+                Some(Page {
+                    target: url.into(),
+                    url: url.into(),
+                    html,
+                    failed: false,
+                })
             }
             Action::Type(t) => {
                 if self.finding.is_some() {
