@@ -35,26 +35,39 @@ Also: conformance targets named in DECISIONS.md, the spike's numbers in docs/PRO
 F007 left the window path unproven — no `WAYLAND_DISPLAY`/`DISPLAY` in the CLI session — and every later
 milestone renders through it, so M2 proves it before anything depends on it (D16). A new `meow-shell` crate
 opens a Blitz window (`blitz-shell` + `anyrender_vello` on winit/wgpu), loads a page given on the command line
-through `meow-net` (D15), renders N frames on request and exits.
+through `meow-net` (D15), renders N frames on request and exits. Blitz is built with its `floats` and
+`complex-scripts` features on (D18), so ordinary float-based CSS lays out correctly.
 Exit criteria (all on the committed tree):
 ```
 scripts/gate.sh --perf
-scripts/headless_window.sh                                        # weston headless + meow-shell --frames 2, exit 0
+scripts/headless_window.sh                                        # weston --backend=headless --renderer=gl + meow-shell --frames 2, exit 0
 test "$(cargo tree -i wgpu | grep -c '^wgpu ')" -eq 1             # one wgpu version; vello supplies the pin (R27)
 ```
+`scripts/headless_window.sh` must pass `--renderer=gl`: only that weston renderer advertises
+`zwp_linux_dmabuf_v1`, which a GPU wgpu client on Mesa needs to present (D16), and it must fail when the adapter
+is `DeviceType::Cpu` so a software adapter cannot pass as the Intel GPU. `--perf` now judges `parse/large` only
+(R10), because the other keys move ~2 MiB with the toolchain build itself (the M1 review measured `load/*` and
+`parse/small|medium` at +17.7-19.4% on a different toolchain build).
 Human step (recorded in docs/PROGRESS.md): on the real desktop session, `cargo run -p meow-shell --
-bench/pages/medium.html` shows the page in a window. Requirements: R26, R27, R28, R29, R30, R31.
+bench/pages/medium.html` shows the page in a window. Also recorded in docs/PROGRESS.md: `medium.html`'s
+first-resolve phase breakdown and its dominant phase (R33, T30). Requirements: R26, R27, R28, R29, R30, R31, R33
+(R32 is delivered in M3).
 
 ## M3 — the navigation shell: a URL, history, reload, errors
 Alpha: type a URL and load it (http/https); back/forward/reload; the first cut of "does not crash on bad
 pages". URL entry, fetch through `meow-net` (R22, R23), a history stack with back/forward/reload, and an error
-surface for a bad target instead of a crash.
+surface for a bad target instead of a crash. M3 also delivers **R32**: `meow-net` implements
+`blitz_traits::net::NetProvider`, so a loaded page's `<link rel=stylesheet>`, `<img>` and `@font-face`
+sub-resources load — without it blitz-dom 0.3.0-beta.7 falls back to `DummyNetProvider` and drops every request
+(D15, M1 review issue #5 finding 1).
 Exit criteria:
 ```
 scripts/gate.sh --perf
-cargo test -p meow-shell --test history    # window-free: drives the shell logic, needs no compositor
+cargo test -p meow-shell --test history         # window-free: drives the shell logic, needs no compositor
+cargo test -p meow-shell --test subresources    # fixture page with an external stylesheet + an image: both load (R32)
 ```
-Human step (docs/PROGRESS.md): type a URL, navigate, go back, forward, reload.
+Human step (docs/PROGRESS.md): type a URL, navigate, go back, forward, reload; a page whose look comes from an
+external stylesheet renders styled, not unstyled. Requirements: R32.
 
 ## M4 — interaction: links and scrolling
 Alpha: click links; scroll. Hit-testing a click into a navigation, and wheel/keyboard scrolling of the
@@ -68,11 +81,14 @@ Human step (docs/PROGRESS.md): click a link on a real page; scroll a long page.
 
 ## M5 — tabs, text input and simple forms
 Alpha: several tabs; text input and simple forms. Multiple documents in one window with tab switching, focus
-and key events into a text field, and submitting a simple form.
+and key events into a text field, and submitting a simple form. A form submit is a POST through a
+`NavigationProvider`, and `meow-net` is GET-only (`agent.get`, D15) — so the POST path is M5's work, not part of
+M3's `NetProvider` (R32); recording it here keeps it from being lost.
 Exit criteria:
 ```
 scripts/gate.sh --perf
 cargo test -p meow-shell --test tabs_forms    # window-free: drives the shell logic, needs no compositor
+cargo test -p meow-shell --test forms_post    # a simple form submits a POST through meow-net
 ```
 Human step (docs/PROGRESS.md): open two tabs and switch between them; type into a text field and submit a form.
 
@@ -89,26 +105,35 @@ Human step (docs/PROGRESS.md): a page whose inline script updates the DOM is vis
 
 ## M7 — robustness and conformance
 Alpha: does not crash on bad pages. The WPT tree-construction `.dat` runner (1973 cases, vendored from WPT
-`0f9391c`, D14) runs as a regression guard on the parser, its cases fold into `tests=`, and the gate prints a
-`CONFORMANCE ok html5lib=<passed>/<total>` step line; a bad-page corpus (truncated, huge, hostile markup) is
-exercised through the window without a crash.
+`0f9391c`, D14) drives its cases through `blitz_html::HtmlDocument` — the browser's own parser path, not
+`meow-cli`'s `markup5ever_rcdom` — and serializes the blitz-dom tree, as a regression guard on the parser
+meowrust ships; its cases fold into `tests=`, and the gate prints a `CONFORMANCE ok html5lib=<passed>/<total>`
+step line. The **crash check** is a bad-page corpus (truncated markup, a page over `MAX_BODY_BYTES`, hostile
+nesting, and one case that panics inside Blitz) exercised through the window: each case must not crash the
+process, and a panic inside Blitz must surface as an error naming the target with a non-zero exit (R29; the
+panic policy is in D14).
 Exit criteria:
 ```
 scripts/gate.sh --perf
 unshare -rn sh -c 'ip link set lo up && cargo test --workspace'    # still offline-clean (R19)
+cargo test -p meow-shell --test bad_pages                         # the corpus, Blitz-panic case included, no crash
 ```
 And the gate's step lines include `CONFORMANCE ok html5lib=<passed>/<total>`.
 
 ## M8 — performance pass
-Alpha: (no new feature) make it fast. Use the per-stage bench numbers (R31) to find the real cost centres —
-F007 and the M1 measurement put style+layout of the box-dense `large.html` at ~5.2 s, linear in box count, so
-the work is per-box cost: incremental layout, parallel style/layout, and avoiding a full relayout on every
-frame.
+Alpha: (no new feature) make it fast. Use the per-stage bench numbers (R31, and R33's phase breakdown) to find
+the real cost centres. The M1 review showed `large.html`'s ~14.0 s first resolve is ~99% `pconstruct` (Parley
+inline-text construction hitting fontconfig's `FcFontMatch` per text segment), and that a relayout after load is
+5-54 ms — so the lever is **first-load text/font work**, not box layout. Incremental layout is already on by
+default (`DocumentConfig.incremental`) and parallel style is already an option, so neither is the lever; the work
+is a shared/cached font context (`DocumentConfig.font_ctx`), a cheaper font-fallback path, or an upstream issue to
+Blitz/parley/fontique (M1 review, issue #5, finding 2).
 Exit criteria:
 ```
 scripts/gate.sh --perf
 ```
-with every stage improved or its cost justified in docs/DECISIONS.md.
+with the `text` stage (R31) improved or its cost justified in docs/DECISIONS.md, and the first-load numbers
+recorded in docs/PROGRESS.md.
 
 ## Alpha checklist -> milestone -> check
 
@@ -122,7 +147,7 @@ with every stage improved or its cost justified in docs/DECISIONS.md.
 | several tabs | M5 | `cargo test -p meow-shell --test tabs_forms` + human step |
 | text input and simple forms | M5 | `cargo test -p meow-shell --test tabs_forms` + human step |
 | basic JavaScript | M6 | `cargo test -p meow-js` + human step |
-| does not crash on bad pages | M7 (first cut in M3) | `CONFORMANCE ok html5lib=<passed>/<total>` + the bad-page corpus test |
+| does not crash on bad pages | M7 (first cut in M3) | the bad-page corpus test (`cargo test -p meow-shell --test bad_pages`); the `CONFORMANCE ok html5lib=<passed>/<total>` count is a parser regression guard, not the crash check |
 
 Every alpha item is delivered by a milestone above and each names a command plus, where the item is visual
 (windows, clicks, tabs), one explicit human step recorded in docs/PROGRESS.md — because the shell the roles run

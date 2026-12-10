@@ -72,3 +72,19 @@
   stack (F004) both build on Parley 0.14, so choosing Boa today means the DioxusLabs Boa git fork, an older
   Parley, or waiting for a Boa release on ICU4X 2.4. | major | review of #4 (lith's Claude), reproduced by the
   Orchestrator | resolved by D13 (rquickjs 0.15.0 chosen; Boa rejected for this conflict)
+- `scripts/gate.sh --perf` is not portable across toolchains: on the M1 reviewer's laptop (nixpkgs rustc
+  1.99.0, a different build) it reports `GATE fail tests=56/56 perf=regressed`, with `load/*` and
+  `parse/small|medium` each at +17.7-19.4% (~+2.1 MiB) while `parse/large` passes (M1 review, issue #5, finding
+  7). Those keys sit at process start-up RSS, which moves ~2 MiB with the toolchain build itself (the same
+  code reads 11.9 MB on one build and 14.2 MB on nixpkgs rustc 1.99 — D10), not with M1 code. Amended R10
+  (2026-12-10): `--perf` judges `parse/large` only; every other key stays measured and reported. The code fix
+  is `scripts/perf_compare.py` (judge one key instead of all), carried by T32. | minor | M1 review, issue #5
+  (finding 7) | fixed by the R10 amendment; code in T32
+- Every failure on the Blitz window path is a panic, not a `Result` (F008 §5): no compositor is
+  `create_default_event_loop`'s `unwrap` (`blitz-shell/src/lib.rs:66`), no adapter is
+  `expect("Error creating DeviceHandle")` in `anyrender_vello`'s `resume`, and a compositor that goes away
+  mid-run has no handling at all — a failed present is silently skipped (F008 §8). `meow-shell` catches the
+  start-up cases it can (builds its own `EventLoop`, probes the adapter before any window exists — D17), but a
+  panic *after* the window exists, or a compositor lost mid-run, has no `Result` to propagate; the bad-page
+  corpus and D14's `catch_unwind`/child-process policy (M7) are where this is exercised and recorded. |
+  major | F008 §5/§8, M1 review issue #5 | open; policy in D14/M7

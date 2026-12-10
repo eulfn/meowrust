@@ -134,9 +134,10 @@ the application shell (URL bar, tabs, history, forms) and JavaScript — are wha
 style crates and is the same fixed cost on both routes (F003 §6, F004 §5).
 Versions (F003 §1): `blitz-dom`, `blitz-html`, `blitz-net`, `blitz-paint`, `blitz-shell` all 0.3.0-beta.7,
 released 2026-12-09, MIT OR Apache-2.0, rust-version 1.96.0. Engine pins it brings (F003 §2): stylo ^0.25.0,
-taffy ^0.16.1, parley ^0.14. The window path resolves wgpu 30.0.2, vello 0.12.1, winit 0.31.0-beta.5 (F007 §7);
-the exact version/date/licence of `anyrender_vello`/`anyrender_vello_cpu` are not yet in a finding and must be
-recorded before they enter `Cargo.toml` (R17).
+taffy ^0.16.1, parley ^0.14. The window path pins `anyrender_vello` 0.17.0 (2026-12-08, MIT OR Apache-2.0) and
+resolves wgpu 30.0.2, vello 0.12.1, winit 0.31.0-beta.5 (F008 §1–§2); `anyrender_vello_cpu` 0.20.0
+(2026-12-08, MIT OR Apache-2.0) is the headless CPU renderer (F008 §6). The **feature set** for
+`blitz-dom`/`blitz-html` is a separate choice the version pin does not carry — see D18.
 Risk accepted: the pinned 0.3.0-beta.7 is a prerelease with a ~weekly cadence and no stability promise (F003 §1);
 mitigated by pinning the exact version and by keeping our code behind our own crate boundaries (`meow-shell`,
 `meow-js`) so a future Blitz bump is contained. Date: 2026-12-10.
@@ -152,8 +153,10 @@ Alternatives rejected:
 - **The DioxusLabs Boa git fork** (what Blitz's unpublished `blitz-vibey-script` pins) — not on crates.io
   (F003 §5); a moving fork with no release, which the "no dependency without a finding and a DECISIONS entry"
   rule (AGENTS.md) does not admit.
-- **v8 / deno_core** — a 41.7 MB prebuilt static lib plus a C++ toolchain and (for deno_core) a tokio runtime
-  (F005 §2).
+- **v8 / deno_core** — a 41.7 MB cost: the default build downloads a prebuilt static lib (for this host,
+  `librusty_v8_release_x86_64-unknown-linux-gnu.a.gz`, 41.7 MB compressed) with a `bindgen 0.72`
+  build-dependency; a C++ toolchain (Chromium's gn+ninja, "over 600,000 lines of C++ … often 30 minutes") is
+  only needed with `V8_FROM_SOURCE=1`, and deno_core additionally pulls a tokio runtime (F005 §2).
 - **mozjs (SpiderMonkey)** — the heaviest build (170 MB vendored source, python3 + clang + make + libclang) and
   MPL-2.0 (F005 §2, §5).
 
@@ -179,12 +182,30 @@ Alternatives rejected:
   separate tokenizer; F006 recommends it second.
 
 Why the tree-construction `.dat` runner: it is 1973 cases in 62 `.dat` files (F006), ~1.3 MB vendored from a WPT
-sparse clone pinned at commit `0f9391c` (2026-12-09, F006), needs no browser and no server, and drives the same
-`parse_document` path the project already uses; one case was proven to run and match offline under `unshare -rn`
-(F006). It reports one count, `html5lib=<passed>/1973`.
+sparse clone pinned at commit `0f9391c` (2026-12-09, F006), needs no browser and no server, and reports one count,
+`html5lib=<passed>/1973`.
 Gate line: the harness's cases are folded into `cargo test` so they land in `tests=<passed>/<total>`, and the gate
 prints a preceding step line `CONFORMANCE ok html5lib=<passed>/<total>` — R8 is unchanged (F006's option (a)).
 Date: 2026-12-10.
+
+**Amended 2026-12-10 (M1 review, issue #5, finding 3): the runner drives the browser's parser path, not
+`meow-cli`'s.** `meow-cli` parses with html5ever + `markup5ever_rcdom`, but the browser's DOM is built by
+blitz-html's own `TreeSink`, `DocumentHtmlParser` (`blitz-html/src/html_sink.rs:170`). html5ever already runs
+these `.dat` cases upstream, so `html5lib=<n>/1973` measured against `markup5ever_rcdom` would say almost
+nothing about meowrust. The harness therefore feeds every `.dat` case through `blitz_html::HtmlDocument` (the
+same call the window uses) and serializes the **blitz-dom** tree to the html5lib `| ` format, so the count is a
+regression guard on the parser layer meowrust actually ships. Writing a blitz-dom serializer is new work in M7;
+`meow-cli`'s rcdom dump is unchanged.
+
+**Crash check (moved off the conformance count):** a **bad-page corpus** — truncated markup, a page far over the
+body cap, hostile nesting, and one case that makes Blitz panic internally — is driven through the window (the
+blitz path) and must not crash the process. **Policy for panics inside Blitz:** blitz-shell 0.3.0-beta.7 and
+anyrender_vello 0.17.0 turn every window-path failure into a panic, not a `Result` (F008 §5), and Blitz is a beta
+crate, so `meow-shell` catches a panic at the Blitz parse/resolve/render boundary (`catch_unwind` where the
+closure is `UnwindSafe`, otherwise by running the case as a child `meow-shell` process) and reports it as an error
+naming the target with a non-zero exit (R29) — not an abort and not a blank "success". The Blitz-panic case is one
+of the corpus's cases, so the policy is exercised, not only stated; any panic that cannot be caught is recorded
+in docs/KNOWN_ISSUES.md with its case. This is the home of the alpha's "does not crash on bad pages".
 
 ## D15: Fetch and decode with `meow-net`, not `blitz-net`
 Alternatives rejected:
@@ -198,6 +219,18 @@ the spike used, F007), so the flow is `meow-net::load` -> decode -> `from_html(&
 place that touches the network or the filesystem, and R22/R23 stay enforced in one place.
 Date: 2026-12-10.
 
+**Amended 2026-12-10 (M1 review, issue #5, finding 1): rejecting `blitz-net` left a hole — nothing was named as
+Blitz's sub-resource fetcher.** With `DocumentConfig.net_provider` unset, blitz-dom 0.3.0-beta.7 uses
+`DummyNetProvider` (`blitz-dom/src/document.rs:530-532`), which drops every request
+(`blitz-traits/src/net.rs:170-175`), so `<link rel=stylesheet>`, `<img>` and `@font-face` never load and most
+ordinary sites would render unstyled — and M2's `medium.html` check cannot catch it (that page has no external
+resources). The fix is named here and delivered in **M3**: `meow-net` implements `blitz_traits::net::NetProvider`
+(a GET through the same `MAX_BODY_BYTES` cap, the same `NetError` naming, and `base_url` set on the document so
+relative URLs resolve), and `meow-shell` installs it on `DocumentConfig.net_provider` (R32; listed in M3's exit
+criteria with a fixture page that has an external stylesheet and an image). One related gap is recorded so it
+cannot be lost: **M5's form submit needs POST through a `NavigationProvider`, and `meow-net` is GET-only
+(`agent.get`)** — that is M5's work (M5's exit criteria list it), not M3's.
+
 ## D16: The first milestone after M1 opens a window (M2), before any styling work
 Alternatives rejected:
 - **Keep the old order** (M2 parse+DOM, M3 style, M4 layout, M5 paint/window) — it would reach the window only
@@ -209,9 +242,27 @@ Alternatives rejected:
 Why: F007 skipped the window path entirely (no `WAYLAND_DISPLAY`/`DISPLAY`), so "does it build and present a
 frame on this laptop" is the single largest unknown in D12; proving it first de-risks every later milestone that
 renders through it, and gives the earliest possible real window with a page (docs/MILESTONES.md M2). The check
-does not need an interactive session: `weston --backend=headless-backend.so` (present here, verified this
-session) supplies a real Wayland compositor, so M2's exit criterion is a script that opens a window under it and
-exits 0 (R26, R30), plus one explicit human step on the real desktop. Date: 2026-12-10.
+does not need an interactive session: weston supplies a real Wayland compositor, so M2's exit criterion is a
+script that opens a window under it and exits 0 (R26, R30), plus one explicit human step on the real desktop.
+
+**Amended 2026-12-10 (M1 review, issue #5, finding 4) — the compositor is quoted, not asserted, and the renderer
+matters.** On this machine `weston --version` prints `weston 14.0.2` (`command -v weston` ->
+`/usr/bin/weston`), and the headless backend is present:
+`/usr/lib/x86_64-linux-gnu/libweston-14/headless-backend.so` (59,472 bytes). Running it under
+`--backend=headless` with each renderer and reading `wayland-info` reproduces the review's finding here (weston
+14.0.2, not the reviewer's 16.0.0):
+
+| `--renderer` | interfaces advertised |
+|---|---|
+| `auto` (default) | `wl_shm` only — its log reads "no-op renderer SHM seed: 14" |
+| `pixman` | `wl_shm` only |
+| `gl` | `wl_shm`, `wl_drm`, **`zwp_linux_dmabuf_v1`** (log: loads `gl-renderer.so`, EGL 1.5, "Mesa Project") |
+
+A GPU wgpu client on Mesa presents through `zwp_linux_dmabuf_v1`, so only `--renderer=gl` gives R26's proof a
+real GPU path; under the default or pixman renderer the window either fails or passes on a software adapter and
+proves nothing about the Intel GPU. **M2's exit criteria therefore name `--renderer=gl`**, and
+`scripts/headless_window.sh` (T23) also prints the wgpu `AdapterInfo` and fails when the adapter is
+`DeviceType::Cpu`. Date: 2026-12-10.
 
 ## D17: the window path's pins and its failure contract (M2)
 Alternatives rejected:
@@ -249,3 +300,36 @@ start, 2 usage.
 `about_to_wait` because a static document queues only one. It drops the `View` before `event_loop.exit()`
 (F008 §8: dropping the GPU surface after the loop has shut down segfaults on Wayland), then prints
 `rendered <N> frames` and exits 0. Date: 2026-12-10.
+
+## D18: the Blitz feature set — `default` plus `floats` and `complex-scripts` (amends D12/R27)
+Alternatives rejected:
+- **Default features only** — blitz-dom 0.3.0-beta.7's `default` set is
+  `[svg, woff, accessibility, system-fonts, file-input, custom-widget, text-transform-icu]`, which **excludes
+  `floats`** (`= [taffy/float_layout, stylo_taffy/floats]`) and **`complex-scripts`**
+  (`= [parley/complex-scripts]`). Without `floats`, taffy's float layout is off and much ordinary CSS lays out
+  wrong; without `complex-scripts`, parley does not do complex-script text shaping (M1 review, issue #5, finding
+  5).
+- **`default-features = false` with a hand-picked set** — would drop `system-fonts` (`parley/system`), `svg`,
+  `woff`, `accessibility`, `file-input`, `custom-widget` and `text-transform-icu`, all of which a browser wants,
+  for no measured gain.
+
+Why: a browser must lay out float-based CSS and shape complex scripts, so the two features `default` omits are
+switched on. The chosen set is `default` + `floats` + `complex-scripts`. Because `floats`/`complex-scripts` live on
+**blitz-dom** (blitz-html's own features are only `accessibility` and `tracing`), one dependency line carries them
+for the whole graph under Cargo's feature unification:
+
+    blitz-dom  = { version = "=0.3.0-beta.7", features = ["floats", "complex-scripts"] }
+    blitz-html = "=0.3.0-beta.7"
+
+Evidence (this machine, `cargo info blitz-dom`; version/licence match F003 §1): version 0.3.0-beta.7, license
+`MIT OR Apache-2.0`, rust-version 1.96.0, and the feature table — `+default = [svg, woff, accessibility,
+system-fonts, file-input, custom-widget, text-transform-icu]`, `floats = [taffy/float_layout, stylo_taffy/floats]`,
+`complex-scripts = [parley/complex-scripts]`. `cargo info blitz-html` lists only `accessibility` and `tracing`. The
+crates.io `Cargo.toml` agrees. D12/R27 pin the **version**; this entry pins the **features**, so the pin is
+version + features.
+
+Cost/risk: `complex-scripts` pulls `parley/complex-scripts` (ICU-based shaping) and `floats` pulls
+`taffy/float_layout` + `stylo_taffy/floats`. Neither was built here (T29 is a docs task); that the fuller graph
+still builds is not verified. The per-stage bench (R31, T24) **must** use the same set, or its numbers measure a
+different layout engine. Carried by T31 (the `Cargo.toml`/`Cargo.lock` edit); T22 already pinned the versions.
+Date: 2026-12-10.
