@@ -34,11 +34,15 @@ pub fn build_document(
     target: &str,
     shell: Option<Arc<dyn ShellProvider>>,
 ) -> HtmlDocument {
+    let base = base_url(target);
     HtmlDocument::from_html(
         html,
         DocumentConfig {
-            base_url: base_url(target),
-            net_provider: Some(Arc::new(MeowNetProvider::new())),
+            // file:// sub-resources are served only when the document itself is a local file.
+            net_provider: Some(Arc::new(MeowNetProvider::new_for(
+                base.as_deref().unwrap_or_default(),
+            ))),
+            base_url: base,
             shell_provider: shell,
             ..DocumentConfig::default()
         },
