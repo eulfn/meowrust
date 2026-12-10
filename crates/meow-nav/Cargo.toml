@@ -8,3 +8,7 @@ meow-net = { path = "../meow-net" }
 # ureq only to name `ureq::Error` variants inside `NetError::Transport` when mapping to `LoadError`.
 ureq.workspace = true
 url.workspace = true
+
+[dev-dependencies]
+# D67: the properties in tests/properties.rs.
+proptest.workspace = true
