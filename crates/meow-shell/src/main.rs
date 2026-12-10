@@ -44,11 +44,15 @@ fn main() -> ExitCode {
     // R28: a machine with no adapter must fail here, before the event loop is built and before a
     // window exists, not inside the renderer's `expect("Error creating DeviceHandle")`. The probe
     // runs first because building the loop fails without a compositor, which would otherwise mask
-    // the missing adapter on a headless machine.
-    if let Err(error) = check_adapter() {
-        eprintln!("meow-shell: {error}");
-        return ExitCode::from(1);
-    }
+    // the missing adapter on a headless machine. Its `AdapterInfo` is kept so the run can report
+    // which adapter it used (R30).
+    let adapter = match check_adapter() {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            eprintln!("meow-shell: {error}");
+            return ExitCode::from(1);
+        }
+    };
 
     // R28: build the loop here instead of `blitz_shell::create_default_event_loop`, whose
     // `EventLoop::builder().build().unwrap()` panics when there is no compositor. It sets
@@ -75,6 +79,13 @@ fn main() -> ExitCode {
     if frames.is_some() {
         println!("rendered {} frames", rendered.load(Ordering::Relaxed));
     }
+    // R30: name the adapter the run actually used, after the frame count, so the headless proof
+    // can tell the laptop's Intel GPU from a software device (`DeviceType::Cpu`, e.g. llvmpipe).
+    // The probe reachable-adapter check proves one exists; this reports which.
+    println!(
+        "adapter: {} {:?} {:?}",
+        adapter.name, adapter.backend, adapter.device_type
+    );
     ExitCode::SUCCESS
 }
 
@@ -103,17 +114,18 @@ fn parse_args(args: &[String]) -> Option<(String, Option<u32>)> {
 }
 
 /// Prove a wgpu adapter is reachable without a window, so R28's no-adapter case is an error we
-/// name rather than a panic in the renderer. `anyrender_vello` re-exports wgpu, so this costs no
-/// dependency of our own (R27).
+/// name rather than a panic in the renderer, and hand back its `AdapterInfo` so the run can report
+/// which adapter it used (R30). `anyrender_vello` re-exports wgpu, so this costs no dependency of
+/// our own (R27).
 ///
 /// The descriptor is read from the environment (`WGPU_BACKEND`), which is what the renderer's own
 /// `initialize_adapter_from_env_or_default` does too, so the probe filters to the same backends a
 /// real window would use — and a test can point it at a backend this machine has no adapter for.
-fn check_adapter() -> Result<(), String> {
+fn check_adapter() -> Result<wgpu::AdapterInfo, String> {
     let descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
     let instance = wgpu::Instance::new(descriptor);
     block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-        .map(|_| ())
+        .map(|adapter| adapter.get_info())
         .map_err(|error| format!("no usable wgpu adapter: {error}"))
 }
 

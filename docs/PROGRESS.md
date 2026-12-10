@@ -56,6 +56,23 @@ docs/ARCHITECTURE.md, "The `large.html` layout cost"): ~99% of a first resolve i
 at 127-156 ms on the reviewer's machine. These are shape numbers, not judged numbers: R10 keeps wall time out of
 the gate.
 
+## M2 headless window proof (T23, 2026-12-10)
+The window path opens with no interactive session. `scripts/headless_window.sh` starts its own
+`weston --backend=headless --renderer=gl` (14.0.2 — the renderer that advertises `zwp_linux_dmabuf_v1`,
+D16) in its own `XDG_RUNTIME_DIR`, then runs `meow-shell --frames 2 bench/pages/medium.html` against that
+socket. On this laptop (Intel Iris Xe, Wayland) the command exits **0** and the shell printed:
+
+    rendered 2 frames
+    adapter: Intel(R) Iris(R) Xe Graphics (TGL GT2) Vulkan IntegratedGpu
+
+Recorded (R30a): command `scripts/headless_window.sh`; exit code **0**; frame count **2**; `AdapterInfo`
+name `Intel(R) Iris(R) Xe Graphics (TGL GT2)`, backend `Vulkan`, device type `IntegratedGpu` — a real GPU,
+not `DeviceType::Cpu` (so llvmpipe passing as the Intel GPU is impossible); weston **14.0.2**. The script
+fails unless the frame count is exactly 2 and the adapter is not a CPU device, kills only the weston it
+started (by PID, via a `trap`), and exits **3** when weston or its headless backend is absent — the M2 exit
+criterion must not pass without the proof. The M2 milestone row is **not** added here; it waits until a
+review approves the milestone (R16, "How to add a row").
+
 ## How to add a row
 1. Run `scripts/gate.sh --perf` on the committed tree and copy its `GATE ok ...` line verbatim.
 2. Copy the `stage=<name> page=<page> wall_ms=<n> peak_kib=<n>` lines from `scripts/bench.sh`.
