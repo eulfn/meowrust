@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Wall time (ms) and peak RSS (KiB) per (stage, page). Run from the project root.
-# wall_ms is the minimum of 5 runs minus the warm-up; this script only measures, gate.sh --perf judges.
+# Stages: `load` (meow-net), the R31 stages `parse`/`style`/`text`/`layout` (the meow-shell
+# `phase_times` probe over the window's own calls), and `dump` (meow-cli's html5ever parse, kept as
+# its own number because it is not the browser's parse path).
+# wall_ms is the minimum of the 4 runs after a warm-up; this script only measures, gate.sh --perf
+# judges (peak_kib for parse/large, R10).
 set -euo pipefail
 
 ROOT=$PWD
@@ -17,7 +21,7 @@ case ${1:-} in
   *) echo "bench: unknown argument: $1" >&2; exit 2 ;;
 esac
 
-if [ ! -d "$ROOT/crates/meow-net" ] && [ ! -d "$ROOT/crates/meow-cli" ]; then
+if [ ! -d "$ROOT/crates/meow-net" ] && [ ! -d "$ROOT/crates/meow-cli" ] && [ ! -d "$ROOT/crates/meow-shell" ]; then
   echo "stage=none"
   exit 0
 fi
@@ -39,24 +43,43 @@ else
   echo "stage=load status=absent"
 fi
 
-# parse: the whole `meow dump`, loading included.
-PARSE_BIN=""
-if [ -d "$ROOT/crates/meow-cli" ]; then
-  cargo build -q --release -p meow-cli
-  PARSE_BIN=$TARGET_DIR/release/meow
-  if [ ! -x "$PARSE_BIN" ]; then
-    echo "bench: no executable at $PARSE_BIN after cargo build" >&2
+# parse/style/text/layout: the window's own path (meow-net -> decode -> from_html -> resolve) driven
+# by the `phase_times` probe. It needs `--features phase-times` so blitz-dom prints its per-phase
+# line: `parse` is the probe's `parse_ms`, and `style` / `text` / `layout` come from that line
+# (`text` = `pconstruct`, Parley inline-text construction).
+PROBE_BIN=""
+if [ -f "$ROOT/crates/meow-shell/examples/phase_times.rs" ]; then
+  cargo build -q --release -p meow-shell --example phase_times --features phase-times
+  PROBE_BIN=$TARGET_DIR/release/examples/phase_times
+  if [ ! -x "$PROBE_BIN" ]; then
+    echo "bench: no executable at $PROBE_BIN after cargo build" >&2
     exit 1
   fi
 else
-  echo "stage=parse status=absent"
+  for stage in parse style text layout; do
+    echo "stage=$stage status=absent"
+  done
+fi
+
+# dump: the CLI's html5ever + markup5ever_rcdom parse. Kept as its own stage, not as `parse`, because
+# it is not the browser's parser path (R31).
+DUMP_BIN=""
+if [ -d "$ROOT/crates/meow-cli" ]; then
+  cargo build -q --release -p meow-cli
+  DUMP_BIN=$TARGET_DIR/release/meow
+  if [ ! -x "$DUMP_BIN" ]; then
+    echo "bench: no executable at $DUMP_BIN after cargo build" >&2
+    exit 1
+  fi
+else
+  echo "stage=dump status=absent"
 fi
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/meowrust-bench.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 METRICS=$TMP/metrics
 
-measure() { # measure <stage> <page> <command...>
+measure() { # measure <stage> <page> <command...>  -- wall time of the whole child process
   local stage=$1 page=$2
   shift 2
   local measured
@@ -89,14 +112,82 @@ PY
   echo "stage=$stage page=$page $measured" | tee -a "$METRICS"
 }
 
+measure_probe() { # measure_probe <stage> <page>  -- one child per (stage, page) at that stage's depth
+  local stage=$1 page=$2
+  local measured
+  measured=$(python3 - "$PROBE_BIN" "$stage" "bench/pages/$page.html" <<'PY'
+import re
+import resource
+import subprocess
+import sys
+
+probe, stage, page = sys.argv[1:4]
+
+# The stage's own wall time is measured inside the probe (or by blitz-dom), not by timing the child:
+# `style`/`text`/`layout` all sit inside one `resolve_at_time_origin`, so the child's wall time would
+# be the whole resolve for each of them. blitz-dom's `debug_timer` prints `ns`/`us`/`ms`/`s`, so each
+# field carries its own unit.
+UNIT_MS = {"ns": 1e-6, "us": 1e-3, "ms": 1.0, "s": 1000.0}
+# R31's `text` is Parley inline-text construction, which blitz-dom times as `pconstruct`.
+FIELD = {"parse": None, "style": "style", "text": "pconstruct", "layout": "layout"}[stage]
+
+
+def stage_ms(out):
+    if FIELD is None:
+        match = re.search(r"^parse_ms:\s*([0-9.]+)", out, re.M)
+        if match is None:
+            sys.exit(f"probe printed no parse_ms line for stage {stage}")
+        return float(match.group(1))
+    line = next((ln for ln in out.splitlines() if ln.startswith("Resolve(")), None)
+    if line is None:
+        sys.exit(
+            f"probe printed no `Resolve(...)` line for stage {stage}; "
+            "is blitz-dom's log-phase-times enabled?"
+        )
+    match = re.search(rf"\b{re.escape(FIELD)}:\s*([0-9.]+)(ns|us|ms|s)\b", line)
+    if match is None:
+        sys.exit(f"`Resolve(...)` line has no {FIELD} field for stage {stage}: {line}")
+    return float(match.group(1)) * UNIT_MS[match.group(2)]
+
+
+RUNS = 5
+walls = []
+for _ in range(RUNS):
+    proc = subprocess.run(
+        [probe, page, "--stage", stage], stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
+        sys.exit(1)
+    walls.append(stage_ms(proc.stdout.decode("utf-8", "replace")))
+# One child per (stage, page): `--stage parse` stops before the resolve, so its peak is the parse's;
+# `style`/`text`/`layout` each run the first resolve, so they share its peak (blitz-dom cannot be
+# stopped between the three phases) and differ only in the wall time above.
+peak_kib = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+print(f"wall_ms={min(walls[1:]):.2f} peak_kib={peak_kib} runs={RUNS}")
+PY
+  ) || {
+    echo "bench: measurement failed: $stage/$page" >&2
+    exit 1
+  }
+  echo "stage=$stage page=$page $measured" | tee -a "$METRICS"
+}
+
 if [ -n "$LOAD_BIN" ]; then
   for page in small medium large; do
     measure load "$page" "$LOAD_BIN"
   done
 fi
-if [ -n "$PARSE_BIN" ]; then
+if [ -n "$PROBE_BIN" ]; then
+  for stage in parse style text layout; do
+    for page in small medium large; do
+      measure_probe "$stage" "$page"
+    done
+  done
+fi
+if [ -n "$DUMP_BIN" ]; then
   for page in small medium large; do
-    measure parse "$page" "$PARSE_BIN" dump
+    measure dump "$page" "$DUMP_BIN" dump
   done
 fi
 

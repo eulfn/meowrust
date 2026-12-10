@@ -185,7 +185,9 @@ fi
 
 # --perf with a baseline, end to end, on a throwaway tree (proves R10's regression branch).
 PERF_DIR=$TMP/perf
-mkdir -p "$PERF_DIR/crates/meow-net" "$PERF_DIR/crates/meow-cli" "$PERF_DIR/src" "$PERF_DIR/bench/pages"
+mkdir -p "$PERF_DIR/crates/meow-net" "$PERF_DIR/crates/meow-cli" \
+  "$PERF_DIR/crates/meow-shell/src" "$PERF_DIR/crates/meow-shell/examples" \
+  "$PERF_DIR/src" "$PERF_DIR/bench/pages"
 cp "$PROJ"/bench/pages/*.html "$PERF_DIR/bench/pages/"
 cat >"$PERF_DIR/Cargo.toml" <<'EOF'
 [package]
@@ -194,6 +196,7 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace]
+members = ["crates/meow-shell"]
 
 [[bin]]
 name = "meow"
@@ -207,8 +210,36 @@ fn main() {
     let _data = std::fs::read(&path);
 }
 EOF
+# A stub of meow-shell's phase_times probe: the tree needs one, because `parse`/`style`/`text`/`layout`
+# are measured from that probe (R31), not from `meow dump`. It prints the two lines bench.sh reads.
+cat >"$PERF_DIR/crates/meow-shell/Cargo.toml" <<'EOF'
+[package]
+name = "meow-shell"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+phase-times = []
+EOF
+cat >"$PERF_DIR/crates/meow-shell/src/lib.rs" <<'EOF'
+//! Test stub: scripts/tests/workflow_selftest.sh builds this in place of the real probe.
+EOF
+cat >"$PERF_DIR/crates/meow-shell/examples/phase_times.rs" <<'EOF'
+//! Test stub: prints the same `parse_ms:` and `Resolve(...)` lines the real probe does.
+fn main() {
+    println!("page: stub");
+    println!("bytes: 1");
+    println!("viewport: 1200x800");
+    println!("parse_ms: 10.00");
+    println!("# first resolve");
+    println!(
+        "Resolve(1): 5.0ms (style: 1.0ms, damage: 1.0us, construct: 1.0us, pconstruct: 3.0ms, layout: 0.5ms, transform: 1.0us, paint_tree: 1.0us, c_damage: 1.0us, subdocs: 1.0us)"
+    );
+}
+EOF
 write_baseline() { # write_baseline <wall_ms> <peak_kib> [extra key]
-  # The throwaway tree has crates/meow-net but no bench example, so only parse is measured.
+  # The throwaway tree has crates/meow-net but no bench example, so only the probe stages are written
+  # into this baseline; the tree measures style/text/layout/dump too, but nothing judges them.
   python3 - "$PERF_DIR/bench/baseline.json" "$1" "$2" "${3:-}" <<'PY'
 import json
 import sys

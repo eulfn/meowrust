@@ -106,3 +106,18 @@
   script+locale generally rather than only the listed scripts, and (ii) keep `Query::set_fallbacks` from leaving
   the one-slot cache pointing at the Han fallback. | major | T30 Developer (F009), Orchestrator re-run | open,
   upstream: this is M8's lever
+- **`target/` on this machine is shared with other worktrees, so a stale test binary can fail the gate for no
+  source reason.** T24's first `cargo test --workspace` failed 3/3 in `crates/meow-cli/tests/bench_pages.rs`
+  (`dump … exit: 1`) although the same test passed in isolation and `meow dump <path>` worked by hand: the binary
+  `target/debug/deps/bench_pages-*` had `CARGO_MANIFEST_DIR` baked in as
+  `/tmp/claude-1000/s/…/scratchpad/wt/crates/meow-cli`, a deleted worktree that shared this `target/`, so it read
+  a fixture that is not here. ~16 such stale binaries were present. `cargo clean -p meow-cli -p meow-net -p
+  meow-shell` cleared it and the suite then passed 75/75. A gate run taken before such a clean is untrustworthy,
+  and the hazard returns whenever another worktree builds into this `target/`. | minor | T24 Developer, confirmed
+  by the Orchestrator's green `scripts/gate.sh --perf` afterwards | environmental: use a per-worktree
+  `CARGO_TARGET_DIR`, or `cargo clean -p …` when a test fails only inside the workspace run
+- **R31's per-stage peak RSS is only separable for `parse`.** `style`, `text` and `layout` are computed inside one
+  `resolve_at_time_origin` call in blitz-dom 0.3.0-beta.7, so the bench reports the same first-resolve peak for
+  all three and only their wall times differ (the numbers stay honest; the RSS column does not separate them).
+  Splitting it needs a blitz-dom API that does not exist at this version. | minor | T24 Developer (documented in
+  `scripts/bench.sh` and docs/PROGRESS.md) | open, M8 may want it

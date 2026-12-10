@@ -129,6 +129,32 @@ Re-run by the Orchestrator, on the committed tree and a quiet machine: `medium.h
 while the gate's own processes were still winding down, so these are quiet-machine numbers: the *shape* of a stage
 is stable, its wall time is not (R10 keeps wall time out of the gate for exactly this reason).
 
+## M2 staged bench (T24, 2026-12-10)
+`scripts/bench.sh` measures six stages × three fixture pages — min-of-4-after-warm-up wall time and peak RSS, one
+child per (stage, page):
+
+- `load` — `meow-net::load` (the `load_bench` example), unchanged.
+- `dump` — the CLI's `meow dump` (html5ever + `markup5ever_rcdom`), kept as its own number because it is not the
+  browser's parser path.
+- `parse` — `blitz_html::HtmlDocument::from_html` through `crates/meow-shell/examples/phase_times.rs`.
+- `style`, `text`, `layout` — stylo style / Parley inline-text construction (`pconstruct`) / taffy box layout of
+  the first resolve, read from blitz-dom's own `Resolve(1):` line, which needs the opt-in `phase-times` feature.
+
+`medium.html` rows as `wall_ms/peak_kib`: `load 0.73/11884`, `parse 23.16/17912`, `style 2.60/32148`,
+`text 496.00/32180`, `layout 8.30/32472`, `dump 5.11/11996` — the three resolve stages reproduce F009's
+2.9 / 500 / 8.0 ms. `bench/baseline.json` was re-recorded with **18 keys**, and the judged key `parse/large`
+moved peak_kib 21448 → 48756 because `parse` is now the browser's parser path instead of `meow dump`'s (R10 still
+judges that one key only; the other 17 print `not judged`).
+
+Cost (R10's gate, honestly): `scripts/gate.sh --perf` went from ~2 s of bench to ~92 s, because three of the
+stages run a 5.2 s first resolve on `large.html` five times each — plus a one-off release build of the probe
+(2m40s cold, F009) since `--features phase-times` is a second artifact.
+
+Two limits, both measured rather than papered over: `style`, `text` and `layout` **share one peak RSS**, because
+blitz-dom computes all three inside a single `resolve_at_time_origin` call — only their wall times separate
+(`parse` has its own peak because the probe stops before the resolve); and the stage numbers come from a
+**release** build, as F007 and the M1 review used.
+
 ## How to add a row
 1. Run `scripts/gate.sh --perf` on the committed tree and copy its `GATE ok ...` line verbatim.
 2. Copy the `stage=<name> page=<page> wall_ms=<n> peak_kib=<n>` lines from `scripts/bench.sh`.
