@@ -20,9 +20,10 @@ docs/REQUIREMENTS.md (R1–R31 so far) and AGENTS.md (the working agreement).
 ## Who does what
 | Role | Who | Does |
 |---|---|---|
-| Orchestrator | Claude (Claude Code, run by the repo owner) | Plans, supervises Hermes, runs the gate itself, pushes branches and opens PRs, keeps this file. Does not write product code. |
-| Executor | Hermes agent on one fixed free model; Claude Sonnet (reviewer's or orchestrator's) when Hermes hits its usage limit | Runs the `/team` workflow: developer, researcher, tester, architect and reviewer roles. Writes all code and docs except this file. |
-| Reviewer | A second Claude (the repo owner's friend's) | Reviews PRs from GitHub only. Reads this file first. Reports findings as PR comments. |
+| Orchestrator | Claude (Claude Code on the repo owner's laptop) | Plans, splits work into two lanes, runs the gate itself on the committed tree, merges and pushes, keeps this file. Does not write product code. |
+| Executor, lane A | Hermes agent on one fixed free model, owner's laptop | Runs the `/team` workflow (developer, researcher, tester, architect, reviewer roles) for window/shell/UI work; commits on `main`, never pushes. |
+| Executor, lane B | The reviewer's machine: Claude Sonnet 5.5, separate session and checkout | Window-free tasks (networking, conformance, history logic, probes) on `lith/<task>` branches; the orchestrator pulls, gates and merges them. Never pushes. |
+| Reviewer | The repo owner's friend's Claude (Opus 5.5), separate session | Code reviews of every crate change from both lanes, and milestone reviews. Never reviews code it wrote. Verdicts reach the orchestrator directly; on GitHub only `lithxzl04` counts. |
 | Owner | eulfn | Decides direction. Has authorised the orchestrator to merge and push to `main` after a green gate. |
 
 "Done" means `scripts/gate.sh` exits 0, run by the orchestrator, not a claim in a result file.
@@ -84,3 +85,4 @@ the spike fails to build or render on the target machine (Intel Iris Xe, Wayland
 | 2026-12-09 23:06 | T20 committed (`04f6fa4`): D12 build on Blitz 0.3.0-beta.7, D13 rquickjs 0.15.0 (Boa blocked by the ICU4X conflict), M2-M8 rewritten window-first (M2 = a real window with a page). Gate `GATE ok tests=56/56`, pushed. T21 (review) running |
 | 2026-12-09 23:40 | **M1 done.** T21 approved after 7 doc fixes. Orchestrator ran the M1 exit criteria: `GATE ok tests=56/56 perf=ok`, offline suite 56 passed, `cargo info` for all stack crates resolves. Tagged `m1`; review request issue #5 (also sent to the reviewer's Claude). M2 plan written; M2 starts in a fresh Hermes session |
 | 2026-12-09 23:58 | M1 review (#5) by the reviewer's Claude: CHANGES REQUESTED, 7 findings (sub-resources never load; layout-cost diagnosis wrong, first load is fontconfig; conformance runner tests the wrong parser path; headless weston needs `--renderer=gl` — confirmed here on weston 14; Blitz feature flags undecided; D13 wording; per-machine perf gate). All accepted; folded into the M2 plan as T29/T30 + R32/R33 + a T25 change. Meanwhile Hermes did T22 (F008, pins: one wgpu 30.0.2) and a decoder move into meow-net; gate ok, pushed |
+| 2026-12-10 02:10 | Two lanes from now on: Hermes (lane A, window/UI) and a Sonnet 5.5 builder on the reviewer's machine (lane B, window-free crates). Reviewer stays Opus and reviews both lanes. Lane B task L1 (R32 sub-resource loading on meow-net) started |
