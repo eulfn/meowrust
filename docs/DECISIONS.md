@@ -1331,4 +1331,45 @@ and the selftest passes again (20 checks).
 `failure_paths::no_target_reaches_the_window_instead_of_a_usage_error` now looks for the `meow-shell:` line anywhere in
 stderr (a Mesa driver warning may come first), with a test of that helper. The reviewer's S1-S13 are separate work; this
 branch fixes none of them.
+## D61: Tab walks the page's focusable elements, and Enter or Space activates them
+
+Why: the key handling stopped at Ctrl+Tab (a tab switch) and left plain Tab to the page, so no link, button or form
+field could be reached without the mouse, and a focused `<a>` or `<button>` could only be activated by clicking it.
+
+How: three pieces, each where it is testable without a window. `interact::focusables` lists the elements Tab walks,
+in document order, from Blitz's own `ElementData::is_focussable` (an `<a>`/`<area>` with an `href`, `<button>`,
+`<input>`, `<select>`, `<textarea>`, `<summary>`, a sub-document, or anything with a non-negative `tabindex`), so the
+order is the document's, not a list this browser keeps. `interact::focus_step(doc, back)` moves the focus along that
+list with `BaseDocument::set_focus_to` — the same state change as Blitz's `focus_next_node`, which sets
+`:focus`/`:focusring` and marks the ancestors dirty, so `:focus` and `:focus-within` restyle — and answers the node
+it focused, or `None` at either end. Blitz's own walk wraps around the document instead of stopping, so this walks
+its own list; `get_focussed_node_id` also reports the root element while nothing is focused, so a current focus that
+is not in the list means "start at the end this direction starts at" (Tab: the first element, Shift+Tab: the last).
+`interact::activate(doc, space)` says what Enter, or Space, does to the focused element: `Activation::Link(url)` when
+Enter is on a link (Space on a link is left to the page, which scrolls it, as in other browsers),
+`Activation::Clicked` when the focused element is a button (`<button>`, or an `<input>` of type
+`submit`/`button`/`reset`/`image`), whose click is dispatched as the same pointer down/up pair a mouse click sends,
+so Blitz's own activation runs — a submit button's form reaches the navigation provider, POST body and all (D48) —
+and `Activation::None` otherwise.
+
+Wiring: `nav.rs` maps plain Tab/Shift+Tab (no ctrl/alt) to the new `Action::FocusNext`/`Action::FocusPrev`; the
+Ctrl+Tab arms above it still switch tabs, and `main.rs` moves the focus and asks for a redraw. Enter and Space stay
+`Action::Pass` on purpose: what they do depends on what has the focus, so main.rs's `Pass` arm asks
+`interact::activate` first and falls through to the old `scroll_key` when there is nothing to activate — which is what
+leaves Space's scrolling, a textarea's newline and Enter inside a text field (Blitz's implicit submission) exactly as
+they were.
+
+Covered window-free: `crates/meow-shell/tests/tab_focus.rs`, eight tests over `tests/fixtures/focus.html` (two links,
+a `<button type=button>`, a GET form with a text field and a submit button, an `<a>` with no href, a `disabled`
+input): the walk forwards and backwards in document order, the ends (no wrap, and only ever one element holding
+`:focus`), `:focus`/`:focus-within` on the focused node and on its form, Enter following a link's resolved URL with
+nothing queued for the shell, Space on a link staying a scroll, the submit button's click queueing the form's
+`results.html?q=meow` with no POST, a plain button clicking with nothing queued, and nothing focused — or a focused
+text field — activating nothing. The fixture is loaded as `http://example.com/focus.html`, because Blitz submits a
+form only when its action's scheme is http(s) (`data:` for GET) and returns early otherwise: on a `file:` page the
+same click from a mouse does nothing either, so there would be no submit to observe.
+
+Not covered: the `main.rs` wiring itself (it needs a window; the headless run exercises it), a checkbox or radio
+focused by Tab not toggling on Space/Enter (KNOWN_ISSUES), and a fragment-only link: `Navigator::go` re-fetches the
+page instead of scrolling to the fragment, which is what Blitz's own click does.
 Date: 2026-12-10.

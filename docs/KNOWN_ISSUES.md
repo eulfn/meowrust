@@ -200,3 +200,12 @@
   (creating 200 000 nodes needs either >2 s of JS-to-native calls or an `innerHTML` that parses for minutes), so it
   is unit-tested instead. A real bound needs a faster or parse-time-bounded parser in blitz-dom, or a refuse-by-estimate
   check before parsing oversized markup. | major | J2 review, js-budgets Developer | open, blitz-dom's parser
+- **A control that the markup marks `disabled` still takes focus**, so it stays in the Tab order (D61). Blitz stores
+  `is_focussable` from `ElementData::flush_is_focussable`, which reads `disabled` through `attr_parsed::<bool>` — an
+  empty attribute, which is what the parser writes for a bare `disabled`, does not parse as true. `tests/fixtures/focus.html`
+  keeps such a field and `tests/tab_focus.rs` pins the order as it is, so the day Blitz reads it as false the tab-order
+  test turns red and the expectation gets corrected rather than the bug spreading. | minor | D61, blitz-dom | open,
+  blitz-dom's `flush_is_focussable`
+- Space and Enter on a checkbox or radio that Tab focused do not toggle it: `interact::activate` (D61) follows links and
+  clicks buttons only, and the checkbox click path Blitz has is reached by the pointer. | minor | D61 | open, needs a
+  decision on what Space does to each control kind

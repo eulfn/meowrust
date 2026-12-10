@@ -18,7 +18,8 @@ use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConf
 use meow_shell::crash;
 use meow_shell::find::{find_matches, match_y, next_index};
 use meow_shell::interact::{
-    LinkNav, apply_scroll, hovered_link, page_wants_keys, scroll_for_key, select_all_text,
+    Activation, LinkNav, activate, apply_scroll, focus_step, hovered_link, page_wants_keys,
+    scroll_for_key, select_all_text,
 };
 use meow_shell::nav::{Action, Navigator, Page, Tabs, UrlEntry, key_action, mouse_action};
 use meow_shell::page::PageDoc;
@@ -630,7 +631,20 @@ impl Shell {
                 }
                 return selected;
             }
-            Action::Pass => return self.scroll_key(window_id, code),
+            Action::FocusNext | Action::FocusPrev => {
+                let back = action == Action::FocusPrev;
+                if let Some(view) = self.inner.windows.get_mut(&window_id)
+                    && focus_step(&mut view.doc.inner_mut(), back).is_some()
+                {
+                    view.request_redraw();
+                }
+                // Tab is the shell's either way: past either end there is nothing to focus, and
+                // Blitz's own Tab handler would wrap the focus around the document instead.
+                return true;
+            }
+            // Enter, or Space on a button, activates what has focus; anything else a Pass key does
+            // (typing, scrolling) is unchanged.
+            Action::Pass => return self.activation_or_scroll(window_id, code),
             Action::Swallow => None,
             Action::Focus => {
                 self.finding = None;
@@ -729,6 +743,34 @@ impl Shell {
             self.refresh_title(window_id);
         }
         true
+    }
+
+    /// A key the shell has no action of its own for. Enter, or Space on a button, on the focused
+    /// element activates it — a link loads through `Navigator::go`, a clicked button's submit travels
+    /// the `LinkNav` queue — and everything else falls through to scrolling, then to the page.
+    fn activation_or_scroll(&mut self, window_id: WindowId, code: KeyCode) -> bool {
+        if !self.mods.control_key()
+            && !self.mods.alt_key()
+            && !self.mods.meta_key()
+            && matches!(code, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space)
+        {
+            let space = code == KeyCode::Space;
+            let activation = match self.inner.windows.get_mut(&window_id) {
+                Some(view) => activate(&mut view.doc.inner_mut(), space),
+                None => Activation::None,
+            };
+            match activation {
+                Activation::Link(url) => {
+                    let page = self.tabs.tab_mut().nav.go(url);
+                    self.show(window_id, page);
+                    return true;
+                }
+                Activation::Clicked => return true,
+                // Nothing focused to activate: Space scrolls, Enter does nothing here.
+                Activation::None => {}
+            }
+        }
+        self.scroll_key(window_id, code)
     }
 
     /// Keyboard scrolling; true when the key was a scroll key and no page text field wants it.

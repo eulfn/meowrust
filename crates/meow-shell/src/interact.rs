@@ -4,7 +4,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use blitz_dom::{BaseDocument, NodeId, traversal::TreeTraverser};
+use blitz_dom::{BaseDocument, Document, NodeId, traversal::TreeTraverser};
+use blitz_traits::events::{UiEvent, UiEventData};
 use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
 use blitz_traits::net::{Body, EntryValue, FormData, Method};
 use meow_nav::Url;
@@ -234,4 +235,97 @@ pub fn link_at(doc: &BaseDocument, node: NodeId) -> Option<Url> {
 /// The link the pointer is over.
 pub fn hovered_link(doc: &BaseDocument) -> Option<Url> {
     link_at(doc, doc.get_hover_node_id()?)
+}
+
+/// The elements Tab walks, in document order. Blitz decides what accepts focus
+/// (`ElementData::is_focussable`: `<a>`/`<area>` with an `href`, `<button>`, `<input>`, `<select>`,
+/// `<textarea>`, `<summary>`, and anything with a non-negative `tabindex` — but nothing disabled).
+pub fn focusables(doc: &BaseDocument) -> Vec<NodeId> {
+    TreeTraverser::new(doc)
+        .filter(|id| doc.get_node(*id).is_some_and(|node| node.is_focussable()))
+        .collect()
+}
+
+/// Tab (`back` = false) or Shift+Tab: move the focus to the next, or previous, focusable element in
+/// document order, which is what makes `:focus` (and `:focus-within`) style the element Blitz holds.
+/// With nothing focused yet Tab starts at the first element and Shift+Tab at the last. `None` means
+/// the walk ran past either end: focus stays where it was, as a browser hands it back to its own UI.
+/// (Blitz's own `focus_next_node`/`focus_prev_node` wrap around the document instead, so this walks
+/// the list itself and moves the focus with `set_focus_to`, which is the same state change plus the
+/// focus/blur events.)
+pub fn focus_step(doc: &mut BaseDocument, back: bool) -> Option<NodeId> {
+    let all = focusables(doc);
+    // Blitz reports the root element as "the focused node" while nothing is focused, so a current
+    // focus that is not in this list means "start at the end Tab starts at".
+    let current = doc
+        .get_focussed_node_id()
+        .and_then(|id| all.iter().position(|candidate| *candidate == id));
+    let target = match current {
+        None if back => *all.last()?,
+        None => *all.first()?,
+        Some(at) if back => *all.get(at.checked_sub(1)?)?,
+        Some(at) => *all.get(at + 1)?,
+    };
+    doc.set_focus_to(target).then_some(target)
+}
+
+/// What Enter, or Space, on the focused element asks the shell to do.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Activation {
+    /// Follow this link. The shell owns the `Navigator`, so it loads it with `Navigator::go`.
+    Link(Url),
+    /// A button was clicked here. Whatever it does (a form submit) travels the usual `LinkNav`
+    /// queue, the same path a mouse click takes.
+    Clicked,
+    /// Nothing to activate: Space falls through to scrolling and Enter does nothing.
+    None,
+}
+
+/// Enter (`space` = false) or Space on the focused element: a focused link is followed (Enter only —
+/// Space scrolls a page, in this browser as in others), a focused button is clicked. The click is
+/// the pointer sequence a mouse click sends, so Blitz's own activation is what runs: a form submit
+/// reaches the navigation provider, exactly as it does for the pointer.
+pub fn activate(doc: &mut BaseDocument, space: bool) -> Activation {
+    let Some(id) = doc.get_focussed_node_id() else {
+        return Activation::None;
+    };
+    if !space && let Some(url) = link_at(doc, id) {
+        return Activation::Link(url);
+    }
+    if !is_button(doc, id) {
+        return Activation::None;
+    }
+    let Some(event) = doc
+        .get_node(id)
+        .map(|node| node.synthetic_click_event_data(Default::default()))
+    else {
+        return Activation::None;
+    };
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
+    Activation::Clicked
+}
+
+/// A `<button>`, or an `<input>` that acts as one (`submit`, `button`, `reset`, `image`): the
+/// elements Space and Enter activate. A checkbox or radio is a form field Tab reaches but neither
+/// key toggles here yet (KNOWN_ISSUES).
+fn is_button(doc: &BaseDocument, id: NodeId) -> bool {
+    let Some(el) = doc.get_node(id).and_then(|node| node.element_data()) else {
+        return false;
+    };
+    match &*el.name.local {
+        "button" => true,
+        "input" => {
+            let kind = el
+                .attrs()
+                .iter()
+                .find(|attr| &*attr.name.local == "type")
+                .map(|attr| attr.value.to_ascii_lowercase());
+            matches!(
+                kind.as_deref(),
+                Some("submit" | "button" | "reset" | "image")
+            )
+        }
+        _ => false,
+    }
 }
