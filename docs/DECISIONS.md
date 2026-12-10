@@ -1538,3 +1538,20 @@ key, including RFC 6265's default path.
 Not covered: `Set-Cookie` on an intermediate redirect hop is stored by ureq before `send` sees the final
 response, and `site.rs` keeps its two-label heuristic for sub-resource isolation. Both are recorded in
 KNOWN_ISSUES rather than folded into a cookie fix. Date: 2026-12-10.
+## D66: the page JS budget counts time spent in JS; `innerHTML` input is capped at 16 KiB; over-budget node charges stick
+From the batch-3 review (S6-S9), each reproduced by a test that failed first and is kept.
+- S6: `PAGE_BUDGET` (5 s) was wall-clock since the engine started, so a click or timer 5 s after load was refused on
+  an idle page. `Js` now sums the time of each Rust-to-JS call (`host`, `eval`) into `spent`; a call gets
+  `min(SCRIPT_BUDGET, PAGE_BUDGET - spent)`, and callbacks inside one call are capped by that call's end. The unit test
+  `a_callback_budget_never_passes_...` was changed on purpose (the spec moved from "since load" to "time in JS"). Test:
+  `events.rs::a_timer_firing_long_after_load_still_runs` (sleeps 5.3 s).
+- S7: one `setHtml` input is capped at `MAX_HTML_BYTES` = 16 KiB with a `RangeError`; the other setters keep 1 MiB.
+  Test: `budgets.rs::one_inner_html_call_is_capped_...`.
+- S8: `DomBudget::nodes` records the charge before it checks, so an over-budget `setHtml` leaves the budget exhausted.
+  The nodes it added stay in the DOM; later calls all throw.
+- S9: tab labels printed by `Tabs::list` go through `meow_js::sanitize` and lose any newline or tab. Page titles were
+  already cleaned by `display_title` (D53); this covers every other label. `console.log` can still print a newline
+  (the review's minor note), not changed.
+Limits: wall-clock is still the interrupt's clock, so a page that is descheduled counts the stall; a 16 KiB cap rejects
+big legitimate `innerHTML` strings; S7's real cause (Blitz's superlinear parse) is untouched.
+Date: 2026-12-10.

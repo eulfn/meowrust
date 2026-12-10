@@ -239,3 +239,18 @@ fn a_script_reads_back_the_value_it_assigned_to_a_text_field() {
     );
     assert_eq!(text(&doc, "o"), "old/old|new/newer");
 }
+
+#[test]
+fn a_timer_firing_long_after_load_still_runs() {
+    // S6: the page budget was wall-clock since the engine started, so every callback 5 s after load
+    // was refused ("script budget exceeded") even though the page had used almost no script time.
+    let (mut doc, js) = start(
+        "<p id=o>idle</p><script>
+          setTimeout(function () { document.getElementById('o').textContent = 'ran'; }, 100);
+        </script>",
+    );
+    std::thread::sleep(Duration::from_millis(5300));
+    assert_eq!(tick(&mut doc, &js, 200), 1);
+    assert_eq!(text(&doc, "o"), "ran");
+    assert!(js.take_errors().is_empty());
+}

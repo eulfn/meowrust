@@ -813,7 +813,12 @@ impl<D> Tabs<D> {
 
 /// Titles are URLs when a page has no `<title>`, so cap what goes into the window bar and list.
 fn shorten(label: &str) -> String {
-    label.chars().take(24).collect()
+    // A label is page text and goes to stderr: no raw ESC (S9), and no newline to forge a line.
+    meow_js::sanitize(label)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(24)
+        .collect()
 }
 
 #[cfg(test)]
@@ -864,6 +869,15 @@ mod tests {
             format!("[1/2] {} - meow | next: B", "x".repeat(24))
         );
         assert_eq!(tabs.list(), format!("[1*] {} | [2] B", "x".repeat(24)));
+    }
+
+    #[test]
+    fn list_prints_no_raw_control_character() {
+        // S9: a label reaches stderr through `list`; ESC would run as an escape sequence (OSC 52).
+        let tabs = tabs(&["\u{1b}]52;c;AAAA\u{7}", "a\nmeow-net: forged\tb"], 0);
+        let line = tabs.list();
+        assert!(!line.chars().any(char::is_control), "{line:?}");
+        assert!(line.contains("\\u{1b}]52"), "{line:?}");
     }
 
     #[test]
