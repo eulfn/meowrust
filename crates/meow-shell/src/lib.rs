@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 pub mod interact;
 pub mod nav;
+pub mod page;
 
 use blitz_dom::DocumentConfig;
 use blitz_html::HtmlDocument;
@@ -27,13 +28,23 @@ pub fn base_url(target: &str) -> Option<String> {
     url::Url::from_file_path(&path).ok().map(String::from)
 }
 
-/// Build the page's document with sub-resources fetched through `MeowNetProvider`.
-/// `shell` receives the redraw requests of resources that arrive after the first paint.
+/// Build the page's document with sub-resources fetched through `MeowNetProvider`, scripts already run.
+/// `shell` receives the redraw requests of resources that arrive after the first paint. The engine is
+/// dropped: timers and listeners need [`build_page`].
 pub fn build_document(
     html: &str,
     target: &str,
     shell: Option<Arc<dyn ShellProvider>>,
 ) -> HtmlDocument {
+    build_page(html, target, shell).into_html()
+}
+
+/// [`build_document`] keeping the page's JavaScript engine alive for events and timers (D26).
+pub fn build_page(
+    html: &str,
+    target: &str,
+    shell: Option<Arc<dyn ShellProvider>>,
+) -> page::PageDoc {
     let base = base_url(target);
     let mut doc = HtmlDocument::from_html(
         html,
@@ -51,8 +62,8 @@ pub fn build_document(
     );
     // M6/D25: the one place JavaScript runs: after parse, before the first paint, fresh per document
     // (every navigation and tab builds its document here). Errors are logged by meow-js, the page shows.
-    meow_js::run_document_scripts(&mut doc, base.as_deref());
-    doc
+    let (js, _errors) = meow_js::start(&mut doc, base.as_deref());
+    page::PageDoc::new(doc, js)
 }
 
 /// Redraw requests for resources requested while the document is parsed, which is before any

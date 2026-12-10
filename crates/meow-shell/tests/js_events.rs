@@ -1,0 +1,191 @@
+//! M6 part 2 (D26): clicks reach page listeners through Blitz's own event dispatch, timers are driven by
+//! `PageDoc::tick`, and `preventDefault` stops our navigation. Window-free: synthetic events like M4/M5.
+
+use std::time::{Duration, Instant};
+
+use blitz_dom::Document;
+use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent, UiEventData};
+use blitz_traits::time::Timestamp;
+use meow_shell::build_page;
+use meow_shell::interact::LinkNav;
+use meow_shell::page::PageDoc;
+
+const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/");
+
+fn page(html: &str) -> (PageDoc, LinkNav) {
+    let mut doc = build_page(html, "http://example.com/dir/inline.html", None);
+    let links = LinkNav::new(|| {});
+    doc.set_navigation_provider(std::sync::Arc::new(links.clone()));
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(Timestamp::ZERO);
+    (doc, links)
+}
+
+fn fixture() -> (PageDoc, LinkNav) {
+    page(&std::fs::read_to_string(format!("{DIR}js_events.html")).unwrap())
+}
+
+fn click(doc: &mut PageDoc, selector: &str) {
+    let id = doc.query_selector(selector).unwrap().unwrap();
+    let event = doc
+        .get_node(id)
+        .unwrap()
+        .synthetic_click_event_data(Default::default());
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
+}
+
+fn text(doc: &PageDoc, id: &str) -> String {
+    let n = doc.get_element_by_id(id).unwrap();
+    doc.get_node(n).unwrap().text_content()
+}
+
+#[test]
+fn a_click_listener_changes_the_page() {
+    let (mut doc, _) = fixture();
+    assert_eq!(text(&doc, "count"), "0");
+    for _ in 0..3 {
+        click(&mut doc, "#btn");
+    }
+    assert_eq!(text(&doc, "count"), "3");
+}
+
+#[test]
+fn the_500ms_timer_fires_on_tick_not_before() {
+    let (mut doc, _) = fixture();
+    let t = Instant::now();
+    assert!(!doc.tick(t + Duration::from_millis(100)));
+    assert!(text(&doc, "later").starts_with("waiting"));
+    let due = doc.next_timer().unwrap();
+    assert!(due > t + Duration::from_millis(300), "{:?}", due - t);
+    assert!(doc.tick(t + Duration::from_millis(700)));
+    assert_eq!(text(&doc, "later"), "timer fired after 500 ms");
+    assert!(doc.next_timer().is_none());
+}
+
+#[test]
+fn prevent_default_on_a_link_stops_navigation() {
+    let (mut doc, links) = fixture();
+    click(&mut doc, "#stay");
+    assert!(links.take().is_empty());
+    click(&mut doc, "#go");
+    assert_eq!(links.take().len(), 1);
+}
+
+#[test]
+fn prevent_default_on_a_form_submit_stops_navigation() {
+    let form = |script: &str| {
+        format!(
+            "<form id=f action=/s><p><input type=text name=q></p><p><input id=b type=submit value=Go></p></form>
+             <script>{script}</script>"
+        )
+    };
+    let (mut doc, links) = page(&form(
+        "document.getElementById('f').addEventListener('submit', e => { e.preventDefault(); \
+         document.title = 'blocked'; });",
+    ));
+    click(&mut doc, "#b");
+    assert!(links.take().is_empty());
+
+    let (mut doc, links) = page(&form(""));
+    click(&mut doc, "#b");
+    assert_eq!(links.take().len(), 1);
+}
+
+#[test]
+fn an_exception_in_a_handler_is_caught_and_the_next_one_runs() {
+    let (mut doc, _) = page(
+        "<button id=b>b</button><p id=p>0</p><script>
+          var b = document.getElementById('b');
+          b.onclick = function () { throw new Error('boom'); };
+          b.addEventListener('click', function () { document.getElementById('p').textContent = 'ran'; });
+        </script>",
+    );
+    click(&mut doc, "#b");
+    assert_eq!(text(&doc, "p"), "ran");
+    let errs = doc.take_js_errors();
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("click handler") && e.contains("boom")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn assigning_location_href_navigates_through_the_link_queue() {
+    let (mut doc, links) = page(
+        "<button id=b>b</button><script>
+          document.getElementById('b').onclick = function () { location.href = 'nav_b.html'; };
+        </script>",
+    );
+    click(&mut doc, "#b");
+    let urls: Vec<String> = links.take().iter().map(|u| u.to_string()).collect();
+    assert_eq!(urls, ["http://example.com/dir/nav_b.html"]);
+}
+
+#[test]
+fn onclick_attribute_handlers_run() {
+    let (mut doc, _) = page(
+        "<button id=b onclick=\"document.getElementById('p').textContent='attr'\">b</button><p id=p>0</p>",
+    );
+    click(&mut doc, "#b");
+    assert_eq!(text(&doc, "p"), "attr");
+}
+
+fn press(doc: &mut PageDoc, key: &str, code: &str) {
+    let text = (key.chars().count() == 1).then(|| key.into());
+    let event = |state| BlitzKeyEvent {
+        key: key.parse().unwrap(),
+        code: code.parse().unwrap(),
+        modifiers: Default::default(),
+        location: Default::default(),
+        is_auto_repeating: false,
+        is_composing: false,
+        state,
+        text: text.clone(),
+    };
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::KeyDown(event(
+        KeyState::Pressed,
+    ))));
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::KeyUp(event(
+        KeyState::Released,
+    ))));
+}
+
+#[test]
+fn typing_reaches_keydown_and_input_listeners_and_value_reads_the_field() {
+    let (mut doc, _) = page(
+        "<input id=q type=text><p id=out></p><p id=keys></p><script>
+          var q = document.getElementById('q');
+          q.addEventListener('input', function (e) {
+            document.getElementById('out').textContent = q.value + '|' + e.data;
+          });
+          q.addEventListener('keydown', function (e) {
+            document.getElementById('keys').textContent += e.key;
+          });
+        </script>",
+    );
+    click(&mut doc, "#q");
+    press(&mut doc, "a", "KeyA");
+    press(&mut doc, "b", "KeyB");
+    assert_eq!(text(&doc, "out"), "ab|ab");
+    assert_eq!(text(&doc, "keys"), "ab");
+}
+
+#[test]
+fn enter_in_a_field_fires_submit_and_prevent_default_blocks_it() {
+    let (mut doc, links) = page(
+        "<form id=f action=/s><input id=q type=text name=q></form><script>
+          document.getElementById('f').addEventListener('submit', function (e) { e.preventDefault(); });
+        </script>",
+    );
+    click(&mut doc, "#q");
+    press(&mut doc, "Enter", "Enter");
+    assert!(links.take().is_empty());
+
+    let (mut doc, links) =
+        page("<form action=/s><input id=q type=text name=q></form><script>1</script>");
+    click(&mut doc, "#q");
+    press(&mut doc, "Enter", "Enter");
+    assert_eq!(links.take().len(), 1);
+}

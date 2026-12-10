@@ -471,3 +471,35 @@ global code, not modules; type must be empty, `text/javascript` or `application/
 `meow_net::fetch` (same body cap), or `read_file` only when the page itself is `file://`. Every failure is logged as
 `meow-js: <file or inline #n>:<line>: <message>` on stderr and returned to the caller, `console.*` as `meow-js console: <level>: ...`.
 Gaps are in KNOWN_ISSUES. Date: 2026-12-10.
+
+## D26: events and timers — the engine outlives the scripts, `PageDoc` feeds it from Blitz's own dispatch (M6 part 2)
+
+Why: pages need listeners, timers and a bigger DOM; D25 dropped the engine after the scripts ran. Now `meow_js::start`
+returns the `Js` and `meow-shell::page::PageDoc { html: HtmlDocument, js: Option<Js> }` owns it for the document's
+life (so per tab: tabs hold `Box<dyn Document>`, a swapped-out tab keeps its engine). `build_page` returns it;
+`build_document` is `build_page(..).into_html()` for callers that only want the scripts' effect.
+Events: `PageDoc` implements `Document` by delegation but overrides `handle_ui_event` (and `poll`) to run blitz-dom's
+`EventDriver` with a `JsHandler` instead of the no-op handler, so every pointer/key event, the click Blitz derives from
+a pointer-up, and the `input`/`focus`/`blur` events it queues all pass through `EventHandler::handle_event` before
+Blitz runs the default action. The handler maps the `DomEventData` to a DOM event name plus init data and calls
+`Js::dispatch(type, bubbles, chain, init)`; `chain` is Blitz's node chain (target first, ancestors), JS walks it, then
+`document`, then `window`, and returns two bits: default prevented, propagation stopped. A prevented event calls
+`EventState::prevent_default`, which makes Blitz skip the default action: that is all `preventDefault()` on a link
+click needs. Blitz has no `submit` DOM event (its own TODO), so the handler synthesizes one on the form after a click
+on a submit button or Enter in a text field and prevents the click/keydown when a listener cancels it. `on<type>`
+properties (`el.onclick = fn`, `return false` cancels) and inline `onclick="..."` attributes (compiled once per
+element and source with `new Function("event", src)`) run before `addEventListener` listeners.
+Document access: the natives read the document through the `Rc<RefCell<BaseDocument>>` they were built with, but the
+window owns the real `BaseDocument`. `Js::enter(&mut BaseDocument, f)` swaps the two for the duration of one call
+(events, timer tick) and swaps back; `Rc<RefCell<BaseDocument>>` already implements `Document`, so the `EventDriver`
+runs on it directly and handlers can call natives re-entrantly (the driver holds no borrow while calling the handler).
+Timers: kept in JS (`setTimeout/Interval`, `clear*`, `requestAnimationFrame` as a 16 ms timer, `queueMicrotask` on
+QuickJS promises). The shell's `about_to_wait` calls `PageDoc::tick(now)` on the active page, requests a redraw if a
+callback ran, then merges `PageDoc::next_timer()` into the control flow as `WaitUntil` next to the deadline
+blitz-shell set: no busy loop, no thread. A tick runs the timers due at its start, each at most once (so a 0 ms
+interval, clamped to 4 ms, runs once per tick) and at most `MAX_TIMERS_PER_TICK` = 100 callbacks. Every handler and
+timer callback gets its own 2 s interrupt budget (`n.budget()`), exceptions are caught in JS and logged as
+`meow-js: click handler: <message>` / `timer callback` / `microtask` (kept for `Js::take_errors`; an interrupt is not
+catchable, it aborts the whole call and is logged by the host). Microtasks drain after every host call.
+DOM redraws: natives mutate through `DocumentMutator`, which asks the shell provider for a redraw (D25). Tests drive
+`PageDoc::tick(Instant)` with future instants, no sleeping. Gaps are in KNOWN_ISSUES. Date: 2026-12-10.

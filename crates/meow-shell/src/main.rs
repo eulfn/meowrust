@@ -16,7 +16,8 @@ use blitz_dom::Document;
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
 use meow_shell::interact::{LinkNav, apply_scroll, hovered_link, page_wants_keys, scroll_for_key};
 use meow_shell::nav::{Action, Navigator, Page, Tabs, UrlEntry, key_action};
-use meow_shell::{BLANK_PAGE, EarlyRedraw, build_document, page_label};
+use meow_shell::page::PageDoc;
+use meow_shell::{BLANK_PAGE, EarlyRedraw, build_document, build_page, page_label};
 use winit::application::ApplicationHandler;
 use winit::event::{ButtonSource, ElementState, MouseButton, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -95,7 +96,7 @@ fn main() -> ExitCode {
     let rendered = Arc::new(AtomicUsize::new(0));
     // R32: built after the loop so sub-resource arrivals have an event loop to wake.
     let early = EarlyRedraw::new(proxy.clone());
-    let mut doc = build_document(&text, &target, Some(early.clone()));
+    let mut doc = build_page(&text, &target, Some(early.clone()));
     early.bind(doc.id());
     let links = LinkNav::new({
         let proxy = proxy.clone();
@@ -271,9 +272,9 @@ impl Shell {
         self.refresh_title(window_id);
     }
 
-    fn make_doc(&self, page: &Page) -> blitz_html::HtmlDocument {
+    fn make_doc(&self, page: &Page) -> PageDoc {
         let early = EarlyRedraw::new(self.proxy.clone());
-        let mut doc = build_document(&page.html, &page.target, Some(early.clone()));
+        let mut doc = build_page(&page.html, &page.target, Some(early.clone()));
         doc.set_navigation_provider(Arc::new(self.links.clone()));
         early.bind(doc.id());
         doc
@@ -551,6 +552,27 @@ impl ApplicationHandler for Shell {
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.inner.about_to_wait(event_loop);
+
+        // D26: run the active page's due timers, then sleep until the next one (never a busy loop).
+        let mut timers = None;
+        if let Some(view) = self.inner.windows.values_mut().next()
+            && let Some(page) = (&mut *view.doc as &mut dyn std::any::Any).downcast_mut::<PageDoc>()
+        {
+            timers = Some((page.tick(std::time::Instant::now()), page.next_timer()));
+        }
+        if let Some((ran, due)) = timers {
+            if ran && let Some(view) = self.inner.windows.values().next() {
+                view.request_redraw();
+            }
+            if let Some(due) = due {
+                // Merge with the deadline blitz-shell just set (animations).
+                let flow = match event_loop.control_flow() {
+                    ControlFlow::WaitUntil(t) => ControlFlow::WaitUntil(t.min(due)),
+                    _ => ControlFlow::WaitUntil(due),
+                };
+                event_loop.set_control_flow(flow);
+            }
+        }
 
         // A static document queues exactly one redraw (`View::resume`) and an animating one
         // re-arms itself, so neither reliably produces N. Ask for the next frame ourselves.
