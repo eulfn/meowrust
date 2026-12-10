@@ -92,6 +92,22 @@ pub(crate) fn accept_for_url(url: &str) -> Accept {
 
 static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
+/// The reason an http sub-resource of an https document is not fetched, or `None` when it is not a mix
+/// (S5/D62). One place, so the provider Blitz uses and the script loader `meow-js` uses cannot drift.
+pub(crate) fn mixed_content_refusal(doc_url: Option<&str>, url: &str) -> Option<String> {
+    site::mixed_content(doc_url, url).then(|| {
+        format!("http sub-resource refused: the document is https ({url} would be plain http)")
+    })
+}
+
+/// A request refused before it is made, named the way the provider's own refusals are.
+pub(crate) fn refused(url: &str, why: String) -> NetError {
+    NetError::Io {
+        path: url.to_owned(),
+        source: std::io::Error::other(why),
+    }
+}
+
 /// The shared agent. Built once so later fetches skip TLS setup.
 fn agent() -> &'static ureq::Agent {
     AGENT.get_or_init(|| build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT))
@@ -112,8 +128,11 @@ fn agent_for(doc_url: Option<&str>, url: &str) -> (ureq::Agent, bool) {
 
 /// GETs `url` as a sub-resource of the document at `doc_url`: cookies only if it is the same site.
 /// Same cap, timeouts, `Accept` by URL and error naming as [`fetch`]. (Scripts loaded by the page use
-/// this.)
+/// this.) An http URL on an https document is refused before any request is made (S5/D62).
 pub fn fetch_for(doc_url: &str, url: &str) -> Result<Vec<u8>, NetError> {
+    if let Some(why) = mixed_content_refusal(Some(doc_url), url) {
+        return Err(refused(url, why));
+    }
     let (agent, first_party) = agent_for(Some(doc_url), url);
     get_final(
         &agent,
@@ -592,6 +611,10 @@ pub fn fetch_page(doc_url: &str, request: PageRequest<'_>) -> Result<PageRespons
             });
         }
     };
+    // S5/D62: a page's own `fetch()` is a sub-resource request too, so the same rule applies to it.
+    if let Some(why) = mixed_content_refusal(Some(doc_url), request.url) {
+        return Err(refused(request.url, why));
+    }
     let (agent, _first_party) = agent_for(Some(doc_url), request.url);
     // A page's own `accept` header wins over ours, and is sent once: it is handed to `send` as the
     // request's `Accept` and kept out of the per-request headers. Without one, the spec's `*/*` is

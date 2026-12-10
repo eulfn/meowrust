@@ -99,13 +99,6 @@ fn fail(handler: Box<dyn NetHandler>, url: String, why: String) {
     handler.error(url, why);
 }
 
-fn refuse(url: &str, why: String) -> NetError {
-    NetError::Io {
-        path: url.to_owned(),
-        source: std::io::Error::other(why),
-    }
-}
-
 /// The `Accept` for a sub-resource. A value the caller already put on the request is what it can do
 /// with the bytes — Blitz marks a stylesheet request with `text/css,*/*;q=0.1` — so it is forwarded
 /// rather than replaced; anything else is classified by the URL (D52).
@@ -128,10 +121,15 @@ fn fetch_one(
     doc_url: Option<&str>,
 ) -> Result<(String, Vec<u8>), NetError> {
     let url = &request.url;
+    // S5/D62: mixed content is refused before anything is sent, for every kind Blitz asks for —
+    // stylesheet, image, font or iframe alike.
+    if let Some(why) = crate::mixed_content_refusal(doc_url, url.as_str()) {
+        return Err(crate::refused(url.as_str(), why));
+    }
     // shortcut: only GET with no body or abort signal (the one header read is `Accept`, which Blitz
     // sets for the kinds it knows); forms and fetch() arrive in M5.
     if request.method != Method::GET {
-        return Err(refuse(
+        return Err(crate::refused(
             url.as_str(),
             format!("method {} is not supported yet", request.method),
         ));
@@ -147,23 +145,26 @@ fn fetch_one(
         "file" if allow_file => {
             let path = url
                 .to_file_path()
-                .map_err(|()| refuse(url.as_str(), "not a local file path".into()))?;
+                .map_err(|()| crate::refused(url.as_str(), "not a local file path".into()))?;
             crate::read_file_limited(&path.to_string_lossy(), limit)
                 .map(|bytes| (url.to_string(), bytes))
         }
-        "file" => Err(refuse(
+        "file" => Err(crate::refused(
             url.as_str(),
             "file:// sub-resource refused: the document is not a local file".into(),
         )),
         "data" => decode_data_url(url.as_str(), limit).map(|bytes| (url.to_string(), bytes)),
-        other => Err(refuse(url.as_str(), format!("unsupported scheme {other}"))),
+        other => Err(crate::refused(
+            url.as_str(),
+            format!("unsupported scheme {other}"),
+        )),
     }
 }
 
 /// Decodes `data:[<mediatype>][;base64],<data>` (RFC 2397): percent-decoding, then base64 if the
 /// media type ends in `;base64`. The decoded size is held to `limit`.
 fn decode_data_url(url: &str, limit: usize) -> Result<Vec<u8>, NetError> {
-    let bad = |why: &str| refuse(url, format!("bad data: URL: {why}"));
+    let bad = |why: &str| crate::refused(url, format!("bad data: URL: {why}"));
     let rest = &url["data:".len()..];
     let rest = rest.split('#').next().unwrap_or(rest);
     let (meta, data) = rest.split_once(',').ok_or_else(|| bad("no comma"))?;

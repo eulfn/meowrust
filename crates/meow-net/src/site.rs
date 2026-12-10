@@ -29,6 +29,19 @@ fn registrable_domain(host: &str) -> String {
     labels[labels.len() - keep..].join(".")
 }
 
+/// True when `url` is plain `http` while the document at `doc_url` is `https`: mixed content, which this
+/// browser refuses instead of fetching (S5/D62). An http script on an https page is script injection for
+/// any network attacker, and a stylesheet or an image is the same mix at lower stakes. A missing or
+/// unparseable document URL is not https, so nothing is refused for a page whose scheme we do not know
+/// (`file:`, `data:`), and an https sub-resource on an https page is not a mix.
+pub fn mixed_content(doc_url: Option<&str>, url: &str) -> bool {
+    let scheme = |s: &str| Url::parse(s).ok().map(|u| u.scheme().to_owned());
+    match (doc_url.and_then(scheme), scheme(url)) {
+        (Some(document), Some(target)) => document == "https" && target == "http",
+        _ => false,
+    }
+}
+
 /// The scheme, host and port of `doc_url`: what a request's `Origin` header names (S4). `None` for an
 /// unparseable URL or one with no host (`file:`, `data:`), the same set [`same_site`] refuses to
 /// compare. A default port is left out, as the `Origin` header's own grammar requires.
@@ -58,6 +71,34 @@ pub fn same_site(doc_url: Option<&str>, url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_scheme_mix_is_mixed_content() {
+        // S5: https document + http sub-resource is the one refused combination.
+        assert!(mixed_content(
+            Some("https://example.test/page"),
+            "http://example.test/app.js"
+        ));
+        assert!(!mixed_content(
+            Some("https://example.test/page"),
+            "https://example.test/app.js"
+        ));
+        assert!(!mixed_content(
+            Some("http://example.test/page"),
+            "http://example.test/app.js"
+        ));
+        // A document whose scheme we do not know refuses nothing, and neither does a data: sub-resource.
+        assert!(!mixed_content(None, "http://example.test/app.js"));
+        assert!(!mixed_content(
+            Some("file:///tmp/page.html"),
+            "http://example.test/a.png"
+        ));
+        assert!(!mixed_content(
+            Some("https://example.test/p"),
+            "data:image/png;base64,AA"
+        ));
+        assert!(!mixed_content(Some("https://example.test/p"), "not a url"));
+    }
 
     #[test]
     fn origins_are_what_an_origin_header_carries() {

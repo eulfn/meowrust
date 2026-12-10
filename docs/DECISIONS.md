@@ -1332,3 +1332,30 @@ and the selftest passes again (20 checks).
 stderr (a Mesa driver warning may come first), with a test of that helper. The reviewer's S1-S13 are separate work; this
 branch fixes none of them.
 Date: 2026-12-10.
+
+## D62: an https document does not load http sub-resources (S5)
+
+Why: the batch 3 security review's S5 — a page at `https://…` with `<script src="http://…/app.js">` ran the
+script, and the page ended with the text "injected over http". Any network attacker can put script into a
+secure page that way, and a stylesheet or an image is the same mix at lower stakes. Reproduced first, as
+failing tests, at both levels: `crates/meow-net/tests/mixed_content.rs` (the stylesheet through the provider
+Blitz uses, the script through `fetch_for`, and a page's own `fetch()`) and
+`crates/meow-shell/tests/mixed_content.rs` (an https document with the http script tag, where the heading
+became "injected over http" before the fix — the reviewer's own probe, window-free). Every case also asserts
+that the loopback server the refused URL names saw no request at all: the refusal is a decision made before
+a connection, not a dropped response. Both files keep a control case — the same stylesheet, script and page
+on an http document — so the rule cannot decay into "no sub-resources at all".
+
+How: `meow_net::site::mixed_content(doc_url, url)` is the rule (https document, http sub-resource, both
+parsed), and one constructor, `mixed_content_refusal`, is used by every path a sub-resource can take: the
+provider Blitz asks for stylesheets, images, fonts and iframes (`MeowNetProvider::fetch_one`), the scripts
+`meow-js` loads (`meow_net::fetch_for`), and a page's own `fetch()` (`fetch_page`). The refusal is a
+`NetError` naming the mix, so Blitz and the JS engine report it the way they report any failed sub-resource
+and the page still renders. A missing or unparseable document URL is not https, so nothing is refused for a
+page whose scheme we do not know (`file:`, `data:`), and an https sub-resource on an https page is not a mix.
+
+Not covered: a top-level navigation from an https page to an http page is a navigation, not mixed content,
+and stays allowed (the review lists it as unprobed, not as a finding); an https sub-resource that *redirects*
+to http belongs to S1/S2, since this rule sees the requested URL only; and a form POSTing to http from an
+https page is the S4 path (`post_for`), not this one.
+Date: 2026-12-10.
