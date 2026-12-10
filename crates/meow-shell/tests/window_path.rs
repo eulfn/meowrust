@@ -11,6 +11,7 @@
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -49,12 +50,20 @@ fn fixture(relative: &str) -> PathBuf {
 /// Wayland socket path must stay far below the 108-byte `sun_path` limit, or weston refuses to start.
 fn runtime_dir(tag: &str) -> PathBuf {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = PathBuf::from(format!("/tmp/mwt.{}.{tag}.{seq}", std::process::id()));
-    fs::create_dir_all(&dir).expect("create the runtime dir");
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
-        .expect("chmod 0700 the runtime dir");
-    dir
+    // create_dir fails on an existing path, so a stale or planted name is never reused: try the next.
+    loop {
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = PathBuf::from(format!("/tmp/mwt.{}.{tag}.{seq}", std::process::id()));
+        match fs::create_dir(&dir) {
+            Ok(()) => {
+                fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
+                    .expect("chmod 0700 the runtime dir");
+                return dir;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("create the runtime dir: {e}"),
+        }
+    }
 }
 
 /// A headless weston on its own socket. It is killed (only it) on drop, so a panicking test still
@@ -300,30 +309,34 @@ fn the_window_opens_under_a_private_compositor_and_renders_two_frames() {
 }
 
 #[test]
-fn a_target_that_never_yields_is_killed_at_the_deadline_not_left_to_wedge_the_suite() {
-    // R19/host-local: nothing here needs a compositor or the network. The hang is in
-    // `meow-net::load` (`src/main.rs:57`), which runs before the window exists: `std::fs::read`
-    // opens a writer-less FIFO O_RDONLY and blocks forever (verified: `timeout 4 meow-shell <fifo>`
-    // exits 124). The bounded runner must give up at the deadline and report a timeout — if the
-    // deadline is ever removed, this test wedges instead of failing, which is exactly the hazard the
-    // brief names, so the assertion below pins the bound.
+fn a_compositor_that_never_answers_is_killed_at_the_deadline_not_left_to_wedge_the_suite() {
+    // Not a meow-shell defect: a fake compositor accepts the connection and never speaks, so any
+    // Wayland client blocks in its first roundtrip. This pins that run_shell's deadline kills a
+    // hang and reports a timeout (without it this test wedges instead of failing).
     let dir = runtime_dir("wedge");
-    let fifo = dir.join("hang.html");
-    let mkfifo = Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .expect("run mkfifo");
-    assert!(mkfifo.success(), "mkfifo {fifo:?} failed");
-    let fifo_str = fifo.to_str().expect("UTF-8 fifo path");
+    let listener = UnixListener::bind(dir.join("w")).expect("bind the fake compositor socket");
+    // Accept and hold every connection open, silent, until the test ends.
+    let held = std::thread::spawn(move || listener.incoming().flatten().collect::<Vec<_>>());
+    let page = fixture("bench/pages/small.html");
+    let page = page.to_str().expect("UTF-8 fixture path");
 
     let began = Instant::now();
-    let run = run_shell(&["--frames", "2", fifo_str], &[], WEDGE_DEADLINE, &dir);
+    let run = run_shell(
+        &["--frames", "2", page],
+        &[
+            ("XDG_RUNTIME_DIR", dir.to_str().expect("UTF-8 dir")),
+            ("WAYLAND_DISPLAY", "w"),
+        ],
+        WEDGE_DEADLINE,
+        &dir,
+    );
 
     assert!(
         run.timed_out(),
-        "the run must be killed at the deadline instead of exiting; exited {:?} in {:?}",
+        "the run must be killed at the deadline instead of exiting; exited {:?} in {:?}; stderr: {}",
         run.status,
-        run.elapsed
+        run.elapsed,
+        run.stderr
     );
     assert!(
         began.elapsed() < Duration::from_secs(30),
@@ -331,5 +344,6 @@ fn a_target_that_never_yields_is_killed_at_the_deadline_not_left_to_wedge_the_su
         began.elapsed()
     );
 
+    drop(held); // detached: the thread ends with the test process
     let _ = fs::remove_dir_all(&dir);
 }

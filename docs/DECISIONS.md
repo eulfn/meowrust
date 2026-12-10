@@ -380,3 +380,13 @@ graph. The resolved features confirm it: `taffy … float_layout`, `stylo_taffy 
 (`rendered 2 frames`), and `scripts/gate.sh` exits 0 (`GATE ok tests=71/71 perf=skipped`); the R19 run
 (`unshare -rn sh -c 'ip link set lo up && cargo test --workspace'`) also passes. D18's choice is confirmed,
 not contradicted. The M1-review's "not verified" for this feature set is closed.
+
+## D19: `image` 0.25 with only the `png` feature in meow-shell
+
+Why: blitz-dom depends on `image` with no decoders, so every `<img>` failed to decode, silently. meow-shell now
+names `image = { version = "0.25", default-features = false, features = ["png"] }` (never used in code) so cargo
+unifies the `png` decoder into blitz-dom's copy; no new package beyond `png` and its small dependencies.
+Alternatives: all formats (default features) would add the jpeg, gif and webp decoders and their dependencies for
+pages the milestone does not need yet; a decoder shim in meow-shell was rejected as more code than a feature flag.
+Gap: jpeg, gif and webp still do not decode (see KNOWN_ISSUES). Enable the matching `image` feature when a page needs it.
+Date: 2026-12-10.

@@ -121,3 +121,6 @@
   all three and only their wall times differ (the numbers stay honest; the RSS column does not separate them).
   Splitting it needs a blitz-dom API that does not exist at this version. | minor | T24 Developer (documented in
   `scripts/bench.sh` and docs/PROGRESS.md) | open, M8 may want it
+- **`<img>` decodes PNG only.** meow-shell enables just the `image` crate's `png` feature (D19), so jpeg, gif and
+  webp images fail to decode and render as nothing. | minor | batch-2 review | open, add the `image` features
+  when a page needs them

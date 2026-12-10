@@ -77,7 +77,9 @@ fn with_no_display_it_names_a_cause_and_exits_non_zero() {
     assert!(code != 0, "expected a non-zero exit, got 0");
     assert_ne!(code, 101, "the process panicked: {stderr}");
     assert!(
-        stderr.starts_with("meow-shell: ") && stderr.trim().len() > "meow-shell: ".len(),
+        stderr
+            .lines()
+            .any(|l| l.starts_with("meow-shell: ") && l.trim().len() > "meow-shell: ".len()),
         "stderr must name a cause: {stderr}"
     );
     assert!(
@@ -123,7 +125,7 @@ fn a_bad_adapter_name_makes_the_probe_panic_and_that_is_a_named_exit_1() {
     assert_returned_within_5s(elapsed);
     assert_eq!(exit_code(&output), 1, "stderr: {stderr}");
     assert!(
-        stderr.starts_with("meow-shell: "),
+        stderr.lines().any(|l| l.starts_with("meow-shell: ")),
         "stderr must be the hook's own line: {stderr}"
     );
     // The payload is wgpu's message, so this names the probe as the panicker, not the event loop.

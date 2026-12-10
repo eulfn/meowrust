@@ -112,7 +112,7 @@ PY
   echo "stage=$stage page=$page $measured" | tee -a "$METRICS"
 }
 
-measure_probe() { # measure_probe <stage> <page>  -- one child per (stage, page) at that stage's depth
+measure_probe() { # measure_probe <parse|resolve> <page>  -- `resolve` prints the style, text and layout lines from one run
   local stage=$1 page=$2
   local measured
   measured=$(python3 - "$PROBE_BIN" "$stage" "bench/pages/$page.html" <<'PY'
@@ -129,48 +129,53 @@ probe, stage, page = sys.argv[1:4]
 # field carries its own unit.
 UNIT_MS = {"ns": 1e-6, "us": 1e-3, "ms": 1.0, "s": 1000.0}
 # R31's `text` is Parley inline-text construction, which blitz-dom times as `pconstruct`.
-FIELD = {"parse": None, "style": "style", "text": "pconstruct", "layout": "layout"}[stage]
+FIELDS = {"style": "style", "text": "pconstruct", "layout": "layout"}
 
 
-def stage_ms(out):
-    if FIELD is None:
+def stage_ms(out, name):
+    field = FIELDS.get(name)
+    if field is None:
         match = re.search(r"^parse_ms:\s*([0-9.]+)", out, re.M)
         if match is None:
-            sys.exit(f"probe printed no parse_ms line for stage {stage}")
+            sys.exit(f"probe printed no parse_ms line for stage {name}")
         return float(match.group(1))
     line = next((ln for ln in out.splitlines() if ln.startswith("Resolve(")), None)
     if line is None:
         sys.exit(
-            f"probe printed no `Resolve(...)` line for stage {stage}; "
+            f"probe printed no `Resolve(...)` line for stage {name}; "
             "is blitz-dom's log-phase-times enabled?"
         )
-    match = re.search(rf"\b{re.escape(FIELD)}:\s*([0-9.]+)(ns|us|ms|s)\b", line)
+    match = re.search(rf"\b{re.escape(field)}:\s*([0-9.]+)(ns|us|ms|s)\b", line)
     if match is None:
-        sys.exit(f"`Resolve(...)` line has no {FIELD} field for stage {stage}: {line}")
+        sys.exit(f"`Resolve(...)` line has no {field} field for stage {name}: {line}")
     return float(match.group(1)) * UNIT_MS[match.group(2)]
 
 
 RUNS = 5
-walls = []
+names = ["style", "text", "layout"] if stage == "resolve" else ["parse"]
+walls = {name: [] for name in names}
 for _ in range(RUNS):
     proc = subprocess.run(
-        [probe, page, "--stage", stage], stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        [probe, page, "--stage", "layout" if stage == "resolve" else stage], stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
     if proc.returncode != 0:
         sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
         sys.exit(1)
-    walls.append(stage_ms(proc.stdout.decode("utf-8", "replace")))
-# One child per (stage, page): `--stage parse` stops before the resolve, so its peak is the parse's;
-# `style`/`text`/`layout` each run the first resolve, so they share its peak (blitz-dom cannot be
-# stopped between the three phases) and differ only in the wall time above.
+    out = proc.stdout.decode("utf-8", "replace")
+    for name in names:
+        walls[name].append(stage_ms(out, name))
+# `parse` stops before the resolve, so its peak is the parse's; `style`/`text`/`layout` come from one
+# first-resolve run per iteration (blitz-dom cannot be stopped between the three phases), so they
+# share its peak and differ only in the wall time above.
 peak_kib = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-print(f"wall_ms={min(walls[1:]):.2f} peak_kib={peak_kib} runs={RUNS}")
+for name in names:
+    print(f"stage={name} wall_ms={min(walls[name][1:]):.2f} peak_kib={peak_kib} runs={RUNS}")
 PY
   ) || {
     echo "bench: measurement failed: $stage/$page" >&2
     exit 1
   }
-  echo "stage=$stage page=$page $measured" | tee -a "$METRICS"
+  echo "$measured" | sed "s/^\(stage=[^ ]*\)/\1 page=$page/" | tee -a "$METRICS"
 }
 
 if [ -n "$LOAD_BIN" ]; then
@@ -179,7 +184,7 @@ if [ -n "$LOAD_BIN" ]; then
   done
 fi
 if [ -n "$PROBE_BIN" ]; then
-  for stage in parse style text layout; do
+  for stage in parse resolve; do
     for page in small medium large; do
       measure_probe "$stage" "$page"
     done
