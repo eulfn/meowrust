@@ -164,10 +164,12 @@ impl Navigator {
         page
     }
 
-    /// A form POST: `body` is already encoded by the caller (see `interact::encode_form`), and the
-    /// response becomes the page. Only http(s) can answer a POST; any other action is refused with a
-    /// message and no request.
-    pub fn submit(&mut self, url: Url, content_type: &str, body: &[u8]) -> Page {
+    /// A form POST: `body` is already encoded by the caller (see `interact::encode_form`), `doc_url`
+    /// is the page the form was submitted from, and the response becomes the page. Only http(s) can
+    /// answer a POST; any other action is refused with a message and no request. The submitting
+    /// document is what decides whether the POST is cross-site, and so whether it carries cookies at
+    /// all (S4) — a form on a hostile page must not make the target's site hand over its session.
+    pub fn submit(&mut self, doc_url: &str, url: Url, content_type: &str, body: &[u8]) -> Page {
         if !matches!(url.scheme(), "http" | "https") {
             let scheme = url.scheme();
             return error_page(
@@ -178,7 +180,7 @@ impl Navigator {
                 },
             );
         }
-        let page = post_http(&url, content_type, body);
+        let page = post_http(doc_url, &url, content_type, body);
         self.push_posted(url, &page);
         page
     }
@@ -269,12 +271,13 @@ fn downloaded_html(path: &Path) -> String {
     )
 }
 
-/// POSTs an encoded form body through `meow_net::post` — the shared agent, so the site's cookies go
-/// with the request and any `Set-Cookie` in the response is kept (D44) — and returns the response as
-/// the page. `url` and `target` are the final URL after redirects, so history and the title bar name
-/// the page that answered rather than the form's action.
-fn post_http(url: &Url, content_type: &str, body: &[u8]) -> Page {
-    match meow_net::post(url.as_str(), content_type, body) {
+/// POSTs an encoded form body through `meow_net::post_for` — the shared agent for a same-site
+/// submission, so the site's cookies go with the request and any `Set-Cookie` in the response is kept
+/// (D44), and a cookie-less one for a cross-site submission, which also names the submitting document
+/// in `Origin` (S4). Returns the response as the page; `url` and `target` are the final URL after
+/// redirects, so history and the title bar name the page that answered rather than the form's action.
+fn post_http(doc_url: &str, url: &Url, content_type: &str, body: &[u8]) -> Page {
+    match meow_net::post_for(doc_url, url.as_str(), content_type, body) {
         Ok((loaded, final_url)) => Page {
             html: meow_net::decode(&loaded.bytes, loaded.charset.as_deref()).0,
             target: final_url.clone(),

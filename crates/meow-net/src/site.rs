@@ -29,6 +29,18 @@ fn registrable_domain(host: &str) -> String {
     labels[labels.len() - keep..].join(".")
 }
 
+/// The scheme, host and port of `doc_url`: what a request's `Origin` header names (S4). `None` for an
+/// unparseable URL or one with no host (`file:`, `data:`), the same set [`same_site`] refuses to
+/// compare. A default port is left out, as the `Origin` header's own grammar requires.
+pub fn origin(doc_url: &str) -> Option<String> {
+    let url = Url::parse(doc_url).ok()?;
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+        None => format!("{}://{host}", url.scheme()),
+    })
+}
+
 /// True when `url` is on the same site as the document at `doc_url`. No document, an unparseable URL or
 /// a host-less document (`file://`, `data:`) is never the same site.
 pub fn same_site(doc_url: Option<&str>, url: &str) -> bool {
@@ -46,6 +58,33 @@ pub fn same_site(doc_url: Option<&str>, url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn origins_are_what_an_origin_header_carries() {
+        // S4: the value the `Origin` header gets is scheme, host and port, with a default port left
+        // out, and nothing at all for a URL that has no host to name.
+        assert_eq!(
+            origin("http://127.0.0.1:8080/form"),
+            Some("http://127.0.0.1:8080".to_owned())
+        );
+        assert_eq!(
+            origin("https://example.com/a/b"),
+            Some("https://example.com".to_owned())
+        );
+        assert_eq!(
+            origin("https://example.com:443/a"),
+            Some("https://example.com".to_owned()),
+            "the default port is not part of an origin"
+        );
+        assert_eq!(
+            origin("http://[::1]:8080/"),
+            Some("http://[::1]:8080".to_owned())
+        );
+        assert_eq!(origin("file:///tmp/page.html"), None);
+        assert_eq!(origin("data:text/html,x"), None);
+        assert_eq!(origin("not a url"), None);
+        assert_eq!(origin(""), None);
+    }
 
     #[test]
     fn registrable_domains() {
