@@ -711,4 +711,24 @@ F5 was already `Reload`, the same action as Ctrl+R. Escape is not special while 
 page's key (`Pass`, which scrolls nowhere), so a keypress during the synchronous top-level load does nothing.
 The key/button mapping is covered window-free in `tests/navigation.rs` (the mapping is the testable unit);
 the `main.rs` event wiring itself is not unit-tested.
+## D39: a release is one tarball built by `scripts/release.sh`, and the user installs it without root
+
+Alternatives rejected: a distro package (needs root and one recipe per distro, and nothing here is
+worth packaging twice); an installer script inside the tarball (a release artifact that writes to the
+user's disk is another thing to audit, and `install` already does the two copies); `cargo install`
+(rebuilds the workspace, so it needs the toolchain on the installing machine, and it cannot ship the
+`.desktop` file).
+
+Why: the release is a stripped `meow-shell`, and the desktop entry is the part a user cannot easily
+write themselves.
+
+How: the script runs `cargo build --release -p meow-shell`, copies the binary into a staging directory,
+strips that copy (the cargo artifact under `target/` is never modified) and packs `meow-shell`,
+`README.md`, `LICENSE` and `meowrust.desktop` into
+`dist/meowrust-<git describe --always --dirty>-linux-x86_64.tar.gz`. `--dirty` plus a name that keeps
+only `[A-Za-z0-9._-]` means a modified tree cannot pass as a release and the name is safe in a shell.
+`dist/` is gitignored. The entry declares `Exec=meow-shell %u` and `text/html` with
+`x-scheme-handler/http(s)`, so `docs/INSTALL.md` installs with two `install` calls under `$HOME/.local`
+and `xdg-mime default` registers it. No x86_64-only claim beyond the name: the binary is whatever the
+building host produced.
 Date: 2026-12-10.

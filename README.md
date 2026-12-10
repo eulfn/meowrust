@@ -65,7 +65,7 @@ wall clock on this laptop swings 1.2–1.9× between runs, so the 10 % rule can 
 ```
 crates/meow-net   fetch a URL or read a local file, return bytes; no HTML, no stdout
 crates/meow-cli   the `meow` binary: argv, html5ever parse, tree print, title
-scripts/          gate.sh, bench.sh, perf_compare.py, gen_pages.py, tests/workflow_selftest.sh
+scripts/          gate.sh, bench.sh, release.sh, perf_compare.py, gen_pages.py, tests/workflow_selftest.sh
 bench/            pages/{small,medium,large}.html fixtures, baseline.json
 docs/             requirements, architecture, decisions, milestones, progress, findings, workflow log
 ref/              reference source clones, gitignored, never inside src/
@@ -74,6 +74,7 @@ ref/              reference source clones, gitignored, never inside src/
 ## Docs
 
 - docs/REQUIREMENTS.md — the contract, R1–R22.
+- docs/INSTALL.md — installing a release tarball for one user, without root.
 - docs/ARCHITECTURE.md — the two crates, the data flow, the failure modes.
 - docs/DECISIONS.md — why ureq, why html5ever, why the gate works the way it does.
 - docs/WORKFLOW_LOG.md — what the pilot cost and what it got wrong.
