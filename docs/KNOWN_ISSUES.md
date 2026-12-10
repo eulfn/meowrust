@@ -157,13 +157,16 @@
   `BaseDocument::new` (system font scan) per load. A script, handler or timer callback that never returns is cut at
   2 s each, but the UI thread is blocked until then (everything runs synchronously on the event loop).
   | minor | M6 | open
-- **Deeply nested pages overflow the stack and abort the browser.** Measured by the bad-page corpus (B2, `cargo test -p meow-corpus`)
-  in a debug build on an 8 MiB stack: about 450 nested block elements (500 `<div>`, 250 `<ul><li>` pairs) abort the process
-  with "has overflowed its stack"; 5,000 nested `<span>`s or unclosed `<b>`s do the same, and 1,500 still work. The recursion is in
-  blitz/stylo/parley, not our code; a release build has smaller frames and probably a higher limit (not measured). html5ever
-  and the HTML spec set no depth limit. Reproduce: `cargo test -p meow-corpus -- --ignored known_issue`. The corpus keeps its
-  nesting cases just under the limit. Fix options: run layout on a thread with a larger stack, or cap nesting at parse time.
-  | major | B2 | open
+- **Deeply nested pages overflowed the stack and aborted the browser (fixed).** Measured by the bad-page corpus (B2)
+  in a debug build on an 8 MiB stack: about 450 nested block elements (500 `<div>`, 250 `<ul><li>` pairs) aborted the
+  process with "has overflowed its stack"; 5,000 nested `<span>`s or unclosed `<b>`s did the same, and 1,500 still worked.
+  The recursion is in blitz/stylo/parley, not our code; html5ever and the HTML spec set no depth limit. Fixed by running
+  the whole window path — document build, JS, style, layout and the event-loop resolves — on a 256 MiB worker stack in
+  `meow-shell/src/main.rs` (Linux/winit's `with_any_thread` opts the event loop onto that thread), and by giving the
+  corpus's worker the same stack. No parse-time cap was needed: it would change the rendered tree, while the larger
+  stack keeps the parser's and spec's unlimited depth. Proof: `cargo test -p meow-corpus -- --ignored known_issue`
+  passes 5,000 nested `<div>`, `<span>` and `<ul><li>` cases (18.5 s in debug); those three tests are now regression
+  guards. | major | B2 | fixed 2026-12-10; window path also checked by `scripts/headless_window.sh` PROVED
 - The M7 conformance runner (D28) measures the **tree**, not parse errors or quirks mode. Blitz ignores doctypes
   (`append_doctype_to_document` is a no-op), maps processing instructions to empty comments, parses with
   `scripting_enabled: false`, and does not expose quirks mode in the DOM, so all 694 doctype cases, 84 PI cases, the

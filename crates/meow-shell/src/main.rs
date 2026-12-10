@@ -27,7 +27,39 @@ use winit::window::WindowId;
 
 const USAGE: &str = "usage: meow-shell <target> [--frames N]";
 
+/// Blitz's style/layout recursion overflows the 8 MiB main-thread stack on deeply nested pages
+/// (KNOWN_ISSUES: deep nesting). The whole window path — document build, JS, style, layout and the
+/// resolves the event loop triggers — runs on a worker with a 256 MiB stack instead.
+const STACK: usize = 256 << 20;
+
+/// `main` is a thin launcher so every Blitz call runs on [`STACK`]. Keeping the event loop on that
+/// worker also covers the first paint and every later resolve, not just the initial document build.
 fn main() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    {
+        // winit refuses an event loop off the main thread unless the backend opts in (R28 still
+        // handles a compositor that cannot start: `build_event_loop` returns an error, not a panic).
+        let worker = std::thread::Builder::new()
+            .name("meow-shell".to_owned())
+            .stack_size(STACK)
+            .spawn(run);
+        match worker {
+            Ok(handle) => handle.join().unwrap_or(ExitCode::FAILURE),
+            Err(error) => {
+                eprintln!("meow-shell: cannot start the window thread: {error}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+    // Other platforms have no with_any_thread guarantee, so keep their event loop on the main
+    // thread; the large-stack worker is a Linux fix for the stack depth we measured here.
+    #[cfg(not(target_os = "linux"))]
+    {
+        run()
+    }
+}
+
+fn run() -> ExitCode {
     // R28/T35: every failure on the window path inside blitz-shell/anyrender_vello is a panic, not
     // a `Result` (F008 §5 — a compositor that dies mid-run, plus six more `expect`/`unwrap` sites),
     // and neither the probe nor the event-loop mapping can catch them. This hook is the backstop: it
@@ -84,7 +116,7 @@ fn main() -> ExitCode {
     // R28: build the loop here instead of `blitz_shell::create_default_event_loop`, whose
     // `EventLoop::builder().build().unwrap()` panics when there is no compositor. It sets
     // `ControlFlow::Wait`, so this does too.
-    let event_loop = match EventLoop::builder().build() {
+    let event_loop = match build_event_loop() {
         Ok(event_loop) => event_loop,
         Err(error) => {
             eprintln!("meow-shell: {error}");
@@ -169,6 +201,18 @@ fn parse_args(args: &[String]) -> Option<(String, Option<u32>)> {
     }
 
     target.map(|target| (target, frames))
+}
+
+/// Build the event loop for the large-stack worker. Linux/winit requires `with_any_thread` when
+/// the loop is not created on the process's main thread; both backend traits set the same flag.
+fn build_event_loop() -> Result<EventLoop, String> {
+    let mut builder = EventLoop::builder();
+    #[cfg(target_os = "linux")]
+    {
+        winit::platform::wayland::EventLoopBuilderExtWayland::with_any_thread(&mut builder, true);
+        winit::platform::x11::EventLoopBuilderExtX11::with_any_thread(&mut builder, true);
+    }
+    builder.build().map_err(|error| error.to_string())
 }
 
 /// Prove a wgpu adapter is reachable without a window, so R28's no-adapter case is an error we
