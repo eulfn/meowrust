@@ -788,4 +788,16 @@ Not done (marked `shortcut:` in `cache.rs`): heuristic freshness from `Last-Modi
 (`nav.rs` `load_http`) build `MeowNetProvider::new()`, which has no document and so counts as third-party: they use neither the
 cookie jar nor the first-party cache partition, only a cookie-less one. Giving them a document-aware provider fixes both.
 Tests: unit tests of dates, lifetimes, revalidation and LRU order in `cache.rs`; loopback tests in `tests/http_cache.rs`.
+
+## D43: M8 order of work, from the first measurement after the fontique fix (F010)
+
+Why: with the fontique fix (D26) the first load of `medium.html` is 66 ms and `large.html` 638 ms on the i5-4300U (from 1,381 ms and
+14 s). F010 splits what is left: text construction is about 20 us per shaped block and 58 % of the large page's first resolve;
+document setup costs about 40 ms on every document built because each one enumerates the 1,327 installed fonts (a one-font
+fontconfig drops the 831-byte page's `parse` from 47 ms to 7-9 ms); layout is 25 % of the large first resolve and 23 % of the medium.
+Decision, M8 proceeds in this order: (1) one process-wide `FontContext` passed through `DocumentConfig.font_ctx` to every document
+(navigation, new tab, the tab-switch stand-in) — about 40 ms per document, trivial to verify with `bench/m8_phase_medians.py`;
+(2) profile text construction with a real profiler (none on the build laptop) before changing it, then spike viewport-first text
+construction in a vendored blitz-dom, the only candidate with an order-of-magnitude effect on long pages; (3) leave layout and
+style alone until a realistic page shows them. Paint/rasterization time is still unmeasured and needs a machine with a GPU.
 Date: 2026-12-10.
