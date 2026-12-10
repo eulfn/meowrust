@@ -1326,4 +1326,9 @@ still carries that site's cookie and still names its own origin.
 Not covered: the jar ignores the `SameSite` attribute entirely (Lax and Strict cookies behave alike here;
 this removes only the cross-site case), a page's `fetch()` POST sends no `Origin` yet (its own path, where
 D30 picks the agent per site), and S1/S2/S3/S5 of the same review are not touched.
+projects ("package ID specification `fontique` did not match"); the conformance step got the same guard for the same reason,
+and the selftest passes again (20 checks).
+`failure_paths::no_target_reaches_the_window_instead_of_a_usage_error` now looks for the `meow-shell:` line anywhere in
+stderr (a Mesa driver warning may come first), with a test of that helper. The reviewer's S1-S13 are separate work; this
+branch fixes none of them.
 Date: 2026-12-10.

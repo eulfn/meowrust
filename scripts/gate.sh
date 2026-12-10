@@ -118,7 +118,7 @@ echo "TEST ok $counts ignored=$ignored"
 
 # M7/D28: the harness also runs as a cargo test (so its result folds into `tests=`). Cargo captures a
 # passing test's stdout, so run the binary as its own step to surface the count (or the SKIP line).
-if [[ ${#CARGO_ARGS[@]} -eq 1 && ${CARGO_ARGS[0]} == --workspace ]]; then
+if [[ ${#CARGO_ARGS[@]} -eq 1 && ${CARGO_ARGS[0]} == --workspace && -d "$ROOT/crates/meow-conformance" ]]; then
   if ! cargo run -q -p meow-conformance >"$TMP/conformance.log" 2>&1; then
     step_fail CONFORMANCE "cargo run -q -p meow-conformance" "$TMP/conformance.log"
   fi
