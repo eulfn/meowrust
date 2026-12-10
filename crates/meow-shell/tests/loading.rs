@@ -1,4 +1,4 @@
-//! D93: a navigation fetches on a thread of its own, so the window keeps painting while a server
+//! D94: a navigation fetches on a thread of its own, so the window keeps painting while a server
 //! stalls; Esc abandons it, and history moves only when a page actually lands.
 
 use std::io::{Read, Write};

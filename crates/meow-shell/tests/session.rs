@@ -1,8 +1,17 @@
 //! D84: the saved session (open tab URLs) round-trips, is written atomically, and a corrupt or empty
 //! file is no session rather than an error that stops the window.
+//!
+//! batch-6 T3: a restored tab used to be shown as HTML whatever its `Content-Type`, so a `text/plain`
+//! body with markup in it became a document in that site's origin, with its scripts. `fetch_page` is the
+//! one place the startup target and the restore now choose the view, and these tests hold it to the
+//! in-window rule: text stays text, an image stays an image.
 
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
+use std::thread;
 
+use meow_shell::nav::fetch_page;
 use meow_shell::session::Session;
 
 /// A data home of this test's own.
@@ -10,6 +19,28 @@ fn home(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("meow-session-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     dir
+}
+
+/// Serves one response with `content_type`, `status` and `body` on loopback and returns its URL. The
+/// path ends in `.txt` so the name cannot be what makes a text body text: the `Content-Type` must.
+fn serve(content_type: &str, status: &str, body: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let url = format!("http://{}/note.txt", listener.local_addr().unwrap());
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut socket) = stream else { continue };
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request);
+            let _ = socket.write_all(head.as_bytes());
+            let _ = socket.write_all(body.as_bytes());
+            let _ = socket.flush();
+        }
+    });
+    url
 }
 
 #[test]
@@ -67,4 +98,55 @@ fn a_corrupt_file_is_no_session() {
     .unwrap();
     assert_eq!(session.load(), vec!["https://ok.example/".to_owned()]);
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_restored_text_body_stays_text_and_the_markup_in_it_stays_inert() {
+    // batch-6 T3: the tab showed this body as text when it was saved. Reopening it must show the same
+    // escaped text, not a document in that site's origin where `<script>` in it runs.
+    let url = serve(
+        "text/plain; charset=utf-8",
+        "200 OK",
+        "<script>alert(1)</script>\nhello",
+    );
+    let fetched = fetch_page(&url).expect("the tab loads");
+    assert!(!fetched.page, "a text/plain body is not a page");
+    assert!(fetched.html.contains("<pre"), "{}", fetched.html);
+    assert!(
+        !fetched.html.contains("<script>"),
+        "the body's markup must not become markup: {}",
+        fetched.html
+    );
+    assert!(fetched.html.contains("&lt;script&gt;"), "{}", fetched.html);
+}
+
+#[test]
+fn a_restored_image_is_shown_as_an_image_not_parsed() {
+    let url = serve("image/png", "200 OK", "not really a png");
+    let fetched = fetch_page(&url).expect("the tab loads");
+    assert!(!fetched.page, "an image is not a page");
+    assert!(fetched.html.contains("<img src="), "{}", fetched.html);
+    assert!(
+        !fetched.html.contains("not really a png"),
+        "the image bytes must not be parsed as text or markup: {}",
+        fetched.html
+    );
+}
+
+#[test]
+fn a_restored_page_is_a_page_and_an_error_bodys_kind_is_what_decides() {
+    let page = serve("text/html", "200 OK", "<title>ok</title><p>hi</p>");
+    let fetched = fetch_page(&page).expect("the tab loads");
+    assert!(fetched.page, "text/html is a page");
+    assert_eq!(fetched.status, 200);
+    assert!(fetched.html.contains("<p>hi</p>"), "{}", fetched.html);
+
+    // F011/3: a 4xx/5xx body is shown only when it is a page, and the caller decides that from this
+    // flag. A `text/plain` error body is not one, so the startup exits 1 and the restore drops the tab
+    // rather than rendering its bytes as a document.
+    let text = serve("text/plain", "404 Not Found", "<b>gone</b>");
+    let fetched = fetch_page(&text).expect("the tab loads");
+    assert!(!fetched.page, "a text/plain error body is not a page");
+    assert_eq!(fetched.status, 404);
+    assert!(!fetched.html.contains("<b>gone</b>"), "{}", fetched.html);
 }

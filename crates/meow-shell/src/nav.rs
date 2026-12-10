@@ -86,6 +86,53 @@ fn page_html(url: &Url, loaded: &meow_net::Loaded) -> String {
     }
 }
 
+/// What [`fetch_page`] produced: the response status, the HTML to show, and whether that body is a
+/// page — the only kind of 4xx/5xx body that is ever shown (F011/3).
+pub struct Fetched {
+    pub status: u16,
+    pub html: String,
+    pub page: bool,
+}
+
+/// Fetch `target` as a top-level page (batch-6 T3). The startup target and every restored tab go
+/// through this, so neither can show a `text/plain` body — or an image — as an HTML document in that
+/// site's origin, with its scripts, storage and cookies: the view is [`page_html`]'s, the same choice
+/// in-window navigation makes. A file read from disk has no `Content-Type`, so its name decides, as
+/// for a `file://` page. The error is a message: startup names it, and the restore skips that tab.
+pub fn fetch_page(target: &str) -> Result<Fetched, String> {
+    let response = meow_net::load_document(target).map_err(|error| error.to_string())?;
+    let loaded = &response.loaded;
+    let url = view_url(target, &response.final_url);
+    let html = match &url {
+        Some(url) => page_html(url, loaded),
+        // No URL, so no name and no `Content-Type`: there is nothing that says the body is text or an
+        // image, and a body with nothing to say otherwise is a page (`view::kind`'s own default).
+        None => meow_net::decode(&loaded.bytes, loaded.charset.as_deref()).0,
+    };
+    let page = url
+        .as_ref()
+        .is_none_or(|url| view::kind(url, loaded.content_type.as_deref()) == Kind::Page);
+    Ok(Fetched {
+        status: response.status,
+        html,
+        page,
+    })
+}
+
+/// The URL that names `target` for the view choice: the final URL after redirects, the target itself
+/// when it is a URL, or the target as a file URL — a file read from disk has no `Content-Type`, so its
+/// name's extension has to decide. `None` when none of the three parse.
+fn view_url(target: &str, final_url: &str) -> Option<Url> {
+    Url::parse(final_url)
+        .or_else(|_| Url::parse(target))
+        .ok()
+        .or_else(|| {
+            std::fs::canonicalize(target)
+                .ok()
+                .and_then(|path| Url::from_file_path(path).ok())
+        })
+}
+
 /// Put an error response's status in the document's `<title>`, so the tab and window name it too.
 /// The server's own title survives after the status; a body with no title gets one. The status is
 /// a number we format here, so nothing from the response is interpolated into markup unescaped.
@@ -165,7 +212,7 @@ pub struct CertPage {
     pub url: String,
 }
 
-/// What the shell must do for the next page (D93): show one that needed no network, or run a GET or
+/// What the shell must do for the next page (D94): show one that needed no network, or run a GET or
 /// POST on its own thread so the window keeps painting while a server stalls.
 pub enum Next {
     Page(Page),
@@ -186,7 +233,7 @@ enum Step {
     None,
 }
 
-/// A navigation ready to run off the UI thread (D93): [`run`](Self::run) performs it on the caller's
+/// A navigation ready to run off the UI thread (D94): [`run`](Self::run) performs it on the caller's
 /// thread, and the result goes to [`Navigator::land`] on the UI thread.
 pub struct Load {
     job: Job,
@@ -306,7 +353,7 @@ impl Navigator {
             .then_some(url)
     }
 
-    /// Address-bar entry (D93): a bad entry gives an error page (no history); a good one gives a GET to
+    /// Address-bar entry (D94): a bad entry gives an error page (no history); a good one gives a GET to
     /// run off the UI thread.
     pub fn enter_next(&mut self, input: &str) -> Next {
         match parse_entry(input, &self.cwd) {
@@ -340,7 +387,7 @@ impl Navigator {
         }
     }
 
-    /// A clicked link or GET form (D93): already absolute, so it skips the typed-entry rules. Only
+    /// A clicked link or GET form (D94): already absolute, so it skips the typed-entry rules. Only
     /// http(s) and (from a file page) file load; any other scheme is refused with no request.
     /// `download` is whether this navigation is the user's own (S11); the caller knows, because the
     /// request that produced it carries the mark the page's script set when it asked to navigate
@@ -402,7 +449,7 @@ impl Navigator {
         Next::Load(self.get(url, download, Step::Push))
     }
 
-    /// A form POST (D93): `body` is already encoded by the caller (see `interact::encode_form`),
+    /// A form POST (D94): `body` is already encoded by the caller (see `interact::encode_form`),
     /// `doc_url` is the page the form was submitted from, and the response becomes the page. Only
     /// http(s) can answer a POST; any other action is refused with a message and no request. The
     /// submitting document is what decides whether the POST is cross-site, and so whether it carries
@@ -430,7 +477,7 @@ impl Navigator {
         })
     }
 
-    /// `None` at the start of history (D93). The entry is peeked, not moved: the position changes
+    /// `None` at the start of history (D94). The entry is peeked, not moved: the position changes
     /// when the page lands, so a load stopped with Esc leaves history where it was. A POST entry
     /// needs no request, so it moves and returns its notice page here.
     pub fn back_next(&mut self) -> Option<Next> {
@@ -476,7 +523,7 @@ impl Navigator {
         Some(Next::Load(self.get(url, Download::Allow, Step::Push)))
     }
 
-    /// A GET job for `url`, to be taken off the UI thread by the shell (D93).
+    /// A GET job for `url`, to be taken off the UI thread by the shell (D94).
     fn get(&self, url: Url, download: Download, step: Step) -> Load {
         Load {
             job: Job::Get {
@@ -488,7 +535,7 @@ impl Navigator {
         }
     }
 
-    /// Apply a load that finished off the UI thread (D93): record or move as its kind says, then hand
+    /// Apply a load that finished off the UI thread (D94): record or move as its kind says, then hand
     /// the page back to be shown. A failed or downloaded page records nothing, as before.
     pub fn land(&mut self, done: Completed) -> Page {
         match done.step {
@@ -518,7 +565,7 @@ impl Navigator {
     }
 
     // --- The synchronous API: a thin wrapper over the above. `main.rs` uses the `*_next` forms so a
-    // load can run on a worker (D93); the tests drive these. ---
+    // load can run on a worker (D94); the tests drive these. ---
     pub fn enter(&mut self, input: &str) -> Page {
         let next = self.enter_next(input);
         self.finish(next)

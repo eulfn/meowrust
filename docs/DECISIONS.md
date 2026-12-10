@@ -2499,6 +2499,7 @@ Not covered: there is still one suggestion at a time (no list to cycle), so the 
 accepts the top-ranked match; a page can still *show* a suggestion, which the review accepts; and the
 window's own `typed` flag is exercised by the tests through `Shell`'s field only indirectly, since a
 window is not opened in a test. Date: 2026-12-11.
+
 ## D93: the depth guard measures the parsed tree, and the scan is only the early exit in front of it
 
 Alternatives rejected: another round of modelling the markup — three markup-only models in a row were
@@ -2599,11 +2600,13 @@ to a loopback server that reads the request and then holds the connection for 60
 renders its three frames and exits 0 (with the load run on the UI thread instead, the same page is killed
 at the 30 s deadline — that comparison is how the test was shown to discriminate).
 
-Not covered: the launch load (an explicit target, or the restored session) is still fetched synchronously
-before the window exists, so a dead server delays the first frame rather than freezing a live window; a
+Not covered: a launch with an explicit target is still fetched synchronously before the window exists, so
+a dead server delays the first frame rather than freezing a live window (the restored session no longer
+does this — see D96); a
 stopped load's thread is not joined — it ends when its socket read does, bounded by the fetch's own
 timeouts; and only one navigation is in flight per window, since a second one stops the first.
 Date: 2026-12-11.
+
 ## D95: the small batch-6 findings — a linear form snapshot, a bounded history file, text for non-HTML types, and findings cited instead of decision numbers
 
 Why: T5-T10, R7 and N4 of the batch-6 review. Each is small on its own; they are one change because they
@@ -2647,3 +2650,57 @@ remain where the finding *is* the decision record and there is no finding tag to
 Not covered: T5's two hardening points, T6 (the public-suffix drop's window, unchanged and low), the
 depth scan's `<option>` over-count, and the sort in `form_controls`, which the review did not name and
 which a `form=`-heavy page with deep nesting can still make quadratic. Date: 2026-12-11.
+
+## D96: a restored tab is shown by its Content-Type, and the session opens after the window (batch-6 T3)
+
+Why: session restore re-read every saved URL with `meow-net` and handed the bytes to `build_page` as
+HTML, whatever the response said. A tab that had shown `https://host/raw/user.txt` safely as text came
+back, after a restart, as a document in `host`'s origin: its markup ran as script, `localStorage` was
+that origin's and `fetch()` carried the site's cookies. The startup target had the same flaw. Two
+smaller points from the same finding: the up-to-16 saved tabs were fetched one after another *before*
+the window existed, so a dead network meant minutes with nothing on screen; and a tab whose page crashed
+the window was saved before the crash, so every later launch crashed the same way, with no way out short
+of an explicit target and nothing saying so.
+
+How: `nav::fetch_page` is now the one place a top-level target is turned into a shown page — the startup
+target and the restore both use it — and it picks the view exactly as in-window navigation does
+(`view::kind`: `text/html` or XHTML is a page, `text/*` is escaped text in a `<pre>`, an image is the
+image page; a file read from disk has no headers, so the URL's name decides). It also reports whether the
+body is a page, which is what a 4xx/5xx body is shown for (F011/3). With no target the window now opens
+on the start page immediately; the saved URLs go to a worker thread (`Shell::start_restore`), each page
+that lands is opened by `poll_restore` (the first takes the start page's place in the active tab, the rest
+open behind it), and a tab that no longer loads is skipped as before. `Shell::session_urls` appends the
+URLs still queued, so a session saved while the restore runs still names them. `Session::after_crash`
+compares the newest crash report's modification time with the session file's: if the report is newer, the
+run that saved the session died, so the session is dropped (the report lists its tabs) and the launch
+starts clean; a session saved after a crash is newer than every report and restores normally, so the rule
+heals itself.
+
+Alternatives rejected: keeping the fetch in `restore_page` and only passing its `Content-Type` along (a
+second copy of the view choice, which is how the startup target and the restore drifted apart in the first
+place); opening the window only after the *first* saved URL (still one full timeout with nothing on
+screen); marking the crash with a separate "last run crashed" file (more state to keep consistent than a
+timestamp comparison of two files that already exist); and asking the user whether to restore (the shell
+has no dialog, and a window that opens with no page is worse than the start page).
+
+Covered: `crates/meow-shell/tests/session.rs` — a restored `text/plain` body stays escaped text and its
+markup stays inert, an image is the image page and its bytes are never parsed, `text/html` is a page, and
+a `text/plain` 4xx body is classified as not a page. The three view tests fail if the choice is reverted
+to the raw body (checked by making `fetch_page` return the decoded text). The `session.rs` unit test
+holds the crash rule against explicit modification times (older than the save, newer than it, a non-`.txt`
+file, a missing directory, no session at all).
+`crates/meow-shell/tests/window_path.rs::a_stalled_saved_tab_does_not_hold_up_the_window` — a real window
+under a private weston and a session naming a server that reads the request and then holds it for 60 s:
+the shell renders its five frames, exits 0, and the request does reach the server. With one synchronous
+`fetch_page` before the window put back, the same run is killed at the 30 s deadline, which is how the
+test was shown to discriminate. Its neighbour,
+`a_saved_session_reopens_its_tabs_after_the_window_exists`, serves two pages, seeds a session with both,
+and checks the tab list the run prints: the first is the active tab and the second opened behind it.
+
+Not covered: the saved tabs are fetched one at a time on a single worker, so 16 of them on a dead network
+still take 16 timeouts before the last tab appears — the window is up and usable throughout, which is what
+the finding asked for; a restored tab that is still loading cannot be stopped with Esc (the shell's Esc
+stops the window's own navigation, a different mechanism); the crash rule compares two files' mtimes, so a
+report deleted before the next launch loses the signal, and a clock that jumps backwards can mis-order
+them; and the startup target still parses a `text/html` 4xx body exactly as before.
+Date: 2026-12-11.

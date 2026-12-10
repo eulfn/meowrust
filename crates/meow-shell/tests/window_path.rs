@@ -365,7 +365,7 @@ fn a_compositor_that_never_answers_is_killed_at_the_deadline_not_left_to_wedge_t
     drop(held); // detached: the thread ends with the test process
 }
 
-/// D93: the window must keep painting while a server stalls. This serves one page that sends itself
+/// D94: the window must keep painting while a server stalls. This serves one page that sends itself
 /// (a meta refresh) to the same server, which reads that second request and then says nothing for
 /// [`STALL_HOLD`]. A fetch on the UI thread would block the event loop in that read and be killed at
 /// the deadline; the load runs on a worker, so the shell renders its frames and exits first.
@@ -456,5 +456,170 @@ fn a_page_that_sends_itself_to_a_stalling_server_does_not_freeze_the_window() {
         began.elapsed() < OVERALL_DEADLINE,
         "the whole run finished within {OVERALL_DEADLINE:?}, took {:?}",
         began.elapsed()
+    );
+}
+
+/// batch-6 T3: a launch with no target reopens the saved session, and a saved tab whose server stalls
+/// must not hold up the window. Every saved tab used to be fetched in turn before the window existed,
+/// so a dead network meant minutes with nothing on screen; now the window opens on the start page and
+/// the tabs load behind it.
+#[test]
+fn a_stalled_saved_tab_does_not_hold_up_the_window() {
+    let began = Instant::now();
+    let Some(mut compositor) = start_compositor() else {
+        note(SKIP_LINE);
+        return;
+    };
+
+    // The saved tab's server reads the request and then says nothing for a minute.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let slow = format!("http://{}/slow", listener.local_addr().unwrap());
+    let (touched_tx, touched_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Read as _;
+        for stream in listener.incoming() {
+            let Ok(mut socket) = stream else { continue };
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request);
+            let _ = touched_tx.send(());
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    });
+
+    // Private data and state homes: the session on disk is this test's, and no crash report from the
+    // machine's own home can hold it back.
+    let dir = runtime_dir("restore");
+    let _cleanup = DirGuard(dir.clone());
+    let data = dir.join("data");
+    std::fs::create_dir_all(data.join("meowrust")).expect("the data home");
+    std::fs::write(data.join("meowrust/session"), format!("{slow}\n")).expect("the session file");
+    let state = dir.join("state");
+    std::fs::create_dir_all(&state).expect("the state home");
+
+    // No target: the launch restores. The frames are the window working while the tab is still waiting.
+    let run = run_shell(
+        &["--frames", "5"],
+        &[
+            ("XDG_RUNTIME_DIR", compositor.runtime_dir_str()),
+            ("WAYLAND_DISPLAY", compositor.socket_name.as_str()),
+            ("XDG_DATA_HOME", data.to_str().expect("UTF-8 data home")),
+            ("XDG_STATE_HOME", state.to_str().expect("UTF-8 state home")),
+        ],
+        RUN_DEADLINE,
+        &dir,
+    );
+
+    assert!(compositor.alive(), "weston died during the run");
+    assert!(
+        !run.timed_out(),
+        "the window waited on a saved tab's stalled server (killed after {RUN_DEADLINE:?}); stderr: {}",
+        run.stderr
+    );
+    if run.stderr.contains("no usable wgpu adapter") {
+        note("SKIP: no usable wgpu adapter, restore proof not run");
+        return;
+    }
+    assert_eq!(run.exit_code(), 0, "stderr: {}", run.stderr);
+
+    let counts: Vec<u32> = run
+        .stdout
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("rendered ")
+                .and_then(|rest| rest.strip_suffix(" frames"))
+                .and_then(|n| n.parse().ok())
+        })
+        .collect();
+    assert_eq!(counts, vec![5], "stdout: {}", run.stdout);
+
+    // The saved tab really was opened, off the UI thread, while the window rendered: the request
+    // reached the server even though its answer never came.
+    assert!(
+        touched_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "the saved tab was never opened; stderr: {}",
+        run.stderr
+    );
+
+    assert!(
+        began.elapsed() < OVERALL_DEADLINE,
+        "the whole run finished within {OVERALL_DEADLINE:?}, took {:?}",
+        began.elapsed()
+    );
+}
+
+/// batch-6 T3: a real launch with no target reopens the saved session — the first page takes the start
+/// page's place in the active tab and the second opens behind it — so the restore is not only
+/// non-blocking but actually shows what it fetched.
+#[test]
+fn a_saved_session_reopens_its_tabs_after_the_window_exists() {
+    let Some(mut compositor) = start_compositor() else {
+        note(SKIP_LINE);
+        return;
+    };
+
+    // Two pages whose titles name them, so the tab list on stderr says which tab is which.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        use std::io::Read as _;
+        for stream in listener.incoming() {
+            let Ok(mut socket) = stream else { continue };
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request);
+            let head = String::from_utf8_lossy(&request).into_owned();
+            let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+            let name = path.trim_start_matches('/');
+            let body = format!("<!doctype html><title>{name}</title><p>{name}</p>");
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes());
+            let _ = socket.write_all(body.as_bytes());
+            let _ = socket.flush();
+        }
+    });
+
+    let dir = runtime_dir("reopen");
+    let _cleanup = DirGuard(dir.clone());
+    let data = dir.join("data");
+    std::fs::create_dir_all(data.join("meowrust")).expect("the data home");
+    std::fs::write(
+        data.join("meowrust/session"),
+        format!("{base}/one\n{base}/two\n"),
+    )
+    .expect("the session file");
+    let state = dir.join("state");
+    std::fs::create_dir_all(&state).expect("the state home");
+
+    let run = run_shell(
+        &["--frames", "5"],
+        &[
+            ("XDG_RUNTIME_DIR", compositor.runtime_dir_str()),
+            ("WAYLAND_DISPLAY", compositor.socket_name.as_str()),
+            ("XDG_DATA_HOME", data.to_str().expect("UTF-8 data home")),
+            ("XDG_STATE_HOME", state.to_str().expect("UTF-8 state home")),
+        ],
+        RUN_DEADLINE,
+        &dir,
+    );
+
+    assert!(compositor.alive(), "weston died during the run");
+    assert!(
+        !run.timed_out(),
+        "meow-shell did not exit; stderr: {}",
+        run.stderr
+    );
+    if run.stderr.contains("no usable wgpu adapter") {
+        note("SKIP: no usable wgpu adapter, restore proof not run");
+        return;
+    }
+    assert_eq!(run.exit_code(), 0, "stderr: {}", run.stderr);
+    // The tab list is printed when a tab opens: the first saved page is the active tab (it replaced the
+    // start page) and the second opened behind it.
+    assert!(
+        run.stderr.contains("[1*] one") && run.stderr.contains("[2] two"),
+        "the saved tabs did not reopen in order; stderr: {}",
+        run.stderr
     );
 }
