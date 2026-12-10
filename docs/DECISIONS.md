@@ -417,3 +417,15 @@ Date: 2026-12-10.
 Why: only to name `ureq::Error::{HostNotFound, BadUri}` inside `NetError::Transport` when mapping to `LoadError`, so
 the error page can say "DNS lookup failed" instead of a raw transport string. No new package: meow-net already uses it.
 Date: 2026-12-10.
+
+## D23: link clicks are queued by a `NavigationProvider` and loaded on the event loop (M4)
+
+Why: Blitz calls `NavigationProvider::navigate_to` from inside pointer-event dispatch (it already resolves the href against
+the document URL and scrolls `#fragment` links itself), where replacing the document would drop the document that is
+mid-dispatch. `meow_shell::interact::LinkNav` therefore only pushes the URL on a shared queue and wakes the loop
+(`BlitzShellProxy::wake_up`); `Shell::proxy_wake_up` drains it and runs `Navigator::enter` + `show`, the same path as the
+address bar, so history and the error page come free. blitz-shell's `Navigate` event is dropped by `BlitzApplication`, so a
+custom queue was the smaller route. The provider is installed with `set_navigation_provider` after `build_document`.
+Keys: arrows 40px, PageUp/PageDown/Space about 0.9 viewport, Home/End, taken after D20's keys and only with no
+Ctrl/Alt/Meta and no focused text field (`get_focussed_node_id` is the body or an anchor otherwise).
+Date: 2026-12-10.

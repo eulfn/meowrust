@@ -128,3 +128,7 @@
   caret movement, paste or selection, and the typed text lives only in the window title. The key paths are unit-tested
   but a real key press into the window is untested headless. | minor | M3 A2 | open
 - **Navigation loads on the UI thread.** A slow server freezes the window up to the 30 s fetch timeout. | minor | M3 A2 | open
+- **Links: `target=_blank` opens in the same window, form submits do nothing.** Blitz ignores `target`, so every link
+  navigates in place; a POST (or any form) reaching the navigation provider is logged to stderr and dropped until M5.
+  Keyboard scrolling yields only to a focused text field; wheel scrolling is blitz-shell's. A link click loads on the UI
+  thread like the address bar does. | minor | M4 | open
