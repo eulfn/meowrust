@@ -108,7 +108,7 @@ fn refuse(url: &str, why: String) -> NetError {
 
 /// The `Accept` for a sub-resource. A value the caller already put on the request is what it can do
 /// with the bytes — Blitz marks a stylesheet request with `text/css,*/*;q=0.1` — so it is forwarded
-/// rather than replaced; anything else is classified by the URL (D49).
+/// rather than replaced; anything else is classified by the URL (D52).
 fn request_accept<'a>(request: &'a Request, url: &'a str) -> &'a str {
     match request
         .headers
