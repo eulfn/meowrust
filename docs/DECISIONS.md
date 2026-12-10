@@ -2203,3 +2203,29 @@ form-owner index leaves, and the reason the click is no longer O(N × depth); th
 consider a label inside another label's subtree or a `for` that names a non-labelable element, which falls back to
 the label's own node; and the form ordering sort runs only when a `form=` control exists, since the subtree walk is
 already in tree order. Date: 2026-12-11.
+
+## D85: the compat survey runs twice — a release build for what a user sees, a debug build with the read-watch for what a page wanted
+
+Alternatives rejected: one release pass, as F011 ran it — a release binary is what a user runs, but the
+one diagnostic that turns a symptom into a name (D80's element read-watch) is compiled out of it, so the
+survey could only repeat the symptoms F011 already had; one debug pass — a debug binary's frame counts
+are not a user's, and F011's first rule was that the release build is the truth; a `--trace` flag on
+`scripts/compat_survey.sh` — it would have to pick a build profile per run and pass `MEOW_JS_TRACE_MISSING`
+through, and `MEOW_SHELL_BIN` already selects the binary and the environment is already inherited, so the
+flag would be a second way to say the same thing.
+
+Why: F013, the re-run of F011's 25 pages on the tree that carries its five fixes. The release pass shows
+what a user gets — 24 of 25 pages drawing both frames, 14 JavaScript errors left on 7 of them — and says
+nothing about *what* those 14 asked for. The debug pass with `MEOW_JS_TRACE_MISSING=1` named exactly one
+member, `HTMLElement.prepend`; without it the finding could not say more than F011 did.
+
+How: F013 quotes the release table as the result and the debug pass only for the names and the missing
+lines; the script is unchanged. Consequences: the debug pass's `js errors` column counts `meow-js: missing
+…` lines, so its counts are not comparable with the release run's and the finding says so; and the debug
+run is slower, so its wall times are not quoted at all.
+
+Not covered, and deliberately so: this task changed documentation only, so the six remaining failures in
+F013 are proposals, not fixes. The read-watch still wraps elements and `document` only
+(`crates/meow-js/src/prelude.js:274`) and reports only a property that is absent, so a missing global and
+a member present with the value `undefined` stay invisible — F013's second and third tasks each widen it.
+Date: 2026-12-11.
