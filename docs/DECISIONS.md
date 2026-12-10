@@ -2703,4 +2703,34 @@ the finding asked for; a restored tab that is still loading cannot be stopped wi
 stops the window's own navigation, a different mechanism); the crash rule compares two files' mtimes, so a
 report deleted before the next launch loses the signal, and a clock that jumps backwards can mis-order
 them; and the startup target still parses a `text/html` 4xx body exactly as before.
+## D97: page build is fuzzed, and Ctrl+F survives a document with no root element
+
+Why: nothing fed random or hostile input through page build — `bad_pages.rs` is a hand-written list — so a
+seeded generator over tokens was worth one commit of its own. It found the crash below, and it also found
+independently the two depth-guard holes the batch 6 review names T1 and T2, which D93 fixed; that work is
+D93's and this branch keeps its tests, not a second implementation.
+
+How: `crates/meow-shell/tests/fuzz_build.rs` — a deterministic xorshift64* PRNG (one seed, with
+`MEOW_FUZZ_SEED` and `MEOW_FUZZ_CASES` to widen a run) over token pools of markup, CSS and JS, plus a second
+test over decoded random bytes. Every case is parsed, scripted, styled, laid out, run through find, the tab
+label and the meta refresh, and dropped on the window's 256 MiB stack inside a 5 s bound; a failure names
+the seed, the case and the input. The crash: a document whose whole body is an XML processing instruction
+or a DOCTYPE builds no root element at all (five html5lib cases), and `find_matches` reached for the missing
+root with `root_element`, which unwraps — so Ctrl+F on such a page took the window down. It asks
+`try_root_element` now and searches nothing.
+
+Alternatives rejected: a fuzzing dependency (a PRNG and three token pools are a few dozen lines and need no
+finding); only extending `bad_pages.rs` (a hand-written list is exactly what missed the no-root document); a
+watchdog that kills a hung case (a blocked parse has no cancel, so the thread is left behind as
+`bad_pages.rs` does, and the failure names it); and keeping a second copy of the depth guard from this
+branch (D93's `measure` and node bound supersede it, and two guards would drift).
+
+Covered: `fuzz_build.rs` (80 cases per gate run; seeds 1 and 2 at 200 cases each were also clean by hand),
+and `find::tests::a_document_with_no_root_element_has_nothing_to_find` against the three no-root shapes the
+corpus has — which panics on `root_element`'s unwrap without the fix.
+
+Not covered: the token soup is broad but shallow — no long valid stylesheets or scripts — and one seed runs
+per gate run, so breadth is what a longer `MEOW_FUZZ_CASES` run gives, not the gate; a script that builds a
+deep DOM is still outside the depth guard (`KNOWN_ISSUES`); and the no-root shape was found through the
+html5lib corpus rather than by the generator, which only ever builds documents with a root.
 Date: 2026-12-11.
