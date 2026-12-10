@@ -204,7 +204,9 @@
   one call that the 2 s budget cannot cut. This also makes the node half of D32's DOM budget untestable end to end
   (creating 200 000 nodes needs either >2 s of JS-to-native calls or an `innerHTML` that parses for minutes), so it
   is unit-tested instead. A real bound needs a faster or parse-time-bounded parser in blitz-dom, or a refuse-by-estimate
-  check before parsing oversized markup. | major | J2 review, js-budgets Developer | open, blitz-dom's parser
+  check before parsing oversized markup. **Since D66:** one `innerHTML` input is capped at 16 KiB (about 2 300
+  minimal elements, 1-2 s in a debug build), so the minutes-long case is closed; `setText`/`setAttr` keep the 1 MiB cap and
+  the same budget still cannot interrupt a native call. | minor | J2 review, js-budgets Developer | mitigated, blitz-dom's parser
 - **A control that the markup marks `disabled` still takes focus**, so it stays in the Tab order (D61). Blitz stores
   `is_focussable` from `ElementData::flush_is_focussable`, which reads `disabled` through `attr_parsed::<bool>` — an
   empty attribute, which is what the parser writes for a bare `disabled`, does not parse as true. `tests/fixtures/focus.html`

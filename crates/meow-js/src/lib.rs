@@ -26,6 +26,10 @@ pub const PAGE_BUDGET: Duration = Duration::from_secs(5);
 /// input throws a `RangeError` before the copy: a native call runs outside the JS interrupt, so it
 /// could otherwise outrun the whole budget.
 pub const MAX_STRING_BYTES: usize = 1 << 20;
+/// Largest string one `setHtml` (`innerHTML`) call may hand to Blitz (S7). Blitz's parse is
+/// superlinear in the elements and a native call cannot be interrupted: `<i></i>` x n took 5.3 s at
+/// 28 KB and 22.9 s at 56 KB (debug), so this is far below [`MAX_STRING_BYTES`].
+pub const MAX_HTML_BYTES: usize = 16 << 10;
 /// Text bytes a document's scripts may hand to Blitz in total (J3); the 64 MiB JS heap does not cover
 /// the native memory Blitz copies page text into.
 pub const DOM_TEXT_BYTES: usize = 64 << 20;
@@ -116,13 +120,23 @@ impl DomBudget {
         self.text(ctx, n)
     }
 
-    /// Charge `n` nodes created by script; past [`DOM_NODES`] the document is over budget (J3).
+    /// Charge `n` nodes created by script; past [`DOM_NODES`] the document is over budget (J3). The
+    /// charge is recorded before the check (S8): `setHtml` charges nodes Blitz already added, so a
+    /// charge that goes over must keep the budget exhausted rather than be forgotten.
     fn nodes(&mut self, ctx: &Ctx<'_>, n: usize) -> rquickjs::Result<()> {
-        if self.nodes.saturating_add(n) > DOM_NODES {
+        self.nodes = self.nodes.saturating_add(n);
+        if self.nodes > DOM_NODES {
             return throw(ctx, "DOM budget exceeded");
         }
-        self.nodes += n;
         Ok(())
+    }
+
+    /// [`text`](Self::text) for `setHtml`'s input, capped at [`MAX_HTML_BYTES`] (S7).
+    fn html_text(&mut self, ctx: &Ctx<'_>, n: usize) -> rquickjs::Result<()> {
+        if n > MAX_HTML_BYTES {
+            return throw_range(ctx, "HTML is larger than 16 KiB");
+        }
+        self.text(ctx, n)
     }
 }
 
@@ -165,8 +179,12 @@ pub struct Js {
     /// The `fetch()`es the page has started that have not settled yet (M6).
     fetches: Rc<RefCell<Vec<InFlight>>>,
     t0: Instant,
-    /// Scripts and callbacks stop at `t0 + PAGE_BUDGET`, however often a budget is reset.
-    page_deadline: Instant,
+    /// Time spent inside JS so far (S6). The page budget is this, not time since load: an idle page
+    /// must keep working when the user clicks 5 s after it loaded.
+    spent: Cell<Duration>,
+    /// The end of the current Rust-to-JS call's share of what is left of [`PAGE_BUDGET`]: callbacks
+    /// inside one call never run past it, however often a budget is reset.
+    page_deadline: Rc<Cell<Instant>>,
 }
 
 /// One `fetch()` the page made: the id its promise is keyed by, and the channel its thread posts the
@@ -235,7 +253,7 @@ impl Js {
         let errors: Rc<RefCell<Vec<String>>> = Rc::default();
         let fetches: Rc<RefCell<Vec<InFlight>>> = Rc::default();
         let t0 = Instant::now();
-        let page_deadline = t0 + PAGE_BUDGET;
+        let page_deadline = Rc::new(Cell::new(t0 + PAGE_BUDGET));
         ctx.with(|ctx| {
             install(
                 &ctx,
@@ -244,7 +262,7 @@ impl Js {
                 errors.clone(),
                 fetches.clone(),
                 t0,
-                page_deadline,
+                page_deadline.clone(),
             )
         })
         .map_err(|e| e.to_string())?;
@@ -256,14 +274,24 @@ impl Js {
             errors,
             fetches,
             t0,
+            spent: Cell::new(Duration::ZERO),
             page_deadline,
         })
     }
 
-    /// A callback gets at most `SCRIPT_BUDGET`, but never past the page's total deadline.
-    fn reset_budget(&self) {
-        self.deadline
-            .set((Instant::now() + SCRIPT_BUDGET).min(self.page_deadline));
+    /// Start of a call into JS: it gets at most `SCRIPT_BUDGET`, and never more than what is left of
+    /// the page's [`PAGE_BUDGET`] of JS time. Returns the start, for [`charge`](Self::charge).
+    fn reset_budget(&self) -> Instant {
+        let now = Instant::now();
+        let left = PAGE_BUDGET.saturating_sub(self.spent.get());
+        self.page_deadline.set(now + left);
+        self.deadline.set((now + SCRIPT_BUDGET).min(now + left));
+        now
+    }
+
+    /// End of a call into JS: the time it took comes off the page budget.
+    fn charge(&self, start: Instant) {
+        self.spent.set(self.spent.get() + start.elapsed());
     }
 
     /// Run `f` with the page's document swapped into the engine's `Rc` (what the natives read), then swap it
@@ -291,7 +319,7 @@ impl Js {
         name: &str,
         args: impl for<'js> FnOnce(&Ctx<'js>) -> rquickjs::Result<rquickjs::Value<'js>>,
     ) -> Option<R> {
-        self.reset_budget();
+        let start = self.reset_budget();
         let timed_out = || Instant::now() > self.deadline.get();
         let r = self.ctx.with(|ctx| {
             let run = || -> rquickjs::Result<R> {
@@ -311,6 +339,7 @@ impl Js {
             }
             Ok(out)
         });
+        self.charge(start);
         match r {
             Ok(v) => Some(v),
             Err(e) => {
@@ -426,9 +455,9 @@ impl Js {
 
     /// Run one script, then its microtasks. The error is `meow-js: <label>:<line>: <message>`.
     pub fn eval(&self, label: &str, src: &str) -> Result<(), String> {
-        self.reset_budget();
+        let start = self.reset_budget();
         let timed_out = || Instant::now() > self.deadline.get();
-        self.ctx.with(|ctx| {
+        let r = self.ctx.with(|ctx| {
             let mut opts = rquickjs::context::EvalOptions::default();
             opts.strict = false;
             opts.filename = Some(label.to_owned());
@@ -443,7 +472,9 @@ impl Js {
                 return Err(describe(label, &msg, timed_out()));
             }
             Ok(())
-        })
+        });
+        self.charge(start);
+        r
     }
 }
 
@@ -554,7 +585,7 @@ fn install<'js>(
     errors: Rc<RefCell<Vec<String>>>,
     fetches: Rc<RefCell<Vec<InFlight>>>,
     t0: Instant,
-    page_deadline: Instant,
+    page_deadline: Rc<Cell<Instant>>,
 ) -> rquickjs::Result<()> {
     let n = Object::new(ctx.clone())?;
     let budget: Rc<RefCell<DomBudget>> = Rc::default();
@@ -656,7 +687,7 @@ fn install<'js>(
         Ok(())
     });
     native_write!("setHtml", |c, d, b, id: f64, s: String| {
-        b.capped_text(&c, s.len())?;
+        b.html_text(&c, s.len())?;
         let id = element(&c, d, id)?;
         let before = d.tree().len();
         d.mutate().set_inner_html(id, &s);
@@ -883,7 +914,7 @@ fn install<'js>(
     n.set(
         "budget",
         Function::new(ctx.clone(), move || {
-            budget_deadline.set((Instant::now() + SCRIPT_BUDGET).min(page_deadline))
+            budget_deadline.set((Instant::now() + SCRIPT_BUDGET).min(page_deadline.get()))
         })?,
     )?;
     n.set(
@@ -1189,6 +1220,15 @@ mod tests {
             assert!(b.nodes(&ctx, DOM_NODES).is_ok());
             assert!(b.nodes(&ctx, 1).is_err(), "nodes past the budget throw");
 
+            // S8: a charge that goes over (nodes `setHtml` already added) is recorded before the
+            // throw, so the budget stays exhausted instead of letting the next call do the same.
+            let mut b = DomBudget::default();
+            assert!(b.nodes(&ctx, DOM_NODES + 5).is_err());
+            assert!(
+                b.nodes(&ctx, 1).is_err(),
+                "an over-budget charge is not forgotten"
+            );
+
             let mut b = DomBudget::default();
             assert!(b.capped_text(&ctx, MAX_STRING_BYTES).is_ok());
             assert!(
@@ -1219,11 +1259,11 @@ mod tests {
     }
 
     #[test]
-    fn a_callback_budget_never_passes_the_page_deadline() {
-        let mut js = Js::new(PLACEHOLDER.with(|d| d.clone())).expect("engine");
-        js.page_deadline = std::time::Instant::now() - SCRIPT_BUDGET;
+    fn a_callback_budget_never_passes_what_is_left_of_the_page_budget() {
+        let js = Js::new(PLACEHOLDER.with(|d| d.clone())).expect("engine");
+        js.spent.set(PAGE_BUDGET);
         js.reset_budget();
-        assert_eq!(js.deadline.get(), js.page_deadline);
+        assert_eq!(js.deadline.get(), js.page_deadline.get());
         assert!(PAGE_BUDGET > SCRIPT_BUDGET);
     }
 }

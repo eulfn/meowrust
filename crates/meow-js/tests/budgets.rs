@@ -66,3 +66,16 @@ fn text_nodes_past_the_document_budget_throw() {
     );
     assert_eq!(caught(&doc), "t", "the DOM is untouched after the throw");
 }
+
+#[test]
+fn one_inner_html_call_is_capped_far_below_what_blitz_parses_slowly() {
+    // S7: `'<i></i>'.repeat(n)` took 5.3 s at 28 KB and 22.9 s at 56 KB in a debug build, and no
+    // interrupt can cut a native call, so the cap on one `innerHTML` input is 16 KiB, not 1 MiB.
+    let (doc, errs, took) = run(r#"<title>t</title><div id=d></div><script>
+          try { document.getElementById('d').innerHTML = '<i></i>'.repeat(5000); }
+          catch (e) { document.title = e.name; }
+        </script>"#);
+    assert!(took < Duration::from_secs(2), "took {took:?}");
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(caught(&doc), "RangeError");
+}
