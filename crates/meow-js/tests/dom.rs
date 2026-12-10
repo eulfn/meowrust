@@ -1,0 +1,144 @@
+//! Window-free: scripts run against a blitz-dom document and the DOM shows what they did.
+
+use std::time::{Duration, Instant};
+
+use blitz_dom::{BaseDocument, DocumentConfig, LocalName};
+use blitz_html::HtmlDocument;
+
+// The shell's `build_document` sets the same parser provider; without it `innerHTML` does nothing.
+fn config() -> DocumentConfig {
+    DocumentConfig {
+        html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+        ..DocumentConfig::default()
+    }
+}
+
+fn run(html: &str) -> (BaseDocument, Vec<String>) {
+    let mut doc = HtmlDocument::from_html(html, config()).into_inner();
+    let errs = meow_js::run_document_scripts(&mut doc, None);
+    (doc, errs)
+}
+
+fn text(doc: &BaseDocument, id: &str) -> String {
+    let n = doc.get_element_by_id(id).expect("element");
+    doc.get_node(n).unwrap().text_content()
+}
+
+#[test]
+fn script_edits_the_dom() {
+    let (doc, errs) = run(r#"<title>old</title><h1 id=h>hello</h1><div id=box></div>
+        <script>
+          var h = document.getElementById('h');
+          h.textContent = 'changed';
+          h.setAttribute('class', 'big');
+          var s = document.createElement('span');
+          s.textContent = 'kid';
+          s.style.backgroundColor = 'red';
+          document.getElementById('box').appendChild(s);
+          document.title = 'new title';
+          document.querySelector('#box').setAttribute('data-x', h.getAttribute('class'));
+          console.log('hi', 1);
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "h"), "changed");
+    assert_eq!(text(&doc, "box"), "kid");
+    let b = doc.get_node(doc.get_element_by_id("box").unwrap()).unwrap();
+    assert_eq!(b.attr(LocalName::from("data-x")), Some("big"));
+    let span = doc.get_node(b.children[0]).unwrap();
+    assert!(span.element_data().unwrap().style_attribute.is_some());
+    assert_eq!(doc.find_title_node().unwrap().text_content(), "new title");
+}
+
+#[test]
+fn inner_html_remove_child_and_microtasks() {
+    let (doc, errs) = run(r#"<div id=a><p id=p>x</p></div><div id=b></div>
+        <script>
+          var a = document.getElementById('a');
+          a.removeChild(document.getElementById('p'));
+          document.getElementById('b').innerHTML = '<b id=n>bold</b>';
+          Promise.resolve().then(function () { document.body.setAttribute('data-done', 'yes'); });
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "a"), "");
+    assert_eq!(text(&doc, "n"), "bold");
+    let body = doc.query_selector("body").unwrap().unwrap();
+    let body = doc.get_node(body).unwrap();
+    assert_eq!(body.attr(LocalName::from("data-done")), Some("yes"));
+}
+
+#[test]
+fn exception_is_caught_and_later_scripts_still_run() {
+    let (doc, errs) = run(r#"<p id=p>a</p>
+        <script>
+          var x = 1;
+          throw new Error('boom');
+        </script>
+        <script>document.getElementById('p').textContent = 'ran';</script>"#);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(errs[0].starts_with("meow-js: inline #1:3: "), "{errs:?}");
+    assert!(errs[0].contains("boom"));
+    assert_eq!(text(&doc, "p"), "ran");
+}
+
+#[test]
+fn infinite_loop_is_interrupted() {
+    let t = Instant::now();
+    let (doc, errs) = run("<p id=p>a</p><script>while(true){}</script>\
+        <script>document.getElementById('p').textContent='after';</script>");
+    assert!(
+        t.elapsed() < Duration::from_secs(10),
+        "took {:?}",
+        t.elapsed()
+    );
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(errs[0].contains("budget"), "{errs:?}");
+    assert_eq!(text(&doc, "p"), "after");
+}
+
+#[test]
+fn memory_bomb_hits_the_limit() {
+    let (_, errs) =
+        run("<script>var a = []; for (;;) a.push('x'.repeat(1 << 20) + a.length);</script>");
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(
+        errs[0].contains("memory") || errs[0].contains("budget"),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn stale_handle_throws() {
+    let (doc, errs) = run(r#"<div id=a></div><title>t</title>
+        <script>
+          var a = document.getElementById('a');
+          var s = document.createElement('span');
+          a.appendChild(s);
+          a.textContent = 'dropped the span';
+          try { s.textContent; document.title = 'no throw'; } catch (e) { document.title = 'caught'; }
+          s.setAttribute('x', 'y');
+        </script>"#);
+    assert_eq!(doc.find_title_node().unwrap().text_content(), "caught");
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(errs[0].contains("stale"), "{errs:?}");
+}
+
+#[test]
+fn src_script_runs_in_order_and_missing_src_is_an_error() {
+    let dir = std::env::temp_dir().join(format!("meow-js-src-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.js"), "window.v = 'from-file';").unwrap();
+    let base = url::Url::from_directory_path(&dir)
+        .unwrap()
+        .join("page.html")
+        .unwrap();
+    let mut doc = HtmlDocument::from_html(
+        r#"<p id=p></p><script src="a.js"></script><script>document.getElementById('p').textContent = v;</script><script src="nope.js"></script>"#,
+        DocumentConfig::default(),
+    )
+    .into_inner();
+    let errs = meow_js::run_document_scripts(&mut doc, Some(base.as_str()));
+    assert_eq!(text(&doc, "p"), "from-file");
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(errs[0].starts_with("meow-js: nope.js:0:"), "{errs:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}

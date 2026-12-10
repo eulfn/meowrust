@@ -448,3 +448,26 @@ key is ours. GET forms: blitz-dom builds `action?name=value` and calls the `Navi
 link. Gaps: tab navigators share the one `LinkNav` queue (only the active document gets events, so a click is always
 the active tab's); background tabs load synchronously; no visible tab strip.
 Date: 2026-12-10.
+
+## D25: meow-js — rquickjs host, a thin DOM over blitz-dom node ids (M6)
+
+Why: D13 chose rquickjs 0.15.0 (pinned `=0.15.0`, default features: bundled QuickJS built by the C toolchain, one
+`Cargo.lock` addition of 4 packages). `meow_js::run_document_scripts(&mut BaseDocument, base)` is the whole entry point and
+`meow-shell::build_document` is its only caller, after parse and before the document is returned, so every navigation and
+tab gets a fresh Runtime+Context that is dropped when the scripts have run (timers and events will keep a `Js` alive instead).
+Binding design: Rust exposes about 15 plain functions taking and returning blitz `NodeId`s (as `f64` of `NodeId::as_u64`,
+exact below 2^53) and `src/prelude.js` builds `document`, `Element`, `console` on top; wrappers are cached per id so handles
+compare `===`. `NodeId` is versioned, so a dropped node never resolves and every native call on it throws
+`stale or invalid node handle` as a JS exception (no panic path: ids are checked with `get_node` before any indexing).
+Reads use `BaseDocument` (`get_element_by_id`, `query_selector[_all]`, `text_content`, `attr`); writes use `DocumentMutator`
+(`set_attribute`, `set_style_property`, `append_children`, `remove_node`, `remove_and_drop_all_children`, `set_inner_html`),
+which flushes and requests a redraw on drop. `innerHTML` needs `html_parser_provider = blitz_html::HtmlProvider`, which
+`build_document` now sets (the default is a dummy). The bindings need the document for the engine's life, and a `&mut`
+cannot be `'static`, so the document is moved into an `Rc<RefCell<_>>` for the run and swapped back, leaving a placeholder
+`BaseDocument::new` only while scripts run (skipped when the page has no runnable script).
+Limits: `Runtime::set_memory_limit` 64 MiB; an interrupt handler with a 2 s wall-clock budget per script plus its
+microtasks (`Ctx::drain_jobs`), so `while(true){}` is an error and the next script still runs; scripts evaluate as sloppy
+global code, not modules; type must be empty, `text/javascript` or `application/javascript`; `<script src>` goes through
+`meow_net::fetch` (same body cap), or `read_file` only when the page itself is `file://`. Every failure is logged as
+`meow-js: <file or inline #n>:<line>: <message>` on stderr and returned to the caller, `console.*` as `meow-js console: <level>: ...`.
+Gaps are in KNOWN_ISSUES. Date: 2026-12-10.

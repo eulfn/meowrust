@@ -35,18 +35,24 @@ pub fn build_document(
     shell: Option<Arc<dyn ShellProvider>>,
 ) -> HtmlDocument {
     let base = base_url(target);
-    HtmlDocument::from_html(
+    let mut doc = HtmlDocument::from_html(
         html,
         DocumentConfig {
             // file:// sub-resources are served only when the document itself is a local file.
             net_provider: Some(Arc::new(MeowNetProvider::new_for(
                 base.as_deref().unwrap_or_default(),
             ))),
-            base_url: base,
+            base_url: base.clone(),
             shell_provider: shell,
+            // Without it `innerHTML = ...` parses nothing.
+            html_parser_provider: Some(Arc::new(blitz_html::HtmlProvider)),
             ..DocumentConfig::default()
         },
-    )
+    );
+    // M6/D25: the one place JavaScript runs: after parse, before the first paint, fresh per document
+    // (every navigation and tab builds its document here). Errors are logged by meow-js, the page shows.
+    meow_js::run_document_scripts(&mut doc, base.as_deref());
+    doc
 }
 
 /// Redraw requests for resources requested while the document is parsed, which is before any

@@ -1,0 +1,13 @@
+[package]
+name = "meow-js"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+rquickjs.workspace = true
+blitz-dom.workspace = true
+meow-net = { path = "../meow-net" }
+url.workspace = true
+
+[dev-dependencies]
+blitz-html.workspace = true

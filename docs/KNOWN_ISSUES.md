@@ -139,3 +139,12 @@
   tab strip (title only), background tabs load on the UI thread, and a closed tab's document is simply dropped. The
   Ctrl/middle-click and tab swap paths run only in a real window and are not covered headless. | minor | M5 lane A |
   open
+- JavaScript (M6 part 1, D25) gaps: no timers (`setTimeout`), no events (`addEventListener`, `onclick`), no `fetch`/XHR,
+  no `localStorage`, no modules or `async`/`defer` ordering (every classic script is run in document order); the DOM is
+  `getElementById`, `querySelector(All)` (document only), `createElement`, `title`, `body`, and on elements `tagName`,
+  `textContent`, `innerHTML` (set only), `get/setAttribute`, `appendChild`, `removeChild`, `style.<prop> =` (set only);
+  no `firstChild`/`parentNode`/`children`/`insertBefore`/`classList`/`id`/`className` properties, `createTextNode`, or
+  `element.querySelector`. Scripts added by script are not run. `document.title = x` is ignored when the page has no
+  `<title>`. A page with scripts costs one throwaway `BaseDocument::new` (system font scan) per load. A script that
+  never returns is cut at 2 s per script, but the UI thread is blocked until then (scripts run synchronously in
+  `build_document`). | minor | M6 part 1 | open
