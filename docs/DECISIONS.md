@@ -733,7 +733,7 @@ and `xdg-mime default` registers it. No x86_64-only claim beyond the name: the b
 building host produced.
 Date: 2026-12-10.
 
-## D39: Ctrl+= / Ctrl+- / Ctrl+0 zoom the page, and the zoom belongs to the tab
+## D41: Ctrl+= / Ctrl+- / Ctrl+0 zoom the page, and the zoom belongs to the tab
 
 Why: the window had no way to make a page bigger or smaller. blitz-shell has its own Ctrl+= shortcut, but
 it zooms the document currently in the window, so with tabs the zoom would follow a tab switch instead of
@@ -752,7 +752,7 @@ covered: the `main.rs` event wiring, and the numpad `+`/`-` keys, which are not 
 `Equal`/`Minus` zoom, the set blitz-shell handles).
 Date: 2026-12-10.
 
-## D39: typed text that is not a URL is a web search (DuckDuckGo's HTML page)
+## D42: typed text that is not a URL is a web search (DuckDuckGo's HTML page)
 
 Why: the address bar returned `BadUrl` for anything it could not make a host of (`rust lang`, `hello`), made `https://mailto:a@b.com/`
 of `mailto:a@b.com`, and had no `about:blank`. `meow_nav::parse_entry` now decides in this order: explicit `http(s)://` and `file://`
@@ -768,4 +768,24 @@ What it costs: typing text to a search engine sends that text to DuckDuckGo (not
 a constant, not a setting. The old test that expected `a b c` to be a `BadUrl` was changed on purpose: that input is a search now.
 Table-driven tests: `meow-nav/tests/history.rs` (`entry_table`, `entry_rejections`, `an_existing_path_beats_a_search`) and
 `meow-shell/tests/navigation.rs` (`about_blank_...`).
+## D40: an in-memory HTTP cache, 64 MiB, least recently used, for GETs on the shared agent
+
+Why: every navigation and every sub-resource re-downloaded what a server had said was reusable (a site's stylesheet on every
+page). `meow-net/src/cache.rs` stores `200` GET responses for one browser run, nothing on disk. Freshness is `Cache-Control:
+max-age`, else `Expires` minus `Date` (an unparseable `Expires` is already stale); `no-store` is never stored; `no-cache` is stored
+and always revalidated; a stale entry with an `ETag` or `Last-Modified` is revalidated with `If-None-Match` / `If-Modified-Since`
+and a `304` serves the stored body again (headers on the `304` replace the stored ones; `no-store` on it drops the entry); a
+response with no lifetime and no validator, or with `Vary` other than `Accept-Encoding`, or over 16 MiB, is not stored; an error
+status drops the stored copy; a POST to a URL drops its copies. The total is 64 MiB of body (plus small per-entry overhead), and
+past it the least recently used entries are evicted.
+Cookies: the key is the URL plus whether the request used the cookie jar (D30), so a response fetched cookie-less for a third-party
+embed is never handed to a first-party request, or the other way round. Cached bodies are still held to the caller's size limit.
+It applies to `load`, `fetch`, `fetch_for` and the sub-resource provider; `post` and the test agents with their own timeouts
+bypass it. A conditional request turns off ureq's "4xx/5xx is an error" for that one request, and `send` still turns every
+non-2xx status except the awaited `304` into `NetError::Status`.
+Not done (marked `shortcut:` in `cache.rs`): heuristic freshness from `Last-Modified`, `stale-while-revalidate`/`stale-if-error`,
+`s-maxage`, `Pragma`, a copy per `Vary` variant, persistence, and a linear scan for the LRU victim. The shell's page navigations
+(`nav.rs` `load_http`) build `MeowNetProvider::new()`, which has no document and so counts as third-party: they use neither the
+cookie jar nor the first-party cache partition, only a cookie-less one. Giving them a document-aware provider fixes both.
+Tests: unit tests of dates, lifetimes, revalidation and LRU order in `cache.rs`; loopback tests in `tests/http_cache.rs`.
 Date: 2026-12-10.
