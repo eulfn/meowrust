@@ -302,7 +302,8 @@ fn push_start<'a>(open: &mut Open<'a>, name: &'a [u8]) {
         &["li"]
     } else if named(&["dt", "dd"], name) {
         &["dt", "dd"]
-    } else if named(&["option", "optgroup"], name) {
+    } else if open.foreign == 0 && named(&["option", "optgroup"], name) {
+        // V1: in svg/math these are foreign elements and nest.
         &["option"]
     } else {
         &[]
@@ -310,7 +311,12 @@ fn push_start<'a>(open: &mut Open<'a>, name: &'a [u8]) {
     if open.top_is(family) {
         open.pop();
     }
-    if named(&["optgroup"], name) && open.top_is(&["optgroup"]) {
+    // V1: the parser closes an open optgroup only while a select is in scope; elsewhere they nest.
+    if open.foreign == 0
+        && named(&["optgroup"], name)
+        && open.top_is(&["optgroup"])
+        && open.last_index(b"select").is_some()
+    {
         open.pop();
     }
     if open.tables.is_empty() {
