@@ -1,4 +1,4 @@
-//! What we send on the wire, per request kind (D49): `User-Agent` names this build,
+//! What we send on the wire, per request kind (D52): `User-Agent` names this build,
 //! `Accept` says what the caller can do with the bytes, `Accept-Language` names the one language we
 //! have, and `Accept-Encoding` advertises only what this build can decode. Loopback only, no network.
 

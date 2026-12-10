@@ -31,7 +31,7 @@ pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 // the build rather than only a test.
 const _: () = assert!(MAX_BODY_BYTES >= 16 << 20 && MAX_BODY_BYTES <= 64 << 20);
 
-/// What every request says this build is (D49): a browser-shaped prefix, so a server that varies
+/// What every request says this build is (D52): a browser-shaped prefix, so a server that varies
 /// on `User-Agent` hands us the normal page, then our own name and version, so a server log says which
 /// build asked. Set on the agent, which also puts it on a proxy `CONNECT` where a per-request header
 /// cannot reach.
@@ -44,7 +44,7 @@ const USER_AGENT: &str = concat!(
 /// then has a value to vary on instead of a guess.
 const ACCEPT_LANGUAGE: &str = "en";
 
-/// What a request is for, which decides its `Accept` (D49). Nothing on the wire names a
+/// What a request is for, which decides its `Accept` (D52). Nothing on the wire names a
 /// destination, so the call site states the kind it is making.
 #[derive(Clone, Copy)]
 pub(crate) enum Accept {

@@ -989,6 +989,39 @@ U+FFFF/U+000C/comment replacements in xmlViolation.test — a mode html5ever's t
 behaves like the tree suite's: a listed case that passes, or an unlisted case that fails, fails the check, so the
 count can only go up deliberately.
 
+## D52: every request says what this build is and what it can use
+
+Alternatives rejected: keeping ureq's default `User-Agent` (`ureq/<version>`), a per-request
+`user-agent` header instead of the agent setting, and spelling `Accept-Encoding` out by hand.
+
+Why: a server that sniffs for a browser — or merely for something that is not a script — serves a
+degraded page or a 403 to a bare `ureq/3.6.0`, and a log line naming ureq cannot tell two builds of
+this browser apart. `Accept` is the same story from the other side: a document, an image and a
+stylesheet want different bytes, and a server that content-negotiates picks on it. Asking for a
+language the UI does not have, or for an encoding we cannot decode, is worse than asking for nothing.
+`Accept-Encoding` is left to ureq, which builds the value from its own compiled features (`gzip`;
+the `brotli` feature is off) and decodes exactly what it advertises, so hard-coding the value would
+be one more thing to forget if the feature set changes; the test pins the invariant instead.
+
+How: `USER_AGENT` is `Mozilla/5.0 (X11; Linux x86_64) meowrust/<CARGO_PKG_VERSION>`, set in
+`build_agent`, so the shared agent and the per-site third-party agent (D30) both carry it, and ureq
+also sends it on a proxy `CONNECT`, where a per-request header cannot reach. `accept` and
+`accept-language: en` are set per request in `send` through one generic helper, which also carries a
+page's own `fetch()` headers (D47) after ours, so a name the caller repeats is sent as it gave it. A document (`load`, `fetch`, `fetch_with_timeout`, `fetch_with_limit`, `post`)
+asks for `text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8`. A sub-resource keeps the
+`Accept` its caller already set — blitz-dom's `stylesheet_request` marks stylesheets with
+`text/css,*/*;q=0.1`, and that value says what the caller will do with the bytes — and otherwise
+takes one from its URL: image extensions get `image/*,*/*;q=0.8`, `.css` gets `text/css,*/*;q=0.8`,
+anything else `*/*`. Blitz's `Request` has no destination field (blitz-traits 0.3.0-beta.7,
+`src/net.rs`), so the extension is the only signal a `NetProvider` gets; revisit if Blitz grows a
+destination. Tests: `crates/meow-net/tests/headers.rs` runs seven kinds against a loopback server that
+keeps each request head (document, form post, image, stylesheet with and without the caller's
+`Accept`, a script, and a cache revalidation) and asserts the `User-Agent`, `Accept-Language` and `Accept`
+on the wire,
+plus that every `Accept-Encoding` token offered is one ureq decodes, and that the conditional request the
+HTTP cache (D40) makes when it revalidates a stored copy carries the same headers — the cache path builds
+its request through the same `with_headers` call, so a cache hit sends nothing and a revalidation
+sends what any other request does.
 Date: 2026-12-10.
 
 ## D49: text selection is blitz-dom's, the clipboard is winit's, and only select-all is ours
@@ -1070,46 +1103,6 @@ Limits: no bookmark management from the page, and no ordering but append order (
 target no longer being a usage error; both are the Orchestrator's files.
 Date: 2026-12-10.
 
-
-## D52: every request says what this build is and what it can use
-
-Alternatives rejected: keeping ureq's default `User-Agent` (`ureq/<version>`), a per-request
-`user-agent` header instead of the agent setting, and spelling `Accept-Encoding` out by hand.
-
-Why: a server that sniffs for a browser — or merely for something that is not a script — serves a
-degraded page or a 403 to a bare `ureq/3.6.0`, and a log line naming ureq cannot tell two builds of
-this browser apart. `Accept` is the same story from the other side: a document, an image and a
-stylesheet want different bytes, and a server that content-negotiates picks on it. Asking for a
-language the UI does not have, or for an encoding we cannot decode, is worse than asking for nothing.
-`Accept-Encoding` is left to ureq, which builds the value from its own compiled features (`gzip`;
-the `brotli` feature is off) and decodes exactly what it advertises, so hard-coding the value would
-be one more thing to forget if the feature set changes; the test pins the invariant instead.
-
-How: `USER_AGENT` is `Mozilla/5.0 (X11; Linux x86_64) meowrust/<CARGO_PKG_VERSION>`, set in
-`build_agent`, so the shared agent and the per-site third-party agent (D30) both carry it, and ureq
-also sends it on a proxy `CONNECT`, where a per-request header cannot reach. `accept` and
-`accept-language: en` are set per request in `send` through one generic helper, so the GET and POST
-paths cannot drift. A document (`load`, `fetch`, `fetch_with_timeout`, `fetch_with_limit`, `post`)
-asks for `text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8`. A sub-resource keeps the
-`Accept` its caller already set — blitz-dom's `stylesheet_request` marks stylesheets with
-`text/css,*/*;q=0.1`, and that value says what the caller will do with the bytes — and otherwise
-takes one from its URL: image extensions get `image/*,*/*;q=0.8`, `.css` gets `text/css,*/*;q=0.8`,
-anything else `*/*`. Blitz's `Request` has no destination field (blitz-traits 0.3.0-beta.7,
-`src/net.rs`), so the extension is the only signal a `NetProvider` gets; revisit if Blitz grows a
-destination. Tests: `crates/meow-net/tests/headers.rs` runs seven kinds against a loopback server that
-keeps each request head (document, form post, image, stylesheet with and without the caller's
-`Accept`, a script, and a cache revalidation) and asserts the `User-Agent`, `Accept-Language` and `Accept`
-on the wire,
-plus that every `Accept-Encoding` token offered is one ureq decodes, and that the conditional request the
-HTTP cache (D40) makes when it revalidates a stored copy carries the same headers — the cache path builds
-its request through the same `with_common_headers` call, so a cache hit sends nothing and a revalidation
-sends what any other request does.
-Merged, not written fresh: `send` here is the shape D47 gave it (`Shape` for the method and the
-caller's own headers, `Raw` for the whole response), so the per-request `Accept` and the shared
-`with_common_headers` now sit on top of that — a page's own `accept` header wins over ours and is
-sent once (`fetch_page` hands it to `send` as the request's `Accept` and keeps it out of the
-per-request headers), and the GET and POST paths both go through the one helper.
-Date: 2026-12-10.
 ## D53: page title cleaning and meta refresh live in meow-nav as pure functions
 `meow_nav::display_title(raw, url)` collapses whitespace and control characters, trims, cuts at 80 characters with `…`,
 and falls back to the URL's host (else the URL). `meow_nav::parse_refresh(content, base)` reads `N; url=...`: `N` whole
