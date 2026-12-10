@@ -17,6 +17,9 @@ use std::sync::Arc;
 use blitz_dom::{DocumentConfig, LocalName, Namespace, Node, NodeData, QualName, ns};
 use blitz_html::{HtmlDocument, HtmlProvider};
 
+/// The html5lib tokenizer suite, run through html5ever's own `Tokenizer` (D51).
+pub mod tokenizer;
+
 /// Override the vendored WPT tree-construction directory (R19: no network, local files only).
 pub const ENV_DIR: &str = "MEOW_HTML5LIB_DIR";
 /// Default location of the sparse WPT clone pinned at `0f9391c` in `ref/` (gitignored).

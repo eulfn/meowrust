@@ -1,0 +1,45 @@
+# html5lib tokenizer cases the token comparison cannot pass today, one `id|reason` per line.
+#
+# Regenerate with `cargo run -q -p meow-conformance -- --tokenizer-baseline` after a change that makes
+# more cases pass, and read the diff before committing it: the check fails on a case listed here that
+# passes now (delete its line) and on one that fails without being listed. Only the id is read back.
+#
+# The 31 below are three groups, all about a mode html5ever does not have (D51):
+#   * `<?...>` in test2/test3 (28 cases): the corpus's xml-violation expectation, a
+#     ProcessingInstruction token (or no token at all); html5ever's tokenizer emits a bogus comment.
+#   * xmlViolation.test#1-3: the xml-violation replacements (U+FFFF/U+000C) and comment handling.
+# A case that starts passing is the signal to delete its line, never to keep it.
+#
+# The suite also counts the cases: 6824 across the 14 `.test` files at html5lib-tests c5495c5. A
+# different count is a failing regression, so a corpus update is a deliberate edit here too.
+test2.test#32|"<?namespace>": token 1: want ProcessingInstruction "namespace" "", got Comment "?namespace"
+test2.test#33|"<?foo bar?>": token 1: want ProcessingInstruction "foo" "bar", got Comment "?foo bar?"
+test2.test#34|"<?foo bar??>": token 1: want ProcessingInstruction "foo" "bar?", got Comment "?foo bar??"
+test3.test#1159|"<?": token count: want 0, got 1
+test3.test#1160|"<?a": token count: want 0, got 1
+test3.test#1161|"<?b": token count: want 0, got 1
+test3.test#1162|"<?y": token count: want 0, got 1
+test3.test#1163|"<?z": token count: want 0, got 1
+test3.test#1164|"<?A": token count: want 0, got 1
+test3.test#1165|"<?B": token count: want 0, got 1
+test3.test#1166|"<?Y": token count: want 0, got 1
+test3.test#1167|"<?Z": token count: want 0, got 1
+test3.test#1168|"<?a a": token count: want 0, got 1
+test3.test#1169|"<?b b": token count: want 0, got 1
+test3.test#1170|"<?y y": token count: want 0, got 1
+test3.test#1171|"<?z z": token count: want 0, got 1
+test3.test#1172|"<?A A": token count: want 0, got 1
+test3.test#1173|"<?B B": token count: want 0, got 1
+test3.test#1174|"<?Y Y": token count: want 0, got 1
+test3.test#1175|"<?Z Z?": token count: want 0, got 1
+test3.test#1176|"<?a a": token count: want 0, got 1
+test3.test#1177|"<?b b": token count: want 0, got 1
+test3.test#1178|"<?y y": token count: want 0, got 1
+test3.test#1179|"<?z z": token count: want 0, got 1
+test3.test#1180|"<?A A": token count: want 0, got 1
+test3.test#1181|"<?B B": token count: want 0, got 1
+test3.test#1182|"<?Y Y": token count: want 0, got 1
+test3.test#1183|"<?Z Z": token count: want 0, got 1
+xmlViolation.test#1|"a\u{ffff}b": token 1: want Character "a�b", got Character "a\u{ffff}b"
+xmlViolation.test#2|"a\u{c}b": token 1: want Character "a b", got Character "a\u{c}b"
+xmlViolation.test#3|"<!-- foo -- bar -->": token 1: want Comment " foo - - bar ", got Comment " foo -- bar "

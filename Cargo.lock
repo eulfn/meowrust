@@ -1717,6 +1717,7 @@ version = "0.1.0"
 dependencies = [
  "blitz-dom",
  "blitz-html",
+ "html5ever",
 ]
 
 [[package]]
