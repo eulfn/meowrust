@@ -155,9 +155,11 @@ viewport, on the reviewer's i5-4300U, ~2.7x slower than F007's machine):
   follows the same shape: 1.35-1.41 s first resolve, 1.3-1.4 s of it `pconstruct`, 5 ms resize — so
   *interaction* after load is cheap and M4/M5 are not at risk; *first load of every page* is.
 - Eight `gdb` stack samples put 7 in fontconfig's `FcFontMatch`, called from `fontique`'s
-  `fallback_families`/`set_fallbacks` inside `parley::shape_text` — font-fallback matching runs per text
-  segment, and it likely scales with the number of installed fonts (1327 on the reviewer's machine;
-  `fc-list` reports 728 here).
+  `fallback_families`/`set_fallbacks` inside `parley::shape_text` — font-fallback matching runs per **shaped
+  block** (one inline-layout construction), not per text segment or per text node: T30 counted 1,910 `FcFontMatch`
+  calls for `medium.html`, exactly one per block with text (F009), and deleting the fixture's `lang="en"` — which
+  makes fontique's fallback cache usable again — drops the first resolve from 513 ms to ~36 ms. The *cost* of each
+  call scales with installed fonts (T30: the same 1,910 calls cost ~486 ms at 728 fonts and ~30 ms at 22).
 
 Two factual errors in the earlier wording, both corrected here: `large.html` does not have "~21k boxes" —
 it has **33,902 elements plus 19,370 non-blank text nodes** (Python's `html.parser`, per the review); and at

@@ -94,3 +94,15 @@
   output is noisier than the contract needs; suppressing winit's own stderr logging would mean a second hook on
   its `log`/`eprintln` path, which is not worth the coupling unless a caller parses our stderr. | minor |
   Orchestrator (T35 verification) | open, recorded
+- **First load pays one fontconfig `FcFontMatch` per shaped block, and fontique 0.14.0 cannot cache it**: for a
+  document that carries a `lang` attribute, `canonical_locale` (`fontique/src/fallback.rs:200-288`) lists only
+  Arab/Beng/Deva/Ethi/Hani/Hebr/Tibt, so `FallbackMap::set_or_append` refuses the Latin+locale key, the
+  single-slot `FallbackCache` (`collection/mod.rs:650`) stays pointed at the appended Han families, and every
+  inline-layout construction re-queries the system. Measured (F009, T30): `medium.html` makes 1,910 calls and
+  spends 500 of its 513 ms first resolve there; `large.html` 19,370 calls / 5.1 s; deleting the fixture's
+  `lang="en"` drops the count to 2 and the first resolve to ~36 ms. Cost per call scales with installed fonts
+  (~0.26 ms at 728, ~0.016 ms at 22). A shared/pre-built `FontContext` via `DocumentConfig.font_ctx` was tried and
+  changes nothing, and no `meow-shell`-side fix exists. Upstream fix wanted: (i) key the fallback map on
+  script+locale generally rather than only the listed scripts, and (ii) keep `Query::set_fallbacks` from leaving
+  the one-slot cache pointing at the Han fallback. | major | T30 Developer (F009), Orchestrator re-run | open,
+  upstream: this is M8's lever

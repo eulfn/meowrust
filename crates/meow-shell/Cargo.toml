@@ -7,6 +7,12 @@ edition.workspace = true
 name = "meow-shell"
 path = "src/main.rs"
 
+[features]
+# Per-phase resolve timings (style / text / layout) for the R33 probe and the T24 bench. Off by
+# default so the shipped `meow-shell` binary is unchanged (blitz-dom's `log-phase-times` also enables
+# the `debug_timer/enable` feature, which prints a line per resolve).
+phase-times = ["blitz-dom/log-phase-times"]
+
 [dependencies]
 meow-net = { path = "../meow-net" }
 blitz-dom.workspace = true

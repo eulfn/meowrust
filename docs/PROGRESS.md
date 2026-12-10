@@ -52,7 +52,7 @@ box count with every `<table>`/`<th>`/`<td>` replaced by a `<div>` (`variants/di
 `large.html`, so table layout is not the culprit either. **The further claim made here at the time — that "per-box
 cost" is the cause — is wrong** and is superseded by the M1 review's phase breakdown (issue #5, finding 2;
 docs/ARCHITECTURE.md, "The `large.html` layout cost"): ~99% of a first resolve is Parley inline-text construction
-(`pconstruct`, font-fallback matching against fontconfig per text segment), with style at 53-55 ms and box layout
+(`pconstruct`, font-fallback matching against fontconfig — one call per shaped block, F009), with style at 53-55 ms and box layout
 at 127-156 ms on the reviewer's machine. These are shape numbers, not judged numbers: R10 keeps wall time out of
 the gate.
 
@@ -78,6 +78,56 @@ R30(b), the human desktop step, was done by the ORCH orchestrator on the real se
 heading, the entry headings, paragraphs and tables — and `--frames 2` exited 0. Screenshot:
 `/home/eulfen/orch/screens/20261210-m2-first-window.png`. (Recorded as reported by ORCH; this shell has no
 interactive session, so the step is the human's and was not re-run here.)
+
+## M2 first-load measurement (T30, 2026-12-10)
+Where `medium.html`'s first resolve goes, phase by phase (R33). The probe is the committed example
+`crates/meow-shell/examples/phase_times.rs`, which drives the window's own calls — `meow-net::load` -> `decode` ->
+`blitz_html::HtmlDocument::from_html` -> `resolve_at_time_origin` — with D18's feature set. The per-phase split
+(`style`, `pconstruct` = Parley inline-text construction, `layout`) is blitz-dom's own `log-phase-times` feature,
+switched on through a new **opt-in** `phase-times` feature on `meow-shell` (off by default, so the shipped binary
+is unchanged; `phase-times = ["blitz-dom/log-phase-times"]` in `crates/meow-shell/Cargo.toml`):
+
+    cargo run -p meow-shell --release --example phase_times --features phase-times -- bench/pages/medium.html
+
+Minimum of 3 runs each; the quoted phases are blitz-dom's own `Resolve(1): <total> (style: … pconstruct: …
+layout: …)` line for the first resolve.
+
+| page | parse (ms) | first resolve (ms) | style (ms) | **pconstruct, text (ms)** | layout (ms) | 2nd resolve (ms) | resize relayout (ms) |
+|---|---|---|---|---|---|---|---|
+| `bench/pages/medium.html` | 23.5 | 513.0 | 2.9 | **500** (97.4 %) | 8.0 | 0.32 | 2.50 |
+| `bench/pages/large.html` | 64.5 | 5,215.5 | 29 | **5,100** (97.8 %) | 86 | 6.17 | 30.48 |
+| `bench/pages/small.html` | 18.6 | 4.17 | 0.24 | **3.8** (91 %) | 0.09 | 0.01 | 0.05 |
+
+**The dominant phase is text construction** — 97.4 % of `medium.html`'s first resolve, 97.8 % of `large.html`'s.
+This laptop reproduces the M1 review's shape (their 1.35-1.41 s / ~14.0 s on an i5-4300U is about 2.7x these
+numbers), and confirms that `pconstruct` — not style, not box layout — is the first-load cost. Interaction stays
+cheap: a second resolve with nothing changed is 0.3 ms on `medium.html`, a resize relayout 2.5 ms.
+
+**Why: one fontconfig `FcFontMatch` per shaped block.** `gdb` breakpoint counts (8 samples were the review's
+method; this is a count): `medium.html` makes **1,910** `FcFontMatch` calls, `large.html` **19,370** — exactly one
+per inline-layout construction (block with text), plus one once-off Han lookup. The cause is in fontique 0.14.0,
+not in our code: parley queries fallbacks per segment, and for a Latin document **with a `lang` attribute** the
+fallback key is never cached — `canonical_locale` (fontique `fallback.rs:200-288`) lists only
+Arab/Beng/Deva/Ethi/Hani/Hebr/Tibt, so `FallbackMap::set` refuses to store any other script+locale, and the
+single-entry `FallbackCache` (`collection/mod.rs:650`) is left pointing at the appended Han families, so every
+block re-queries the system. Controlled measurement, 10 `<p>` blocks: no `lang` -> **2** `FcFontMatch`; the same
+page plus `lang="en"` -> **11**. The per-call cost scales with installed fonts: the same page under a minimal
+fontconfig config (22 fonts instead of 728) keeps the same 1,910 calls but drops `pconstruct` from 486 ms to
+**~30 ms**.
+
+**Cheap fix: ruled out.** A shared/pre-built `FontContext` through `DocumentConfig.font_ctx` does not change the
+number (medium.html first resolve: shared collection 506.7 / 500.8 ms vs fresh 511.7 ms, all within noise), and
+the fix cannot live in `meow-shell` at all — even the public `Collection::set_fallbacks` refuses an untracked
+Latin+`lang` key. It is an upstream fontique/parley fix (cache the fallback per script+locale instead of one
+slot, and do not clobber it with the Han append). Full detail, raw lines and sources: docs/findings/009-first-load.md
+(F009). T24's bench drives the probe above and reads `parse_ms` / `first_resolve_ms` plus blitz-dom's
+`Resolve(N):` line for `style` / `pconstruct` / `layout`; without `--features phase-times` only the totals print.
+
+Re-run by the Orchestrator, on the committed tree and a quiet machine: `medium.html`'s first resolve
+**513.76 / 518.11 / 525.82 ms** — the 513 ms above — and the `lang="en"` control (the fixture copied to
+`bench/out/` with that one attribute deleted) **35.61 / 36.24 / 38.70 ms**. The same command read 1.05-1.24 s
+while the gate's own processes were still winding down, so these are quiet-machine numbers: the *shape* of a stage
+is stable, its wall time is not (R10 keeps wall time out of the gate for exactly this reason).
 
 ## How to add a row
 1. Run `scripts/gate.sh --perf` on the committed tree and copy its `GATE ok ...` line verbatim.

@@ -123,7 +123,8 @@ And the gate's step lines include `CONFORMANCE ok html5lib=<passed>/<total>`.
 ## M8 — performance pass
 Alpha: (no new feature) make it fast. Use the per-stage bench numbers (R31, and R33's phase breakdown) to find
 the real cost centres. The M1 review showed `large.html`'s ~14.0 s first resolve is ~99% `pconstruct` (Parley
-inline-text construction hitting fontconfig's `FcFontMatch` per text segment), and that a relayout after load is
+inline-text construction hitting fontconfig's `FcFontMatch` — one call per shaped block, not per text segment,
+F009), and that a relayout after load is
 5-54 ms — so the lever is **first-load text/font work**, not box layout. Incremental layout is already on by
 default (`DocumentConfig.incremental`) and parallel style is already an option, so neither is the lever; the work
 is a shared/cached font context (`DocumentConfig.font_ctx`), a cheaper font-fallback path, or an upstream issue to
