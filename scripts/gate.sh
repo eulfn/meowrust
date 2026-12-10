@@ -118,6 +118,14 @@ if [[ ${#CARGO_ARGS[@]} -eq 1 && ${CARGO_ARGS[0]} == --workspace ]]; then
     cat "$TMP/conformance.log" || true
     exit 1
   }
+  # The tokenizer suite is the second half of the same step (D51) and has its own line, so a suite that
+  # stops reporting fails here rather than quietly shrinking the output.
+  grep -E '^(CONFORMANCE ok html5lib-tokenizer=|SKIP CONFORMANCE html5lib-tokenizer=)' "$TMP/conformance.log" || {
+    echo "CONFORMANCE fail: no html5lib-tokenizer line"
+    echo "command: cargo run -q -p meow-conformance"
+    cat "$TMP/conformance.log" || true
+    exit 1
+  }
 fi
 
 perf=skipped

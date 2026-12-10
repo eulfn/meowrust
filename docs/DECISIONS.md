@@ -960,4 +960,33 @@ the body arrives, the answer becomes the page, the cookie rides the next GET, an
 form exactly once), `tests/tabs_forms.rs` (urlencoded and multipart bodies queued from a real submit) and
 `tests/interaction.rs` (a POST is queued with a body, PUT is still dropped). Not covered: the `main.rs` event
 wiring, file inputs, forms on `file://` pages, and a POST whose answer is a redirect (ureq follows it as a GET).
+
+## D51: the html5lib tokenizer suite runs through html5ever's own tokenizer, offline, with its own count
+
+Why: the tree-construction suite measures the tree the browser builds, but the first stage of the pipeline —
+the tokenizer — had no conformance count of its own, and its corpus (6824 JSON cases) has been sitting in the
+`ref/` clone since D14 counted it.
+
+How: `crates/meow-conformance/src/tokenizer.rs` reads `ref/html5lib-tests/tokenizer/*.test` (the clone pinned at
+c5495c5; `MEOW_HTML5LIB_TOKENIZER_DIR` overrides the path, and the default points into the main tree's `ref/`
+exactly as the tree suite's default does). Each case feeds its `input` to `html5ever::tokenizer::Tokenizer` in
+every state its `initialStates` names (`Data` when it names none) with the case's `lastStartTag` set, and compares
+the token list with the case's `output`. Three shortcuts, all of them visible in the results rather than hidden:
+parse errors are not compared (the corpus writes them as `code`/`line`/`col`, the tokenizer reports `ParseError`
+tokens with wording of its own, and a mapping table would be larger than it is worth); the tree builder is not
+emulated (the corpus states each raw-text case's initial state; measured with `TokenSinkResult::RawData`/
+`Plaintext` emulated and without, the same 31 cases fail); a lone surrogate in a JSON string becomes U+FFFD,
+because a Rust `String` cannot hold one. The JSON is read by a strict ~150-line reader inside the module: this
+corpus is the only JSON the crate ever reads, and a parser dependency would need a finding of its own. A leading
+U+FEFF is data, not a byte order mark (`discard_bom: false`), which is what the corpus expects.
+
+`main.rs` prints a second line, `CONFORMANCE ok html5lib-tokenizer=<passed>/<total>`, and `scripts/gate.sh` now
+requires a line per suite — the `ok` form or the visible `SKIP CONFORMANCE html5lib-tokenizer=` when the vendored
+files are absent — so a suite that stops reporting fails the step instead of quietly shrinking the output. At this
+revision the suite passes 6793/6824. The 31 failures are listed in `tokenizer-expected-failures.txt` and are all
+the corpus's xml-violation expectations: `<?...>` as a ProcessingInstruction (test2/test3, 28 cases) and the
+U+FFFF/U+000C/comment replacements in xmlViolation.test — a mode html5ever's tokenizer does not have. The list
+behaves like the tree suite's: a listed case that passes, or an unlisted case that fails, fails the check, so the
+count can only go up deliberately.
+
 Date: 2026-12-10.

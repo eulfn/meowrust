@@ -13,3 +13,5 @@ path = "src/main.rs"
 [dependencies]
 blitz-dom.workspace = true
 blitz-html.workspace = true
+# The tokenizer suite drives html5ever's own tokenizer (D51); the tree suite uses blitz-html.
+html5ever.workspace = true
