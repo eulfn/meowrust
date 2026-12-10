@@ -598,3 +598,16 @@ caps disabled the first hangs (45 s timeout) and the second fails. The node half
 be created inside the 2 s script budget in a debug build, and blitz's `innerHTML` parse is superlinear (see
 KNOWN_ISSUES), so there is no 3 s end-to-end node probe.
 Date: 2026-12-10.
+
+## D33: hostile-script probes J1-J5 run as child-process corpus cases (M6/M7)
+
+Why: the M6 review's probes end in outcomes a thread cannot survive (a native stack overflow aborts the process, a native call
+that never returns cannot be cancelled), so `crates/meow-corpus/tests/js_corpus.rs` re-executes its own test binary per probe with
+`MEOW_JS_CASE`, builds the page with the real `meow_shell::build_page` plus one 800x600 layout, kills the child at 15 s and
+checks exit status, stderr and peak RSS. Measured (debug build, i5-4300U) after D29 and D32: J1 console/exception/label escapes
+no raw ESC or BEL on stderr; J2 16 MB `innerHTML` 0.3 s; J3 the DOM budget stops 30 x 16 MB text nodes in 0.7 s ("DOM budget
+exceeded", RSS ~250 MB); J4 ten endless scripts 5.2 s; J5 300 JS-built nested divs survive.
+Still failing, `#[ignore]`d with the measurement so the fix un-ignores them: J3 layout (the text that fit the budget does not
+lay out within 60 s in a debug build: the budget bounds memory, not layout time) and J5 at 2000 nested divs (SIGABRT, stack
+overflow in taffy's block layout; KNOWN_ISSUES). Run them with `cargo test -p meow-corpus --test js_corpus -- --ignored`.
+Date: 2026-12-10.

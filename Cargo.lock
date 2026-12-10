@@ -1694,6 +1694,7 @@ dependencies = [
  "blitz-dom",
  "blitz-html",
  "meow-net",
+ "meow-shell",
 ]
 
 [[package]]
