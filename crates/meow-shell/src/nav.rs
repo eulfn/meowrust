@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use meow_nav::download;
 use meow_nav::view::{self, Kind};
-use meow_nav::{History, LoadError, Url, parse_entry};
+use meow_nav::{History, LoadError, Reached, Url, parse_entry};
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
@@ -105,11 +105,25 @@ impl Navigator {
     }
 
     /// Record where the body actually came from: after a redirect that is the final URL, both in
-    /// history and (through `page.url`) in the title bar.
+    /// history and (through `page.url`) in the title bar. A failed load is not recorded.
     fn push_loaded(&mut self, requested: Url, page: &Page) {
-        if !page.failed {
-            self.history
-                .push(Url::parse(&page.url).unwrap_or(requested));
+        self.record(requested, page, Reached::Get);
+    }
+
+    /// Records the page a form POST produced, so Back/Forward/Reload find it marked
+    /// [`Reached::Post`] and show the notice page instead of sending the form again.
+    fn push_posted(&mut self, requested: Url, page: &Page) {
+        self.record(requested, page, Reached::Post);
+    }
+
+    fn record(&mut self, requested: Url, page: &Page, reached: Reached) {
+        if page.failed {
+            return;
+        }
+        let url = Url::parse(&page.url).unwrap_or(requested);
+        match reached {
+            Reached::Get => self.history.push(url),
+            Reached::Post => self.history.push_post(url),
         }
     }
 
@@ -150,17 +164,50 @@ impl Navigator {
         page
     }
 
+    /// A form POST: `body` is already encoded by the caller (see `interact::encode_form`), and the
+    /// response becomes the page. Only http(s) can answer a POST; any other action is refused with a
+    /// message and no request.
+    pub fn submit(&mut self, url: Url, content_type: &str, body: &[u8]) -> Page {
+        if !matches!(url.scheme(), "http" | "https") {
+            let scheme = url.scheme();
+            return error_page(
+                url.as_str(),
+                &LoadError::Refused {
+                    url: url.to_string(),
+                    reason: format!("a form cannot be posted to a {scheme} URL"),
+                },
+            );
+        }
+        let page = post_http(&url, content_type, body);
+        self.push_posted(url, &page);
+        page
+    }
+
     /// `None` at the start of history. A failed load still moves, so Back from an error page works.
+    /// A POST result is not re-sent: see [`landed`](Self::landed).
     pub fn back(&mut self) -> Option<Page> {
-        self.history.back().map(|url| load(url, &self.downloads))
+        self.history.back()?;
+        self.landed()
     }
 
     pub fn forward(&mut self) -> Option<Page> {
-        self.history.forward().map(|url| load(url, &self.downloads))
+        self.history.forward()?;
+        self.landed()
     }
 
     pub fn reload(&self) -> Option<Page> {
-        self.history.reload().map(|url| load(url, &self.downloads))
+        self.history.reload()?;
+        self.landed()
+    }
+
+    /// The page a history move lands on: a GET entry is loaded again, a POST entry shows the
+    /// form-submit notice because its bytes are not requested a second time.
+    fn landed(&self) -> Option<Page> {
+        let url = self.history.current()?.clone();
+        Some(match self.history.reached() {
+            Reached::Post => resubmit_page(url.as_str()),
+            Reached::Get => load(&url, &self.downloads),
+        })
     }
 
     /// Alt+Home: load the page the window opened with again, as a new history entry. `None` when the
@@ -220,6 +267,43 @@ fn downloaded_html(path: &Path) -> String {
          <p>Ctrl+L enter another address, Alt+Left back.</p></body></html>",
         escape(&path.to_string_lossy())
     )
+}
+
+/// POSTs an encoded form body through `meow_net::post` — the shared agent, so the site's cookies go
+/// with the request and any `Set-Cookie` in the response is kept (D44) — and returns the response as
+/// the page. `url` and `target` are the final URL after redirects, so history and the title bar name
+/// the page that answered rather than the form's action.
+fn post_http(url: &Url, content_type: &str, body: &[u8]) -> Page {
+    match meow_net::post(url.as_str(), content_type, body) {
+        Ok((loaded, final_url)) => Page {
+            html: meow_net::decode(&loaded.bytes, loaded.charset.as_deref()).0,
+            target: final_url.clone(),
+            url: final_url,
+            failed: false,
+        },
+        Err(e) => error_page(url.as_str(), &e.into()),
+    }
+}
+
+/// What Back, Forward or Reload onto a form's result shows. The request is not repeated (browsers
+/// ask first; there is no dialog here), so the page names the URL and says why. `failed` marks it a
+/// built-in stop page: it is not pushed again and not logged as a visit.
+fn resubmit_page(url: &str) -> Page {
+    let html = format!(
+        "<!doctype html><html><head><title>Form resubmission</title></head>\
+         <body style=\"font-family:sans-serif;margin:48px;max-width:640px\">\
+         <h1>This page was the result of a form submit</h1>\
+         <p><b>{}</b> answered a form you sent. Going back, forward or reloading here would send \
+         that form again, so it is not sent; use the form itself to repeat it.</p>\
+         <p>Alt+Left goes back, Ctrl+L enters another address.</p></body></html>",
+        escape(url)
+    );
+    Page {
+        target: url.to_owned(),
+        url: url.to_owned(),
+        html,
+        failed: true,
+    }
 }
 
 fn escape(s: &str) -> String {

@@ -675,12 +675,21 @@ impl ApplicationHandler for Shell {
     }
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
-        // Link clicks queued by `LinkNav`: load them here, not inside Blitz's click handler.
-        // Only the last click loads; earlier ones in the same batch are dropped.
-        if let Some(url) = self.links.take_last()
+        // Navigations queued by `LinkNav`: load them here, not inside Blitz's click handler.
+        // Only the last one loads; earlier ones in the same batch are dropped.
+        if let Some(request) = self.links.take_last()
             && let Some(window_id) = self.inner.windows.keys().next().copied()
         {
-            let page = self.tabs.tab_mut().nav.go(url);
+            let page = match request.post {
+                // A form POST: the body was encoded when the submit was queued.
+                Some((content_type, body)) => {
+                    self.tabs
+                        .tab_mut()
+                        .nav
+                        .submit(request.url, &content_type, &body)
+                }
+                None => self.tabs.tab_mut().nav.go(request.url),
+            };
             self.show(window_id, page);
         }
         self.inner.proxy_wake_up(event_loop);

@@ -49,7 +49,11 @@ fn a_click_queues_the_resolved_url_and_wakes_the_loop() {
     let (mut doc, links, wakes) = page();
     click(&mut doc, "#rel");
     click(&mut doc, "#abs");
-    let urls: Vec<String> = links.take().iter().map(|u| u.to_string()).collect();
+    let urls: Vec<String> = links
+        .take()
+        .iter()
+        .map(|request| request.url.to_string())
+        .collect();
     assert_eq!(urls.len(), 2, "{urls:?}");
     assert!(urls[0].starts_with("file://") && urls[0].ends_with("/fixtures/subresources.html"));
     assert_eq!(urls[1], "http://example.com/abs?q=1");
@@ -77,14 +81,31 @@ fn a_fragment_link_scrolls_and_does_not_navigate() {
 }
 
 #[test]
-fn a_post_is_ignored_and_a_get_is_queued() {
+fn a_post_is_queued_with_its_body_and_a_get_without_one() {
     let (_, links, wakes) = page();
     let url: Url = "http://example.com/form".parse().unwrap();
     links.navigate_to(NavigationOptions::new(url.clone(), None, 0).set_method(Method::POST));
+    let posted = links.take();
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0].url, url);
+    let (content_type, body) = posted[0].post.clone().expect("a POST carries a body");
+    assert_eq!(content_type, "application/x-www-form-urlencoded");
+    assert!(
+        body.is_empty(),
+        "an entry list with no controls is an empty body"
+    );
+
+    links.navigate_to(NavigationOptions::new(url.clone(), None, 0));
+    let get = links.take();
+    assert_eq!(get.len(), 1);
+    assert_eq!(get[0].url, url);
+    assert!(get[0].post.is_none());
+    assert_eq!(wakes.load(Ordering::SeqCst), 2);
+
+    // A method that is neither a link nor a form is still dropped, and wakes nothing.
+    links.navigate_to(NavigationOptions::new(url, None, 0).set_method(Method::PUT));
     assert!(links.take().is_empty());
-    links.navigate_to(NavigationOptions::new(url, None, 0));
-    assert_eq!(links.take().len(), 1);
-    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    assert_eq!(wakes.load(Ordering::SeqCst), 2);
 }
 
 #[test]
@@ -95,9 +116,9 @@ fn a_clicked_link_ends_in_a_page_or_an_error_page() {
     click(&mut doc, "#rel");
     click(&mut doc, "#missing");
     let urls = links.take();
-    let ok = nav.enter(urls[0].as_str());
+    let ok = nav.enter(urls[0].url.as_str());
     assert!(!ok.failed && ok.html.contains("pixel.png"));
-    let bad = nav.enter(urls[1].as_str());
+    let bad = nav.enter(urls[1].url.as_str());
     assert!(bad.failed && bad.html.contains("no-such-page.html"));
     // the failed load left history on the good page
     assert!(
@@ -194,7 +215,7 @@ fn a_clicked_file_link_loads_via_go_from_a_file_page() {
     click(&mut doc, "#rel");
     let mut nav = Navigator::new(".".into());
     nav.start(PAGE);
-    let page = nav.go(links.take_last().unwrap());
+    let page = nav.go(links.take_last().unwrap().url);
     assert!(!page.failed, "{}", page.html);
 }
 
@@ -204,7 +225,7 @@ fn two_fast_clicks_keep_only_the_last() {
     click(&mut doc, "#rel");
     click(&mut doc, "#abs");
     assert_eq!(
-        links.take_last().unwrap().as_str(),
+        links.take_last().unwrap().url.as_str(),
         "http://example.com/abs?q=1"
     );
     assert!(links.take_last().is_none());

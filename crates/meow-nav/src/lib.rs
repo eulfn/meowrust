@@ -130,10 +130,21 @@ pub fn parse_entry(input: &str, cwd: &Path) -> Result<Url, EntryError> {
     }
 }
 
+/// How a history entry was reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Reached {
+    /// A GET: a typed address, a link, or the target the window opened with.
+    #[default]
+    Get,
+    /// The result of a form POST. Its bytes are not requested again by Back/Forward/Reload: the
+    /// shell shows a notice instead, because repeating the request would re-send the form.
+    Post,
+}
+
 /// Back/forward list of visited URLs.
 #[derive(Debug, Default)]
 pub struct History {
-    entries: Vec<Url>,
+    entries: Vec<(Url, Reached)>,
     pos: usize,
 }
 
@@ -144,18 +155,36 @@ impl History {
 
     /// Visits `url`, dropping any forward entries.
     pub fn push(&mut self, url: Url) {
+        self.push_reached(url, Reached::Get);
+    }
+
+    /// Records the page a form POST produced. See [`Reached::Post`].
+    pub fn push_post(&mut self, url: Url) {
+        self.push_reached(url, Reached::Post);
+    }
+
+    fn push_reached(&mut self, url: Url, reached: Reached) {
         if !self.entries.is_empty() {
             self.entries.truncate(self.pos + 1);
-            if self.current() == Some(&url) {
-                return; // same URL again replaces the entry, as browsers do
+            // the same URL reached the same way replaces the entry, as browsers do
+            if self.entries[self.pos].0 == url && self.entries[self.pos].1 == reached {
+                return;
             }
             self.pos = self.entries.len();
         }
-        self.entries.push(url);
+        self.entries.push((url, reached));
     }
 
     pub fn current(&self) -> Option<&Url> {
-        self.entries.get(self.pos)
+        self.entries.get(self.pos).map(|(url, _)| url)
+    }
+
+    /// How the current entry was reached; [`Reached::Get`] when there is no entry.
+    pub fn reached(&self) -> Reached {
+        self.entries
+            .get(self.pos)
+            .map(|(_, r)| *r)
+            .unwrap_or_default()
     }
 
     /// Moves back one entry; `None` (and no move) at the start.

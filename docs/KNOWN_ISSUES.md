@@ -138,16 +138,16 @@
   caret movement, paste or selection, and the typed text lives only in the window title. The key paths are unit-tested
   but a real key press into the window is untested headless. | minor | M3 A2 | open
 - **Navigation loads on the UI thread.** A slow server freezes the window up to the 30 s fetch timeout. | minor | M3 A2 | open
-- **Links: `target=_blank` opens in the same window, form submits do nothing.** Blitz ignores `target`, so every link
-  navigates in place; a POST (or any form) reaching the navigation provider is logged to stderr and dropped until M5.
+- **Links: `target=_blank` opens in the same window.** Blitz ignores `target`, so every link navigates in place.
   Keyboard scrolling yields only to a focused text field; wheel scrolling is blitz-shell's. A link click loads on the UI
   thread like the address bar does. | minor | M4 | open
-- **M5 (tabs, forms): POST forms are logged and dropped; GET forms only work on http(s) pages.** `meow-net` is GET-only
-  and another developer is adding POST there, after which `LinkNav::navigate_to` can send `options.document_resource`.
-  blitz-dom 0.3.0-beta.7 submits a GET form only when the action resolves to http, https, data or mailto, so a form on a
-  `file://` page does nothing; blitz-dom also leaves the submit button's own `name=value` out of the query. Tabs: no visible
-  tab strip (title only), background tabs load on the UI thread, and a closed tab's document is simply dropped. The
-  Ctrl/middle-click and tab swap paths run only in a real window and are not covered headless. | minor | M5 lane A |
+- **M5 (tabs, forms): form submits need http(s), and a few form rules are missing.** A form is sent only when its action
+  resolves to http or https (GET with the query Blitz builds, POST through `meow_net::post` with the jar, D44); on a
+  `file://` page a form still does nothing, PUT/DELETE are logged and dropped, and a POST that includes a file input sends
+  no file part (multipart carries text fields only). blitz-dom also leaves the submit button's own `name=value` out of the
+  query and body. Tabs: no visible tab strip (title only), background tabs load on the UI thread, and a closed tab's document
+  is simply dropped. The Ctrl/middle-click and tab swap paths run only in a real window and are not covered headless.
+  | minor | M5 lane A |
   open
 - JavaScript (M6, D25/D26) gaps: no `fetch`/XHR, no `IndexedDB`, no modules or `async`/`defer` ordering (every classic
   script runs in document order, before first paint); the DOM is `getElementById`, `querySelector(All)` (document and
