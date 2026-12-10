@@ -341,3 +341,16 @@ Cost/risk: `complex-scripts` pulls `parley/complex-scripts` (ICU-based shaping) 
 still builds is not verified. The per-stage bench (R31, T24) **must** use the same set, or its numbers measure a
 different layout engine. Carried by T31 (the `Cargo.toml`/`Cargo.lock` edit); T22 already pinned the versions.
 Date: 2026-12-10.
+
+Amended 2026-12-10 (T31): the fuller graph builds, and at zero lock cost. The line above is now
+`blitz-dom = { version = "=0.3.0-beta.7", features = ["floats", "complex-scripts"] }` and `cargo build
+--workspace` exits 0 (the change recompiles `taffy`, `stylo_taffy`, `parley`, `parley_engine`, `blitz-dom` and
+its dependents). The two features add **no** package: `cargo tree --no-dedupe | sort -u | wc -l` is 13553 before
+and after, and `Cargo.lock` is unchanged (git reports no modification; 4884 lines before and after), because
+`floats`/`complex-scripts` only switch on features of `taffy`/`stylo_taffy`/`parley` that are already in the
+graph. The resolved features confirm it: `taffy … float_layout`, `stylo_taffy … floats`, and
+`parley`/`parley_engine` … `complex-scripts`. R27 holds: `cargo tree -i wgpu` still matches exactly one
+`wgpu v30.0.2` and no `wgpu` line names a version. `scripts/headless_window.sh` exits 0 on the Iris Xe
+(`rendered 2 frames`), and `scripts/gate.sh` exits 0 (`GATE ok tests=71/71 perf=skipped`); the R19 run
+(`unshare -rn sh -c 'ip link set lo up && cargo test --workspace'`) also passes. D18's choice is confirmed,
+not contradicted. The M1-review's "not verified" for this feature set is closed.
