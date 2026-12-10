@@ -1007,6 +1007,9 @@ in a test needs a `BlitzKeyEvent` carrying the CONTROL bit, whose type (`keyboar
 re-export, so it would need a dev-dependency on that crate; the copy is upstream code read, not exercised
 here. Double-click word and triple-click line selection: blitz-dom's pointer handling has double-click
 detection and word/line selection for text inputs; whether the same is wired for page text is not verified.
+
+Date: 2026-12-10.
+
 ## D50: a new tab and a launch without a target show a generated start page
 
 Why: a new tab showed a blank page, and `meow-shell` with no target was a usage error, so the two places a browser
