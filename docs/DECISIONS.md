@@ -295,6 +295,14 @@ message and exit 1, and setting `ControlFlow::Wait` as that helper did), probes 
 target exits 1 naming it and no window is opened. Exit codes: 0 ok, 1 target unreadable or the window cannot
 start, 2 usage.
 
+Amended 2026-12-10 (T34): that probe runs **before** the event-loop build, because building the loop fails
+without a compositor and so masked the missing adapter on a headless machine, and it takes its backend list from
+the environment (`wgpu::InstanceDescriptor::new_without_display_handle_from_env()`, i.e. `WGPU_BACKEND` — the same
+variable the renderer's own `initialize_adapter_from_env_or_default` reads). That makes the no-adapter branch
+deterministic and offline to exercise: `WGPU_BACKEND=metal` on Linux finds no adapter, so
+`crates/meow-shell/tests/failure_paths.rs` pins R28's second half with an exit-1-plus-message test. The
+no-compositor case (adapter present, no display) still reports winit's line, since the probe returns `Ok` first.
+
 `--frames N` counts N `WindowEvent::RedrawRequested` events: the first paint happens inside
 `View::complete_resume` and emits no event, so it is not counted, and the wrapper asks for the next redraw from
 `about_to_wait` because a static document queues only one. It drops the `View` before `event_loop.exit()`

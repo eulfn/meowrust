@@ -1,0 +1,253 @@
+//! R28 and R29 without a display: each case spawns the real binary, so the exit code and the
+//! message on stderr are what a user sees. Nothing here needs a compositor, a GPU or the network
+//! beyond a loopback socket (`R19`).
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const BIN: &str = env!("CARGO_BIN_EXE_meow-shell");
+
+/// An absolute fixture path, so the child is not sensitive to the test's working directory.
+fn fixture(relative: &str) -> String {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(relative)
+        .to_str()
+        .expect("UTF-8 fixture path")
+        .to_owned()
+}
+
+/// Runs `meow-shell` with no display and returns its output plus how long it took.
+///
+/// Every case below spawns a process, so the caller asserts the elapsed bound: `cargo test` has no
+/// timeout, and a removed guard would otherwise wedge the suite instead of failing it.
+fn run_shell(args: &[&str], extra_env: &[(&str, &str)]) -> (Output, Duration) {
+    let mut command = Command::new(BIN);
+    command
+        .args(args)
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
+        .env_remove("XDG_SESSION_TYPE")
+        // The adapter probe honours `WGPU_BACKEND`, so clear it to keep the machine's own
+        // environment out of the result; an individual test sets it again for its own case.
+        .env_remove("WGPU_BACKEND");
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+
+    let started = Instant::now();
+    let output = command.output().expect("spawn meow-shell");
+    (output, started.elapsed())
+}
+
+/// The elapsed bound the brief asks for: asserted it returned within 5 s.
+fn assert_returned_within_5s(elapsed: Duration) {
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "asserted it returned within 5 s, took {elapsed:?}"
+    );
+}
+
+/// A non-zero exit that is neither a panic (101) nor a signal. `code()` is `None` when a signal
+/// killed the process, so its absence is itself the no-signal assertion.
+fn exit_code(output: &Output) -> i32 {
+    output
+        .status
+        .code()
+        .unwrap_or_else(|| panic!("killed by a signal, not an exit code: {}", output.status))
+}
+
+#[test]
+fn with_no_display_it_names_a_cause_and_exits_non_zero() {
+    let page = fixture("bench/pages/small.html");
+    let (output, elapsed) = run_shell(&["--frames", "1", &page], &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_returned_within_5s(elapsed);
+    // R28: non-zero, not 0, not a panic (101), not an abort/signal. Which cause is named depends
+    // on the machine: a present adapter fails to build the event loop (winit's no-compositor
+    // message), a machine without one fails the adapter probe. Both are a `meow-shell: …` line.
+    let code = exit_code(&output);
+    assert!(code != 0, "expected a non-zero exit, got 0");
+    assert_ne!(code, 101, "the process panicked: {stderr}");
+    assert!(
+        stderr.starts_with("meow-shell: ") && stderr.trim().len() > "meow-shell: ".len(),
+        "stderr must name a cause: {stderr}"
+    );
+    assert!(
+        !stderr.contains("panicked"),
+        "the failure must not panic: {stderr}"
+    );
+}
+
+#[test]
+fn with_no_usable_adapter_it_names_the_adapter_and_exits_1() {
+    // Forcing mechanism: this machine compiles in neither the Metal nor the DX12 backend, so
+    // `WGPU_BACKEND=metal` makes `request_adapter` return `Err` on any Linux box, with no GPU,
+    // display or network involved. The probe reads it through `WGPU_BACKEND`, the same variable
+    // the renderer's own `initialize_adapter_from_env_or_default` reads.
+    let page = fixture("bench/pages/small.html");
+    let (output, elapsed) = run_shell(&["--frames", "1", &page], &[("WGPU_BACKEND", "metal")]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_returned_within_5s(elapsed);
+    // R28's no-adapter half. No display is set, so this passes only because the adapter probe runs
+    // before the event loop is built — otherwise winit's no-compositor message would appear.
+    assert_eq!(exit_code(&output), 1, "expected exit 1, stderr: {stderr}");
+    assert!(
+        stderr.contains("no usable wgpu adapter:"),
+        "stderr must name the missing adapter: {stderr}"
+    );
+    assert!(
+        !stderr.contains("panicked"),
+        "the failure must not panic: {stderr}"
+    );
+}
+
+/// Answers exactly one request on a loopback socket with `response` and returns its URL.
+fn serve(response: String) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept the one request");
+
+        let mut request = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = stream.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            request.extend_from_slice(&buf[..n]);
+        }
+
+        stream
+            .write_all(response.as_bytes())
+            .expect("write the response");
+    });
+
+    url
+}
+
+#[test]
+fn a_404_target_exits_1_naming_the_url_and_opens_no_window() {
+    let url = serve(
+        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+    );
+
+    let (output, elapsed) = run_shell(&["--frames", "1", &url], &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_returned_within_5s(elapsed);
+    // R29: the load fails before any window, exit 1, the target named, and nothing on stdout (the
+    // window path's `rendered N frames` line is never reached).
+    assert_eq!(exit_code(&output), 1, "stderr: {stderr}");
+    assert!(stderr.contains(&url), "stderr must name the URL: {stderr}");
+    assert!(
+        stderr.contains("404"),
+        "stderr must name the status: {stderr}"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "stdout: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn a_missing_local_file_exits_1_naming_the_path() {
+    let path = fixture("bench/pages/does-not-exist.html");
+
+    let (output, elapsed) = run_shell(&["--frames", "1", &path], &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_returned_within_5s(elapsed);
+    // R29: a missing file is a load error naming the path, before any window (T22 checked this by
+    // hand; this is the test).
+    assert_eq!(exit_code(&output), 1, "stderr: {stderr}");
+    assert!(
+        stderr.contains(&path),
+        "stderr must name the path: {stderr}"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "stdout: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+/// Answers one request with a body larger than `MAX_BODY_BYTES`, written in chunks and stopping
+/// when the client — which refuses the body once it passes the cap — closes the socket.
+fn serve_oversized() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept the one request");
+
+        let mut request = [0u8; 1024];
+        let _ = stream.read(&mut request);
+
+        let over = meow_net::MAX_BODY_BYTES + (1 << 20);
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {over}\r\nConnection: close\r\n\r\n"
+        );
+
+        let chunk = vec![b'a'; 1 << 16];
+        let mut written = 0;
+        while written < over && stream.write_all(&chunk).is_ok() {
+            written += chunk.len();
+        }
+    });
+
+    url
+}
+
+#[test]
+fn a_body_over_the_cap_exits_1_naming_the_url_and_the_cap() {
+    let url = serve_oversized();
+
+    let (output, elapsed) = run_shell(&["--frames", "1", &url], &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let cap = meow_net::MAX_BODY_BYTES.to_string();
+
+    // R29/R23: a body over the cap is refused whole, named with the URL and the limit, exit 1, and
+    // no window. The transfer is 32 MiB of loopback traffic, so asserted it returned within 5 s.
+    assert_returned_within_5s(elapsed);
+    assert_eq!(exit_code(&output), 1, "stderr: {stderr}");
+    assert!(stderr.contains(&url), "stderr must name the URL: {stderr}");
+    assert!(stderr.contains(&cap), "stderr must name the cap: {stderr}");
+    assert!(
+        output.stdout.is_empty(),
+        "stdout: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn no_target_is_a_usage_error() {
+    let (output, elapsed) = run_shell(&[], &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_returned_within_5s(elapsed);
+    assert_eq!(exit_code(&output), 2, "stderr: {stderr}");
+    assert!(stderr.contains("usage:"), "stderr: {stderr}");
+}
+
+#[test]
+fn a_non_numeric_frame_count_is_a_usage_error() {
+    let page = fixture("bench/pages/small.html");
+    let (output, elapsed) = run_shell(&["--frames", "x", &page], &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_returned_within_5s(elapsed);
+    assert_eq!(exit_code(&output), 2, "stderr: {stderr}");
+    assert!(stderr.contains("usage:"), "stderr: {stderr}");
+}
