@@ -1682,6 +1682,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "meow-nav"
+version = "0.1.0"
+dependencies = [
+ "meow-net",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "meow-net"
 version = "0.1.0"
 dependencies = [
