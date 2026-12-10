@@ -1538,3 +1538,51 @@ key, including RFC 6265's default path.
 Not covered: `Set-Cookie` on an intermediate redirect hop is stored by ureq before `send` sees the final
 response, and `site.rs` keeps its two-label heuristic for sub-resource isolation. Both are recorded in
 KNOWN_ISSUES rather than folded into a cookie fix. Date: 2026-12-10.
+
+## D67: a form submit sends the data set the shell walks, not the entry list blitz-dom builds
+
+Alternatives rejected: patching `construct_entry_list` in a vendored blitz-dom — the crate is a pinned
+crates.io dependency (0.3.0-beta.7) and a vendored copy is a maintenance cost two missing branches do not
+justify; walking the form inside `LinkNav::navigate_to` — the navigation provider is handed a URL whose
+query blitz-dom already built from its own entry list, plus an entry list for a POST, but no document, so
+it cannot read a `<select>`'s options at all; keeping Blitz's list and appending the missing controls —
+the entries would then leave tree order and a repeated name or `_charset_` would be doubled.
+
+Why: a browser sends every successful control. blitz-dom's `construct_entry_list` has exactly two gaps
+where that matters: a `<select>` contributes nothing (no option is ever read), and `<input
+type=submit|button>` is skipped outright, so the clicked submit control's `name=value` is lost even
+though `submit_form` was told which node the submitter is. The rules the shell needs are already right
+there — disabled controls, datalist descendants, unchecked checkboxes and radios, `_charset_`, the
+value-or-`"on"` default — so only the walk itself moves into the shell.
+
+How: `interact::form_entries` walks the document once per submit and builds the entries in tree order:
+nameless, disabled and datalist controls are skipped; a `<select>` contributes the selected option values
+(every one for `multiple`, the last marked one for a single select, and the first option when none is
+marked, because blitz-dom tracks no selectedness and the `selected` attribute is the only state there
+is); `<textarea>` and text inputs take their editor text and fall back to the `value` attribute; hidden
+inputs are ordinary fields and `_charset_` is `UTF-8`; the clicked submit control — the event's own node —
+contributes its value. The shell does not toggle a checkbox or radio itself: blitz-dom already toggles
+both on the click, and a second toggle would send the opposite of what the window shows.
+
+The entries reach `navigate_to` through a thread-local snapshot, the one point the event loop and the
+navigation provider share. `PageDoc::handle_ui_event` takes it for the only two events that can submit:
+`PointerUp`, on which blitz-dom dispatches the click (the `PointerDown` before it has put the pointer's
+node in hover, and a synthetic click sends both), and Enter, which submits the focused field's form.
+`interact::activate` takes it for the click it synthesizes on a focused submit button, because it is
+handed the plain document and so does not pass through the wrapper. `navigate_to` always consumes the
+snapshot, and replaces a GET query only when the options carry a form `enctype` — which a link or a
+script navigation never does — so a leftover snapshot cannot turn a link into a form.
+
+Covered: `crates/meow-shell/tests/form_controls.rs` drives `PageDoc`, the document the window shows, with
+Blitz's own pointer and key events: an exact POST body and GET query string in tree order (hidden input,
+text input, checked checkbox, checked radio, multiple select with a selected-but-disabled option, single
+select with a `selected` option and one without, textarea, the clicked `<button>`), the clicked
+`<input type=submit>` sent instead of the untouched `<button>`, Enter in a text field submitting the
+whole form, and a click on an unchecked checkbox, a checked one and a radio toggling them in Blitz while
+submitting nothing.
+
+Not covered: a click on a `<label>` bound to a submit control submits through blitz-dom's own entry list
+(the snapshot is taken for the click's node, the label); `<input type=image>` sends no `.x`/`.y`; a submit
+control without a `value` sends `""` where a browser sends its label; a control inside a disabled
+`<fieldset>`, an `<object>`, and a file input's bytes are not sent; POST bodies keep their own line
+endings rather than CRLF. Recorded in KNOWN_ISSUES. Date: 2026-12-10.
