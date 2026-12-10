@@ -49,25 +49,53 @@ pub fn downloads_dir() -> PathBuf {
 
 /// The name to save: `filename` from Content-Disposition (or `filename*`), then the last URL
 /// path segment, then `download`. Only ASCII letters, digits, space, `.`, `-`, `_`, `(` and `)`
-/// survive, so a header cannot name a path or a dotfile.
+/// survive, so a header cannot name a path or a dotfile. A name longer than [`MAX_NAME_BYTES`] is
+/// cut, keeping its extension (S12: a 300-character name used to fail with ENAMETOOLONG).
 pub fn file_name(disposition: Option<&str>, url: &Url) -> String {
-    if let Some(name) = disposition
+    let name = match disposition
         .and_then(header_filename)
         .map(|name| sanitize(&name))
         .filter(|name| !name.is_empty())
     {
+        Some(name) => name,
+        None => {
+            let last = url
+                .path_segments()
+                .and_then(|mut segments| segments.next_back())
+                .unwrap_or("");
+            match sanitize(last) {
+                name if name.is_empty() => "download".to_owned(),
+                name => name,
+            }
+        }
+    };
+    truncate(name)
+}
+
+/// The longest name handed to the filesystem. Linux allows 255 bytes; `save` also inserts
+/// ` (n)` between a stem and its extension for a repeat download, and the download directory is
+/// shared with filesystems that are stricter, so 200 leaves room for both.
+const MAX_NAME_BYTES: usize = 200;
+
+/// `name` cut to [`MAX_NAME_BYTES`] bytes while keeping its extension, so a header cannot make the
+/// save fail: `nnnn…nn.desktop` rather than nothing at all.
+fn truncate(name: String) -> String {
+    if name.len() <= MAX_NAME_BYTES {
         return name;
     }
-    let last = url
-        .path_segments()
-        .and_then(|mut segments| segments.next_back())
-        .unwrap_or("");
-    let name = sanitize(last);
-    if name.is_empty() {
-        "download".to_owned()
-    } else {
-        name
+    let (stem, extension) = match name.rfind('.') {
+        // A dot in the last 16 bytes names an extension; anything further back is part of the name.
+        Some(dot) if dot > 0 && name.len() - dot <= 16 => (&name[..dot], &name[dot..]),
+        _ => (name.as_str(), ""),
+    };
+    let mut keep = MAX_NAME_BYTES.saturating_sub(extension.len()).max(1);
+    while keep > 0 && !stem.is_char_boundary(keep) {
+        keep -= 1;
     }
+    let mut out = String::with_capacity(keep + extension.len());
+    out.push_str(&stem[..keep]);
+    out.push_str(extension);
+    out
 }
 
 fn header_filename(value: &str) -> Option<String> {
@@ -229,6 +257,33 @@ mod tests {
             file_name(None, &Url::parse("http://host/").unwrap()),
             "download"
         );
+    }
+
+    #[test]
+    fn a_long_name_is_cut_keeping_its_extension() {
+        let url = Url::parse("http://host/run.desktop").unwrap();
+        let long = format!("{}.desktop", "n".repeat(290));
+        let name = file_name(Some(&format!("attachment; filename=\"{long}\"")), &url);
+        assert_eq!(name.len(), MAX_NAME_BYTES, "{name}");
+        assert!(name.ends_with(".desktop"), "{name}");
+        assert!(name.starts_with("nnnn"), "{name}");
+
+        // With no extension there is nothing to keep: a plain cut.
+        let long = "m".repeat(300);
+        let name = file_name(Some(&format!("attachment; filename=\"{long}\"")), &url);
+        assert_eq!(name.len(), MAX_NAME_BYTES);
+        assert!(name.chars().all(|c| c == 'm'), "{name}");
+
+        // A name that fits is not touched, and the URL's own name is cut too.
+        let fits = format!("{}.txt", "f".repeat(195));
+        assert_eq!(
+            file_name(Some(&format!("attachment; filename=\"{fits}\"")), &url),
+            fits
+        );
+        let long_url = Url::parse(&format!("http://host/{}.pdf", "u".repeat(280))).unwrap();
+        let name = file_name(None, &long_url);
+        assert_eq!(name.len(), MAX_NAME_BYTES);
+        assert!(name.ends_with(".pdf"), "{name}");
     }
 
     #[test]

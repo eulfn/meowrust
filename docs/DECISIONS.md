@@ -1363,4 +1363,47 @@ Not covered: a script that builds a deep DOM (`innerHTML` or `createElement` in 
 `j5_2000_deep_js_nesting_does_not_crash` stays `#[ignore]`d and KNOWN_ISSUES keeps that half open; `meow-cli`
 parses with markup5ever_rcdom rather than `build_page` and has no guard; and below the cap the html5ever tree
 builder is still quadratic in nesting depth (the upstream item in KNOWN_ISSUES).
+
+## D62: a download is the user's, never a page's, and never a history entry
+
+Alternatives rejected: deciding in `meow-net` (it sees the bytes but not who asked, and the same response is a
+page's sub-resource in another context); a confirmation dialog ("Save this file?", the reviewer's "ideally") —
+the shell has no dialog surface at all, only the title bar, and a prompt on every link would be worse than not
+saving a file nobody asked for; recording a download as a marker entry like a POST (D48) — it would keep Back
+and Forward tidy, but a download is not a page anyone navigates to, and the status page is the whole UI for it;
+refusing the response entirely (a blank window instead of the file's name and a link).
+
+Why: S11. Any page could write a file of up to 32 MiB, with any extension, into `~/Downloads` by navigating to
+it — no click, no gesture — and the download URL then became a history entry, so Back, Forward and Reload
+fetched it again (`run (1).desktop`, `run (2).desktop` in the reviewer's probe). S12: a 300-character
+`filename=` made the save fail with ENAMETOOLONG, so a server could name a file unsaveable.
+
+How, who asked: Blitz hands a click on a link and a script's `location.href = …` the same
+`NavigationOptions`, so the JavaScript side marks the difference — meow-js's `navigate` native sets a
+thread-local mark before it calls the navigation provider (`meow_js::take_script_navigation`), and
+`Navigator::go`, the one navigation the shell makes per queued request, takes it and passes `Download::Refuse`
+down through `load`/`load_http`. A refused download writes nothing; it returns a page that says a script asked
+for a file, names it and links it, and a click on that link is the user's own navigation, so it saves. Every
+other path — a typed address, a clicked link, a form, a history move, Alt+Home — passes `Download::Allow`.
+How, history: `Page` gained `downloaded`, and `Navigator::record` skips such a page, so a saved file is not a
+history entry and no history move can fetch it again. How, the name: `download::file_name` cuts to 200 bytes
+keeping the extension (the last dot within 16 bytes of the end), which leaves room for `save`'s ` (n)` for a
+repeat download and for a filesystem stricter than Linux's 255-byte name.
+
+Covered window-free: `crates/meow-shell/tests/downloads.rs` holds the reviewer's probes as tests, written
+before the fix and failing on it — a click handler that sets `location.href` to an attachment queues the
+request through `LinkNav` and no file is written (and the page names the script and the file); a download is
+not a history entry (after Back, Forward, Reload and Back exactly one file exists, where the probe produced
+three); a 300-character `filename=` is saved truncated to 200 bytes and still ends `.desktop` (before: "The
+download could not be saved. … File name too long (os error 36)"). `meow-nav`'s unit tests pin `file_name`'s
+cut: the extension is kept, no extension means a plain cut, a name that fits is untouched, and the name taken
+from the URL is cut too.
+
+Not covered: the mark is thread-local and taken by the next `go` on that thread, so a script's request that is
+queued and never followed (the window closes mid-batch) leaves it set, and the next navigation is then treated
+as a script's — a download the user asked for is *refused*, never the reverse, which is the safe direction but
+not free; a user's own download still saves without asking (no dialog surface exists); a middle-click on an
+attachment link opens it in a new tab (`open_link` is a user gesture, so it allows the save); and a *POST*
+whose response is an attachment is still decoded and rendered as text rather than saved, which S11/S12 did not
+name and is unchanged here.
 Date: 2026-12-10.

@@ -13,19 +13,43 @@ use winit::keyboard::KeyCode;
 /// for a page, the page this browser generates for an image or a text file, or — when the response is
 /// meant to be downloaded — a small status page naming the file it was saved as. meow-net reports
 /// the final URL after redirects, so the document base, history and title bar name the real page.
-fn load_http(url: &Url, downloads: &Path) -> Result<(String, String), LoadError> {
+/// The third value says the response was saved rather than rendered.
+fn load_http(
+    url: &Url,
+    downloads: &Path,
+    download: Download,
+) -> Result<(String, String, bool), LoadError> {
     let (loaded, final_url) = meow_net::load_with_final_url(url.as_str())?;
     let final_parsed = Url::parse(&final_url).unwrap_or_else(|_| url.clone());
     if download::should_download(&loaded) {
         let name = download::file_name(loaded.content_disposition.as_deref(), &final_parsed);
+        // S11: a navigation the user did not start does not write a file. The page names what the
+        // response is and offers the link, and a click on that link is the user's own navigation.
+        if download == Download::Refuse {
+            return Ok((
+                final_url.clone(),
+                script_download_page(&final_url, &name),
+                false,
+            ));
+        }
         let path =
             download::save(downloads, &name, &loaded.bytes).map_err(|err| LoadError::Download {
                 path: downloads.to_string_lossy().into_owned(),
                 detail: err.to_string(),
             })?;
-        return Ok((final_url, downloaded_html(&path)));
+        return Ok((final_url, downloaded_html(&path), true));
     }
-    Ok((final_url, page_html(&final_parsed, &loaded)))
+    Ok((final_url.clone(), page_html(&final_parsed, &loaded), false))
+}
+
+/// Whether a top-level response that is not a page may be saved (S11). Only the user's own
+/// navigation may: a typed address, a clicked link, a form, a history move, Alt+Home. A page's
+/// script may not — it can navigate, and it could otherwise put a file of up to 32 MiB into
+/// `~/Downloads` without a click.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Download {
+    Allow,
+    Refuse,
 }
 
 /// The HTML for a loaded top-level response: the body itself for a page, an image on a grey page, or
@@ -46,6 +70,9 @@ pub struct Page {
     pub url: String,
     pub html: String,
     pub failed: bool,
+    /// The response was saved to disk instead of rendered (S11). A download is not a history entry:
+    /// recording it would make Back, Forward and Reload fetch the file again.
+    pub downloaded: bool,
 }
 
 pub struct Navigator {
@@ -97,7 +124,7 @@ impl Navigator {
         match parse_entry(input, &self.cwd) {
             Err(e) => error_page(input.trim(), &e.into()),
             Ok(url) => {
-                let page = load(&url, &self.downloads);
+                let page = load(&url, &self.downloads, Download::Allow);
                 self.push_loaded(url, &page);
                 page
             }
@@ -117,7 +144,9 @@ impl Navigator {
     }
 
     fn record(&mut self, requested: Url, page: &Page, reached: Reached) {
-        if page.failed {
+        // A failed load, and a download, are not history. Recording a download's URL would make
+        // Back, Forward and Reload fetch the file again (S11).
+        if page.failed || page.downloaded {
             return;
         }
         let url = Url::parse(&page.url).unwrap_or(requested);
@@ -129,9 +158,17 @@ impl Navigator {
 
     /// A clicked link or GET form: already absolute, so it skips the typed-entry rules. Only
     /// http(s) and (from a file page) file load; any other scheme is refused with no request.
+    /// The "a script asked for this" mark [`meow_js::take_script_navigation`] is taken here, because
+    /// this is the one navigation the shell makes per request: it is whatever the page's script set
+    /// (S11) and is cleared by this call either way.
     pub fn go(&mut self, url: Url) -> Page {
+        let download = if meow_js::take_script_navigation() {
+            Download::Refuse
+        } else {
+            Download::Allow
+        };
         let from_file = self.current().is_some_and(|u| u.scheme() == "file");
-        self.go_from(from_file, url)
+        self.go_from(from_file, url, download)
     }
 
     /// A link opened in a new tab (middle or Ctrl click): the same rules as [`go`](Self::go), judged
@@ -139,11 +176,11 @@ impl Navigator {
     pub fn open_link(&self, url: Url) -> (Navigator, Page) {
         let from_file = self.current().is_some_and(|u| u.scheme() == "file");
         let mut nav = self.sibling();
-        let page = nav.go_from(from_file, url);
+        let page = nav.go_from(from_file, url, Download::Allow);
         (nav, page)
     }
 
-    fn go_from(&mut self, from_file: bool, url: Url) -> Page {
+    fn go_from(&mut self, from_file: bool, url: Url, download: Download) -> Page {
         let refusal = match url.scheme() {
             "http" | "https" => None,
             "file" if from_file => None,
@@ -159,7 +196,7 @@ impl Navigator {
                 },
             );
         }
-        let page = load(&url, &self.downloads);
+        let page = load(&url, &self.downloads, download);
         self.push_loaded(url, &page);
         page
     }
@@ -208,7 +245,7 @@ impl Navigator {
         let url = self.history.current()?.clone();
         Some(match self.history.reached() {
             Reached::Post => resubmit_page(url.as_str()),
-            Reached::Get => load(&url, &self.downloads),
+            Reached::Get => load(&url, &self.downloads, Download::Allow),
         })
     }
 
@@ -216,19 +253,20 @@ impl Navigator {
     /// start target was not parseable at open time (so nothing was recorded).
     pub fn home(&mut self) -> Option<Page> {
         let url = self.home.clone()?;
-        let page = load(&url, &self.downloads);
+        let page = load(&url, &self.downloads, Download::Allow);
         self.push_loaded(url, &page);
         Some(page)
     }
 }
 
-fn load(url: &Url, downloads: &Path) -> Page {
+fn load(url: &Url, downloads: &Path, download: Download) -> Page {
     if url.as_str() == "about:blank" {
         return Page {
             target: String::new(),
             url: url.to_string(),
             html: crate::BLANK_PAGE.to_owned(),
             failed: false,
+            downloaded: false,
         };
     }
     if url.scheme() == "file" {
@@ -245,19 +283,39 @@ fn load(url: &Url, downloads: &Path) -> Page {
                 url: url.to_string(),
                 target,
                 failed: false,
+                downloaded: false,
             },
             Err(e) => error_page(url.as_str(), &e.into()),
         };
     }
-    match load_http(url, downloads) {
-        Ok((final_url, html)) => Page {
+    match load_http(url, downloads, download) {
+        Ok((final_url, html, downloaded)) => Page {
             target: final_url.clone(),
             url: final_url,
             html,
             failed: false,
+            downloaded,
         },
         Err(e) => error_page(url.as_str(), &e),
     }
+}
+
+/// S11: the page a navigation the user did not start gets when the response is a file. Nothing is
+/// saved; the link is the user's to click, and clicking it is a navigation of their own.
+fn script_download_page(url: &str, name: &str) -> String {
+    format!(
+        "<!doctype html><html><head><title>Download not started</title></head>\
+         <body style=\"font-family:sans-serif;margin:48px;max-width:640px\">\
+         <h1>A script asked for a file</h1>\
+         <p><b>{}</b> is a file this page's script navigated to (<code>{}</code>). Nothing is saved \
+         from a navigation the user did not start, so no file was written.</p>\
+         <p><a href=\"{}\">Download {}</a></p>\
+         <p>Ctrl+L enter another address, Alt+Left back.</p></body></html>",
+        escape(url),
+        escape(name),
+        escape(url),
+        escape(name)
+    )
 }
 
 /// The small document shown instead of a downloaded response.
@@ -283,6 +341,7 @@ fn post_http(doc_url: &str, url: &Url, content_type: &str, body: &[u8]) -> Page 
             target: final_url.clone(),
             url: final_url,
             failed: false,
+            downloaded: false,
         },
         Err(e) => error_page(url.as_str(), &e.into()),
     }
@@ -306,6 +365,7 @@ fn resubmit_page(url: &str) -> Page {
         url: url.to_owned(),
         html,
         failed: true,
+        downloaded: false,
     }
 }
 
@@ -323,6 +383,7 @@ pub fn error_page(target: &str, error: &LoadError) -> Page {
         url: target.to_owned(),
         html: meow_nav::error_page_html(error),
         failed: true,
+        downloaded: false,
     }
 }
 

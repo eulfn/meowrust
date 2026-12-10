@@ -545,6 +545,7 @@ impl Shell {
                     url: START_URL.into(),
                     html: self.store.start_page(),
                     failed: false,
+                    downloaded: false,
                 };
                 let doc = self.make_doc(&start);
                 let i = self.tabs.open(nav, Box::new(doc), "New tab".into());
@@ -672,6 +673,7 @@ impl Shell {
                     url: url.into(),
                     html,
                     failed: false,
+                    downloaded: false,
                 })
             }
             Action::Type(t) => {

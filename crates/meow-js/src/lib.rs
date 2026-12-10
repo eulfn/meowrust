@@ -842,6 +842,9 @@ fn install<'js>(
             return throw(&c, "invalid url");
         };
         let opts = NavigationOptions::new(url, None, d.id());
+        // The embedder takes this mark at the one navigation it makes per request
+        // (`meow_shell::nav::Navigator::go`), so a script cannot start a download (S11).
+        SCRIPT_NAVIGATION.with(|flag| flag.set(true));
         d.navigation_provider.clone().navigate_to(opts);
         Ok(())
     });
@@ -1068,6 +1071,22 @@ fn fetch(base: Option<&url::Url>, src: &str) -> Result<String, String> {
 fn has_inline_handlers(doc: &BaseDocument) -> bool {
     doc.query_selector("[onclick],[oninput],[onchange],[onsubmit],[onkeydown],[onkeyup],[onload]")
         .is_ok_and(|r| r.is_some())
+}
+
+thread_local! {
+    /// Set by the `navigate` native just before it hands a request to Blitz's navigation provider,
+    /// and taken by the embedder. A page's `location.href = …` and the user's click on a link arrive
+    /// at that provider as the same request, and this mark is the only thing that tells them apart
+    /// (S11: a script may not start a download). Thread-local because the thread that runs the page
+    /// is the thread that follows its request.
+    static SCRIPT_NAVIGATION: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Takes the "a script asked for this navigation" mark: `true` once, for the navigation a page's
+/// `location.href = …`, `location.assign()` or `navigate()` requested on this thread, and `false`
+/// after that — or when the last navigation on this thread was not a script's.
+pub fn take_script_navigation() -> bool {
+    SCRIPT_NAVIGATION.with(Cell::take)
 }
 
 /// Run every classic `<script>` of `doc` in document order against a fresh engine, then fire
