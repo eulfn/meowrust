@@ -42,7 +42,7 @@ fn load_http(
         let name = download::file_name(loaded.content_disposition.as_deref(), &final_parsed);
         // S11: a navigation the user did not start does not write a file. The page names what the
         // response is and offers the link, and a click on that link is the user's own navigation.
-        // It is not a history entry either (B2/D73): recorded under the attachment's URL, Back,
+        // It is not a history entry either (B2/D74): recorded under the attachment's URL, Back,
         // Forward and Reload would fetch the attachment again with `Download::Allow` and save it.
         if download == Download::Refuse {
             return Ok((
@@ -88,7 +88,7 @@ fn page_html(url: &Url, loaded: &meow_net::Loaded) -> String {
 /// a number we format here, so nothing from the response is interpolated into markup unescaped.
 ///
 /// Only a whole element is rewritten: `<title` in a comment or script, or one whose `>` never
-/// comes, leaves the body untouched and the status goes into a title of its own (N1/D71).
+/// comes, leaves the body untouched and the status goes into a title of its own (N1/D72).
 pub fn status_title(html: &str, status: u16) -> String {
     let prefix = format!("HTTP {status} ");
     let lower = html.to_ascii_lowercase();
@@ -156,7 +156,7 @@ pub struct Navigator {
     /// The page the window opened with (Alt+Home). `None` when it was not parseable, in which case
     /// Alt+Home does nothing.
     home: Option<Url>,
-    /// Where a top-level response that is not a page is saved (D30).
+    /// Where a top-level response that is not a page is saved (D45, D62).
     downloads: PathBuf,
 }
 
@@ -242,7 +242,7 @@ impl Navigator {
     }
 
     /// A `<meta http-equiv="refresh">` that has come due. The page asked for it, not the user, so
-    /// what it lands on may not be saved (S11/B2/D73) — the bypass was `<meta http-equiv=refresh
+    /// what it lands on may not be saved (S11/B2/D74) — the bypass was `<meta http-equiv=refresh
     /// content="0;url=/run.desktop">` writing a file with no click. Every other rule is a link's.
     pub fn follow_refresh(&mut self, url: Url) -> Page {
         self.go(url, Download::Refuse)
@@ -654,7 +654,7 @@ pub struct Tab<D> {
     pub doc: Option<D>,
     /// Page title, or the URL when it has none.
     pub label: String,
-    /// Page zoom (D39): 1.0 is 100%, and it belongs to the tab, not the document, so a navigation
+    /// Page zoom (D41): 1.0 is 100%, and it belongs to the tab, not the document, so a navigation
     /// in this tab keeps it. The window applies it through the document's viewport.
     pub zoom: f32,
 }

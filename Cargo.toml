@@ -26,14 +26,14 @@ blitz-dom = { version = "=0.3.0-beta.7", features = ["floats", "complex-scripts"
 blitz-html = "=0.3.0-beta.7"
 blitz-traits = "=0.3.0-beta.7"
 blitz-shell = "=0.3.0-beta.7"
-# D53: `meow-shell` paints the document itself for Ctrl+Shift+S — `blitz_paint::paint_scene` into
+# D57: `meow-shell` paints the document itself for Ctrl+Shift+S — `blitz_paint::paint_scene` into
 # anyrender_vello's offscreen image renderer, the same painter blitz-shell feeds the window with.
 blitz-paint = "=0.3.0-beta.7"
 anyrender = "0.16.0"
 anyrender_vello = "0.17.0"
 # Must match blitz-shell's exact pin, so the `ApplicationHandler` wrapper sees the same winit.
 winit = "=0.31.0-beta.5"
-# D67: property tests for the address bar and the history stack (meow-nav/tests/properties.rs). Test only,
+# D71: property tests for the address bar and the history stack (meow-nav/tests/properties.rs). Test only,
 # and `std` only — no `fork` (a process per case) and no `timeout`, so no rusty-fork/tempfile/libc either.
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 

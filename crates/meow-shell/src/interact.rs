@@ -27,7 +27,7 @@ const MULTIPART: &str = "multipart/form-data";
 thread_local! {
     /// The form data collected for the submit blitz-dom is about to queue. Its own entry list omits
     /// `<select>` and every submit control (both are TODOs in `construct_entry_list`), so the shell
-    /// walks the DOM instead (D67). The snapshot is taken from the very event that dispatches the
+    /// walks the DOM instead (D70). The snapshot is taken from the very event that dispatches the
     /// submit, on the event loop's thread, and is consumed by the one navigation that follows it:
     /// `navigate_to` always takes it, so no submit can leak into a later navigation.
     static FORM_SNAPSHOT: RefCell<Option<FormData>> = const { RefCell::new(None) };
@@ -92,7 +92,7 @@ fn text_of(doc: &BaseDocument, node: NodeId) -> String {
         .unwrap_or_default()
 }
 
-/// The successful controls of one form, in tree order, as name/value entries (D67). Disabled
+/// The successful controls of one form, in tree order, as name/value entries (D70). Disabled
 /// controls, datalist descendants, unchecked checkboxes and radios, unclicked submit controls and
 /// file inputs are left out; a select contributes its selected options. This is the browser's form
 /// data set, of which Blitz's private `construct_entry_list` implements all but the selects and the
@@ -210,7 +210,7 @@ pub struct NavRequest {
     pub post: Option<(String, Vec<u8>)>,
     /// Whether this navigation is the user's own, which is what decides whether an attachment may be
     /// saved (S11). A script that asks to navigate marks it, and the mark is taken here, on the
-    /// request that mark belongs to (B2/D73); a thread-local taken by the next navigation instead was
+    /// request that mark belongs to (B2/D74); a thread-local taken by the next navigation instead was
     /// how a meta refresh or an Enter-activated link could inherit a script's mark.
     pub download: Download,
 }
@@ -245,7 +245,7 @@ impl LinkNav {
 
 impl NavigationProvider for LinkNav {
     fn navigate_to(&self, options: NavigationOptions) {
-        // S11/B2/D73: the page's script marks the navigation it asks for, and this is where that request
+        // S11/B2/D74: the page's script marks the navigation it asks for, and this is where that request
         // becomes a `NavRequest` — so the mark is bound to its own request and cannot be inherited by
         // the next navigation (a meta refresh, an Enter-activated link).
         let download = if meow_js::take_script_navigation() {
@@ -502,7 +502,7 @@ pub enum Activation {
 /// reaches the navigation provider, exactly as it does for the pointer.
 ///
 /// The caller hands this the plain document, so the click below does not pass through
-/// `PageDoc::handle_ui_event`, which is what takes the form snapshot for a real click (D67). The
+/// `PageDoc::handle_ui_event`, which is what takes the form snapshot for a real click (D70). The
 /// focused button is the submitter, so the snapshot is taken here instead.
 pub fn activate(doc: &mut BaseDocument, space: bool) -> Activation {
     let Some(id) = doc.get_focussed_node_id() else {

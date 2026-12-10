@@ -42,7 +42,7 @@ pub const DOM_NODES: usize = 200_000;
 pub const STORAGE_QUOTA: usize = 5 << 20;
 
 /// `localStorage` quota, total across every origin: 10 MiB on disk. A page can name many origins
-/// (`a1.`, `a2.` …), so without a total cap script navigation can fill the disk (S13/D74). Past it
+/// (`a1.`, `a2.` …), so without a total cap script navigation can fill the disk (S13/D75). Past it
 /// `setItem` throws a `QuotaExceededError` and stores nothing, and [`storeSave`] refuses to grow a
 /// file; shrinking a file is always allowed, so a page can still clear what it already wrote.
 pub const STORAGE_TOTAL_QUOTA: usize = 10 << 20;
@@ -80,7 +80,7 @@ fn storage_path(origin: &str) -> Option<PathBuf> {
 }
 
 /// The stored JSON for `origin`, or `None` when the file is missing, unreadable, or records a
-/// different origin. The file's first line is the origin it belongs to (S13/D74): the file name is only a
+/// different origin. The file's first line is the origin it belongs to (S13/D75): the file name is only a
 /// hash, so this is what makes a collision, a renamed file or a planted one unreadable rather than
 /// another origin's data.
 fn read_storage(path: &Path, origin: &str) -> Option<String> {
@@ -90,7 +90,7 @@ fn read_storage(path: &Path, origin: &str) -> Option<String> {
 }
 
 /// Bytes every *other* origin's storage file accounts for, not counting `keep` (the file about to be
-/// replaced). Only the `*.json` files this module writes are counted (S13/D74's total cap).
+/// replaced). Only the `*.json` files this module writes are counted (S13/D75's total cap).
 fn storage_total(keep: &Path) -> u64 {
     let Some(dir) = keep.parent() else {
         return 0;
@@ -119,7 +119,7 @@ fn storage_fits(path: &Path, origin: &str, items: usize) -> bool {
 }
 
 /// Write `contents` to `path` atomically: a temp file in the same directory, renamed into place, so a
-/// crash or a failed write leaves the old file whole instead of a truncated one (S13/D74).
+/// crash or a failed write leaves the old file whole instead of a truncated one (S13/D75).
 fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -952,21 +952,21 @@ fn install<'js>(
         let Some(path) = storage_path(&origin) else {
             return Ok(());
         };
-        // S13/D74: the total across every origin is capped too. A write that grows this origin's file
+        // S13/D75: the total across every origin is capped too. A write that grows this origin's file
         // past it is refused; one that shrinks it is always allowed, so clear/removeItem never fail.
         let existing = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
         let new_len = text.len() as u64 + origin.len() as u64 + 1;
         if new_len > existing && !storage_fits(&path, &origin, text.len()) {
             return throw(&c, "storage quota exceeded");
         }
-        // The origin is its own first line, so `read_storage` can check it on the next load (S13/D74).
+        // The origin is its own first line, so `read_storage` can check it on the next load (S13/D75).
         let contents = format!("{origin}\n{text}");
         write_atomic(&path, &contents)
             .map_err(|e| rquickjs::Exception::throw_message(&c, &format!("storage: {e}")))?;
         Ok(())
     });
     // The page asks before saving whether a value keeps the total under the cap, so `setItem` can
-    // throw its own `QuotaExceededError` instead of surfacing the native's generic error (S13/D74).
+    // throw its own `QuotaExceededError` instead of surfacing the native's generic error (S13/D75).
     native!("storeFits", |_c, d, items: f64| {
         let origin = storage_origin(d.url());
         let Some(path) = storage_path(&origin) else {

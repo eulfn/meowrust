@@ -1,4 +1,4 @@
-//! Ctrl+Shift+S (D55): the file name is `~/Pictures/meowrust-<UTC time>.png` whatever the locale, and
+//! Ctrl+Shift+S (D57): the file name is `~/Pictures/meowrust-<UTC time>.png` whatever the locale, and
 //! what lands in it is a PNG the size of the document's viewport — rendered through the same painter
 //! the window uses, so this needs no window and no interactive session.
 //!

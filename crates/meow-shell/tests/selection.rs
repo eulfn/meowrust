@@ -1,4 +1,4 @@
-//! Text selection, window-free (D48): a mouse drag over the page's text selects it, Ctrl+A selects all
+//! Text selection, window-free (D49): a mouse drag over the page's text selects it, Ctrl+A selects all
 //! of it, and both are read back with `get_selected_text` — which is the text Ctrl+C then copies. The
 //! drag and the copy themselves are blitz-dom's; what these tests pin is that the window's event path
 //! reaches them and that select-all is ours.

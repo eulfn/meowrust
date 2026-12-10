@@ -1,4 +1,4 @@
-//! How deeply a document may nest (S10/D64; the scan's own rules are D74).
+//! How deeply a document may nest (S10/D64; the scan's own rules are D76).
 //!
 //! Building, styling and laying out a tree are recursive per level — in blitz, stylo and taffy, not in
 //! our code — so a page nested tens of thousands of elements deep runs out of stack however large the
@@ -23,7 +23,7 @@
 //! that builds a deep DOM is a different path and not covered here (`KNOWN_ISSUES`).
 //!
 //! The scan is linear in the page size. It walks the bytes once, and a raw-text element's end tag is found
-//! by an in-place ASCII-case-insensitive search; before D74 that search lowercased a copy of the rest of
+//! by an in-place ASCII-case-insensitive search; before D76 that search lowercased a copy of the rest of
 //! the document for every raw-text element, so a 1 MiB page of `<title></title>` took 337 s to scan.
 
 /// The deepest markup nesting the shell parses. Between the two measurements above with room on both
@@ -51,7 +51,7 @@ const RAW_TEXT: [&str; 9] = [
 
 /// The elements the parser keeps in its list of active formatting elements. Closing one of these when it
 /// is not the innermost open element runs the adoption agency, which puts a fresh copy of it inside the
-/// element above — so that level comes straight back and the markup can nest without nesting (D74).
+/// element above — so that level comes straight back and the markup can nest without nesting (D76).
 const FORMATTING: [&str; 14] = [
     "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
 ];
@@ -95,7 +95,7 @@ pub fn nesting_depth(html: &str) -> usize {
             {
                 // A formatting element closed from underneath is reinvented inside the element above it,
                 // so its level is not lost: `<b><div></b>` × 20 000 nests 20 000 levels deep while the
-                // markup's own stack never exceeds 2 (D74).
+                // markup's own stack never exceeds 2 (D76).
                 let reinvented = opened + 1 < open.len() && named(&FORMATTING, name);
                 open.truncate(opened);
                 if reinvented {
@@ -166,7 +166,7 @@ fn tag_name(bytes: &[u8], at: usize) -> Option<&[u8]> {
 
 /// The index of the `</name` that ends a raw-text element whose content starts at `at`, so its content is
 /// skipped; the end of the input when there is none (`<plaintext>` never closes). Searched in place and
-/// ASCII-case-insensitively, one byte at a time, so the whole scan stays linear (D74).
+/// ASCII-case-insensitively, one byte at a time, so the whole scan stays linear (D76).
 fn skip_raw_text(bytes: &[u8], at: usize, name: &[u8]) -> usize {
     let mut probe = at;
     while probe + 2 + name.len() <= bytes.len() {

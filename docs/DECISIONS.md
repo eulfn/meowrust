@@ -1104,45 +1104,13 @@ target no longer being a usage error; both are the Orchestrator's files.
 Date: 2026-12-10.
 
 
-## D56: every request says what this build is and what it can use
+## D56: (the same decision as D52, recorded twice by a merge — this number is kept only to say so)
 
-Alternatives rejected: keeping ureq's default `User-Agent` (`ureq/<version>`), a per-request
-`user-agent` header instead of the agent setting, and spelling `Accept-Encoding` out by hand.
-
-Why: a server that sniffs for a browser — or merely for something that is not a script — serves a
-degraded page or a 403 to a bare `ureq/3.6.0`, and a log line naming ureq cannot tell two builds of
-this browser apart. `Accept` is the same story from the other side: a document, an image and a
-stylesheet want different bytes, and a server that content-negotiates picks on it. Asking for a
-language the UI does not have, or for an encoding we cannot decode, is worse than asking for nothing.
-`Accept-Encoding` is left to ureq, which builds the value from its own compiled features (`gzip`;
-the `brotli` feature is off) and decodes exactly what it advertises, so hard-coding the value would
-be one more thing to forget if the feature set changes; the test pins the invariant instead.
-
-How: `USER_AGENT` is `Mozilla/5.0 (X11; Linux x86_64) meowrust/<CARGO_PKG_VERSION>`, set in
-`build_agent`, so the shared agent and the per-site third-party agent (D30) both carry it, and ureq
-also sends it on a proxy `CONNECT`, where a per-request header cannot reach. `accept` and
-`accept-language: en` are set per request in `send` through one generic helper, so the GET and POST
-paths cannot drift. A document (`load`, `fetch`, `fetch_with_timeout`, `fetch_with_limit`, `post`)
-asks for `text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8`. A sub-resource keeps the
-`Accept` its caller already set — blitz-dom's `stylesheet_request` marks stylesheets with
-`text/css,*/*;q=0.1`, and that value says what the caller will do with the bytes — and otherwise
-takes one from its URL: image extensions get `image/*,*/*;q=0.8`, `.css` gets `text/css,*/*;q=0.8`,
-anything else `*/*`. Blitz's `Request` has no destination field (blitz-traits 0.3.0-beta.7,
-`src/net.rs`), so the extension is the only signal a `NetProvider` gets; revisit if Blitz grows a
-destination. Tests: `crates/meow-net/tests/headers.rs` runs seven kinds against a loopback server that
-keeps each request head (document, form post, image, stylesheet with and without the caller's
-`Accept`, a script, and a cache revalidation) and asserts the `User-Agent`, `Accept-Language` and `Accept`
-on the wire,
-plus that every `Accept-Encoding` token offered is one ureq decodes, and that the conditional request the
-HTTP cache (D40) makes when it revalidates a stored copy carries the same headers — the cache path builds
-its request through the same `with_common_headers` call, so a cache hit sends nothing and a revalidation
-sends what any other request does.
-Merged, not written fresh: `send` here is the shape D47 gave it (`Shape` for the method and the
-caller's own headers, `Raw` for the whole response), so the per-request `Accept` and the shared
-`with_common_headers` now sit on top of that — a page's own `accept` header wins over ours and is
-sent once (`fetch_page` hands it to `send` as the request's `Accept` and keeps it out of the
-per-request headers), and the GET and POST paths both go through the one helper.
-Date: 2026-12-10.
+A merge wrote that decision twice, once as D52 and once as D56, and the copies then drifted: the one that was
+kept up to date is D52 (it has the page's own `Accept` winning over ours, and the `with_headers` call the
+cache revalidation goes through), while this copy still said `with_common_headers` and the older wording. The
+batch 4 review flagged the two identical titles (N4/D78). D52 is the live entry and the one the code cites;
+nothing cites D56.
 
 ## D53: page title cleaning and meta refresh live in meow-nav as pure functions
 `meow_nav::display_title(raw, url)` collapses whitespace and control characters, trims, cuts at 80 characters with `…`,
@@ -1952,3 +1920,35 @@ Not covered: `navigator` is a plain object, so the `Navigator` prototype, `hardw
 `mimeTypes`, `connection`, `serviceWorker` and `geolocation` are absent; `doNotTrack` is always `null` (no
 preference mechanism); `languages` is fixed to `["en"]`; and `self === globalThis` is not separately
 asserted, only `self === window`, which the prelude sets to the same object. Date: 2026-12-10.
+## D78: the crash hook's guard is documented as it is, the panic trigger is debug-only, and the code cites the entries that decided what it claims
+
+Why: N3 and N4 of the batch 4 review. `crash.rs` claimed `catch_unwind` around `record` turned a panic during
+the write into "print and exit 1, not an abort" — false, and exactly the kind of claim this project's own rule
+("a claim needs a source") exists to catch: `record` runs *from* the panic hook, and a panic raised while a hook
+runs is "panicked while processing panic", which std turns into an abort before any `catch_unwind` can see it.
+Separately, the `MEOW_SHELL_PANIC` trigger the crash-report tests drive had shipped in the release binary, so an
+environment variable could kill the window. And the code cited decision numbers that no longer say what the
+comment claims: S5/D62 (mixed content is D65), S4/D58 (the cross-site POST is D60), S10/D61 (the depth cap is
+D64), D55 for the screenshot (D57), D53 in the root `Cargo.toml` for blitz-paint (D57), D26 for the JavaScript
+engine and timers (D27), D49 for the per-caller `Accept` (D52), D48 for text selection (D49), D39 for zoom
+(D41), D67 for the form data set (D67 is the colour scheme; the data set is D70), D71 for the title fix (D72),
+and D29 for find-in-page, which no entry decided. In `DECISIONS.md`, D52 and D56 carried the same title. The
+branches that merged while this one was open brought three more of the same: the depth entry citing itself as
+D74 where it is D76 (four lines), the download/initiator comments as D73 where it is D74 (five lines, and the
+`D68` a depth test named), and `localStorage`'s nine `S13/D74` where it is D75.
+
+How: the crash module's doc now says what the wrapper does (it covers a caller outside a panic; nothing makes
+the hook path safe) and why the write path may not panic at all; `record`'s doc repeats it in one line.
+`MEOW_SHELL_PANIC` is read under `#[cfg(debug_assertions)]`, so a release binary has no such switch, and
+`tests/crash_report.rs` is compiled out in a release test run with `#![cfg(debug_assertions)]`, because the
+trigger it drives is not there; the gate runs debug, where both still work. Every citation in `crates/*/src`,
+`crates/*/tests` and the two `Cargo.toml`s was checked one by one against the entry titles and the 47 that were
+wrong are corrected at their site; find-in-page now states its rule without a citation. D56 keeps its number and
+points at D52, which is the copy that was kept up to date — the two were one decision written twice by a merge,
+and the stale copy still said `with_common_headers` where the code now calls `with_headers`.
+
+Not covered: the module doc's accepted gap — a panic caused by memory exhaustion may fail to write a report at
+all — is unchanged; the review's other N3 note (reports are 0644 and carry full URLs, query strings included, so
+an OAuth code can sit in `~/.local/state/meowrust/crashes/`) was listed as "info" rather than a finding and is
+left alone; and only the code's citations were swept, not the `D`-number cross-references inside `docs/`, which
+are their own task if they have drifted. Date: 2026-12-10.

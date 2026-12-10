@@ -1,7 +1,7 @@
 //! Window-free find-in-page: text matches in DOM order and which one is next after a scroll offset.
 //! `main.rs` only turns a match into a viewport scroll and a title.
 //!
-//! D29: one text node per match, ASCII-case-insensitive, non-overlapping; Enter cycles from the
+//! One text node per match, ASCII-case-insensitive, non-overlapping; Enter cycles from the
 //! viewport top and wraps to the first match, so no extra find bar or selection state is needed.
 
 use blitz_dom::{BaseDocument, NodeData, NodeId};

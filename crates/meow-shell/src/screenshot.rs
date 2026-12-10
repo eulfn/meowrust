@@ -1,4 +1,4 @@
-//! Ctrl+Shift+S: render the frame on screen to a PNG under `~/Pictures` (D55).
+//! Ctrl+Shift+S: render the frame on screen to a PNG under `~/Pictures` (D57).
 //!
 //! The render is the window's own: `blitz_paint::paint_scene` pushes the document's drawing commands
 //! into anyrender_vello's offscreen image renderer, which is the same painter blitz-shell feeds the

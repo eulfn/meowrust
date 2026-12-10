@@ -99,7 +99,7 @@ pub(crate) fn accept_for_url(url: &str) -> Accept {
 static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
 /// The reason an http sub-resource of an https document is not fetched, or `None` when it is not a mix
-/// (S5/D62). One place, so the provider Blitz uses and the script loader `meow-js` uses cannot drift.
+/// (S5/D65). One place, so the provider Blitz uses and the script loader `meow-js` uses cannot drift.
 pub(crate) fn mixed_content_refusal(doc_url: Option<&str>, url: &str) -> Option<String> {
     site::mixed_content(doc_url, url).then(|| {
         format!("http sub-resource refused: the document is https ({url} would be plain http)")
@@ -414,7 +414,7 @@ pub fn post_with_limit(
     .and_then(|raw| raw.success(url))
 }
 
-/// POSTs `body` as a form submission made by the document at `doc_url` (S4/D58). Same cap, timeouts,
+/// POSTs `body` as a form submission made by the document at `doc_url` (S4/D60). Same cap, timeouts,
 /// status handling and error naming as [`post`], plus the two rules a cross-site POST needs: the shared
 /// agent — and so the cookies the *target's* site stored — only when `url` is on the document's own
 /// site, and an `Origin` header naming the submitting document's origin either way. A cross-site POST
@@ -899,7 +899,7 @@ pub fn fetch_page(doc_url: &str, request: PageRequest<'_>) -> Result<PageRespons
     // every other per-hop rule) is enforced by `send` with the document it is made for (D73).
     // A page's own `accept` header wins over ours, and is sent once: it is handed to `send` as the
     // request's `Accept` and kept out of the per-request headers. Without one, the spec's `*/*` is
-    // what a `fetch()` sends (D49's per-caller `Accept`).
+    // what a `fetch()` sends (D52's per-caller `Accept`).
     let named_accept = request
         .headers
         .iter()

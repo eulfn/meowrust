@@ -1,4 +1,4 @@
-//! The address bar's two ranges (D67): what `parse_entry` may answer for *any* string, and where
+//! The address bar's two ranges (D71): what `parse_entry` may answer for *any* string, and where
 //! `History` may leave its position over *any* sequence of pushes and moves. `tests/history.rs` holds the
 //! examples; this file holds the properties, so a reading that only fails on the ten-thousandth input
 //! fails a test instead of a window.
