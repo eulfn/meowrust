@@ -123,6 +123,26 @@ fn keys_map_to_actions() {
 }
 
 #[test]
+fn zoom_keys_map_to_actions() {
+    let k = |ctrl, alt, key| key_action(false, ctrl, alt, false, key, None);
+    assert_eq!(k(true, false, KeyCode::Equal), Action::ZoomIn);
+    assert_eq!(k(true, false, KeyCode::Minus), Action::ZoomOut);
+    assert_eq!(k(true, false, KeyCode::Digit0), Action::ZoomReset);
+    // Without Ctrl they belong to the page.
+    assert_eq!(k(false, false, KeyCode::Equal), Action::Pass);
+    assert_eq!(k(false, false, KeyCode::Minus), Action::Pass);
+    assert_eq!(k(false, false, KeyCode::Digit0), Action::Pass);
+    // Ctrl+1..9 are still tab switches, not zoom.
+    assert_eq!(k(true, false, KeyCode::Digit1), Action::GotoTab(0));
+    assert_eq!(k(true, false, KeyCode::Digit9), Action::GotoTab(8));
+    // While an entry is being typed the key is swallowed, as the other shortcuts are.
+    assert_eq!(
+        key_action(true, true, false, false, KeyCode::Equal, None),
+        Action::Swallow
+    );
+}
+
+#[test]
 fn url_entry_selection_semantics() {
     use meow_shell::nav::UrlEntry;
     let seeded = || UrlEntry::seed("file:///a/small.html".into());

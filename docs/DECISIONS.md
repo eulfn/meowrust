@@ -732,3 +732,22 @@ only `[A-Za-z0-9._-]` means a modified tree cannot pass as a release and the nam
 and `xdg-mime default` registers it. No x86_64-only claim beyond the name: the binary is whatever the
 building host produced.
 Date: 2026-12-10.
+
+## D39: Ctrl+= / Ctrl+- / Ctrl+0 zoom the page, and the zoom belongs to the tab
+
+Why: the window had no way to make a page bigger or smaller. blitz-shell has its own Ctrl+= shortcut, but
+it zooms the document currently in the window, so with tabs the zoom would follow a tab switch instead of
+staying on the tab the user zoomed.
+
+How: `key_action` maps Ctrl+`=`, Ctrl+`-` and Ctrl+0 to `ZoomIn`, `ZoomOut` and `ZoomReset`, which
+`nav::Tabs` applies to the active tab's `zoom` field (1.0 is 100%). `zoom_after` steps by 0.1, the same
+step blitz-shell uses, keeps the value on the tenth grid so repeated steps do not drift (1.0 - 0.1 - 0.1
+is 0.8, not 0.79999995), and clamps it to 0.25-5.0 so a stuck key cannot blank or explode the page. The
+value lives in the tab, not in the document, so a navigation in that tab keeps it. The window puts it on
+the document's viewport (`Document::viewport_mut().set_zoom`) not only after a zoom key but after every
+document swap — navigation, tab switch and tab close — because `View::replace_document` hands the new
+document the viewport of the one it replaced. Covered window-free in `tests/navigation.rs` (key mapping)
+and `tests/tabs_forms.rs` (per-tab state, stepping, clamping, survival across a document swap). Not
+covered: the `main.rs` event wiring, and the numpad `+`/`-` keys, which are not shell shortcuts (only
+`Equal`/`Minus` zoom, the set blitz-shell handles).
+Date: 2026-12-10.

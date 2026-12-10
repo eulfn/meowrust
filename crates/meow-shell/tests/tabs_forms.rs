@@ -267,3 +267,44 @@ fn a_link_resolves_for_a_background_tab() {
     let q = doc.query_selector("#q").unwrap().unwrap();
     assert!(link_at(&doc, q).is_none());
 }
+
+#[test]
+fn zoom_is_per_tab_and_kept_across_switching_and_navigation() {
+    // `swap` models the View again: a document swap is what both a tab switch and a navigation do.
+    let mut view = "doc-a".to_owned();
+    let mut tabs: Tabs<String> = Tabs::new(nav_at("nav_a.html"), "A".into());
+    let b = tabs.open(nav_at("nav_b.html"), "doc-b".into(), "B".into());
+    let mut go = |tabs: &mut Tabs<String>, i| {
+        tabs.switch(i, |new| std::mem::replace(&mut view, new));
+        view.clone()
+    };
+
+    assert_eq!(tabs.zoom(), 1.0, "a new tab starts at 100%");
+    tabs.zoom_by(3);
+    assert_eq!(tabs.zoom(), 1.3);
+    tabs.zoom_by(-1);
+    assert_eq!(
+        tabs.zoom(),
+        1.2,
+        "steps stay on the tenth grid, not 1.2000001"
+    );
+
+    // Zoom belongs to the tab: the other tab keeps its own value across a switch.
+    assert_eq!(go(&mut tabs, b), "doc-b");
+    assert_eq!(tabs.zoom(), 1.0, "the tab switched to has its own zoom");
+    tabs.zoom_by(-20);
+    assert_eq!(tabs.zoom(), 0.25, "clamped at the floor");
+    tabs.zoom_by(1000);
+    assert_eq!(tabs.zoom(), 5.0, "clamped at the ceiling");
+    tabs.zoom_reset();
+    assert_eq!(tabs.zoom(), 1.0, "Ctrl+0 is exactly 100%");
+
+    assert_eq!(go(&mut tabs, 0), "doc-a");
+    assert_eq!(tabs.zoom(), 1.2, "the first tab kept its zoom");
+
+    // A navigation in the tab replaces its document, not the tab, so the zoom is still there.
+    let page = tabs.tab_mut().nav.enter(&format!("{DIR}/nav_b.html"));
+    assert!(!page.failed && page.html.contains("page b"));
+    tabs.zoom_by(2);
+    assert_eq!(tabs.zoom(), 1.4, "navigation did not reset the zoom");
+}

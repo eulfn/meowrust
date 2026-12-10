@@ -335,7 +335,25 @@ impl Shell {
         if let Some(view) = self.inner.windows.get_mut(&window_id) {
             view.replace_document(Box::new(doc), false);
         }
+        // `replace_document` hands the new document the viewport of the one it replaced, so without
+        // this a navigation would keep showing whatever zoom the previous document had.
+        self.sync_zoom(window_id);
         self.refresh_title(window_id);
+    }
+
+    /// Put the active tab's zoom on the document in the window. `replace_document` carries the old
+    /// document's viewport into the new one, so this runs after every document swap, not only after
+    /// a zoom key.
+    fn sync_zoom(&mut self, window_id: WindowId) {
+        let zoom = self.tabs.zoom();
+        let Some(view) = self.inner.windows.get_mut(&window_id) else {
+            return;
+        };
+        let mut doc = view.doc.inner_mut();
+        doc.viewport_mut().set_zoom(zoom);
+        // The viewport change queues a restyle; this repaints from it (as `scroll_key` does).
+        drop(doc);
+        view.request_redraw();
     }
 
     fn make_doc(&self, page: &Page) -> PageDoc {
@@ -420,9 +438,15 @@ impl Shell {
 
     /// Show tab `i`: its document goes into the view, the one it replaces is kept for its tab.
     fn switch_tab(&mut self, window_id: WindowId, i: usize) {
-        let windows = &mut self.inner.windows;
-        if self.tabs.switch(i, |new| swap_doc(windows, window_id, new)) {
+        let switched = {
+            let windows = &mut self.inner.windows;
+            self.tabs.switch(i, |new| swap_doc(windows, window_id, new))
+        };
+        if switched {
             self.report_tabs();
+            // The document moved into the view carries the outgoing tab's viewport; the tab we
+            // switched to has its own zoom.
+            self.sync_zoom(window_id);
         }
     }
 
@@ -468,6 +492,8 @@ impl Shell {
                 let windows = &mut self.inner.windows;
                 if self.tabs.close(|new| swap_doc(windows, window_id, new)) {
                     self.report_tabs();
+                    // The neighbour that took the closed tab's place has its own zoom.
+                    self.sync_zoom(window_id);
                     self.refresh_title(window_id);
                 } else {
                     self.quit = true;
@@ -483,6 +509,15 @@ impl Shell {
                 };
                 self.switch_tab(window_id, i);
                 self.refresh_title(window_id);
+                return true;
+            }
+            Action::ZoomIn | Action::ZoomOut | Action::ZoomReset => {
+                match action {
+                    Action::ZoomIn => self.tabs.zoom_by(1),
+                    Action::ZoomOut => self.tabs.zoom_by(-1),
+                    _ => self.tabs.zoom_reset(),
+                }
+                self.sync_zoom(window_id);
                 return true;
             }
             Action::Pass => return self.scroll_key(window_id, code),
