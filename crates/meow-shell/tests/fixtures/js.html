@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+<head><title>js before</title></head>
+<body style="font-family:sans-serif;margin:48px">
+<h1 id="heading">This heading is replaced by JavaScript only if JS did NOT run</h1>
+<div id="slot"></div>
+<script>
+  document.getElementById('heading').textContent = 'JavaScript ran (meow-js)';
+  var box = document.createElement('div');
+  box.style.width = '200px';
+  box.style.height = '80px';
+  box.style.backgroundColor = 'red';
+  box.textContent = 'red box added by script';
+  document.getElementById('slot').appendChild(box);
+  document.title = 'js after';
+  console.log('js.html ran');
+</script>
+</body>
+</html>
