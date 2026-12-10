@@ -217,3 +217,46 @@ fn activating_a_focused_submit_button_sends_the_whole_form() {
     let request = links.take_last().expect("activating it submitted the form");
     assert_eq!(post_body(&request), BODY);
 }
+
+/// A click on a `<label>` is the click on the control it stands for, so the form that control belongs
+/// to is the one whose fields are sent (R7/D82). The label here sits in form A and names a submit
+/// button in form B: before the fix the snapshot took the label's own form owner and posted A's field
+/// to B's action.
+#[test]
+fn a_label_click_submits_the_form_its_control_belongs_to() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>Labels</title><body>\
+         <form id=\"a\" action=\"http://example.test/a\" method=\"post\">\
+         <input type=\"hidden\" name=\"which\" value=\"from-a\">\
+         <label id=\"la\" for=\"go-b\">submit b</label></form>\
+         <form id=\"b\" action=\"http://example.test/b\" method=\"post\">\
+         <input type=\"hidden\" name=\"which\" value=\"from-b\">\
+         <input type=\"submit\" id=\"go-b\" name=\"go\" value=\"b-go\"></form></body>",
+    );
+    click(&mut doc, "#la");
+    let request = links.take_last().expect("the label's control submitted");
+    assert_eq!(request.url.as_str(), "http://example.test/b");
+    assert_eq!(
+        post_body(&request),
+        "which=from-b&go=b-go",
+        "the label's control's form, not the label's"
+    );
+}
+
+/// A control that names the form with `form=` is sent even from outside it, in tree order, and a
+/// control that belongs to no form is not (R7/D82). The outsider here comes first in the document, so
+/// this also pins the ordering the `form=` pass has to restore.
+#[test]
+fn a_control_that_names_the_form_from_outside_is_sent_in_tree_order() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>Outside</title><body>\
+         <input form=\"f\" name=\"early\" value=\"1\">\
+         <input name=\"loose\" value=\"no-form\">\
+         <form id=\"f\" action=\"http://example.test/f\" method=\"post\">\
+         <input name=\"inside\" value=\"2\">\
+         <input type=\"submit\" name=\"go\" value=\"g\"></form></body>",
+    );
+    click(&mut doc, "[type=submit]");
+    let request = links.take_last().expect("the form submitted");
+    assert_eq!(post_body(&request), "early=1&inside=2&go=g");
+}

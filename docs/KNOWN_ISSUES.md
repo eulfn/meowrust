@@ -144,11 +144,12 @@
 - **M5 (tabs, forms): form submits need http(s), and a few form rules are missing.** A form is sent only when its action
   resolves to http or https (GET with the query the shell builds, POST through `meow_net::post` with the jar, D44); on a
   `file://` page a form still does nothing, PUT/DELETE are logged and dropped, and a POST that includes a file input sends
-  no file part (multipart carries text fields only). The data set itself is the shell's (D67), so `<select>`, `<textarea>`,
-  hidden inputs and the clicked submit control are sent; still missing are a click on a `<label>` bound to a submit
-  control (that click falls back to blitz-dom's own entry list), `<input type=image>`'s `.x`/`.y`, a submit control's
-  default label as its value, a control inside a disabled `<fieldset>`, `<object>`, and CRLF normalization of POST
-  bodies. blitz-dom tracks no `<select>` selectedness, so the `selected` attribute is what the shell reads.
+  no file part (multipart carries text fields only). The data set itself is the shell's (D70), so `<select>`, `<textarea>`,
+  hidden inputs, a control that names the form with `form=` and the clicked submit control are sent, and a click on a
+  `<label>` submits the form of the control the label stands for (D82); still missing are `<input type=image>`'s `.x`/`.y`,
+  a submit control's default label as its value, a control inside a disabled `<fieldset>`, `<object>`, and CRLF
+  normalization of POST bodies. blitz-dom tracks no `<select>` selectedness, so the `selected` attribute is what the shell
+  reads.
   Tabs: no visible tab strip (title only), background tabs load on the UI thread, and a closed tab's document
   is simply dropped. The Ctrl/middle-click and tab swap paths run only in a real window and are not covered headless.
   | minor | M5 lane A |
