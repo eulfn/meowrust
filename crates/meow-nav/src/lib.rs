@@ -26,10 +26,47 @@ impl fmt::Display for EntryError {
 
 impl std::error::Error for EntryError {}
 
-/// Turns what the user typed into a URL. No search fallback: unparseable input is an error.
+/// Where a typed search goes: DuckDuckGo's HTML-only page, which works without JavaScript.
+pub const SEARCH_URL: &str = "https://html.duckduckgo.com/html/";
+
+/// The URL of a web search for `query` (form-urlencoded into `q`).
+pub fn search_url(query: &str) -> Url {
+    let mut url = Url::parse(SEARCH_URL).expect("SEARCH_URL is a valid URL");
+    url.query_pairs_mut().append_pair("q", query);
+    url
+}
+
+/// `host:port` rather than `scheme:rest`: digits, then the end or the start of a path, query or fragment.
+fn is_port_then_path(rest: &str) -> bool {
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    digits > 0 && matches!(rest[digits..].chars().next(), None | Some('/' | '?' | '#'))
+}
+
+/// `scheme:rest` for something that reads as a URL scheme (`mailto:x`, `javascript:...`), not `host:port`.
+fn scheme_and_rest(s: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = s.split_once(':')?;
+    let mut chars = scheme.chars();
+    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    (valid && !is_port_then_path(rest)).then_some((scheme, rest))
+}
+
+/// Turns what the user typed into a URL, in this order:
 ///
-/// Known gaps: `about:blank` is a `BadUrl`; `user@host` becomes a URL with userinfo; `mailto:a@b`
-/// becomes `https://mailto:a@b/`.
+/// 1. `http://`, `https://` and `file://` entries are taken as written; one that does not parse, or an
+///    `http(s)` one without a host, is a `BadUrl`.
+/// 2. `about:blank` is itself (the shell shows its blank page).
+/// 3. A path that exists (relative to `cwd`) is a `file://` URL, even if it has a space or no dot.
+/// 4. Anything else that reads as `scheme:rest` (`mailto:a@b.com`, `javascript:...`, `about:config`) is a
+///    search, except `scheme://...` of an unknown scheme, which is a `BadUrl` (nothing would load it).
+/// 5. Text with whitespace or an `@` is a search.
+/// 6. Otherwise it is a host: `https://<text>`, but `http://` for `localhost`, IP addresses and
+///    `localhost:8000`-style entries. A host with no dot (and not one of those) is a search.
+///
+/// A search is [`search_url`]. Known gaps: there is no check against real top-level domains (`node.js`
+/// is a host, `intranet` a search; type `http://intranet/` for the latter); only `about:blank` exists
+/// of the `about:` pages; a bare `user@host` is a search, not a URL with userinfo; the search engine is
+/// not configurable.
 pub fn parse_entry(input: &str, cwd: &Path) -> Result<Url, EntryError> {
     let s = input.trim();
     if s.is_empty() {
@@ -48,21 +85,41 @@ pub fn parse_entry(input: &str, cwd: &Path) -> Result<Url, EntryError> {
         }
         return Ok(url);
     }
-    // A path that exists wins over a host reading ("notes.txt" is a file, not a site).
+    if lower == "about:blank" {
+        return Ok(Url::parse("about:blank").expect("about:blank is a valid URL"));
+    }
+    // A path that exists wins over a host or search reading ("notes.txt" is a file, not a site).
     let path = cwd.join(s); // an absolute `s` replaces cwd
     if path.exists()
         && let Ok(url) = Url::from_file_path(&path)
     {
         return Ok(url);
     }
-    let mut url = Url::parse(&format!("https://{s}")).map_err(|_| bad())?;
+    if let Some((_, rest)) = scheme_and_rest(s) {
+        return if rest.starts_with("//") {
+            Err(bad())
+        } else {
+            Ok(search_url(s))
+        };
+    }
+    if s.chars().any(char::is_whitespace) || s.contains('@') {
+        return Ok(search_url(s));
+    }
+    let Ok(mut url) = Url::parse(&format!("https://{s}")) else {
+        return Ok(search_url(s));
+    };
     // Local servers are rarely behind TLS.
     if matches!(url.host(), Some(Host::Ipv4(_) | Host::Ipv6(_)))
         || url.host_str() == Some("localhost")
     {
         let _ = url.set_scheme("http");
+        return Ok(url);
     }
-    Ok(url)
+    if url.host_str().is_some_and(|h| h.contains('.')) {
+        Ok(url)
+    } else {
+        Ok(search_url(s))
+    }
 }
 
 /// Back/forward list of visited URLs.

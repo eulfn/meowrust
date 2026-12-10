@@ -77,7 +77,95 @@ fn entry_errors() {
     assert_eq!(entry("   "), Err(EntryError::Empty));
     assert!(matches!(entry("http://"), Err(EntryError::BadUrl(_))));
     assert!(matches!(entry("https://"), Err(EntryError::BadUrl(_))));
-    assert!(matches!(entry("a b c"), Err(EntryError::BadUrl(_))));
+    // `a b c` used to be a BadUrl; text that is not a URL is a search now (see `entry_table`).
+    assert!(matches!(
+        entry("ftp://x.example/"),
+        Err(EntryError::BadUrl(_))
+    ));
+}
+
+const DDG: &str = "https://html.duckduckgo.com/html/?q=";
+
+/// Every rule of `parse_entry` as (input, expected URL), in one table.
+#[test]
+fn entry_table() {
+    let table: &[(&str, &str)] = &[
+        // hosts
+        ("example.com", "https://example.com/"),
+        ("  example.com/a/b?q=1 ", "https://example.com/a/b?q=1"),
+        ("example.com:8080", "https://example.com:8080/"),
+        ("münchen.de", "https://xn--mnchen-3ya.de/"),
+        // explicit schemes
+        ("http://example.com", "http://example.com/"),
+        ("HTTPS://Example.com/x", "https://example.com/x"),
+        ("file:///etc/hosts", "file:///etc/hosts"),
+        // local servers are http
+        ("localhost", "http://localhost/"),
+        ("localhost:8000", "http://localhost:8000/"),
+        ("127.0.0.1:8000/x", "http://127.0.0.1:8000/x"),
+        ("[::1]:8000", "http://[::1]:8000/"),
+        // about:blank
+        ("about:blank", "about:blank"),
+        ("  ABOUT:BLANK ", "about:blank"),
+        // searches: whitespace, no dot, odd schemes, email-like
+        ("rust lang", &format!("{DDG}rust+lang")),
+        ("hello", &format!("{DDG}hello")),
+        ("what is rust?", &format!("{DDG}what+is+rust%3F")),
+        ("C++ tutorial", &format!("{DDG}C%2B%2B+tutorial")),
+        ("café", &format!("{DDG}caf%C3%A9")),
+        ("a b c", &format!("{DDG}a+b+c")),
+        ("example.com/a b", &format!("{DDG}example.com%2Fa+b")),
+        ("intranet", &format!("{DDG}intranet")),
+        ("foo:80", &format!("{DDG}foo%3A80")),
+        ("about:config", &format!("{DDG}about%3Aconfig")),
+        ("mailto:a@b.com", &format!("{DDG}mailto%3Aa%40b.com")),
+        (
+            "javascript:alert(1)",
+            &format!("{DDG}javascript%3Aalert%281%29"),
+        ),
+        ("user@example.com", &format!("{DDG}user%40example.com")),
+        ("a&b=c d", &format!("{DDG}a%26b%3Dc+d")),
+    ];
+    for (input, want) in table {
+        assert_eq!(entry(input).as_deref(), Ok(*want), "input {input:?}");
+    }
+}
+
+#[test]
+fn entry_rejections() {
+    for input in [
+        "http://",
+        "https://",
+        "ftp://x.example/",
+        "gopher://x.example/",
+    ] {
+        assert!(
+            matches!(entry(input), Err(EntryError::BadUrl(_))),
+            "{input:?} -> {:?}",
+            entry(input)
+        );
+    }
+    assert_eq!(entry(""), Err(EntryError::Empty));
+    assert_eq!(entry(" \t "), Err(EntryError::Empty));
+}
+
+#[test]
+fn an_existing_path_beats_a_search() {
+    let dir = std::env::temp_dir().join(format!("meow-nav-search-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["notes", "my notes.txt"] {
+        std::fs::write(dir.join(name), "x").unwrap();
+        let url = parse_entry(name, &dir).unwrap();
+        assert_eq!(url, Url::from_file_path(dir.join(name)).unwrap(), "{name}");
+    }
+    // Without the file it is a search again.
+    assert!(
+        parse_entry("missing notes", &dir)
+            .unwrap()
+            .as_str()
+            .starts_with(DDG)
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
