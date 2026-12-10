@@ -53,31 +53,46 @@ pub fn build_page(
     target: &str,
     shell: Option<Arc<dyn ShellProvider>>,
 ) -> page::PageDoc {
-    // S10/D64: markup nested past what the stack can carry is refused before the parser builds a tree
-    // the renderer would then recurse over. The refusal page is the one thing that must never be
-    // refused itself, and it is flat.
-    let nesting = depth::nesting_depth(html);
-    let refusal = (nesting > depth::MAX_DEPTH).then(|| depth::refusal(nesting));
-    let html = refusal.as_deref().unwrap_or(html);
     let base = base_url(target);
-    let mut doc = HtmlDocument::from_html(
-        html,
-        DocumentConfig {
-            // file:// sub-resources are served only when the document itself is a local file.
-            net_provider: Some(Arc::new(MeowNetProvider::new_for(
-                base.as_deref().unwrap_or_default(),
-            ))),
-            base_url: base.clone(),
-            shell_provider: shell,
-            // Without it `innerHTML = ...` parses nothing.
-            html_parser_provider: Some(Arc::new(blitz_html::HtmlProvider)),
-            ..DocumentConfig::default()
-        },
-    );
+    // The document config is built twice on the refusal path (the page, then the refusal page), so it is
+    // made in one place: the same providers, the same base, the same shell.
+    let config = || DocumentConfig {
+        // file:// sub-resources are served only when the document itself is a local file.
+        net_provider: Some(Arc::new(MeowNetProvider::new_for(
+            base.as_deref().unwrap_or_default(),
+        ))),
+        base_url: base.clone(),
+        shell_provider: shell.clone(),
+        // Without it `innerHTML = ...` parses nothing.
+        html_parser_provider: Some(Arc::new(blitz_html::HtmlProvider)),
+        ..DocumentConfig::default()
+    };
+
+    // S10: the cheap early exit, before the parse costs anything. It refuses absurd markup outright, and
+    // the element count it bounds is what stops an O(N²) reconstruction from allocating the machine to
+    // death (T2). It is not the guard any more: what it says is checked against the tree afterwards.
+    let scanned = depth::scan(html);
+    let refused = (scanned.depth > depth::MAX_DEPTH).then(|| depth::refusal(scanned.depth));
+    let refused = refused.or_else(|| {
+        (scanned.nodes > depth::MAX_NODES).then(|| depth::refusal_nodes(scanned.nodes))
+    });
+    let mut doc = match refused {
+        Some(page) => HtmlDocument::from_html(&page, config()),
+        None => HtmlDocument::from_html(html, config()),
+    };
+    // T2: the guard proper. The markup-only model was bypassed three times by a pattern it did not model,
+    // so the tree the parser actually built is walked here — iteratively, before any style or layout pass
+    // touches it — and a page past either limit is replaced by the refusal page.
+    let built = depth::measure(&doc);
+    if built.depth > depth::MAX_DEPTH + depth::IMPLIED {
+        doc = HtmlDocument::from_html(&depth::refusal(built.depth), config());
+    } else if built.nodes > depth::MAX_NODES {
+        doc = HtmlDocument::from_html(&depth::refusal_nodes(built.nodes), config());
+    }
     // M6/D25: the one place JavaScript runs: after parse, before the first paint, fresh per document
     // (every navigation and tab builds its document here). Errors are logged by meow-js, the page shows.
     let (js, _errors) = meow_js::start(&mut doc, base.as_deref());
-    // S11/B2/D74: a load-time script that asks to navigate reaches this document before the window has
+    // S11/B2: a load-time script that asks to navigate reaches this document before the window has
     // installed its `LinkNav`, so that navigation goes nowhere. Its "the page asked for this" mark
     // must not outlive the scripts, or the next navigation — the user's, once the provider is in —
     // would inherit it and lose a download the user asked for.
