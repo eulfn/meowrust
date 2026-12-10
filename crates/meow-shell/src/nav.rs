@@ -1,21 +1,31 @@
 //! The window-free half of navigation: what a typed entry, back, forward and reload load, and what
 //! the window shows when a load fails. `main.rs` only maps keys to these calls and swaps documents.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use meow_nav::download;
 use meow_nav::view::{self, Kind};
 use meow_nav::{History, LoadError, Url, parse_entry};
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
 /// GET the top-level URL through meow-net and return its final URL and the HTML to show: the body
-/// for a page, or the page this browser generates for an image or a text file. meow-net reports the
-/// final URL after redirects, so the document base, history and title bar name the real page.
-fn load_http(url: &Url) -> Result<(String, String), LoadError> {
+/// for a page, the page this browser generates for an image or a text file, or — when the response is
+/// meant to be downloaded — a small status page naming the file it was saved as. meow-net reports
+/// the final URL after redirects, so the document base, history and title bar name the real page.
+fn load_http(url: &Url, downloads: &Path) -> Result<(String, String), LoadError> {
     let (loaded, final_url) = meow_net::load_with_final_url(url.as_str())?;
     let final_parsed = Url::parse(&final_url).unwrap_or_else(|_| url.clone());
-    let html = page_html(&final_parsed, &loaded);
-    Ok((final_url, html))
+    if download::should_download(&loaded) {
+        let name = download::file_name(loaded.content_disposition.as_deref(), &final_parsed);
+        let path =
+            download::save(downloads, &name, &loaded.bytes).map_err(|err| LoadError::Download {
+                path: downloads.to_string_lossy().into_owned(),
+                detail: err.to_string(),
+            })?;
+        return Ok((final_url, downloaded_html(&path)));
+    }
+    Ok((final_url, page_html(&final_parsed, &loaded)))
 }
 
 /// The HTML for a loaded top-level response: the body itself for a page, an image on a grey page, or
@@ -44,14 +54,22 @@ pub struct Navigator {
     /// The page the window opened with (Alt+Home). `None` when it was not parseable, in which case
     /// Alt+Home does nothing.
     home: Option<Url>,
+    /// Where a top-level response that is not a page is saved (D30).
+    downloads: PathBuf,
 }
 
 impl Navigator {
     pub fn new(cwd: PathBuf) -> Self {
+        Self::with_downloads(cwd, download::downloads_dir())
+    }
+
+    /// The same navigator with an explicit download directory, so tests can use a temp HOME.
+    pub fn with_downloads(cwd: PathBuf, downloads: PathBuf) -> Self {
         Self {
             history: History::new(),
             cwd,
             home: None,
+            downloads,
         }
     }
 
@@ -65,9 +83,9 @@ impl Navigator {
         }
     }
 
-    /// A navigator with no history and the same working directory, for a new tab.
+    /// A navigator with no history and the same working directory and downloads, for a new tab.
     pub fn sibling(&self) -> Self {
-        Self::new(self.cwd.clone())
+        Self::with_downloads(self.cwd.clone(), self.downloads.clone())
     }
 
     pub fn current(&self) -> Option<&Url> {
@@ -79,7 +97,7 @@ impl Navigator {
         match parse_entry(input, &self.cwd) {
             Err(e) => error_page(input.trim(), &e.into()),
             Ok(url) => {
-                let page = load(&url);
+                let page = load(&url, &self.downloads);
                 self.push_loaded(url, &page);
                 page
             }
@@ -127,35 +145,35 @@ impl Navigator {
                 },
             );
         }
-        let page = load(&url);
+        let page = load(&url, &self.downloads);
         self.push_loaded(url, &page);
         page
     }
 
     /// `None` at the start of history. A failed load still moves, so Back from an error page works.
     pub fn back(&mut self) -> Option<Page> {
-        self.history.back().map(load)
+        self.history.back().map(|url| load(url, &self.downloads))
     }
 
     pub fn forward(&mut self) -> Option<Page> {
-        self.history.forward().map(load)
+        self.history.forward().map(|url| load(url, &self.downloads))
     }
 
     pub fn reload(&self) -> Option<Page> {
-        self.history.reload().map(load)
+        self.history.reload().map(|url| load(url, &self.downloads))
     }
 
     /// Alt+Home: load the page the window opened with again, as a new history entry. `None` when the
     /// start target was not parseable at open time (so nothing was recorded).
     pub fn home(&mut self) -> Option<Page> {
         let url = self.home.clone()?;
-        let page = load(&url);
+        let page = load(&url, &self.downloads);
         self.push_loaded(url, &page);
         Some(page)
     }
 }
 
-fn load(url: &Url) -> Page {
+fn load(url: &Url, downloads: &Path) -> Page {
     if url.as_str() == "about:blank" {
         return Page {
             target: String::new(),
@@ -182,7 +200,7 @@ fn load(url: &Url) -> Page {
             Err(e) => error_page(url.as_str(), &e.into()),
         };
     }
-    match load_http(url) {
+    match load_http(url, downloads) {
         Ok((final_url, html)) => Page {
             target: final_url.clone(),
             url: final_url,
@@ -191,6 +209,24 @@ fn load(url: &Url) -> Page {
         },
         Err(e) => error_page(url.as_str(), &e),
     }
+}
+
+/// The small document shown instead of a downloaded response.
+fn downloaded_html(path: &Path) -> String {
+    format!(
+        "<!doctype html><html><head><title>Downloaded</title></head>\
+         <body style=\"font-family:sans-serif;margin:48px;max-width:640px\">\
+         <h1>Downloaded</h1><p>downloaded to <b>{}</b></p>\
+         <p>Ctrl+L enter another address, Alt+Left back.</p></body></html>",
+        escape(&path.to_string_lossy())
+    )
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// The built-in page for a failed load (rendered by `meow_nav::error_page_html`).

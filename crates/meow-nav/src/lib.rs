@@ -1,6 +1,8 @@
-//! Window-free navigation model: address-bar entry parsing, the history stack, load errors, and the
-//! pages this browser generates itself for an image or a text file.
+//! Window-free navigation model: address-bar entry parsing, the history stack, load errors, the
+//! pages this browser generates itself for an image or a text file, and the download decision for
+//! top-level responses.
 
+pub mod download;
 pub mod view;
 
 mod error_page;
@@ -201,6 +203,11 @@ pub enum LoadError {
         url: String,
         limit: usize,
     },
+    /// A response that was saved to a file instead of rendered; `path` says where it went.
+    Download {
+        path: String,
+        detail: String,
+    },
     FileUnreadable {
         path: String,
         detail: String,
@@ -227,6 +234,9 @@ impl fmt::Display for LoadError {
             LoadError::Status { url, code } => write!(f, "{url} answered with HTTP status {code}"),
             LoadError::TooLarge { url, limit } => {
                 write!(f, "{url} is larger than the {limit} byte limit")
+            }
+            LoadError::Download { path, detail } => {
+                write!(f, "could not save download to {path}: {detail}")
             }
             LoadError::FileUnreadable { path, detail } => {
                 write!(f, "could not read file {path}: {detail}")

@@ -106,13 +106,15 @@ fn transport_error(url: &str, err: ureq::Error) -> NetError {
 }
 
 /// What [`load`] read: the bytes, the `charset` label of a response's `Content-Type` header, which
-/// outranks a `<meta>` declaration when decoding, and the `Content-Type` itself, which says whether
-/// the body is a page, an image or text (a file read from disk has neither).
+/// outranks a `<meta>` declaration when decoding, the `Content-Type` itself, which says whether the
+/// body is a page, an image or text, and the `Content-Disposition` a top-level download decision
+/// needs (a file read from disk has neither header).
 #[derive(Debug)]
 pub struct Loaded {
     pub bytes: Vec<u8>,
     pub charset: Option<String>,
     pub content_type: Option<String>,
+    pub content_disposition: Option<String>,
 }
 
 /// Fetches `http://`/`https://` targets and reads anything else from disk.
@@ -124,14 +126,15 @@ pub fn load(target: &str) -> Result<Loaded, NetError> {
             bytes,
             charset: None,
             content_type: None,
+            content_disposition: None,
         })
     }
 }
 
 /// Like [`load`], also returning the URL the body came from after redirects: the top-level
 /// navigation needs both that URL (for the document base, the title bar and history) and the
-/// response's `Content-Type`, without fetching the target twice. First-party, like [`load`]: the
-/// shared agent's cookie jar and HTTP cache both apply (D30, D40).
+/// response headers, to choose between rendering and downloading, without fetching the target twice.
+/// First-party, like [`load`]: the shared agent's cookie jar and HTTP cache both apply (D30, D40).
 pub fn load_with_final_url(target: &str) -> Result<(Loaded, String), NetError> {
     if is_url(target) {
         get_final(agent(), target, MAX_BODY_BYTES, Some(true))
@@ -244,6 +247,7 @@ fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<(Loaded, 
             bytes: hit.bytes.as_ref().clone(),
             charset: hit.charset,
             content_type: hit.content_type,
+            content_disposition: hit.content_disposition,
         },
         hit.final_url,
     ))
@@ -322,11 +326,14 @@ fn send(
 
     let meta = key.as_ref().map(|_| cache_meta(resp.headers()));
     let final_url = resp.get_uri().to_string();
-    let content_type = resp
-        .headers()
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
+    let header = |name: &str| {
+        resp.headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    let (content_type, content_disposition) =
+        (header("content-type"), header("content-disposition"));
     let mut body = resp.into_body();
     // ureq keeps any quotes around the label (`charset="utf-8"`); encoding_rs would reject them.
     let charset = body
@@ -350,6 +357,7 @@ fn send(
                 charset: charset.clone(),
                 final_url: final_url.clone(),
                 content_type: content_type.clone(),
+                content_disposition: content_disposition.clone(),
             };
             cache::store(key, hit, &meta);
         } else {
@@ -365,6 +373,7 @@ fn send(
             bytes,
             charset,
             content_type,
+            content_disposition,
         },
         final_url,
     ))
