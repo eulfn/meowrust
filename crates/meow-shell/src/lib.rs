@@ -80,6 +80,18 @@ impl ShellProvider for EarlyRedraw {
     }
 }
 
+/// The tab label: the page's `<title>` when it has one, else `fallback` (its URL).
+pub fn page_label(doc: &blitz_dom::BaseDocument, fallback: &str) -> String {
+    doc.find_title_node()
+        .map(|n| n.text_content().trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| fallback.to_owned())
+}
+
+/// What a new tab shows until something is entered.
+pub const BLANK_PAGE: &str = "<!doctype html><title>New tab</title>\
+    <body style=\"font-family:sans-serif;margin:48px\"><h1>New tab</h1><p>Type an address, then Enter.</p>";
+
 #[cfg(test)]
 mod tests {
     #[test]

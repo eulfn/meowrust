@@ -1,0 +1,269 @@
+//! M5: tab logic, per-tab history, text input focus and GET form submission. Window-free.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use blitz_dom::Document;
+use blitz_html::HtmlDocument;
+use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent, UiEventData};
+use meow_shell::build_document;
+use meow_shell::interact::{LinkNav, link_at, page_wants_keys};
+use meow_shell::nav::{Action, Navigator, Tabs, key_action};
+use winit::keyboard::KeyCode;
+
+const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+
+fn nav_at(file: &str) -> Navigator {
+    let mut nav = Navigator::new(std::env::current_dir().unwrap());
+    nav.start(&format!("{DIR}/{file}"));
+    nav
+}
+
+#[test]
+fn tabs_open_switch_and_close() {
+    // `swap` models the View: it holds one document, `view`.
+    let mut view = "doc-a".to_owned();
+    let mut tabs: Tabs<String> = Tabs::new(nav_at("nav_a.html"), "A".into());
+    assert_eq!(tabs.title(), "[1/1] A - meow");
+    assert!(!tabs.close(|d| d), "closing the last tab asks to quit");
+
+    let b = tabs.open(nav_at("nav_b.html"), "doc-b".into(), "B".into());
+    let c = tabs.open(nav_at("links.html"), "doc-c".into(), "C".into());
+    assert_eq!((b, c, tabs.len(), tabs.active()), (1, 2, 3, 0));
+    assert_eq!(tabs.title(), "[1/3] A - meow");
+
+    // switching moves the documents, and nothing is lost or reloaded
+    let mut go = |tabs: &mut Tabs<String>, i| {
+        tabs.switch(i, |new| std::mem::replace(&mut view, new));
+        view.clone()
+    };
+    assert_eq!(go(&mut tabs, 2), "doc-c");
+    assert_eq!(tabs.title(), "[3/3] C - meow");
+    assert_eq!(
+        go(&mut tabs, 2),
+        "doc-c",
+        "switching to the active tab is a no-op"
+    );
+    assert_eq!(go(&mut tabs, 9), "doc-c", "an unknown tab is ignored");
+    assert_eq!(
+        {
+            let i = tabs.next();
+            go(&mut tabs, i)
+        },
+        "doc-a",
+        "next wraps"
+    );
+    assert_eq!(
+        {
+            let i = tabs.prev();
+            go(&mut tabs, i)
+        },
+        "doc-c",
+        "previous wraps"
+    );
+    assert_eq!(go(&mut tabs, 1), "doc-b");
+    assert_eq!(go(&mut tabs, 0), "doc-a");
+
+    // closing the active tab shows its neighbour; the closed document is dropped
+    assert_eq!(go(&mut tabs, 1), "doc-b");
+    assert!(tabs.close(|new| std::mem::replace(&mut view, new)));
+    assert_eq!((view.as_str(), tabs.len(), tabs.active()), ("doc-c", 2, 1));
+    assert_eq!(tabs.title(), "[2/2] C - meow");
+    assert!(tabs.close(|new| std::mem::replace(&mut view, new)));
+    assert_eq!((view.as_str(), tabs.len(), tabs.active()), ("doc-a", 1, 0));
+}
+
+#[test]
+fn each_tab_has_its_own_history() {
+    let mut tabs: Tabs<()> = Tabs::new(nav_at("nav_a.html"), "A".into());
+    let fresh = tabs.tab().nav.sibling();
+    let b = tabs.open(fresh, (), "new".into());
+    let url = |tabs: &Tabs<()>| tabs.tab().nav.current().map(|u| u.to_string());
+    assert!(url(&tabs).unwrap().ends_with("nav_a.html"));
+
+    tabs.tab_mut().nav.enter(&format!("{DIR}/nav_b.html"));
+    assert!(url(&tabs).unwrap().ends_with("nav_b.html"));
+    tabs.switch(b, |d| d);
+    assert_eq!(url(&tabs), None, "a new tab has no history");
+    assert!(tabs.tab_mut().nav.back().is_none());
+    tabs.tab_mut().nav.enter(&format!("{DIR}/links.html"));
+    assert!(url(&tabs).unwrap().ends_with("links.html"));
+
+    // tab 0 still has A then B, and Back there does not touch tab 1
+    tabs.switch(0, |d| d);
+    assert!(url(&tabs).unwrap().ends_with("nav_b.html"));
+    assert!(tabs.tab_mut().nav.back().is_some());
+    assert!(url(&tabs).unwrap().ends_with("nav_a.html"));
+    tabs.switch(b, |d| d);
+    assert!(url(&tabs).unwrap().ends_with("links.html"));
+}
+
+#[test]
+fn tab_keys() {
+    let k = |ctrl, shift, key| key_action(false, ctrl, false, shift, key, None);
+    assert_eq!(k(true, false, KeyCode::KeyT), Action::NewTab);
+    assert_eq!(k(true, false, KeyCode::KeyW), Action::CloseTab);
+    assert_eq!(k(true, false, KeyCode::Tab), Action::NextTab);
+    assert_eq!(k(true, true, KeyCode::Tab), Action::PrevTab);
+    assert_eq!(k(true, false, KeyCode::Digit1), Action::GotoTab(0));
+    assert_eq!(k(true, false, KeyCode::Digit9), Action::GotoTab(8));
+    // Ctrl+L still wins, and bare keys are the page's
+    assert_eq!(k(true, false, KeyCode::KeyL), Action::Focus);
+    assert_eq!(k(false, false, KeyCode::KeyT), Action::Pass);
+    assert_eq!(k(false, false, KeyCode::Digit1), Action::Pass);
+}
+
+const BASE: &str = "http://example.com/dir/form.html";
+const FORM: &str = r#"<!doctype html><title>Form</title><body>
+<a id="lnk" href="next.html">next</a>
+<form id="f" action="/search" method="get">
+  <input id="q" type="text" name="q">
+  <input type="hidden" name="lang" value="en">
+  <input id="go" type="submit" name="go" value="Go">
+</form>
+<form id="solo" action="/one"><input id="only" type="text" name="s"></form>
+<form id="p" action="/post" method="post"><input id="pq" type="text" name="a" value="1">
+  <input id="pgo" type="submit"></form>
+<textarea id="ta"></textarea>
+</body>"#;
+
+fn page() -> (HtmlDocument, LinkNav, Arc<AtomicUsize>) {
+    let mut doc = build_document(FORM, BASE, None);
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let links = LinkNav::new({
+        let wakes = wakes.clone();
+        move || {
+            wakes.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    doc.set_navigation_provider(Arc::new(links.clone()));
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
+    (doc, links, wakes)
+}
+
+fn click(doc: &mut HtmlDocument, selector: &str) {
+    let id = doc.query_selector(selector).unwrap().unwrap();
+    let event = doc
+        .get_node(id)
+        .unwrap()
+        .synthetic_click_event_data(Default::default());
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
+}
+
+fn press(doc: &mut HtmlDocument, key: &str, code: &str) {
+    let text = (key.chars().count() == 1).then(|| key.into());
+    let event = |state| BlitzKeyEvent {
+        key: key.parse().unwrap(),
+        code: code.parse().unwrap(),
+        modifiers: Default::default(),
+        location: Default::default(),
+        is_auto_repeating: false,
+        is_composing: false,
+        state,
+        text: text.clone(),
+    };
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::KeyDown(event(
+        KeyState::Pressed,
+    ))));
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::KeyUp(event(
+        KeyState::Released,
+    ))));
+}
+
+fn type_str(doc: &mut HtmlDocument, text: &str) {
+    for c in text.chars() {
+        let key = c.to_string();
+        let code = if c == ' ' {
+            "Space".into()
+        } else {
+            format!("Key{}", c.to_ascii_uppercase())
+        };
+        press(doc, &key, &code);
+    }
+}
+
+fn urls(links: &LinkNav) -> Vec<String> {
+    links.take().iter().map(|u| u.to_string()).collect()
+}
+
+fn field(doc: &HtmlDocument, selector: &str) -> String {
+    let id = doc.query_selector(selector).unwrap().unwrap();
+    doc.get_node(id)
+        .unwrap()
+        .element_data()
+        .unwrap()
+        .text_input_data()
+        .unwrap()
+        .editor
+        .text()
+        .to_string()
+}
+
+#[test]
+fn clicking_a_text_field_focuses_it_and_keys_edit_it() {
+    let (mut doc, _, _) = page();
+    assert!(!page_wants_keys(&doc));
+    click(&mut doc, "#q");
+    assert!(page_wants_keys(&doc), "a focused text field owns the keys");
+    type_str(&mut doc, "ab c");
+    assert_eq!(field(&doc, "#q"), "ab c");
+    press(&mut doc, "Backspace", "Backspace");
+    assert_eq!(field(&doc, "#q"), "ab ");
+    press(&mut doc, "ArrowLeft", "ArrowLeft");
+    type_str(&mut doc, "x");
+    assert_eq!(field(&doc, "#q"), "abx ");
+
+    click(&mut doc, "#ta");
+    assert!(page_wants_keys(&doc));
+    type_str(&mut doc, "hi");
+    press(&mut doc, "Enter", "Enter");
+    type_str(&mut doc, "yo");
+    assert_eq!(field(&doc, "#ta"), "hi\nyo");
+
+    // a link takes focus off the field, and the arrows scroll again
+    click(&mut doc, "#lnk");
+    assert!(!page_wants_keys(&doc));
+}
+
+#[test]
+fn a_get_form_submits_with_the_submit_button() {
+    let (mut doc, links, wakes) = page();
+    click(&mut doc, "#q");
+    type_str(&mut doc, "a b");
+    click(&mut doc, "#go");
+    assert_eq!(urls(&links), ["http://example.com/search?q=a+b&lang=en"]);
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn enter_in_a_lone_text_field_submits_the_form() {
+    let (mut doc, links, _) = page();
+    click(&mut doc, "#only");
+    type_str(&mut doc, "hello");
+    press(&mut doc, "Enter", "Enter");
+    assert_eq!(urls(&links), ["http://example.com/one?s=hello"]);
+}
+
+#[test]
+fn a_post_form_is_dropped() {
+    let (mut doc, links, wakes) = page();
+    click(&mut doc, "#pgo");
+    assert!(urls(&links).is_empty());
+    assert_eq!(wakes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_link_resolves_for_a_background_tab() {
+    let (doc, _, _) = page();
+    let id = doc.query_selector("#lnk").unwrap().unwrap();
+    // the text child of the anchor resolves to the anchor's href
+    let child = doc.get_node(id).unwrap().children[0];
+    assert_eq!(
+        link_at(&doc, child).unwrap().as_str(),
+        "http://example.com/dir/next.html"
+    );
+    let q = doc.query_selector("#q").unwrap().unwrap();
+    assert!(link_at(&doc, q).is_none());
+}

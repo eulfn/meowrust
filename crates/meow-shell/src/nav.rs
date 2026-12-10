@@ -36,6 +36,11 @@ impl Navigator {
         }
     }
 
+    /// A navigator with no history and the same working directory, for a new tab.
+    pub fn sibling(&self) -> Self {
+        Self::new(self.cwd.clone())
+    }
+
     pub fn current(&self) -> Option<&Url> {
         self.history.current()
     }
@@ -132,12 +137,19 @@ pub enum Action {
     Back,
     Forward,
     Reload,
+    NewTab,
+    CloseTab,
+    NextTab,
+    PrevTab,
+    /// Ctrl+1..9, zero-based.
+    GotoTab(usize),
 }
 
 pub fn key_action(
     editing: bool,
     ctrl: bool,
     alt: bool,
+    shift: bool,
     key: KeyCode,
     text: Option<&str>,
 ) -> Action {
@@ -160,6 +172,23 @@ pub fn key_action(
     match key {
         KeyCode::KeyL if ctrl => Focus,
         KeyCode::KeyR if ctrl => Reload,
+        KeyCode::KeyT if ctrl && !alt => NewTab,
+        KeyCode::KeyW if ctrl && !alt => CloseTab,
+        KeyCode::Tab if ctrl && !alt && shift => PrevTab,
+        KeyCode::Tab if ctrl && !alt => NextTab,
+        KeyCode::Digit1
+        | KeyCode::Digit2
+        | KeyCode::Digit3
+        | KeyCode::Digit4
+        | KeyCode::Digit5
+        | KeyCode::Digit6
+        | KeyCode::Digit7
+        | KeyCode::Digit8
+        | KeyCode::Digit9
+            if ctrl && !alt =>
+        {
+            GotoTab(key as usize - KeyCode::Digit1 as usize)
+        }
         KeyCode::F5 => Reload,
         KeyCode::ArrowLeft if alt => Back,
         KeyCode::ArrowRight if alt => Forward,
@@ -211,5 +240,113 @@ impl UrlEntry {
         } else {
             format!("Go to: {}_  {hint}", self.text)
         }
+    }
+}
+
+/// One tab: its own history, and its document while it is not the one in the window (the active
+/// tab's document lives in the `View`, so `doc` is `None` for it). `D` is `Box<dyn Document>` in
+/// the shell and a stand-in in tests.
+pub struct Tab<D> {
+    pub nav: Navigator,
+    pub doc: Option<D>,
+    /// Page title, or the URL when it has none.
+    pub label: String,
+}
+
+/// The tabs of the window (D24). Moving documents in and out of the view is the caller's `swap`.
+pub struct Tabs<D> {
+    tabs: Vec<Tab<D>>,
+    active: usize,
+}
+
+impl<D> Tabs<D> {
+    /// One tab whose document is already in the window.
+    pub fn new(nav: Navigator, label: String) -> Self {
+        Self {
+            tabs: vec![Tab {
+                nav,
+                doc: None,
+                label,
+            }],
+            active: 0,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.tabs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
+    }
+
+    pub fn active(&self) -> usize {
+        self.active
+    }
+
+    pub fn tab(&self) -> &Tab<D> {
+        &self.tabs[self.active]
+    }
+
+    pub fn tab_mut(&mut self) -> &mut Tab<D> {
+        &mut self.tabs[self.active]
+    }
+
+    /// Append an inactive tab; returns its index.
+    pub fn open(&mut self, nav: Navigator, doc: D, label: String) -> usize {
+        self.tabs.push(Tab {
+            nav,
+            doc: Some(doc),
+            label,
+        });
+        self.tabs.len() - 1
+    }
+
+    pub fn next(&self) -> usize {
+        (self.active + 1) % self.tabs.len()
+    }
+
+    pub fn prev(&self) -> usize {
+        (self.active + self.tabs.len() - 1) % self.tabs.len()
+    }
+
+    /// Make tab `i` active. `swap` puts the given document in the window and returns the one it
+    /// replaced, which is kept for the tab being left. False (nothing done) for the active or an
+    /// unknown tab.
+    pub fn switch(&mut self, i: usize, swap: impl FnOnce(D) -> D) -> bool {
+        if i == self.active || i >= self.tabs.len() {
+            return false;
+        }
+        let Some(new) = self.tabs[i].doc.take() else {
+            return false;
+        };
+        self.tabs[self.active].doc = Some(swap(new));
+        self.active = i;
+        true
+    }
+
+    /// Close the active tab; the neighbour that takes its place goes through `swap` (its result,
+    /// the closed tab's document, is dropped). False when it was the last tab: nothing is done and
+    /// the caller quits.
+    pub fn close(&mut self, swap: impl FnOnce(D) -> D) -> bool {
+        if self.tabs.len() < 2 {
+            return false;
+        }
+        self.tabs.remove(self.active);
+        self.active = self.active.min(self.tabs.len() - 1);
+        if let Some(new) = self.tabs[self.active].doc.take() {
+            drop(swap(new));
+        }
+        true
+    }
+
+    /// `[2/3] <label> - meow`
+    pub fn title(&self) -> String {
+        format!(
+            "[{}/{}] {} - meow",
+            self.active + 1,
+            self.tabs.len(),
+            self.tab().label
+        )
     }
 }

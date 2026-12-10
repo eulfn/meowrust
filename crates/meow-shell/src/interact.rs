@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use blitz_dom::BaseDocument;
+use blitz_dom::{BaseDocument, NodeId};
 use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
 use meow_nav::Url;
 use winit::keyboard::KeyCode;
@@ -35,7 +35,8 @@ impl LinkNav {
 
 impl NavigationProvider for LinkNav {
     fn navigate_to(&self, options: NavigationOptions) {
-        // M5: form submissions. shortcut: GET forms also land here and are ignored with the rest.
+        // GET forms arrive here with `action?name=value` already built by Blitz. POST is dropped
+        // until meow-net can send one (KNOWN_ISSUES).
         if options.method != blitz_traits::net::Method::GET {
             eprintln!("meow-shell: ignoring {} {}", options.method, options.url);
             return;
@@ -91,4 +92,24 @@ pub fn apply_scroll(doc: &mut BaseDocument, scroll: Scroll, viewport_h: f64) {
     };
     // `scroll_viewport_by` clamps (so the huge Bottom delta stops at the end) and its y is inverted.
     doc.scroll_viewport_by(0.0, -(target - y).clamp(-1e9, 1e9));
+}
+
+/// The link under `node` (the node itself or an ancestor `<a href>`), resolved against the page.
+pub fn link_at(doc: &BaseDocument, node: NodeId) -> Option<Url> {
+    let mut id = Some(node);
+    while let Some(n) = id.and_then(|i| doc.get_node(i)) {
+        if let Some(el) = n.element_data()
+            && &*el.name.local == "a"
+            && let Some(href) = el.attrs().iter().find(|a| &*a.name.local == "href")
+        {
+            return doc.url().join(&href.value).ok();
+        }
+        id = n.parent;
+    }
+    None
+}
+
+/// The link the pointer is over.
+pub fn hovered_link(doc: &BaseDocument) -> Option<Url> {
+    link_at(doc, doc.get_hover_node_id()?)
 }
