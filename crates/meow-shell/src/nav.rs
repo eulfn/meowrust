@@ -166,6 +166,8 @@ pub enum Action {
     /// Ours, nothing to do (a key swallowed while editing).
     Swallow,
     Focus,
+    /// Ctrl+F: enter the title-bar find entry.
+    Find,
     Type(String),
     Backspace,
     SelectAll,
@@ -208,6 +210,7 @@ pub fn key_action(
     }
     match key {
         KeyCode::KeyL if ctrl => Focus,
+        KeyCode::KeyF if ctrl && !alt => Find,
         KeyCode::KeyR if ctrl => Reload,
         KeyCode::KeyT if ctrl && !alt => NewTab,
         KeyCode::KeyW if ctrl && !alt => CloseTab,
@@ -385,5 +388,22 @@ impl<D> Tabs<D> {
             self.tabs.len(),
             self.tab().label
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ctrl_f_enters_find_and_then_keys_go_to_the_entry() {
+        assert_eq!(
+            key_action(false, true, false, false, KeyCode::KeyF, None),
+            Action::Find
+        );
+        assert_eq!(
+            key_action(true, true, false, false, KeyCode::KeyF, None),
+            Action::Swallow
+        );
     }
 }
