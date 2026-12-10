@@ -1,0 +1,163 @@
+//! S13/D74 (batch-3 security review): `localStorage` is capped in total across origins, every file
+//! records the origin it belongs to and is only read back for that origin, and a save is atomic.
+//!
+//! The review had no ready probe for S13/D74, so these are written here in its style: each asserts the
+//! safe behaviour, and the first two fail on the pre-fix tree (there was no total cap, and the file
+//! was the bare JSON map with no origin line).
+
+use std::path::{Path, PathBuf};
+
+use blitz_dom::{BaseDocument, DocumentConfig};
+use blitz_html::HtmlDocument;
+
+/// Run `html`'s scripts with `url` as the document URL (which is what decides the origin).
+fn run(url: &str, html: &str) -> (BaseDocument, Vec<String>) {
+    let mut doc = HtmlDocument::from_html(
+        html,
+        DocumentConfig {
+            base_url: Some(url.to_owned()),
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let errs = meow_js::run_document_scripts(&mut doc, Some(url));
+    (doc, errs)
+}
+
+fn text(doc: &BaseDocument, id: &str) -> String {
+    let n = doc.get_element_by_id(id).expect("element");
+    doc.get_node(n).unwrap().text_content()
+}
+
+/// A storage directory of this test's own (the override is per thread).
+fn storage(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("meow-js-storage-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    meow_js::set_storage_dir(Some(dir.clone()));
+    dir
+}
+
+fn files(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Bytes every file in `dir` takes on disk.
+fn total_bytes(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .sum()
+}
+
+const FOUR_MIB: &str = "'x'.repeat(4 * 1024 * 1024)";
+
+/// Mirrors `meow_js::STORAGE_TOTAL_QUOTA` so this file also compiles and runs against the pre-fix
+/// tree (where the constant does not exist yet), which is how the regression was shown to fail.
+const TOTAL_CAP: u64 = 10 * 1024 * 1024;
+
+/// Two origins fill 4 MiB each; a third 4 MiB would take the directory past the total cap, so its
+/// `setItem` throws and it writes no file.
+#[test]
+fn storage_is_capped_in_total_across_origins() {
+    let dir = storage("total");
+    for host in ["https://a.example/", "https://b.example/"] {
+        let (_, errs) = run(
+            host,
+            &format!("<script>localStorage.setItem('k', {FOUR_MIB});</script>"),
+        );
+        assert!(errs.is_empty(), "{errs:?}");
+    }
+    assert_eq!(files(&dir).len(), 2, "one file per origin");
+    assert!(
+        total_bytes(&dir) < TOTAL_CAP,
+        "two 4 MiB origins fit under the cap: {} bytes",
+        total_bytes(&dir)
+    );
+
+    let (doc, errs) = run(
+        "https://c.example/",
+        &format!(
+            "<p id=o></p><script>
+             var name = 'none';
+             try {{ localStorage.setItem('k', {FOUR_MIB}); }} catch (e) {{ name = e.name; }}
+             document.getElementById('o').textContent = name + '/' + (localStorage.getItem('k') === null);
+             </script>"
+        ),
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "QuotaExceededError/true");
+    assert_eq!(
+        files(&dir).len(),
+        2,
+        "the over-cap origin wrote no file: {:?}",
+        files(&dir)
+    );
+    assert!(
+        total_bytes(&dir) < TOTAL_CAP,
+        "the directory never passes the cap: {} bytes",
+        total_bytes(&dir)
+    );
+}
+
+/// The file's first line is the origin it belongs to, and a file relabelled as another origin is not
+/// read back for this one.
+#[test]
+fn a_file_records_its_origin_and_is_not_read_for_another() {
+    let dir = storage("origin");
+    let (_, errs) = run(
+        "https://a.example/",
+        "<script>localStorage.setItem('k', 'v');</script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+
+    let names = files(&dir);
+    assert_eq!(names.len(), 1, "{names:?}");
+    let raw = std::fs::read_to_string(dir.join(&names[0])).unwrap();
+    let (stored, items) = raw.split_once('\n').expect("the first line is the origin");
+    assert_eq!(stored, "https://a.example", "the file records its origin");
+
+    // Relabel it as another origin: a page at a.example must treat it as empty, not read it.
+    std::fs::write(dir.join(&names[0]), format!("https://b.example\n{items}")).unwrap();
+    let (doc, errs) = run(
+        "https://a.example/",
+        "<p id=o></p><script>
+         document.getElementById('o').textContent =
+           localStorage.length + '/' + (localStorage.getItem('k') === null);
+         </script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "o"),
+        "0/true",
+        "a file naming another origin is not read"
+    );
+}
+
+/// A save goes through a temp file that is renamed into place, so only the finished file is left.
+#[test]
+fn a_save_leaves_one_whole_file_and_no_temp() {
+    let dir = storage("atomic");
+    let (_, errs) = run(
+        "https://a.example/",
+        "<script>localStorage.setItem('k', 'v');</script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let names = files(&dir);
+    assert_eq!(names.len(), 1, "only the finished file remains: {names:?}");
+    assert!(
+        !names.iter().any(|name| name.ends_with(".tmp")),
+        "a temp file was left behind: {names:?}"
+    );
+    let raw = std::fs::read_to_string(dir.join(&names[0])).unwrap();
+    let (_, items) = raw.split_once('\n').expect("the first line is the origin");
+    assert!(items.contains(r#""k":"v""#), "{items}");
+}

@@ -1839,3 +1839,39 @@ rather than the attachment — a generated page is transient by design, as the "
 was; a POST's response is always rendered, never saved (`post_http` has no download path), so it needs no
 refusal; `Download` is public because `main.rs` is a separate crate and has to name both answers.
 Date: 2026-12-10.
+
+## D75: localStorage is capped in total across origins, each file names its origin, and a save is atomic
+
+Alternatives rejected: capping only per origin (the old rule) — a page can name `a1.`, `a2.`, … and each
+origin gets 5 MiB, so the total is unbounded and a script can fill the disk (S13); a cap enforced only in
+the JS prelude — JS cannot see other origins' files, so the total has to be counted where the directory
+is, in the native; trusting the file name (an FNV hash) as the origin — a hash is not an origin, so a
+collision or a renamed/planted file would be read as this origin's data; and `fs::write` in place — a crash
+mid-write truncates the map, losing what was there.
+
+Why: S13 in the batch-3 review, still open in the batch-4 one (`storage_path` and `fs::write` unchanged).
+Each origin was capped at 5 MiB but the number of origins was not, so the review's probe (6 origins at
+2.4 MB each) wrote 14.4 MB with no refusal; the file was the bare JSON map, so nothing on load checked
+which origin it belonged to; and the write was not atomic.
+
+How: `STORAGE_TOTAL_QUOTA` (10 MiB) caps the on-disk total. `storeSave` counts every `*.json` in the
+storage directory (minus the file it is replacing) and refuses a write that would grow past the cap, while
+always allowing a shrink (so `clear`/`removeItem` cannot fail). `setItem` asks a new native `storeFits`
+before saving and throws the same `QuotaExceededError` the per-origin cap throws, rolling the map back.
+Each file's first line is now its origin; `read_storage` returns the map only when that line equals the
+current origin, so a hash collision, a renamed file or a planted one is read as empty. `write_atomic`
+writes a sibling `<hash>.tmp` and renames it over the target, so a crash or a failed write leaves the
+previous file whole.
+
+Covered: `crates/meow-js/tests/storage_hardening.rs` (no ready probe existed for S13, so it is written in
+the review's style): three 4 MiB origins against the 10 MiB cap (the third throws `QuotaExceededError` and
+writes no file, and the directory never passes the cap), a file relabelled to another origin is not read
+back, and a save leaves one whole file and no `.tmp`. All three fail on the pre-fix tree.
+`crates/meow-js/tests/localstorage.rs` keeps its per-origin, quota, `file://` and session tests, with its
+file-reading helper updated to strip the origin line.
+
+Not covered: `file://` pages still share one origin and every opaque origin is still `null` (unchanged, as
+the review noted); the per-origin quota is counted in JS key+value bytes while the total is counted in file
+bytes, so JSON overhead counts toward the total but not the per-origin number; the cap is scoped to one
+storage directory (a second browser profile has its own); and a `.tmp` left by a crash is not cleaned up on
+the next run. Date: 2026-12-10.
