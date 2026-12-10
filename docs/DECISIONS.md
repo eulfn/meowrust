@@ -638,3 +638,17 @@ disk, the quota rollback, and the shared `file` origin); each runs against its o
 `set_storage_dir`, so no test touches the real data directory. Both halves were falsified: a no-op quota fails
 exactly the quota test, and a non-persistent `localStorage` fails all five.
 Date: 2026-12-10.
+
+## D35: the CSS layout smoke set is 60 hand-derived boxes; an unlisted failure is a regression (M7)
+
+Why: `crates/meow-css-smoke` (30 cases) was extended by 30 more: CSS grid (fixed and `fr` columns, row/column gap, column and row
+span, explicit placement, `align-items`), flex wrap with gap, `align-items: flex-end`, `align-self`, equal shrink and `flex-basis`,
+floats (right, `clear`, side by side, a float not moving a following block box, `overflow: hidden` containing a float), text
+wrapping in a 1 px box (one line per word, `nowrap`, a short text on one line), `min`/`max` width and height, `box-sizing` with a
+percentage width, vertical margins in flex (items and container do not collapse), and `position: fixed` / `sticky` at scroll 0.
+Every expected box was worked out from CSS 2.1, Flexbox and Grid by hand before the first run, with fixed line heights so no
+font metric enters; a run showed all 60 equal, and flipping one value made the test fail, so the check is live. `EXPECTED_FAILURES`
+(name, reason) stays the place for a case the engine gets wrong: the test fails on any unlisted failure and prints a case that
+starts passing. Not covered: text that depends on font widths, painting, writing modes, `position: sticky` once the page has scrolled
+(the window-free probe never scrolls), subgrid, and anything the 800x600 viewport does not exercise.
+Date: 2026-12-10.
