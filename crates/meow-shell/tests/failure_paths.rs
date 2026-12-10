@@ -33,9 +33,10 @@ fn run_shell(args: &[&str], extra_env: &[(&str, &str)]) -> (Output, Duration) {
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("WAYLAND_SOCKET")
         .env_remove("XDG_SESSION_TYPE")
-        // The adapter probe honours `WGPU_BACKEND`, so clear it to keep the machine's own
-        // environment out of the result; an individual test sets it again for its own case.
-        .env_remove("WGPU_BACKEND");
+        // The adapter probe honours `WGPU_BACKEND` and `WGPU_ADAPTER_NAME`, so clear both to keep
+        // the machine's own environment out of the result; an individual test sets its own again.
+        .env_remove("WGPU_BACKEND")
+        .env_remove("WGPU_ADAPTER_NAME");
     for (key, value) in extra_env {
         command.env(key, value);
     }
@@ -106,6 +107,33 @@ fn with_no_usable_adapter_it_names_the_adapter_and_exits_1() {
     assert!(
         !stderr.contains("panicked"),
         "the failure must not panic: {stderr}"
+    );
+}
+
+#[test]
+fn a_bad_adapter_name_makes_the_probe_panic_and_that_is_a_named_exit_1() {
+    // R28/T35: the probe selects through the same `initialize_adapter_from_env_or_default` the
+    // renderer uses, and that call panics (wgpu's own `expect`) when `WGPU_ADAPTER_NAME` matches
+    // nothing. The process-wide hook must turn that panic into `meow-shell: …` and exit 1 — this is
+    // the only display-free proof that a panic on the window path never exits 101.
+    let page = fixture("bench/pages/small.html");
+    let (output, elapsed) = run_shell(&["--frames", "1", &page], &[("WGPU_ADAPTER_NAME", "nope")]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_returned_within_5s(elapsed);
+    assert_eq!(exit_code(&output), 1, "stderr: {stderr}");
+    assert!(
+        stderr.starts_with("meow-shell: "),
+        "stderr must be the hook's own line: {stderr}"
+    );
+    // The payload is wgpu's message, so this names the probe as the panicker, not the event loop.
+    assert!(
+        stderr.contains("WGPU_ADAPTER_NAME"),
+        "stderr must name the adapter variable, i.e. the probe panicked: {stderr}"
+    );
+    assert!(
+        !stderr.contains("panicked"),
+        "the hook must replace the default panic output: {stderr}"
     );
 }
 

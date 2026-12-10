@@ -88,3 +88,9 @@
   panic *after* the window exists, or a compositor lost mid-run, has no `Result` to propagate; the bad-page
   corpus and D14's `catch_unwind`/child-process policy (M7) are where this is exercised and recorded. |
   major | F008 §5/§8, M1 review issue #5 | open; policy in D14/M7
+- When the compositor dies mid-run, winit's own backend prints unprefixed lines to stderr before `meow-shell`'s
+  error: killing weston under `--frames 1000000` gives `Io error: Broken pipe (os error 32)` twice, then
+  `meow-shell: Exit Failure: 1`, exit 1. R28 is met (a named error, non-zero exit, no panic, no abort) but the
+  output is noisier than the contract needs; suppressing winit's own stderr logging would mean a second hook on
+  its `log`/`eprintln` path, which is not worth the coupling unless a caller parses our stderr. | minor |
+  Orchestrator (T35 verification) | open, recorded

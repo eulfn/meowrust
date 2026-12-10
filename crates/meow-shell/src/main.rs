@@ -23,6 +23,24 @@ use winit::window::WindowId;
 const USAGE: &str = "usage: meow-shell <target> [--frames N]";
 
 fn main() -> ExitCode {
+    // R28/T35: every failure on the window path inside blitz-shell/anyrender_vello is a panic, not
+    // a `Result` (F008 §5 — a compositor that dies mid-run, plus six more `expect`/`unwrap` sites),
+    // and neither the probe nor the event-loop mapping can catch them. This hook is the backstop: it
+    // prints the payload as a `meow-shell: …` line and exits 1, so no path exits 101. Exiting from
+    // here skips unwinding, which also avoids the View-drop-after-loop segfault (F008 §8). The
+    // explicit probe and event-loop checks below stay: they give better messages for the common
+    // cases.
+    std::panic::set_hook(Box::new(|info| {
+        let payload = info.payload();
+        let message = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("panicked");
+        eprintln!("meow-shell: {message}");
+        std::process::exit(1);
+    }));
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some((target, frames)) = parse_args(&args) else {
         eprintln!("{USAGE}");
@@ -76,8 +94,9 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     }
 
+    let rendered_count = rendered.load(Ordering::Relaxed);
     if frames.is_some() {
-        println!("rendered {} frames", rendered.load(Ordering::Relaxed));
+        println!("rendered {rendered_count} frames");
     }
     // R30: name the adapter the run actually used, after the frame count, so the headless proof
     // can tell the laptop's Intel GPU from a software device (`DeviceType::Cpu`, e.g. llvmpipe).
@@ -86,7 +105,24 @@ fn main() -> ExitCode {
         "adapter: {} {:?} {:?}",
         adapter.name, adapter.backend, adapter.device_type
     );
+
+    // finding 4/T35: with `--frames N`, a loop that ends before N frames were rendered is a
+    // failure, not a success. It ends early when the compositor closes the window (blitz-shell
+    // removes the window and calls `exit()`, `application.rs:231-239`), which `run_app` reports as
+    // `Ok`. Without `--frames` this never fires.
+    if let Some(message) = frames_shortfall(frames, rendered_count) {
+        eprintln!("{message}");
+        return ExitCode::from(1);
+    }
     ExitCode::SUCCESS
+}
+
+/// finding 4: the `meow-shell: rendered <k> of <n> frames` line when a `--frames N` run ended
+/// before N frames were rendered, or `None` when it reached its target or had no limit.
+fn frames_shortfall(target: Option<u32>, rendered: usize) -> Option<String> {
+    let target = target?;
+    (rendered < target as usize)
+        .then(|| format!("meow-shell: rendered {rendered} of {target} frames"))
 }
 
 /// `<target>` and an optional `--frames N` (N >= 1), in any order. `None` is a usage error.
@@ -118,15 +154,20 @@ fn parse_args(args: &[String]) -> Option<(String, Option<u32>)> {
 /// which adapter it used (R30). `anyrender_vello` re-exports wgpu, so this costs no dependency of
 /// our own (R27).
 ///
-/// The descriptor is read from the environment (`WGPU_BACKEND`), which is what the renderer's own
-/// `initialize_adapter_from_env_or_default` does too, so the probe filters to the same backends a
-/// real window would use — and a test can point it at a backend this machine has no adapter for.
+/// It selects through `initialize_adapter_from_env_or_default` — the exact call the renderer makes
+/// (`wgpu_context::DeviceHandle::new_from_compatible_surface`), so probe and renderer agree on the
+/// adapter and the probe cannot pass while the renderer panics. There is no surface before the
+/// window, so the probe passes `None`; the name/backend rules (`WGPU_ADAPTER_NAME`/`WGPU_BACKEND`)
+/// are the same either way. The trade: that call panics when `WGPU_ADAPTER_NAME` matches nothing,
+/// so the probe is itself a panic site — `main`'s hook turns it into exit 1 (R28).
 fn check_adapter() -> Result<wgpu::AdapterInfo, String> {
     let descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
     let instance = wgpu::Instance::new(descriptor);
-    block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-        .map(|adapter| adapter.get_info())
-        .map_err(|error| format!("no usable wgpu adapter: {error}"))
+    block_on(wgpu::util::initialize_adapter_from_env_or_default(
+        &instance, None,
+    ))
+    .map(|adapter| adapter.get_info())
+    .map_err(|error| format!("no usable wgpu adapter: {error}"))
 }
 
 /// `request_adapter` is async and this crate takes no runtime dependency, so park the thread and
@@ -153,8 +194,9 @@ fn block_on<F: Future>(future: F) -> F::Output {
 /// Wraps `BlitzApplication` to count frames and stop the loop once `--frames N` is reached.
 ///
 /// "N frames" means N redraws: blitz-shell 0.3.0-beta.7 emits no post-frame callback, so the
-/// embedder counts the only event it can see, `WindowEvent::RedrawRequested`. The first paint
-/// happens inside `View::complete_resume`, which emits no event and is therefore not counted.
+/// embedder counts the only event it can see, `WindowEvent::RedrawRequested`. The first paint is
+/// counted too: `View::resume` requests a redraw while the renderer is `Pending`, and that
+/// `RedrawRequested` enters `View::redraw`, which calls `complete_resume` and paints the frame.
 struct Shell {
     inner: BlitzApplication<VelloWindowRenderer>,
     frames: Arc<AtomicUsize>,
@@ -248,7 +290,7 @@ impl ApplicationHandler for Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_adapter, parse_args};
+    use super::{check_adapter, frames_shortfall, parse_args};
 
     fn parse(args: &[&str]) -> Option<(String, Option<u32>)> {
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
@@ -306,5 +348,24 @@ mod tests {
                 "unexpected message: {message}"
             );
         }
+    }
+
+    #[test]
+    fn a_frame_run_that_fell_short_is_a_failure_naming_the_shortfall() {
+        assert_eq!(
+            frames_shortfall(Some(5), 2),
+            Some("meow-shell: rendered 2 of 5 frames".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_frame_run_that_reached_its_target_is_not_a_shortfall() {
+        assert_eq!(frames_shortfall(Some(2), 2), None);
+        assert_eq!(frames_shortfall(Some(2), 3), None);
+    }
+
+    #[test]
+    fn without_a_frame_limit_there_is_no_shortfall() {
+        assert_eq!(frames_shortfall(None, 0), None);
     }
 }

@@ -312,9 +312,26 @@ deterministic and offline to exercise: `WGPU_BACKEND=metal` on Linux finds no ad
 `crates/meow-shell/tests/failure_paths.rs` pins R28's second half with an exit-1-plus-message test. The
 no-compositor case (adapter present, no display) still reports winit's line, since the probe returns `Ok` first.
 
-`--frames N` counts N `WindowEvent::RedrawRequested` events: the first paint happens inside
-`View::complete_resume` and emits no event, so it is not counted, and the wrapper asks for the next redraw from
-`about_to_wait` because a static document queues only one. It drops the `View` before `event_loop.exit()`
+Amended again 2026-12-10 (T35, M2 code review findings 1 and 2): the probe now **selects** its adapter with the
+renderer's own call — `wgpu::util::initialize_adapter_from_env_or_default(&instance, None)`
+(`wgpu_context::DeviceHandle::new_from_compatible_surface` passes `Some(&surface)`) — so the probe cannot pass
+while the renderer panics on adapter choice; the env-filtered instance descriptor stays. That call itself panics
+when `WGPU_ADAPTER_NAME` matches nothing, and a compositor lost mid-run panics inside wgpu's validation, so the
+same task installed a process-wide `std::panic::set_hook` as the first thing `main` does: it prints
+`meow-shell: <payload>` and calls `std::process::exit(1)`, which makes R28's "not a panic, not an abort" hold for
+F008 §5's six other `expect`/`unwrap` sites too (exiting from the hook also skips unwinding, avoiding the
+View-drop-after-loop segfault of F008 §8). The probe and event-loop checks stay ahead of it for better messages.
+Bounds, verified by the Orchestrator: `WGPU_ADAPTER_NAME=nope` (no display) exits 1 with
+`meow-shell: WGPU_ADAPTER_NAME set but no matching adapter found!`, and killing weston under a live
+`--frames 1000000` run exits 1 with `meow-shell: Exit Failure: 1` — neither is 101.
+
+`--frames N` counts N `WindowEvent::RedrawRequested` events — the first painted frame included: `View::resume`
+requests a redraw while the renderer is `Pending`, and that redraw enters `View::redraw` → `complete_resume`
+(an earlier version of this entry said the first paint emits no event and is not counted; the M2 code review
+corrected that reading). The wrapper asks for the next redraw from `about_to_wait` because a static document
+queues only one, and a run that ends before N frames — a compositor `CloseRequested` makes blitz-shell remove the
+window and exit the loop — is now a failure, not a success: exit 1 with `meow-shell: rendered <k> of <n> frames`.
+It drops the `View` before `event_loop.exit()`
 (F008 §8: dropping the GPU surface after the loop has shut down segfaults on Wayland), then prints
 `rendered <N> frames` and exits 0. Date: 2026-12-10.
 
