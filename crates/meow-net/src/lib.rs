@@ -869,8 +869,14 @@ fn send(
         })?;
     // RFC 9111: a cacheable 200 replaces the stored copy, and anything else drops it.
     if let Some(key) = &key {
+        // R5/D82: a stored response belongs to the URL it was fetched from, and this one came from a
+        // later hop — another site's body, fetched with that site's cookies and validators — while
+        // `key` is the URL that redirected here. Filed there, a second load of that URL is answered
+        // from the other site without asking this origin at all (fresh) or revalidated against the
+        // other site's `ETag` (stale). So a redirected response is never stored, and a direct entry
+        // this URL used to have is dropped: it no longer answers for itself.
         match (&meta, status) {
-            (Some(meta), 200) if cache::storable(meta, bytes.len()) => {
+            (Some(meta), 200) if redirects == 0 && cache::storable(meta, bytes.len()) => {
                 let hit = cache::Hit {
                     bytes: Arc::new(bytes.clone()),
                     charset: charset.clone(),

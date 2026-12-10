@@ -8,11 +8,15 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 
 /// Every proxied request: host, path, and the `Cookie` header it carried.
 static SEEN: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
+
+/// How many times `svc.example/r` was asked; the first answer is a redirect, later ones its own page.
+static HOPPED: AtomicUsize = AtomicUsize::new(0);
 
 fn read_head(s: &mut TcpStream) -> String {
     let mut head = Vec::new();
@@ -95,6 +99,18 @@ fn handle(mut s: TcpStream) {
         ("evil.co.uk", "/direct") => {
             let set = "toss_direct=1; Domain=co.uk; Path=/";
             resp("200 OK", &format!("Set-Cookie: {set}\r\n"), "<p>x")
+        }
+        // R5: the first request redirects to another site, every later one answers for itself, so a
+        // second load shows which URL's response the cache filed.
+        ("svc.example", "/r") => {
+            if HOPPED.fetch_add(1, Ordering::SeqCst) == 0 {
+                resp("302 Found", "Location: http://cdn.example/data\r\n", "")
+            } else {
+                resp("200 OK", "", "<p>A-OWN</p>")
+            }
+        }
+        ("cdn.example", "/data") => {
+            resp("200 OK", "Cache-Control: max-age=60\r\n", "<p>V-SECRET</p>")
         }
         ("victim.github.io", "/login") => {
             let set = "SECRET42=1; HttpOnly; SameSite=Strict";
@@ -201,4 +217,24 @@ fn a_space_before_the_path_equals_cannot_keep_a_public_suffix_cookie() {
     meow_net::load_document("http://bank.co.uk/x/y").unwrap();
     let c = cookie_sent("bank.co.uk", "/x/y");
     assert!(!c.contains("toss_wsp"), "bank.co.uk received: {c}");
+}
+
+/// R5 (batch-5 review): the cache filed `cdn.example`'s response under the URL that redirected to it,
+/// so a second load of that URL was answered from the other site's body without asking its origin at
+/// all. The review shipped no probe for this one; the harness above is the one its appendix uses.
+#[test]
+fn a_redirected_response_is_not_cached_under_the_url_that_redirected() {
+    proxy();
+    let first = meow_net::load_document("http://svc.example/r").unwrap();
+    let body = String::from_utf8_lossy(&first.loaded.bytes);
+    assert!(
+        body.contains("V-SECRET"),
+        "the redirect must be followed: {body}"
+    );
+    let second = meow_net::load_document("http://svc.example/r").unwrap();
+    let body = String::from_utf8_lossy(&second.loaded.bytes);
+    assert!(
+        body.contains("A-OWN"),
+        "svc.example/r was answered with another site's cached body: {body}"
+    );
 }
