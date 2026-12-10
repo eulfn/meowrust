@@ -83,6 +83,9 @@ fn page_html(url: &Url, loaded: &meow_net::Loaded) -> String {
 /// Put an error response's status in the document's `<title>`, so the tab and window name it too.
 /// The server's own title survives after the status; a body with no title gets one. The status is
 /// a number we format here, so nothing from the response is interpolated into markup unescaped.
+///
+/// Only a whole element is rewritten: `<title` in a comment or script, or one whose `>` never
+/// comes, leaves the body untouched and the status goes into a title of its own (N1/D71).
 pub fn status_title(html: &str, status: u16) -> String {
     let prefix = format!("HTTP {status} ");
     let lower = html.to_ascii_lowercase();
@@ -100,11 +103,16 @@ pub fn status_title(html: &str, status: u16) -> String {
             from = after;
             continue;
         }
-        let (Some(open), Some(close)) = (
-            lower[after..].find('>').map(|at| after + at + 1),
-            lower[after..].find("</title").map(|at| after + at),
-        ) else {
+        let Some(open) = lower[after..].find('>').map(|at| after + at + 1) else {
             break;
+        };
+        // The end tag has to be searched for from `open`, not from `<title`: a body can put
+        // `</title` inside the opening tag, as in `<title </title>`, and between the two the
+        // wrong way round the slice below runs backwards and panics (N1).
+        let Some(close) = lower[open..].find("</title").map(|at| open + at) else {
+            // No end tag after this element's `>`: not a whole element, so skip this `<title`.
+            from = after;
+            continue;
         };
         let mut out = String::with_capacity(html.len() + prefix.len());
         out.push_str(&html[..open]);
