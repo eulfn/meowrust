@@ -99,6 +99,13 @@ pub fn error_page_html(error: &LoadError) -> String {
             None,
             retry_target(url),
         ),
+        LoadError::Download { path, detail } => (
+            "The download could not be saved.".to_owned(),
+            path,
+            Some(detail),
+            None,
+            None,
+        ),
         LoadError::FileUnreadable { path, detail } => (
             "The file could not be read.".to_owned(),
             path,

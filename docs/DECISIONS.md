@@ -847,3 +847,36 @@ return `Page` fails four of the five integration tests and two of the unit tests
 still enables the `image` crate's `png` feature alone (D19), so a jpeg/gif/webp page is grey until that
 changes (KNOWN_ISSUES).
 Date: 2026-12-10.
+
+## D45: a top-level response that is not a page is saved as a download (M5/M6)
+
+Why: a link to a PDF, a zip, or any `Content-Disposition: attachment` response was fed to the HTML parser, which showed the binary
+bytes as text. Browsers save it instead and show where it went.
+
+How: `meow_nav::download` decides and does the file work, window-free. `should_download` reads the response's
+`Content-Type`/`Content-Disposition`: an attachment, or a media type that is neither HTML nor `text/*` nor `image/*` (a missing type
+stays renderable, or header-less loopback pages would become files). `file_name` takes `filename`/`filename*` from the header and
+otherwise the last URL segment, sanitised to ASCII letters, digits, space, `.`, `-`, `_`, `(`, `)` and stripped of leading dots, so a
+header cannot name a path or a dotfile. `downloads_dir` is `~/Downloads` (`HOME` unset falls back to `.`), and `save` writes with
+`create_new`, so a repeat download gets `name (1).ext` instead of overwriting and a racing writer can never be clobbered.
+`meow-shell/src/nav.rs` keeps the directory on the `Navigator` (`with_downloads` for tests; `sibling` carries it to a new tab) and
+`load_http` saves the body, then returns a small "downloaded to <path>" page as the document.
+
+meow-net carries the headers the decision needs: `Loaded.content_type`/`content_disposition`, and `load_with_final_url` (body, final
+URL and headers in one request, first-party so the shared agent's cookie jar and HTTP cache apply — the same request `load` makes).
+The HTTP cache stores both headers in its `Hit`, so a cache hit answers exactly like the response it replaces; without that, a cached
+PDF would render as a page.
+
+Merged on top of the redirect-base-URL, mouse-side-buttons, address-search, http-cache, error-page and image/text-page
+work: `load` keeps `about:blank`, the `Navigator` keeps Alt+Home's `home` field beside the download directory, every `load` call site
+passes the navigator's downloads, a failed load is still rendered by `meow_nav::error_page_html` (D44), and a response that is not being
+downloaded still goes through `page_html` (D46), so an image or a text response is unaffected. The shell's own `escape` comes back with
+the download page only, for the path in it; D44 had removed the copy the error page used.
+The branch's original message cites D30, but D30 had meanwhile gone to cookies; this entry is that decision, numbered at merge time
+(main took D40 for the HTTP cache, D43 for the M8 measurement, D44 for the error page and D46 for the image/text pages; this branch
+keeps its `content_type` field and its own `load_with_final_url`, which D46 also added, so the two converge here rather than duplicating).
+
+Tests: three over loopback with a temp download directory — a PDF saved and replaced by the status page, HTML still rendered with an
+attachment winning over its type, and a repeat download numbered rather than overwritten; the `meow-nav` unit tests cover
+`should_download`'s matrix, header/URL naming, `filename*` decoding and the numbering.
+Date: 2026-12-10.
