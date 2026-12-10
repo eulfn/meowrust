@@ -2229,3 +2229,35 @@ F013 are proposals, not fixes. The read-watch still wraps elements and `document
 (`crates/meow-js/src/prelude.js:274`) and reports only a property that is absent, so a missing global and
 a member present with the value `undefined` stay invisible — F013's second and third tasks each widen it.
 Date: 2026-12-11.
+
+## D86: the open tabs' URLs are saved atomically on change and reopened when a launch has no target
+
+Alternatives rejected: saving on exit (a crash is the case that matters, and an exit path misses it);
+saving page content or a form's POST body (the state would grow without bound, keep what was typed, and
+a replayed POST is not a page); a JSON/cookie store (one URL per line is readable and needs no
+dependency); and restoring on any launch (an explicit target is the user's choice for this run).
+
+Why: a restart or a crash lost every tab. The shell already keeps the crash report's tab snapshot on
+every tab and navigation change (D54), so the same place can keep a saved session.
+
+How: `crates/meow-shell/src/session.rs` writes `$XDG_DATA_HOME/meowrust/session` — one URL per line,
+every tab saved — through a temp file renamed into place; an empty set removes the file. `Session::load`
+re-checks every line as an `http`/`https` URL, so a hand-edited or corrupt file cannot open a local path
+or an internal page. `Shell::refresh_title` saves on the same changes it already reports, and
+`open_background` saves for a tab that does not change the active tab's title. `Tabs::restore_urls`
+keeps only what `Navigator::restore_url` says a cold GET can reopen: an `http`/`https` URL whose current
+history entry was reached by GET. A form POST's result (it would be re-requested as a GET), a local file
+(its path and contents stay out of the file and off the next launch) and an internal `meow://` page are
+skipped. A launch with no target loads the saved URLs in order; one that no longer loads is skipped (the
+window still opens), the first that loads is the active tab, and the rest are opened behind it.
+
+Covered: `crates/meow-shell/tests/session.rs` (round-trip in order with no temp left; missing, empty and
+corrupt/garbage files are no session; saving an empty list removes the file) and
+`nav::tests::only_a_get_web_page_is_restored` (a GET page is saved; a POST result and a `file://` URL
+are not). The restore path itself (fetching the saved URLs and opening them) has no test: it needs a
+window, and the headless proof passes an explicit target.
+
+Not covered: at most 16 tabs are restored (`session::MAX_TABS`) though all are saved, so a launch with
+more opens the first 16; a saved URL is fetched synchronously before the window, so a dead network can
+delay startup by the per-request timeout for each saved tab; and the active tab is not saved, so
+restoring always makes the first saved tab active. Date: 2026-12-11.

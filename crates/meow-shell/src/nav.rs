@@ -206,6 +206,16 @@ impl Navigator {
         self.history.current()
     }
 
+    /// The URL to reopen after a restart or a crash (D84): the current page only when it was reached
+    /// by GET and is an `http`/`https` URL. A form POST's result must not be reopened by a cold GET
+    /// (it would show the request without the form), and a local file would put a path in the session
+    /// file and re-read local contents, so both are `None`.
+    pub fn restore_url(&self) -> Option<&Url> {
+        let url = self.current()?;
+        (self.history.reached() == Reached::Get && matches!(url.scheme(), "http" | "https"))
+            .then_some(url)
+    }
+
     /// Address-bar entry: a bad entry or failed load gives an error page and leaves history alone.
     pub fn enter(&mut self, input: &str) -> Page {
         match parse_entry(input, &self.cwd) {
@@ -880,6 +890,16 @@ impl<D> Tabs<D> {
             })
             .collect()
     }
+
+    /// Every tab's URL that a cold GET can reopen, in tab order, for the saved session (D84). A tab
+    /// whose current page is a form POST's result, a local file, an internal page or still empty is
+    /// skipped — see [`Navigator::restore_url`].
+    pub fn restore_urls(&self) -> Vec<String> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| tab.nav.restore_url().map(ToString::to_string))
+            .collect()
+    }
 }
 
 /// Titles are URLs when a page has no `<title>`, so cap what goes into the window bar and list.
@@ -995,5 +1015,34 @@ mod tests {
             key_action(true, true, false, false, KeyCode::KeyF, None),
             Action::Swallow
         );
+    }
+
+    #[test]
+    fn only_a_get_web_page_is_restored() {
+        // D84: a cold GET can reopen a page the user reached with GET over http(s) and nothing else.
+        let mut nav = Navigator::new(PathBuf::from("/"));
+        nav.start("https://a.example/");
+        assert_eq!(
+            nav.restore_url().map(ToString::to_string).as_deref(),
+            Some("https://a.example/")
+        );
+
+        // A form POST's result would be re-requested as a GET, so it is not restored.
+        let page = Page {
+            target: "https://a.example/form".into(),
+            url: "https://a.example/form".into(),
+            html: String::new(),
+            failed: false,
+            downloaded: false,
+            certificate: None,
+        };
+        nav.push_posted(Url::parse("https://a.example/form").unwrap(), &page);
+        assert!(nav.restore_url().is_none());
+
+        // A local file is not a web URL: its path stays out of the session, and its contents are
+        // never re-read by a restart.
+        let mut file = Navigator::new(PathBuf::from("/"));
+        file.start("file:///tmp/x.html");
+        assert!(file.restore_url().is_none());
     }
 }
