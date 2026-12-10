@@ -1,0 +1,10 @@
+[package]
+name = "meow-corpus"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dev-dependencies]
+meow-net = { path = "../meow-net" }
+blitz-dom.workspace = true
+blitz-html.workspace = true

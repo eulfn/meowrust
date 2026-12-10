@@ -139,3 +139,10 @@
   tab strip (title only), background tabs load on the UI thread, and a closed tab's document is simply dropped. The
   Ctrl/middle-click and tab swap paths run only in a real window and are not covered headless. | minor | M5 lane A |
   open
+- **Deeply nested pages overflow the stack and abort the browser.** Measured by the bad-page corpus (B2, `cargo test -p meow-corpus`)
+  in a debug build on an 8 MiB stack: about 450 nested block elements (500 `<div>`, 250 `<ul><li>` pairs) abort the process
+  with "has overflowed its stack"; 5,000 nested `<span>`s or unclosed `<b>`s do the same, and 1,500 still work. The recursion is in
+  blitz/stylo/parley, not our code; a release build has smaller frames and probably a higher limit (not measured). html5ever
+  and the HTML spec set no depth limit. Reproduce: `cargo test -p meow-corpus -- --ignored known_issue`. The corpus keeps its
+  nesting cases just under the limit. Fix options: run layout on a thread with a larger stack, or cap nesting at parse time.
+  | major | B2 | open
