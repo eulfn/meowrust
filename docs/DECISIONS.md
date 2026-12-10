@@ -2091,3 +2091,37 @@ process exits, with no way to revoke it from the UI — "this run only" is the w
 certificate failure inside a sub-resource shows no page (a broken image stays a broken image), since only a
 top-level load reaches `LoadError::Certificate`; and the reason text is rustls's own Display, which reads
 like `UnknownIssuer` rather than a sentence. Date: 2026-12-10.
+
+## D82: a storage file is counted by its block, its total is checked in UTF-8 bytes, a failed save rolls back, and it is named by its origin
+
+Alternatives rejected: capping the number of origin files (an LRU eviction would delete a live origin's
+data and needs a recency record in every file); a cryptographic hash for the name (a new dependency, when
+the escaped origin is already injective); keeping the FNV-1a name (64 bits can be made to collide, so a
+crafted origin overwrites another's file); and checking the total only after the write (the in-memory map
+would already hold a value the disk refused).
+
+Why: R4 in the batch-5 review (S13's lower half). `storage_total` summed `metadata.len()`, so a one-item
+origin file (~30 bytes) took a 4 KiB block and an inode but counted as 30 bytes: 10 MiB of logical size
+allowed about 350 000 files, roughly 1.4 GiB on disk, and each `setItem` stats the whole directory. The
+total pre-check was `storeFits(text.length)` — JS UTF-16 units — while `storeSave` checks UTF-8 bytes, so
+a non-ASCII value passed the pre-check, the save threw, and `setItem` left the value in the map. And the
+file name was FNV-1a 64, which a crafted origin can collide.
+
+How: `STORAGE_FILE_FLOOR` (4096) — `storage_total` counts each `*.json` file as `max(len, floor)` and
+`storage_fits` counts the file being written the same way, so the 10 MiB total is a disk bound and one-item
+origins stop at 2 560 files. The prelude asks `storeFits(n.storeBytes(text))`, the UTF-8 byte length the
+file takes, so the pre-check and `storeSave` agree; a `storeSave` that throws is caught, its `setItem`
+rolled back, and the error rethrown. `origin_file` percent-encodes every byte outside `[A-Za-z0-9._-]`,
+so the mapping is injective and no origin can name another's file; the origin line inside the file (D75)
+stays as the second check.
+
+Covered: `crates/meow-js/tests/storage_disk.rs` — a directory seeded to the cap refuses another origin
+(the review's 10 MiB-of-tiny-files probe, seeded because its 2 700-document loop takes about 100 s in
+debug); 3 000 × `é` near the cap is refused with `QuotaExceededError` and not kept; an unwritable storage
+directory makes `setItem` throw and leaves `getItem` null; and a file is named
+`https%3A%2F%2Fa.example.json`. All four failed on the pre-fix tree.
+
+Not covered: files written before this change carry FNV-1a names and are no longer found (the origin line
+could find them, but nothing scans); a host long enough that the escaped name passes 255 bytes cannot be
+written at all, so its storage is a no-op; and `removeItem`/`clear` still change the map before a save
+that can throw, so an I/O failure there is not rolled back. Date: 2026-12-11.

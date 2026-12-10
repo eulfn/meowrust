@@ -47,6 +47,11 @@ pub const STORAGE_QUOTA: usize = 5 << 20;
 /// file; shrinking a file is always allowed, so a page can still clear what it already wrote.
 pub const STORAGE_TOTAL_QUOTA: usize = 10 << 20;
 
+/// Bytes a storage file is counted as, at least: one tiny file still takes a block and an inode, so
+/// counting only its logical size let a chain of origins fill the disk far past the cap (S13/R4, D82).
+/// Every file counts as this floor or its real size, whichever is larger.
+const STORAGE_FILE_FLOOR: u64 = 4096;
+
 thread_local! {
     /// A test seam: [`set_storage_dir`] points `localStorage` at a temporary directory, so a test
     /// run never writes into the real data directory.
@@ -76,7 +81,7 @@ fn storage_dir() -> Option<PathBuf> {
 
 /// The file one origin's `localStorage` lives in; `None` when there is no data directory at all.
 fn storage_path(origin: &str) -> Option<PathBuf> {
-    Some(storage_dir()?.join(format!("{}.json", origin_hash(origin))))
+    Some(storage_dir()?.join(format!("{}.json", origin_file(origin))))
 }
 
 /// The stored JSON for `origin`, or `None` when the file is missing, unreadable, or records a
@@ -104,7 +109,7 @@ fn storage_total(keep: &Path) -> u64 {
         .filter(|path| path != keep)
         .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
         .filter_map(|path| std::fs::metadata(path).ok())
-        .map(|meta| meta.len())
+        .map(|meta| meta.len().max(STORAGE_FILE_FLOOR))
         .sum()
 }
 
@@ -112,10 +117,10 @@ fn storage_total(keep: &Path) -> u64 {
 /// the whole storage directory at or under [`STORAGE_TOTAL_QUOTA`]. `storage_total` already leaves
 /// out `path`, so only the new file's own size — origin line included — is added.
 fn storage_fits(path: &Path, origin: &str, items: usize) -> bool {
-    let total = storage_total(path)
-        .saturating_add(items as u64)
-        .saturating_add(origin.len() as u64 + 1);
-    total <= STORAGE_TOTAL_QUOTA as u64
+    let own = (items as u64)
+        .saturating_add(origin.len() as u64 + 1)
+        .max(STORAGE_FILE_FLOOR);
+    storage_total(path).saturating_add(own) <= STORAGE_TOTAL_QUOTA as u64
 }
 
 /// Write `contents` to `path` atomically: a temp file in the same directory, renamed into place, so a
@@ -138,15 +143,19 @@ fn storage_origin(url: &url::Url) -> String {
     url.origin().ascii_serialization()
 }
 
-/// The file name for an origin: FNV-1a 64 as 16 hex digits. `DefaultHasher` is seeded per process,
-/// so it cannot name a file that the next run has to find again.
-fn origin_hash(origin: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in origin.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
+/// The file name for an origin: the origin with every byte outside `[A-Za-z0-9._-]` percent-encoded,
+/// so two origins can never name the same file and a crafted one cannot overwrite another's (R4, D82).
+/// `DefaultHasher` is seeded per process; the origin is stable, so the next run finds the same file.
+fn origin_file(origin: &str) -> String {
+    let mut name = String::with_capacity(origin.len() * 3);
+    for byte in origin.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_') {
+            name.push(byte as char);
+        } else {
+            name.push_str(&format!("%{byte:02X}"));
+        }
     }
-    format!("{hash:016x}")
+    name
 }
 
 /// What a document's scripts have handed to Blitz beyond the JS heap: text bytes and nodes created
