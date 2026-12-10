@@ -58,6 +58,17 @@ thread_local! {
     static STORAGE_DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
+/// Whether the desktop prefers a dark colour scheme (D90): `matchMedia('(prefers-color-scheme: …)')`
+/// answers from this. The shell sets it from the same value it renders with (D67) whenever that
+/// changes, so a page and the window cannot disagree.
+static PREFERS_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tell the prelude whether the desktop prefers dark, for `prefers-color-scheme`. A query evaluates
+/// the value live rather than at construction, so a later call is visible to the next `matches` read.
+pub fn set_prefers_dark(dark: bool) {
+    PREFERS_DARK.store(dark, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Point `localStorage` at `dir`, or back at the platform default with `None`
 /// (`$XDG_DATA_HOME/meowrust/storage`, i.e. `~/.local/share/meowrust/storage`).
 pub fn set_storage_dir(dir: Option<PathBuf>) {
@@ -567,6 +578,104 @@ fn write_line(out: &mut impl std::io::Write, line: &str) -> std::io::Result<()> 
     writeln!(out, "{}", sanitize(line))
 }
 
+/// The components of `url`, in the order the prelude's `URL` and `location` read them (D90): the
+/// serialised URL, then protocol with its `:`, hostname, port (`""` when there is none), host (hostname
+/// and port), pathname, search with its `?`, hash with its `#`, origin, username and password.
+fn url_parts(url: &url::Url) -> Vec<String> {
+    vec![
+        url.as_str().to_owned(),
+        url.scheme().to_owned() + ":",
+        url.host_str().unwrap_or_default().to_owned(),
+        url.port().map(|p| p.to_string()).unwrap_or_default(),
+        url.host_str()
+            .map_or_else(String::new, |host| match url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_owned(),
+            }),
+        url.path().to_owned(),
+        url.query().map_or_else(String::new, |q| format!("?{q}")),
+        url.fragment().map_or_else(String::new, |f| format!("#{f}")),
+        url.origin().ascii_serialization(),
+        url.username().to_owned(),
+        url.password().unwrap_or_default().to_owned(),
+    ]
+}
+
+/// What the DOM's `createElement` accepts, which is the XML `Name` production: a letter or `_` first,
+/// then letters, digits, `_`, `.` and `-` (D90). A browser builds `document.createElement("_")` — the
+/// feature test every Modernizr bundle runs — and a name outside this rule is an `InvalidCharacterError`
+/// there too. `:` is left out on purpose: this shell has no namespaced tag creation for a page.
+fn valid_tag_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphabetic() || first == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+/// What the shell last told us about the desktop's preference (D90).
+fn prefers_dark() -> bool {
+    PREFERS_DARK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Does `query` match, given the desktop's colour preference? A media query list is comma-separated
+/// alternatives, each a media type and `and`-joined `(feature: value)` clauses. Only the features this
+/// shell can answer are answered — `prefers-color-scheme` and `prefers-reduced-motion` — and a feature
+/// it cannot know does not match, which is what a browser answers for a feature it has no support for.
+fn media_query_matches(query: &str, dark: bool) -> bool {
+    let query = query.trim();
+    if query.is_empty() {
+        return true;
+    }
+    query
+        .split(',')
+        .any(|alternative| media_alternative_matches(alternative, dark))
+}
+
+fn media_alternative_matches(alternative: &str, dark: bool) -> bool {
+    // `and` joins clauses; a clause is `(feature: value)`, `(feature)` or a bare media type. Every
+    // clause has to hold, so a single miss ends the alternative.
+    for clause in alternative.split(" and ") {
+        let clause = clause.trim();
+        if clause.is_empty() {
+            continue;
+        }
+        let Some(open) = clause.strip_prefix('(') else {
+            // A media type: `screen` and `all` match, `print` and anything unknown does not.
+            if !clause.eq_ignore_ascii_case("screen") && !clause.eq_ignore_ascii_case("all") {
+                return false;
+            }
+            continue;
+        };
+        let inner = open.strip_suffix(')').unwrap_or(open);
+        let (name, value) = match inner.split_once(':') {
+            Some((name, value)) => (name.trim().to_ascii_lowercase(), value.trim().to_owned()),
+            None => (inner.trim().to_ascii_lowercase(), String::new()),
+        };
+        let ok = match name.as_str() {
+            // This shell sets no reduced-motion preference, so motion is allowed: `reduce` is the one
+            // value that does not match, and `no-preference` (and the bare feature) does.
+            "prefers-reduced-motion" => !value.eq_ignore_ascii_case("reduce"),
+            "prefers-color-scheme" => {
+                if value.eq_ignore_ascii_case("dark") {
+                    dark
+                } else if value.eq_ignore_ascii_case("light") {
+                    !dark
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    // Every clause held; an alternative that named no media type is `all and …`, which matches.
+    true
+}
+
 /// [`write_line`] to stderr, for the page-controlled strings meow-js logs.
 fn to_stderr(line: &str) {
     let _ = write_line(&mut std::io::stderr(), line);
@@ -713,14 +822,13 @@ fn install<'js>(
         }
     );
     native_write!("create", |c, d, b, tag: String| {
-        let tag = tag.to_ascii_lowercase();
-        if tag.is_empty()
-            || !tag
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
-        {
+        // D90: the name rule is the DOM's (the XML `Name` production), not "letters and a dash".
+        // Modernizr feature-tests with `document.createElement("_")`, and every browser builds that
+        // element; rejecting it aborted mozilla.org's lib.js before it defined `Mozilla.Utils`.
+        if !valid_tag_name(&tag) {
             return throw(&c, "invalid tag name");
         }
+        let tag = tag.to_ascii_lowercase();
         b.nodes(&c, 1)?;
         let name = QualName::new(None, ns!(html), LocalName::from(tag.as_str()));
         Ok(d.mutate().create_element(name, vec![]).as_u64() as f64)
@@ -990,6 +1098,71 @@ fn install<'js>(
                 .join(&s)
                 .map_or_else(|_| s.clone(), |u| u.to_string()),
         )
+    });
+    // D90: the components `URL` and `location` are made of, from the same parser the loader uses, so
+    // the page cannot see a URL the shell would fetch differently. `[href, protocol, hostname, port,
+    // host, pathname, search, hash, origin, username, password]`. `base` empty means the document's
+    // own URL; an unparseable input is an error, which the prelude turns into a `TypeError`.
+    native!("urlParts", |c, d, input: String, base: String| {
+        let url = if base.is_empty() {
+            d.url().join(&input).ok()
+        } else {
+            match url::Url::parse(&base) {
+                Ok(base) => base.join(&input).ok(),
+                Err(_) => return throw(&c, "invalid url"),
+            }
+        };
+        let Some(url) = url else {
+            return throw(&c, "invalid url");
+        };
+        Ok::<_, Error>(url_parts(&url))
+    });
+    // D90: a component setter, reparsed by that same parser (`URL.prototype.pathname = …` and friends).
+    native!("urlSet", |c,
+                       _d,
+                       href: String,
+                       field: String,
+                       value: String| {
+        let Ok(mut url) = url::Url::parse(&href) else {
+            return throw(&c, "invalid url");
+        };
+        let ok = match field.as_str() {
+            "protocol" => url.set_scheme(value.trim_end_matches(':')).is_ok(),
+            "hostname" | "host" => url.set_host(Some(&value)).is_ok(),
+            "port" => url
+                .set_port(if value.is_empty() {
+                    None
+                } else {
+                    value.parse().ok()
+                })
+                .is_ok(),
+            "pathname" => {
+                url.set_path(&value);
+                true
+            }
+            "search" => {
+                let query = value.trim_start_matches('?');
+                url.set_query((!query.is_empty()).then_some(query));
+                true
+            }
+            "hash" => {
+                let hash = value.trim_start_matches('#');
+                url.set_fragment((!hash.is_empty()).then_some(hash));
+                true
+            }
+            _ => false,
+        };
+        if !ok {
+            return throw(&c, "invalid url component");
+        }
+        Ok::<_, Error>(url.to_string())
+    });
+    // D90: `window.matchMedia`'s one question — does this query match now? The page asks about its
+    // own preferences and the window's size; only the two preferences F011/F013 found are answered,
+    // and a feature this shell cannot know is `false`, which is what a browser answers to a feature
+    // it does not support.
+    native!("mediaMatches", |_c, _d, query: String| {
+        Ok::<_, Error>(media_query_matches(&query, prefers_dark()))
     });
     // F011 failure 5 (D80): in a debug build the prelude wraps the objects a page's script sees, and a
     // read of a member the bindings do not know is printed as `meow-js: missing <interface>.<member>`,

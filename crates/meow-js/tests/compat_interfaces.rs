@@ -58,3 +58,25 @@ fn the_interfaces_and_members_the_survey_named_are_present() {
         "function|function|function|true|true|true|true|true|SCRIPT|complete|false||1|0|absetit|itabset|true|true|0|true|z|z|it|ab|object|true|true|x|true|false"
     );
 }
+
+/// D90: `createElement`'s name rule is the DOM's, not "letters and a dash". Modernizr — mozilla.org's
+/// `lib.js` among others — feature-tests with `document.createElement("_")`, and a browser builds it;
+/// refusing the name aborted that bundle before it defined `window.Mozilla.Utils`, which is what the
+/// compat survey reported as `cannot read property 'allowsMotion' of undefined`.
+#[test]
+fn create_element_accepts_the_names_a_browser_accepts() {
+    let (doc, errs) = run(r#"<p id=p>x</p>
+        <script>
+          var ok = [];
+          ok.push(document.createElement('_').tagName, document.createElement('x-y').tagName);
+          ok.push(document.createElement('DIV').tagName, document.createElement('h1').tagName);
+          try { document.createElement(''); ok.push('built'); } catch (e) { ok.push(e.name); }
+          try { document.createElement('a b'); ok.push('built'); } catch (e) { ok.push(e.name); }
+          document.title = ok.join('|');
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        doc.find_title_node().unwrap().text_content(),
+        "_|X-Y|DIV|H1|Error|Error"
+    );
+}

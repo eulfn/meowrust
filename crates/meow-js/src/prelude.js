@@ -401,10 +401,30 @@
   };
   g.localStorage = makeStorage(true);
   g.sessionStorage = makeStorage(false);
+  // F013 (D90): the components a page reads off `location` — `location.search` is what a page feeds to
+  // URLSearchParams. One parse per distinct href, like a browser's cached location object.
+  let locHref = "";
+  let locParts = null;
+  const locationParts = () => {
+    const href = n.getHref();
+    if (locParts === null || locHref !== href) {
+      locHref = href;
+      locParts = n.urlParts(href, "");
+    }
+    return locParts;
+  };
   g.location = {
     get href() { return n.getHref(); },
     set href(v) { n.navigate(String(v)); },
     assign(v) { n.navigate(String(v)); },
+    get protocol() { return locationParts()[1]; },
+    get hostname() { return locationParts()[2]; },
+    get port() { return locationParts()[3]; },
+    get host() { return locationParts()[4]; },
+    get pathname() { return locationParts()[5]; },
+    get search() { return locationParts()[6]; },
+    get hash() { return locationParts()[7]; },
+    get origin() { return locationParts()[8]; },
     toString() { return n.getHref(); },
   };
   g.Event = Ev;
@@ -423,6 +443,115 @@
     cookieEnabled: true,
     doNotTrack: null,
   };
+
+  // F013 (D90): `URL` and `URLSearchParams`, which mozilla.org's bundles build and did not find. The
+  // parsing is the loader's own (`n.urlParts`/`n.urlSet`, the `url` crate), so a page cannot see a URL
+  // the shell would fetch differently; this file only decides what the class looks like.
+  const formEnc = (s) =>
+    encodeURIComponent(String(s))
+      .replace(/%20/g, "+")
+      .replace(/[!'()~]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+  const formDec = (s) => {
+    try { return decodeURIComponent(s.replace(/\+/g, " ")); } catch (_) { return s; }
+  };
+  class URLSearchParams {
+    /** `onChange` re-reads the query of a `URL` whose `searchParams` this is (the spec's live view). */
+    constructor(init, onChange) {
+      this._p = [];
+      this._m = typeof onChange === "function" ? onChange : null;
+      if (init == null) return;
+      if (init instanceof URLSearchParams) {
+        this._p = init._p.map(([k, v]) => [k, v]);
+      } else if (typeof init === "object") {
+        for (const k of Object.keys(init)) this._p.push([String(k), String(init[k])]);
+      } else {
+        for (const part of String(init).replace(/^\?/, "").split("&")) {
+          if (!part) continue;
+          const i = part.indexOf("=");
+          this._p.push(i < 0 ? [formDec(part), ""] : [formDec(part.slice(0, i)), formDec(part.slice(i + 1))]);
+        }
+      }
+    }
+    _changed() { if (this._m) this._m(this.toString()); }
+    get size() { return this._p.length; }
+    append(k, v) { this._p.push([String(k), String(v)]); this._changed(); }
+    delete(k) { const n = String(k); this._p = this._p.filter(([a]) => a !== n); this._changed(); }
+    get(k) { const n = String(k); const e = this._p.find(([a]) => a === n); return e ? e[1] : null; }
+    getAll(k) { const n = String(k); return this._p.filter(([a]) => a === n).map(([, v]) => v); }
+    has(k) { const n = String(k); return this._p.some(([a]) => a === n); }
+    set(k, v) {
+      const n = String(k);
+      const i = this._p.findIndex(([a]) => a === n);
+      // The first occurrence takes the value in place; the rest go, as the spec says.
+      if (i < 0) this._p.push([n, String(v)]);
+      else this._p = this._p.filter((e, j) => j <= i || e[0] !== n).map((e, j) => (j === i ? [n, String(v)] : e));
+      this._changed();
+    }
+    sort() { this._p.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)); this._changed(); }
+    forEach(fn, self) { for (const [k, v] of this._p.slice()) fn.call(self, v, k, this); }
+    keys() { return this._p.map(([k]) => k); }
+    values() { return this._p.map(([, v]) => v); }
+    entries() { return this._p.map(([k, v]) => [k, v]); }
+    [Symbol.iterator]() { return this.entries()[Symbol.iterator](); }
+    toString() { return this._p.map(([k, v]) => formEnc(k) + "=" + formEnc(v)).join("&"); }
+  }
+  class URL {
+    constructor(input, base) {
+      this._p = n.urlParts(String(input), base == null ? "" : String(base));
+      this._sp = null;
+    }
+    _set(field, v) { this._p = n.urlParts(n.urlSet(this._p[0], field, String(v)), ""); }
+    get href() { return this._p[0]; }
+    set href(v) { this._p = n.urlParts(String(v), ""); }
+    get protocol() { return this._p[1]; }
+    set protocol(v) { this._set("protocol", v); }
+    get hostname() { return this._p[2]; }
+    set hostname(v) { this._set("hostname", v); }
+    get port() { return this._p[3]; }
+    set port(v) { this._set("port", v); }
+    get host() { return this._p[4]; }
+    set host(v) { this._set("host", v); }
+    get pathname() { return this._p[5]; }
+    set pathname(v) { this._set("pathname", v); }
+    get search() { return this._p[6]; }
+    set search(v) { this._set("search", v); }
+    get hash() { return this._p[7]; }
+    set hash(v) { this._set("hash", v); }
+    get origin() { return this._p[8]; }
+    get username() { return this._p[9]; }
+    get password() { return this._p[10]; }
+    get searchParams() {
+      if (!this._sp) this._sp = new URLSearchParams(this._p[6], (query) => this._set("search", query));
+      return this._sp;
+    }
+    toString() { return this._p[0]; }
+    toJSON() { return this._p[0]; }
+  }
+  g.URL = URL;
+  g.URLSearchParams = URLSearchParams;
+
+  // F013 (D90): `window.matchMedia`, the query mozilla.org's animation module builds `allowsMotion`
+  // from. `matches` asks the native each time, so a scheme the shell changes later is seen.
+  class MediaQueryList {
+    constructor(media) {
+      this.media = String(media);
+      this.onchange = null;
+      this._l = [];
+    }
+    get matches() { return n.mediaMatches(this.media); }
+    addEventListener(type, fn) {
+      if (type === "change" && typeof fn === "function" && this._l.indexOf(fn) < 0) this._l.push(fn);
+    }
+    removeEventListener(type, fn) {
+      const i = this._l.indexOf(fn);
+      if (type === "change" && i >= 0) this._l.splice(i, 1);
+    }
+    addListener(fn) { this.addEventListener("change", fn); }
+    removeListener(fn) { this.removeEventListener("change", fn); }
+    dispatchEvent() { return true; }
+  }
+  g.MediaQueryList = MediaQueryList;
+  g.matchMedia = (query) => new MediaQueryList(query);
 
   // --- fetch: the request runs on a Rust thread and the promise settles when the event loop polls for
   // it (`Js::poll_fetches`), so a page never blocks the UI on the network. Same origin only for now; a
