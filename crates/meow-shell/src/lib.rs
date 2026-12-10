@@ -103,12 +103,28 @@ impl ShellProvider for EarlyRedraw {
     }
 }
 
-/// The tab label: the page's `<title>` when it has one, else `fallback` (its URL).
+/// The tab label and window title: the page's `<title>` cleaned by [`meow_nav::display_title`],
+/// else the host of `fallback` (its URL).
 pub fn page_label(doc: &blitz_dom::BaseDocument, fallback: &str) -> String {
-    doc.find_title_node()
-        .map(|n| n.text_content().trim().to_owned())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| fallback.to_owned())
+    let raw = doc
+        .find_title_node()
+        .map(|n| n.text_content())
+        .unwrap_or_default();
+    meow_nav::display_title(&raw, fallback)
+}
+
+/// The first valid `<meta http-equiv="refresh">` of `doc`, resolved against `base`.
+pub fn page_refresh(doc: &blitz_dom::BaseDocument, base: &str) -> Option<meow_nav::Refresh> {
+    let base = meow_nav::Url::parse(base).ok()?;
+    doc.query_selector_all("meta[http-equiv]")
+        .ok()?
+        .into_iter()
+        .filter_map(|id| doc.get_node(id)?.element_data())
+        .filter(|e| {
+            e.attr(blitz_dom::local_name!("http-equiv"))
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh"))
+        })
+        .find_map(|e| meow_nav::parse_refresh(e.attr(blitz_dom::local_name!("content"))?, &base))
 }
 
 /// What a new tab shows until something is entered.
@@ -117,6 +133,22 @@ pub const BLANK_PAGE: &str = "<!doctype html><title>New tab</title>\
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn title_and_refresh_come_from_the_document() {
+        let html = "<title>\n  A   <b>b</b>\n</title><meta http-equiv=Refresh content='2; url=/n'>";
+        let doc = super::build_page(html, "https://e.test/d/", None);
+        assert_eq!(super::page_label(&doc, "https://e.test/d/"), "A <b>b</b>");
+        let r = super::page_refresh(&doc, "https://e.test/d/").expect("refresh");
+        assert_eq!(r.url.as_str(), "https://e.test/n");
+        assert_eq!(r.delay.as_secs(), 2);
+        let none = super::build_page("<p>x", "https://e.test/", None);
+        assert_eq!(
+            super::page_label(&none, "https://www.e.test/x"),
+            "www.e.test"
+        );
+        assert!(super::page_refresh(&none, "https://e.test/").is_none());
+    }
+
     #[test]
     fn base_url_percent_encodes_path_specials() {
         let b = super::base_url("/tmp/a#b?c%d.html").unwrap();
