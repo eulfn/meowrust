@@ -2,12 +2,46 @@
 //! the window shows when a load fails. `main.rs` only maps keys to these calls and swaps documents.
 
 use std::path::PathBuf;
+use std::sync::mpsc;
 
+use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
 use meow_nav::{History, LoadError, Url, parse_entry};
+use meow_net::MeowNetProvider;
 use winit::keyboard::KeyCode;
 
-/// A page ready for `build_document`: `target` is what `meow_net::load` was given (a path for
-/// `file://`, the URL otherwise), `url` is what the user sees and history stores.
+/// `NetProvider::fetch` reports the URL the bytes came from after redirects. The top-level load
+/// uses it so the document base, history and title bar all name the final page, not the redirect.
+struct FinalUrl(mpsc::Sender<Result<(String, Vec<u8>), String>>);
+
+impl NetHandler for FinalUrl {
+    fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
+        let _ = self.0.send(Ok((resolved_url, bytes.to_vec())));
+    }
+
+    fn error(self: Box<Self>, _url: String, error: String) {
+        let _ = self.0.send(Err(error));
+    }
+}
+
+/// GET the page through meow-net's provider and return its final URL and decoded HTML.
+fn load_http(url: &Url) -> Result<(String, String), LoadError> {
+    let (tx, rx) = mpsc::channel();
+    MeowNetProvider::new().fetch(0, Request::get(url.clone()), Box::new(FinalUrl(tx)));
+    match rx.recv() {
+        Ok(Ok((final_url, bytes))) => Ok((final_url, meow_net::decode(&bytes, None).0)),
+        Ok(Err(detail)) => Err(LoadError::Connect {
+            url: url.to_string(),
+            detail,
+        }),
+        Err(_) => Err(LoadError::Connect {
+            url: url.to_string(),
+            detail: "the fetch thread ended without a response".to_owned(),
+        }),
+    }
+}
+
+/// A page ready for `build_document`: `target` is the URL/path the document's base is built from
+/// (the final URL after redirects for http), `url` is what the user sees and history stores.
 pub struct Page {
     pub target: String,
     pub url: String,
@@ -51,11 +85,18 @@ impl Navigator {
             Err(e) => error_page(input.trim(), &e.into()),
             Ok(url) => {
                 let page = load(&url);
-                if !page.failed {
-                    self.history.push(url);
-                }
+                self.push_loaded(url, &page);
                 page
             }
+        }
+    }
+
+    /// Record where the body actually came from: after a redirect that is the final URL, both in
+    /// history and (through `page.url`) in the title bar.
+    fn push_loaded(&mut self, requested: Url, page: &Page) {
+        if !page.failed {
+            self.history
+                .push(Url::parse(&page.url).unwrap_or(requested));
         }
     }
 
@@ -86,9 +127,7 @@ impl Navigator {
             return message_page(url.as_str(), &msg);
         }
         let page = load(&url);
-        if !page.failed {
-            self.history.push(url);
-        }
+        self.push_loaded(url, &page);
         page
     }
 
@@ -107,25 +146,32 @@ impl Navigator {
 }
 
 fn load(url: &Url) -> Page {
-    let target = if url.scheme() == "file" {
-        match url.to_file_path() {
+    if url.scheme() == "file" {
+        let target = match url.to_file_path() {
             Ok(path) => path.to_string_lossy().into_owned(),
             Err(()) => {
                 let input = url.to_string();
                 return error_page(url.as_str(), &LoadError::BadUrl { input });
             }
-        }
-    } else {
-        url.to_string()
-    };
-    match meow_net::load(&target) {
-        Ok(loaded) => Page {
-            html: meow_net::decode(&loaded.bytes, loaded.charset.as_deref()).0,
-            url: url.to_string(),
-            target,
+        };
+        return match meow_net::load(&target) {
+            Ok(loaded) => Page {
+                html: meow_net::decode(&loaded.bytes, loaded.charset.as_deref()).0,
+                url: url.to_string(),
+                target,
+                failed: false,
+            },
+            Err(e) => error_page(url.as_str(), &e.into()),
+        };
+    }
+    match load_http(url) {
+        Ok((final_url, html)) => Page {
+            target: final_url.clone(),
+            url: final_url,
+            html,
             failed: false,
         },
-        Err(e) => error_page(url.as_str(), &e.into()),
+        Err(e) => error_page(url.as_str(), &e),
     }
 }
 
