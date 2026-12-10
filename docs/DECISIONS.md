@@ -682,3 +682,18 @@ Ctrl+B and Ctrl+H show self-contained HTML built in-process at the internal URLs
 shows the last 500 visits, newest first. Tests use a temporary data home through `Store::for_data_home`,
 so no environment variable or ambient file is touched.
 Date: 2026-12-10.
+
+## D37: docs/ARCHITECTURE.md is checked against the code, and says where each boundary is enforced
+
+Why: the architecture file still described M0-M2 (three crates, "no URL bar, tabs, forms or JS yet") while the code has eight
+crates, tabs, forms, cookies, JavaScript with budgets, and a 256 MiB window thread. It now lists every crate and its job, the road
+from a typed address to pixels, the threads (process main thread, the `meow-shell` worker that also runs all page JavaScript,
+one `meow-net` thread per sub-resource), and a security table whose every row names the `file:line` that enforces it. Each
+citation was checked by reading the line it names (44 in the files that changed while this was written). The M1 research
+sections (stack choice, dependency table, layout cost) are kept as the record they are, with a status note where D26 changed the
+picture.
+Writing it found five things true of the code that the docs did not say (listed in the file's "Known gaps"): top-level navigations
+bypass the cookie jar (`nav.rs:29`, measured with a loopback server), a page `<title>` is printed to stderr unescaped by the tab
+list (`main.rs:351`), navigations ignore the response charset (`nav.rs:31`), the window thread waits for navigation fetches, and
+deep nesting still aborts at some depth. They are recorded, not fixed here (this change touches only the two doc files).
+Date: 2026-12-10.
