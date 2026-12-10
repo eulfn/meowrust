@@ -10,7 +10,7 @@ use meow_nav::{History, LoadError, Reached, Url, parse_entry};
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
-use crate::store::{Entry, Store};
+use crate::store::{Known, Store, Suggestion, prefix_match};
 
 /// GET the top-level URL through meow-net and return its final URL and the HTML to show: the body
 /// for a page, the page this browser generates for an image or a text file, or — when the response is
@@ -552,6 +552,8 @@ pub enum Action {
     Backspace,
     /// Ctrl+A while editing the shell's own entry.
     SelectAll,
+    /// ↓ while editing: accept the completion on screen, so Enter loads it (T4, batch 6).
+    AcceptHint,
     /// Ctrl+A on a page: select all of its text (a focused text field selects its own, and the shell
     /// hands the key to the page instead — see `interact::page_wants_keys`).
     SelectAllPage,
@@ -593,6 +595,8 @@ pub fn key_action(
     if editing {
         return match key {
             KeyCode::Enter | KeyCode::NumpadEnter => Submit,
+            // T4: the explicit accept for a completion Enter will not take on its own.
+            KeyCode::ArrowDown if !ctrl && !alt && !shift => AcceptHint,
             KeyCode::Escape => Cancel,
             KeyCode::Backspace | KeyCode::Delete => Backspace,
             KeyCode::KeyA if ctrl && !alt => SelectAll,
@@ -670,10 +674,14 @@ pub fn mouse_action(button: MouseButton) -> Option<Action> {
 pub struct UrlEntry {
     pub text: String,
     pub selected: bool,
-    /// The best completion from history and bookmarks for `text` (D84): shown in the title, and the
-    /// URL Enter loads while it is shown. [`UrlEntry::refresh`] computes it from the store's local
+    /// The best completion from history and bookmarks for `text` (D84): shown in the title, and the URL
+    /// Enter loads when it is one Enter may take (T4, batch 6 — a prefix of the typed text, from an
+    /// address the user typed or bookmarked). [`UrlEntry::refresh`] computes it from the store's local
     /// files, so typing never reaches the network; find's entry never asks for one.
-    pub hint: Option<Entry>,
+    pub hint: Option<Suggestion>,
+    /// The explicit accept key was pressed for the completion on screen (T4): Enter loads it whatever
+    /// kind of match it is. Any edit clears it.
+    pub accepted: bool,
 }
 
 impl UrlEntry {
@@ -682,6 +690,17 @@ impl UrlEntry {
             text,
             selected: true,
             hint: None,
+            accepted: false,
+        }
+    }
+
+    /// An entry with text already typed into it (the title bar after the user stopped selecting).
+    pub fn typed(text: String) -> Self {
+        Self {
+            text,
+            selected: false,
+            hint: None,
+            accepted: false,
         }
     }
 
@@ -710,26 +729,52 @@ impl UrlEntry {
     /// shown. Nothing is suggested while the whole text is still selected — there is nothing typed yet
     /// — and an entry whose URL is already exactly the text is not a completion of it.
     pub fn refresh(&mut self, store: &Store) {
+        // A new text is a new question: an accept pressed for the previous completion does not carry.
+        self.accepted = false;
         self.hint = if self.selected || self.text.trim().is_empty() {
             None
         } else {
             store
                 .complete(&self.text)
-                .filter(|entry| entry.url != self.text)
+                .filter(|suggestion| suggestion.entry.url != self.text)
         };
     }
 
-    /// What Enter loads (D84): the completion the title is showing, else exactly what was typed. A match
-    /// is never accepted unless it was on screen.
+    /// May Enter load the completion on screen? Only when the user accepted it explicitly (T4), or when
+    /// it is a prefix of what they typed and the store learned the address from them — typed or
+    /// bookmarked. A page chooses its own title and its own URL, so its records are shown, never taken.
+    fn enter_takes(&self) -> bool {
+        self.hint.as_ref().is_some_and(|suggestion| {
+            self.accepted
+                || (suggestion.known != Known::Page
+                    && prefix_match(&self.text, &suggestion.entry.url))
+        })
+    }
+
+    /// What Enter loads (D84, T4): the completion the title is showing when Enter may take it, else
+    /// exactly what was typed. A match is never accepted unless it was on screen.
     pub fn accept(&self) -> String {
-        self.hint
-            .as_ref()
-            .map(|entry| entry.url.clone())
-            .unwrap_or_else(|| self.text.clone())
+        match &self.hint {
+            Some(suggestion) if self.enter_takes() => suggestion.entry.url.clone(),
+            _ => self.text.clone(),
+        }
+    }
+
+    /// The explicit accept key (T4): from now on Enter loads the completion on screen, whatever kind of
+    /// match it is. Answers whether there was one to accept, so the key can be swallowed either way.
+    pub fn accept_hint(&mut self) -> bool {
+        let shown = self.hint.is_some();
+        self.accepted = shown;
+        shown
     }
 
     pub fn title(&self) -> String {
-        let hint = "(Enter loads, Esc cancels)";
+        // The hint says what the key actually does for this completion (T4).
+        let hint = if self.hint.is_some() && !self.enter_takes() {
+            "(↓ accepts, Esc cancels)"
+        } else {
+            "(Enter loads, Esc cancels)"
+        };
         let typed = if self.selected {
             format!("[{}]", self.text)
         } else {
@@ -738,7 +783,8 @@ impl UrlEntry {
         match &self.hint {
             // The match and the title are shown, so what Enter loads is what the user read; both are
             // flattened first, because a page's title is the page's to choose (D84).
-            Some(entry) => {
+            Some(suggestion) => {
+                let entry = &suggestion.entry;
                 let mut shown = format!("Go to: {typed}  → {}", flat(&entry.url, 120));
                 if !entry.title.trim().is_empty() && entry.title != entry.url {
                     let _ = write!(shown, "  — {}", flat(&entry.title, 60));

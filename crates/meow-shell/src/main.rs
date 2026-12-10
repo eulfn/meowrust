@@ -456,6 +456,9 @@ struct Shell {
     /// The colour scheme this run shows (D67): detected from the desktop at startup, flipped by
     /// Ctrl+Shift+D, written onto every document's viewport so `prefers-color-scheme` follows it.
     scheme: ColorScheme,
+    /// The next shown page is an address the user typed into the entry (T4): its history record is the
+    /// one kind Enter may complete to. Consumed by the next [`Shell::show`], whatever it loads.
+    typed: bool,
 }
 
 impl Shell {
@@ -488,6 +491,7 @@ impl Shell {
             title_until: None,
             quit: false,
             scheme,
+            typed: false,
         }
     }
 
@@ -496,8 +500,15 @@ impl Shell {
     fn show(&mut self, window_id: WindowId, page: Page) {
         let doc = self.make_doc(&page);
         let label = page_label(&doc, &page.url);
+        // T4: only an address the user typed is recorded as such; everything else — a link, a script,
+        // a redirect, a meta refresh, a restored tab — is a page's record, which Enter will not take.
+        let typed = std::mem::take(&mut self.typed);
         if !page.failed && !page.url.starts_with("meow://") {
-            self.store.record_visit(&page.url, &label);
+            if typed {
+                self.store.record_typed(&page.url, &label);
+            } else {
+                self.store.record_visit(&page.url, &label);
+            }
         }
         self.tabs.tab_mut().label = label;
         self.refresh = if page.failed {
@@ -888,7 +899,18 @@ impl Shell {
             }
             Action::Submit => {
                 let input = self.editing.take().map(|e| e.accept()).unwrap_or_default();
+                // T4: this is the user's own address, so its record may complete for Enter later.
+                self.typed = true;
                 Some(self.tabs.tab_mut().nav.enter(&input))
+            }
+            Action::AcceptHint => {
+                // T4: ↓ accepts the completion on screen; the title says so from now on.
+                if let Some(entry) = self.editing.as_mut() {
+                    entry.accept_hint();
+                    let title = entry.title();
+                    self.set_title(window_id, &title);
+                }
+                None
             }
             Action::Back => self.tabs.tab_mut().nav.back(),
             Action::Forward => self.tabs.tab_mut().nav.forward(),
