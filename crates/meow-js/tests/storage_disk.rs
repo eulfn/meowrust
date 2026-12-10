@@ -1,0 +1,163 @@
+//! Batch 5 R4 / S13 (D82): `localStorage` is capped by disk use, the total pre-check uses UTF-8
+//! bytes, a save that throws leaves no in-memory value, and a file is named by its origin rather than
+//! a hash. Adapted from the review's P8 probe (the disk count) plus the three sub-findings it lists;
+//! each asserted the safe behaviour and failed on the pre-fix tree.
+
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use blitz_dom::{BaseDocument, DocumentConfig};
+use blitz_html::HtmlDocument;
+
+/// Mirrors `meow_js::STORAGE_TOTAL_QUOTA` so this file also compiles against the pre-fix tree.
+const TOTAL_CAP: u64 = 10 * 1024 * 1024;
+/// One tiny file still takes a block and an inode; the fix counts each file as at least this much.
+const FILE_FLOOR: u64 = 4096;
+
+fn run(url: &str, html: &str) -> (BaseDocument, Vec<String>) {
+    let mut doc = HtmlDocument::from_html(
+        html,
+        DocumentConfig {
+            base_url: Some(url.to_owned()),
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let errs = meow_js::run_document_scripts(&mut doc, Some(url));
+    (doc, errs)
+}
+
+fn text(doc: &BaseDocument, id: &str) -> String {
+    let n = doc.get_element_by_id(id).expect("element");
+    doc.get_node(n).unwrap().text_content()
+}
+
+/// A storage directory of this test's own (the override is per thread).
+fn storage(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("meow-js-r4-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    meow_js::set_storage_dir(Some(dir.clone()));
+    dir
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// P8: a chain of script navigations across origins cannot fill the disk past the total cap. The
+/// probe's 2 700-document loop takes about 100 s in debug, so this seeds the directory to the cap at
+/// the per-file floor (the same state the loop reaches) and asserts one more origin is refused. A
+/// file is counted by its block, not its (tiny) logical size; `metadata().blocks()` under-reports on
+/// btrfs (inline data reads as 0), so the file count times the floor is the portable measure.
+#[test]
+fn disk_use_stays_under_the_total_cap() {
+    let dir = storage("disk");
+    let at_cap = (TOTAL_CAP / FILE_FLOOR) as usize;
+    for i in 0..at_cap {
+        std::fs::write(dir.join(format!("seed{i}.json")), b"x").unwrap();
+    }
+    let (doc, errs) = run(
+        "https://a.example/",
+        r#"<p id=o></p><script>
+           var name = 'none';
+           try { localStorage.setItem('k', 'v'); } catch (e) { name = e.name; }
+           document.getElementById('o').textContent = name;
+           </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let files = names(&dir).len() as u64;
+    let physical: u64 = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.blocks() * 512)
+        .sum();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        text(&doc, "o"),
+        "QuotaExceededError",
+        "a directory already at the cap refuses another origin"
+    );
+    assert!(
+        files * FILE_FLOOR <= TOTAL_CAP,
+        "{files} files, {physical} bytes on disk, for a {TOTAL_CAP} byte cap"
+    );
+}
+
+/// `storeFits` must be asked with the UTF-8 byte length: 3 000 x 'é' is 3 000 UTF-16 units but 6 000
+/// UTF-8 bytes, so a UTF-16 pre-check would pass a value the save then refuses, leaving it in memory.
+#[test]
+fn a_multibyte_value_near_the_total_cap_is_refused_and_not_kept() {
+    let dir = storage("utf8");
+    // A file counted at its real size that leaves 4 500 bytes under the cap.
+    let big = (TOTAL_CAP - 4_500) as usize;
+    std::fs::write(dir.join("big.json"), vec![b'x'; big]).unwrap();
+    let (doc, errs) = run(
+        "https://a.example/",
+        r#"<p id=o></p><script>
+           var name = 'none';
+           try { localStorage.setItem('k', 'é'.repeat(3000)); } catch (e) { name = e.name; }
+           document.getElementById('o').textContent = name + '/' + (localStorage.getItem('k') === null);
+           </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        text(&doc, "o"),
+        "QuotaExceededError/true",
+        "a value whose UTF-8 bytes do not fit is refused and not kept"
+    );
+}
+
+/// When the save itself throws (an unwritable directory here), the value the map already took is
+/// rolled back, so `getItem` does not report a value that was never stored.
+#[test]
+fn a_failed_save_rolls_back_the_in_memory_value() {
+    let dir = std::env::temp_dir().join(format!("meow-js-r4-{}-blocked", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let blocked = dir.join("blocked");
+    std::fs::write(&blocked, b"not a directory").unwrap();
+    meow_js::set_storage_dir(Some(blocked)); // the storage "directory" is a plain file
+    let (doc, errs) = run(
+        "https://a.example/",
+        r#"<p id=o></p><script>
+           var threw = 'no';
+           try { localStorage.setItem('k', 'v'); } catch (e) { threw = 'yes'; }
+           document.getElementById('o').textContent = threw + '/' + (localStorage.getItem('k') === null);
+           </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let _ = std::fs::remove_dir_all(dir);
+    assert_eq!(
+        text(&doc, "o"),
+        "yes/true",
+        "a save that throws keeps nothing"
+    );
+}
+
+/// The file name is the origin with its unsafe bytes escaped, so two origins can never name the same
+/// file (an FNV-1a hash could be made to collide).
+#[test]
+fn storage_files_are_named_by_the_escaped_origin() {
+    let dir = storage("name");
+    let (_, errs) = run(
+        "https://a.example/",
+        "<script>localStorage.setItem('k','v');</script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let names = names(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        names,
+        vec!["https%3A%2F%2Fa.example.json".to_owned()],
+        "the file is named by its escaped origin: {names:?}"
+    );
+}

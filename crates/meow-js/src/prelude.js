@@ -363,16 +363,21 @@
         const old = data.get(k);
         data.set(k, v);
         const text = persistent ? snapshot() : "";
+        const undo = () => { if (had) data.set(k, old); else data.delete(k); };
         // The per-origin quota is the map's own bytes; the total across every origin is the native's,
-        // asked here so a refusal is a QuotaExceededError like the per-origin one (S13/D74).
-        if (bytes() > QUOTA || (persistent && !n.storeFits(text.length))) {
-          if (had) data.set(k, old);
-          else data.delete(k);
+        // asked with the UTF-8 byte length the file takes (not JS UTF-16 length, which undercounts a
+        // non-ASCII value and let the save refuse it after the pre-check passed — S13/R4, D82). A refusal
+        // is a QuotaExceededError like the per-origin one.
+        if (bytes() > QUOTA || (persistent && !n.storeFits(n.storeBytes(text)))) {
+          undo();
           const e = new Error("the storage quota has been exceeded");
           e.name = "QuotaExceededError";
           throw e;
         }
-        if (persistent) n.storeSave(text);
+        if (persistent) {
+          // A save that throws (an I/O error) must not leave the value in the map (S13/R4, D82).
+          try { n.storeSave(text); } catch (e) { undo(); throw e; }
+        }
       },
       removeItem: (k) => {
         load();
