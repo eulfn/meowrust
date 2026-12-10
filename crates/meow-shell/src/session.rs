@@ -1,4 +1,4 @@
-//! The URLs of the last run's open tabs, one per line, so a restart or a crash reopens them (D84).
+//! The URLs of the last run's open tabs, one per line, so a restart or a crash reopens them (T3).
 //! The caller decides what goes in ([`Navigator::restore_url`](crate::nav::Navigator::restore_url)):
 //! only an `http`/`https` URL reached by GET, never a form POST's result and never a local file. The
 //! file holds URLs, never page content.

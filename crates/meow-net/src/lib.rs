@@ -99,7 +99,7 @@ pub(crate) fn accept_for_url(url: &str) -> Accept {
 static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
 /// The reason an http sub-resource of an https document is not fetched, or `None` when it is not a mix
-/// (S5/D65). One place, so the provider Blitz uses and the script loader `meow-js` uses cannot drift.
+/// (S5). One place, so the provider Blitz uses and the script loader `meow-js` uses cannot drift.
 pub(crate) fn mixed_content_refusal(doc_url: Option<&str>, url: &str) -> Option<String> {
     site::mixed_content(doc_url, url).then(|| {
         format!("http sub-resource refused: the document is https ({url} would be plain http)")
@@ -145,11 +145,14 @@ fn agent_for(doc_url: Option<&str>, url: &str) -> (ureq::Agent, bool) {
     }
 }
 
-/// Hosts whose certificate the user accepted from the certificate page, for this run only (D81): in
+/// Hosts whose certificate the user accepted from the certificate page, for this run only (T5): in
 /// memory, never written down. Keyed by host — the name TLS verifies and the only scope rustls can
-/// see — so the exception is an origin's, and a page at another origin gets nothing from it, whether
-/// the request it makes is a navigation, a sub-resource or a `fetch()`. Only the shell adds an entry,
-/// and only from a click on the interstitial's own "Continue anyway": a page cannot reach this.
+/// see. What another origin does not get from it is this browser's *cookies*: the accepted host's
+/// agent has its own jar, so a third-party request to it carries none of the first-party session, and
+/// the request is a sub-resource of the including page either way. It does get the connection
+/// unverified, which is what "Continue anyway" said; a script from the accepted host then runs in the
+/// including page's origin (T5), as it does in Firefox. Only the shell adds an entry, and only from a
+/// click on the interstitial's own "Continue anyway": a page cannot reach this.
 static ACCEPTED_CERTIFICATES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Accept whatever certificate `host` presents until this process exits. What "Continue anyway" on a
@@ -516,7 +519,7 @@ pub fn post_with_limit(
     .and_then(|raw| raw.success(url))
 }
 
-/// POSTs `body` as a form submission made by the document at `doc_url` (S4/D60). Same cap, timeouts,
+/// POSTs `body` as a form submission made by the document at `doc_url` (S4). Same cap, timeouts,
 /// status handling and error naming as [`post`], plus the two rules a cross-site POST needs: the shared
 /// agent — and so the cookies the *target's* site stored — only when `url` is on the document's own
 /// site, and an `Origin` header naming the submitting document's origin either way. A cross-site POST
@@ -655,7 +658,7 @@ fn is_public_suffix(domain: &str) -> bool {
 /// value and the request URL. `None` for a host-only cookie, which cannot be a public-suffix
 /// cookie: its domain is the request host, not an attribute naming a shared suffix.
 ///
-/// R1/D79: the attributes are read with the parser the jar's setter uses (`cookie`, which
+/// R1: the attributes are read with the parser the jar's setter uses (`cookie`, which
 /// `cookie_store` calls) and normalised the way it normalises them, because a hand-written scan is a
 /// second parser that can disagree. It did: `Domain =co.uk` (the attribute name with a space before
 /// the `=`) is stored as a suffix cookie, and the old scan read no `Domain` at all, so the drop
@@ -869,7 +872,7 @@ fn send(
         })?;
     // RFC 9111: a cacheable 200 replaces the stored copy, and anything else drops it.
     if let Some(key) = &key {
-        // R5/D82: a stored response belongs to the URL it was fetched from, and this one came from a
+        // R5: a stored response belongs to the URL it was fetched from, and this one came from a
         // later hop — another site's body, fetched with that site's cookies and validators — while
         // `key` is the URL that redirected here. Filed there, a second load of that URL is answered
         // from the other site without asking this origin at all (fresh) or revalidated against the
@@ -1008,7 +1011,7 @@ pub fn fetch_page(doc_url: &str, request: PageRequest<'_>) -> Result<PageRespons
             });
         }
     };
-    // S5/D65: a page's own `fetch()` is a sub-resource request too, so the mixed-content rule (and
+    // S5: a page's own `fetch()` is a sub-resource request too, so the mixed-content rule (and
     // every other per-hop rule) is enforced by `send` with the document it is made for (D73).
     // A page's own `accept` header wins over ours, and is sent once: it is handed to `send` as the
     // request's `Accept` and kept out of the per-request headers. Without one, the spec's `*/*` is

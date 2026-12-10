@@ -5,7 +5,7 @@
   const cache = new Map();
   const kebab = (s) => s.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
   // `el.dataset` is a view of the `data-*` attributes; property reads and writes go to the element
-  // (D78). It has no ownKeys, so a spread or `Object.keys` sees nothing — pages read named members.
+  // (F011 failure 5). It has no ownKeys, so a spread or `Object.keys` sees nothing — pages read named members.
   const datasetOf = (el) =>
     new Proxy({}, {
       get(_, p) {
@@ -223,7 +223,7 @@
     get innerText() { return this.textContent; }
     set innerText(v) { this.textContent = v; }
     // A page's script runs before the document has been laid out, so the box is zero here — a layout
-    // query would read the same (D78).
+    // query would read the same (F011 failure 5).
     get offsetWidth() { return 0; }
     get offsetHeight() { return 0; }
     canPlayType() { return ""; }
@@ -241,7 +241,7 @@
     // No canvas backend here; a browser without one answers null and the caller must cope.
     getContext() { return null; }
     // A template's real `.content` is a DocumentFragment; the element stands in, so the fragment's
-    // child APIs (querySelector, appendChild) still work (D78).
+    // child APIs (querySelector, appendChild) still work (F011 failure 5).
     get content() { return this; }
     insertAdjacentHTML(pos, html) {
       const t = document.createElement("div");
@@ -261,7 +261,7 @@
   class HTMLLinkElement extends HTMLElement {}
   class HTMLScriptElement extends HTMLElement {
     // `document.currentScript.src` is how a loader finds its own URL; an inline script reports the
-    // document's URL (D78).
+    // document's URL (F011 failure 5).
     get src() {
       const s = n.getAttr(this._id, "src");
       return s == null || s === "" ? n.getHref() : n.resolve(s);
@@ -366,7 +366,7 @@
         const undo = () => { if (had) data.set(k, old); else data.delete(k); };
         // The per-origin quota is the map's own bytes; the total across every origin is the native's,
         // asked with the UTF-8 byte length the file takes (not JS UTF-16 length, which undercounts a
-        // non-ASCII value and let the save refuse it after the pre-check passed — S13/R4, D82). A refusal
+        // non-ASCII value and let the save refuse it after the pre-check passed — S13/R4). A refusal
         // is a QuotaExceededError like the per-origin one.
         if (bytes() > QUOTA || (persistent && !n.storeFits(n.storeBytes(text)))) {
           undo();
@@ -375,7 +375,7 @@
           throw e;
         }
         if (persistent) {
-          // A save that throws (an I/O error) must not leave the value in the map (S13/R4, D82).
+          // A save that throws (an I/O error) must not leave the value in the map (S13/R4).
           try { n.storeSave(text); } catch (e) { undo(); throw e; }
         }
       },

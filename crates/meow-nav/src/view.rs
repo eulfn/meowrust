@@ -36,14 +36,18 @@ const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 /// The extensions that stand in for `text/*` on a file.
 const TEXT_EXTENSIONS: [&str; 3] = ["txt", "text", "md"];
 
-/// The kind of a response: its `Content-Type`'s essence decides, or, without one, the URL's name. A
-/// type this browser has no special page for is parsed as HTML, which is what it did before.
+/// The kind of a response: its `Content-Type`'s essence decides, or, without one, the URL's name.
+///
+/// T9 (batch 6): a type that is neither HTML nor XHTML nor an image is shown as text, the way a browser
+/// shows JSON and XML. Parsing it as HTML with scripts on turns every API that reflects a parameter into
+/// an XSS: the shell used to do that for `application/json`, `application/xml` and
+/// `application/octet-stream` alike. A `Content-Disposition: attachment` is a download before this
+/// question is asked, so an attachment is unaffected.
 pub fn kind(url: &Url, content_type: Option<&str>) -> Kind {
     match content_type.map(essence).filter(|type_| !type_.is_empty()) {
         Some(type_) if type_ == "text/html" || type_ == "application/xhtml+xml" => Kind::Page,
         Some(type_) if IMAGE_TYPES.contains(&type_.as_str()) => Kind::Image,
-        Some(type_) if type_.starts_with("text/") => Kind::Text,
-        Some(_) => Kind::Page,
+        Some(_) => Kind::Text,
         None => match extension(url).as_str() {
             ext if IMAGE_EXTENSIONS.contains(&ext) => Kind::Image,
             ext if TEXT_EXTENSIONS.contains(&ext) => Kind::Text,
@@ -161,15 +165,19 @@ mod tests {
             kind(&url("http://host/p"), Some("application/xhtml+xml")),
             Kind::Page
         );
-        // A page named .png is still a page; a PDF has no page of its own, so it is parsed as HTML.
+        // A page named .png is still a page. T9: a PDF, JSON or XML has no page of its own and is shown
+        // as text — parsing it as HTML is what made a reflecting API an XSS.
         assert_eq!(
             kind(&url("http://host/p.png"), Some("text/html")),
             Kind::Page
         );
-        assert_eq!(
-            kind(&url("http://host/p.pdf"), Some("application/pdf")),
-            Kind::Page
-        );
+        for type_ in ["application/pdf", "application/json", "application/xml"] {
+            assert_eq!(
+                kind(&url("http://host/p"), Some(type_)),
+                Kind::Text,
+                "{type_}"
+            );
+        }
     }
 
     #[test]

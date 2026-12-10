@@ -42,7 +42,7 @@ fn portal_setting() -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// The portal read's argv (R6/D82). `--timeout=1` bounds the call: `gdbus` waits its default 25 s when
+/// The portal read's argv (R6). `--timeout=1` bounds the call: `gdbus` waits its default 25 s when
 /// the portal service exists but its backend hangs, which is the normal state on a wlroots compositor
 /// with no portal backend, and this probe runs before the window opens. A second is plenty for a local
 /// bus; a slower answer leaves the light default rather than stalling startup.
@@ -123,7 +123,7 @@ mod tests {
 
     #[test]
     fn the_portal_read_is_bounded_by_a_timeout() {
-        // R6/D82: the probe runs before the window opens, and `gdbus`'s default D-Bus timeout is 25 s
+        // R6: the probe runs before the window opens, and `gdbus`'s default D-Bus timeout is 25 s
         // when the portal service exists but its backend hangs. One argument, one second.
         assert!(
             PORTAL_ARGS.contains(&"--timeout=1"),

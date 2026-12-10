@@ -1,4 +1,4 @@
-//! M7/D14/D28: html5lib tree-construction conformance through the browser's own parser.
+//! M7: html5lib tree-construction conformance through the browser's own parser.
 //!
 //! Every `.dat` case is parsed with `blitz_html::HtmlDocument::from_html` (or, for fragment cases,
 //! with the same `HtmlProvider::parse_inner_html` the window uses for `innerHTML`) and the

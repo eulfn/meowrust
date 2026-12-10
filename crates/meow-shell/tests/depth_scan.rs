@@ -106,7 +106,7 @@ fn the_depth_scan_is_linear_in_the_page_size() {
 #[test]
 fn the_scan_counts_the_table_levels_the_parser_adds() {
     // In table mode html5ever inserts `<tbody><tr>` for a `<td>`, so two tags build four levels and a
-    // table inside a cell nests the next table: the scan must count the implied levels (R3/D87). 2 000
+    // table inside a cell nests the next table: the scan must count the implied levels (R3). 2 000
     // tables stay under the cap, so this is the counting and not the refusal (that is `depth_abort.rs`).
     let html = "<table><td>".repeat(2_000);
     let scanned = meow_shell::depth::nesting_depth(&html);

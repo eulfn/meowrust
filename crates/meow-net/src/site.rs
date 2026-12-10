@@ -21,7 +21,7 @@ fn site_key(host: &str) -> String {
 }
 
 /// True when `url` is plain `http` while the document at `doc_url` is `https`: mixed content, which this
-/// browser refuses instead of fetching (S5/D65). An http script on an https page is script injection for
+/// browser refuses instead of fetching (S5). An http script on an https page is script injection for
 /// any network attacker, and a stylesheet or an image is the same mix at lower stakes. A missing or
 /// unparseable document URL is not https, so nothing is refused for a page whose scheme we do not know
 /// (`file:`, `data:`), and an https sub-resource on an https page is not a mix.

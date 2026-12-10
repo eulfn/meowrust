@@ -2,6 +2,7 @@
 //! `LinkNav::take` on the event loop and applies `scroll_for_key` to the document.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -37,7 +38,7 @@ thread_local! {
 /// leaves no snapshot, and `navigate_to` then keeps Blitz's own entries, which is what a link or a
 /// script navigation has anyway.
 ///
-/// A click on a `<label>` is the click on the control the label stands for (R7/D82), so the label is
+/// A click on a `<label>` is the click on the control the label stands for (R7), so the label is
 /// resolved first: a label in one form that names a control in another used to send the label's own
 /// form's fields.
 pub fn snapshot_form(doc: &BaseDocument, node: NodeId) {
@@ -84,7 +85,7 @@ fn form_owner(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
 }
 
 /// The control a `<label>` stands for: its `for` target, else the first labelable descendant. Blitz
-/// forwards a label's activation to that control, so that is the node a submit is about (R7/D82).
+/// forwards a label's activation to that control, so that is the node a submit is about (R7).
 fn label_control(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
     let label = if is_tag(doc, node, "label") {
         node
@@ -106,10 +107,6 @@ fn is_labelable(doc: &BaseDocument, node: NodeId) -> bool {
         .any(|tag| is_tag(doc, node, tag))
 }
 
-fn is_inside(doc: &BaseDocument, node: NodeId, ancestor: NodeId) -> bool {
-    AncestorTraverser::new(doc, node).any(|id| id == ancestor)
-}
-
 fn in_form(doc: &BaseDocument, node: NodeId, form: NodeId) -> bool {
     form_owner(doc, node) == Some(form)
 }
@@ -123,19 +120,20 @@ fn text_of(doc: &BaseDocument, node: NodeId) -> String {
 }
 
 /// The nodes a submit of `form` carries, in tree order, and the descendants of every `<datalist>` —
-/// which are never successful controls (R7/D82). One walk of the form for its own controls, one flat
-/// walk of the document for the controls that name the form from outside it and for the datalists;
-/// every membership test is then a slice lookup, so no control pays an ancestor walk. The
-/// whole-document pass with two ancestor walks per named control that this replaces ran on every click
-/// inside a form and on every Enter.
-fn form_controls(doc: &BaseDocument, form: NodeId) -> (Vec<NodeId>, Vec<NodeId>) {
+/// which are never successful controls (R7). One walk of the form for its own controls and one flat
+/// walk of the document for the controls that name the form from outside it and for the datalists.
+/// A datalist's descendants are a set, so testing a control against them is one hash lookup: the Vec
+/// search R7 measured cost a page 50 000 inputs × 50 000 options comparisons per click. A control that
+/// is both inside the form and named from it is added twice and dropped by the dedup, which is cheaper
+/// than the ancestor walk per control that used to prevent it (R7).
+fn form_controls(doc: &BaseDocument, form: NodeId) -> (Vec<NodeId>, HashSet<NodeId>) {
     let mut controls: Vec<NodeId> = TreeTraverser::new_with_root(doc, form)
         .filter(|id| named_form(doc, *id).is_none_or(|owner| owner == form))
         .collect();
     // Only a form with an `id` can be named from outside it.
     let nameable = attr(doc, form, "id").is_some();
     let mut named: Vec<NodeId> = Vec::new();
-    let mut datalists: Vec<NodeId> = Vec::new();
+    let mut datalists: HashSet<NodeId> = HashSet::new();
     for id in TreeTraverser::new(doc) {
         if is_tag(doc, id, "datalist") {
             datalists.extend(TreeTraverser::new_with_root(doc, id).skip(1));
@@ -144,8 +142,9 @@ fn form_controls(doc: &BaseDocument, form: NodeId) -> (Vec<NodeId>, Vec<NodeId>)
         }
     }
     if !named.is_empty() {
-        controls.extend(named.into_iter().filter(|id| !is_inside(doc, *id, form)));
+        controls.extend(named);
         controls.sort_by(|a, b| doc.compare_document_order(*a, *b));
+        controls.dedup();
     }
     (controls, datalists)
 }
@@ -269,7 +268,7 @@ pub struct NavRequest {
     pub post: Option<(String, Vec<u8>)>,
     /// Whether this navigation is the user's own, which is what decides whether an attachment may be
     /// saved (S11). A script that asks to navigate marks it, and the mark is taken here, on the
-    /// request that mark belongs to (B2/D74); a thread-local taken by the next navigation instead was
+    /// request that mark belongs to (B2); a thread-local taken by the next navigation instead was
     /// how a meta refresh or an Enter-activated link could inherit a script's mark.
     pub download: Download,
 }
@@ -304,7 +303,7 @@ impl LinkNav {
 
 impl NavigationProvider for LinkNav {
     fn navigate_to(&self, options: NavigationOptions) {
-        // S11/B2/D74: the page's script marks the navigation it asks for, and this is where that request
+        // S11/B2: the page's script marks the navigation it asks for, and this is where that request
         // becomes a `NavRequest` — so the mark is bound to its own request and cannot be inherited by
         // the next navigation (a meta refresh, an Enter-activated link).
         let download = if meow_js::take_script_navigation() {

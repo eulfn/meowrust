@@ -120,10 +120,10 @@ fn run() -> ExitCode {
 
     // With no target the start page is generated in process — `meow://start` is never fetched —
     // while a target the user gave still goes through `meow-net` before any window exists
-    // (R29/D15), so an unreadable target is an error naming it and no window is ever opened.
+    // (R29), so an unreadable target is an error naming it and no window is ever opened.
     let store = Store::new();
     let session = Session::new();
-    // D84: a launch with no target reopens the last run's tabs; an explicit target wins. A saved tab
+    // T3: a launch with no target reopens the last run's tabs; an explicit target wins. A saved tab
     // that no longer loads is skipped rather than stopping the window, and a session with nothing
     // usable falls back to the start page.
     let mut restored: Vec<(String, String)> = Vec::new();
@@ -192,7 +192,7 @@ fn run() -> ExitCode {
         .map_or_else(|| target.clone(), ToString::to_string);
     crash::remember(&[crash::tab_line(1, true, &first_url)]);
 
-    // A test-only trigger (`tests/crash_report.rs`), compiled into debug builds only (N3/D78): it panics
+    // A test-only trigger (`tests/crash_report.rs`), compiled into debug builds only (N3): it panics
     // after the hook is installed and the first URL is recorded, and before the adapter probe, so the
     // crash-report path runs in a real child process on a machine with no GPU and no compositor. Nothing
     // sets it in a normal run, and a release binary has no environment variable that kills the window.
@@ -247,7 +247,7 @@ fn run() -> ExitCode {
         .map(|r| (std::time::Instant::now() + r.delay, r.url));
     let mut tabs: Tabs<Box<dyn Document>> = Tabs::new(navigator, label);
     // The rest of the restored session, opened behind the first tab so the active one is the first
-    // saved URL (D84). Every one of these loaded above; a URL that failed was skipped there.
+    // saved URL (T3). Every one of these loaded above; a URL that failed was skipped there.
     for (url, text) in restored {
         let mut nav = Navigator::new(cwd.clone());
         nav.start(&url);
@@ -312,7 +312,7 @@ fn run() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// A saved tab's HTML for the session restore (D84): a 4xx/5xx body is the page, as at startup
+/// A saved tab's HTML for the session restore (T3): a 4xx/5xx body is the page, as at startup
 /// (F011/3), and any other failure is a message the caller skips that tab with.
 fn restore_page(target: &str) -> Result<String, String> {
     let response = meow_net::load_document(target).map_err(|error| error.to_string())?;
@@ -439,7 +439,7 @@ struct Shell {
     links: LinkNav,
     /// Bookmarks and visit logs under $XDG_DATA_HOME/meowrust.
     store: Store,
-    /// The open tabs' URLs, kept current so a restart or a crash reopens them (D84).
+    /// The open tabs' URLs, kept current so a restart or a crash reopens them (T3).
     session: Session,
     /// A navigation fetching on its own thread (D93); the window stays responsive while it runs.
     pending: Option<Pending>,
@@ -587,7 +587,7 @@ impl Shell {
         // D54: the title follows every tab and navigation change, so this is where the crash
         // report's snapshot of every tab's URL is kept current — one place, not one per action.
         crash::remember(&self.tabs.urls());
-        // D84: the same changes are when the session file is saved, atomically. Only a URL a cold
+        // T3: the same changes are when the session file is saved, atomically. Only a URL a cold
         // GET can reopen is written (never a form POST's result, never a local file).
         self.session.save(&self.tabs.restore_urls());
         if self.finding.is_some() {
@@ -748,7 +748,7 @@ impl Shell {
                 self.tabs.open(nav, Box::new(doc), label);
                 self.report_tabs();
                 // A background tab changes the saved session even though the active tab (and its
-                // title) did not, so `refresh_title` is not reached here (D84).
+                // title) did not, so `refresh_title` is not reached here (T3).
                 self.session.save(&self.tabs.restore_urls());
             }
             Next::Load(load) => self.start_load(window_id, load, Some(nav)),
@@ -778,7 +778,7 @@ impl Shell {
         }
     }
 
-    /// An edit to the address bar: the completion is recomputed from the store afterwards (D84), so the
+    /// An edit to the address bar: the completion is recomputed from the store afterwards (T4), so the
     /// title always shows the match Enter would load.
     fn edit_address(&mut self, edit: impl FnOnce(&mut UrlEntry)) {
         if let Some(entry) = self.editing.as_mut() {

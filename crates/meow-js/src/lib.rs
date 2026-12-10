@@ -45,13 +45,13 @@ pub const DOM_NODES: usize = 200_000;
 pub const STORAGE_QUOTA: usize = 5 << 20;
 
 /// `localStorage` quota, total across every origin: 10 MiB on disk. A page can name many origins
-/// (`a1.`, `a2.` …), so without a total cap script navigation can fill the disk (S13/D75). Past it
+/// (`a1.`, `a2.` …), so without a total cap script navigation can fill the disk (S13). Past it
 /// `setItem` throws a `QuotaExceededError` and stores nothing, and [`storeSave`] refuses to grow a
 /// file; shrinking a file is always allowed, so a page can still clear what it already wrote.
 pub const STORAGE_TOTAL_QUOTA: usize = 10 << 20;
 
 /// Bytes a storage file is counted as, at least: one tiny file still takes a block and an inode, so
-/// counting only its logical size let a chain of origins fill the disk far past the cap (S13/R4, D82).
+/// counting only its logical size let a chain of origins fill the disk far past the cap (S13/R4).
 /// Every file counts as this floor or its real size, whichever is larger.
 const STORAGE_FILE_FLOOR: u64 = 4096;
 
@@ -99,7 +99,7 @@ fn storage_path(origin: &str) -> Option<PathBuf> {
 }
 
 /// The stored JSON for `origin`, or `None` when the file is missing, unreadable, or records a
-/// different origin. The file's first line is the origin it belongs to (S13/D75): the file name is only a
+/// different origin. The file's first line is the origin it belongs to (S13): the file name is only a
 /// hash, so this is what makes a collision, a renamed file or a planted one unreadable rather than
 /// another origin's data.
 fn read_storage(path: &Path, origin: &str) -> Option<String> {
@@ -109,7 +109,7 @@ fn read_storage(path: &Path, origin: &str) -> Option<String> {
 }
 
 /// Bytes every *other* origin's storage file accounts for, not counting `keep` (the file about to be
-/// replaced). Only the `*.json` files this module writes are counted (S13/D75's total cap).
+/// replaced). Only the `*.json` files this module writes are counted (S13's total cap).
 fn storage_total(keep: &Path) -> u64 {
     let Some(dir) = keep.parent() else {
         return 0;
@@ -138,7 +138,7 @@ fn storage_fits(path: &Path, origin: &str, items: usize) -> bool {
 }
 
 /// Write `contents` to `path` atomically: a temp file in the same directory, renamed into place, so a
-/// crash or a failed write leaves the old file whole instead of a truncated one (S13/D75).
+/// crash or a failed write leaves the old file whole instead of a truncated one (S13).
 fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -158,7 +158,7 @@ fn storage_origin(url: &url::Url) -> String {
 }
 
 /// The file name for an origin: the origin with every byte outside `[A-Za-z0-9._-]` percent-encoded,
-/// so two origins can never name the same file and a crafted one cannot overwrite another's (R4, D82).
+/// so two origins can never name the same file and a crafted one cannot overwrite another's (R4).
 /// `DefaultHasher` is seeded per process; the origin is stable, so the next run finds the same file.
 fn origin_file(origin: &str) -> String {
     let mut name = String::with_capacity(origin.len() * 3);
@@ -1089,7 +1089,7 @@ fn install<'js>(
     // The one string every request sends is the one `navigator.userAgent` reports (D52), read from
     // the same constant so the page and the wire cannot disagree (F011 failure 4, D77).
     native!("userAgent", |_c, _d| Ok::<_, Error>(meow_net::USER_AGENT));
-    // F011 failure 5 (D80): `document.currentScript` is the `<script>` whose code is running; `start`
+    // F011 failure 5: `document.currentScript` is the `<script>` whose code is running; `start`
     // sets it around each eval, and it is empty for an inline handler or a timer, as a browser reports.
     native!("currentScript", |_c, _d| {
         Ok::<_, Error>(CURRENT_SCRIPT.with(|c| c.get().map(fid)))
@@ -1167,7 +1167,7 @@ fn install<'js>(
     native!("mediaMatches", |_c, _d, query: String| {
         Ok::<_, Error>(media_query_matches(&query, prefers_dark()))
     });
-    // F011 failure 5 (D80): in a debug build the prelude wraps the objects a page's script sees, and a
+    // F011 failure 5: in a debug build the prelude wraps the objects a page's script sees, and a
     // read of a member the bindings do not know is printed as `meow-js: missing <interface>.<member>`,
     // so the compat survey says what to implement. It is a diagnostic, not a page error: it is not
     // pushed into `errors`. The proxy is opt-in even in a debug build (`MEOW_JS_TRACE_MISSING=1`,
@@ -1207,21 +1207,21 @@ fn install<'js>(
         let Some(path) = storage_path(&origin) else {
             return Ok(());
         };
-        // S13/D75: the total across every origin is capped too. A write that grows this origin's file
+        // S13: the total across every origin is capped too. A write that grows this origin's file
         // past it is refused; one that shrinks it is always allowed, so clear/removeItem never fail.
         let existing = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
         let new_len = text.len() as u64 + origin.len() as u64 + 1;
         if new_len > existing && !storage_fits(&path, &origin, text.len()) {
             return throw(&c, "storage quota exceeded");
         }
-        // The origin is its own first line, so `read_storage` can check it on the next load (S13/D75).
+        // The origin is its own first line, so `read_storage` can check it on the next load (S13).
         let contents = format!("{origin}\n{text}");
         write_atomic(&path, &contents)
             .map_err(|e| rquickjs::Exception::throw_message(&c, &format!("storage: {e}")))?;
         Ok(())
     });
     // The page asks before saving whether a value keeps the total under the cap, so `setItem` can
-    // throw its own `QuotaExceededError` instead of surfacing the native's generic error (S13/D75).
+    // throw its own `QuotaExceededError` instead of surfacing the native's generic error (S13).
     native!("storeFits", |_c, d, items: f64| {
         let origin = storage_origin(d.url());
         let Some(path) = storage_path(&origin) else {
@@ -1417,7 +1417,7 @@ fn collect(doc: &BaseDocument, base: Option<&str>) -> Vec<Script> {
     // results are put back in document order below: execution order is the document's (which is what a
     // classic script's order rule is about), but a page with 50 script tags — `bbc.com/news` is one,
     // 3.0 MB — otherwise spends its whole load in 50 serial round-trips before the first frame
-    // (F014/D87). The cap is a burst limit, not a thread limit: one connection per script makes the
+    // (F014). The cap is a burst limit, not a thread limit: one connection per script makes the
     // host throttle the whole set (bbc's CDN stalled a 50-way burst past 40 s in one run of six).
     const SCRIPT_THREADS: usize = 6;
     let mut fetched: Vec<Option<Result<String, String>>> = planned.iter().map(|_| None).collect();

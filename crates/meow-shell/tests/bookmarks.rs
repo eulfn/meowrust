@@ -135,3 +135,32 @@ fn ctrl_d_b_and_h_are_bookmark_keys() {
         Action::Swallow
     );
 }
+
+/// T7 (batch 6): the address bar reads the history file on every keystroke, and a page can add a record
+/// per navigation, so the file is capped. Past the cap the oldest records go and the newest stay, and
+/// the last write is still a whole record.
+#[test]
+fn the_history_file_is_capped_and_keeps_the_newest_records() {
+    let home = Home::new();
+    let store = home.store();
+    // About 700 KiB of records: enough to pass the 512 KiB cap twice.
+    for i in 0..18_000 {
+        store.record_visit(&format!("http://example.test/{i}"), &format!("Page {i}"));
+    }
+    let path = home.file("history.tsv");
+    let len = fs::metadata(&path).expect("history").len();
+    assert!(len <= 512 << 10, "history file is {len} bytes");
+    let text = fs::read_to_string(&path).expect("history");
+    let newest = text.lines().last().expect("the newest record");
+    assert!(
+        newest.starts_with("http://example.test/17999\t"),
+        "the newest visit is kept: {newest}"
+    );
+    assert!(
+        !text.contains("http://example.test/0\t"),
+        "the oldest visits are gone"
+    );
+    // The bound is the file's size, not its line count: after a trim the file grows again until it
+    // reaches the cap, so what must hold is that it never passes it and never loses the newest record.
+    println!("{} bytes, {} lines", len, text.lines().count());
+}
