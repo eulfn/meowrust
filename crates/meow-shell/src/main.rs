@@ -259,6 +259,9 @@ fn run() -> ExitCode {
         tabs.open(nav, Box::new(doc), label);
     }
     let scheme = scheme::detect();
+    // D90: a page's `matchMedia('(prefers-color-scheme: …)')` answers from the scheme the window
+    // renders with, so the two cannot disagree.
+    meow_js::set_prefers_dark(scheme == ColorScheme::Dark);
     let mut application = Shell::new(
         proxy,
         receiver,
@@ -757,6 +760,7 @@ impl Shell {
                 // window, whose restyle re-evaluates `prefers-color-scheme` for the page and the
                 // built-in pages alike. The title says which way for TITLE_HOLD, then reverts.
                 self.scheme = scheme::toggle(self.scheme);
+                meow_js::set_prefers_dark(self.scheme == ColorScheme::Dark);
                 self.sync_viewport(window_id);
                 let shown = match self.scheme {
                     ColorScheme::Dark => "Dark mode: on",

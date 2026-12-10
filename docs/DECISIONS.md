@@ -2377,3 +2377,50 @@ D31's cause table, D28 and KNOWN_ISSUES.
 Not covered: the notes are prose, not a test, so nothing checks a claim when a dependency moves (the
 README's convention is the only guard); and problems of our own (the script-built deep DOM, `meow dump`'s
 direct html5ever path) stay in KNOWN_ISSUES rather than here. Date: 2026-12-11.
+
+## D90: `URL`, `URLSearchParams` and `matchMedia` wrap the loader's own parser, and `createElement` takes the DOM's element names
+
+Alternatives rejected: a second URL parser written in JavaScript — the prelude would then decide what a
+URL *is* while the loader decides what it *fetches*, which is the drift D79 and D85 were about, so `URL`
+is a thin wrapper over one native calling the `url` crate, and `URL.prototype.href` cannot show a URL the
+shell would fetch differently; `URL` with read-only components — a page that writes
+`url.searchParams.set(...)` and then reads `href` would be answered a stale string in silence, and each
+setter is one branch of the same native (`Url::set_path`, `set_query`, `set_fragment`, …), so there is
+still one parser; answering `prefers-color-scheme` from a constant — the shell already knows what the
+desktop asked for (D67), so a fixed `light` would be a lie a page can act on; a media-query engine —
+F013 asked for two preferences and a width query, and a feature this shell cannot know answers `false`,
+which is what a browser answers for a feature it has no support for.
+
+Why: F013, the re-run of F011's 25 pages. `URLSearchParams is not defined` killed `mozilla.org`'s sentry
+bundle at its first line and `cannot read property 'replace' of undefined` hit its consent banner;
+`window.matchMedia` did not exist at all, so no page could ask about motion or colour scheme.
+
+How: one native returns a URL's components (`url_parts`) and one applies a component write (`urlSet`), so
+`URL`, `URL.prototype.searchParams` and the component getters on `location` (`location.search` is what a
+page feeds to `URLSearchParams`) are all views of that one parse. `URLSearchParams` serialises as a
+browser does (`+` for a space, `!'()~` percent-encoded) and a query written through it is written back to
+the `URL` it came from. `matchMedia(query)` returns a `MediaQueryList` whose `matches` asks the native
+each read; the native answers `prefers-color-scheme` from `meow_js::set_prefers_dark`, which the shell
+calls with the scheme it renders with (D67) at startup and on Ctrl+Shift+D, and answers
+`prefers-reduced-motion` as "no preference" (motion allowed), since nothing sets one.
+
+`createElement` was in the same survey and is here because it is what the survey's `allowsMotion` error is:
+`mozilla.org`'s `lib.js` failed with `invalid tag name` at `document.createElement("_")` — Modernizr's
+feature test, which every browser builds — so it never defined `window.Mozilla.Utils`, and the animation
+bundle then read `Utils.allowsMotion` off `undefined`. The name rule is now the DOM's (the XML `Name`
+production: a letter or `_`, then letters, digits, `_`, `.`, `-`; `:` is left out, this shell has no
+namespaced creation for a page), not "letters and a dash".
+
+Covered: `crates/meow-js/tests/url_and_media.rs` — the values are the ones a browser answers (checked
+against what `new URL(...)` prints under the WHATWG algorithm), written first and failing with `URL is not
+defined` and `matchMedia is not defined`; `compat_interfaces.rs::create_element_accepts_the_names_a_browser_accepts`;
+and the survey re-run on this tree: 14 → 11 `meow-js:` errors, `mozilla.org` 5 → 4, `docs.rs` 2 → 1,
+`blog.rust-lang.org` 1 → 0, with `URLSearchParams is not defined`, `'replace' of undefined`,
+`'endsWith' of undefined` and `invalid tag name` gone.
+
+Not covered: `customElements` and `DOMTokenList` are the next names `mozilla.org`'s lib.js stops at (it
+now reports `DOMTokenList is not defined`), which is why its `allowsMotion` line survives this change —
+that is F013's second and third tasks, not this one; a `MediaQueryList`'s listeners are stored and never
+called (nothing dispatches `change` when the scheme flips); `URL`'s setters take what `url` accepts, and a
+name or scheme it refuses throws where a browser might normalise instead; and the shell's own
+`set_prefers_dark` call sites are covered only by the shell running, not by a test. Date: 2026-12-11.
