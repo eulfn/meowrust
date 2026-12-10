@@ -1,0 +1,10 @@
+[package]
+name = "meow-nav"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+meow-net = { path = "../meow-net" }
+# ureq only to name `ureq::Error` variants inside `NetError::Transport` when mapping to `LoadError`.
+ureq.workspace = true
+url.workspace = true
