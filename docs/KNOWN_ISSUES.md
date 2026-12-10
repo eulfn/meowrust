@@ -156,7 +156,7 @@
   is simply dropped. The Ctrl/middle-click and tab swap paths run only in a real window and are not covered headless.
   | minor | M5 lane A |
   open
-- JavaScript (M6, D25/D26) gaps: no `fetch`/XHR, no `IndexedDB`, no modules or `async`/`defer` ordering (every classic
+- JavaScript (M6, D25/D26) gaps: no XHR, no `IndexedDB`, no modules or `async`/`defer` ordering (every classic
   script runs in document order, before first paint); the DOM is `getElementById`, `querySelector(All)` (document and
   element), `createElement`, `createTextNode`, `title`, `body`/`head`/`documentElement`, and on nodes `parentNode`,
   `firstChild`/`lastChild`/`childNodes`/`children`, `nextSibling`/`previousSibling`, `textContent`, `innerHTML`, `id`,
