@@ -6,13 +6,18 @@ A web browser in Rust built on existing engine crates; functionality and perform
 - Build: `cargo build --workspace`
 - Test: `scripts/gate.sh`
 - Run: `cargo run -q -p meow-cli -- dump <url|file>`
+- Run the window: `cargo run -p meow-shell -- <url|file> [--frames N]`; headless proof: `scripts/headless_window.sh`
 - Gate: `scripts/gate.sh` (fmt, clippy -D warnings, test); `scripts/gate.sh -p <crate>`, `--perf`
 - Bench: `scripts/bench.sh` (print), `scripts/bench.sh --save` (write bench/baseline.json)
 
 ## Layout
-- `crates/meow-net` — fetch a URL or read a local file, return bytes. No HTML knowledge, no stdout.
+- `crates/meow-net` — fetch a URL or read a local file, and decode those bytes to text with the document's
+  declared encoding. No HTML parsing, no stdout.
 - `crates/meow-cli` — the `meow` binary: argv, html5ever parse, DOM tree print, title.
-- `scripts/` — gate, bench, page generator, workflow selftest. `bench/` — fixture pages and baseline.
+- `crates/meow-shell` — the browser window: a Blitz window (blitz-shell + anyrender_vello on winit/wgpu) that
+  loads a page through `meow-net`; `--frames N` makes it runnable with no interactive session.
+- `scripts/` — gate, bench, the headless window proof, page generators, workflow selftest. `bench/` — fixture
+  pages and baseline; `bench/out/` is generated and gitignored.
 - `docs/` — requirements, plan, architecture, decisions, milestones, findings, progress, known issues.
 - `ref/` — reference source clones, gitignored, never inside `src/`.
 
@@ -20,7 +25,7 @@ A web browser in Rust built on existing engine crates; functionality and perform
 - Rust 1.99.0 stable, edition 2024, one workspace with `members = ["crates/*"]`.
 - rustfmt defaults; clippy must be clean under `-D warnings` (the gate enforces both).
 - Errors are `Result` with one error enum per crate; user input never panics. Exit codes: 0 ok, 1 target
-  unreadable, 2 usage.
+  unreadable (for `meow-shell`, also the window cannot start), 2 usage.
 - No `unsafe` unless the task says so. No dependency without a finding and a DECISIONS.md entry.
 
 ## Working agreement

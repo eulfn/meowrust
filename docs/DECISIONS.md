@@ -264,6 +264,15 @@ proves nothing about the Intel GPU. **M2's exit criteria therefore name `--rende
 `scripts/headless_window.sh` (T23) also prints the wgpu `AdapterInfo` and fails when the adapter is
 `DeviceType::Cpu`. Date: 2026-12-10.
 
+**Corrected 2026-12-10 (M2 code review of `b3a990c`, its correction to M1 finding 4).** The sentence above
+overstates the dmabuf requirement: the reviewer watched a real client on their laptop (Haswell, Mesa hasvk) under
+weston headless with `WAYLAND_DEBUG=client` and saw wgpu/Vulkan present through **`wl_shm`** with *both* renderers
+— no dmabuf buffer appeared even when `--renderer=gl` offered `zwp_linux_dmabuf_v1`. So "no dmabuf means it
+cannot present" does not hold in general; the renderer table above is still what weston offers on this machine,
+and what anv does on the Iris Xe is not verified. What stands, and stays: with the default (`auto`) renderer
+weston composites nothing, so a pass proves only that buffers were attached — hence `--renderer=gl` stays in
+`scripts/headless_window.sh` — and the script fails on a `DeviceType::Cpu` adapter (M1 finding 3).
+
 ## D17: the window path's pins and its failure contract (M2)
 Alternatives rejected:
 - **Naming a `wgpu` version in the workspace** — R27 forbids it, and it would be a second, driftable pin:

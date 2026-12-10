@@ -73,6 +73,12 @@ started (by PID, via a `trap`), and exits **3** when weston or its headless back
 criterion must not pass without the proof. The M2 milestone row is **not** added here; it waits until a
 review approves the milestone (R16, "How to add a row").
 
+R30(b), the human desktop step, was done by the ORCH orchestrator on the real session (2026-12-10):
+`target/debug/meow-shell bench/pages/medium.html` showed the page in a window — the `meowrust bench: medium`
+heading, the entry headings, paragraphs and tables — and `--frames 2` exited 0. Screenshot:
+`/home/eulfen/orch/screens/20261210-m2-first-window.png`. (Recorded as reported by ORCH; this shell has no
+interactive session, so the step is the human's and was not re-run here.)
+
 ## How to add a row
 1. Run `scripts/gate.sh --perf` on the committed tree and copy its `GATE ok ...` line verbatim.
 2. Copy the `stage=<name> page=<page> wall_ms=<n> peak_kib=<n>` lines from `scripts/bench.sh`.
