@@ -1952,3 +1952,48 @@ Not covered: `navigator` is a plain object, so the `Navigator` prototype, `hardw
 `mimeTypes`, `connection`, `serviceWorker` and `geolocation` are absent; `doNotTrack` is always `null` (no
 preference mechanism); `languages` is fixed to `["en"]`; and `self === globalThis` is not separately
 asserted, only `self === window`, which the prelude sets to the same object. Date: 2026-12-10.
+
+## D79: a public-suffix cookie is dropped by naming it the way the jar stored it
+
+Alternatives rejected: walking the jar (`cookie_jar_lock().iter_any()`), which is what the batch-5
+review prescribes — it is not reachable: ureq 3.6.0's public `CookieJar` exposes `get`, `remove`,
+`insert`, `clear` and `iter` (name and value only, no domain and no path), keeps the `CookieStore`
+itself `pub(crate)`, and its one dump, `save_json` behind the `json` feature, writes only *unexpired and
+persistent* cookies, which leaves out the session cookies an attacker sets; trimming the attribute name
+in the hand-written scan — one line, and it fixes the two reported spellings, but it leaves a second
+parser, which is exactly how this drifted; clearing the jar on any `Set-Cookie` — it throws the site's
+own cookies away with the attacker's.
+
+Why: R1, batch-5 review (S3/B1, the third time). ureq's jar stores `Set-Cookie: ***; Domain =co.uk` as
+a suffix cookie, because its parser trims the attribute name (cookie-0.18.3 `parse.rs`). `cookie_key`
+split each attribute on `=` without trimming, read no `Domain` at all, took the cookie for host-only and
+removed nothing, so one space before the `=` restored the cookie tossing the PSL check was added for.
+The same mismatch on `Path =/x` left the suffix cookie in the jar under its real path while the drop
+removed a path that was never stored.
+
+How: `cookie_key` reads the header with `cookie::Cookie::parse` — the parser `cookie_store` calls when
+ureq stores the response — and normalises the three strings the way `cookie_store` does: the domain
+leading dot stripped and ASCII-lowercased, as `idna::domain_to_ascii` leaves it, and the path from the
+attribute when it starts with `/`, else RFC 6265 5.1.4's default path from the URL. `jar.remove(domain,
+path, name)` then names the entry that was stored, so one parser decides both what is kept and what is
+dropped. `cookie` is a direct dependency for that parse (`cargo info cookie`: 0.18.3, MIT OR Apache-2.0,
+already in the lock as ureq 3.6.0's own dependency; a release date was not verifiable offline). The drop
+still runs after every hop, on the agent that made it, as before.
+
+Also: `crates/meow-net/tests/redirects.rs` now asserts the safe behaviour instead of only asserting
+inside `if let Ok`: S1 is `expect_err` and checks the error names "leaves the request's origin", S2 is
+`expect` Ok with a body containing `[cookie: ]`, so a setup or redirect that stops working fails the
+test rather than passing it.
+
+Covered: `crates/meow-net/tests/redirect_proxy.rs`, on the same loopback proxy harness as S3/S4 —
+`a_space_before_the_domain_equals_cannot_toss_a_public_suffix_cookie` and
+`a_space_before_the_path_equals_cannot_keep_a_public_suffix_cookie`, the review's P6 probes. Both failed
+before this change, with `bank.co.uk received: toss_ws=1` and `... toss_ws=1; toss_wsp=1`, and pass now.
+The Path probe as printed carried no `Domain` attribute, which makes the cookie host-only and the test
+vacuous; here it carries `Domain=co.uk`, the case its own comment describes.
+
+Not covered: the drop still reads the `Set-Cookie` header rather than walking the store, so a spelling
+the `cookie` crate rejects but `cookie_store` accepts would still be missed (they are the same parser, so
+no such case is known); the cookie is visible to a concurrent request between ureq storing it inside
+`call()` and the drop, a fraction of one hop, unchanged from before; and a cookie whose `Expires` has
+passed is dropped by the jar itself, not by us. Date: 2026-12-10.

@@ -8,6 +8,9 @@ edition = "2024"
 
 [workspace.dependencies]
 ureq = { version = "3.6.0", features = ["cookies"] }
+# D79: reading a `Set-Cookie` with the parser the jar itself uses, so the public-suffix drop names
+# the cookie the jar stored (R1). Not a new package: ureq 3.6.0 already depends on this version.
+cookie = "=0.18.3"
 url = "2.5.9"
 # S3: Mozilla's public suffix list, compiled into the crate, for the cookie Domain check.
 psl = "=2.1.276"

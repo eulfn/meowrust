@@ -78,6 +78,20 @@ fn handle(mut s: TcpStream) {
                 "",
             )
         }
+        // A space before `=` in the attribute name: the jar's own parser trims it, a hand-rolled
+        // one does not, so the drop has to read the cookie the same way the jar stored it (R1).
+        ("evil.co.uk", "/ws") => resp(
+            "200 OK",
+            "Set-Cookie: toss_ws=1; Domain =co.uk; Path=/\r\n",
+            "<p>x",
+        ),
+        // The same mismatch on `Path`, with the suffix domain the drop has to look at: the drop
+        // computes the default path, so `remove` misses the key the jar stored.
+        ("evil.co.uk", "/wsp") => resp(
+            "200 OK",
+            "Set-Cookie: toss_wsp=1; Domain=co.uk; Path =/x\r\n",
+            "<p>x",
+        ),
         ("evil.co.uk", "/direct") => {
             let set = "toss_direct=1; Domain=co.uk; Path=/";
             resp("200 OK", &format!("Set-Cookie: {set}\r\n"), "<p>x")
@@ -165,4 +179,26 @@ fn s4_github_io_a_cross_site_post_carries_no_cookie() {
         !c.contains("SECRET42"),
         "attacker.github.io's POST carried: {c}"
     );
+}
+
+/// R1 (batch-5 review): the jar stores `Domain =co.uk` as a suffix cookie (its parser trims the
+/// attribute name), so the drop must see it too.
+#[test]
+fn a_space_before_the_domain_equals_cannot_toss_a_public_suffix_cookie() {
+    proxy();
+    meow_net::load_document("http://evil.co.uk/ws").unwrap();
+    meow_net::load_document("http://bank.co.uk/c").unwrap();
+    let c = cookie_sent("bank.co.uk", "/c");
+    assert!(!c.contains("toss_ws"), "bank.co.uk received: {c}");
+}
+
+/// R1 (batch-5 review): the same mismatch on `Path` left the suffix cookie in the jar under its
+/// real path while the drop removed a path that was never stored.
+#[test]
+fn a_space_before_the_path_equals_cannot_keep_a_public_suffix_cookie() {
+    proxy();
+    meow_net::load_document("http://evil.co.uk/wsp").unwrap();
+    meow_net::load_document("http://bank.co.uk/x/y").unwrap();
+    let c = cookie_sent("bank.co.uk", "/x/y");
+    assert!(!c.contains("toss_wsp"), "bank.co.uk received: {c}");
 }
