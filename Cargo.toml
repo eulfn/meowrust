@@ -11,6 +11,9 @@ ureq = { version = "3.6.0", features = ["cookies"] }
 # D79: reading a `Set-Cookie` with the parser the jar itself uses, so the public-suffix drop names
 # the cookie the jar stored (R1). Not a new package: ureq 3.6.0 already depends on this version.
 cookie = "=0.18.3"
+# D81: naming the TLS error a certificate failure, so the shell can show its interstitial instead of
+# a plain "could not connect". Not a new package: ureq 3.6.0 already depends on this exact version.
+rustls = "=0.23.48"
 url = "2.5.9"
 # S3: Mozilla's public suffix list, compiled into the crate, for the cookie Domain check.
 psl = "=2.1.276"

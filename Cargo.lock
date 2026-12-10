@@ -1834,6 +1834,7 @@ dependencies = [
  "cookie",
  "encoding_rs",
  "psl",
+ "rustls",
  "ureq",
 ]
 
@@ -1852,6 +1853,7 @@ dependencies = [
  "meow-js",
  "meow-nav",
  "meow-net",
+ "rustls",
  "url",
  "winit",
 ]

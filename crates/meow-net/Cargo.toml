@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 ureq.workspace = true
+rustls.workspace = true
 cookie.workspace = true
 encoding_rs.workspace = true
 blitz-traits.workspace = true

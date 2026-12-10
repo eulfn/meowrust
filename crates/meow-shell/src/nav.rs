@@ -148,6 +148,18 @@ pub struct Page {
     /// Either is not a history entry: recording it would make Back, Forward and Reload fetch the
     /// attachment again (B2).
     pub downloaded: bool,
+    /// Set only on a certificate-error page (D81): the host whose certificate "Continue anyway" may
+    /// accept, and the address to load again. The shell keeps it only while that page is on screen.
+    pub certificate: Option<CertPage>,
+}
+
+/// The certificate page the window is showing (D81). A click on its "Continue anyway" accepts
+/// [`host`](Self::host) for the rest of the run and loads [`url`](Self::url) again; "Go back" is an
+/// ordinary history step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CertPage {
+    pub host: String,
+    pub url: String,
 }
 
 pub struct Navigator {
@@ -257,6 +269,23 @@ impl Navigator {
         (nav, page)
     }
 
+    /// "Continue anyway" on a certificate page (D81): accept that host's certificate for the rest of
+    /// the run and load the address again as an ordinary navigation — the user's own, clicked on that
+    /// page, so it may download like any other (D74). The certificate page itself is not a history
+    /// entry (`failed`), so this is what puts the site in history — once, now that it loads.
+    pub fn certificate_continue(&mut self, page: &CertPage) -> Page {
+        meow_net::accept_certificate(&page.host);
+        match Url::parse(&page.url) {
+            Ok(url) => self.go(url, Download::Allow),
+            Err(_) => error_page(
+                &page.url,
+                &LoadError::BadUrl {
+                    input: page.url.clone(),
+                },
+            ),
+        }
+    }
+
     fn go_from(&mut self, from_file: bool, url: Url, download: Download) -> Page {
         let refusal = match url.scheme() {
             "http" | "https" => None,
@@ -344,6 +373,7 @@ fn load(url: &Url, downloads: &Path, download: Download) -> Page {
             html: crate::BLANK_PAGE.to_owned(),
             failed: false,
             downloaded: false,
+            certificate: None,
         };
     }
     if url.scheme() == "file" {
@@ -361,6 +391,7 @@ fn load(url: &Url, downloads: &Path, download: Download) -> Page {
                 target,
                 failed: false,
                 downloaded: false,
+                certificate: None,
             },
             Err(e) => error_page(url.as_str(), &e.into()),
         };
@@ -372,6 +403,7 @@ fn load(url: &Url, downloads: &Path, download: Download) -> Page {
             html,
             failed: false,
             downloaded,
+            certificate: None,
         },
         Err(e) => error_page(url.as_str(), &e),
     }
@@ -419,6 +451,7 @@ fn post_http(doc_url: &str, url: &Url, content_type: &str, body: &[u8]) -> Page 
             url: final_url,
             failed: false,
             downloaded: false,
+            certificate: None,
         },
         Err(e) => error_page(url.as_str(), &e.into()),
     }
@@ -443,6 +476,7 @@ fn resubmit_page(url: &str) -> Page {
         html,
         failed: true,
         downloaded: false,
+        certificate: None,
     }
 }
 
@@ -453,15 +487,33 @@ fn escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// The built-in page for a failed load (rendered by `meow_nav::error_page_html`).
+/// The built-in page for a failed load (rendered by `meow_nav::error_page_html`). A certificate
+/// failure also records what "Continue anyway" on that page would accept (D81).
 pub fn error_page(target: &str, error: &LoadError) -> Page {
+    let certificate = match error {
+        LoadError::Certificate { url, host, .. } => Some(CertPage {
+            host: host.clone(),
+            url: url.clone(),
+        }),
+        _ => None,
+    };
     Page {
         target: target.to_owned(),
         url: target.to_owned(),
         html: meow_nav::error_page_html(error),
         failed: true,
         downloaded: false,
+        certificate,
     }
+}
+
+/// What a click on `url` asks the shell to do (D81), given the certificate page the window is
+/// showing. `None` for everything else: a normal link is still a normal link, and a page's own link
+/// or script to one of these addresses reaches this with `showing` set to `None`, because the only
+/// document on screen when it runs is that page — not a certificate page.
+pub fn certificate_click(url: &Url, showing: Option<&CertPage>) -> Option<meow_nav::CertControl> {
+    showing?;
+    meow_nav::cert_control(url)
 }
 
 /// What a key press means to the shell.

@@ -15,6 +15,7 @@ use blitz_traits::node_id::NodeId;
 use meow_js::{Js, Val};
 
 use crate::interact::{clear_form_snapshot, snapshot_form};
+use crate::nav::CertPage;
 
 /// How often the event loop re-checks a `fetch()` in flight: the request runs on its own thread and has
 /// no way to wake the loop, so [`PageDoc::next_timer`] hands the loop a deadline this far out while one
@@ -24,11 +25,29 @@ const FETCH_POLL: Duration = Duration::from_millis(5);
 pub struct PageDoc {
     html: HtmlDocument,
     js: Option<Js>,
+    /// Set when this document is a certificate-error page (D81): what its "Continue anyway" would
+    /// accept. It travels with the document, so the shell never has a second copy to keep in step
+    /// with the tab, the history stack or a document swap.
+    certificate: Option<CertPage>,
 }
 
 impl PageDoc {
     pub fn new(html: HtmlDocument, js: Option<Js>) -> Self {
-        Self { html, js }
+        Self {
+            html,
+            js,
+            certificate: None,
+        }
+    }
+
+    /// The certificate page this document is, when it is one (D81). The shell acts on that page's two
+    /// controls only while this document is the one on screen.
+    pub fn certificate_page(&self) -> Option<&CertPage> {
+        self.certificate.as_ref()
+    }
+
+    pub fn set_certificate_page(&mut self, certificate: Option<CertPage>) {
+        self.certificate = certificate;
     }
 
     /// The plain document, dropping the engine (timers and listeners die with it).

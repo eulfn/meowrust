@@ -1997,3 +1997,53 @@ the `cookie` crate rejects but `cookie_store` accepts would still be missed (the
 no such case is known); the cookie is visible to a concurrent request between ureq storing it inside
 `call()` and the drop, a fraction of one hop, unchanged from before; and a cookie whose `Expires` has
 passed is dropped by the jar itself, not by us. Date: 2026-12-10.
+## D81: a certificate failure is the one error page the user may overrule — for that host, and for this run only
+
+Alternatives rejected: a global "do not verify" switch or a flag on the command line — a browser-wide
+hole for one site's problem; adding the certificate to the trust store — ureq's `RootCerts` is
+process-wide, so that key would be trusted for every host; injecting a per-host verifier through ureq's
+`TlsConfig` — 3.6.0 exposes only `disable_verification` and no custom `ClientConfig`, and writing our own
+connector would mean writing our own root store too, a security-relevant copy of ureq's; leaving the page
+unreachable — that is finding 011's failure 2, and `https://info.cern.ch/` (the first web page in
+existence) is expired today.
+
+Why: findings 011, failure 2. A server whose certificate is expired or self-signed was a wall: the shell
+printed `failed to fetch https://info.cern.ch/: io: invalid peer certificate: certificate expired` and
+the page could not be reached at all, while every browser offers a way through. A user can judge that
+risk, but only on a page that names the host and the reason, so the certificate failure is the one error
+with buttons — and they have to be safe: a page's script must not be able to take them, a link from
+another page must not take them, another origin's certificate must gain nothing, and the grant must not
+outlive the run.
+
+How: `meow-net::certificate_failure` recognises the failure by downcasting rustls's `InvalidCertificate`
+out of ureq's `Io` error — rustls is a direct dependency for that type only, and it is already in the
+lock as ureq 3.6.0's own dependency (`cargo info rustls`: 0.23.48, Apache-2.0 OR ISC OR MIT; its release
+date was not verifiable offline). `meow-nav` renders `LoadError::Certificate` as the usual error page plus
+"Continue anyway" and "Go back", both plain links to this browser's scheme (`meow:cert-continue`,
+`meow:cert-back`), which `cert_control` recognises. The shell acts on them only when the document on
+screen is a certificate page carrying the host and address it is about (`PageDoc::certificate_page` —
+the pending grant lives on the document, not beside it, so a tab switch or a history move cannot leave a
+stale one): a page's own link or script reaches the same code with an ordinary document on screen and is
+an ordinary navigation. "Continue anyway" is `Navigator::certificate_continue`:
+`meow_net::accept_certificate` adds one host to an in-memory list and the address loads again. Nothing is
+written down, so the exception dies with the process. meow-net picks the agent by the hop's own host: an
+accepted host is fetched by the one agent whose `TlsConfig` turns verification off, and no other host is;
+a third-party request to an accepted host keeps a fresh, cookie-less agent (D30) and only loses the
+certificate check, and the first-party jar for accepted hosts is that agent's own — the price of not
+splitting the shared one.
+
+Covered: `crates/meow-shell/tests/certificate.rs` serves a page over TLS with a self-signed certificate
+fixture (CN=meowrust test, SAN 127.0.0.1) and drives the whole path: a bad certificate gives the page with
+the host, the reason and both controls — the first test, which failed before this change with the plain
+"server did not accept the connection" page; the control is a real Blitz click that reaches the shell as
+`meow:cert-continue`; accepting loads the host, puts it in history once and works for another navigator in
+the same process; another origin serving the same certificate is still refused, for a navigation and for a
+cross-origin sub-resource; a cross-site request to the accepted host still carries no cookie; and
+`certificate_click` answers `None` for both controls while no certificate page is on screen.
+
+Not covered: the accepted host's cookies live in that agent's jar, so a cookie set there is not shared with
+a sibling host of the same site as the shared jar would share it; an accepted host stays accepted until the
+process exits, with no way to revoke it from the UI — "this run only" is the whole lifetime meant here; a
+certificate failure inside a sub-resource shows no page (a broken image stays a broken image), since only a
+top-level load reaches `LoadError::Certificate`; and the reason text is rustls's own Display, which reads
+like `UnknownIssuer` rather than a sentence. Date: 2026-12-10.
