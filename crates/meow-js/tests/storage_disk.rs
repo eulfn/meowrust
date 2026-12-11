@@ -377,3 +377,33 @@ fn a_third_unparseable_store_prunes_the_oldest_aside_copy() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 167ec67's after-promotion 1: the data directory is created by whichever writer comes first, and on a
+/// fresh profile that can be a page's own `localStorage` save — during the first page's build, before
+/// the shell writes its history. Leaving the modes to the umask left the whole directory 0755 and every
+/// store file in it 0644, and those files hold page data, often login state.
+#[test]
+fn a_store_file_and_the_directories_it_makes_are_private() {
+    let root = std::env::temp_dir().join(format!("meow-js-r4-{}-private", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    // Neither this directory nor the ones above it exist: meow-js makes them, which is the case here.
+    let dir = root.join("meowrust/storage");
+    meow_js::set_storage_dir(Some(dir.clone()));
+    let (_, errs) = run(
+        "https://private.example/",
+        "<script>localStorage.setItem('k','v');</script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let file = dir.join("https%3A%2F%2Fprivate.example.json");
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().mode() & 0o777;
+    let shown = (mode(&root), mode(&dir), mode(&file));
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        shown,
+        (0o700, 0o700, 0o600),
+        "the directory meow-js made, the storage directory and the store file are {:o}/{:o}/{:o}",
+        shown.0,
+        shown.1,
+        shown.2
+    );
+}

@@ -227,13 +227,57 @@ fn tmp_path(path: &Path) -> PathBuf {
 
 /// Write `contents` to `path` atomically: a temp file in the same directory, renamed into place, so a
 /// crash or a failed write leaves the old file whole instead of a truncated one (S13).
+///
+/// The file is created private (0600) and every directory this call creates is private too (0700): the
+/// data directory is made by whichever writer comes first, and on a fresh profile that can be this one —
+/// a page's own `localStorage` save during the first page's build, before the shell writes its history —
+/// so leaving the modes to the umask would publish the data directory and every store file in it, and
+/// those files hold page data, often login state (167ec67 review, after promotion). Only a file or
+/// directory this call creates is given a mode; an existing one keeps what it has.
 fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        make_private_dirs(dir)?;
     }
     let tmp = tmp_path(path);
-    std::fs::write(&tmp, contents)?;
+    write_private(&tmp, contents)?;
     std::fs::rename(&tmp, path)
+}
+
+/// [`std::fs::create_dir_all`], with 0700 on every directory it creates.
+fn make_private_dirs(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+    }
+}
+
+/// Write `contents` to `path`, creating or truncating it private (0600). The plain call on a platform
+/// with no mode of its own.
+fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?
+            .write_all(contents.as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, contents)
+    }
 }
 
 /// The origin a page's storage belongs to: `scheme://host[:port]`, or for a `file://` page the file's
