@@ -63,7 +63,7 @@ sub-resources load — without it blitz-dom 0.3.0-beta.7 falls back to `DummyNet
 Exit criteria:
 ```
 scripts/gate.sh --perf
-cargo test -p meow-shell --test history         # window-free: drives the shell logic, needs no compositor
+cargo test -p meow-nav --test history         # window-free: the history stack in meow-nav; the shell side is crates/meow-shell/tests/navigation.rs
 cargo test -p meow-shell --test subresources    # fixture page with an external stylesheet + an image: both load (R32)
 ```
 Human step (docs/PROGRESS.md): type a URL, navigate, go back, forward, reload; a page whose look comes from an
@@ -88,7 +88,7 @@ Exit criteria:
 ```
 scripts/gate.sh --perf
 cargo test -p meow-shell --test tabs_forms    # window-free: drives the shell logic, needs no compositor
-cargo test -p meow-shell --test forms_post    # a simple form submits a POST through meow-net
+cargo test -p meow-shell --test post_forms    # a simple form submits a POST through meow-net
 ```
 Human step (docs/PROGRESS.md): open two tabs and switch between them; type into a text field and submit a form.
 
@@ -140,10 +140,10 @@ recorded in docs/PROGRESS.md.
 
 | alpha item (docs/HANDOFF.md) | milestone | how it is checked |
 |---|---|---|
-| type a URL and load it (http/https) | M3 | human step in docs/PROGRESS.md + `cargo test -p meow-shell --test history` |
+| type a URL and load it (http/https) | M3 | human step in docs/PROGRESS.md + `cargo test -p meow-nav --test history` |
 | render HTML + CSS readably | M2 | `scripts/headless_window.sh` renders a page; human step shows it |
 | click links | M4 | `cargo test -p meow-shell --test interaction` + human step |
-| back/forward/reload | M3 | `cargo test -p meow-shell --test history` + human step |
+| back/forward/reload | M3 | `cargo test -p meow-nav --test history` + human step |
 | scroll | M4 | `cargo test -p meow-shell --test interaction` + human step |
 | several tabs | M5 | `cargo test -p meow-shell --test tabs_forms` + human step |
 | text input and simple forms | M5 | `cargo test -p meow-shell --test tabs_forms` + human step |

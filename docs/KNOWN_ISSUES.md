@@ -139,10 +139,14 @@
   but a real key press into the window is untested headless. It completes from history and bookmarks (D84) with one
   best match, shown in the title; there is no list to cycle through (no widget to draw it in), no frecency beyond
   recency, and the completion is never spliced into the text. | minor | M3 A2 | open
-- **Navigation loads on the UI thread.** A slow server freezes the window up to the 30 s fetch timeout. | minor | M3 A2 | open
+- **Navigation loads on the UI thread.** A slow server used to freeze the window up to the 30 s fetch timeout;
+  D94 moved the fetch to a worker thread and Esc stops it, proved by `crates/meow-shell/tests/loading.rs`
+  (`a_stalled_load_runs_on_a_worker_and_stopping_it_lands_nothing`,
+  `a_stopped_history_move_leaves_the_position_where_it_was`). Still open: no drawn progress or cancel control.
+  | minor | M3 A2 | fixed by D94; progress UI open
 - **Links: `target=_blank` opens in the same window.** Blitz ignores `target`, so every link navigates in place.
-  Keyboard scrolling yields only to a focused text field; wheel scrolling is blitz-shell's. A link click loads on the UI
-  thread like the address bar does. | minor | M4 | open
+  Keyboard scrolling yields only to a focused text field; wheel scrolling is blitz-shell's. A link click now goes
+  through the same worker-backed navigation as the address bar (D94), so it no longer blocks the window. | minor | M4 | `target=_blank` open
 - **M5 (tabs, forms): form submits need http(s), and a few form rules are missing.** A form is sent only when its action
   resolves to http or https (GET with the query the shell builds, POST through `meow_net::post` with the jar, D44); on a
   `file://` page a form still does nothing, PUT/DELETE are logged and dropped, and a POST that includes a file input sends
@@ -152,7 +156,7 @@
   a submit control's default label as its value, a control inside a disabled `<fieldset>`, `<object>`, and CRLF
   normalization of POST bodies. blitz-dom tracks no `<select>` selectedness, so the `selected` attribute is what the shell
   reads.
-  Tabs: no visible tab strip (title only), background tabs load on the UI thread, and a closed tab's document
+  Tabs: no visible tab strip (title only), background tabs load on a worker like any navigation (D94), and a closed tab's document
   is simply dropped. The Ctrl/middle-click and tab swap paths run only in a real window and are not covered headless.
   | minor | M5 lane A |
   open
@@ -161,22 +165,28 @@
   element), `createElement`, `createTextNode`, `title`, `body`/`head`/`documentElement`, and on nodes `parentNode`,
   `firstChild`/`lastChild`/`childNodes`/`children`, `nextSibling`/`previousSibling`, `textContent`, `innerHTML`, `id`,
   `className`, `classList`, `value` (text fields), `get/setAttribute`, `appendChild`, `removeChild`, `style.<prop> =`
-  (set only); no `insertBefore`/`removeAttribute`/`remove()`/`dataset`/`getComputedStyle`/`checked`, and no `select`.
+  (set only); `insertBefore` and `remove()` now exist, with `prepend`/`append`/`before`/`after`/`replaceWith`,
+  `matches`/`closest`, `customElements` and stable node handles covered by `crates/meow-js/tests/dom_members.rs`,
+  `crates/meow-js/tests/custom_elements.rs` and `crates/meow-js/tests/node_handles.rs`. Still absent:
+  `removeAttribute`/`dataset`/`getComputedStyle` and `select`.
   Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`;
   no capture phase (`capture` is treated as bubble), no `mousemove`/`mouseover`/`scroll`/`resize`/`wheel`, no touch,
   `change` only for text fields (on blur), `submit` is synthesized from a click on a submit button or Enter in a text
   field (nearest `<form>` ancestor; the `form=` attribute and implicit-submission blocking are ignored). Timers: a
   repeating timer is clamped to >= 4 ms and runs once per tick; a tick runs at most 100 callbacks; `requestAnimationFrame`
-  is a 16 ms timer, not vsync. Only the active tab's timers run (a background tab's pause). `location.href = x`
-  navigates through the same queue as a link, but not before the first paint (the provider is installed after
-  `build_page`); there is no `history`, `location.reload`, or `window.open`. Scripts added by script are not run.
+  is a 16 ms timer, not vsync. Only the active tab's timers run (a background tab's pause). `location.href = x`,
+  `location.replace`, `location.reload` and `document.location` now navigate through the same queue as a link
+  (`crates/meow-shell/tests/js_events.rs`); `history` and `window.open` are still absent. Scripts added by script
+  are not run.
   `document.title = x` is ignored when the page has no `<title>`. A page with scripts costs one throwaway
   `BaseDocument::new` (system font scan) per load. A script, handler or timer callback that never returns is cut at
   2 s each, but the UI thread is blocked until then (everything runs synchronously on the event loop).
   Storage (D34) is `localStorage` (one JSON file per origin under the data directory, 5 MiB per origin, read
   when the document first touches it and written on every change) and `sessionStorage` (that document alone,
   never on disk); two live tabs of one origin are last-writer-wins, an opaque-origin page (the default document
-  URL) shares one `null` store, and a file that does not parse is treated as empty.
+  URL) shares one `null` store, and a file that does not parse is treated as empty. Since D118 a `file://` page
+  owns `file://<path>` as its own origin instead of sharing one `file` store, and an escaped origin over 200
+  bytes gets a hashed file name (`crates/meow-js/tests/storage_disk.rs`).
   | minor | M6 | open
 - **(Fixed by D102 for scripts: the tree is measured again after scripts, timers and events.) Deeply nested *markup* is refused at parse time; a *script*-built deep DOM still overflowed the stack.**
   The 256 MiB worker stack (below) moved the abort from about 450 levels on an 8 MiB stack into the tens of
@@ -208,11 +218,14 @@
   Still open: the scan is a *model* of the parser, not a port of it, so an end tag that the parser's generic
   rule would stop at a special element other than a table is still honoured here (html5lib shows no such
   case, and over-counting implied end tags and foreign content is the safe direction); a page whose *script*
-  builds a deep DOM is not capped, so `j5_2000_deep_js_nesting_does_not_crash`
-  (`crates/meow-corpus/tests/js_corpus.rs`) stays `#[ignore]`d; the markup cases are unchanged and still pass,
-  since the cap is above their 5 000 levels (`cargo test -p meow-corpus -- --ignored known_issue`). | major |
+  builds a deep DOM is now measured again after scripts, timers and events and refused at the same limit (D102),
+  proved by `crates/meow-shell/tests/script_depth.rs` (`a_script_built_tree_is_held_to_the_markup_depth_limit`,
+  `a_timer_built_tree_is_refused_before_the_next_style_pass`). `j5_2000_deep_js_nesting_does_not_crash`
+  (`crates/meow-corpus/tests/js_corpus.rs`) is a stack probe, not the cap; the markup cases are unchanged and
+  still pass, since the cap is above their 5 000 levels (`cargo test -p meow-corpus -- --ignored known_issue`).
+  | major |
   B2, S10, B3, N2, R2, R3 | markup: fixed 2026-12-10 with `tests/deep_pages.rs`, `tests/depth_scan.rs`,
-  `tests/depth_html5lib.rs`; script-built DOM: open
+  `tests/depth_html5lib.rs`; script-built DOM: fixed by D102, guarded by `crates/meow-shell/tests/script_depth.rs`
 - The M7 conformance runner (D28) measures the **tree**, not parse errors or quirks mode. Blitz ignores doctypes
   (`append_doctype_to_document` is a no-op), maps processing instructions to empty comments, parses with
   `scripting_enabled: false`, and does not expose quirks mode in the DOM, so all 694 doctype cases, 84 PI cases, the
