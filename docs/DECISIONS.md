@@ -3300,3 +3300,17 @@ as an own property, so a page that never reads style makes no proxy at all. `css
 and the meow-js style tests still pass. The full gate ran green twice in a row; no test or deadline
 was changed.
 Number: D124 was the last entry on this branch, so this is D125. Date: 2026-12-11.
+
+## D132: one retry flag for a 304 with no entry, and a named cache partition for hostless documents (fef01ea review items 4, 5)
+
+- **Retry.** The P2-13 repeat of a 304 whose entry had gone called `send` again, so a thread that kept storing
+  and evicting an entry could make it recurse for as long as the race lasted. `send` now calls `send_once` with
+  `retry = true`, the repeat passes `false`, and a second 304 goes on as the response it is. Two requests at
+  most per call, and no stack that grows with the race.
+- **Partition.** P2-14's partition was `site_of(..)`, which is empty for a URL with no host, so every `file:` and
+  `data:` document, and every request with no document, shared one partition. `site::partition_of` names them
+  `file`, `data` and `none` (an isolated request is `none`), so one kind's cached copy is never another's hit.
+- **Unchanged.** A `file:` page still shares its partition with other `file:` pages, as pages of one site do.
+  Tests in `tests/http_cache.rs`, written before the change and not run on this machine; the retry test passes
+  on the old code too, because the old repeat was unconditional and could not 304 twice without a third thread,
+  so it pins the request count rather than proving a regression.
