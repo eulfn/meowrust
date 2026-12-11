@@ -1344,17 +1344,20 @@ impl ApplicationHandler for Shell {
         // A load that finished on its worker is applied here, on the UI thread (D94).
         self.poll_load();
         // Navigations queued by `LinkNav`: load them here, not inside Blitz's click handler.
-        // Only the last one loads; earlier ones in the same batch are dropped.
-        if let Some(request) = self.links.take_last()
+        // Filter by the document on screen before choosing the newest: a request from a document that
+        // has since been replaced must not displace the live page's own click in the same batch (F2).
+        let source = self.inner.windows.values().next().map(|view| view.doc.id());
+        let request = match source {
+            Some(source) => self.links.take_last_for(source),
+            // No document on screen: drop what is queued, as taking the last one used to do.
+            None => {
+                self.links.take();
+                None
+            }
+        };
+        if let Some(request) = request
             && let Some(window_id) = self.inner.windows.keys().next().copied()
         {
-            // F2: a request belongs to the document that made it. One queued by a page that a load has since
-            // replaced is dropped here, which also keeps a script from pressing "Continue anyway" on the
-            // certificate page that replaced it (the controls below are only reachable from that page).
-            if self.inner.windows.values().next().map(|view| view.doc.id()) != Some(request.source)
-            {
-                return self.inner.proxy_wake_up(event_loop);
-            }
             // D81: a certificate page's two controls are the shell's own actions, and they act only
             // while that page is the document on screen. Anything else — including a page's own link
             // to the same address — is an ordinary navigation.
