@@ -2761,7 +2761,7 @@ Why: all four were fixed in the code (DuckDuckGo's HTML page, no home page, 100%
 
 How: `crates/meow-shell/src/settings.rs` reads `$XDG_CONFIG_HOME/meowrust/settings` (else `~/.config/meowrust/settings`)
 once, right after the arguments parse. `key = value` per line, `#` comment lines, no dependency (the parser is 30
-lines; TOML would be a dependency for four keys). Keys: `search` (an http(s) URL, the query is appended as `q`, set
+lines; TOML would be a dependency for four keys). Keys: `search` (an https URL, the query is appended as `q`, set
 once through `meow_nav::set_search_url`), `home` (an http(s) URL, Alt+Home's target when the window opened without a
 target: `Navigator::set_home`, which never overrides a start target the user gave), `zoom` (0.25 to 5.0:
 `Tabs::set_base_zoom`, the zoom new tabs open at and Ctrl+0 returns to) and `scheme` (`light`, `dark` or `auto`;
@@ -3077,7 +3077,7 @@ Test: `idle_time_gives_a_spent_page_budget_back` (a unit test, setting `spent` a
 and not run (no cargo on this machine). D113 and D114 are on staging; D115, D116 are held by other branches, so this is D117.
 Date: 2026-12-11.
 
-## D116: a `file://` page is its own storage origin, and a very long origin gets a hashed file name
+## D118: a `file://` page is its own storage origin, and a very long origin gets a hashed file name
 
 - **Why.** Full review, meow-js low 3 and 6. Every local page shared the one `file` origin, so a downloaded
   `.html` read and wrote every other local page's `localStorage`; and an origin whose escaped name passed 255
@@ -3090,3 +3090,14 @@ Date: 2026-12-11.
   `each_file_page_is_its_own_origin`, because the behaviour is what this decision changes.
 - **Not done.** Existing `file.json` storage is orphaned (no migration). A directory-wide origin was not
   chosen: it would still share between unrelated files in `~/Downloads`.
+## D119: settings hardening (full review, meow-shell low 6: batch 9 S1-S3 and `home`)
+
+- S1: with neither `XDG_CONFIG_HOME` nor `HOME` an absolute path, there is no settings file (`settings::path_from`
+  returns `None`). It used to fall back to `./meowrust/settings`, so a browser started in a downloads folder read
+  settings anyone could put there. A relative or empty value is ignored, as the XDG spec says.
+- S2: `settings::read` reads only a regular file (a FIFO would block the start) and at most `MAX_BYTES` (64 KiB);
+  more is an error, reported like any unreadable file, and the browser starts with the defaults.
+- S3: `search` must be https; an http engine would send every typed search in the clear. `home` may still be http.
+- `Navigator::sibling` copies `home`, so Alt+Home works in new and restored tabs, not only the first.
+- Not done: `store::data_home` (history, session, crash reports) still falls back to the current directory without
+  `HOME`; that is the same pattern in another module, left for its own task.

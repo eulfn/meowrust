@@ -360,9 +360,13 @@ impl Navigator {
         }
     }
 
-    /// A navigator with no history and the same working directory and downloads, for a new tab.
+    /// A navigator with no history and the same working directory, downloads and Alt+Home target, for a
+    /// new or restored tab.
     pub fn sibling(&self) -> Self {
-        Self::with_downloads(self.cwd.clone(), self.downloads.clone())
+        Self {
+            home: self.home.clone(),
+            ..Self::with_downloads(self.cwd.clone(), self.downloads.clone())
+        }
     }
 
     pub fn current(&self) -> Option<&Url> {
