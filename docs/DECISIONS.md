@@ -3024,4 +3024,24 @@ Tests: `tests/http_cache.rs` `a_third_party_resource_is_cached_per_top_level_sit
 `a_304_whose_entry_is_gone_repeats_the_request_unconditionally` (a server that holds the conditional request while a
 second load drops the entry), and the `cache.rs` unit test for per-site keys and `remove_url`. Written before the fix
 and not run (no cargo on this machine).
+## D115: Esc keeps a download from being saved, and a save is written under a temporary name first (FR5, FR9)
+
+Why: the full review's two low items for `meow-shell`. FR5: `Loading::stop` only dropped the result, but the worker ran
+`Load::run` to the end, so a download the user stopped with Esc was still written to `~/Downloads` (the docs said Esc stops it).
+FR9: `download::save` created the final file (`create_new`) and then wrote into it, so a failed write (a full disk) left a partial
+file under the final name.
+
+How, FR5: `Job::Get` carries the stop flag, `Loading::start` hands its own flag to the load (`Load::with_stop`), and `load_http`
+checks it right before `download::save`; a stopped load returns a download error, which is dropped with the result as before.
+A load run synchronously (the tests, `Navigator::go`) has a flag nobody sets. The check is at the last moment the worker still
+controls: the fetch itself cannot be cancelled (the existing note on `Loading`), so the body is still read.
+How, FR9: `save` writes the bytes to `.meow-<pid>-<n>.part` in the same directory, then takes the final name as before
+(`create_new`, numbered on a clash) and renames the temporary file onto it; any failure removes the temporary file, and a failed
+write never reaches the final name.
+
+Tests: `a_download_stopped_before_it_is_saved_writes_no_file` in `meow-shell/tests/downloads.rs`, and
+`a_save_leaves_no_temporary_file_and_a_failed_one_leaves_nothing` in `meow-nav`. The second cannot provoke a half-written file
+(that needs fault injection), so it pins the observable parts: no temporary file is left and a blocked directory writes nothing.
+Both written before the change. The rename briefly replaces the empty file that reserves the final name; a crash in that window
+leaves an empty file under it. D101, D105 to D113 are held by unmerged branches, so this is D114.
 Date: 2026-12-11.

@@ -25,6 +25,8 @@ impl Loading {
         let (tx, rx) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
+        // FR5: the load itself sees the flag, so Esc keeps a download from being saved, not only shown.
+        let load = load.with_stop(Arc::clone(&stop));
         std::thread::Builder::new()
             .name("meow-load".to_owned())
             .spawn(move || {
