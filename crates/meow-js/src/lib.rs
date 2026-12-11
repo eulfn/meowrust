@@ -560,8 +560,13 @@ impl Js {
 /// `s` with control characters escaped (`\u{1b}`), except `\n` and `\t`. Page text reaches the terminal
 /// through stderr, and a raw ESC from a page runs as an escape sequence (OSC 52 sets the clipboard, OSC 8
 /// a hyperlink, `[2J` clears the screen), so every page-controlled string is printed through [`to_stderr`].
+/// The bidi embeddings, overrides and isolates (U+202A-202E, U+2066-2069) are escaped too: they are not
+/// `is_control`, yet they reorder the text after them in the terminal and the window title.
 pub fn sanitize(s: &str) -> Cow<'_, str> {
-    let control = |c: char| c.is_control() && c != '\n' && c != '\t';
+    let control = |c: char| {
+        (c.is_control() && c != '\n' && c != '\t')
+            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
     if !s.contains(control) {
         return Cow::Borrowed(s);
     }
@@ -1710,6 +1715,21 @@ mod tests {
         assert_eq!(sanitize("plain"), "plain");
         // A cursor move from a page's console output survives only as printout.
         assert_eq!(sanitize("\u{1b}[2J"), "\\u{1b}[2J");
+    }
+
+    #[test]
+    fn sanitize_escapes_bidi_controls() {
+        // Full review, meow-js low 5: an embedding, override or isolate reorders the rest of the line.
+        assert_eq!(
+            sanitize("a\u{202e}cod.exe\u{202c}b"),
+            "a\\u{202e}cod.exe\\u{202c}b"
+        );
+        for c in ('\u{202a}'..='\u{202e}').chain('\u{2066}'..='\u{2069}') {
+            let out = sanitize(&format!("x{c}y")).into_owned();
+            assert!(!out.contains(c), "{c:?} survived: {out:?}");
+        }
+        // Text that is only right-to-left, with no control in it, is left alone.
+        assert_eq!(sanitize("שלום"), "שלום");
     }
 
     #[test]
