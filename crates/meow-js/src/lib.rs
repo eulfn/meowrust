@@ -1799,13 +1799,14 @@ pub fn run_document_scripts(doc: &mut BaseDocument, base: Option<&str>) -> Vec<S
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::time::{Duration, Instant};
 
     use blitz_html::HtmlDocument;
 
     use super::{
         DOM_NODES, DOM_TEXT_BYTES, DomBudget, Js, MAX_STRING_BYTES, PAGE_BUDGET, PLACEHOLDER,
-        SCRIPT_BUDGET, console_line, sanitize, start, write_line,
+        SCRIPT_BUDGET, console_line, sanitize, start, tmp_path, write_line,
     };
 
     #[test]
