@@ -17,8 +17,9 @@ use std::time::{Duration, Instant};
 /// What a probe must finish within.
 const LIMIT: Duration = Duration::from_secs(15);
 const CASE_ENV: &str = "MEOW_JS_CASE";
-/// The main thread's usual stack, so a recursion that fits the shell fits here.
-const STACK: usize = 8 << 20;
+/// The shell's own worker stack (`MAX_DEPTH` is sized for it), so a result here is about the engine and
+/// the browser's real limits, not a smaller stack the browser does not have (P2-17).
+const STACK: usize = 256 << 20;
 
 fn html(case: &str) -> String {
     let script = |js: &str| format!("<script>{js}</script>");
@@ -44,6 +45,11 @@ fn html(case: &str) -> String {
         // J5: JS-built nesting. 300 is under the debug-build stack limit, 2000 is over it.
         "j5_300" => script(&nest(300)),
         "j5_2000" => script(&nest(2000)),
+        // P2-17: script depth at and past the limit (`meow_shell::depth::MAX_DEPTH`, D107). 8000 is under it
+        // and must build and lay out; 9000 is over it, so the script's own insertion throws and the page
+        // still finishes.
+        "j5_8000" => script(&nest_pieces(8000)),
+        "j5_9000" => script(&nest_pieces(9000)),
         other => panic!("unknown case {other}"),
     };
     format!("<!doctype html><body>{body}")
@@ -53,6 +59,18 @@ fn nest(depth: usize) -> String {
     format!(
         "var p = document.body; for (var i = 0; i < {depth}; i++) \
          {{ var d = document.createElement('div'); p.appendChild(d); p = d; }}"
+    )
+}
+
+/// `nest`, built in pieces of 250 so the build stays inside the script budget: a one-by-one append walks
+/// every ancestor (the cycle check), which is tens of millions of steps at this depth.
+fn nest_pieces(depth: usize) -> String {
+    format!(
+        "function piece(n) {{ var top = document.createElement('div'), e = top; \
+         for (var k = 1; k < n; k++) {{ var d = document.createElement('div'); e.appendChild(d); e = d; }} \
+         return [top, e]; }} \
+         var p = document.body; \
+         for (var i = 0; i < {depth}; i += 250) {{ var s = piece(250); p.appendChild(s[0]); p = s[1]; }}"
     )
 }
 
@@ -238,8 +256,20 @@ fn j5_js_built_nesting_under_the_stack_limit_survives() {
 }
 
 #[test]
-#[ignore = "J5: 2000 JS-built nested divs overflow the 8 MiB stack in taffy's block layout (SIGABRT); KNOWN_ISSUES"]
 fn j5_2000_deep_js_nesting_does_not_crash() {
+    // It aborted on the old 8 MiB probe stack; the shell's 256 MiB stack is what the browser has.
     let o = run("j5_2000");
+    assert!(o.finished(), "{}", o.describe());
+}
+
+#[test]
+fn j5_8000_js_nesting_just_under_the_limit_does_not_crash() {
+    let o = run("j5_8000");
+    assert!(o.finished(), "{}", o.describe());
+}
+
+#[test]
+fn j5_9000_js_nesting_over_the_limit_is_refused_and_does_not_crash() {
+    let o = run("j5_9000");
     assert!(o.finished(), "{}", o.describe());
 }

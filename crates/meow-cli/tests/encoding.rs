@@ -12,7 +12,10 @@ fn meow(target: &str) -> Output {
 }
 
 fn page(name: &str, bytes: &[u8]) -> PathBuf {
-    let path = std::env::temp_dir().join(format!(
+    // Cargo's scratch directory, not the shared `/tmp` (P2-17).
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    fs::create_dir_all(&dir).expect("create the target tmpdir");
+    let path = dir.join(format!(
         "meow-cli-encoding-{}-{name}.html",
         std::process::id()
     ));
