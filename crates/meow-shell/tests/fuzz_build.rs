@@ -373,7 +373,10 @@ fn undecodable_bytes_are_decoded_and_built() {
 fn the_printed_line_names_the_seed_and_the_case_index() {
     assert_eq!(case_line(42, 7), "fuzz seed 42 case 7");
     let line = case_line(0x9E37_79B9_7F4A_7C15, 79);
-    assert!(line.contains("11400714819323198485") && line.ends_with("case 79"), "{line}");
+    assert!(
+        line.contains("11400714819323198485") && line.ends_with("case 79"),
+        "{line}"
+    );
 }
 
 #[test]
