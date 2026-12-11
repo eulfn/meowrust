@@ -208,13 +208,13 @@ fn the_bookmarks_file_keeps_the_newest_5000_records() {
         .map(|i| format!("https://example.com/{i}\tPage {i}\t{}\t0\n", T0 + i))
         .collect();
     fs::write(&file, old).unwrap();
-    home.store().bookmark("https://example.com/newest", "Newest");
+    home.store()
+        .bookmark("https://example.com/newest", "Newest");
 
     let rows = rows(&file);
     assert_eq!(rows.len(), 5000);
     assert_eq!(
-        rows[0][0],
-        "https://example.com/1000",
+        rows[0][0], "https://example.com/1000",
         "the oldest 1 000 dropped"
     );
     assert_eq!(rows[4999][0], "https://example.com/newest");
@@ -230,7 +230,8 @@ fn the_bookmarks_file_stays_under_one_mebibyte() {
         .map(|i| format!("https://example.com/{i}\t{title}\t1700000000\t0\n"))
         .collect();
     fs::write(&file, old).unwrap();
-    home.store().bookmark("https://example.com/newest", "Newest");
+    home.store()
+        .bookmark("https://example.com/newest", "Newest");
 
     let len = fs::metadata(&file).unwrap().len();
     assert!(len <= 1 << 20, "{len} bytes");
