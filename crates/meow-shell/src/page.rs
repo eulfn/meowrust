@@ -15,7 +15,9 @@ use blitz_traits::node_id::NodeId;
 use meow_js::{Js, Val};
 
 use crate::depth;
-use crate::interact::{Activation, Planned, clear_form_snapshot, plan_activation, snapshot_form};
+use crate::interact::{
+    Activation, Planned, clear_form_snapshot, plan_activation, queue_file_form, snapshot_form,
+};
 use crate::nav::CertPage;
 
 /// How often the event loop re-checks a `fetch()` in flight: the request runs on its own thread and has
@@ -195,10 +197,16 @@ impl Document for PageDoc {
             Some(id) => snapshot_form(&self.inner(), id),
             None => clear_form_snapshot(),
         }
+        let enter = matches!(&event.data, UiEventData::KeyDown(_));
         if self.js.is_some() {
             self.drive(|d| d.handle_ui_event(event));
         } else {
             self.html.handle_ui_event(event);
+            // A form with a `file:` action is dropped by Blitz; with scripts the handler below asks
+            // after the page has had its say, without them this is the only place.
+            if let Some(id) = submitter {
+                queue_file_form(&self.inner(), id, enter);
+            }
         }
     }
 
@@ -332,6 +340,7 @@ impl EventHandler for JsHandler<'_> {
                 // before the submit that follows reads it.
                 if !prevented {
                     snapshot_form(&doc.inner(), chain[0]);
+                    queue_file_form(&doc.inner(), chain[0], is_enter);
                 }
             }
         }
