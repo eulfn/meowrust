@@ -578,6 +578,18 @@ pub fn refusal(nesting: usize) -> String {
     )
 }
 
+/// The refusal page for a tree [`measure`] found over either limit, `None` when it is within both. One
+/// place for the rule the parse and every later script change are judged by (F1).
+pub fn over_limit(built: &Built) -> Option<String> {
+    if built.depth > MAX_DEPTH + IMPLIED {
+        Some(refusal(built.depth))
+    } else if built.nodes > MAX_NODES {
+        Some(refusal_nodes(built.nodes))
+    } else {
+        None
+    }
+}
+
 /// The page shown instead of one that builds more than [`MAX_NODES`] elements (T2). Same shape and the same
 /// title, because the reason the user cares about is the same — the page was refused, not loaded.
 pub fn refusal_nodes(nodes: usize) -> String {

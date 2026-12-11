@@ -136,6 +136,10 @@ fn run() -> ExitCode {
             "meow-shell: the previous run crashed; not reopening its tabs (its crash report lists them)"
         );
         session.save(&[]);
+    } else if session.was_unclean() {
+        // F1: a signal or an OOM kill leaves no report, only the marker the run never removed.
+        eprintln!("meow-shell: the previous run did not exit cleanly; not reopening its tabs");
+        session.save(&[]);
     }
     // batch-6 T3: a launch with no target reopens the last run's tabs, but only once the window exists:
     // they wait here and are fetched one at a time off the UI thread. Until this, up to 16 sequential
@@ -271,7 +275,11 @@ fn run() -> ExitCode {
     // wait can hold up the window.
     application.start_restore(restore);
 
-    if let Err(error) = event_loop.run_app(Box::new(application)) {
+    // F1: from here until the loop ends, a signal that kills the process leaves this marker behind.
+    session.mark_running();
+    let ran = event_loop.run_app(Box::new(application));
+    session.mark_clean();
+    if let Err(error) = ran {
         eprintln!("meow-shell: {error}");
         return ExitCode::from(1);
     }

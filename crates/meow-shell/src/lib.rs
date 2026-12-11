@@ -85,11 +85,8 @@ pub fn build_page(
     // T2: the guard proper. The markup-only model was bypassed three times by a pattern it did not model,
     // so the tree the parser actually built is walked here — iteratively, before any style or layout pass
     // touches it — and a page past either limit is replaced by the refusal page.
-    let built = depth::measure(&doc);
-    if built.depth > depth::MAX_DEPTH + depth::IMPLIED {
-        doc = HtmlDocument::from_html(&depth::refusal(built.depth), config());
-    } else if built.nodes > depth::MAX_NODES {
-        doc = HtmlDocument::from_html(&depth::refusal_nodes(built.nodes), config());
+    if let Some(page) = depth::over_limit(&depth::measure(&doc)) {
+        doc = HtmlDocument::from_html(&page, config());
     }
     // M6/D25: the one place JavaScript runs: after parse, before the first paint, fresh per document
     // (every navigation and tab builds its document here). Errors are logged by meow-js, the page shows.
@@ -99,6 +96,11 @@ pub fn build_page(
     // must not outlive the scripts, or the next navigation — the user's, once the provider is in —
     // would inherit it and lose a download the user asked for.
     let _ = meow_js::take_script_navigation();
+    // F1: scripts build DOM through natives that do not check depth, so the tree is measured again now they
+    // have run, before the first style pass. A page past a limit is replaced and its engine dropped.
+    if let Some(page) = depth::over_limit(&depth::measure(&doc)) {
+        return page::PageDoc::new(HtmlDocument::from_html(&page, config()), None);
+    }
     page::PageDoc::new(doc, js)
 }
 

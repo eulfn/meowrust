@@ -178,7 +178,7 @@
   never on disk); two live tabs of one origin are last-writer-wins, an opaque-origin page (the default document
   URL) shares one `null` store, and a file that does not parse is treated as empty.
   | minor | M6 | open
-- **Deeply nested *markup* is refused at parse time; a *script*-built deep DOM still overflows the stack.**
+- **(Fixed by D102 for scripts: the tree is measured again after scripts, timers and events.) Deeply nested *markup* is refused at parse time; a *script*-built deep DOM still overflowed the stack.**
   The 256 MiB worker stack (below) moved the abort from about 450 levels on an 8 MiB stack into the tens of
   thousands but not out of reach: re-measured by the batch 3 security review (S10) on that stack in a debug
   build, 20 000 nested `<div>` (about 100 KB of HTML) end in `has overflowed its stack`, SIGABRT, and 12 000
