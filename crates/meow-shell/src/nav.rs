@@ -1393,12 +1393,18 @@ fn zoom_after(zoom: f32, steps: i32) -> f32 {
     ((raw * 10.0).round() / 10.0).clamp(ZOOM_MIN, ZOOM_MAX)
 }
 
+/// Told when a document's tab becomes active or inactive; `None` in tests using stand-in documents.
+type VisibilityHook<D> = Option<Box<dyn FnMut(&mut D, bool)>>;
+
 /// The tabs of the window (D24). Moving documents in and out of the view is the caller's `swap`.
 pub struct Tabs<D> {
     tabs: Vec<Tab<D>>,
     active: usize,
     /// The zoom a new tab opens at and Ctrl+0 returns to (1.0, or the settings file's `zoom`).
     base_zoom: f32,
+    /// Told when a document's tab becomes active or inactive; the shell uses it to switch the
+    /// page's JS refill rate (D129). `None` in tests that use stand-in documents.
+    on_visibility: VisibilityHook<D>,
 }
 
 impl<D> Tabs<D> {
@@ -1413,6 +1419,18 @@ impl<D> Tabs<D> {
             }],
             active: 0,
             base_zoom: 1.0,
+            on_visibility: None,
+        }
+    }
+
+    /// Install the hook that tells a page engine when its tab becomes active or inactive (D129).
+    pub fn set_visibility_callback(&mut self, f: impl FnMut(&mut D, bool) + 'static) {
+        self.on_visibility = Some(Box::new(f));
+    }
+
+    fn tell_visibility(&mut self, i: usize, visible: bool) {
+        if let (Some(f), Some(doc)) = (&mut self.on_visibility, self.tabs[i].doc.as_mut()) {
+            f(doc, visible);
         }
     }
 
@@ -1452,7 +1470,9 @@ impl<D> Tabs<D> {
             label,
             zoom: self.base_zoom,
         });
-        self.tabs.len() - 1
+        let i = self.tabs.len() - 1;
+        self.tell_visibility(i, false);
+        i
     }
 
     pub fn next(&self) -> usize {
@@ -1467,13 +1487,17 @@ impl<D> Tabs<D> {
     /// replaced, which is kept for the tab being left. False (nothing done) for the active or an
     /// unknown tab.
     pub fn switch(&mut self, i: usize, swap: impl FnOnce(D) -> D) -> bool {
-        if i == self.active || i >= self.tabs.len() {
+        if i == self.active || i >= self.tabs.len() || self.tabs[i].doc.is_none() {
             return false;
         }
+        // The incoming document is still in its tab; the outgoing one comes back from `swap`.
+        self.tell_visibility(i, true);
+        let old = self.active;
         let Some(new) = self.tabs[i].doc.take() else {
             return false;
         };
-        self.tabs[self.active].doc = Some(swap(new));
+        self.tabs[old].doc = Some(swap(new));
+        self.tell_visibility(old, false);
         self.active = i;
         true
     }
@@ -1487,6 +1511,7 @@ impl<D> Tabs<D> {
         }
         self.tabs.remove(self.active);
         self.active = self.active.min(self.tabs.len() - 1);
+        self.tell_visibility(self.active, true);
         if let Some(new) = self.tabs[self.active].doc.take() {
             drop(swap(new));
         }
@@ -1646,6 +1671,30 @@ mod tests {
     fn list_marks_the_active_tab() {
         let tabs = tabs(&["A", "B", "C"], 1);
         assert_eq!(tabs.list(), "[1] A | [2*] B | [3] C");
+    }
+
+    #[test]
+    fn switching_tabs_tells_both_pages_whether_they_are_visible() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&events);
+        let mut tabs = Tabs::new(Navigator::new(PathBuf::from("/")), "A".to_owned());
+        tabs.set_visibility_callback(move |doc, visible| sink.borrow_mut().push((*doc, visible)));
+        tabs.open(Navigator::new(PathBuf::from("/")), "B", "B".to_owned());
+        assert_eq!(*events.borrow(), vec![("B", false)]);
+        // The swap hands the outgoing tab its document back, as the shell's `swap_doc` does.
+        assert!(tabs.switch(1, |_| "A"));
+        assert_eq!(
+            *events.borrow(),
+            vec![("B", false), ("B", true), ("A", false)]
+        );
+        assert!(tabs.close(|doc| doc));
+        assert_eq!(
+            *events.borrow(),
+            vec![("B", false), ("B", true), ("A", false), ("A", true)]
+        );
     }
 
     #[test]

@@ -70,6 +70,14 @@ impl PageDoc {
         self.html
     }
 
+    /// D129: tell this page's engine whether it is the active tab, so a background tab's idle
+    /// refill drops to a tenth of the visible rate. No engine (or a refused page) ignores it.
+    pub fn set_visible(&mut self, visible: bool) {
+        if let Some(js) = &self.js {
+            js.set_visible(visible);
+        }
+    }
+
     /// Settle the page's `fetch()`es, then run the timers due at `now`; true when anything ran (the page
     /// may have changed, so the caller redraws). D47: the resolution and the microtasks it queued happen
     /// here, on the event loop.

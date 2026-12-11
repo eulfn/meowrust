@@ -3249,3 +3249,22 @@ own address. Not done: pinning the certificate itself, and binding the click to 
 D-earlier; the other points stay open).
 Test: `crates/meow-shell/tests/certificate.rs::an_accepted_certificate_does_not_cover_another_port_of_the_host`, two
 TLS servers on one address; written before the fix and not run. Date: 2026-12-11.
+
+## D129: a hidden tab refills its JS budget at a tenth of the visible rate
+
+Why: FR4 (D117) hands back 0.25 s of JS per idle second, so a busy loop in a background tab wakes up
+as soon as it is interrupted and keeps one quarter of a core busy indefinitely (full-review item 2 of
+fef01ea).
+
+How: `Js::set_visible(bool)` settles the idle time at the current rate and then switches the rate used
+by the next refill: `PAGE_REFILL_HIDDEN = PAGE_REFILL / 10 = 0.025` when hidden, `PAGE_REFILL` when
+visible. Settling on the switch matters: ten hidden seconds must not be credited at the visible rate
+when the tab is shown again. The visible rate, the 2 s script budget and the 5 s page budget are
+unchanged. `PageDoc::set_visible` forwards to the engine; `Tabs` gains a visibility callback that
+marks an opened tab hidden and both sides of a switch (and the tab promoted by a close) accordingly,
+and `main.rs` installs it with a `PageDoc` downcast. Test: `crates/meow-js/tests/page_refill_hidden.rs`
+measures a full second after 4 idle seconds when visible, about a tenth when hidden, and a full second
+again after showing the page; written first and red until `set_visible` existed. The tab wiring is
+pinned by `nav.rs::tests::switching_tabs_tells_both_pages_whether_they_are_visible`.
+
+D125-D128 are taken on staging, so this is D129. Date: 2026-12-11.
