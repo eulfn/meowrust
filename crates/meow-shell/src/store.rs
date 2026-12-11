@@ -1,6 +1,7 @@
 //! Bookmarks and visit history as TSV files under `$XDG_DATA_HOME/meowrust`, plus the generated
 //! local pages that list them. Window-free so a test can use a temporary data home.
 
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
@@ -37,13 +38,24 @@ const BOOKMARKS_MAX_BYTES: usize = 1 << 20;
 /// The longest URL a bookmark or history record keeps (T7). Browsers' own limits are about 2 000 to 8 000.
 const RECORD_URL_MAX: usize = 4096;
 
-/// `$XDG_DATA_HOME` (or `~/.local/share` when unset), as the XDG spec defines it.
-pub fn data_home() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .unwrap_or_else(|| PathBuf::from("."))
+/// `$XDG_DATA_HOME` (or `~/.local/share` when unset), or `None` when neither names an absolute
+/// directory. A relative or empty value is ignored, as the XDG spec says (S1): never the current
+/// directory, which may be a sandbox, a service's working directory, or a downloads folder.
+pub fn data_home() -> Option<PathBuf> {
+    data_home_from(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
+}
+
+/// The data home from the values of `XDG_DATA_HOME` and `HOME`, so the rule is testable without the
+/// process environment. An absolute `XDG_DATA_HOME` wins; else an absolute `HOME`'s `~/.local/share`;
+/// else `None`. A relative `HOME` counts as unset.
+fn data_home_from(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let absolute = |v: OsString| Some(PathBuf::from(v)).filter(|p| p.is_absolute());
+    match xdg.and_then(absolute) {
+        Some(dir) => Some(dir),
+        None => home
+            .and_then(absolute)
+            .map(|home| home.join(".local/share")),
+    }
 }
 
 /// One TSV record: who (URL), what (title) and when (Unix seconds).
@@ -77,20 +89,23 @@ pub struct Suggestion {
     pub known: Known,
 }
 
-/// Files under one data home. `new` uses the process environment; tests pass a temp data home.
+/// Files under one data home. `new` uses the process environment; tests pass a temp data home. A
+/// store with no data home is inert: nothing is written and every read is empty (S1).
 pub struct Store {
-    dir: PathBuf,
+    dir: Option<PathBuf>,
 }
 
 impl Store {
     pub fn new() -> Self {
-        Self::for_data_home(data_home())
+        Self::with_dir(data_home().map(|home| home.join("meowrust")))
     }
 
     pub fn for_data_home(home: impl AsRef<Path>) -> Self {
-        Self {
-            dir: home.as_ref().join("meowrust"),
-        }
+        Self::with_dir(Some(home.as_ref().join("meowrust")))
+    }
+
+    fn with_dir(dir: Option<PathBuf>) -> Self {
+        Self { dir }
     }
 
     /// Append one record. The fourth cell says the user typed this address (T4): files written before
@@ -102,14 +117,17 @@ impl Store {
         if url.len() > RECORD_URL_MAX {
             return;
         }
+        let Some(dir) = &self.dir else {
+            return;
+        };
         let time = now_secs();
-        let _ = fs::create_dir_all(&self.dir);
+        let _ = fs::create_dir_all(dir);
         let typed = if typed { 1 } else { 0 };
         let line = format!("{}\t{}\t{time}\t{typed}\n", cell(url), cell(title));
         let result = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.dir.join(file))
+            .open(dir.join(file))
             .and_then(|mut f| f.write_all(line.as_bytes()));
         if let Err(e) = result {
             eprintln!("meow-shell: cannot write {file}: {e}");
@@ -121,6 +139,9 @@ impl Store {
     /// whole file is rewritten through [`Store::rewrite`]; a malformed line is not copied.
     pub fn bookmark(&self, url: &str, title: &str) {
         if url.len() > RECORD_URL_MAX {
+            return;
+        }
+        if self.dir.is_none() {
             return;
         }
         let url = cell(url);
@@ -154,10 +175,13 @@ impl Store {
     /// Replace `file` with `body`: written beside it and renamed over it, so a crash leaves either the old
     /// file or the new one, never half a line.
     fn rewrite(&self, file: &str, body: &str) -> std::io::Result<()> {
-        fs::create_dir_all(&self.dir)?;
-        let tmp = self.dir.join(format!("{file}.tmp"));
+        let Some(dir) = &self.dir else {
+            return Ok(());
+        };
+        fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!("{file}.tmp"));
         fs::write(&tmp, body)?;
-        fs::rename(&tmp, self.dir.join(file))
+        fs::rename(&tmp, dir.join(file))
     }
 
     /// A navigation the page made (a link the page drew, a script, a redirect, a meta refresh) or this
@@ -177,7 +201,10 @@ impl Store {
     /// Keep the history file under [`HISTORY_MAX_BYTES`] (T7): past it only the newest
     /// [`HISTORY_LIMIT`] records are kept, through [`Store::rewrite`].
     fn trim_history(&self) {
-        let path = self.dir.join(HISTORY_FILE);
+        let Some(dir) = &self.dir else {
+            return;
+        };
+        let path = dir.join(HISTORY_FILE);
         let Ok(len) = fs::metadata(&path).map(|meta| meta.len()) else {
             return;
         };
@@ -199,7 +226,10 @@ impl Store {
     /// All records of `file`, oldest first, each with its typed flag; malformed lines are skipped. One
     /// pass yields both, so a skipped line cannot shift a flag onto another record (full review, low 8).
     fn read_flagged(&self, file: &str) -> Vec<(Entry, bool)> {
-        let Ok(text) = fs::read_to_string(self.dir.join(file)) else {
+        let Some(dir) = &self.dir else {
+            return vec![];
+        };
+        let Ok(text) = fs::read_to_string(dir.join(file)) else {
             return vec![];
         };
         text.lines()
@@ -432,4 +462,54 @@ fn text(s: &str) -> String {
 
 fn attr(s: &str) -> String {
     text(s).replace('\'', "&#39;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn os(value: &str) -> Option<OsString> {
+        Some(OsString::from(value))
+    }
+
+    /// The rule S1 asks for: an absolute directory or nothing, and never the working directory.
+    #[test]
+    fn the_data_home_needs_an_absolute_directory() {
+        // An absolute XDG_DATA_HOME wins over HOME.
+        assert_eq!(
+            data_home_from(os("/data"), os("/home/u")),
+            Some(PathBuf::from("/data"))
+        );
+        // A relative or empty XDG_DATA_HOME is ignored; an absolute HOME is the fallback.
+        assert_eq!(
+            data_home_from(os("data"), os("/home/u")),
+            Some(PathBuf::from("/home/u/.local/share"))
+        );
+        assert_eq!(
+            data_home_from(os(""), os("/home/u")),
+            Some(PathBuf::from("/home/u/.local/share"))
+        );
+        // No XDG_DATA_HOME: the absolute HOME's ~/.local/share.
+        assert_eq!(
+            data_home_from(None, os("/home/u")),
+            Some(PathBuf::from("/home/u/.local/share"))
+        );
+        // A relative HOME counts as unset, and with neither there is no data home at all — never ".".
+        assert_eq!(data_home_from(None, os("home")), None);
+        assert_eq!(data_home_from(os("relative"), os("home")), None);
+        assert_eq!(data_home_from(None, None), None);
+    }
+
+    /// No data home means no files: every write is skipped and every read is empty, so the profile is
+    /// not persisted rather than persisted in the wrong place.
+    #[test]
+    fn a_store_with_no_data_home_writes_nothing_and_reads_nothing() {
+        let store = Store::with_dir(None);
+        store.record_visit("https://a.example/", "a");
+        store.record_typed("https://b.example/", "b");
+        store.bookmark("https://a.example/", "a");
+        assert!(store.history().is_empty());
+        assert!(store.bookmarks().is_empty());
+        assert!(store.complete("a").is_none());
+    }
 }
