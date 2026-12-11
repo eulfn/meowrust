@@ -54,7 +54,8 @@ fn define_upgrades_existing_and_later_elements_and_resolves_when_defined() {
 fn a_name_with_a_dot_upgrades_only_its_own_elements() {
     // C1: the name went into querySelectorAll as written, so `x-a.b` meant "x-a with class b" and upgraded
     // the wrong element (or none).
-    let (doc, errs) = run(r#"<x-a id=a></x-a><x-b id=b></x-b><x-a.b id=ab></x-a.b><x-a id=c class=b></x-a>
+    let (doc, errs) = run(
+        r#"<x-a id=a></x-a><x-b id=b></x-b><x-a.b id=ab></x-a.b><x-a id=c class=b></x-a>
         <i id=out></i>
         <script>
           class Dotted extends HTMLElement { who() { return 'dotted'; } }
@@ -63,7 +64,8 @@ fn a_name_with_a_dot_upgrades_only_its_own_elements() {
             return typeof document.getElementById(id).who === 'function' ? id : '-';
           });
           document.getElementById('out').textContent = seen.join('');
-        </script>"#);
+        </script>"#,
+    );
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(text(&doc, "out"), "--ab-");
 }
