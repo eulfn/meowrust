@@ -48,6 +48,10 @@ pub const DOM_TEXT_BYTES: usize = 64 << 20;
 /// Nodes a document's scripts may create in total (J3).
 pub const DOM_NODES: usize = 200_000;
 
+/// Largest buffer one random-source native call fills: the Web Crypto `getRandomValues` quota, so a
+/// page cannot ask for an unbounded read. A bigger request is refused with a `QuotaExceededError`.
+pub const RANDOM_MAX: usize = 65536;
+
 /// `localStorage` quota, per origin: 5 MiB of key and value text. Past it `setItem` throws a
 /// `QuotaExceededError`, and [`storeSave`] refuses a file bigger than this (the same number, in one
 /// place, so the two can never drift).
@@ -883,6 +887,14 @@ fn throw_range<T>(ctx: &Ctx<'_>, msg: &str) -> rquickjs::Result<T> {
     Err(rquickjs::Exception::throw_range(ctx, msg))
 }
 
+/// Fill `buf` from the OS random source: Linux's `/dev/urandom`, opened and read through std (no
+/// dependency). One `crypto.getRandomValues`/`crypto.randomUUID` call is the only caller, and the
+/// buffer is already bounded to [`RANDOM_MAX`] there.
+fn os_random(buf: &mut [u8]) -> std::io::Result<()> {
+    use std::io::Read;
+    std::fs::File::open("/dev/urandom")?.read_exact(buf)
+}
+
 fn qn(name: &str) -> QualName {
     QualName::new(None, ns!(), LocalName::from(name))
 }
@@ -1555,6 +1567,23 @@ fn install<'js>(
     native!("storeBytes", |_c, _d, s: String| Ok::<_, Error>(
         s.len() as f64
     ));
+    // The bytes behind `crypto.getRandomValues` and `crypto.randomUUID`: `/dev/urandom` through std,
+    // no dependency. The Web Crypto spec caps one call at [`RANDOM_MAX`] bytes with a
+    // `QuotaExceededError`; the read is a native call, so it runs under the interrupt budget above.
+    native!("random", |c, _d, count: f64| {
+        let len = count.max(0.0) as usize;
+        if len > RANDOM_MAX {
+            return Err(rquickjs::Exception::throw_dom(
+                &c,
+                "QuotaExceededError",
+                "The quota has been exceeded.",
+            ));
+        }
+        let mut buf = vec![0u8; len];
+        os_random(&mut buf)
+            .map_err(|e| rquickjs::Exception::throw_message(&c, &format!("random: {e}")))?;
+        Ok::<_, Error>(buf)
+    });
     n.set("storageQuota", STORAGE_QUOTA as f64)?;
     n.set(
         "now",

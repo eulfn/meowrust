@@ -1331,4 +1331,63 @@
   }
   g.AbortSignal = AbortSignal;
   g.AbortController = AbortController;
+
+  // --- base64 and crypto (alpha item 8): a bundle that decodes a token (`atob`) or makes a nonce
+  // (`crypto.getRandomValues`) otherwise throws. `btoa`/`atob` are Latin-1 over code units 0..255 and
+  // throw an `InvalidCharacterError` on a bad string; `atob` ignores ASCII whitespace, as the spec says.
+  const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const invalidChar = (msg) => new DOMException(msg, "InvalidCharacterError");
+  g.btoa = (data) => {
+    const s = String(data);
+    let out = "";
+    for (let i = 0; i < s.length; i += 3) {
+      const a = s.charCodeAt(i);
+      const b = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+      const c = i + 2 < s.length ? s.charCodeAt(i + 2) : 0;
+      if (a > 255 || b > 255 || c > 255) throw invalidChar("btoa: the string contains a character outside Latin-1");
+      const n = (a << 16) | (b << 8) | c;
+      out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63] +
+        (i + 1 < s.length ? B64[(n >> 6) & 63] : "=") +
+        (i + 2 < s.length ? B64[n & 63] : "=");
+    }
+    return out;
+  };
+  g.atob = (data) => {
+    // Forgiving-base64: strip ASCII whitespace, then reject any character outside the alphabet or a
+    // trailing pad, and a length no whole group of four can stand for.
+    let s = String(data).replace(/[\t\n\f\r ]/g, "");
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(s)) throw invalidChar("atob: the string is not valid base64");
+    s = s.replace(/=+$/, "");
+    if (s.length % 4 === 1) throw invalidChar("atob: the string is not valid base64");
+    let bits = 0, acc = 0, out = "";
+    for (let i = 0; i < s.length; i++) {
+      acc = (acc << 6) | B64.indexOf(s[i]);
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        out += String.fromCharCode((acc >> bits) & 0xff);
+      }
+    }
+    return out;
+  };
+
+  // `crypto.getRandomValues` fills the bytes of any integer typed array from the one `/dev/urandom`
+  // native; `crypto.randomUUID` builds a v4 UUID from sixteen of them. The native refuses more than
+  // 65536 bytes a call with a `QuotaExceededError`, as the Web Crypto spec says.
+  g.crypto = {
+    getRandomValues(array) {
+      if (!ArrayBuffer.isView(array)) throw new TypeError("crypto.getRandomValues: the argument is not an integer typed array");
+      const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
+      bytes.set(n.random(bytes.length));
+      return array;
+    },
+    randomUUID() {
+      const b = n.random(16);
+      b[6] = (b[6] & 0x0f) | 0x40;               // version 4
+      b[8] = (b[8] & 0x3f) | 0x80;               // variant 1
+      const hex = b.map((x) => x.toString(16).padStart(2, "0")).join("");
+      return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" +
+        hex.slice(16, 20) + "-" + hex.slice(20);
+    },
+  };
 })
