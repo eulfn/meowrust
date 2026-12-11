@@ -473,7 +473,7 @@ impl Js {
         let fetches: Rc<RefCell<Vec<InFlight>>> = Rc::default();
         let t0 = Instant::now();
         let page_deadline = Rc::new(Cell::new(t0 + PAGE_BUDGET));
-let handles = Handles::default();
+        let handles = Handles::default();
         let active = Active::set(&handles);
         let (tree_changes, added) = ctx
             .with(|ctx| {
@@ -772,7 +772,7 @@ let handles = Handles::default();
                 added.waiting.swap_remove(at);
                 added.started += 1;
                 let refused = added.started > MAX_ADDED_SCRIPTS;
-                let base = url::Url::parse(&d.url().to_string()).ok();
+                let base = Some(d.url().clone());
                 d.get_node(id)
                     .and_then(classic_source)
                     .map(|source| (id, source, base, refused))
@@ -1177,6 +1177,10 @@ pub fn unfid(handle: f64) -> NodeId {
     })
 }
 
+/// What [`install`] hands back to [`Js::new`]: the counter that moves when a native changed the
+/// document (P2-8) and the queue of scripts the page added (M6).
+type Installed = (Rc<Cell<u64>>, Rc<RefCell<Added>>);
+
 fn install<'js>(
     ctx: &Ctx<'js>,
     doc: Doc,
@@ -1185,7 +1189,7 @@ fn install<'js>(
     fetches: Rc<RefCell<Vec<InFlight>>>,
     t0: Instant,
     page_deadline: Rc<Cell<Instant>>,
-) -> rquickjs::Result<(Rc<Cell<u64>>, Rc<RefCell<Added>>)> {
+) -> rquickjs::Result<Installed> {
     let n = Object::new(ctx.clone())?;
     let budget: Rc<RefCell<DomBudget>> = Rc::default();
     let tree_changes: Rc<Cell<u64>> = Rc::default();
