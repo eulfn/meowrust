@@ -304,7 +304,20 @@
   }
   // F011 failure 5 (D80): the DOM interface objects a bundle feature-detects (`x instanceof
   // HTMLElement`), as subclasses of Element; `wrap` builds the one the tag names.
-  class HTMLElement extends Element {}
+  // The URL-valued IDL attributes a loader reads back (`link.href.endsWith(...)`, `img.src`): the
+  // attribute resolved against the document, "" when absent, and `undefined` on a tag that has no such
+  // property, as in a browser. Script keeps its own `src` below.
+  const urlAttr = (el, name, tags) => {
+    if (!tags.includes(n.tag(el._id))) return undefined;
+    const v = n.getAttr(el._id, name);
+    return v == null || v === "" ? "" : n.resolve(v);
+  };
+  class HTMLElement extends Element {
+    get href() { return urlAttr(this, "href", ["a", "area", "link", "base"]); }
+    set href(v) { n.setAttr(this._id, "href", String(v)); }
+    get src() { return urlAttr(this, "src", ["img", "iframe", "source", "audio", "video", "embed", "track", "input"]); }
+    set src(v) { n.setAttr(this._id, "src", String(v)); }
+  }
   class HTMLLinkElement extends HTMLElement {}
   class HTMLScriptElement extends HTMLElement {
     // `document.currentScript.src` is how a loader finds its own URL; an inline script reports the
@@ -332,6 +345,7 @@
     get title() { return n.getTitle(); },
     set title(v) { n.setTitle(String(v)); },
     // F011 failure 5 (D80): what the survey's pages asked the document for.
+    get scripts() { return document.querySelectorAll("script"); },
     get currentScript() { const id = n.currentScript(); return id == null ? null : wrap(id); },
     get readyState() { return "complete"; },
     get hidden() { return false; },

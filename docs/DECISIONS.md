@@ -2905,3 +2905,15 @@ Test: `crates/meow-net/tests/mixed_cache.rs` (the review's P20): an http documen
 document on the same site is then refused. Written before the fix and not run (no cargo on this machine). D101, D105
 are held by unmerged branches, so this is D106.
 Date: 2026-12-11.
+
+## D107: URL-valued members read back as resolved strings — `link.href`, `a.href`, `img.src`, `document.scripts`
+
+- **Why.** Compat survey 013 (item 3): `docs.rs` failed with `cannot read property 'endsWith' of undefined` and
+  `man7.org`'s statcounter with `'record_pageview' of undefined`. The `src` getter of `HTMLScriptElement` and
+  `document.currentScript` already existed (D78); the loaders read `href`/`src` of other elements, which were
+  `undefined`.
+- **What.** `HTMLElement` gets `href` (`a`, `area`, `link`, `base`) and `src` (`img`, `iframe`, `source`,
+  `audio`, `video`, `embed`, `track`, `input`): the attribute resolved against the document, `""` when absent,
+  `undefined` on any other tag. `document.scripts` is the document's `<script>` elements.
+- **Not verified.** The survey does not name which member each page read, so this is the likeliest cause, not a
+  proven one: re-run the 25 pages after merging. shortcut: `document.scripts` is a snapshot array, not live.
