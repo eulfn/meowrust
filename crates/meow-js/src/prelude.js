@@ -527,7 +527,8 @@
       return total;
     };
     const snapshot = () => {
-      // No prototype, so a key named `__proto__` is stored as data instead of replacing the prototype (P2-15).
+      // A null prototype keeps a key named `__proto__` as own data — it is stored instead of replacing the
+      // snapshot's prototype and being silently dropped on the next save (P2-15).
       const o = Object.create(null);
       for (const [k, v] of data) o[k] = v;
       return JSON.stringify(o);

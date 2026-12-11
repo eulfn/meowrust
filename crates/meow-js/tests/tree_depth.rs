@@ -92,3 +92,24 @@ fn inner_html_that_could_make_the_tree_too_deep_is_refused_before_the_parse() {
         deepest(&doc)
     );
 }
+
+#[test]
+fn implied_levels_are_bounded_so_inner_html_cannot_overshoot_the_limit() {
+    // P2-1: `<table><td>` is two opening tags but four levels in Blitz's parse. Counting 1.5 levels
+    // per tag let a parent a few thousand deep plus a full 16 KiB string build past MAX_TREE_DEPTH.
+    let markup = "<table><td>".repeat(1489); // 2 978 tags, ~5 956 built levels, under 16 KiB
+    let (doc, errs) = run(&format!(
+        "<body><script>{PIECES}\
+        var e = document.body;\
+        for (var i = 0; i < 14; i++) {{ var s = piece(250); e.appendChild(s[0]); e = s[1]; }}\
+        e.innerHTML = '{markup}';\
+        </script>"
+    ));
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(errs[0].contains("nest too deeply"), "{errs:?}");
+    assert!(
+        deepest(&doc) <= meow_js::MAX_TREE_DEPTH,
+        "the tree is {} levels deep",
+        deepest(&doc)
+    );
+}

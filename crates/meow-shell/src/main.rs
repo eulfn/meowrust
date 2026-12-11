@@ -784,10 +784,14 @@ impl Shell {
         };
         let (html, final_url) = match page {
             Ok(fetched) if fetched.page || !(400..=599).contains(&fetched.status) => {
+                // Only a tab that actually opens is done with. A fetch that failed (or an error body
+                // we will not show) stays in `restoring.urls`, or an offline launch would silently
+                // erase those saved tabs on its next save (c9941cf follow-up).
+                restoring.urls.retain(|wanted| wanted != &url);
                 (fetched.html, fetched.final_url)
             }
             // F011/3: a 4xx/5xx body is only shown when it is a page. Anything else did not load, and
-            // a saved tab that no longer loads is skipped rather than opened on an error.
+            // a saved tab that no longer loads is kept for the next launch rather than dropped.
             Ok(_) => return,
             Err(error) => {
                 eprintln!("meow-shell: cannot restore {url}: {error}");
