@@ -177,8 +177,12 @@ impl Session {
         if self.readonly {
             return None;
         }
-        let kept = next_free(path, "unclean");
-        std::fs::rename(path, &kept).ok().map(|()| kept)
+        let kept = next_unclean(path);
+        if std::fs::rename(path, &kept).is_err() {
+            return None;
+        }
+        prune_unclean(path);
+        Some(kept)
     }
 
     fn running_path(&self) -> Option<PathBuf> {
@@ -277,16 +281,62 @@ pub fn landed(pending: &mut Vec<String>, url: &str, opened: bool) {
     }
 }
 
-/// `<path>` with the extension `name`, or the first free `<path>.<name>-<n>` when that name is taken: a
-/// kept copy never destroys an earlier one (65be427 after-promotion 3).
-fn next_free(path: &Path, name: &str) -> PathBuf {
-    let mut candidate = path.with_extension(name);
-    let mut generation = 1;
-    while candidate.exists() {
-        candidate = path.with_extension(format!("{name}-{generation}"));
-        generation += 1;
+/// How many kept copies of one unreadable session survive: the newest two. They were never pruned, so
+/// every unreadable session ever seen stayed on disk for ever (39c12b1 review); two keep the one before
+/// the newest for a hand recovery.
+const KEPT_UNREADABLE: usize = 2;
+
+/// The `session.unclean*` copies of `path`, oldest generation first: `session.unclean` is generation 0
+/// and `session.unclean-N` is `N`.
+fn unclean_copies(path: &Path) -> Vec<(usize, PathBuf)> {
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let Some(dir) = path.parent() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut copies: Vec<(usize, PathBuf)> = entries
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            let rest = file.strip_prefix(&format!("{name}.unclean"))?;
+            let generation = match rest {
+                "" => 0,
+                rest => rest.strip_prefix('-')?.parse::<usize>().ok()?,
+            };
+            Some((generation, dir.join(file)))
+        })
+        .collect();
+    copies.sort_by_key(|(generation, _)| *generation);
+    copies
+}
+
+/// Where an unreadable session is kept: `session.unclean`, or one generation past the highest copy
+/// already there, so a keep never destroys an earlier one (65be427 after-promotion 3) and the generation
+/// order is creation order.
+fn next_unclean(path: &Path) -> PathBuf {
+    let generation = unclean_copies(path)
+        .last()
+        .map_or(0, |(generation, _)| generation + 1);
+    if generation == 0 {
+        return path.with_extension("unclean");
     }
-    candidate
+    path.with_extension(format!("unclean-{generation}"))
+}
+
+/// Keep only the newest [`KEPT_UNREADABLE`] copies of `path`. Best effort: a copy that cannot be removed
+/// costs disk, never the save.
+fn prune_unclean(path: &Path) {
+    let copies = unclean_copies(path);
+    let excess = copies.len().saturating_sub(KEPT_UNREADABLE);
+    for (_, old) in copies.into_iter().take(excess) {
+        let _ = std::fs::remove_file(old);
+    }
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
@@ -401,6 +451,35 @@ mod tests {
             .unwrap(),
             b"\xff\xfe\x00garbage",
             "an unreadable session is kept under its own name"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The 39c12b1 review: the `session.unclean-N` copies were never pruned, so every unreadable session
+    /// ever seen stayed on disk for ever. The two newest are kept; the older ones go.
+    #[test]
+    fn the_kept_session_copies_are_bounded() {
+        let home = home("prune-unclean");
+        let session = Session::for_data_home(&home);
+        let dir = home.join("meowrust");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = session.path().expect("a data home");
+        for round in 1..=3 {
+            std::fs::write(path, format!("not a session {round}\n")).unwrap();
+            assert!(session.load().is_empty(), "nothing is restored");
+        }
+        let mut kept: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains("unclean"))
+            .collect();
+        kept.sort();
+        assert_eq!(kept.len(), 2, "the older copies are pruned: {kept:?}");
+        assert!(
+            kept.iter().any(
+                |name| std::fs::read_to_string(dir.join(name)).unwrap().trim() == "not a session 3"
+            ),
+            "the newest copy survives: {kept:?}"
         );
         let _ = std::fs::remove_dir_all(&home);
     }
