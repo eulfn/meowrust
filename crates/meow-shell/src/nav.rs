@@ -1,6 +1,7 @@
 //! The window-free half of navigation: what a typed entry, back, forward and reload load, and what
 //! the window shows when a load fails. `main.rs` only maps keys to these calls and swaps documents.
 
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -240,10 +241,10 @@ enum Step {
     Push,
     /// A form POST's result: recorded as a POST, so Back/Reload show the notice and do not re-send it.
     Post,
-    /// A history move: the position changes when the page lands, so a move stopped with Esc leaves
-    /// history where it was.
-    Back,
-    Forward,
+    /// A history move of this many entries (negative is back): the position changes when the page lands,
+    /// so a move stopped with Esc leaves history where it was. More than one when a second Back or
+    /// Forward was pressed while the first was still loading (U7).
+    Move(isize),
     /// Reload: same entry, no move and no record.
     None,
 }
@@ -333,6 +334,10 @@ pub struct Navigator {
     home: Option<Url>,
     /// Where a top-level response that is not a page is saved (D45, D62).
     downloads: PathBuf,
+    /// Where the history move still loading is heading, in entries from the current position (U7); 0 when
+    /// none is. A second Back or Forward steps from there, so two quick presses move two entries, and any
+    /// other navigation or a landed page puts it back to 0, so Back then steps from the entry on screen.
+    heading: Cell<isize>,
 }
 
 impl Navigator {
@@ -347,6 +352,7 @@ impl Navigator {
             cwd,
             home: None,
             downloads,
+            heading: Cell::new(0),
         }
     }
 
@@ -496,6 +502,7 @@ impl Navigator {
                 },
             ));
         }
+        self.heading.set(0);
         Next::Load(Load {
             job: Job::Post {
                 doc_url: doc_url.to_owned(),
@@ -509,33 +516,40 @@ impl Navigator {
 
     /// `None` at the start of history (D94). The entry is peeked, not moved: the position changes
     /// when the page lands, so a load stopped with Esc leaves history where it was. A POST entry
-    /// needs no request, so it moves and returns its notice page here.
+    /// needs no request, so it moves and returns its notice page here. Pressed again while an earlier
+    /// move is still loading, it steps one further from the entry that move is heading to (U7).
     pub fn back_next(&mut self) -> Option<Next> {
-        let (url, reached) = self
-            .history
-            .peek(-1)
-            .map(|(url, reached)| (url.clone(), reached))?;
-        Some(match reached {
-            Reached::Post => {
-                self.history.back();
-                Next::Page(resubmit_page(url.as_str()))
-            }
-            Reached::Get => Next::Load(self.get(url, Download::Allow, Step::Back)),
-        })
+        self.move_next(-1)
     }
 
     pub fn forward_next(&mut self) -> Option<Next> {
+        self.move_next(1)
+    }
+
+    fn move_next(&mut self, by: isize) -> Option<Next> {
+        let target = self.heading.get() + by;
         let (url, reached) = self
             .history
-            .peek(1)
+            .peek(target)
             .map(|(url, reached)| (url.clone(), reached))?;
         Some(match reached {
             Reached::Post => {
-                self.history.forward();
+                self.history.go(target);
+                self.heading.set(0);
                 Next::Page(resubmit_page(url.as_str()))
             }
-            Reached::Get => Next::Load(self.get(url, Download::Allow, Step::Forward)),
+            Reached::Get => {
+                let load = self.get(url, Download::Allow, Step::Move(target));
+                self.heading.set(target);
+                Next::Load(load)
+            }
         })
+    }
+
+    /// Esc (or anything else that abandons the load in flight): a history move that never landed is
+    /// forgotten, so the next Back steps from the entry on screen.
+    pub fn forget_moves(&self) {
+        self.heading.set(0);
     }
 
     pub fn reload_next(&self) -> Option<Next> {
@@ -563,6 +577,10 @@ impl Navigator {
 
     /// A GET job for `url`, to be taken off the UI thread by the shell (D94).
     fn get(&self, url: Url, download: Download, step: Step) -> Load {
+        // Anything but a history move replaces whatever move was heading somewhere (U7).
+        if !matches!(step, Step::Move(_)) {
+            self.heading.set(0);
+        }
         Load {
             job: Job::Get {
                 url,
@@ -580,14 +598,12 @@ impl Navigator {
         match done.step {
             Step::Push => self.push_loaded(done.requested, &done.page),
             Step::Post => self.push_posted(done.requested, &done.page),
-            Step::Back => {
-                self.history.back();
-            }
-            Step::Forward => {
-                self.history.forward();
+            Step::Move(by) => {
+                self.history.go(by);
             }
             Step::None => {}
         }
+        self.heading.set(0);
         done.page
     }
 

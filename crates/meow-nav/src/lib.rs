@@ -210,6 +210,17 @@ impl History {
         self.entries.get(at).map(|(url, reached)| (url, *reached))
     }
 
+    /// Moves `step` entries (negative is back) and returns the entry reached; `None`, and no move, past either
+    /// end. A double Back that never landed its first load goes straight to the second's target (U7).
+    pub fn go(&mut self, step: isize) -> Option<&Url> {
+        let at = self.pos.checked_add_signed(step)?;
+        if at >= self.entries.len() {
+            return None;
+        }
+        self.pos = at;
+        self.current()
+    }
+
     /// Moves back one entry; `None` (and no move) at the start.
     pub fn back(&mut self) -> Option<&Url> {
         if self.pos == 0 {

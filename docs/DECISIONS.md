@@ -3224,3 +3224,15 @@ build them on the machine this was written on, and it changes `accept_certificat
 `fr-cert-hostport` is changing at the same time; so it is left as its own task, to be done after that one.
 
 Date: 2026-12-11.
+## D127: a second Back or Forward steps from the entry the first is heading to (U7)
+Why: one load is pending per window, so a second Back abandons the first's load; it then peeked `-1` from the entry still
+shown, which is the same entry, and two quick presses moved one step.
+
+How: `Navigator` keeps `heading`, the offset of the history move still loading (0 when none). `back_next` and
+`forward_next` (`move_next`) peek at `heading ± 1` and record it; the load carries `Step::Move(offset)`, and `land` moves
+the history by that offset (`History::go`) and resets `heading`. Anything else resets it: a typed or link load, a form
+POST, a reload, a landed page, and Esc (`Navigator::forget_moves`, called by the shell's `stop_load`), so a Back during a
+typed or link load steps from the entry that load replaces, and a Back after Esc steps from the page on screen. A POST
+entry moves at once, as before. `Loading`'s stop flag and Esc handling are unchanged.
+Test: `tests/navigation.rs` (a double Back lands two entries back and a Forward then returns one; each of the other cases
+above). Written before the code and not run (no cargo on this machine). Date: 2026-12-11.
