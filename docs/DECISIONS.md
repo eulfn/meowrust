@@ -3236,3 +3236,15 @@ typed or link load steps from the entry that load replaces, and a Back after Esc
 entry moves at once, as before. `Loading`'s stop flag and Esc handling are unchanged.
 Test: `tests/navigation.rs` (a double Back lands two entries back and a Forward then returns one; each of the other cases
 above). Written before the code and not run (no cargo on this machine). Date: 2026-12-11.
+
+## D131: a GET form on a `file:` page submits; a POST is refused with a page (alpha item 7)
+
+- **Problem.** Blitz submits only http(s) actions, so a form on a `file://` page did nothing.
+- **Decision.** After Blitz and the page's own listeners have had their say (`queue_file_form`, called from the
+  script path in `JsHandler::handle_event` after the submit and from `PageDoc::handle_ui_event` for a page with
+  no script), a GET form whose resolved action is a `file:` URL queues a navigation to that URL with the form
+  snapshot as its query. A POST to `file:` is refused with a page instead of being dropped. A submit a script
+  prevented queues nothing.
+- **Rebase note.** Keyboard activation (P2-7, D121) reaches the same path as a pointer click through
+  `PageDoc::handle_ui_event`, so Enter and Space on a focused submit button submit a `file:` form too.
+- **Unchecked.** `tests/file_forms.rs` was written before the change and is not run on this machine.
