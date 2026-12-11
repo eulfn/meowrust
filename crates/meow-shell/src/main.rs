@@ -774,7 +774,6 @@ impl Shell {
         let Ok((url, page)) = restoring.rx.try_recv() else {
             return;
         };
-        restoring.urls.retain(|wanted| wanted != &url);
         let (html, final_url) = match page {
             Ok(fetched) if fetched.page || !(400..=599).contains(&fetched.status) => {
                 (fetched.html, fetched.final_url)
@@ -787,6 +786,8 @@ impl Shell {
                 return;
             }
         };
+        // Only a page that opened leaves the queue; a failed one stays in the saved session.
+        meow_shell::session::landed(&mut restoring.urls, &url, true);
         // F3: as at startup, the page lives at the URL the body came from after redirects.
         let page = Page {
             target: final_url.clone(),

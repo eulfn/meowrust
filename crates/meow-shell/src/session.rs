@@ -28,6 +28,9 @@ pub struct Session {
     /// Set by [`try_own`](Self::try_own) when another instance owns the session: this one then neither
     /// saves nor marks, so it cannot overwrite the owner's tabs (F6).
     readonly: bool,
+    /// Why [`try_own`](Self::try_own) could not take the lock, when it was not simply held by another
+    /// instance: a lock file that cannot be created or opened, or a filesystem without flock.
+    lock_error: Option<String>,
 }
 
 impl Session {
@@ -39,6 +42,7 @@ impl Session {
         Self {
             path: home.as_ref().join("meowrust").join(SESSION_FILE),
             readonly: false,
+            lock_error: None,
         }
     }
 
@@ -49,20 +53,21 @@ impl Session {
     /// replaces by rename.
     pub fn try_own(&mut self) -> Option<std::fs::File> {
         let path = self.path.with_file_name(LOCK_FILE);
-        let file = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| {
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(false)
-                    .open(&path)
-            })
-            .ok()
-            .filter(|file| file.try_lock().is_ok());
+        let file = match lock(&path) {
+            Ok(file) => file,
+            Err(reason) => {
+                eprintln!("meow-shell: read-only session: {reason}");
+                self.lock_error = Some(reason);
+                None
+            }
+        };
         self.readonly = file.is_none();
         file
+    }
+
+    /// The reason the lock could not be taken, if it failed for any cause but another instance.
+    pub fn lock_error(&self) -> Option<&str> {
+        self.lock_error.as_deref()
     }
 
     /// The saved path, for a test that checks what was written.
@@ -180,6 +185,35 @@ impl Session {
 }
 
 /// A file's modification time, `None` when it is absent or the platform will not say.
+/// `Ok(Some)` the lock is ours, `Ok(None)` another instance holds it, `Err` it could not be tried.
+fn lock(path: &Path) -> Result<Option<std::fs::File>, String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => {
+            Err(format!("cannot lock {}: {e}", path.display()))
+        }
+    }
+}
+
+/// A saved tab leaves the queue only once its page has opened: a fetch that fails (offline, a dead
+/// server) keeps its URL, so the next save still writes it and a later launch restores it.
+pub fn landed(pending: &mut Vec<String>, url: &str, opened: bool) {
+    if opened {
+        pending.retain(|wanted| wanted != url);
+    }
+}
+
 fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
