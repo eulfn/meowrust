@@ -127,7 +127,9 @@ impl NetProvider for MeowNetProvider {
                         Some((w, h)) => fail(
                             handler,
                             final_url,
-                            format!("image is {w} x {h} pixels, over the {MAX_IMAGE_PIXELS} pixel limit"),
+                            format!(
+                                "image is {w} x {h} pixels, over the {MAX_IMAGE_PIXELS} pixel limit"
+                            ),
                         ),
                         None => handler.bytes(final_url, Bytes::from(bytes)),
                     },
@@ -162,7 +164,10 @@ fn image_size(b: &[u8]) -> Option<(u32, u32)> {
         return Some((be32(&b[16..20]), be32(&b[20..24])));
     }
     if b.len() >= 10 && (b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a")) {
-        let (w, h) = (u16::from_le_bytes([b[6], b[7]]), u16::from_le_bytes([b[8], b[9]]));
+        let (w, h) = (
+            u16::from_le_bytes([b[6], b[7]]),
+            u16::from_le_bytes([b[8], b[9]]),
+        );
         return Some((u32::from(w), u32::from(h)));
     }
     if b.len() >= 30 && b.starts_with(b"RIFF") && &b[8..12] == b"WEBP" && &b[12..16] == b"VP8X" {
@@ -379,7 +384,10 @@ mod tests {
 
     #[test]
     fn a_header_that_declares_too_many_pixels_is_refused_before_decoding() {
-        assert_eq!(oversized_image(&png(11_000, 11_000)), Some((11_000, 11_000)));
+        assert_eq!(
+            oversized_image(&png(11_000, 11_000)),
+            Some((11_000, 11_000))
+        );
         assert_eq!(
             oversized_image(&png(4096, 4096)),
             None,
@@ -393,7 +401,10 @@ mod tests {
             b.extend_from_slice(&h.to_le_bytes());
             b
         };
-        assert_eq!(oversized_image(&gif(60_000, 60_000)), Some((60_000, 60_000)));
+        assert_eq!(
+            oversized_image(&gif(60_000, 60_000)),
+            Some((60_000, 60_000))
+        );
         assert_eq!(oversized_image(&gif(16, 16)), None);
 
         // A JPEG: SOI, an APP0 segment to skip, then SOF0 with height 9000 and width 9000.
@@ -413,7 +424,9 @@ mod tests {
     #[test]
     fn a_ninth_request_waits_for_a_slot() {
         let slots = Arc::new(Slots::default());
-        let held: Vec<Permit> = (0..MAX_CONCURRENT).map(|_| Slots::acquire(&slots)).collect();
+        let held: Vec<Permit> = (0..MAX_CONCURRENT)
+            .map(|_| Slots::acquire(&slots))
+            .collect();
         let (tx, rx) = channel();
         let waiter = {
             let slots = Arc::clone(&slots);
@@ -423,7 +436,8 @@ mod tests {
             })
         };
         assert!(
-            rx.recv_timeout(std::time::Duration::from_millis(200)).is_err(),
+            rx.recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
             "the ninth request ran while eight were out"
         );
         drop(held);
