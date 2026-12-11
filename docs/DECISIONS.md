@@ -2816,4 +2816,20 @@ windows, so a second instance can hide the first one's kill (a pid per marker wo
 Tests: `crates/meow-shell/tests/script_depth.rs` (a script-built and a timer-built 12 000-deep tree), and
 `a_run_marker_left_behind_means_the_last_run_did_not_exit_cleanly` in `session.rs`. Written before the fix and not
 run (no cargo on this machine). D101 is held by the unmerged `lith/js-dom-members`, so this is D102.
+## D103: a navigation request carries its source document, and a stale one is dropped (F2)
+
+Why: the full review's F2. `proxy_wake_up` landed a finished load (`poll_load`) and then took the request the
+replaced page had queued, judging it against whatever was on screen. A page that spammed `location = X` from a
+`setInterval(…, 0)` timer got one request taken right after a typed load landed, when U1's pending-load check no
+longer applied (a U1 bypass), and `location = 'meow:cert-continue'` was read as the certificate page's own
+"Continue anyway" control (an interstitial bypass).
+
+How: `NavRequest` gains `source`, the `NavigationOptions::source_document` Blitz or the `navigate` native set (the id of
+the document that asked). `proxy_wake_up` drops any request whose source is not the id of the document in the window,
+before the U1 and certificate checks, so the certificate controls can only act on a request the certificate page's own
+document made. The review's other suggestion, calling `take_last()` before `poll_load()`, is not needed once the source is
+checked. Not covered: the manual window repro (P18) needs the window; the drop itself is in `main.rs` and has no
+window-free test, only that the source survives the queue (`a_queued_request_names_the_document_that_made_it`). A
+document the page replaces itself (the F1 refusal swap) gets a new id, so a request queued before it is dropped too.
+D101 and D102 are held by unmerged branches, so this is D103. Written without compiling or running.
 Date: 2026-12-11.
