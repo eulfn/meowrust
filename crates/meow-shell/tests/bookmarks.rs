@@ -170,7 +170,10 @@ fn a_huge_url_is_not_recorded_so_the_history_stays_cheap_to_read() {
     // T7: records are bounded by count, so each one must be bounded by size too.
     let home = Home::new();
     let store = home.store();
-    store.record_visit(&format!("http://example.test/{}", "a".repeat(60_000)), "huge");
+    store.record_visit(
+        &format!("http://example.test/{}", "a".repeat(60_000)),
+        "huge",
+    );
     store.record_visit("http://example.test/ok", "ok");
     let history = store.history();
     assert_eq!(history.len(), 1, "{history:?}");
