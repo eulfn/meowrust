@@ -39,6 +39,9 @@ anyrender = "0.16.0"
 anyrender_vello = "0.17.0"
 # Must match blitz-shell's exact pin, so the `ApplicationHandler` wrapper sees the same winit.
 winit = "=0.31.0-beta.5"
+# D108: test only — `meow-shell`'s text-editing tests name `Modifiers`, which blitz-traits does not re-export. The
+# version blitz-traits already resolves to (Cargo.lock), so nothing new is built.
+keyboard-types = "=0.8.3"
 # D71: property tests for the address bar and the history stack (meow-nav/tests/properties.rs). Test only,
 # and `std` only — no `fork` (a process per case) and no `timeout`, so no rusty-fork/tempfile/libc either.
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }

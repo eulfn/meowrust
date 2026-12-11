@@ -3130,4 +3130,21 @@ Date: 2026-12-11.
   hand-built page (P2-12, D116); the guard stays public for that caller.
 - **Test.** `crates/meow-js/tests/tree_changes.rs` pins the count; the existing `script_depth.rs` refusal test
   covers the no-engine path. D121 is claimed by the rebased P2-7 branch, so this is D122.
+## D123: text editing is Blitz's; the shell only keeps its keys out of a focused field, and Tab leaves a textarea
+Why: the brief asked for browser-like text fields: caret moves, selection, Home/End, Ctrl+A/C/X/V. Checked
+`blitz-dom` 0.3.0-beta.7 first (`node/text.rs::apply_keypress_event`): it already does arrows, Ctrl+arrows by word,
+Shift selection, Home/End, Ctrl+Home/End, Delete/Backspace, Ctrl+A, Ctrl+X/C (to the window's clipboard) and Ctrl+V
+(asks the window for the text), and Enter submits a single-line field or inserts a newline in a textarea. blitz-shell
+carries the clipboard. The shell already hands Ctrl+A and the scroll keys back to a focused field
+(`page_wants_keys`, D61-era). So no editing code is written.
+
+Decision: add tests that pin each key (`crates/meow-shell/tests/text_editing.rs`) and that `key_action` leaves them to
+the page. Tab inside a textarea moves focus to the next control (the shell's `FocusNext`, and Blitz's own handler does
+the same) and never inserts a tab character, as in a browser with no tab-trapping script; a tab can be pasted.
+Dependency: `keyboard-types` `=0.8.3` as a dev-dependency of meow-shell only, because the tests build key events with
+`Modifiers`, which blitz-traits does not re-export. It is the version already in Cargo.lock through blitz-traits (checked
+in the cargo registry), so nothing new is compiled; Cargo.lock gains only meow-shell's edge to it.
+Not covered: what Ctrl+C/X put on the clipboard and what Ctrl+V pastes need a window's clipboard, so the tests only pin
+that copy keeps the value, cut empties it, and paste is never inline. Written without cargo (not run); D107 is held by
+the unmerged p2-1 branch, so this is D108.
 Date: 2026-12-11.
