@@ -1102,14 +1102,21 @@ fn install<'js>(
         // tree, so the bound comes from the markup: each start tag puts at most one element on the parser's
         // stack, and a `<td>` also its implied tbody and tr, but only under a `<table>` tag of its own, so
         // `<table><td>` (2 tags, 4 levels) is the worst and 2 levels a tag bounds it (1.5 did not,
-        // sethtml_depth). +2: a table context's first cell, and the leaf (text, a void tag) at the bottom.
+        // sethtml_depth; 1.5 let a parent thousands deep plus a full 16 KiB string overshoot MAX_TREE_DEPTH).
+        // +2: a table context's first cell, and the leaf (text, a void tag) at the bottom.
         // A string of over ~4.1k tags is refused at any depth; real markup with end tags is under half that.
         let opens = s
             .as_bytes()
             .windows(2)
             .filter(|w| w[0] == b'<' && w[1].is_ascii_alphabetic())
             .count();
-        if depth_of(d, id) + 2 * opens + 2 > MAX_TREE_DEPTH {
+        // saturating arithmetic keeps a parent thousands deep from overflowing the count, and the +2 covers
+        // a table context's first cell and the leaf (text, a void tag) at the bottom.
+        if depth_of(d, id)
+            .saturating_add(opens.saturating_mul(2))
+            .saturating_add(2)
+            > MAX_TREE_DEPTH
+        {
             return throw_range(&c, "the tree would nest too deeply");
         }
         d.mutate().set_inner_html(id, &s);

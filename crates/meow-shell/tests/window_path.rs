@@ -623,3 +623,79 @@ fn a_saved_session_reopens_its_tabs_after_the_window_exists() {
         run.stderr
     );
 }
+
+/// c9941cf follow-up: a saved tab whose fetch fails keeps its URL in the session. An offline launch
+/// used to drop it from `restoring.urls` before deciding it had failed, so the next save erased it.
+#[test]
+fn a_saved_tab_that_fails_to_load_keeps_its_url_in_the_session() {
+    let Some(mut compositor) = start_compositor() else {
+        note(SKIP_LINE);
+        return;
+    };
+
+    // One page that loads, so a tab opens and the session is saved after the restore.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let good = format!("http://{}/good", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        use std::io::Read as _;
+        for stream in listener.incoming() {
+            let Ok(mut socket) = stream else { continue };
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request);
+            let body = "<!doctype html><title>good</title>";
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes());
+            let _ = socket.write_all(body.as_bytes());
+            let _ = socket.flush();
+        }
+    });
+    // A port nobody listens on: this tab's fetch fails while the other one succeeds.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let dead = format!("http://{}/dead", closed.local_addr().unwrap());
+    drop(closed);
+
+    let dir = runtime_dir("offline-restore");
+    let _cleanup = DirGuard(dir.clone());
+    let data = dir.join("data");
+    std::fs::create_dir_all(data.join("meowrust")).expect("the data home");
+    std::fs::write(data.join("meowrust/session"), format!("{dead}\n{good}\n"))
+        .expect("the session file");
+    let state = dir.join("state");
+    std::fs::create_dir_all(&state).expect("the state home");
+
+    let run = run_shell(
+        &["--frames", "5"],
+        &[
+            ("XDG_RUNTIME_DIR", compositor.runtime_dir_str()),
+            ("WAYLAND_DISPLAY", compositor.socket_name.as_str()),
+            ("XDG_DATA_HOME", data.to_str().expect("UTF-8 data home")),
+            ("XDG_STATE_HOME", state.to_str().expect("UTF-8 state home")),
+        ],
+        RUN_DEADLINE,
+        &dir,
+    );
+    assert!(compositor.alive(), "weston died during the run");
+    assert!(
+        !run.timed_out(),
+        "meow-shell did not exit; stderr: {}",
+        run.stderr
+    );
+    if run.stderr.contains("no usable wgpu adapter") {
+        note("SKIP: no usable wgpu adapter, offline restore proof not run");
+        return;
+    }
+    assert_eq!(run.exit_code(), 0, "stderr: {}", run.stderr);
+
+    let saved = std::fs::read_to_string(data.join("meowrust/session")).expect("the saved session");
+    assert!(
+        saved.lines().any(|line| line == dead),
+        "the failed tab was erased from the session: {saved}"
+    );
+    assert!(
+        saved.lines().any(|line| line == good),
+        "the tab that loaded was erased from the session: {saved}"
+    );
+}

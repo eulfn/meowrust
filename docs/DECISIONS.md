@@ -3127,6 +3127,22 @@ Date: 2026-12-11.
 - Not done: `store::data_home` (history, session, crash reports) still falls back to the current directory without
   `HOME`; that is the same pattern in another module, left for its own task.
 
+## D132: three c9941cf follow-ups — an upper bound on implied levels, a `__proto__` key, and failed restores
+
+Review `20261211T022759Z-staging-c9941cf`, after-promotion items. Tests were written against staging first and
+failed there; each fix makes its test pass.
+
+- **P2-1 residual.** `setHtml` counted 1.5 levels per opening tag. `<table><td>` is two tags but four levels in
+  Blitz's parse, so a parent a few thousand deep plus a 16 KiB string could build past `MAX_TREE_DEPTH` once.
+  Count two levels per tag — an upper bound, and the smaller change; the alternative (measure the parsed subtree
+  and drop it) would add a second depth walk to every `innerHTML`.
+- **P2-15.** `localStorage`'s snapshot was a plain `{}`, so a key named `__proto__` changed the snapshot's
+  prototype and was silently lost on the next save. Use `Object.create(null)`.
+- **Offline restore.** `poll_restore` removed a saved URL from `restoring.urls` before it knew whether the fetch
+  had landed. Keep it until a tab actually opens, so an offline launch does not erase its saved tabs on the next
+  save. The other after-promotion items were either already on staging or not crash/security/data-loss (see the
+  report).
+
 ## D122: the depth guard measures only after a native changes the tree (P2-8)
 
 - **Why.** The pass-2 review's P2-8: `refuse_if_too_deep` walked every node after an event or tick that ran no
