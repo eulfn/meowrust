@@ -14,6 +14,7 @@ pub mod page;
 pub mod scheme;
 pub mod screenshot;
 pub mod session;
+pub mod settings;
 pub mod store;
 
 use blitz_dom::DocumentConfig;

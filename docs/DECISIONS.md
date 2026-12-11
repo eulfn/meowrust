@@ -2754,3 +2754,24 @@ after `li`, `dt`/`dd` after either, `option`/`optgroup` after `option`, `optgrou
 `li`/`dt`/`dd`. Each is the top of the stack, so a pop, never a walk, and each is a close the parser performs, so the
 scan stays an upper bound. Not modelled: a `p` closed through other open elements (`<p><b><p>` stays 3).
 Date: 2026-12-11.
+
+## D99: a settings file: search engine, home page, zoom and colour scheme
+
+Why: all four were fixed in the code (DuckDuckGo's HTML page, no home page, 100% zoom, the desktop's scheme).
+
+How: `crates/meow-shell/src/settings.rs` reads `$XDG_CONFIG_HOME/meowrust/settings` (else `~/.config/meowrust/settings`)
+once, right after the arguments parse. `key = value` per line, `#` comment lines, no dependency (the parser is 30
+lines; TOML would be a dependency for four keys). Keys: `search` (an http(s) URL, the query is appended as `q`, set
+once through `meow_nav::set_search_url`), `home` (an http(s) URL, Alt+Home's target when the window opened without a
+target: `Navigator::set_home`, which never overrides a start target the user gave), `zoom` (0.25 to 5.0:
+`Tabs::set_base_zoom`, the zoom new tabs open at and Ctrl+0 returns to) and `scheme` (`light`, `dark` or `auto`;
+`auto` or unset keeps `scheme::detect`, Ctrl+Shift+D still toggles at run time). A missing file is the defaults
+silently; a bad line or value prints `meow-shell: settings: line N: ...` and that key keeps its default; the
+rest of the file is still read.
+
+Not done: `home` does not change what a bare launch shows (the start page and the restored tabs keep that), and the
+search override is a process-wide `OnceLock` (marked `shortcut:` in meow-nav) because `search_url` is a free function
+called from several entry paths. There is no settings page and no write path; the file is edited by hand. Not compiled
+or run when written (no cargo on that machine): the parser is covered by three unit tests in `settings.rs`; the
+wiring in `main.rs` is not covered window-free.
+Date: 2026-12-11.

@@ -116,6 +116,11 @@ fn run() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+    // D99: the settings file is read once, before anything parses an address.
+    let settings = meow_shell::settings::load();
+    if let Some(url) = settings.search.clone() {
+        meow_nav::set_search_url(url);
+    }
 
     // With no target the start page is generated in process — `meow://start` is never fetched — and
     // nothing is fetched before the window exists (batch-6 T3). A target the user gave still goes
@@ -178,6 +183,9 @@ fn run() -> ExitCode {
     if target != START_URL {
         navigator.start(&target);
     }
+    if let Some(url) = settings.home.clone() {
+        navigator.set_home(url);
+    }
     let first_url = navigator
         .current()
         .map_or_else(|| target.clone(), ToString::to_string);
@@ -236,8 +244,15 @@ fn run() -> ExitCode {
     let first_refresh = page_refresh(&doc, &target)
         .filter(|r| r.url.as_str() != target)
         .map(|r| (std::time::Instant::now() + r.delay, r.url));
-    let tabs: Tabs<Box<dyn Document>> = Tabs::new(navigator, label);
-    let scheme = scheme::detect();
+    let mut tabs: Tabs<Box<dyn Document>> = Tabs::new(navigator, label);
+    if let Some(zoom) = settings.zoom {
+        tabs.set_base_zoom(zoom);
+    }
+    let scheme = match settings.dark {
+        Some(true) => ColorScheme::Dark,
+        Some(false) => ColorScheme::Light,
+        None => scheme::detect(),
+    };
     // D90: a page's `matchMedia('(prefers-color-scheme: …)')` answers from the scheme the window
     // renders with, so the two cannot disagree.
     meow_js::set_prefers_dark(scheme == ColorScheme::Dark);
