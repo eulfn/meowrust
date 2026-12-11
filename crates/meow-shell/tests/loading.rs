@@ -227,3 +227,11 @@ fn the_loading_title_is_one_sanitised_line() {
     assert!(!loading::title("http://a/\n evil").contains('\n'));
     assert!(loading::title(&"http://a/".repeat(40)).chars().count() <= "Loading ".len() + 64 + 2);
 }
+
+#[test]
+fn the_loading_title_escapes_bidi_controls() {
+    // Full review, meow-js low 5: a right-to-left override in the address would reorder the title.
+    let title = loading::title("http://a/\u{202e}fdp.exe");
+    assert!(!title.contains('\u{202e}'), "{title:?}");
+    assert!(title.contains("\\u{202e}"), "{title:?}");
+}
