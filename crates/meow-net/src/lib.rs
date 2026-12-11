@@ -116,7 +116,16 @@ pub(crate) fn refused(url: &str, why: String) -> NetError {
 
 /// The shared agent. Built once so later fetches skip TLS setup.
 fn agent() -> &'static ureq::Agent {
-    AGENT.get_or_init(|| build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT, true))
+    AGENT.get_or_init(|| {
+        let (connect, total) = shared_timeouts();
+        build_agent(connect, total, true)
+    })
+}
+
+/// The `(connect, total)` timeouts the shared agent is built with, so a test can hold the policy
+/// numbers themselves and not only a fetch that was given shorter ones.
+fn shared_timeouts() -> (Duration, Duration) {
+    (CONNECT_TIMEOUT, TOTAL_TIMEOUT)
 }
 
 /// The agent for a request made on behalf of the document at `doc_url`: the shared one (with the cookie
@@ -1239,6 +1248,16 @@ mod tests {
     use std::thread;
 
     use super::*;
+
+    /// The fetch policy: ten seconds to connect, thirty end to end, and a total that cannot be
+    /// shorter than the connect (T13: nothing asserted the defaults before).
+    #[test]
+    fn the_shared_agent_is_built_with_the_policy_timeouts() {
+        let (connect, total) = shared_timeouts();
+        assert_eq!(connect, Duration::from_secs(10));
+        assert_eq!(total, Duration::from_secs(30));
+        assert!(total >= connect);
+    }
 
     /// An agent that reaches its targets through `proxy`, so a test can name a host that only the
     /// proxy knows (`evil.co.uk`) without editing DNS or the process environment (S3).
