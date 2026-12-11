@@ -168,6 +168,32 @@ fn take_last_for_drops_an_earlier_request_from_the_same_document() {
 }
 
 #[test]
+fn a_navigation_request_over_two_mibibytes_is_dropped() {
+    // F4: a page that sets `location.href` to a fresh huge URL each time it loads (a 1 MiB `#fragment` plus
+    // a counter never reaches the server) queued one such request per navigation. Chrome's 2 MiB limit is
+    // applied where a script's navigation becomes a request, before anything is queued or woken.
+    let (_, links, wakes) = page();
+    let huge: Url = format!("https://a.test/#{}", "y".repeat(3 << 20))
+        .parse()
+        .expect("a 3 MiB URL");
+    assert!(huge.as_str().len() > 2 * 1024 * 1024);
+    links.navigate_to(NavigationOptions::new(huge, None, 1));
+    assert!(links.take().is_empty(), "a URL over 2 MiB is not queued");
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        0,
+        "a dropped request does not wake the event loop"
+    );
+
+    // A long but legal address still queues: the cap is a length, not a refusal of long URLs.
+    let ok: Url = "https://a.test/ok".parse().unwrap();
+    links.navigate_to(NavigationOptions::new(ok.clone(), None, 1));
+    let queued = links.take();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].url, ok);
+}
+
+#[test]
 fn a_clicked_link_ends_in_a_page_or_an_error_page() {
     let (mut doc, links, _) = page();
     let mut nav = Navigator::new(std::env::current_dir().unwrap());

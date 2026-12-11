@@ -269,6 +269,30 @@ fn net_error_mapping() {
 }
 
 #[test]
+fn the_back_forward_list_keeps_the_last_hundred_entries() {
+    // F4: a page that sets `location.href` to a fresh URL each time it loads grew one tab's back/forward
+    // list without bound. The list keeps the last hundred: the oldest is dropped, and Back still walks the
+    // entries that are left, down to the oldest kept one.
+    let mut h = History::new();
+    for i in 0..150 {
+        h.push(u(&format!("https://a.test/{i}")));
+    }
+    assert_eq!(h.current().unwrap().as_str(), "https://a.test/149");
+    let mut steps = 0;
+    while h.back().is_some() {
+        steps += 1;
+        assert!(steps < 200, "the list did not end");
+    }
+    assert_eq!(steps, 99, "a hundred entries is ninety-nine steps back");
+    assert_eq!(
+        h.current().unwrap().as_str(),
+        "https://a.test/50",
+        "the oldest kept entry is the hundredth from the end"
+    );
+    assert!(h.back().is_none(), "and there is nothing before it");
+}
+
+#[test]
 fn pushing_the_current_url_replaces_instead_of_duplicating() {
     let mut h = History::new();
     h.push(u("http://a/"));
