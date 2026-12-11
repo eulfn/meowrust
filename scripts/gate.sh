@@ -160,6 +160,12 @@ if [[ ${#CARGO_ARGS[@]} -eq 1 && ${CARGO_ARGS[0]} == --workspace && -d "$ROOT/cr
   }
 fi
 
+# Doc drift: every test file docs/MILESTONES.md and docs/ALPHA.md name must exist. It needs no cargo, and a tree
+# without those docs (the workflow selftest's throwaway crates) has nothing to check.
+if [ -f "$ROOT/docs/MILESTONES.md" ] || [ -f "$ROOT/docs/ALPHA.md" ]; then
+  bash "$SCRIPT_DIR/check_doc_tests.sh" "$ROOT"
+fi
+
 perf=skipped
 if [ "$PERF" = 1 ]; then
   # No load guard: peak_kib is the only judged metric (R10) and it holds within +/-2% under load, so

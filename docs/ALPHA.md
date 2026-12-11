@@ -1,6 +1,6 @@
 # Alpha: what it means, where it stands, what is left
 
-Checked against `origin/staging` at `b5498b9` (2026-12-11). Every status below names a file or a test that
+Checked against `origin/staging` at `fef01ea` (2026-12-11). Every status below names a file or a test that
 exists in this tree; this refresh walked every `crates/*/tests/*.rs` and checked each named test function
 against its file rather than trusting the previous text. Where a claim had no test, it says so.
 
@@ -26,9 +26,9 @@ before it counts." docs/MILESTONES.md maps each item to a milestone (M2-M7); M8 
 | M0 pilot | gate, `meow dump` title, `bench/baseline.json`, offline `cargo test` | done; `crates/meow-cli/tests/dump.rs`, `crates/meow-cli/tests/bench_pages.rs`, `scripts/gate.sh` still prints `GATE ok` |
 | M1 research | stack decision, versions, R23-R25 | done: `docs/DECISIONS.md`, `docs/findings/` (F001-F014) |
 | M2 real window | `scripts/headless_window.sh` exit 0 on a GPU adapter; one wgpu | proven on Intel Iris Xe during this refresh, and `crates/meow-shell/tests/window_path.rs` is the cargo form; `crates/meow-shell/tests/failure_paths.rs` covers no compositor and no adapter |
-| M3 navigation | `--test history`, `--test subresources` | history logic is `crates/meow-nav/tests/history.rs`, the shell side is `crates/meow-shell/tests/navigation.rs`; `crates/meow-shell/tests/subresources.rs` exists. MILESTONES.md still names `meow-shell --test history`, which does not exist (doc drift, not code) |
+| M3 navigation | `meow-nav --test history`, `meow-shell --test navigation`, `--test subresources` | `crates/meow-nav/tests/history.rs`, `crates/meow-shell/tests/navigation.rs`, `crates/meow-shell/tests/subresources.rs` |
 | M4 interaction | `--test interaction` | `crates/meow-shell/tests/interaction.rs` |
-| M5 tabs and forms | `--test tabs_forms`, `--test forms_post` | `crates/meow-shell/tests/tabs_forms.rs` and `crates/meow-shell/tests/post_forms.rs` (the second is MILESTONES.md's `forms_post`, renamed; doc drift) |
+| M5 tabs and forms | `--test tabs_forms`, `--test post_forms` | `crates/meow-shell/tests/tabs_forms.rs` and `crates/meow-shell/tests/post_forms.rs` |
 | M6 JavaScript | `cargo test -p meow-js` | `crates/meow-js/tests/`: `dom.rs`, `events.rs`, `fetch.rs`, `localstorage.rs`, `budgets.rs`, `storage_disk.rs`, `storage_hardening.rs`, `script_fetch.rs`, `compat_globals.rs`, `compat_interfaces.rs`, `url_and_media.rs` |
 | M7 robustness | `--test bad_pages`, offline workspace tests, `CONFORMANCE ok` line | `crates/meow-shell/tests/bad_pages.rs`, `crates/meow-corpus/tests/`, `crates/meow-conformance/tests/conformance.rs`; the conformance step prints `SKIP` when `ref/wpt` is absent (KNOWN_ISSUES.md) |
 | M8 performance | `--perf`, staged numbers in PROGRESS | `scripts/bench.sh`, `docs/findings/010-m8-first-measurement.md`, D26/D43; `docs/findings/014-load-speed.md` is the 2026-12-11 pass (script fetching) |
@@ -62,10 +62,10 @@ Human steps: M2's is recorded in docs/PROGRESS.md. The human steps MILESTONES.md
 | mixed-content refusals | `crates/meow-net/tests/mixed_content.rs`, `crates/meow-shell/tests/mixed_content.rs` | a form POST from https to http is refused, stricter than browsers |
 | error and status pages | `crates/meow-nav/tests/error_page.rs`, `crates/meow-shell/tests/http_error_body.rs`, `crates/meow-shell/tests/status_title.rs` | — |
 | page titles, meta refresh | `crates/meow-nav/tests/page_meta.rs` | — |
-| find in page (Ctrl+F) | — **no proof**: `crates/meow-shell/src/find.rs` and `crates/meow-shell/src/main.rs`'s Ctrl+F have no test file | the search is case-insensitive text matching only; nothing proves the highlight or the scroll-to-match |
+| find in page (Ctrl+F) | `crates/meow-shell/tests/find_cap.rs` (the match cap and its count, P2-10) and the unit tests in `crates/meow-shell/src/find.rs` (document order, repeated matches, offsets, next-below-and-wrap) | case-insensitive text matching only; the Ctrl+F key, the highlight and the scroll in a real window are untested |
 | dark mode | `crates/meow-shell/tests/dark_mode.rs` (portal/`GTK_THEME`, built-in pages, Ctrl+Shift+D) | the `gdbus` portal read has no timeout (D67's "not covered"), so a portal that accepts the connection and never answers delays startup |
 | screenshots (Ctrl+Shift+S) | `crates/meow-shell/tests/screenshot.rs` (UTC name, `Pictures` of the home it was given) | a real key press is untested; the headless path has no trigger |
-| text selection, Tab focus order | `crates/meow-shell/tests/selection.rs`, `crates/meow-shell/tests/tab_focus.rs` | — |
+| text selection, Tab focus order, text editing | `crates/meow-shell/tests/selection.rs`, `crates/meow-shell/tests/tab_focus.rs` (document order, Shift+Tab, Enter on a focused link), `crates/meow-shell/tests/text_editing.rs` (caret keys, Ctrl+A/X, and Tab leaving a `<textarea>`, D123) | the clipboard side of Ctrl+C/X/V needs a window (KNOWN_ISSUES.md) |
 | exit path (requests in flight) | `crates/meow-shell/tests/exit_wait.rs` (nothing in flight exits at once; a live request is reported, not waited past 2 s) | — |
 | storage (localStorage, per origin) | `crates/meow-js/tests/localstorage.rs`, `crates/meow-js/tests/storage_disk.rs`, `crates/meow-js/tests/storage_hardening.rs` | `file:` and `data:` share one `null` store (KNOWN_ISSUES.md) |
 | the CLI (`meow dump`) | `crates/meow-cli/tests/dump.rs`, `crates/meow-cli/tests/encoding.rs`, `crates/meow-cli/tests/url.rs`, `crates/meow-cli/tests/bench_pages.rs` | — |
@@ -82,25 +82,27 @@ Tab order under focus, wheel scrolling, the swap between tabs — is logic-teste
 
 Ordered by how often an ordinary website runs into it. Each names the file or issue that records it.
 
-1. **Images other than PNG — fixed (D122).** `<img>` used to be described as PNG-only
+1. **Images other than PNG — fixed (D124).** `<img>` used to be described as PNG-only
    (`crates/meow-shell/Cargo.toml`, KNOWN_ISSUES.md); the shell now names `png`, `jpeg`, `gif` and `webp`
    explicitly and a 2x2 fixture of each lays out at its natural size.
 2. **A page's own scripts are the slowest thing on big sites.** Fetching them six at a time halved `bbc.com`'s
    script phase (12.1 s → 6.4 s, `docs/findings/014-load-speed.md`), but its remaining seconds are execution
    under the 5 s page budget — a page with a heavy bundle still shows nothing for seconds.
-3. **Navigation blocks the window.** A slow server freezes the UI for up to the 30 s fetch timeout
-   (KNOWN_ISSUES.md); there is no loading state and no cancel.
+3. **Navigation blocks the window — fixed (D94).** A navigation fetches on a worker, the title shows a loading
+   state and Esc stops it (`crates/meow-shell/tests/loading.rs`).
 4. **One `innerHTML` (or `setText`) call can run for minutes** past the JS budget (KNOWN_ISSUES.md, J2).
 5. **The address bar is not a field.** Ctrl+L and the window title, with one completion and no dropdown
    (KNOWN_ISSUES.md, D20/D87); no paste, no caret, no click-to-focus.
 6. **No tab strip**, no drawn controls of any kind: the window shows the page and the title bar, nothing else.
 7. **`target=_blank` opens in place** (KNOWN_ISSUES.md), and a wheel scroll is whatever blitz-shell does.
 8. **Forms need http(s)** and are missing the smaller rules listed under item 7 above; `file://` forms do nothing.
-9. **A script-built deep DOM is not capped** (KNOWN_ISSUES.md): markup is measured and refused, a DOM a script
-   grows is not.
-10. **No find-in-page proof** and no visible effect of Ctrl+F in a headless test (see the table above).
-11. **The conformance suite needs a gitignored clone** (`ref/wpt`); without it the gate prints `SKIP` and the
-    parser has no regression guard beyond the corpus.
+9. **A script-built deep DOM — fixed (D102, D107).** The tree is measured again after scripts, timers and events,
+   and the DOM natives refuse a change past the limit (`crates/meow-shell/tests/script_depth.rs`,
+   `crates/meow-js/tests/tree_depth.rs`).
+10. **Find in page is logic-tested only** (`crates/meow-shell/tests/find_cap.rs`): no headless test sees Ctrl+F's
+    highlight or scroll (see the table above).
+11. **The conformance suite needs a gitignored clone** (`ref/wpt`); without it the gate fails (D119) unless
+    `MEOW_ALLOW_SKIP=1`, and a worktree uses its main checkout's `ref/`.
 12. **Font matching costs one `FcFontMatch` per shaped block** on first load: `medium.html`'s first resolve
     was 513 ms, 97.4 % of it Parley text construction (`docs/findings/009-first-load.md`, KNOWN_ISSUES.md).
 
@@ -111,9 +113,9 @@ single-user tarball (docs/INSTALL.md). What a tag would need:
 
 1. Re-run the window proof and the human steps for M3-M6 (type, click, scroll, tabs, form, a script changing the
    page) and record them in docs/PROGRESS.md; today only M2's is there.
-2. Fix the stale doc references: the M3/M5 test names in docs/MILESTONES.md still name `--test history` and
-   `--test forms_post`, neither of which exists (the second was renamed `post_forms`). docs/KNOWN_ISSUES.md's
-   JavaScript line said "no `fetch`/XHR" and was corrected to XHR in this refresh.
+2. Keep the doc references true: `scripts/check_doc_tests.sh` (run by the gate) fails when docs/MILESTONES.md or
+   this file names a test file that does not exist; the M3/M5 names were corrected to `meow-nav --test history`,
+   `meow-shell --test navigation` and `--test post_forms`.
 3. Decide whether `scripts/gate.sh --perf` has to pass on the tagged tree (M8's exit criterion), and re-record
    `bench/baseline.json` if the parser or loader changed since it was taken.
 4. Vendor or document `ref/wpt` so the conformance step stops printing `SKIP`.
