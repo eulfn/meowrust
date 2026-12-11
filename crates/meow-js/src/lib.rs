@@ -444,10 +444,7 @@ impl Js {
             let o = Object::new(ctx.clone())?;
             o.set("type", ty)?;
             o.set("bubbles", bubbles)?;
-            o.set(
-                "chain",
-                chain.iter().map(|&i| fid(i)).collect::<Vec<_>>(),
-            )?;
+            o.set("chain", chain.iter().map(|&i| fid(i)).collect::<Vec<_>>())?;
             for (k, v) in init {
                 match v {
                     Val::Num(x) => o.set(*k, *x)?,
