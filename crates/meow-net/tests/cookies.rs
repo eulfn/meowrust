@@ -13,7 +13,13 @@ type Seen = Arc<Mutex<Vec<String>>>;
 
 /// Serves every request with `respond(path)` (full raw HTTP response) and records each request head.
 fn serve(respond: impl Fn(&str) -> String + Send + 'static) -> (String, Seen) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    serve_on("127.0.0.1", respond)
+}
+
+/// [`serve`] on another loopback address. The jar is process-wide and the cookie cap is per site, so a test
+/// that floods the jar uses a host of its own (`127.0.0.2`) and leaves the other tests' cookies alone.
+fn serve_on(ip: &str, respond: impl Fn(&str) -> String + Send + 'static) -> (String, Seen) {
+    let listener = TcpListener::bind((ip, 0)).unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let seen: Seen = Arc::default();
     let log = seen.clone();
@@ -177,4 +183,70 @@ fn a_third_party_response_cannot_set_a_cookie() {
     subresource("http://localhost:1/page", &format!("{base}/track"));
     meow_net::fetch(&format!("{base}/later")).unwrap();
     assert!(!sent(&seen, "/later", "sid_track=1"));
+}
+
+/// `count` `Set-Cookie` headers, `capheavy<first>` through `capheavy<first + count - 1>`, values `v<n>`,
+/// each scoped to `/` so a later request under any path carries them.
+fn cap_heavy(first: usize, count: usize) -> String {
+    (first..first + count)
+        .map(|n| format!("Set-Cookie: capheavy{n}=v{n}; Path=/\r\n"))
+        .collect()
+}
+
+/// `count` small `Set-Cookie` headers, `capsmall<n>=v<n>`, scoped to `/`.
+fn cap_small(count: usize) -> String {
+    (1..=count)
+        .map(|n| format!("Set-Cookie: capsmall{n}=v{n}; Path=/\r\n"))
+        .collect()
+}
+
+#[test]
+fn a_jar_past_its_cap_keeps_the_newest_cookies_and_drops_the_oldest() {
+    let (base, seen) = serve_on("127.0.0.2", |path| match path {
+        "/cap/bulk/1" => ok(&cap_heavy(1, 100)),
+        "/cap/bulk/2" => ok(&cap_heavy(101, 100)),
+        "/cap/bulk/3" => ok(&cap_heavy(201, 100)),
+        _ => ok(""),
+    });
+    for n in 1..=3 {
+        meow_net::fetch(&format!("{base}/cap/bulk/{n}")).unwrap();
+    }
+    meow_net::fetch(&format!("{base}/cap/me")).unwrap();
+    let mine: Vec<String> = cookies_sent(&seen, "/cap/me")
+        .into_iter()
+        .filter(|c| c.starts_with("capheavy"))
+        .collect();
+    let bytes: usize = mine.iter().map(String::len).sum();
+    assert!(mine.len() <= 180, "the jar kept {} cookies", mine.len());
+    assert!(bytes <= 64 * 1024, "the jar holds {bytes} bytes of cookies");
+    assert!(
+        mine.iter().any(|c| c == "capheavy300=v300"),
+        "the newest cookie was dropped"
+    );
+    assert!(
+        !mine.iter().any(|c| c == "capheavy1=v1"),
+        "the oldest cookie is still in the jar"
+    );
+}
+
+#[test]
+fn a_cookie_bigger_than_the_whole_budget_is_dropped_alone() {
+    // Under ureq's own 64 KiB response-header cap, so the response is served and the cookie reaches the
+    // jar; over the jar's byte budget, which is what this test is about.
+    let big = "x".repeat(40 * 1024);
+    let (base, seen) = serve_on("127.0.0.3", move |path| match path {
+        "/capbig/set" => ok(&format!("{}Set-Cookie: capbig={big}\r\n", cap_small(3))),
+        _ => ok(""),
+    });
+    meow_net::fetch(&format!("{base}/capbig/set")).unwrap();
+    meow_net::fetch(&format!("{base}/capbig/me")).unwrap();
+    let mine = cookies_sent(&seen, "/capbig/me");
+    assert!(
+        !mine.iter().any(|c| c.starts_with("capbig=")),
+        "a cookie over the whole budget is still in the jar"
+    );
+    assert!(
+        mine.iter().any(|c| c == "capsmall1=v1") && mine.iter().any(|c| c == "capsmall2=v2"),
+        "the small cookies were dropped with the oversized one"
+    );
 }

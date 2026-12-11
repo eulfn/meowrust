@@ -5,6 +5,7 @@ mod cache;
 mod encoding;
 mod error;
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -16,6 +17,25 @@ mod site;
 pub use error::NetError;
 pub use inflight::{inflight, wait_until_quiet};
 pub use provider::{MeowNetProvider, oversized_image};
+
+/// How many cookies one site (one host) may leave in the jar, and how many bytes of names and values
+/// they may add up to. The count is the smallest of Chrome's per-domain limits (180) and the byte budget
+/// is half of ureq's own 64 KiB response-header cap — so a single `Set-Cookie` line can be wider than the
+/// whole budget and the "one cookie over the budget" rule below is reachable — while still far more than a
+/// real site sets. The point is that a server which answers with thousands of `Set-Cookie` headers cannot
+/// grow this process without bound (S4).
+const MAX_COOKIES: usize = 180;
+const MAX_COOKIE_BYTES: usize = 32 << 10;
+
+/// A cookie's identity in the jar, plus the site (host) that set it: name, domain and path exactly as
+/// [`cap_key`] gives them.
+type CookieKey = (String, String, String, String);
+
+/// The order the shared agent's jar accepted cookies in, and the same for the agent that serves an
+/// accepted host (D81). Both jars outlive a request, so a cap applied per response needs to know which
+/// cookie went in first; each entry is dropped by the trim that removes its cookie.
+static SHARED_COOKIE_ORDER: Mutex<VecDeque<CookieKey>> = Mutex::new(VecDeque::new());
+static ACCEPTED_COOKIE_ORDER: Mutex<VecDeque<CookieKey>> = Mutex::new(VecDeque::new());
 
 /// How long a fetch may spend establishing a connection. This is fetch policy, not a tunable.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -709,6 +729,30 @@ fn cookie_key(set_cookie: &str, url: &str) -> Option<(String, String, String)> {
     Some((parsed.name().to_owned(), domain, path))
 }
 
+/// The strings cookie_store files a cookie under — name, domain, path — for a cookie the cap may have to
+/// remove. Unlike [`cookie_key`] this keeps a host-only cookie (no `Domain` attribute) too: its domain is
+/// the request's own host, which is what the jar files it under, so a host-only cookie — the common case —
+/// can be found again by `jar.remove`.
+fn cap_key(set_cookie: &str, url: &str) -> Option<(String, String, String)> {
+    let parsed = cookie::Cookie::parse(set_cookie).ok()?;
+    let domain = match parsed.domain() {
+        Some(domain) => domain.trim_start_matches('.').to_ascii_lowercase(),
+        None => ureq::http::Uri::try_from(url)
+            .ok()?
+            .host()?
+            .to_ascii_lowercase(),
+    };
+    if domain.is_empty() {
+        return None;
+    }
+    let path = parsed
+        .path()
+        .filter(|path| path.starts_with('/'))
+        .map(str::to_owned)
+        .unwrap_or_else(|| default_path(url));
+    Some((parsed.name().to_owned(), domain, path))
+}
+
 /// RFC 6265 5.1.4's default path when `Set-Cookie` has no `Path` attribute.
 fn default_path(url: &str) -> String {
     let path = ureq::http::Uri::try_from(url)
@@ -736,6 +780,89 @@ fn drop_public_suffix_cookies(agent: &ureq::Agent, headers: &ureq::http::HeaderM
             continue;
         };
         if is_public_suffix(&domain) {
+            jar.remove(&domain, &path, &name);
+        }
+    }
+}
+
+/// ureq copies every `Set-Cookie` into the agent's jar inside `call()`, before `send` sees the
+/// response, and its jar has no size limit: a site that answers with thousands of cookies grows this
+/// process without bound (S4). Keep what one site (one host) may leave in the jar inside
+/// [`MAX_COOKIES`] and [`MAX_COOKIE_BYTES`], dropping the oldest accepted cookies first as a browser
+/// does — except a cookie that is itself over the whole byte budget, which can never fit and is
+/// dropped on its own rather than emptying the jar around it. Other hosts' cookies are left alone:
+/// the cap is per site, and the shared agent's jar holds many sites. The response itself is never
+/// failed for this.
+fn cap_cookies(
+    agent: &ureq::Agent,
+    headers: &ureq::http::HeaderMap,
+    url: &str,
+    order: Option<&'static Mutex<VecDeque<CookieKey>>>,
+) {
+    // The two shared agents keep their jars across requests, so their acceptance order lives beside them
+    // (ureq's jar exposes no creation time and iterates in hash order, so the order has to be remembered
+    // here). A fresh agent's jar dies with that one response, so this response's own header order is the
+    // whole story. Shortcut: `Max-Age`/`Expires` stay ureq's business; nothing here schedules a removal.
+    let mut fresh = VecDeque::new();
+    let mut held;
+    let order: &mut VecDeque<CookieKey> = match order {
+        Some(shared) => {
+            held = shared.lock().unwrap();
+            &mut held
+        }
+        None => &mut fresh,
+    };
+    let Some(site) = host_of(url) else {
+        return;
+    };
+    for value in headers
+        .get_all(ureq::http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+    {
+        let Some((name, domain, path)) = cap_key(value, url) else {
+            continue;
+        };
+        let key = (site.clone(), name, domain, path);
+        // A later `Set-Cookie` for the same name is the newer one.
+        order.retain(|seen| seen != &key);
+        order.push_back(key);
+    }
+    let mut jar = agent.cookie_jar_lock();
+    // Forget what this site's jar no longer holds — expired, deleted, dropped as a public suffix — so the
+    // list stays the size of the site's real cookies.
+    order.retain(|(host, name, domain, path)| {
+        host != &site || jar.get(domain, path, name).is_some()
+    });
+    loop {
+        let mut count = 0usize;
+        let mut bytes = 0usize;
+        let mut oversized = None;
+        let mut oldest = None;
+        for (at, (host, name, domain, path)) in order.iter().enumerate() {
+            if host != &site {
+                continue;
+            }
+            let Some(cookie) = jar.get(domain, path, name) else {
+                continue;
+            };
+            let size = cookie.name().len() + cookie.value().len();
+            count += 1;
+            bytes += size;
+            if size > MAX_COOKIE_BYTES && oversized.is_none() {
+                oversized = Some(at);
+            }
+            if oldest.is_none() {
+                oldest = Some(at);
+            }
+        }
+        if count <= MAX_COOKIES && bytes <= MAX_COOKIE_BYTES {
+            return;
+        }
+        let Some(at) = oversized.or(oldest) else {
+            return;
+        };
+        if let Some((_, name, domain, path)) = order.remove(at) {
             jar.remove(&domain, &path, &name);
         }
     }
@@ -851,8 +978,16 @@ fn send_once(
         let resp = request(&hop, &current, &shape, accept, validators.as_ref())
             .map_err(|err| transport_error(&current, err))?;
         // ureq stored this hop's Set-Cookie in its jar inside `call()`; drop a public-suffix one now,
-        // before this hop's redirect — or the next request — can send it (S3/B1).
+        // before this hop's redirect — or the next request — can send it (S3/B1), and keep the jar
+        // inside its caps (S4). The two agents whose jars outlive a request remember their own
+        // acceptance order; a fresh agent's jar dies with this response.
         drop_public_suffix_cookies(&hop, resp.headers(), &current);
+        let order = match route.jar {
+            Jar::TopLevel if accepted_host(&current) => Some(&ACCEPTED_COOKIE_ORDER),
+            Jar::TopLevel => Some(&SHARED_COOKIE_ORDER),
+            _ => None,
+        };
+        cap_cookies(&hop, resp.headers(), &current, order);
         let Some(location) = redirect_target(&resp) else {
             break resp;
         };
