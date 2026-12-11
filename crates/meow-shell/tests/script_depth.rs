@@ -39,3 +39,25 @@ fn the_scripts_limit_is_the_markups_limit() {
     // meow-js cannot name `depth::MAX_DEPTH` (it sits below meow-shell), so it repeats the number.
     assert_eq!(meow_js::MAX_TREE_DEPTH, MAX_DEPTH + IMPLIED);
 }
+
+#[test]
+fn the_refusal_a_timer_causes_keeps_the_pages_base_and_viewport() {
+    // P2-12: the swap used a default config and viewport, so the refusal page lost the page's base URL and the
+    // window's zoom and size until the next navigation.
+    let html = format!("<body><script>setTimeout(function () {{ {DEEP} }}, 0);</script>");
+    let mut page = meow_shell::build_page(&html, "http://example.com/dir/inline.html", None);
+    {
+        let mut viewport = page.viewport_mut();
+        viewport.window_size = (800, 600);
+        viewport.zoom = 1.5;
+    }
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(page.tick(Instant::now()), "the timer ran");
+    assert!(
+        page.query_selector("#reason").unwrap().is_some(),
+        "the refusal page is showing"
+    );
+    assert_eq!(page.viewport().window_size, (800, 600));
+    assert_eq!(page.viewport().zoom, 1.5);
+    assert_eq!(page.url().join("/x").unwrap().as_str(), "http://example.com/x");
+}

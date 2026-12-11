@@ -50,6 +50,19 @@ pub fn build_document(
     build_page(html, target, shell).into_html()
 }
 
+/// The one document config every page of a window is built with: the same providers, base and shell.
+fn page_config(base: Option<&str>, shell: Option<Arc<dyn ShellProvider>>) -> DocumentConfig {
+    DocumentConfig {
+        // file:// sub-resources are served only when the document itself is a local file.
+        net_provider: Some(Arc::new(MeowNetProvider::new_for(base.unwrap_or_default()))),
+        base_url: base.map(str::to_owned),
+        shell_provider: shell,
+        // Without it `innerHTML = ...` parses nothing.
+        html_parser_provider: Some(Arc::new(blitz_html::HtmlProvider)),
+        ..DocumentConfig::default()
+    }
+}
+
 /// [`build_document`] keeping the page's JavaScript engine alive for events and timers (D27).
 pub fn build_page(
     html: &str,
@@ -59,16 +72,12 @@ pub fn build_page(
     let base = base_url(target);
     // The document config is built twice on the refusal path (the page, then the refusal page), so it is
     // made in one place: the same providers, the same base, the same shell.
-    let config = || DocumentConfig {
-        // file:// sub-resources are served only when the document itself is a local file.
-        net_provider: Some(Arc::new(MeowNetProvider::new_for(
-            base.as_deref().unwrap_or_default(),
-        ))),
-        base_url: base.clone(),
-        shell_provider: shell.clone(),
-        // Without it `innerHTML = ...` parses nothing.
-        html_parser_provider: Some(Arc::new(blitz_html::HtmlProvider)),
-        ..DocumentConfig::default()
+    let config = || page_config(base.as_deref(), shell.clone());
+    // P2-12: the page keeps a way to make the same config again, for the refusal page a timer or an event
+    // may later swap in; without it that page had no base, provider or shell.
+    let keeps_config = |page: page::PageDoc| {
+        let (base, shell) = (base.clone(), shell.clone());
+        page.with_config(Box::new(move || page_config(base.as_deref(), shell.clone())))
     };
 
     // S10: the cheap early exit, before the parse costs anything. It refuses absurd markup outright, and
@@ -100,9 +109,9 @@ pub fn build_page(
     // F1: scripts build DOM through natives that do not check depth, so the tree is measured again now they
     // have run, before the first style pass. A page past a limit is replaced and its engine dropped.
     if let Some(page) = depth::over_limit(&depth::measure(&doc)) {
-        return page::PageDoc::new(HtmlDocument::from_html(&page, config()), None);
+        return keeps_config(page::PageDoc::new(HtmlDocument::from_html(&page, config()), None));
     }
-    page::PageDoc::new(doc, js)
+    keeps_config(page::PageDoc::new(doc, js))
 }
 
 /// Redraw requests for resources requested while the document is parsed, which is before any
