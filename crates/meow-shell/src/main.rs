@@ -485,6 +485,10 @@ struct Shell {
     /// The scroll offset a landed back/forward/reload must restore (D143), applied on the first redraw
     /// after the new document is laid out and then cleared. `None` otherwise.
     pending_scroll: Option<f64>,
+    /// Fetch threads a page abandoned that have not returned yet (F4): the cap is read from here.
+    abandoned: loading::Abandoned,
+    /// Whether the cap's one line has been printed for this episode; cleared once a slot comes back.
+    cap_noted: bool,
 }
 
 /// One navigation in flight (D94): the load's worker, and — for a Ctrl/middle-clicked link — the new
@@ -559,6 +563,8 @@ impl Shell {
             scheme,
             typed: false,
             pending_scroll: None,
+            abandoned: loading::Abandoned::default(),
+            cap_noted: false,
         }
     }
 
@@ -697,7 +703,8 @@ impl Shell {
     ) {
         self.stop_pending();
         let proxy = self.proxy.clone();
-        let Some(pending) = Loading::start(load, move || proxy.wake_up()) else {
+        let Some(pending) = Loading::start(load, move || proxy.wake_up(), self.abandoned.clone())
+        else {
             eprintln!("meow-shell: cannot start the load thread");
             return;
         };
@@ -759,6 +766,18 @@ impl Shell {
         if let Some(pending) = self.pending.take() {
             pending.loading.stop();
         }
+    }
+
+    /// One line, once per episode, when the abandoned-load cap refuses a page's own navigation (F4): a
+    /// page that navigates in a loop must not flood the terminal with the same sentence.
+    fn note_abandoned_cap(&mut self) {
+        if std::mem::replace(&mut self.cap_noted, true) {
+            return;
+        }
+        eprintln!(
+            "meow-shell: a page's own navigation is paused until its {} abandoned loads return",
+            loading::MAX_ABANDONED
+        );
     }
 
     /// Esc: stop the load and put the active tab's own title back; the page on screen stays.
@@ -1444,6 +1463,16 @@ impl ApplicationHandler for Shell {
             // U1: a script's navigation (the one marked `Refuse`) does not cancel a load the user typed.
             if request.download == Download::Refuse && !page_may_navigate(self.typed_load_pending())
             {
+                return self.inner.proxy_wake_up(event_loop);
+            }
+            // F4's thread half: a page that keeps navigating to a server that never answers leaves one
+            // fetch thread per wake alive until its fetch times out. At the cap the page's own
+            // navigation is refused — a click, a typed address and a history move never are — and the
+            // page on screen stays as it is. The notice re-arms once a slot comes back.
+            if !loading::script_load_refused(&self.abandoned) {
+                self.cap_noted = false;
+            } else if request.download == Download::Refuse {
+                self.note_abandoned_cap();
                 return self.inner.proxy_wake_up(event_loop);
             }
             let showing = self.showing_certificate();
