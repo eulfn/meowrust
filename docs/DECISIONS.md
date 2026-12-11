@@ -3061,3 +3061,17 @@ Not covered: the refusal document still gets a new document id (D102).
 Test: `the_refusal_a_timer_causes_keeps_the_pages_base_and_viewport` in `tests/script_depth.rs`, written before the change.
 D101 and D105 to D114 are held by other branches, so this is D115.
 Date: 2026-12-11.
+
+## D116: a `file://` page is its own storage origin, and a very long origin gets a hashed file name
+
+- **Why.** Full review, meow-js low 3 and 6. Every local page shared the one `file` origin, so a downloaded
+  `.html` read and wrote every other local page's `localStorage`; and an origin whose escaped name passed 255
+  bytes could not be written (that page only). Two storage comments also described a hashed name that the code
+  does not use.
+- **What.** `storage_origin` gives a `file://` page `file://<path>` (query and fragment dropped). `origin_file`
+  keeps the escaped name up to 200 bytes (`.json` included, room for `.tmp`); past that it is the first 120
+  bytes, `~` (never in an escaped name) and a 128-bit FNV-1a hash. The comments now say so.
+- **Test change.** `every_file_page_shares_one_origin` asserted the old behaviour; it is replaced by
+  `each_file_page_is_its_own_origin`, because the behaviour is what this decision changes.
+- **Not done.** Existing `file.json` storage is orphaned (no migration). A directory-wide origin was not
+  chosen: it would still share between unrelated files in `~/Downloads`.

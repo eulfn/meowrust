@@ -161,3 +161,28 @@ fn storage_files_are_named_by_the_escaped_origin() {
         "the file is named by its escaped origin: {names:?}"
     );
 }
+
+/// An origin whose escaped name would pass the file-name limit is stored under a shortened, hashed
+/// name: the write succeeds, the next run finds it, and a different long origin gets a different file.
+#[test]
+fn an_origin_with_a_very_long_name_is_hashed_and_still_stored() {
+    let dir = storage("long");
+    let host_a = format!("{}.example", "a".repeat(240));
+    let host_b = format!("{}.example", "b".repeat(240));
+    let set = "<script>localStorage.setItem('k','v');</script>";
+    let (_, errs) = run(&format!("https://{host_a}/"), set);
+    assert!(errs.is_empty(), "{errs:?}");
+    let (_, errs) = run(&format!("https://{host_b}/"), set);
+    assert!(errs.is_empty(), "{errs:?}");
+    let names = names(&dir);
+    assert_eq!(names.len(), 2, "one file each: {names:?}");
+    assert!(names.iter().all(|n| n.len() <= 200 && n.contains('~')), "{names:?}");
+
+    let (doc, errs) = run(
+        &format!("https://{host_a}/"),
+        "<p id=o></p><script>document.getElementById('o').textContent = localStorage.getItem('k');</script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "v", "the next run finds the hashed file");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -197,7 +197,7 @@ fn a_fifth_mib_of_one_origin_throws_a_quota_exceeded_error() {
 }
 
 #[test]
-fn every_file_page_shares_one_origin() {
+fn each_file_page_is_its_own_origin() {
     let dir = storage("file");
     let (doc, errs) = run(
         "file:///tmp/a/page.html",
@@ -216,10 +216,17 @@ fn every_file_page_shares_one_origin() {
         </script>"#,
     );
     assert!(errs.is_empty(), "{errs:?}");
-    assert_eq!(text(&doc, "o"), "from-a");
-    assert_eq!(
-        files(&dir).len(),
-        1,
-        "every file:// page is the one file origin"
+    assert_eq!(text(&doc, "o"), "null", "another file does not see page a's items");
+
+    // The same file again, with a query and a fragment, is still page a.
+    let (doc, errs) = run(
+        "file:///tmp/a/page.html?x=1#top",
+        r#"<p id=o></p><script>
+          localStorage.setItem('g', 'more');
+          document.getElementById('o').textContent = String(localStorage.getItem('f'));
+        </script>"#,
     );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "from-a");
+    assert_eq!(files(&dir).len(), 1, "page a's file, and nothing from the other page");
 }

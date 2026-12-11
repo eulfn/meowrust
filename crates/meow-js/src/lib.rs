@@ -99,9 +99,9 @@ fn storage_path(origin: &str) -> Option<PathBuf> {
 }
 
 /// The stored JSON for `origin`, or `None` when the file is missing, unreadable, or records a
-/// different origin. The file's first line is the origin it belongs to (S13): the file name is only a
-/// hash, so this is what makes a collision, a renamed file or a planted one unreadable rather than
-/// another origin's data.
+/// different origin. The file's first line is the origin it belongs to (S13): the file name is the
+/// escaped origin (or, for a very long one, a prefix and a hash of it), so this is what makes a
+/// collision, a renamed file or a planted one unreadable rather than another origin's data.
 fn read_storage(path: &Path, origin: &str) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     let (stored, items) = text.split_once('\n')?;
@@ -148,18 +148,29 @@ fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// The origin a page's storage belongs to: `scheme://host[:port]`, or the single origin every
-/// `file://` page shares. A page whose origin is opaque (the default document URL) gets `null`.
+/// The origin a page's storage belongs to: `scheme://host[:port]`, or for a `file://` page the file's
+/// own path (`file:///home/me/a.html`), so one local page, such as a downloaded attachment, cannot read
+/// another's storage (query and fragment are not part of it). A page whose origin is opaque (the
+/// default document URL) gets `null`.
 fn storage_origin(url: &url::Url) -> String {
     if url.scheme() == "file" {
-        return "file".to_owned();
+        return format!("file://{}", url.path());
     }
     url.origin().ascii_serialization()
 }
 
-/// The file name for an origin: the origin with every byte outside `[A-Za-z0-9._-]` percent-encoded,
-/// so two origins can never name the same file and a crafted one cannot overwrite another's (R4).
-/// `DefaultHasher` is seeded per process; the origin is stable, so the next run finds the same file.
+/// Longest file name `storage_path` produces, `.json` included. Filesystems stop at 255 bytes, and
+/// `write_atomic` appends `.tmp`, so this leaves room for both.
+const MAX_FILE_NAME: usize = 200;
+
+/// The file name for an origin (without `.json`): the origin with every byte outside `[A-Za-z0-9._-]`
+/// percent-encoded, so two origins can never name the same file and a crafted one cannot overwrite
+/// another's (R4). A name that would pass [`MAX_FILE_NAME`] (a host near 253 bytes, a deep `file://`
+/// path) becomes its first 120 bytes, a `~` and a 128-bit hash of the whole origin; no escaped name
+/// holds a `~`, so the two forms cannot meet. The hash is FNV-1a with two fixed bases, not
+/// `DefaultHasher` (not promised stable across Rust versions): the name must be the same on the next
+/// run. A collision would need a chosen pair of origins, and the origin line in the file (S13) still
+/// keeps one origin from reading the other's items.
 fn origin_file(origin: &str) -> String {
     let mut name = String::with_capacity(origin.len() * 3);
     for byte in origin.bytes() {
@@ -169,7 +180,21 @@ fn origin_file(origin: &str) -> String {
             name.push_str(&format!("%{byte:02X}"));
         }
     }
-    name
+    if name.len() + ".json".len() <= MAX_FILE_NAME {
+        return name;
+    }
+    let fnv = |basis: u64| {
+        origin.bytes().fold(basis, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    };
+    // Every byte of `name` is ASCII, so cutting at 120 is on a character boundary.
+    format!(
+        "{}~{:016x}{:016x}",
+        &name[..120],
+        fnv(0xcbf2_9ce4_8422_2325),
+        fnv(0x8422_2325_cbf2_9ce4)
+    )
 }
 
 /// What a document's scripts have handed to Blitz beyond the JS heap: text bytes and nodes created
