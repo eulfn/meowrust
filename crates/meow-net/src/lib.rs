@@ -743,10 +743,27 @@ fn send(
         }),
         _ => None,
     };
+    // F5: mixed content is judged before the cache is asked. The cache key ignores the scheme (a site's
+    // `http://` and `https://` URLs share a first-party entry), so a script cached while the user was on
+    // an http page would otherwise be served to an https document without ever reaching the check in the
+    // hop loop below.
+    let mixed = |target: &str| match route.jar {
+        Jar::ForDocument(doc) => mixed_content_refusal(Some(doc), target),
+        _ => None,
+    };
+    if let Some(why) = mixed(url) {
+        return Err(refused(url, why));
+    }
     let mut validators = None;
     if let Some(key) = &key {
         match cache::lookup(key) {
-            cache::Lookup::Fresh(hit) => return cached_response(hit, url, limit),
+            cache::Lookup::Fresh(hit) => {
+                // The stored response may itself have come from an http URL it was redirected to.
+                if let Some(why) = mixed(&hit.final_url) {
+                    return Err(refused(&hit.final_url, why));
+                }
+                return cached_response(hit, url, limit);
+            }
             cache::Lookup::Stale {
                 etag,
                 last_modified,
