@@ -37,6 +37,18 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# P2-6: the conformance data is the gitignored `ref/` of the checkout. A git worktree has none of its own, so
+# use the main checkout's when this one has none and the caller has not pointed at the data.
+if [ ! -d "$ROOT/ref" ]; then
+  common=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+  main=${common%/.git}
+  if [ -n "$common" ] && [ -d "$main/ref" ]; then
+    : "${MEOW_HTML5LIB_DIR:=$main/ref/wpt/html/syntax/parsing/resources}"
+    : "${MEOW_HTML5LIB_TOKENIZER_DIR:=$main/ref/html5lib-tests/tokenizer}"
+    export MEOW_HTML5LIB_DIR MEOW_HTML5LIB_TOKENIZER_DIR
+  fi
+fi
+
 if [ ! -f "$ROOT/Cargo.toml" ]; then
   echo "GATE fail no Cargo.toml"
   exit 2
@@ -121,6 +133,16 @@ echo "TEST ok $counts ignored=$ignored"
 if [[ ${#CARGO_ARGS[@]} -eq 1 && ${CARGO_ARGS[0]} == --workspace && -d "$ROOT/crates/meow-conformance" ]]; then
   if ! cargo run -q -p meow-conformance >"$TMP/conformance.log" 2>&1; then
     step_fail CONFORMANCE "cargo run -q -p meow-conformance" "$TMP/conformance.log"
+  fi
+  # P2-6: a suite that found no data passed nothing, so a skip fails the gate unless the caller says it knows.
+  if grep -q '^SKIP CONFORMANCE' "$TMP/conformance.log"; then
+    if [ "${MEOW_ALLOW_SKIP:-}" != 1 ]; then
+      echo "CONFORMANCE fail: a suite was skipped because its data is absent"
+      grep '^SKIP CONFORMANCE' "$TMP/conformance.log"
+      echo "clone ref/ here, point MEOW_HTML5LIB_DIR and MEOW_HTML5LIB_TOKENIZER_DIR at the data, or set MEOW_ALLOW_SKIP=1"
+      exit 1
+    fi
+    echo "GATE note: conformance skipped (MEOW_ALLOW_SKIP=1)"
   fi
   grep -E '^(CONFORMANCE ok html5lib=|SKIP CONFORMANCE)' "$TMP/conformance.log" || {
     echo "CONFORMANCE fail"

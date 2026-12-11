@@ -3060,4 +3060,23 @@ Not covered: the refusal document still gets a new document id (D102).
 
 Test: `the_refusal_a_timer_causes_keeps_the_pages_base_and_viewport` in `tests/script_depth.rs`, written before the change.
 D101 and D105 to D114 are held by other branches, so this is D115.
+
+## D119: the conformance data is found relative to the checkout, and the gate fails on a skip (P2-6)
+
+Why: the pass-2 review's P2-6. `DEFAULT_DIR` of both suites was `/home/eulfen/meowrust/ref/...`, so on any other machine without
+the two environment variables both suites printed `SKIP CONFORMANCE`, `gate.sh` accepted that line, and the test and the unit tests
+returned early and counted as passes: a `GATE ok` proved nothing about either suite.
+
+How: both defaults are `concat!(env!("CARGO_MANIFEST_DIR"), "/../../ref/...")`, this checkout's gitignored `ref/`, so a machine
+that clones `ref/` next to the sources needs no variable. `scripts/gate.sh` now fails the conformance step when the log has a
+`SKIP CONFORMANCE` line, naming the line and the three ways out (clone `ref/`, set the two directory variables, or
+`MEOW_ALLOW_SKIP=1`); with `MEOW_ALLOW_SKIP=1` it prints `GATE note: conformance skipped (MEOW_ALLOW_SKIP=1)` before `GATE ok`.
+The review asked for the SKIP in the `GATE ok` line itself; that line's format is parsed (`workflow_selftest.sh`), so the note is the
+line before it. A git worktree has no `ref/` of its own (it is gitignored), so `gate.sh` points both variables at the main checkout's `ref/`
+when the worktree has none and the caller set neither; with no `ref/` anywhere it fails, unless `MEOW_ALLOW_SKIP=1`.
+
+Not changed: the cargo tests still return early when the data is absent (the gate's own step is the check, and a
+`cargo test` on a machine without `ref/` stays usable). Test: `the_default_data_paths_are_relative_to_this_checkout` in
+`meow-conformance/tests/conformance.rs`; written before the change and not run (no cargo on this machine). D101 and D105 to
+D109 are held by unmerged branches, so this is D119.
 Date: 2026-12-11.

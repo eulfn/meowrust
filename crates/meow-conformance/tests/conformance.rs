@@ -22,6 +22,19 @@ fn html5lib_tree_construction() {
 }
 
 #[test]
+fn the_default_data_paths_are_relative_to_this_checkout() {
+    // P2-6: a path under one person's home directory meant every other machine silently skipped both suites.
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    for default in [
+        meow_conformance::DEFAULT_DIR,
+        meow_conformance::tokenizer::DEFAULT_DIR,
+    ] {
+        assert!(default.starts_with(manifest), "{default} is not under {manifest}");
+        assert!(default.contains("/ref/"), "{default}");
+    }
+}
+
+#[test]
 fn no_network_is_needed_for_the_data_path() {
     let _ = dat_dir();
 }

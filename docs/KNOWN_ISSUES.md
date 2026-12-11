@@ -221,8 +221,9 @@
   direction. Fragment cases use `innerHTML` on a synthetic context element rather than html5ever's native fragment
   parser, and one case with invalid UTF-8 in the `.dat` file differs by a U+FFFD. | minor | M7 conformance | open
 - The conformance `.dat` files live in the gitignored `ref/wpt` clone (pinned at `0f9391c`); a checkout without it
-  skips the suite with a visible `SKIP` line rather than failing the gate. Set `MEOW_HTML5LIB_DIR` to run it from a
-  different location. | minor | M7 conformance | fixed by SKIP path, data not vendored into git
+  prints a `SKIP` line, and since D119 `scripts/gate.sh` fails on it unless `MEOW_ALLOW_SKIP=1`. The data is looked for in
+  this checkout's `ref/`; set `MEOW_HTML5LIB_DIR` / `MEOW_HTML5LIB_TOKENIZER_DIR` to use it from elsewhere. | minor | M7
+  conformance | data not vendored into git
 - **A single `innerHTML` (or `setText`) call can still run for minutes inside Blitz, past the JS budget (J2, partly
   open).** The fix caps one call's *input* at 1 MiB and checks the deadline at every native's entry, but
   `set_inner_html` itself is superlinear in the elements it creates and a native call cannot be interrupted
