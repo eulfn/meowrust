@@ -142,13 +142,21 @@ fn storage_fits(path: &Path, origin: &str, items: usize) -> bool {
     storage_total(path).saturating_add(own) <= STORAGE_TOTAL_QUOTA as u64
 }
 
+/// The temp file `write_atomic` uses for `path`: the name with `.tmp` appended. `with_extension` would
+/// replace the last dot segment, so `a.example.com` and `a.example.tmp` shared one temp name (P2-16).
+fn tmp_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    path.with_file_name(name)
+}
+
 /// Write `contents` to `path` atomically: a temp file in the same directory, renamed into place, so a
 /// crash or a failed write leaves the old file whole instead of a truncated one (S13).
 fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("tmp");
+    let tmp = tmp_path(path);
     std::fs::write(&tmp, contents)?;
     std::fs::rename(&tmp, path)
 }
@@ -1924,5 +1932,14 @@ mod tests {
             js.page_deadline.get() > Instant::now() + Duration::from_secs(4),
             "twenty idle seconds earn the whole budget back"
         );
+    }
+
+    #[test]
+    fn the_temp_name_appends_tmp_instead_of_replacing_the_extension() {
+        let a = tmp_path(Path::new("/d/x.example.com"));
+        let b = tmp_path(Path::new("/d/x.example.tmp"));
+        assert_eq!(a, Path::new("/d/x.example.com.tmp"));
+        assert_ne!(a, Path::new("/d/x.example.tmp"), "that is another origin's file");
+        assert_eq!(b, Path::new("/d/x.example.tmp.tmp"));
     }
 }
