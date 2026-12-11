@@ -184,3 +184,48 @@ fn a_restored_page_is_a_page_and_an_error_bodys_kind_is_what_decides() {
     assert_eq!(fetched.status, 404);
     assert!(!fetched.html.contains("<b>gone</b>"), "{}", fetched.html);
 }
+
+#[test]
+fn a_saved_tab_whose_fetch_failed_stays_in_the_queue_and_in_the_next_save() {
+    let dir = home("offline");
+    let session = Session::for_data_home(&dir);
+    let saved = vec![
+        "http://127.0.0.1:1/a".to_owned(),
+        "http://127.0.0.1:1/b".to_owned(),
+    ];
+    session.save(&saved);
+    let mut pending = session.load();
+    // The first page opened; the second could not be fetched.
+    meow_shell::session::landed(&mut pending, &saved[0], true);
+    meow_shell::session::landed(&mut pending, &saved[1], false);
+    assert_eq!(pending, vec![saved[1].clone()]);
+    session.save(&pending);
+    assert_eq!(session.load(), vec![saved[1].clone()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_lock_that_cannot_be_taken_says_why_and_the_session_is_read_only() {
+    let dir = home("lockfail");
+    std::fs::create_dir_all(&dir).unwrap();
+    // `meowrust` is a file, so the session directory cannot be created under it.
+    std::fs::write(dir.join("meowrust"), "x").unwrap();
+    let mut session = Session::for_data_home(&dir);
+    assert!(session.try_own().is_none());
+    let reason = session.lock_error().expect("a failure has a reason");
+    assert!(reason.contains("cannot create"), "{reason}");
+    session.save(&["http://example.com/".to_owned()]);
+    assert!(session.load().is_empty(), "a read-only session saves nothing");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_lock_another_instance_holds_is_not_an_error() {
+    let dir = home("lockheld");
+    let mut first = Session::for_data_home(&dir);
+    let _lock = first.try_own().expect("the first instance owns it");
+    let mut second = Session::for_data_home(&dir);
+    assert!(second.try_own().is_none());
+    assert!(second.lock_error().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
