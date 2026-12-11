@@ -11,11 +11,17 @@
 
 use std::io::Read;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// What a probe must finish within.
-const LIMIT: Duration = Duration::from_secs(15);
+/// What a probe must finish within. The deepest J5 probe builds 8-9k nested nodes and lays them out:
+/// about 10 s of CPU in a debug build. Six probes share this binary and the gate builds other crates
+/// alongside it, so a 15 s wall-clock deadline flapped under contention (`status None after 15.0s`
+/// on j5_8000 and j5_9000 in the merged gate). This is a guard against a lost child, not the behaviour
+/// under test, so it gets room for a loaded machine while still bounding a hang. J3's layout probe is
+/// separately `#[ignore]`d: it never finished within 60 s even alone.
+const LIMIT: Duration = Duration::from_secs(60);
 const CASE_ENV: &str = "MEOW_JS_CASE";
 /// The shell's own worker stack (`MAX_DEPTH` is sized for it), so a result here is about the engine and
 /// the browser's real limits, not a smaller stack the browser does not have (P2-17).
@@ -151,7 +157,14 @@ impl Outcome {
     }
 }
 
+/// The probes are CPU- and memory-bound: each child builds a page with a 256 MiB stack thread and
+/// then lays it out. Running them at once made the deepest J5 probe compete with five other children
+/// on the gate's machine, so one child at a time keeps the deadline about the probe, not the schedule.
+static PROBE: Mutex<()> = Mutex::new(());
+
 fn run(case: &str) -> Outcome {
+    // A poisoned lock means an earlier probe panicked; still let the rest run rather than hang.
+    let _probe = PROBE.lock().unwrap_or_else(|e| e.into_inner());
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "child", "--nocapture", "--test-threads=1"])
         .env(CASE_ENV, case)
