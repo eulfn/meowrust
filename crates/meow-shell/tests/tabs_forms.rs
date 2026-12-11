@@ -9,6 +9,7 @@ use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent, UiEventData};
 use meow_shell::build_document;
 use meow_shell::interact::{LinkNav, link_at, page_wants_keys};
 use meow_shell::nav::{Action, Navigator, Tabs, key_action};
+use meow_shell::session::MAX_OPEN_TABS;
 use winit::keyboard::KeyCode;
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
@@ -71,6 +72,28 @@ fn tabs_open_switch_and_close() {
     assert_eq!(tabs.title(), "[2/2] C - meow | next: A");
     assert!(tabs.close(|new| std::mem::replace(&mut view, new)));
     assert_eq!((view.as_str(), tabs.len(), tabs.active()), ("doc-a", 1, 0));
+}
+
+#[test]
+fn tabs_are_capped_and_a_closed_tab_frees_a_slot() {
+    let mut tabs: Tabs<()> = Tabs::new(nav_at("nav_a.html"), "A".into());
+    for n in 1..MAX_OPEN_TABS {
+        assert_eq!(tabs.open(nav_at("nav_a.html"), (), format!("T{n}")), n);
+    }
+    assert_eq!(tabs.len(), MAX_OPEN_TABS, "the first 64 tabs open");
+    let active = tabs.active();
+    assert_eq!(
+        tabs.open(nav_at("nav_a.html"), (), "overflow".into()),
+        active,
+        "a refused open leaves the active tab unchanged"
+    );
+    assert_eq!(tabs.len(), MAX_OPEN_TABS, "the 65th tab is refused");
+
+    assert!(tabs.close(|d| d), "a tab can still be closed at the cap");
+    assert_eq!(tabs.len(), MAX_OPEN_TABS - 1);
+    let i = tabs.open(nav_at("nav_a.html"), (), "accepted".into());
+    assert_eq!(tabs.len(), MAX_OPEN_TABS, "a new tab is accepted again");
+    assert_ne!(i, active, "the new tab gets its own index");
 }
 
 #[test]

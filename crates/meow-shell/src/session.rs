@@ -12,6 +12,11 @@ use meow_nav::Url;
 /// returns every saved URL, and the caller keeps the ones past this in what it saves back (F6).
 pub const MAX_TABS: usize = 16;
 
+/// Most tabs one window may hold open at once. Unlike [`MAX_TABS`], which only bounds the startup
+/// fetches, this bounds the live tab list: a document stays in memory until its tab is closed, so a
+/// Ctrl+T key repeat or a page that opens link targets must not grow it without limit.
+pub const MAX_OPEN_TABS: usize = 64;
+
 const SESSION_FILE: &str = "session";
 
 /// Held (flock) for as long as a run lives, so a second instance knows it is not the session's owner (F6).
