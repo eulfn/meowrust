@@ -33,6 +33,9 @@ pub struct PageDoc {
     /// Makes the config this page was built with, so the refusal page that replaces it from a timer or an
     /// event has the same base, providers and shell (P2-12). `None` for a document built by hand.
     config: Option<Box<dyn Fn() -> DocumentConfig>>,
+    /// The engine's [`Js::tree_changes`] when the tree was last measured (P2-8); `None` until the first
+    /// measure, so a document built anywhere is measured once before it is trusted.
+    measured: Option<u64>,
 }
 
 impl PageDoc {
@@ -42,6 +45,7 @@ impl PageDoc {
             js,
             certificate: None,
             config: None,
+            measured: None,
         }
     }
 
@@ -81,8 +85,18 @@ impl PageDoc {
 
     /// F1: a timer, a settled `fetch()` or an event handler may have built a tree deeper than style and
     /// layout can recurse over. Measured (iteratively) before the next style pass; past a limit the document
-    /// is replaced by the refusal page and the engine dropped, so nothing keeps building.
+    /// is replaced by the refusal page and the engine dropped, so nothing keeps building. P2-8: only when a
+    /// native may have changed the tree since the last measure; a pointer move on a page near `MAX_NODES`
+    /// used to walk every node. A page with no engine is still measured: the depth guard is callable on a
+    /// hand-built document (P2-12).
     pub fn refuse_if_too_deep(&mut self) {
+        if let Some(js) = &self.js {
+            let changes = js.tree_changes();
+            if self.measured == Some(changes) {
+                return;
+            }
+            self.measured = Some(changes);
+        }
         if let Some(page) = depth::over_limit(&depth::measure(&self.html)) {
             let config = self
                 .config
