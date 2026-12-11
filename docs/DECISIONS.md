@@ -2750,9 +2750,11 @@ that mark, so a script that does not use `location` is not covered. Not compiled
 the logic is covered by `page_may_navigate`'s unit test only; the carrying itself is by construction.
 
 How, U3: `push_start` pops the innermost element first when the start tag closes it in the parser: `p` after `p`, `li`
-after `li`, `dt`/`dd` after either, `option`/`optgroup` after `option`, `optgroup` after `optgroup`, and `p` before
-`li`/`dt`/`dd`. Each is the top of the stack, so a pop, never a walk, and each is a close the parser performs, so the
-scan stays an upper bound. Not modelled: a `p` closed through other open elements (`<p><b><p>` stays 3).
+after `li`, `dt`/`dd` after either, `option`/`optgroup` after `option` (only outside `<svg>`/`<math>`, where they nest: V1), `optgroup`
+after `optgroup` (only while a `<select>` is in the parser's default scope, so not behind a `<marquee>`, `<object>`,
+`<applet>`, `<table>`, `<td>`, `<th>`, `<caption>`, `<template>` or `<html>` that opened after it: V1, V1b), and `p`
+before `li`/`dt`/`dd`. Each is the top of the stack, so a pop, never a walk, and each is a close the parser performs,
+so the scan stays an upper bound. Not modelled: a `p` closed through other open elements (`<p><b><p>` stays 3).
 Date: 2026-12-11.
 
 ## D99: a settings file: search engine, home page, zoom and colour scheme
