@@ -36,8 +36,12 @@ use html5ever::tokenizer::{
 
 /// Override the vendored html5lib-tests tokenizer directory (R19: no network, local files only).
 pub const ENV_DIR: &str = "MEOW_HTML5LIB_TOKENIZER_DIR";
-/// Default location of the html5lib-tests clone in `ref/` (gitignored), the tree D14 counted.
-pub const DEFAULT_DIR: &str = "/home/eulfen/meowrust/ref/html5lib-tests/tokenizer";
+/// Default location of the html5lib-tests clone in this checkout's `ref/` (gitignored), the tree D14 counted.
+/// Relative to the crate (P2-6), like the tree-construction default.
+pub const DEFAULT_DIR: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../ref/html5lib-tests/tokenizer"
+);
 /// The clone's revision.
 pub const REVISION: &str = "c5495c5";
 /// Every case the 14 `.test` files hold at that revision.

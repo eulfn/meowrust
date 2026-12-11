@@ -3075,6 +3075,24 @@ one that spins in every timer tick runs at a quarter of the CPU, which is what t
 
 Test: `idle_time_gives_a_spent_page_budget_back` (a unit test, setting `spent` and `last` directly), written before the change
 and not run (no cargo on this machine). D113 and D114 are on staging; D115, D116 are held by other branches, so this is D117.
+## D119: the conformance data is found relative to the checkout, and the gate fails on a skip (P2-6)
+
+Why: the pass-2 review's P2-6. `DEFAULT_DIR` of both suites was `/home/eulfen/meowrust/ref/...`, so on any other machine without
+the two environment variables both suites printed `SKIP CONFORMANCE`, `gate.sh` accepted that line, and the test and the unit tests
+returned early and counted as passes: a `GATE ok` proved nothing about either suite.
+
+How: both defaults are `concat!(env!("CARGO_MANIFEST_DIR"), "/../../ref/...")`, this checkout's gitignored `ref/`, so a machine
+that clones `ref/` next to the sources needs no variable. `scripts/gate.sh` now fails the conformance step when the log has a
+`SKIP CONFORMANCE` line, naming the line and the three ways out (clone `ref/`, set the two directory variables, or
+`MEOW_ALLOW_SKIP=1`); with `MEOW_ALLOW_SKIP=1` it prints `GATE note: conformance skipped (MEOW_ALLOW_SKIP=1)` before `GATE ok`.
+The review asked for the SKIP in the `GATE ok` line itself; that line's format is parsed (`workflow_selftest.sh`), so the note is the
+line before it. A git worktree has no `ref/` of its own (it is gitignored), so `gate.sh` points both variables at the main checkout's `ref/`
+when the worktree has none and the caller set neither; with no `ref/` anywhere it fails, unless `MEOW_ALLOW_SKIP=1`.
+
+Not changed: the cargo tests still return early when the data is absent (the gate's own step is the check, and a
+`cargo test` on a machine without `ref/` stays usable). Test: `the_default_data_paths_are_relative_to_this_checkout` in
+`meow-conformance/tests/conformance.rs`; written before the change and not run (no cargo on this machine). D101 and D105 to
+D109 are held by unmerged branches, so this is D119.
 Date: 2026-12-11.
 
 ## D118: a `file://` page is its own storage origin, and a very long origin gets a hashed file name
@@ -3090,7 +3108,7 @@ Date: 2026-12-11.
   `each_file_page_is_its_own_origin`, because the behaviour is what this decision changes.
 - **Not done.** Existing `file.json` storage is orphaned (no migration). A directory-wide origin was not
   chosen: it would still share between unrelated files in `~/Downloads`.
-## D119: settings hardening (full review, meow-shell low 6: batch 9 S1-S3 and `home`)
+## D120: settings hardening (full review, meow-shell low 6: batch 9 S1-S3 and `home`)
 
 - S1: with neither `XDG_CONFIG_HOME` nor `HOME` an absolute path, there is no settings file (`settings::path_from`
   returns `None`). It used to fall back to `./meowrust/settings`, so a browser started in a downloads folder read
