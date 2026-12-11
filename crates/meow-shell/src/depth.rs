@@ -226,7 +226,15 @@ impl<'a> Open<'a> {
     /// callers that ask only do so with none open. Ten hash lookups, so the scan stays linear.
     fn in_default_scope(&mut self, name: &[u8]) -> bool {
         const BOUNDARIES: [&[u8]; 9] = [
-            b"applet", b"caption", b"html", b"marquee", b"object", b"table", b"td", b"template", b"th",
+            b"applet",
+            b"caption",
+            b"html",
+            b"marquee",
+            b"object",
+            b"table",
+            b"td",
+            b"template",
+            b"th",
         ];
         let Some(at) = self.last_index(name) else {
             return false;

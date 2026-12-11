@@ -18,10 +18,7 @@ fn optgroups_behind_a_scope_boundary_in_a_select_still_count_as_depth() {
 #[test]
 fn a_boundary_that_has_been_closed_no_longer_hides_the_select() {
     // Once the marquee is closed the select is in scope again, so the optgroups after it are siblings.
-    let html = format!(
-        "<select><marquee></marquee>{}",
-        "<optgroup>".repeat(9_000)
-    );
+    let html = format!("<select><marquee></marquee>{}", "<optgroup>".repeat(9_000));
     let depth = scan(&html).depth;
     assert!(depth <= 5, "{depth}");
 }
