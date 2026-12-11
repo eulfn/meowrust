@@ -33,7 +33,10 @@ fn a_tiny_screen_with_a_huge_frame_is_refused() {
     // The same behind an extension block, which the walk must skip.
     let mut blocks = EXTENSION.to_vec();
     blocks.extend(frame(60_000, 60_000));
-    assert_eq!(oversized_image(&gif((1, 1), &blocks)), Some((60_000, 60_000)));
+    assert_eq!(
+        oversized_image(&gif((1, 1), &blocks)),
+        Some((60_000, 60_000))
+    );
 }
 
 #[test]
