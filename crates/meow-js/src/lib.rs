@@ -1062,15 +1062,18 @@ fn install<'js>(
         let id = element(&c, d, id)?;
         let before = d.tree().len();
         // P2-1: refuse before the parse. A tree too deep must never exist, not even briefly: dropping one
-        // recurses per level and overflows the stack (found in tree_depth). Each opening tag adds at most
-        // one level, plus the parser's implied ones (tbody, ...), so tags * 1.5 bounds the depth the parse
-        // can make; a 16 KiB string holds at most ~5.4k tags, so only a parent thousands deep is refused.
+        // recurses per level and overflows the stack (found in tree_depth). Blitz parses straight into the
+        // tree, so the bound comes from the markup: each start tag puts at most one element on the parser's
+        // stack, and a `<td>` also its implied tbody and tr, but only under a `<table>` tag of its own, so
+        // `<table><td>` (2 tags, 4 levels) is the worst and 2 levels a tag bounds it (1.5 did not,
+        // sethtml_depth). +2: a table context's first cell, and the leaf (text, a void tag) at the bottom.
+        // A string of over ~4.1k tags is refused at any depth; real markup with end tags is under half that.
         let opens = s
             .as_bytes()
             .windows(2)
             .filter(|w| w[0] == b'<' && w[1].is_ascii_alphabetic())
             .count();
-        if depth_of(d, id) + opens + opens / 2 > MAX_TREE_DEPTH {
+        if depth_of(d, id) + 2 * opens + 2 > MAX_TREE_DEPTH {
             return throw_range(&c, "the tree would nest too deeply");
         }
         d.mutate().set_inner_html(id, &s);

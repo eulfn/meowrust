@@ -2917,8 +2917,12 @@ overflows the stack.
 How: `meow_js::MAX_TREE_DEPTH` (`depth::MAX_DEPTH + IMPLIED`, kept equal by a test in meow-shell, because meow-js sits below
 meow-shell). `append` and `insertBefore` already walk up from the parent for the cycle check; the walk now counts the levels, and
 `check_depth` adds the height of the child's subtree (an iterative walk that stops once past the limit) and throws a
-`RangeError` past the limit, before anything moves. `setHtml` measures after the parse (the parser decides the depth), and
-past the limit drops what it just built — one parse is shallow, about 5 400 levels at most, so that drop is safe — and throws.
+`RangeError` past the limit, before anything moves. `setHtml` refuses before the parse, since Blitz parses straight into the
+live tree: the target's depth plus 2 levels per start tag plus 2 must stay within the limit. Each start tag stacks at most one
+element, and a `<td>` also its implied tbody and tr, but only under a `<table>` tag of its own, so `<table><td>` (4 levels for
+2 tags) is the worst case; the +2 is a table context's first cell and the leaf at the bottom. The first precheck used 1.5
+levels a tag, which `<table><td>` x 1400 under a 3 000-deep node passed by about 400 levels (c9941cf review,
+`crates/meow-js/tests/sethtml_depth.rs`). A string of more than ~4 100 tags is now refused at any depth.
 `depth.rs`'s module comment no longer says script depth is not covered.
 
 Not covered: `createElement` plus `append` of a subtree that is already past the limit can only come from a parse, which is
