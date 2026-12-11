@@ -3249,3 +3249,17 @@ own address. Not done: pinning the certificate itself, and binding the click to 
 D-earlier; the other points stay open).
 Test: `crates/meow-shell/tests/certificate.rs::an_accepted_certificate_does_not_cover_another_port_of_the_host`, two
 TLS servers on one address; written before the fix and not run. Date: 2026-12-11.
+
+## D132: one retry flag for a 304 with no entry, and a named cache partition for hostless documents (fef01ea review items 4, 5)
+
+- **Retry.** The P2-13 repeat of a 304 whose entry had gone called `send` again, so a thread that kept storing
+  and evicting an entry could make it recurse for as long as the race lasted. `send` now calls `send_once` with
+  `retry = true`, the repeat passes `false`, and a second 304 goes on as the response it is. Two requests at
+  most per call, and no stack that grows with the race.
+- **Partition.** P2-14's partition was `site_of(..)`, which is empty for a URL with no host, so every `file:` and
+  `data:` document, and every request with no document, shared one partition. `site::partition_of` names them
+  `file`, `data` and `none` (an isolated request is `none`), so one kind's cached copy is never another's hit.
+- **Unchanged.** A `file:` page still shares its partition with other `file:` pages, as pages of one site do.
+  Tests in `tests/http_cache.rs`, written before the change and not run on this machine; the retry test passes
+  on the old code too, because the old repeat was unconditional and could not 304 twice without a third thread,
+  so it pins the request count rather than proving a regression.

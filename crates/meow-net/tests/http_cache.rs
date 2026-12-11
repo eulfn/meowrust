@@ -399,3 +399,73 @@ fn a_304_whose_entry_is_gone_repeats_the_request_unconditionally() {
         "the 304 had no entry to serve, so the request was repeated"
     );
 }
+
+#[test]
+fn a_304_that_comes_twice_ends_the_retry_after_exactly_two_requests() {
+    // The same race as above, but the server answers the repeated, unconditional request with 304 as
+    // well. The retry is one flag, not a loop: the second 304 goes on as the response it is.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/page", listener.local_addr().unwrap());
+    let (held_tx, held_rx) = channel::<()>();
+    let (release_tx, release_rx) = channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = count.clone();
+    thread::spawn(move || {
+        for (n, stream) in listener.incoming().enumerate() {
+            let Ok(mut stream) = stream else { return };
+            let held_tx = held_tx.clone();
+            let release_rx = release_rx.clone();
+            let seen = seen.clone();
+            thread::spawn(move || {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(k) => raw.extend_from_slice(&buf[..k]),
+                    }
+                }
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let response = match n {
+                    0 => ok("Cache-Control: max-age=0\r\nETag: \"v1\"\r\n", "one"),
+                    1 => {
+                        held_tx.send(()).unwrap();
+                        let _ = release_rx.lock().unwrap().recv();
+                        not_modified("ETag: \"v1\"\r\n")
+                    }
+                    2 => ok("Cache-Control: no-store\r\n", "two"),
+                    _ => not_modified(""),
+                };
+                stream.write_all(response.as_bytes()).ok();
+            });
+        }
+    });
+    assert_eq!(fetch(&url), "one");
+    let first = {
+        let url = url.clone();
+        thread::spawn(move || meow_net::fetch(&url))
+    };
+    held_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(fetch(&url), "two", "drops the stale entry");
+    release_tx.send(()).unwrap();
+    // The held load finishes (a 304 is not a body, so an error is fine); it must not hang or ask again.
+    let _ = first.join().unwrap();
+    assert_eq!(
+        count.load(std::sync::atomic::Ordering::SeqCst),
+        4,
+        "one, the held conditional request, the one that dropped it, and exactly one repeat"
+    );
+}
+
+#[test]
+fn a_file_document_and_a_data_document_do_not_share_cached_sub_resources() {
+    // Both have no host, so both used to be the empty partition: one's copy was the other's hit.
+    let (base, heads) = serve(|_, _| ok("Cache-Control: max-age=60\r\n", "lib"));
+    let url = format!("{base}/shared.js");
+    assert_eq!(subresource("file:///tmp/a.html", &url), "lib");
+    assert_eq!(subresource("file:///tmp/b.html", &url), "lib");
+    assert_eq!(requests(&heads), 1, "two file pages share their partition");
+    assert_eq!(subresource("data:text/html,x", &url), "lib");
+    assert_eq!(requests(&heads), 2, "a data page gets its own request");
+}

@@ -749,6 +749,21 @@ fn send(
     accept: &str,
     route: Route<'_>,
 ) -> Result<Raw, NetError> {
+    send_once(agent, url, limit, shape, cache, accept, route, true)
+}
+
+/// [`send`], where `retry` says whether a 304 that has lost its stored entry may be asked again.
+#[allow(clippy::too_many_arguments)]
+fn send_once(
+    agent: &ureq::Agent,
+    url: &str,
+    limit: usize,
+    shape: Shape<'_>,
+    cache: Option<bool>,
+    accept: &str,
+    route: Route<'_>,
+    retry: bool,
+) -> Result<Raw, NetError> {
     // F011 (1): everything below runs inside the network — DNS, the TLS handshake, the body — and a
     // process that tears down here aborts in aws-lc-rs, so the exit path counts on this guard.
     let _inflight = inflight::InFlight::enter();
@@ -757,9 +772,9 @@ fn send(
             // P2-14: the top-level site that asked. A document's sub-resource belongs to the document's
             // site, a navigation to its own, and an isolated request to none.
             site: match route.jar {
-                Jar::TopLevel => site::site_of(url),
-                Jar::ForDocument(doc) => site::site_of(doc),
-                Jar::Isolated => String::new(),
+                Jar::TopLevel => site::partition_of(url),
+                Jar::ForDocument(doc) => site::partition_of(doc),
+                Jar::Isolated => "none".to_owned(),
             },
             url: url.to_owned(),
             first_party,
@@ -882,9 +897,12 @@ fn send(
             return cached_response(hit, url, limit);
         }
         // P2-13: the entry went (evicted, or replaced by a `no-store` answer) between the lookup and this
-        // 304, so there is no body to serve. Ask again; the lookup now misses, so the request is
-        // unconditional and cannot answer 304 again.
-        return send(agent, url, limit, shape, cache, accept, route);
+        // 304, so there is no body to serve. Ask once more; the lookup now misses, so the request is
+        // unconditional. If another thread stored an entry in between and the answer is 304 again, the
+        // flag is spent and the response goes on as it came, instead of asking for ever.
+        if retry {
+            return send_once(agent, url, limit, shape, cache, accept, route, false);
+        }
     }
 
     let meta = key.as_ref().map(|_| cache_meta(resp.headers()));
