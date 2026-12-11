@@ -4,6 +4,7 @@
 mod cache;
 mod encoding;
 mod error;
+mod hsts;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -903,6 +904,12 @@ fn send_once(
     // F011 (1): everything below runs inside the network — DNS, the TLS handshake, the body — and a
     // process that tears down here aborts in aws-lc-rs, so the exit path counts on this guard.
     let _inflight = inflight::InFlight::enter();
+    // S-hsts: a host that has asked for https only is reached over https, so an `http://` URL for it —
+    // typed, linked, or the target of a redirect — is upgraded here, in the one funnel every request is
+    // built from, before the cache is consulted or anything goes out. Only the scheme changes, and
+    // without a live entry nothing changes at all: there is no fallback to http anywhere.
+    let upgraded = hsts::upgrade(url);
+    let url = upgraded.as_deref().unwrap_or(url);
     let key = match (&shape.post, cache) {
         (None, Some(first_party)) => Some(cache::Key {
             // P2-14: the top-level site that asked. A document's sub-resource belongs to the document's
@@ -997,6 +1004,9 @@ fn send_once(
                 format!("redirect Location {location:?} is not a URL"),
             )
         })?;
+        // S-hsts again, for the same reason as the URL this load started with: a hop that names the
+        // host's `http://` address is upgraded before it is requested, never sent in the clear first.
+        let next = hsts::upgrade(&next).unwrap_or(next);
         // A page's `fetch()` may not be redirected off its origin: that is a network error, not a
         // request that silently carries the page's place elsewhere (S1/B1).
         if let Some(origin) = &origin
@@ -1021,6 +1031,10 @@ fn send_once(
     };
 
     let status = resp.status().as_u16();
+    // S-hsts: the response this load ended on is the one that can set or refresh its host's entry — an
+    // intermediate hop's header is not the answer the site gave for the URL that was asked for. The
+    // entry is for this run only (see `hsts`); a restart re-learns it.
+    hsts::observe(&current, resp.headers());
     // The response headers, copied before the body is consumed: the cache reads some of them, and a
     // page's `fetch()` reports all of them.
     let headers: Vec<(String, String)> = resp
