@@ -417,13 +417,16 @@ impl LinkNav {
         self.take().pop()
     }
 
-    /// The most recent request from `source`, dropping every request from another document. Requests
-    /// from a stale document are dropped even when they are newer: a script on a page that has since
-    /// been replaced must not overwrite a live page's click in the same batch (F2).
+    /// The most recent request from `source`, dropping every other request: another document's are
+    /// dropped even when they are newer (a script on a page that has since been replaced must not
+    /// overwrite a live page's click in the same batch, F2), and the live document's earlier ones are
+    /// dropped too. The whole queue is emptied here, so a page that sets `location` in a loop cannot
+    /// leave requests behind for later wakes (B1) and the newest one is always the one that loads.
     pub fn take_last_for(&self, source: usize) -> Option<NavRequest> {
-        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        queue.retain(|request| request.source == source);
-        queue.pop()
+        self.take()
+            .into_iter()
+            .rev()
+            .find(|request| request.source == source)
     }
 }
 

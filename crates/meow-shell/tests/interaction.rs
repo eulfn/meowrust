@@ -150,6 +150,24 @@ fn take_last_for_a_document_with_no_request_clears_the_queue() {
 }
 
 #[test]
+fn take_last_for_drops_an_earlier_request_from_the_same_document() {
+    // B1 (a5a49c8 review): `retain` kept every older request from the live document in the queue and each
+    // wake popped only one, so a page that sets `location` in a loop grew the queue without bound, and the
+    // oldest navigation could still win on a later wake. Taking the newest must leave the queue empty.
+    let (_, links, _) = page();
+    let first: Url = "http://example.com/first".parse().unwrap();
+    let second: Url = "http://example.com/second".parse().unwrap();
+    links.navigate_to(NavigationOptions::new(first, None, 1));
+    links.navigate_to(NavigationOptions::new(second.clone(), None, 1));
+    let kept = links.take_last_for(1).expect("the live request survives");
+    assert_eq!(kept.url, second, "the newest live request is the one taken");
+    assert!(
+        links.take().is_empty(),
+        "an older request from the same document must not stay queued for a later wake"
+    );
+}
+
+#[test]
 fn a_clicked_link_ends_in_a_page_or_an_error_page() {
     let (mut doc, links, _) = page();
     let mut nav = Navigator::new(std::env::current_dir().unwrap());
