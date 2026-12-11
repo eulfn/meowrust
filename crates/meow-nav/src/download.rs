@@ -4,6 +4,7 @@
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use meow_net::Loaded;
 use url::Url;
@@ -168,6 +169,24 @@ fn sanitize(raw: &str) -> String {
 /// `name (1).ext`, `name (2).ext`, and so on. `create_new` makes the check race-free.
 pub fn save(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
+    // FR9: the bytes are written under a temporary name first, so a failed write (a full disk) leaves no
+    // partial file under the final one; the final name is then taken the old way and the temporary file
+    // renamed onto it.
+    static TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+    let temp = dir.join(format!(
+        ".meow-{}-{}.part",
+        std::process::id(),
+        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .and_then(|mut file| file.write_all(bytes));
+    if let Err(err) = written {
+        let _ = std::fs::remove_file(&temp);
+        return Err(err);
+    }
     for n in 0.. {
         let path = dir.join(if n == 0 {
             name.to_owned()
@@ -179,12 +198,21 @@ pub fn save(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
             .create_new(true)
             .open(&path)
         {
-            Ok(mut file) => {
-                file.write_all(bytes)?;
-                return Ok(path);
+            Ok(_) => {
+                return match std::fs::rename(&temp, &path) {
+                    Ok(()) => Ok(path),
+                    Err(err) => {
+                        let _ = std::fs::remove_file(&path);
+                        let _ = std::fs::remove_file(&temp);
+                        Err(err)
+                    }
+                };
             }
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(err),
+            Err(err) => {
+                let _ = std::fs::remove_file(&temp);
+                return Err(err);
+            }
         }
     }
     unreachable!("the loop above always returns or errors")
@@ -299,6 +327,26 @@ mod tests {
         assert_eq!(std::fs::read(&first).unwrap(), b"one");
         assert_eq!(std::fs::read(&second).unwrap(), b"two");
         assert_eq!(std::fs::read(&third).unwrap(), b"three");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_save_leaves_no_temporary_file_and_a_failed_one_leaves_nothing() {
+        // FR9: only the final names are in the directory afterwards.
+        let dir = std::env::temp_dir().join(format!("meow-download-part-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        save(&dir, "a.pdf", b"one").unwrap();
+        save(&dir, "a.pdf", b"two").unwrap();
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["a (1).pdf", "a.pdf"]);
+        // A directory that cannot be made (its parent is a file) is an error with nothing written.
+        let blocked = dir.join("a.pdf").join("inside");
+        assert!(save(&blocked, "b.pdf", b"x").is_err());
+        assert!(!blocked.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

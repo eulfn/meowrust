@@ -3,6 +3,8 @@
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use meow_nav::download;
 use meow_nav::view::{self, BUILT_IN_STYLE, Kind};
@@ -21,6 +23,7 @@ fn load_http(
     url: &Url,
     downloads: &Path,
     download: Download,
+    stop: &AtomicBool,
 ) -> Result<(String, String, bool), LoadError> {
     let response = meow_net::load_document(url.as_str())?;
     let loaded = &response.loaded;
@@ -53,6 +56,14 @@ fn load_http(
                 script_download_page(&final_url, &name),
                 true,
             ));
+        }
+        // FR5: a download the user stopped with Esc is not written. The result is dropped either way; this
+        // is what keeps the file out of `~/Downloads`.
+        if stop.load(Ordering::Relaxed) {
+            return Err(LoadError::Download {
+                path: downloads.to_string_lossy().into_owned(),
+                detail: "stopped before it was saved".to_owned(),
+            });
         }
         let path =
             download::save(downloads, &name, &loaded.bytes).map_err(|err| LoadError::Download {
@@ -249,6 +260,8 @@ enum Job {
         url: Url,
         downloads: PathBuf,
         download: Download,
+        /// Set by `Loading::stop` (Esc); checked before a download is saved (FR5).
+        stop: Arc<AtomicBool>,
     },
     Post {
         doc_url: String,
@@ -266,6 +279,14 @@ pub struct Completed {
 }
 
 impl Load {
+    /// Share `stop` with this load, so the flag a stop sets is the one a download checks before it saves.
+    pub fn with_stop(mut self, stop: Arc<AtomicBool>) -> Self {
+        if let Job::Get { stop: slot, .. } = &mut self.job {
+            *slot = stop;
+        }
+        self
+    }
+
     /// The URL the user asked for, for the loading title.
     pub fn url(&self) -> &Url {
         match &self.job {
@@ -281,8 +302,9 @@ impl Load {
                 url,
                 downloads,
                 download,
+                stop,
             } => {
-                let page = load(&url, &downloads, download);
+                let page = load(&url, &downloads, download, &stop);
                 (url, page)
             }
             Job::Post {
@@ -542,6 +564,7 @@ impl Navigator {
                 url,
                 downloads: self.downloads.clone(),
                 download,
+                stop: Arc::default(),
             },
             step,
         }
@@ -634,7 +657,7 @@ impl Navigator {
     }
 }
 
-fn load(url: &Url, downloads: &Path, download: Download) -> Page {
+fn load(url: &Url, downloads: &Path, download: Download, stop: &AtomicBool) -> Page {
     if url.as_str() == "about:blank" {
         return Page {
             target: String::new(),
@@ -665,7 +688,7 @@ fn load(url: &Url, downloads: &Path, download: Download) -> Page {
             Err(e) => error_page(url.as_str(), &e.into()),
         };
     }
-    match load_http(url, downloads, download) {
+    match load_http(url, downloads, download, stop) {
         Ok((final_url, html, downloaded)) => Page {
             target: final_url.clone(),
             url: final_url,

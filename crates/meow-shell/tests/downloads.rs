@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::thread;
 
 use blitz_dom::Document;
-use meow_shell::nav::Navigator;
+use meow_shell::nav::{Download, Navigator, Next};
 
 fn temp_home() -> PathBuf {
     let nanos = std::time::SystemTime::now()
@@ -381,4 +381,25 @@ fn a_dropped_load_time_script_navigation_does_not_mark_the_users_next_one() {
         meow_shell::nav::Download::Allow,
         "a navigation the shell dropped left its mark on the user's click"
     );
+}
+
+#[test]
+fn a_download_stopped_before_it_is_saved_writes_no_file() {
+    // FR5: Esc sets the load's stop flag; the worker used to run `download::save` to the end anyway.
+    let home = temp_home();
+    let url = serve(
+        "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"notes.pdf\"\r\n",
+        "%PDF-1.7 body",
+    );
+    let mut nav = Navigator::with_downloads(".".into(), home.join("Downloads"));
+    let Next::Load(load) = nav.go_next(url::Url::parse(&url).unwrap(), Download::Allow) else {
+        panic!("a URL is a load");
+    };
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let _done = load.with_stop(stop).run();
+    assert!(
+        !home.join("Downloads").join("notes.pdf").exists(),
+        "a stopped download was saved"
+    );
+    std::fs::remove_dir_all(&home).unwrap();
 }
