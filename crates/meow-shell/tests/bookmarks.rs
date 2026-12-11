@@ -179,3 +179,84 @@ fn a_huge_url_is_not_recorded_so_the_history_stays_cheap_to_read() {
     assert_eq!(history.len(), 1, "{history:?}");
     assert_eq!(history[0].url, "http://example.test/ok");
 }
+
+#[test]
+fn bookmarking_one_url_three_times_keeps_one_record_with_the_last_title() {
+    let home = Home::new();
+    let store = home.store();
+    store.bookmark("https://example.com/a", "First");
+    store.bookmark("https://example.com/b", "Other");
+    store.bookmark("https://example.com/a", "Second");
+    store.bookmark("https://example.com/a", "Third");
+
+    let rows = rows(&home.file("bookmarks.tsv"));
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0][0], "https://example.com/b");
+    assert_eq!(rows[1][0], "https://example.com/a", "moved to the end");
+    assert_eq!(rows[1][1], "Third");
+}
+
+#[test]
+fn the_bookmarks_file_keeps_the_newest_5000_records() {
+    // 5 999 records already on disk, then one more: 6 000 distinct bookmarks. Writing them one call at a
+    // time would rewrite the file 6 000 times; the cut is the same.
+    let home = Home::new();
+    let file = home.file("bookmarks.tsv");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    const T0: u64 = 1_700_000_000;
+    let old: String = (0..5999)
+        .map(|i| format!("https://example.com/{i}\tPage {i}\t{}\t0\n", T0 + i))
+        .collect();
+    fs::write(&file, old).unwrap();
+    home.store()
+        .bookmark("https://example.com/newest", "Newest");
+
+    let rows = rows(&file);
+    assert_eq!(rows.len(), 5000);
+    assert_eq!(
+        rows[0][0], "https://example.com/1000",
+        "the oldest 1 000 dropped"
+    );
+    assert_eq!(rows[4999][0], "https://example.com/newest");
+}
+
+#[test]
+fn the_bookmarks_file_stays_under_one_mebibyte() {
+    let home = Home::new();
+    let file = home.file("bookmarks.tsv");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let title = "t".repeat(500);
+    let old: String = (0..3000)
+        .map(|i| format!("https://example.com/{i}\t{title}\t1700000000\t0\n"))
+        .collect();
+    fs::write(&file, old).unwrap();
+    home.store()
+        .bookmark("https://example.com/newest", "Newest");
+
+    let len = fs::metadata(&file).unwrap().len();
+    assert!(len <= 1 << 20, "{len} bytes");
+    let rows = rows(&file);
+    assert!(rows.len() > 1000, "only the oldest go: {}", rows.len());
+    assert_eq!(rows.last().unwrap()[0], "https://example.com/newest");
+}
+
+#[test]
+fn a_corrupt_bookmarks_line_is_dropped_not_copied() {
+    let home = Home::new();
+    let file = home.file("bookmarks.tsv");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(
+        &file,
+        "https://a.test/\tA\t1\t0\ngarbage without cells\nhalf\ta row\nhttps://b.test/\tB\t2\t0\n",
+    )
+    .unwrap();
+    home.store().bookmark("https://c.test/", "C");
+
+    let urls: Vec<String> = rows(&file).into_iter().map(|row| row[0].clone()).collect();
+    assert_eq!(
+        urls,
+        ["https://a.test/", "https://b.test/", "https://c.test/"]
+    );
+    let tmp = home.file("bookmarks.tsv.tmp");
+    assert!(!tmp.exists(), "the temporary file was renamed");
+}

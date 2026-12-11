@@ -10,7 +10,7 @@ use blitz_dom::{
     BaseDocument, Document, NodeId,
     traversal::{AncestorTraverser, TreeTraverser},
 };
-use blitz_traits::events::{UiEvent, UiEventData};
+use blitz_traits::events::{BlitzPointerEvent, UiEvent, UiEventData};
 use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
 use blitz_traits::net::{Body, Entry, EntryValue, FormData, Method};
 use meow_nav::Url;
@@ -45,6 +45,94 @@ pub fn snapshot_form(doc: &BaseDocument, node: NodeId) {
     let submitter = label_control(doc, node).unwrap_or(node);
     let entries = form_entries(doc, submitter);
     FORM_SNAPSHOT.with(|slot| *slot.borrow_mut() = entries);
+}
+
+/// Whether `node` is a control whose click submits its form: a `<button>` of type submit (or none), an
+/// `<input type=submit>` or `<input type=image>`.
+fn is_submit_control(doc: &BaseDocument, node: NodeId) -> bool {
+    let Some(el) = doc.get_node(node).and_then(|n| n.element_data()) else {
+        return false;
+    };
+    match &*el.name.local {
+        "button" => el.is_submit_button(),
+        "input" => matches!(
+            attr(doc, node, "type")
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("submit" | "image")
+        ),
+        _ => false,
+    }
+}
+
+/// A single-line text field: Enter in one of these submits its form.
+fn is_text_field(doc: &BaseDocument, node: NodeId) -> bool {
+    is_tag(doc, node, "input")
+        && matches!(
+            attr(doc, node, "type")
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            None | Some("text" | "search" | "email" | "url" | "tel" | "password" | "number")
+        )
+}
+
+/// Blitz's `submit_form` drops a form whose action is a `file:` URL (it sends http(s), data and
+/// mailto only), so a form on a local page did nothing. This queues the navigation itself, through
+/// the same provider and the same form snapshot an http form uses: a GET carries the query, a POST
+/// reaches the shell, which refuses it with a page that says why (`Navigator::submit_next`). It acts
+/// for a click on a submit control (`enter` false, `node` anywhere inside it) or Enter in a text field
+/// (`enter` true), and returns whether it queued anything; a page that already prevented the submit
+/// never gets here. Blitz's rule that a form with several text fields is not submitted by Enter is
+/// kept.
+pub fn queue_file_form(doc: &BaseDocument, node: NodeId, enter: bool) -> bool {
+    let target = label_control(doc, node).unwrap_or(node);
+    let control = if enter {
+        Some(target).filter(|id| is_text_field(doc, *id))
+    } else {
+        std::iter::once(target)
+            .chain(AncestorTraverser::new(doc, target))
+            .find(|id| is_submit_control(doc, *id))
+    };
+    let Some(control) = control else {
+        return false;
+    };
+    let Some(form) = form_owner(doc, control) else {
+        return false;
+    };
+    let submitter = if enter { None } else { Some(control) };
+    let own = |name: &str, form_name: &str| {
+        submitter
+            .and_then(|id| attr(doc, id, name))
+            .or_else(|| attr(doc, form, form_name))
+    };
+    let action = own("formaction", "action").unwrap_or_default();
+    let Ok(url) = doc.base_url().join(action) else {
+        return false;
+    };
+    if url.scheme() != "file" {
+        return false;
+    }
+    if enter {
+        let fields = form_controls(doc, form)
+            .0
+            .into_iter()
+            .filter(|id| is_text_field(doc, *id))
+            .count();
+        if fields > 1 {
+            return false;
+        }
+    }
+    let post = own("formmethod", "method").is_some_and(|m| m.eq_ignore_ascii_case("post"));
+    let content_type = own("formenctype", "enctype")
+        .unwrap_or(URLENCODED)
+        .to_owned();
+    snapshot_form(doc, control);
+    let mut options = NavigationOptions::new(url, Some(content_type), doc.id());
+    if post {
+        options = options.set_method(Method::POST);
+    }
+    doc.navigation_provider.navigate_to(options);
+    true
 }
 
 /// An event that cannot submit must not leave an earlier snapshot for a later navigation.
@@ -105,6 +193,28 @@ fn is_labelable(doc: &BaseDocument, node: NodeId) -> bool {
     ["input", "select", "textarea", "button"]
         .iter()
         .any(|tag| is_tag(doc, node, tag))
+}
+
+/// Whether a disabled `<fieldset>` disables `node`: any disabled fieldset ancestor does, except for the
+/// controls inside that fieldset's first `<legend>` child.
+fn in_disabled_fieldset(doc: &BaseDocument, node: NodeId) -> bool {
+    let mut below = node;
+    for ancestor in AncestorTraverser::new(doc, node) {
+        if is_tag(doc, ancestor, "fieldset") && attr(doc, ancestor, "disabled").is_some() {
+            let first_legend = doc.get_node(ancestor).and_then(|fieldset| {
+                fieldset
+                    .children
+                    .iter()
+                    .copied()
+                    .find(|child| is_tag(doc, *child, "legend"))
+            });
+            if first_legend != Some(below) {
+                return true;
+            }
+        }
+        below = ancestor;
+    }
+    false
 }
 
 fn in_form(doc: &BaseDocument, node: NodeId, form: NodeId) -> bool {
@@ -177,7 +287,10 @@ fn form_entries(doc: &BaseDocument, submitter: NodeId) -> Option<FormData> {
         let Some(name) = attr(doc, id, "name").filter(|name| !name.is_empty()) else {
             continue;
         };
-        if attr(doc, id, "disabled").is_some() || datalists.contains(&id) {
+        if attr(doc, id, "disabled").is_some()
+            || datalists.contains(&id)
+            || in_disabled_fieldset(doc, id)
+        {
             continue;
         }
 
@@ -371,6 +484,13 @@ fn form_body(options: &NavigationOptions) -> (String, Vec<u8>) {
     }
 }
 
+/// The HTML standard's newline normalisation for a submitted entry: a lone CR or LF becomes CRLF.
+fn crlf(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', "\r\n")
+}
+
 /// Encodes a form's entries as the request body. `content_type` is the form's `enctype`:
 /// `multipart/form-data` gets one part per entry, anything else is urlencoded (the HTML default).
 /// Text fields only: a file entry would need a filename and the file's bytes, so it is left out.
@@ -380,8 +500,9 @@ pub fn encode_form(content_type: &str, entries: &FormData) -> (String, Vec<u8>) 
         let mut body = String::new();
         for (name, value) in pairs(entries) {
             body.push_str(&format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{value}\r\n",
-                part_name(name)
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{}\r\n",
+                part_name(name),
+                crlf(value)
             ));
         }
         body.push_str(&format!("--{boundary}--\r\n"));
@@ -391,7 +512,8 @@ pub fn encode_form(content_type: &str, entries: &FormData) -> (String, Vec<u8>) 
         )
     } else {
         let mut body = String::new();
-        url::form_urlencoded::Serializer::new(&mut body).extend_pairs(pairs(entries));
+        url::form_urlencoded::Serializer::new(&mut body)
+            .extend_pairs(pairs(entries).map(|(name, value)| (crlf(name), crlf(value))));
         (URLENCODED.to_owned(), body.into_bytes())
     }
 }
@@ -569,47 +691,70 @@ pub enum Activation {
 /// `PageDoc::handle_ui_event`, which is what takes the form snapshot for a real click (D70). The
 /// focused button is the submitter, so the snapshot is taken here instead.
 pub fn activate(doc: &mut BaseDocument, space: bool) -> Activation {
+    match plan_activation(doc, space) {
+        Planned::Link(url, _) => Activation::Link(url),
+        Planned::Click(id, event) => {
+            snapshot_form(doc, id);
+            doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
+            doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
+            Activation::Clicked
+        }
+        Planned::Nothing => Activation::None,
+    }
+}
+
+/// What Enter or Space on the focused element would do, decided but not done, so the caller can do it
+/// through whatever receives UI events for that document (P2-7: a page's own listeners).
+pub enum Planned {
+    /// A focused link, with the click that follows it.
+    Link(Url, BlitzPointerEvent),
+    /// A focused button, and the click that presses it.
+    Click(NodeId, BlitzPointerEvent),
+    Nothing,
+}
+
+/// The decision [`activate`] makes, without sending anything.
+pub fn plan_activation(doc: &BaseDocument, space: bool) -> Planned {
     let Some(id) = doc.get_focussed_node_id() else {
-        return Activation::None;
+        return Planned::Nothing;
+    };
+    let click = || {
+        doc.get_node(id)
+            .map(|node| node.synthetic_click_event_data(Default::default()))
     };
     if !space && let Some(url) = link_at(doc, id) {
-        return Activation::Link(url);
+        return match click() {
+            Some(event) => Planned::Link(url, event),
+            None => Planned::Nothing,
+        };
     }
-    if !is_button(doc, id) {
-        return Activation::None;
+    // Space toggles a checkbox and selects a radio; Enter does neither, as in other browsers.
+    if !is_button(doc, id) && !(space && is_toggle(doc, id)) {
+        return Planned::Nothing;
     }
-    let Some(event) = doc
-        .get_node(id)
-        .map(|node| node.synthetic_click_event_data(Default::default()))
-    else {
-        return Activation::None;
-    };
-    snapshot_form(doc, id);
-    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
-    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
-    Activation::Clicked
+    match click() {
+        Some(event) => Planned::Click(id, event),
+        None => Planned::Nothing,
+    }
 }
 
 /// A `<button>`, or an `<input>` that acts as one (`submit`, `button`, `reset`, `image`): the
-/// elements Space and Enter activate. A checkbox or radio is a form field Tab reaches but neither
-/// key toggles here yet (KNOWN_ISSUES).
+/// elements Space and Enter activate.
 fn is_button(doc: &BaseDocument, id: NodeId) -> bool {
-    let Some(el) = doc.get_node(id).and_then(|node| node.element_data()) else {
-        return false;
-    };
-    match &*el.name.local {
-        "button" => true,
-        "input" => {
-            let kind = el
-                .attrs()
-                .iter()
-                .find(|attr| &*attr.name.local == "type")
-                .map(|attr| attr.value.to_ascii_lowercase());
-            matches!(
-                kind.as_deref(),
-                Some("submit" | "button" | "reset" | "image")
-            )
-        }
-        _ => false,
+    is_tag(doc, id, "button")
+        || input_type(doc, id)
+            .is_some_and(|kind| matches!(kind.as_str(), "submit" | "button" | "reset" | "image"))
+}
+
+/// A checkbox or radio: Space clicks it, through the path a pointer click takes.
+fn is_toggle(doc: &BaseDocument, id: NodeId) -> bool {
+    input_type(doc, id).is_some_and(|kind| matches!(kind.as_str(), "checkbox" | "radio"))
+}
+
+/// The lowercased `type` of an `<input>`; `None` for any other element or an input without one.
+fn input_type(doc: &BaseDocument, id: NodeId) -> Option<String> {
+    if !is_tag(doc, id, "input") {
+        return None;
     }
+    attr(doc, id, "type").map(str::to_ascii_lowercase)
 }

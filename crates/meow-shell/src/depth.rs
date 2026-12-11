@@ -221,6 +221,29 @@ impl<'a> Open<'a> {
             .and_then(|stack| stack.last().copied())
     }
 
+    /// Whether an open `name` is in html5ever's default scope: open, and above every open scope boundary
+    /// (V1b). The boundaries are the default scope's HTML ones; the foreign ones need `foreign > 0`, and the
+    /// callers that ask only do so with none open. Ten hash lookups, so the scan stays linear.
+    fn in_default_scope(&mut self, name: &[u8]) -> bool {
+        const BOUNDARIES: [&[u8]; 9] = [
+            b"applet",
+            b"caption",
+            b"html",
+            b"marquee",
+            b"object",
+            b"table",
+            b"td",
+            b"template",
+            b"th",
+        ];
+        let Some(at) = self.last_index(name) else {
+            return false;
+        };
+        BOUNDARIES
+            .iter()
+            .all(|boundary| self.last_index(boundary).is_none_or(|b| b < at))
+    }
+
     fn push(&mut self, name: &'a [u8]) {
         self.fold(name);
         let index = self.names.len();
@@ -311,11 +334,12 @@ fn push_start<'a>(open: &mut Open<'a>, name: &'a [u8]) {
     if open.top_is(family) {
         open.pop();
     }
-    // V1: the parser closes an open optgroup only while a select is in scope; elsewhere they nest.
+    // V1/V1b: the parser closes an open optgroup only while a select is in default scope; elsewhere they
+    // nest, and a `<marquee>`, `<object>` or `<applet>` between the select and the optgroup is a boundary.
     if open.foreign == 0
         && named(&["optgroup"], name)
         && open.top_is(&["optgroup"])
-        && open.last_index(b"select").is_some()
+        && open.in_default_scope(b"select")
     {
         open.pop();
     }

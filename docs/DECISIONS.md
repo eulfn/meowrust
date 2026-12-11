@@ -603,7 +603,7 @@ Date: 2026-12-10.
 
 Why: the M6 review's probes end in outcomes a thread cannot survive (a native stack overflow aborts the process, a native call
 that never returns cannot be cancelled), so `crates/meow-corpus/tests/js_corpus.rs` re-executes its own test binary per probe with
-`MEOW_JS_CASE`, builds the page with the real `meow_shell::build_page` plus one 800x600 layout, kills the child at 15 s and
+`MEOW_JS_CASE`, builds the page with the real `meow_shell::build_page` plus one 800x600 layout, kills the child at a deadline (15 s as first measured; D124 raises and serialises it) and
 checks exit status, stderr and peak RSS. Measured (debug build, i5-4300U) after D29 and D32: J1 console/exception/label escapes
 no raw ESC or BEL on stderr; J2 16 MB `innerHTML` 0.3 s; J3 the DOM budget stops 30 x 16 MB text nodes in 0.7 s ("DOM budget
 exceeded", RSS ~250 MB); J4 ten endless scripts 5.2 s; J5 300 JS-built nested divs survive.
@@ -1078,7 +1078,7 @@ Why: a new tab showed a blank page, and `meow-shell` with no target was a usage 
 usually offers a way in were dead ends.
 
 How: `store::start_page` — the module that already generates `meow://bookmarks` and `meow://history` — builds a
-self-contained page: a search box, a GET form to `meow_nav::SEARCH_URL` (the DuckDuckGo HTML endpoint the address
+self-contained page: a search box, a GET form to `meow_nav::SEARCH_URL` (since D99, the configured engine; the DuckDuckGo HTML endpoint the address
 bar's search already uses, so submitting the form is the same query the browser would run), and the
 `START_BOOKMARKS` (8) most recent bookmarks from `bookmarks.tsv` as links, newest first. Both the form action and
 the titles and hrefs go through the existing `text`/`attr` escapers. The page has no sub-resources at all — no
@@ -2750,9 +2750,11 @@ that mark, so a script that does not use `location` is not covered. Not compiled
 the logic is covered by `page_may_navigate`'s unit test only; the carrying itself is by construction.
 
 How, U3: `push_start` pops the innermost element first when the start tag closes it in the parser: `p` after `p`, `li`
-after `li`, `dt`/`dd` after either, `option`/`optgroup` after `option`, `optgroup` after `optgroup`, and `p` before
-`li`/`dt`/`dd`. Each is the top of the stack, so a pop, never a walk, and each is a close the parser performs, so the
-scan stays an upper bound. Not modelled: a `p` closed through other open elements (`<p><b><p>` stays 3).
+after `li`, `dt`/`dd` after either, `option`/`optgroup` after `option` (only outside `<svg>`/`<math>`, where they nest: V1), `optgroup`
+after `optgroup` (only while a `<select>` is in the parser's default scope, so not behind a `<marquee>`, `<object>`,
+`<applet>`, `<table>`, `<td>`, `<th>`, `<caption>`, `<template>` or `<html>` that opened after it: V1, V1b), and `p`
+before `li`/`dt`/`dd`. Each is the top of the stack, so a pop, never a walk, and each is a close the parser performs,
+so the scan stays an upper bound. Not modelled: a `p` closed through other open elements (`<p><b><p>` stays 3).
 Date: 2026-12-11.
 
 ## D99: a settings file: search engine, home page, zoom and colour scheme
@@ -2762,7 +2764,8 @@ Why: all four were fixed in the code (DuckDuckGo's HTML page, no home page, 100%
 How: `crates/meow-shell/src/settings.rs` reads `$XDG_CONFIG_HOME/meowrust/settings` (else `~/.config/meowrust/settings`)
 once, right after the arguments parse. `key = value` per line, `#` comment lines, no dependency (the parser is 30
 lines; TOML would be a dependency for four keys). Keys: `search` (an https URL, the query is appended as `q`, set
-once through `meow_nav::set_search_url`), `home` (an http(s) URL, Alt+Home's target when the window opened without a
+once through `meow_nav::set_search_url`; the start page's form submits to it too, its query pairs as hidden inputs, since
+a GET form drops its action's query), `home` (an http(s) URL, Alt+Home's target when the window opened without a
 target: `Navigator::set_home`, which never overrides a start target the user gave), `zoom` (0.25 to 5.0:
 `Tabs::set_base_zoom`, the zoom new tabs open at and Ctrl+0 returns to) and `scheme` (`light`, `dark` or `auto`;
 `auto` or unset keeps `scheme::detect`, Ctrl+Shift+D still toggles at run time). A missing file is the defaults
@@ -2917,8 +2920,12 @@ overflows the stack.
 How: `meow_js::MAX_TREE_DEPTH` (`depth::MAX_DEPTH + IMPLIED`, kept equal by a test in meow-shell, because meow-js sits below
 meow-shell). `append` and `insertBefore` already walk up from the parent for the cycle check; the walk now counts the levels, and
 `check_depth` adds the height of the child's subtree (an iterative walk that stops once past the limit) and throws a
-`RangeError` past the limit, before anything moves. `setHtml` measures after the parse (the parser decides the depth), and
-past the limit drops what it just built — one parse is shallow, about 5 400 levels at most, so that drop is safe — and throws.
+`RangeError` past the limit, before anything moves. `setHtml` refuses before the parse, since Blitz parses straight into the
+live tree: the target's depth plus 2 levels per start tag plus 2 must stay within the limit. Each start tag stacks at most one
+element, and a `<td>` also its implied tbody and tr, but only under a `<table>` tag of its own, so `<table><td>` (4 levels for
+2 tags) is the worst case; the +2 is a table context's first cell and the leaf at the bottom. The first precheck used 1.5
+levels a tag, which `<table><td>` x 1400 under a 3 000-deep node passed by about 400 levels (c9941cf review,
+`crates/meow-js/tests/sethtml_depth.rs`). A string of more than ~4 100 tags is now refused at any depth.
 `depth.rs`'s module comment no longer says script depth is not covered.
 
 Not covered: `createElement` plus `append` of a subtree that is already past the limit can only come from a parse, which is
@@ -3120,6 +3127,22 @@ Date: 2026-12-11.
 - Not done: `store::data_home` (history, session, crash reports) still falls back to the current directory without
   `HOME`; that is the same pattern in another module, left for its own task.
 
+## D132: three c9941cf follow-ups — an upper bound on implied levels, a `__proto__` key, and failed restores
+
+Review `20261211T022759Z-staging-c9941cf`, after-promotion items. Tests were written against staging first and
+failed there; each fix makes its test pass.
+
+- **P2-1 residual.** `setHtml` counted 1.5 levels per opening tag. `<table><td>` is two tags but four levels in
+  Blitz's parse, so a parent a few thousand deep plus a 16 KiB string could build past `MAX_TREE_DEPTH` once.
+  Count two levels per tag — an upper bound, and the smaller change; the alternative (measure the parsed subtree
+  and drop it) would add a second depth walk to every `innerHTML`.
+- **P2-15.** `localStorage`'s snapshot was a plain `{}`, so a key named `__proto__` changed the snapshot's
+  prototype and was silently lost on the next save. Use `Object.create(null)`.
+- **Offline restore.** `poll_restore` removed a saved URL from `restoring.urls` before it knew whether the fetch
+  had landed. Keep it until a tab actually opens, so an offline launch does not erase its saved tabs on the next
+  save. The other after-promotion items were either already on staging or not crash/security/data-loss (see the
+  report).
+
 ## D122: the depth guard measures only after a native changes the tree (P2-8)
 
 - **Why.** The pass-2 review's P2-8: `refuse_if_too_deep` walked every node after an event or tick that ran no
@@ -3166,4 +3189,261 @@ JPEG/GIF/WebP fixtures (690/46/52 bytes), a truncated JPEG, an oversized `VP8X` 
 the test; written before the fix and failing until the header check landed.
 
 D121 is held by another unmerged branch, so this is D122.
+Date: 2026-12-11.
+
+## D121: Enter and Space activate through the page's own document, so its JavaScript runs (P2-7)
+
+Why: the pass-2 review's P2-7. `interact::activate` sent the synthetic click to the plain `BaseDocument`, so it did not pass
+through `PageDoc::handle_ui_event` and `drive()` never ran: Enter or Space on a focused `<button onclick=…>` did nothing unless the
+button was a form submit, and Enter on a focused link skipped the page's click handlers, `preventDefault` included. A keyboard-only
+user could not use JS-driven controls.
+
+How: `interact::plan_activation` decides what the key does (a link with its click, a button with its click, or nothing) without
+sending anything, and `activate` (the window-free path the existing tests use) is now that decision plus the old direct clicks.
+`PageDoc::activate` takes the decision and sends the same pointer-down and pointer-up pair through its own `handle_ui_event`, as a
+mouse click does, so listeners run first, the form snapshot is taken (and retaken after them, D109) and a link's navigation arrives
+through the `LinkNav` queue. A document without script keeps the direct path (a link is returned for `Navigator::go`).
+`main.rs` hands the key to the `PageDoc` and only falls back to the plain document for a built-in page that is not one.
+
+Not covered: a link activated this way now navigates through the `LinkNav` queue instead of `Navigator::go`, so the request
+carries the click's usual `Download::Allow` and a source document (F2), and the window path itself has no window-free test.
+Tests: three in `tests/js_events.rs`, written before the change and not run (no cargo on this machine). D101 and D105 to D111 are
+held by unmerged branches, so this is D121.
+Date: 2026-12-11.
+
+## D125: Space toggles a focused checkbox or radio, Enter does not (KNOWN_ISSUES)
+
+- **Decision per control kind.** Space on a Tab-focused checkbox or radio is a click through the same path as a
+  pointer click (`plan_activation`, then `PageDoc::activate`), so Blitz's own default action flips the box or
+  selects the radio and the page's `click` listeners run first and may `preventDefault`. Enter does nothing on
+  them, as in other browsers; Space on a button or link and Space in a text field are unchanged (a text field
+  never reaches `plan_activation` as a toggle, so the page types the space).
+- **No `nav.rs` change.** `key_action` already hands Space to the page as `Pass`; the decision lives in
+  `interact::plan_activation`, which is the one place that knows the focused element's kind.
+- **Unchecked.** `change` events for a keyboard toggle come from Blitz's click default, as for the pointer; nothing here fires
+  them separately. Tests in `tests/activate.rs`, written before the change and not run on this machine.
+## D126: certificate exception binding (T5 points 1 and 2): the source rule already holds, pinning needs its own TLS connector
+
+Why: T5 points 1 and 2 of the batch-7 review, deferred in D95. Checked against `origin/staging`, nothing built.
+
+Point 2, binding the grant to the document and a user action: this already holds, and is tested. The only
+caller of `meow_net::accept_certificate` is `Navigator::certificate_continue_next`, reached from
+`main.rs` only for a `meow:cert-continue` click that (a) comes from the document on screen (`request.source`,
+F2), (b) is not a script navigation (`Download::Refuse` is dropped, U1) and (c) happens while that
+document is a certificate page (`showing_certificate`, read from the document itself, so a tab switch or a
+swap leaves nothing behind). `certificate.rs::only_a_click_on_the_certificate_page_reaches_its_controls`
+pins (c). A sub-resource or download cannot grant: only the shell calls it.
+
+Point 1, pinning the exception to the certificate the user saw, is not done, and cannot be done inside
+ureq 3.6.0: `TlsConfig` only offers `disable_verification` (its `DisabledVerifier` accepts everything), the
+`RustlsConnector` builds its `ClientConfig` itself, and neither it nor the response exposes the peer's
+certificate, so there is no place to read a leaf's SHA-256 or to compare one. A pin needs our own
+`Connector` for `Agent::with_parts`, which `build_agent` already passes: a copy of ureq's `RustlsConnector`
+(its `TransportAdapter` and `RustlsTransport` are private, so those come along) using a `ClientConfig` whose
+`ServerCertVerifier` (1) on the verified path delegates to rustls and, on failure, records the leaf's
+SHA-256 so `CertificateFailure` can carry it, and (2) on an accepted host checks `(host, port)` against the
+stored fingerprint and nothing else. That is a few hundred lines of unversioned ureq API with no way to
+build them on the machine this was written on, and it changes `accept_certificate`'s signature, which
+`fr-cert-hostport` is changing at the same time; so it is left as its own task, to be done after that one.
+
+Date: 2026-12-11.
+## D127: a second Back or Forward steps from the entry the first is heading to (U7)
+Why: one load is pending per window, so a second Back abandons the first's load; it then peeked `-1` from the entry still
+shown, which is the same entry, and two quick presses moved one step.
+
+How: `Navigator` keeps `heading`, the offset of the history move still loading (0 when none). `back_next` and
+`forward_next` (`move_next`) peek at `heading ± 1` and record it; the load carries `Step::Move(offset)`, and `land` moves
+the history by that offset (`History::go`) and resets `heading`. Anything else resets it: a typed or link load, a form
+POST, a reload, a landed page, and Esc (`Navigator::forget_moves`, called by the shell's `stop_load`), so a Back during a
+typed or link load steps from the entry that load replaces, and a Back after Esc steps from the page on screen. A POST
+entry moves at once, as before. `Loading`'s stop flag and Esc handling are unchanged.
+Test: `tests/navigation.rs` (a double Back lands two entries back and a Forward then returns one; each of the other cases
+above). Written before the code and not run (no cargo on this machine). Date: 2026-12-11.
+## D128: an accepted certificate is keyed by host and port (T5 points 1-2)
+Why: "Continue anyway" on the certificate page accepted a host name, so the unverified agent also served every other
+port of that host: accepting `https://dev.test:8443` made `https://dev.test` and any service on any port of the machine
+skip certificate verification. The exception is for the server the user was shown.
+
+How: `ACCEPTED_CERTIFICATES` holds `(host, port)`; `accept_certificate` and `certificate_accepted` take the port. The
+port comes from the URL (the scheme's default when none is written), via `server_of`, in `accepted_host` and so in
+every agent choice (`agent_for`, the top-level hop, the isolated hop). The shell reads it from the certificate page's
+own address. Not done: pinning the certificate itself, and binding the click to the source document (T5 point 3 was
+D-earlier; the other points stay open).
+Test: `crates/meow-shell/tests/certificate.rs::an_accepted_certificate_does_not_cover_another_port_of_the_host`, two
+TLS servers on one address; written before the fix and not run. Date: 2026-12-11.
+## D129: each page's engine owns its node-handle table (review of fef01ea, B1)
+
+- **Problem.** P2-11 (D-entry for node ids) kept the raw-id/handle table in one `thread_local`, shared by every
+  document and tab on the window thread, and nothing ever removed an entry. A page that rebuilt nodes in a loop,
+  or reloaded itself, grew the table until the process was killed, and the sequential handles let one page
+  watch how many nodes another tab's scripts touched.
+- **Decision.** The table is a field of `Js`. `fid` and `unfid` use whichever table is active; `Js` makes its own
+  active around every call into JS (`host`, `eval`, and construction) and puts the previous one back after, so the
+  table is freed with the page. A bare `fid` outside any engine uses the thread's own table (tests only).
+  `setText` on an element now charges `DOM_NODES` for the text node it creates, so one document's table stays
+  bounded by `DOM_NODES` plus its parsed nodes.
+- **Checked.** `tests/node_handles.rs` has a second-document test. The `setText` charge has no test of its own:
+  hitting 200 000 nodes through `textContent` inside the 2 s script budget is too slow in a debug build.
+  Written and not run on this machine.
+## D130: rebase of P2-15/P2-16 onto staging keeps both sides' meow-js tests; onload yields to a spent budget
+
+Why: both sides added a test at the same `#[test]` slot at the end of `crates/meow-js/src/lib.rs` — staging's
+FR4 idle-refill test and the branch's temp-name test — and both added a `use` to the test module. Taking
+either side alone would drop the other's behaviour: the idle refill or the `.tmp` naming fix. The same
+branch's new `<body onload>` support introduced a second, non-conflicting failure: its `load` lifecycle hook
+called `n.query("body")` unconditionally, so a page whose four spinning scripts had spent the budget got a
+fifth `script budget exceeded` error and broke staging's `a_page_gets_at_most_five_seconds_of_script_time_in_total`
+(4 errors, unchanged).
+
+How: the conflict keeps both tests and both imports (the branch's `Path`/`tmp_path` arriving in 8b84c21), so
+the FR4 refill and the temp-name fix both stand. The onload lookup is wrapped in a `try`: a page with no budget
+left cannot run the handler either, so the lookup is skipped quietly instead of logging a second error;
+`<body onload>` still fires with time left (`prelude_apis.rs::body_onload_fires`, unchanged). No test was edited.
+Number: D121 is claimed by the rebased P2-7 branch and D122/D123 are on staging, so this is D124.
+Date: 2026-12-11.
+
+## D131: style declarations share one proxy handler, so a deep page still fits the J5 deadline
+Why: P2-15 added CSSStyleDeclaration reads by building `decls`, `live` and `put` closures in every
+`Element` constructor. The J5 probe builds 8000 nested elements, so 24000 closures were made before
+layout even began; the two J5 probes were killed at their 15 s limit both in the merged tree and in
+isolation (21.6 s for one page in a quiet checkout, against about 10 s on staging). The closures were
+allocation cost, not behaviour: the probe never reads a style.
+
+How: `styleDecls`, `styleLive`, `stylePut` and one `styleHandler` are created once when the prelude
+loads. `Element.style` is a getter that makes the `{ id, cur: null }` proxy on first read and caches it
+as an own property, so a page that never reads style makes no proxy at all. `cssText`, `setProperty`,
+`removeProperty`, `getPropertyValue` and the cached parse of the attribute behave exactly as before,
+and the meow-js style tests still pass. The full gate ran green twice in a row; no test or deadline
+was changed.
+Number: D124 was the last entry on this branch, so this is D125. Date: 2026-12-11.
+
+## D138: one retry flag for a 304 with no entry, and a named cache partition for hostless documents (fef01ea review items 4, 5)
+
+- **Retry.** The P2-13 repeat of a 304 whose entry had gone called `send` again, so a thread that kept storing
+  and evicting an entry could make it recurse for as long as the race lasted. `send` now calls `send_once` with
+  `retry = true`, the repeat passes `false`, and a second 304 goes on as the response it is. Two requests at
+  most per call, and no stack that grows with the race.
+- **Partition.** P2-14's partition was `site_of(..)`, which is empty for a URL with no host, so every `file:` and
+  `data:` document, and every request with no document, shared one partition. `site::partition_of` names them
+  `file`, `data` and `none` (an isolated request is `none`), so one kind's cached copy is never another's hit.
+- **Unchanged.** A `file:` page still shares its partition with other `file:` pages, as pages of one site do.
+  Tests in `tests/http_cache.rs`, written before the change and not run on this machine; the retry test passes
+  on the old code too, because the old repeat was unconditional and could not 304 twice without a third thread,
+  so it pins the request count rather than proving a regression.
+
+## D133: the crashes directory keeps 20 reports, and one report is bounded (crash-report-cap)
+
+- **Problem.** `crash::write_into` added a file per panic and nothing removed one, so a crash loop filled the
+  state directory, and `Session::after_crash` scans that directory at every start.
+- **Decision.** After writing, `write_into` keeps the newest `KEEP_REPORTS` (20) regular `*.txt` files, the one
+  just written always among them. Newest is by modified time, then by name (a name starts with its UTC
+  stamp, and a filesystem clock can tie two crashes of one second). A symlink is never followed (it is not a
+  regular file by `symlink_metadata`), other files are untouched and a failed delete is silent. A third crash
+  in one second used to overwrite the second (`-<pid>` was tried once); it now gets `-<pid>-1`, and so on.
+- **Size.** `report_text` cuts the message, location and each tab line to 2 KiB (a page controls tab URLs and
+  can be quoted in a panic message), lists at most 100 tabs and keeps at most 64 KiB of backtrace, so one
+  report is under about 300 KB.
+- **Not covered.** The limit is by count, not bytes of the directory; 20 reports of 300 KB is 6 MB. Tests in
+  `tests/crash_report.rs`, written before the change and not run on this machine.
+
+## D134: a GET form on a `file:` page submits; a POST is refused with a page (alpha item 7)
+
+- **Problem.** Blitz submits only http(s) actions, so a form on a `file://` page did nothing.
+- **Decision.** After Blitz and the page's own listeners have had their say (`queue_file_form`, called from the
+  script path in `JsHandler::handle_event` after the submit and from `PageDoc::handle_ui_event` for a page with
+  no script), a GET form whose resolved action is a `file:` URL queues a navigation to that URL with the form
+  snapshot as its query. A POST to `file:` is refused with a page instead of being dropped. A submit a script
+  prevented queues nothing.
+- **Rebase note.** Keyboard activation (P2-7, D121) reaches the same path as a pointer click through
+  `PageDoc::handle_ui_event`, so Enter and Space on a focused submit button submit a `file:` form too.
+- **Unchecked.** `tests/file_forms.rs` was written before the change and is not run on this machine.
+
+## D135: the GIF size check reads the first frame as well as the screen (fef01ea review, item 1)
+
+- **Problem.** The header check read only the logical screen. image 0.25's `GifDecoder` allocates by the first image
+  descriptor's frame, so a 1x1 screen with a 65535x65535 frame passed the check and could cost hundreds of MiB
+  per decode, with up to 8 decodes at once.
+- **Decision.** `provider::gif_size` walks the blocks after the header (global colour table, extension blocks and
+  their sub-blocks) to the first image descriptor and reports the larger, by area, of the screen and that frame.
+  Every index is a `get`, so a truncated file ends the walk and leaves the screen size. An unknown block also ends
+  it: the decoder will refuse such a file itself.
+- **Not covered.** Later frames (the decoder allocates per frame, but the `image` limits apply to each) and
+  animation memory over many frames. Tests in `tests/gif_size.rs`, written before the change and not run here.
+## D136: `getComputedStyle` answers from the inline style and the initial values (M6)
+
+- **Why a shortcut.** Scripts run before any style pass, so blitz-dom has no computed values on the nodes to
+  read. A pass per call would be a layout inside the script budget, which the budget exists to prevent.
+- **Decision.** `window.getComputedStyle(el)` returns a read-only object (`getPropertyValue`, and camelCase
+  access): the element's inline `style` attribute first, then the initial `display` (inline for phrasing tags,
+  block otherwise) and `visibility` (visible), and `""` for every other property. A non-element throws a
+  `TypeError`; writes are ignored. Pure prelude JS over `getAttr` and `tag`; no new native.
+- **Limits.** A stylesheet rule is not seen, so a page that hides an element with CSS reads `block`. Upgrade
+  when a computed read is available after the first style pass. Tests in `tests/computed_style.rs`, written
+  before the change and not run on this machine.
+## D137: a minimal `XMLHttpRequest` on top of `fetch` (alpha item 8)
+Why: older scripts call `new XMLHttpRequest()` and threw "XMLHttpRequest is not defined", so the rest of their script never ran.
+
+How: a class in `prelude.js`, built on `g.fetch` so every rule is fetch's: same origin only, the forbidden-header filter,
+GET and POST only, the in-flight cap, a refusal being a network error (`onerror`, status 0). Supported: `open`
+(asynchronous only: a third argument of `false` throws `InvalidAccessError`), `setRequestHeader`, `send` with a string body,
+`abort`, `readyState`, `status`, `statusText` (a table of common reasons), `responseText`/`response`, `getResponseHeader`,
+`getAllResponseHeaders`, the `onreadystatechange`/`onload`/`onerror`/`onabort`/`onloadstart`/`onloadend` handlers and
+`addEventListener`. Not done: `responseType` other than text, `upload`, `timeout`, `overrideMimeType` (a no-op),
+`FormData` bodies, progress events. States 2 and 3 fire together with 4 because fetch hands the whole response over at
+once; `abort` cannot cancel the request in flight, it ignores the result.
+Test: `crates/meow-js/tests/xhr.rs`, loopback; written before the code and not run (no cargo on this machine).
+Date: 2026-12-11.
+
+## D139: a hidden tab refills its JS budget at a tenth of the visible rate
+
+Why: FR4 (D117) hands back 0.25 s of JS per idle second, so a busy loop in a background tab wakes up
+as soon as it is interrupted and keeps one quarter of a core busy indefinitely (full-review item 2 of
+fef01ea).
+
+How: `Js::set_visible(bool)` settles the idle time at the current rate and then switches the rate used
+by the next refill: `PAGE_REFILL_HIDDEN = PAGE_REFILL / 10 = 0.025` when hidden, `PAGE_REFILL` when
+visible. Settling on the switch matters: ten hidden seconds must not be credited at the visible rate
+when the tab is shown again. The visible rate, the 2 s script budget and the 5 s page budget are
+unchanged. `PageDoc::set_visible` forwards to the engine; `Tabs` gains a visibility callback that
+marks an opened tab hidden and both sides of a switch (and the tab promoted by a close) accordingly,
+and `main.rs` installs it with a `PageDoc` downcast. Test: `crates/meow-js/tests/page_refill_hidden.rs`
+measures a full second after 4 idle seconds when visible, about a tenth when hidden, and a full second
+again after showing the page; written first and red until `set_visible` existed. The tab wiring is
+pinned by `nav.rs::tests::switching_tabs_tells_both_pages_whether_they_are_visible`.
+
+D125-D128 are taken on staging, so this is D129. Date: 2026-12-11.
+## D140: the observer constructors are prelude-level stubs, not layout observers
+
+Why: a page that constructed `MutationObserver`, `IntersectionObserver` or `ResizeObserver` at load aborted the
+rest of its inline script with a ReferenceError, because none of the three existed in `prelude.js`.
+
+How: install all three at the end of the prelude IIFE. `MutationObserver` wraps the native-backed *prelude methods*
+(`appendChild`, `removeChild`, `insertBefore`, `setAttribute`, `textContent`, `innerHTML`) rather than the natives,
+so no Rust-side native was needed; each record carries type, target, addedNodes, removedNodes and attributeName,
+and a microtask delivers the batch. There is no native that removes an attribute, so `removeAttribute` clears the
+value to `""` with an explicit `shortcut:` comment. `IntersectionObserver` fires one synthetic visible record
+(`isIntersecting: true`, `intersectionRatio: 1`) per observed element and `ResizeObserver` never fires; neither
+reads layout, as marked by `shortcut:` comments. `disconnect()` stops later records but lets already queued ones
+deliver. Tests: `crates/meow-js/tests/observers.rs` was written first and stayed red until the constructors landed;
+the deliberate gaps are listed in `docs/KNOWN_ISSUES.md`.
+
+D121 is held by another unmerged branch and D122-D124 are on staging, so this is D125.
+## D141: the corpus probes get one child at a time and a deadline that fits a loaded machine
+
+Why: the merged `hermes/find-scroll-proof` gate failed on j5_8000 and j5_9000 with `status None after 15.0s`,
+while the same tests passed on the branch alone. The 15 s limit in `crates/meow-corpus/tests/js_corpus.rs`
+is wall-clock, the deepest probes spend about 10 s of CPU laying out 8-9k nested nodes in a debug build,
+and six probes in that binary run at once while cargo builds other crates. The failure was the harness's
+guard flapping, not a page or find-code regression: the probe had built and was still laying out.
+
+Decision: `LIMIT` is 60 s so the guard still bounds a lost child but tolerates a shared machine, and
+`run()` holds a mutex so only one child probe runs at a time instead of five siblings competing for
+CPU and memory. No assertion, case or page changed; `finished()` still requires exit 0 and `PROBE_DONE`,
+and J3's layout probe stays `#[ignore]`d on its own measured 60 s result (D33).
+Test: `scripts/gate.sh` runs the full workspace suite; j5_8000 and j5_9000 must finish in it.
+A second gate run exposed the same class of flake in `crates/meow-js/tests/tree_depth.rs`: its join
+test built two 5000-node chains with 10000 JS `appendChild` calls and could hit the 2 s `SCRIPT_BUDGET`
+before the depth check ran (`script budget exceeded` instead of `nest too deeply`). It now builds each
+detached chain with the native `innerHTML` parse and still joins at the deepest node with `appendChild`,
+so the assertion about the join's depth check is unchanged and the setup no longer races a budget.
 Date: 2026-12-11.

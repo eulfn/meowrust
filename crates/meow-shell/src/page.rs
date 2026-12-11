@@ -15,7 +15,9 @@ use blitz_traits::node_id::NodeId;
 use meow_js::{Js, Val};
 
 use crate::depth;
-use crate::interact::{clear_form_snapshot, snapshot_form};
+use crate::interact::{
+    Activation, Planned, clear_form_snapshot, plan_activation, queue_file_form, snapshot_form,
+};
 use crate::nav::CertPage;
 
 /// How often the event loop re-checks a `fetch()` in flight: the request runs on its own thread and has
@@ -70,6 +72,14 @@ impl PageDoc {
         self.html
     }
 
+    /// D129: tell this page's engine whether it is the active tab, so a background tab's idle
+    /// refill drops to a tenth of the visible rate. No engine (or a refused page) ignores it.
+    pub fn set_visible(&mut self, visible: bool) {
+        if let Some(js) = &self.js {
+            js.set_visible(visible);
+        }
+    }
+
     /// Settle the page's `fetch()`es, then run the timers due at `now`; true when anything ran (the page
     /// may have changed, so the caller redraws). D47: the resolution and the microtasks it queued happen
     /// here, on the event loop.
@@ -110,6 +120,21 @@ impl PageDoc {
             self.html = refusal;
             self.js = None;
         }
+    }
+
+    /// Enter, or Space, on the focused element (P2-7). The click goes through [`Document::handle_ui_event`] like
+    /// a mouse click, so the page's listeners run first and may `preventDefault`, the form is read after
+    /// they have, and a link's navigation arrives through the `LinkNav` queue as a mouse click's does. A
+    /// document with no script keeps the direct path: a link is handed back for `Navigator::go`.
+    pub fn activate(&mut self, space: bool) -> Activation {
+        let event = match plan_activation(&self.inner(), space) {
+            Planned::Link(url, _) if self.js.is_none() => return Activation::Link(url),
+            Planned::Link(_, event) | Planned::Click(_, event) => event,
+            Planned::Nothing => return Activation::None,
+        };
+        self.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
+        self.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
+        Activation::Clicked
     }
 
     /// When the event loop should next wake: the next timer, or a [`FETCH_POLL`] from now while a
@@ -180,10 +205,16 @@ impl Document for PageDoc {
             Some(id) => snapshot_form(&self.inner(), id),
             None => clear_form_snapshot(),
         }
+        let enter = matches!(&event.data, UiEventData::KeyDown(_));
         if self.js.is_some() {
             self.drive(|d| d.handle_ui_event(event));
         } else {
             self.html.handle_ui_event(event);
+            // A form with a `file:` action is dropped by Blitz; with scripts the handler below asks
+            // after the page has had its say, without them this is the only place.
+            if let Some(id) = submitter {
+                queue_file_form(&self.inner(), id, enter);
+            }
         }
     }
 
@@ -317,6 +348,7 @@ impl EventHandler for JsHandler<'_> {
                 // before the submit that follows reads it.
                 if !prevented {
                     snapshot_form(&doc.inner(), chain[0]);
+                    queue_file_form(&doc.inner(), chain[0], is_enter);
                 }
             }
         }

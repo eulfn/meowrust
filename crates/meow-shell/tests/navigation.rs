@@ -7,7 +7,7 @@ use std::thread;
 use meow_nav::Url;
 use meow_shell::build_document;
 use meow_shell::interact::link_at;
-use meow_shell::nav::{Action, Download, Navigator, key_action, mouse_action};
+use meow_shell::nav::{Action, Download, Navigator, Next, key_action, mouse_action};
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
@@ -325,4 +325,70 @@ fn about_blank_shows_the_blank_page_and_enters_history() {
     assert_eq!(page.html, meow_shell::BLANK_PAGE);
     assert_eq!(nav.current().unwrap().as_str(), "about:blank");
     assert!(nav.back().unwrap().html.contains("page a"));
+}
+
+/// Runs a `Next` that must be a load, the way the window's worker does, and lands it.
+fn land(nav: &mut Navigator, next: Next) -> meow_shell::nav::Page {
+    let Next::Load(load) = next else {
+        panic!("a GET history move is a load");
+    };
+    nav.land(load.run())
+}
+
+fn three_deep() -> Navigator {
+    let mut nav = nav();
+    nav.enter(&url("nav_b.html"));
+    nav.enter(&url("nav_c.html"));
+    assert_eq!(nav.current().unwrap().as_str(), url("nav_c.html"));
+    nav
+}
+
+#[test]
+fn a_double_back_before_the_first_load_lands_moves_two_entries() {
+    // U7: the first Back's load is abandoned (one pending load per window) when the second starts, so the
+    // second must step from the entry the user is heading to, not from the one still shown.
+    let mut nav = three_deep();
+    let first = nav.back_next().expect("an earlier entry");
+    let second = nav.back_next().expect("one further back");
+    drop(first); // abandoned by the window before it ran
+    let page = land(&mut nav, second);
+    assert!(page.html.contains("page a"), "{}", page.html);
+    assert_eq!(nav.current().unwrap().as_str(), url("nav_a.html"));
+    assert!(nav.back_next().is_none(), "that was the first entry");
+
+    // A Forward from there is one step.
+    let page = nav.forward().expect("a later entry");
+    assert!(page.html.contains("page b"), "{}", page.html);
+    assert_eq!(nav.current().unwrap().as_str(), url("nav_b.html"));
+}
+
+#[test]
+fn back_stepped_after_the_first_load_landed_is_still_one_step_each() {
+    let mut nav = three_deep();
+    let first = nav.back_next().unwrap();
+    assert!(land(&mut nav, first).html.contains("page b"));
+    let second = nav.back_next().unwrap();
+    assert!(land(&mut nav, second).html.contains("page a"));
+}
+
+#[test]
+fn a_stopped_back_is_forgotten_so_the_next_one_steps_from_the_page_on_screen() {
+    let mut nav = three_deep();
+    drop(nav.back_next().unwrap()); // Esc
+    nav.forget_moves();
+    let again = nav.back_next().unwrap();
+    assert!(land(&mut nav, again).html.contains("page b"));
+}
+
+#[test]
+fn a_back_during_a_typed_load_steps_from_the_entry_that_load_replaces() {
+    let mut nav = three_deep();
+    drop(nav.back_next().unwrap());
+    // The user types an address: that load replaces the move that was heading back.
+    let typed = nav.enter_next(&url("nav_a.html"));
+    drop(typed); // abandoned by the Back below
+    let back = nav.back_next().expect("an earlier entry");
+    let page = land(&mut nav, back);
+    assert!(page.html.contains("page b"), "{}", page.html);
+    assert_eq!(nav.current().unwrap().as_str(), url("nav_b.html"));
 }

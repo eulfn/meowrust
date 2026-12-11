@@ -18,7 +18,7 @@ use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConf
 use blitz_traits::shell::ColorScheme;
 use meow_shell::crash;
 use meow_shell::exit::{EXIT_WAIT, quiet_before_exit};
-use meow_shell::find::{count_label, find_matches, match_y, next_index};
+use meow_shell::find::find_step;
 use meow_shell::interact::{
     Activation, LinkNav, activate, apply_scroll, focus_step, hovered_link, page_wants_keys,
     scroll_for_key, select_all_text,
@@ -36,8 +36,9 @@ use meow_shell::store::{BOOKMARKS_URL, HELP_URL, HISTORY_URL, START_URL, Store};
 use meow_shell::{EarlyRedraw, build_document, build_page, page_label, page_refresh};
 use url::Url;
 use winit::application::ApplicationHandler;
+use winit::data_transfer::TypeHint;
 use winit::event::{ButtonSource, ElementState, MouseButton, StartCause, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, AsyncRequestSerial, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::WindowId;
 
@@ -263,6 +264,14 @@ fn run() -> ExitCode {
         .filter(|r| r.url.as_str() != target)
         .map(|r| (std::time::Instant::now() + r.delay, r.url));
     let mut tabs: Tabs<Box<dyn Document>> = Tabs::new(navigator, label);
+    // D129: a tab that stops being active drops its page's idle refill to a tenth, so a busy loop in
+    // the background no longer burns a quarter of a core. The doc in the view is handled by `swap`.
+    tabs.set_visibility_callback(|doc, visible| {
+        let page = (&mut **doc as &mut dyn std::any::Any).downcast_mut::<PageDoc>();
+        if let Some(page) = page {
+            page.set_visible(visible);
+        }
+    });
     if let Some(zoom) = settings.zoom {
         tabs.set_base_zoom(zoom);
     }
@@ -450,6 +459,11 @@ struct Shell {
     restoring: Option<Restoring>,
     /// A Ctrl/middle click opened a background tab; its button release must not reach the page.
     swallow_release: bool,
+    /// Ctrl+V or Shift+Insert in the address bar or find asked for the clipboard; `window_event` sends
+    /// the request, since only it holds the event loop.
+    paste_wanted: bool,
+    /// The clipboard read in flight for that paste: its reply is the entry's, never the page's.
+    paste_serial: Option<AsyncRequestSerial>,
     /// Keys whose press we handled; their release must not reach the page either.
     held_ours: std::collections::HashSet<KeyCode>,
     titled: bool,
@@ -531,6 +545,8 @@ impl Shell {
             pending: None,
             restoring: None,
             swallow_release: false,
+            paste_wanted: false,
+            paste_serial: None,
             held_ours: Default::default(),
             titled: false,
             refresh: None,
@@ -714,6 +730,8 @@ impl Shell {
     /// Esc: stop the load and put the active tab's own title back; the page on screen stays.
     fn stop_load(&mut self, window_id: WindowId) {
         self.stop_pending();
+        // A history move that never landed is forgotten (U7), so Back steps from the page on screen.
+        self.tabs.tab().nav.forget_moves();
         self.refresh_title(window_id);
     }
 
@@ -772,19 +790,24 @@ impl Shell {
         let Ok((url, page)) = restoring.rx.try_recv() else {
             return;
         };
-        restoring.urls.retain(|wanted| wanted != &url);
         let (html, final_url) = match page {
             Ok(fetched) if fetched.page || !(400..=599).contains(&fetched.status) => {
+                // Only a tab that actually opens is done with. A fetch that failed (or an error body
+                // we will not show) stays in `restoring.urls`, or an offline launch would silently
+                // erase those saved tabs on its next save (c9941cf follow-up).
+                restoring.urls.retain(|wanted| wanted != &url);
                 (fetched.html, fetched.final_url)
             }
             // F011/3: a 4xx/5xx body is only shown when it is a page. Anything else did not load, and
-            // a saved tab that no longer loads is skipped rather than opened on an error.
+            // a saved tab that no longer loads is kept for the next launch rather than dropped.
             Ok(_) => return,
             Err(error) => {
                 eprintln!("meow-shell: cannot restore {url}: {error}");
                 return;
             }
         };
+        // Only a page that opened leaves the queue; a failed one stays in the saved session.
+        meow_shell::session::landed(&mut restoring.urls, &url, true);
         // F3: as at startup, the page lives at the URL the body came from after redirects.
         let page = Page {
             target: final_url.clone(),
@@ -858,21 +881,20 @@ impl Shell {
                 return;
             };
             let mut doc = view.doc.inner_mut();
-            let matches = find_matches(&doc, &needle);
-            let ys = matches.iter().map(|m| match_y(&doc, m)).collect::<Vec<_>>();
             let scroll = doc.viewport_scroll().y;
-            let total = count_label(matches.len());
-            let mut status = format!("find: {needle} (0/{total})");
-            if let Some(i) = next_index(&ys, scroll) {
-                let delta = (ys[i] - 24.0).max(0.0) - scroll;
-                if delta.abs() > 0.5 {
-                    doc.scroll_viewport_by(0.0, delta);
-                }
-                status = format!("find: {needle} ({}/{total})", i + 1);
+            let Some(step) = find_step(&doc, &needle, scroll) else {
+                return;
+            };
+            if step.scroll_delta.abs() > 0.5 {
+                doc.scroll_viewport_by(0.0, step.scroll_delta);
             }
             drop(doc);
             view.request_redraw();
-            status
+            format!(
+                "find: {needle} ({}/{})",
+                step.index.unwrap_or(0),
+                step.total_label
+            )
         };
         self.find_status = Some(status);
     }
@@ -915,6 +937,22 @@ impl Shell {
     fn set_title(&self, window_id: WindowId, title: &str) {
         if let Some(view) = self.inner.windows.get(&window_id) {
             view.window.set_title(title);
+        }
+    }
+
+    /// The clipboard's text into whichever entry is open (the address bar or find); none, if Esc closed
+    /// it while the clipboard was read.
+    fn paste_into_entry(&mut self, window_id: WindowId, clip: &str) {
+        if let Some(entry) = self.finding.as_mut() {
+            entry.paste(clip);
+            self.find_status = None;
+            let title = self.find_title();
+            self.set_title(window_id, &title);
+        } else if self.editing.is_some() {
+            self.edit_address(|entry| entry.paste(clip));
+            if let Some(entry) = &self.editing {
+                self.set_title(window_id, &entry.title());
+            }
         }
     }
 
@@ -1152,6 +1190,10 @@ impl Shell {
                 }
                 None
             }
+            Action::Paste => {
+                self.paste_wanted = true;
+                None
+            }
             Action::Cancel => {
                 self.editing = None;
                 self.finding = None;
@@ -1213,8 +1255,15 @@ impl Shell {
             && matches!(code, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space)
         {
             let space = code == KeyCode::Space;
+            // P2-7: the page's own document takes the key as a click, so its listeners run.
             let activation = match self.inner.windows.get_mut(&window_id) {
-                Some(view) => activate(&mut view.doc.inner_mut(), space),
+                Some(view) => {
+                    let any = &mut *view.doc as &mut dyn std::any::Any;
+                    match any.downcast_mut::<PageDoc>() {
+                        Some(page) => page.activate(space),
+                        None => activate(&mut view.doc.inner_mut(), space),
+                    }
+                }
                 None => Activation::None,
             };
             match activation {
@@ -1374,6 +1423,11 @@ impl ApplicationHandler for Shell {
                 let ours = if key.state.is_pressed() {
                     let text = key.text.as_deref();
                     let ours = self.key(window_id, key.physical_key, text);
+                    if std::mem::take(&mut self.paste_wanted) {
+                        // The same winit clipboard read blitz-shell makes for a text field's paste,
+                        // but answered to the entry: blitz-shell would hand it to the page.
+                        self.paste_serial = request_clipboard(event_loop);
+                    }
                     if let PhysicalKey::Code(c) = key.physical_key
                         && ours
                     {
@@ -1427,6 +1481,21 @@ impl ApplicationHandler for Shell {
                     self.refresh_title(window_id);
                     return;
                 }
+            }
+            WindowEvent::DataTransferReceived { serial, value, .. }
+                if self.paste_serial == Some(*serial) =>
+            {
+                match value.try_as_string() {
+                    // Not all of it yet; another event brings it (blitz-shell waits the same way).
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                    result => {
+                        self.paste_serial = None;
+                        if let Ok(clip) = result {
+                            self.paste_into_entry(window_id, &clip);
+                        }
+                    }
+                }
+                return;
             }
             WindowEvent::Ime(_) if self.editing.is_some() || self.finding.is_some() => return,
             _ => {}
@@ -1557,6 +1626,14 @@ fn swap_doc(
     let old = std::mem::replace(&mut view.doc, Box::new(stand_in));
     view.replace_document(new, false);
     old
+}
+
+/// Ask winit for the clipboard as plain text, as blitz-shell does for a text field's paste; the text
+/// comes back later as a `DataTransferReceived` with this serial.
+fn request_clipboard(event_loop: &dyn ActiveEventLoop) -> Option<AsyncRequestSerial> {
+    let id = event_loop.clipboard().ok().flatten()?;
+    let serial = event_loop.fetch_data_transfer(id, &TypeHint::Plaintext);
+    serial.ok()
 }
 
 #[cfg(test)]

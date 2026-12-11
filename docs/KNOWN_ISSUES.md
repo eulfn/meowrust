@@ -33,9 +33,9 @@
 - `gate.sh --perf` with no baseline used to pass silently; it now exits 1 with `GATE fail no baseline`
   (R10). | — | Reviewer (T6) | fixed in T9
 - The two timeout tests drive `fetch_with_timeout`, so the default `CONNECT_TIMEOUT`/`TOTAL_TIMEOUT` constants
-  are not asserted by any test — only by hand (30 s, twice: Orchestrator and Reviewer). Removing the timeouts
-  makes the silent-socket test hang rather than fail an assertion, so the signal depends on an outside
-  watchdog. | minor | Reviewer (T13) | open, assert the policy constants in M2
+  were asserted by no test. | minor | Reviewer (T13) | fixed: `shared_timeouts()` is what the shared agent is built
+  with, `the_shared_agent_is_built_with_the_policy_timeouts` holds 10 s and 30 s, and the two tests run the fetch
+  under a thread watchdog (`within` in `tests/net.rs`), so a missing timeout fails with a message and does not hang
 - `meow dump` matches `<title>` by local name only, so an `<svg><title>` that appears earlier in the document
   would be reported as the page title. Nothing in `bench/pages/` does this. | minor | T4 | open, revisit when
   the DOM gets its own type in M2
@@ -132,37 +132,55 @@
   Splitting it needs a blitz-dom API that does not exist at this version. | minor | T24 Developer (documented in
   `scripts/bench.sh` and docs/PROGRESS.md) | open, M8 may want it
 - **`<img>` decodes PNG only.** meow-shell enabled just the `image` crate's `png` feature (D19), so jpeg, gif and
-  webp images fail to decode and render as nothing. | minor | batch-2 review | fixed: D122 names all four
+  webp images fail to decode and render as nothing. | minor | batch-2 review | fixed: D124 names all four
   features, pins the resolved decoders and closes the WebP `VP8L`/`VP8` declared-size gap; 2x2 JPEG/GIF/WebP
   fixtures now lay out at their natural size in `meow-shell/tests/image_formats.rs`
 - **The address bar is a title-bar entry mode, not a drawn field (D20).** Ctrl+L, type, Enter/Esc; no click-to-focus,
-  caret movement, paste or selection, and the typed text lives only in the window title. The key paths are unit-tested
+  caret movement or selection, and the typed text lives only in the window title. Ctrl+V and Shift+Insert paste the
+  clipboard's first non-blank line at the end (control and bidi-override characters dropped, the entry capped at
+  `MAX_ENTRY_BYTES`, 8 KiB); `UrlEntry::paste` is tested window-free, the clipboard read itself needs a window. The key paths are unit-tested
   but a real key press into the window is untested headless. It completes from history and bookmarks (D84) with one
   best match, shown in the title; there is no list to cycle through (no widget to draw it in), no frecency beyond
   recency, and the completion is never spliced into the text. | minor | M3 A2 | open
-- **Navigation loads on the UI thread.** A slow server freezes the window up to the 30 s fetch timeout. | minor | M3 A2 | open
+- **Navigation loaded on the UI thread.** A slow server froze the window up to the 30 s fetch timeout. | minor | M3 A2 |
+  fixed in D94: every navigation fetches on a worker, the title shows a loading state and Esc stops it
+  (`tests/loading.rs`: `a_stalled_load_runs_on_a_worker_and_stopping_it_lands_nothing`)
+- **Navigation loads on the UI thread.** A slow server used to freeze the window up to the 30 s fetch timeout;
+  D94 moved the fetch to a worker thread and Esc stops it, proved by `crates/meow-shell/tests/loading.rs`
+  (`a_stalled_load_runs_on_a_worker_and_stopping_it_lands_nothing`,
+  `a_stopped_history_move_leaves_the_position_where_it_was`). Still open: no drawn progress or cancel control.
+  | minor | M3 A2 | fixed by D94; progress UI open
 - **Links: `target=_blank` opens in the same window.** Blitz ignores `target`, so every link navigates in place.
-  Keyboard scrolling yields only to a focused text field; wheel scrolling is blitz-shell's. A link click loads on the UI
-  thread like the address bar does. | minor | M4 | open
+  Keyboard scrolling yields only to a focused text field; wheel scrolling is blitz-shell's. A link click now goes
+  through the same worker-backed navigation as the address bar (D94), so it no longer blocks the window. | minor | M4 | `target=_blank` open
 - **M5 (tabs, forms): form submits need http(s), and a few form rules are missing.** A form is sent only when its action
-  resolves to http or https (GET with the query the shell builds, POST through `meow_net::post` with the jar, D44); on a
-  `file://` page a form still does nothing, PUT/DELETE are logged and dropped, and a POST that includes a file input sends
+  resolves to http or https (GET with the query the shell builds, POST through `meow_net::post` with the jar, D44); a form
+  on a `file://` page with a `file:` action GETs that file with its query (Blitz drops it, the shell queues it: `queue_file_form`,
+  `tests/file_forms.rs`) and a POST to `file:` is refused with a page, PUT/DELETE are logged and dropped, and a POST that includes a file input sends
   no file part (multipart carries text fields only). The data set itself is the shell's (D70), so `<select>`, `<textarea>`,
   hidden inputs, a control that names the form with `form=` and the clicked submit control are sent, and a click on a
   `<label>` submits the form of the control the label stands for (D82); still missing are `<input type=image>`'s `.x`/`.y`,
-  a submit control's default label as its value, a control inside a disabled `<fieldset>`, `<object>`, and CRLF
-  normalization of POST bodies. blitz-dom tracks no `<select>` selectedness, so the `selected` attribute is what the shell
+  a submit control's default label as its value, and `<object>`. A control inside a disabled `<fieldset>`
+  (outside its first legend) is not sent, and POST bodies (urlencoded and multipart) normalise line breaks to CRLF. blitz-dom tracks no `<select>` selectedness, so the `selected` attribute is what the shell
   reads.
-  Tabs: no visible tab strip (title only), background tabs load on the UI thread, and a closed tab's document
+  Tabs: no visible tab strip (title only), background tabs load on a worker like any navigation (D94), and a closed tab's document
   is simply dropped. The Ctrl/middle-click and tab swap paths run only in a real window and are not covered headless.
   | minor | M5 lane A |
   open
-- JavaScript (M6, D25/D26) gaps: no XHR, no `IndexedDB`, no modules or `async`/`defer` ordering (every classic
+- JavaScript (M6, D25/D26) gaps: `XMLHttpRequest` is asynchronous and text-only (D125), no `IndexedDB`, no modules or `async`/`defer` ordering (every classic
   script runs in document order, before first paint); the DOM is `getElementById`, `querySelector(All)` (document and
   element), `createElement`, `createTextNode`, `title`, `body`/`head`/`documentElement`, and on nodes `parentNode`,
   `firstChild`/`lastChild`/`childNodes`/`children`, `nextSibling`/`previousSibling`, `textContent`, `innerHTML`, `id`,
   `className`, `classList`, `value` (text fields), `get/setAttribute`, `appendChild`, `removeChild`, `style.<prop> =`
-  (set only); no `insertBefore`/`removeAttribute`/`remove()`/`dataset`/`getComputedStyle`/`checked`, and no `select`.
+  (set only), `insertBefore` and the ParentNode/ChildNode members `before`/`after`/`replaceWith`/`remove()`/`prepend`/`append`
+  (D101, `meow-js/tests/dom_members.rs`), and `dataset` (D80, `compat_interfaces.rs`); no `removeAttribute`,
+  `getComputedStyle` or `checked`, and no `select`.
+  (set only), and `getComputedStyle` (D128: inline style, then the initial `display` and `visibility`, `""` for the rest, because no style pass has run while scripts do); no `insertBefore`/`removeAttribute`/`remove()`/`dataset`/`checked`, and no `select`.
+  (set only); no `getComputedStyle`; `checked`, `defaultChecked`, `disabled`, a select's `value`/`selectedIndex`/`options` and an option's `selected`/`value` work (`tests/form_state.rs`, a script's change fires no event; a radio's exclusivity is within its form), `hasAttribute`/`removeAttribute` exist.
+  (set only); `insertBefore` and `remove()` now exist, with `prepend`/`append`/`before`/`after`/`replaceWith`,
+  `matches`/`closest`, `customElements` and stable node handles covered by `crates/meow-js/tests/dom_members.rs`,
+  `crates/meow-js/tests/custom_elements.rs` and `crates/meow-js/tests/node_handles.rs`. Still absent:
+  `removeAttribute`/`dataset`/`getComputedStyle` and `select`.
   Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`;
   no capture phase (`capture` is treated as bubble), no `mousemove`/`mouseover`/`scroll`/`resize`/`wheel`, no touch,
   `change` only for text fields (on blur), `submit` is synthesized from a click on a submit button or Enter in a text
@@ -170,7 +188,8 @@
   repeating timer is clamped to >= 4 ms and runs once per tick; a tick runs at most 100 callbacks; `requestAnimationFrame`
   is a 16 ms timer, not vsync. Only the active tab's timers run (a background tab's pause). `location.href = x`
   navigates through the same queue as a link, but not before the first paint (the provider is installed after
-  `build_page`); `location.replace` and `location.reload` navigate (D109); `history` keeps this document's
+  `build_page`); `location.replace`, `location.reload` and `document.location` navigate through the same queue (D109,
+  `crates/meow-shell/tests/js_events.rs`); `history` keeps this document's
   `pushState`/`replaceState` entries in the page with no navigation (a cross-origin URL is a `SecurityError`), and
   `back`/`forward`/`go` fire `popstate` within them but never leave the document; only `location` sees a pushed URL
   (`document.URL`, relative fetches and links keep the loaded address) and `go(0)` does nothing
@@ -181,9 +200,11 @@
   Storage (D34) is `localStorage` (one JSON file per origin under the data directory, 5 MiB per origin, read
   when the document first touches it and written on every change) and `sessionStorage` (that document alone,
   never on disk); two live tabs of one origin are last-writer-wins, an opaque-origin page (the default document
-  URL) shares one `null` store, and a file that does not parse is treated as empty.
+  URL) shares one `null` store, and a file that does not parse is treated as empty. Since D118 a `file://` page
+  owns `file://<path>` as its own origin instead of sharing one `file` store, and an escaped origin over 200
+  bytes gets a hashed file name (`crates/meow-js/tests/storage_disk.rs`).
   | minor | M6 | open
-- **(Fixed by D102 for scripts: the tree is measured again after scripts, timers and events.) Deeply nested *markup* is refused at parse time; a *script*-built deep DOM still overflowed the stack.**
+- **(Fixed by D102 for scripts: the tree is measured again after scripts, timers and events; and by D107 inside the DOM natives.) Deeply nested *markup* is refused at parse time; a *script*-built deep DOM still overflowed the stack.**
   The 256 MiB worker stack (below) moved the abort from about 450 levels on an 8 MiB stack into the tens of
   thousands but not out of reach: re-measured by the batch 3 security review (S10) on that stack in a debug
   build, 20 000 nested `<div>` (about 100 KB of HTML) end in `has overflowed its stack`, SIGABRT, and 12 000
@@ -212,12 +233,22 @@
   1 973 html5lib tree-construction cases (it skips when the gitignored `ref/wpt` clone is absent).
   Still open: the scan is a *model* of the parser, not a port of it, so an end tag that the parser's generic
   rule would stop at a special element other than a table is still honoured here (html5lib shows no such
-  case, and over-counting implied end tags and foreign content is the safe direction); a page whose *script*
-  builds a deep DOM is not capped, so `j5_2000_deep_js_nesting_does_not_crash`
-  (`crates/meow-corpus/tests/js_corpus.rs`) stays `#[ignore]`d; the markup cases are unchanged and still pass,
+  case, and over-counting implied end tags and foreign content is the safe direction). A *script*-built deep
+  DOM is capped since D102/D107: `j5_2000_deep_js_nesting_does_not_crash` (`crates/meow-corpus/tests/js_corpus.rs`)
+  is no longer `#[ignore]`d and `j5_8000…`/`j5_9000…` hold the limit from both sides; the markup cases are unchanged and still pass,
   since the cap is above their 5 000 levels (`cargo test -p meow-corpus -- --ignored known_issue`). | major |
   B2, S10, B3, N2, R2, R3 | markup: fixed 2026-12-10 with `tests/deep_pages.rs`, `tests/depth_scan.rs`,
-  `tests/depth_html5lib.rs`; script-built DOM: open
+  `tests/depth_html5lib.rs`; script-built DOM: fixed in D102 (`meow-shell/tests/script_depth.rs`) and D107
+  (`meow-js/tests/tree_depth.rs`)
+  case, and over-counting implied end tags and foreign content is the safe direction); a page whose *script*
+  builds a deep DOM is now measured again after scripts, timers and events and refused at the same limit (D102),
+  proved by `crates/meow-shell/tests/script_depth.rs` (`a_script_built_tree_is_held_to_the_markup_depth_limit`,
+  `a_timer_built_tree_is_refused_before_the_next_style_pass`). `j5_2000_deep_js_nesting_does_not_crash`
+  (`crates/meow-corpus/tests/js_corpus.rs`) is a stack probe, not the cap; the markup cases are unchanged and
+  still pass, since the cap is above their 5 000 levels (`cargo test -p meow-corpus -- --ignored known_issue`).
+  | major |
+  B2, S10, B3, N2, R2, R3 | markup: fixed 2026-12-10 with `tests/deep_pages.rs`, `tests/depth_scan.rs`,
+  `tests/depth_html5lib.rs`; script-built DOM: fixed by D102, guarded by `crates/meow-shell/tests/script_depth.rs`
 - The M7 conformance runner (D28) measures the **tree**, not parse errors or quirks mode. Blitz ignores doctypes
   (`append_doctype_to_document` is a no-op), maps processing instructions to empty comments, parses with
   `scripting_enabled: false`, and does not expose quirks mode in the DOM, so all 694 doctype cases, 84 PI cases, the
@@ -240,6 +271,16 @@
   check before parsing oversized markup. **Since D66:** one `innerHTML` input is capped at 16 KiB (about 2 300
   minimal elements, 1-2 s in a debug build), so the minutes-long case is closed; `setText`/`setAttr` keep the 1 MiB cap and
   the same budget still cannot interrupt a native call. | minor | J2 review, js-budgets Developer | mitigated, blitz-dom's parser
+- The observer constructors are present now (pages that constructed one at load used to abort the rest of their script),
+  but they are deliberately partial. `MutationObserver` sees only changes made through the prelude's native-backed
+  `appendChild`, `removeChild`, `insertBefore`, `setAttribute`, `textContent` and `innerHTML` methods; parser, layout and
+  direct-native changes are invisible, and `attributeFilter`, `attributeOldValue` and `characterDataOldValue` are
+  ignored. There is no native that removes an attribute, so
+  `removeAttribute` clears its value to `""` instead of removing it. `IntersectionObserver` reads no layout and
+  delivers one synthetic visible record per observed element (`isIntersecting: true`, `intersectionRatio: 1`);
+  `ResizeObserver` never calls back on its own. Neither tracks real geometry, so a script cannot use them to react to
+  an actual resize or scroll into view. | minor | js-observers | open, intentional stubs pinned by
+  `crates/meow-js/tests/observers.rs`
 - **A control that the markup marks `disabled` still takes focus**, so it stays in the Tab order (D61). Blitz stores
   `is_focussable` from `ElementData::flush_is_focussable`, which reads `disabled` through `attr_parsed::<bool>` — an
   empty attribute, which is what the parser writes for a bare `disabled`, does not parse as true. `tests/fixtures/focus.html`
@@ -249,7 +290,8 @@
 - Text fields: Tab inside a `<textarea>` moves focus instead of typing a tab (D108), and the clipboard side of Ctrl+C/X/V
   is only exercised in a real window; the window-free tests cannot read it back. | minor | D108 | open, needs a
   clipboard-aware shell provider in the tests
+- The S3 cookie fix rejects a `Set-Cookie` whose `Domain` is a public suffix when `send` sees the final response (F012). Two gaps remain: `Set-Cookie` on a redirect hop is stored by ureq before the final response, so a hop naming a public suffix is not removed here; and `site.rs:8` still uses the last-two-labels `same_site` heuristic, which treats `attacker.github.io` and `victim.github.io` as one site (no cookie for either can exist after S3, but sub-resource isolation still follows the heuristic). | minor | batch3 S3 review | open, needs a decision on manual redirects and a PSL-backed `registrable_domain`
 - Space and Enter on a checkbox or radio that Tab focused do not toggle it: `interact::activate` (D61) follows links and
   clicks buttons only, and the checkbox click path Blitz has is reached by the pointer. | minor | D61 | open, needs a
   decision on what Space does to each control kind
-- The S3 cookie fix rejects a `Set-Cookie` whose `Domain` is a public suffix when `send` sees the final response (F012). Two gaps remain: `Set-Cookie` on a redirect hop is stored by ureq before the final response, so a hop naming a public suffix is not removed here; and `site.rs:8` still uses the last-two-labels `same_site` heuristic, which treats `attacker.github.io` and `victim.github.io` as one site (no cookie for either can exist after S3, but sub-resource isolation still follows the heuristic). | minor | batch3 S3 review | open, needs a decision on manual redirects and a PSL-backed `registrable_domain`
+- The S3 cookie fix rejects a `Set-Cookie` whose `Domain` is a public suffix when `send` sees the final response (F012). Two gaps were open: `Set-Cookie` on a redirect hop was stored by ureq before the final response, and `site.rs` used a last-two-labels `same_site` heuristic (`attacker.github.io` and `victim.github.io` one site). | minor | batch3 S3 review | fixed in D73: every agent has `max_redirects(0)` and `send` follows redirects itself, dropping a public-suffix cookie after each hop (`tests/redirect_proxy.rs` `s3_hop_a_redirect_cannot_toss_a_public_suffix_cookie`), and `site_key` is `psl::domain_str`'s registrable domain

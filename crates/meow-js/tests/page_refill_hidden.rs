@@ -1,0 +1,58 @@
+//! FR4 / D117: the idle refill is a tenth as fast while the tab is hidden (D129). Measurement is
+//! through the public `Js` API, the same way `page_refill.rs` measures the visible rate.
+
+use std::time::{Duration, Instant};
+
+use blitz_dom::{BaseDocument, DocumentConfig};
+use blitz_html::HtmlDocument;
+use meow_js::{Js, start};
+
+fn spent_page() -> Js {
+    let mut doc: BaseDocument = HtmlDocument::from_html(
+        "<p>x</p><script>1</script>",
+        DocumentConfig {
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let (js, errors) = start(&mut doc, None);
+    assert!(errors.is_empty(), "{errors:?}");
+    let js = js.expect("engine");
+    // Three 2 s spins spend the whole 5 s page budget.
+    for _ in 0..3 {
+        assert!(js.eval("spin", "while(true){}").is_err());
+    }
+    js
+}
+
+fn idle_then_spin(js: &Js) -> Duration {
+    std::thread::sleep(Duration::from_secs(4));
+    let started = Instant::now();
+    assert!(js.eval("spin", "while(true){}").is_err());
+    started.elapsed()
+}
+
+#[test]
+fn the_idle_refill_is_a_tenth_while_hidden_and_full_again_when_visible() {
+    let js = spent_page();
+    let visible = idle_then_spin(&js);
+    assert!(
+        visible > Duration::from_millis(500),
+        "visible: 4 idle seconds should earn about a second, got {visible:?}"
+    );
+
+    js.set_visible(false);
+    let hidden = idle_then_spin(&js);
+    assert!(
+        hidden < Duration::from_millis(400),
+        "hidden: 4 idle seconds should earn about a tenth of a second, got {hidden:?}"
+    );
+
+    js.set_visible(true);
+    let again = idle_then_spin(&js);
+    assert!(
+        again > Duration::from_millis(500),
+        "visible again: the full refill should be back, got {again:?}"
+    );
+}

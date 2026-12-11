@@ -116,7 +116,16 @@ pub(crate) fn refused(url: &str, why: String) -> NetError {
 
 /// The shared agent. Built once so later fetches skip TLS setup.
 fn agent() -> &'static ureq::Agent {
-    AGENT.get_or_init(|| build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT, true))
+    AGENT.get_or_init(|| {
+        let (connect, total) = shared_timeouts();
+        build_agent(connect, total, true)
+    })
+}
+
+/// The `(connect, total)` timeouts the shared agent is built with, so a test can hold the policy
+/// numbers themselves and not only a fetch that was given shorter ones.
+fn shared_timeouts() -> (Duration, Duration) {
+    (CONNECT_TIMEOUT, TOTAL_TIMEOUT)
 }
 
 /// The agent for a request made on behalf of the document at `doc_url`: the shared one (with the cookie
@@ -145,19 +154,21 @@ fn agent_for(doc_url: Option<&str>, url: &str) -> (ureq::Agent, bool) {
     }
 }
 
-/// Hosts whose certificate the user accepted from the certificate page, for this run only (T5): in
-/// memory, never written down. Keyed by host — the name TLS verifies and the only scope rustls can
-/// see. What another origin does not get from it is this browser's *cookies*: the accepted host's
-/// agent has its own jar, so a third-party request to it carries none of the first-party session, and
-/// the request is a sub-resource of the including page either way. It does get the connection
-/// unverified, which is what "Continue anyway" said; a script from the accepted host then runs in the
-/// including page's origin (T5), as it does in Firefox. Only the shell adds an entry, and only from a
-/// click on the interstitial's own "Continue anyway": a page cannot reach this.
-static ACCEPTED_CERTIFICATES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Servers whose certificate the user accepted from the certificate page, for this run only (T5): in
+/// memory, never written down. Keyed by host *and port*: the exception is for the server the user was
+/// shown, not for every service on that machine, so accepting `https://dev.test:8443` says nothing about
+/// `https://dev.test` (a different server, with its own certificate). What another origin does not get
+/// from it is this browser's *cookies*: the accepted host's agent has its own jar, so a third-party
+/// request to it carries none of the first-party session, and the request is a sub-resource of the
+/// including page either way. It does get the connection unverified, which is what "Continue anyway"
+/// said; a script from the accepted server then runs in the including page's origin (T5), as it does in
+/// Firefox. Only the shell adds an entry, and only from a click on the interstitial's own "Continue
+/// anyway": a page cannot reach this.
+static ACCEPTED_CERTIFICATES: Mutex<Vec<(String, u16)>> = Mutex::new(Vec::new());
 
-/// Accept whatever certificate `host` presents until this process exits. What "Continue anyway" on a
-/// certificate page asks for, and nothing else calls it.
-pub fn accept_certificate(host: &str) {
+/// Accept whatever certificate the server at `host`:`port` presents until this process exits. What
+/// "Continue anyway" on a certificate page asks for, and nothing else calls it.
+pub fn accept_certificate(host: &str, port: u16) {
     let host = host.trim().to_ascii_lowercase();
     if host.is_empty() {
         return;
@@ -165,23 +176,37 @@ pub fn accept_certificate(host: &str) {
     let mut accepted = ACCEPTED_CERTIFICATES
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if !accepted.contains(&host) {
-        accepted.push(host);
+    let entry = (host, port);
+    if !accepted.contains(&entry) {
+        accepted.push(entry);
     }
 }
 
-/// Whether `host`'s certificate is already accepted for this run.
-pub fn certificate_accepted(host: &str) -> bool {
-    let host = host.trim().to_ascii_lowercase();
+/// Whether the certificate of `host`:`port` is already accepted for this run.
+pub fn certificate_accepted(host: &str, port: u16) -> bool {
+    let entry = (host.trim().to_ascii_lowercase(), port);
     ACCEPTED_CERTIFICATES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .contains(&host)
+        .contains(&entry)
 }
 
-/// Whether `url` names an accepted host, in the form the accepted set is keyed by.
+/// Whether `url` names an accepted server, in the form the accepted set is keyed by.
 fn accepted_host(url: &str) -> bool {
-    host_of(url).is_some_and(|host| certificate_accepted(&host))
+    server_of(url).is_some_and(|(host, port)| certificate_accepted(&host, port))
+}
+
+/// `url`'s host, lowercased, and port (the scheme's default when none is written): the server whose
+/// certificate rustls verifies.
+fn server_of(url: &str) -> Option<(String, u16)> {
+    let uri: ureq::http::Uri = url.parse().ok()?;
+    let host = uri.host()?.to_ascii_lowercase();
+    let port = uri.port_u16().or_else(|| match uri.scheme_str() {
+        Some("https") => Some(443),
+        Some("http") => Some(80),
+        _ => None,
+    })?;
+    Some((host, port))
 }
 
 /// `url`'s host, lowercased: the name rustls verifies a certificate against.
@@ -733,6 +758,21 @@ fn send(
     accept: &str,
     route: Route<'_>,
 ) -> Result<Raw, NetError> {
+    send_once(agent, url, limit, shape, cache, accept, route, true)
+}
+
+/// [`send`], where `retry` says whether a 304 that has lost its stored entry may be asked again.
+#[allow(clippy::too_many_arguments)]
+fn send_once(
+    agent: &ureq::Agent,
+    url: &str,
+    limit: usize,
+    shape: Shape<'_>,
+    cache: Option<bool>,
+    accept: &str,
+    route: Route<'_>,
+    retry: bool,
+) -> Result<Raw, NetError> {
     // F011 (1): everything below runs inside the network — DNS, the TLS handshake, the body — and a
     // process that tears down here aborts in aws-lc-rs, so the exit path counts on this guard.
     let _inflight = inflight::InFlight::enter();
@@ -741,9 +781,9 @@ fn send(
             // P2-14: the top-level site that asked. A document's sub-resource belongs to the document's
             // site, a navigation to its own, and an isolated request to none.
             site: match route.jar {
-                Jar::TopLevel => site::site_of(url),
-                Jar::ForDocument(doc) => site::site_of(doc),
-                Jar::Isolated => String::new(),
+                Jar::TopLevel => site::partition_of(url),
+                Jar::ForDocument(doc) => site::partition_of(doc),
+                Jar::Isolated => "none".to_owned(),
             },
             url: url.to_owned(),
             first_party,
@@ -796,10 +836,8 @@ fn send(
         let hop = match route.jar {
             // D81: the user accepted this host's certificate, so the one agent that does not verify
             // certificates serves it — and every other host keeps the agent it was given.
-            Jar::TopLevel => match host_of(&current) {
-                Some(host) if certificate_accepted(&host) => accepted_agent().clone(),
-                _ => agent.clone(),
-            },
+            Jar::TopLevel if accepted_host(&current) => accepted_agent().clone(),
+            Jar::TopLevel => agent.clone(),
             Jar::ForDocument(doc) => {
                 if let Some(why) = mixed_content_refusal(Some(doc), &current) {
                     return Err(refused(&current, why));
@@ -868,9 +906,12 @@ fn send(
             return cached_response(hit, url, limit);
         }
         // P2-13: the entry went (evicted, or replaced by a `no-store` answer) between the lookup and this
-        // 304, so there is no body to serve. Ask again; the lookup now misses, so the request is
-        // unconditional and cannot answer 304 again.
-        return send(agent, url, limit, shape, cache, accept, route);
+        // 304, so there is no body to serve. Ask once more; the lookup now misses, so the request is
+        // unconditional. If another thread stored an entry in between and the answer is 304 again, the
+        // flag is spent and the response goes on as it came, instead of asking for ever.
+        if retry {
+            return send_once(agent, url, limit, shape, cache, accept, route, false);
+        }
     }
 
     let meta = key.as_ref().map(|_| cache_meta(resp.headers()));
@@ -1207,6 +1248,16 @@ mod tests {
     use std::thread;
 
     use super::*;
+
+    /// The fetch policy: ten seconds to connect, thirty end to end, and a total that cannot be
+    /// shorter than the connect (T13: nothing asserted the defaults before).
+    #[test]
+    fn the_shared_agent_is_built_with_the_policy_timeouts() {
+        let (connect, total) = shared_timeouts();
+        assert_eq!(connect, Duration::from_secs(10));
+        assert_eq!(total, Duration::from_secs(30));
+        assert!(total >= connect);
+    }
 
     /// An agent that reaches its targets through `proxy`, so a test can name a host that only the
     /// proxy knows (`evil.co.uk`) without editing DNS or the process environment (S3).

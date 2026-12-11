@@ -29,6 +29,22 @@ pub fn site_of(url: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The cache partition for a request made for the document or URL `url`: its site, or for a URL with no
+/// host a fixed name per scheme (`file`, `data`), and `none` for anything else. Without the names, every
+/// hostless document shared the empty partition, so a `file:` page's cached response could be served to a
+/// `data:` page or a request with no document (P2-14 follow-up).
+pub fn partition_of(url: &str) -> String {
+    let site = site_of(url);
+    if !site.is_empty() {
+        return site;
+    }
+    match Url::parse(url).ok().as_ref().map(Url::scheme) {
+        Some("file") => "file".to_owned(),
+        Some("data") => "data".to_owned(),
+        _ => "none".to_owned(),
+    }
+}
+
 /// True when `url` is plain `http` while the document at `doc_url` is `https`: mixed content, which this
 /// browser refuses instead of fetching (S5). An http script on an https page is script injection for
 /// any network attacker, and a stylesheet or an image is the same mix at lower stakes. A missing or

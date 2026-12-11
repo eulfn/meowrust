@@ -208,12 +208,45 @@
     get nodeValue() { return this.textContent; }
     set nodeValue(v) { this.textContent = v; }
   }
+  // P2-15: reads parse the `style` attribute the native setters write. The state lives on the proxy
+  // target, and these helpers are made once: a closure per element cost seconds in an 8000-node page.
+  const styleDecls = (id) => {
+    const o = new Map();
+    for (const d of (n.getAttr(id, "style") || "").split(";")) {
+      const i = d.indexOf(":");
+      if (i > 0) o.set(d.slice(0, i).trim().toLowerCase(), d.slice(i + 1).trim());
+    }
+    return o;
+  };
+  const styleLive = (t) => (t.cur ??= styleDecls(t.id));
+  const stylePut = (t, k, v) => { n.setStyle(t.id, k, v); styleLive(t).set(k, v); };
+  const styleHandler = {
+    get(t, p) {
+      if (typeof p !== "string") return undefined;
+      if (p === "cssText") return [...styleLive(t)].map(([k, v]) => k + ": " + v).join("; ");
+      if (p === "setProperty") return (k, v) => stylePut(t, String(k).toLowerCase(), String(v));
+      if (p === "removeProperty") {
+        return (k) => {
+          k = String(k).toLowerCase();
+          const old = styleLive(t).get(k) ?? "";
+          n.setStyle(t.id, k, "");
+          styleLive(t).delete(k);
+          return old;
+        };
+      }
+      if (p === "getPropertyValue") return (k) => styleLive(t).get(String(k).toLowerCase()) ?? "";
+      return styleLive(t).get(kebab(p)) ?? "";
+    },
+    set(t, p, v) {
+      if (p === "cssText") { n.setAttr(t.id, "style", String(v)); t.cur = null; }
+      else stylePut(t, kebab(String(p)), String(v));
+      return true;
+    },
+  };
   class Element extends Node {
     constructor(id) {
       super(id);
-      this.style = new Proxy({}, {
-        set(_, p, v) { n.setStyle(id, kebab(String(p)), String(v)); return true; },
-      });
+      // `style` is made on first use: a deep page can build thousands of elements without style.
       this.classList = {
         _l() { return (n.getAttr(id, "class") || "").split(/\s+/).filter(Boolean); },
         _s(a) { n.setAttr(id, "class", a.join(" ")); },
@@ -230,6 +263,11 @@
         toString() { return n.getAttr(id, "class") || ""; },
       };
     }
+    get style() {
+      const style = new Proxy({ id: this._id, cur: null }, styleHandler);
+      Object.defineProperty(this, "style", { value: style, configurable: true });
+      return style;
+    }
     get nodeType() { return 1; }
     get nodeName() { return this.tagName; }
     get tagName() { return n.tag(this._id).toUpperCase(); }
@@ -237,8 +275,33 @@
     set id(v) { n.setAttr(this._id, "id", String(v)); }
     get className() { return n.getAttr(this._id, "class") ?? ""; }
     set className(v) { n.setAttr(this._id, "class", String(v)); }
-    get value() { return n.getValue(this._id) ?? ""; }
-    set value(v) { n.setValue(this._id, String(v)); }
+    get value() {
+      if (n.tag(this._id) === "select") return this._chosen()[0]?.value ?? "";
+      if (n.tag(this._id) === "option") return n.getAttr(this._id, "value") ?? this.textContent;
+      return n.getValue(this._id) ?? "";
+    }
+    set value(v) {
+      if (n.tag(this._id) !== "select") { n.setValue(this._id, String(v)); return; }
+      // No option with that value leaves nothing marked, as in a browser.
+      let hit = false;
+      for (const o of this.querySelectorAll("option")) {
+        const on = !hit && o.value === String(v);
+        if (on) hit = true;
+        o._mark(on);
+      }
+    }
+    hasAttribute(name) { return n.getAttr(this._id, String(name)) != null; }
+    removeAttribute(name) { n.delAttr(this._id, String(name)); }
+    // A select's selected options by the rule the form data set uses (D70): blitz-dom keeps no option
+    // selectedness, so the `selected` attribute is the state: every marked option of a `multiple`
+    // select, the last marked one otherwise, and the first option when none is marked.
+    _chosen() {
+      const all = this.querySelectorAll("option");
+      const marked = all.filter((o) => n.getAttr(o._id, "selected") != null);
+      if (n.getAttr(this._id, "multiple") != null) return marked;
+      return marked.length ? [marked[marked.length - 1]] : all.slice(0, 1);
+    }
+    _mark(on) { if (on) n.setAttr(this._id, "selected", ""); else n.delAttr(this._id, "selected"); }
     get innerHTML() { return n.getHtml(this._id); }
     set innerHTML(v) { n.setHtml(this._id, String(v)); }
     get children() { return this.childNodes.filter((k) => k.nodeType === 1); }
@@ -313,6 +376,56 @@
     return v == null || v === "" ? "" : n.resolve(v);
   };
   class HTMLElement extends Element {
+    // Form state: a change by script fires no input or change event, as in a browser.
+    get checked() { return n.tag(this._id) === "input" ? !!n.getChecked(this._id) : undefined; }
+    set checked(v) {
+      if (n.tag(this._id) !== "input") return;
+      const on = !!v;
+      n.setChecked(this._id, on);
+      const name = n.getAttr(this._id, "name");
+      if (on && name && (n.getAttr(this._id, "type") ?? "").toLowerCase() === "radio") {
+        const root = this.closest("form") ?? document;
+        for (const p of root.querySelectorAll("input")) {
+          if (p._id !== this._id && p.getAttribute("name") === name && (p.getAttribute("type") ?? "").toLowerCase() === "radio") {
+            n.setChecked(p._id, false);
+          }
+        }
+      }
+    }
+    get defaultChecked() { return n.getAttr(this._id, "checked") != null; }
+    set defaultChecked(v) { if (v) n.setAttr(this._id, "checked", ""); else n.delAttr(this._id, "checked"); }
+    get disabled() { return n.getAttr(this._id, "disabled") != null; }
+    set disabled(v) { if (v) n.setAttr(this._id, "disabled", ""); else n.delAttr(this._id, "disabled"); }
+    get options() { return n.tag(this._id) === "select" ? this.querySelectorAll("option") : undefined; }
+    get selectedOptions() { return n.tag(this._id) === "select" ? this._chosen() : undefined; }
+    get selectedIndex() {
+      if (n.tag(this._id) !== "select") return undefined;
+      const first = this._chosen()[0];
+      return first ? this.querySelectorAll("option").findIndex((o) => o._id === first._id) : -1;
+    }
+    set selectedIndex(i) {
+      if (n.tag(this._id) !== "select") return;
+      this.querySelectorAll("option").forEach((o, k) => o._mark(k === Number(i)));
+    }
+    get selected() {
+      if (n.tag(this._id) !== "option") return undefined;
+      const select = this.closest("select");
+      return select ? select._chosen().some((o) => o._id === this._id) : n.getAttr(this._id, "selected") != null;
+    }
+    set selected(v) {
+      if (n.tag(this._id) !== "option") return;
+      const select = this.closest("select");
+      if (v && select && n.getAttr(select._id, "multiple") == null) {
+        for (const o of select.querySelectorAll("option")) o._mark(o._id === this._id);
+      } else {
+        this._mark(!!v);
+      }
+    }
+    get text() { return n.tag(this._id) === "option" ? this.textContent : undefined; }
+    get index() {
+      const select = n.tag(this._id) === "option" ? this.closest("select") : null;
+      return select ? select.querySelectorAll("option").findIndex((o) => o._id === this._id) : undefined;
+    }
     get href() { return urlAttr(this, "href", ["a", "area", "link", "base"]); }
     set href(v) { n.setAttr(this._id, "href", String(v)); }
     get src() { return urlAttr(this, "src", ["img", "iframe", "source", "audio", "video", "embed", "track", "input"]); }
@@ -414,7 +527,9 @@
       return total;
     };
     const snapshot = () => {
-      const o = {};
+      // A null prototype keeps a key named `__proto__` as own data — it is stored instead of replacing the
+      // snapshot's prototype and being silently dropped on the next save (P2-15).
+      const o = Object.create(null);
       for (const [k, v] of data) o[k] = v;
       return JSON.stringify(o);
     };
@@ -513,6 +628,33 @@
   });
   g.Event = Ev;
   g.performance = { now: () => n.now() };
+  // getComputedStyle (M6). shortcut: scripts run before any style pass, so blitz-dom has no computed values to
+  // read yet. The answer is the element's inline `style` attribute, then the initial value for `display`
+  // (inline for phrasing tags, block for the rest) and `visibility`, and "" for every other property. The
+  // split on `;` ignores a `;` inside a quoted value. Upgrade when a cheap computed read exists.
+  const PHRASING = new Set(["a", "abbr", "b", "bdi", "bdo", "br", "cite", "code", "em", "font", "i", "img",
+    "input", "kbd", "label", "mark", "q", "s", "samp", "select", "small", "span", "strong", "sub", "sup",
+    "textarea", "time", "u", "var", "button"]);
+  const computedValue = (el, prop) => {
+    prop = String(prop).toLowerCase();
+    for (const d of (n.getAttr(el._id, "style") || "").split(";")) {
+      const at = d.indexOf(":");
+      if (at > 0 && d.slice(0, at).trim().toLowerCase() === prop) {
+        return d.slice(at + 1).replace(/!\s*important\s*$/i, "").trim();
+      }
+    }
+    if (prop === "display") return PHRASING.has(n.tag(el._id)) ? "inline" : "block";
+    if (prop === "visibility") return "visible";
+    return "";
+  };
+  g.getComputedStyle = (el) => {
+    if (!(el instanceof Element)) throw new TypeError("getComputedStyle: argument 1 is not an Element");
+    const own = { getPropertyValue: (name) => computedValue(el, name) };
+    return new Proxy(own, {
+      get: (t, p) => (p in t || typeof p !== "string" ? t[p] : computedValue(el, kebab(p))),
+      set: () => true, // read-only: a write is ignored, not thrown
+    });
+  };
   // F011 failure 4 (D77): a browser's `navigator`, so a bundle that feature-detects it (or reads
   // `userAgent`) runs. `userAgent` is exactly the string every request sends (D52), from one native.
   const userAgent = n.userAgent();
@@ -579,6 +721,10 @@
     [Symbol.iterator]() { return this.entries()[Symbol.iterator](); }
     toString() { return this._p.map(([k, v]) => formEnc(k) + "=" + formEnc(v)).join("&"); }
   }
+  // A browser's `new URL('bad')` throws a TypeError; the native throws a plain Error (P2-15).
+  const urlParts = (input, base) => {
+    try { return n.urlParts(input, base); } catch (_) { throw new TypeError("Invalid URL: " + input); }
+  };
   // U8: with no base the input must itself be absolute, as in a browser; the native would resolve a relative
   // one against the document and call it a URL.
   const absoluteOrThrow = (input) => {
@@ -587,18 +733,14 @@
   class URL {
     constructor(input, base) {
       if (base == null) absoluteOrThrow(input);
-      try {
-        this._p = n.urlParts(String(input), base == null ? "" : String(base));
-      } catch (_) {
-        throw new TypeError("Invalid URL: " + input);
-      }
+      this._p = urlParts(String(input), base == null ? "" : String(base));
       this._sp = null;
     }
-    _set(field, v) { this._p = n.urlParts(n.urlSet(this._p[0], field, String(v)), ""); }
+    _set(field, v) { this._p = urlParts(n.urlSet(this._p[0], field, String(v)), ""); }
     get href() { return this._p[0]; }
     set href(v) {
       absoluteOrThrow(v);
-      this._p = n.urlParts(String(v), "");
+      this._p = urlParts(String(v), "");
       this._sync();
     }
     // U8: a `searchParams` object a page already holds follows the URL's query when the URL is set directly.
@@ -642,7 +784,12 @@
       if (ce.has(name)) throw new Error("custom element already defined: " + name);
       if (!HTMLElement.prototype.isPrototypeOf(ctor.prototype)) throw new TypeError("the class must extend HTMLElement");
       ce.set(name, ctor);
-      for (const el of document.querySelectorAll(name)) {
+      // A valid name may hold a `.`, which a type selector reads as a class, so it is escaped (the rest of the
+      // name grammar is identifier-safe). The tag is compared again, so a selector that matched more than the
+      // name can never upgrade another element (C1).
+      const sel = name.replace(/\./g, "\\.");
+      for (const el of document.querySelectorAll(sel)) {
+        if (el.tagName.toLowerCase() !== name) continue;
         Object.setPrototypeOf(el, ctor.prototype);
         if (typeof el.connectedCallback === "function") {
           try { el.connectedCallback(); } catch (e) { n.err("connectedCallback", errText(e)); }
@@ -689,14 +836,24 @@
   // it (`Js::poll_fetches`), so a page never blocks the UI on the network. Same origin only for now; a
   // refusal is a rejected promise, like a network failure.
   class Headers {
-    constructor(pairs) {
+    // `init` is what a page passes (nothing, a Headers, an array of pairs, or an object) or the flat
+    // `[k, v, k, v]` list the natives build (P2-15).
+    constructor(init) {
       this._m = new Map();
-      for (let i = 0; i + 1 < pairs.length; i += 2) {
-        const k = String(pairs[i]).toLowerCase();
-        const v = String(pairs[i + 1]);
-        this._m.set(k, this._m.has(k) ? this._m.get(k) + ", " + v : v);
-      }
+      if (init == null) return;
+      if (init instanceof Headers) init.forEach((v, k) => this.append(k, v));
+      else if (Array.isArray(init)) {
+        if (init.length && Array.isArray(init[0])) for (const [k, v] of init) this.append(k, v);
+        else for (let i = 0; i + 1 < init.length; i += 2) this.append(init[i], init[i + 1]);
+      } else for (const k of Object.keys(init)) this.append(k, init[k]);
     }
+    append(k, v) {
+      k = String(k).toLowerCase();
+      v = String(v);
+      this._m.set(k, this._m.has(k) ? this._m.get(k) + ", " + v : v);
+    }
+    set(k, v) { this._m.set(String(k).toLowerCase(), String(v)); }
+    delete(k) { this._m.delete(String(k).toLowerCase()); }
     get(n) { const v = this._m.get(String(n).toLowerCase()); return v === undefined ? null : v; }
     has(n) { return this._m.has(String(n).toLowerCase()); }
     forEach(fn, self) { for (const [k, v] of this._m) fn.call(self, v, k, this); }
@@ -725,6 +882,10 @@
   g.Response = Response;
   g.fetch = (input, init) => {
     const o = init || {};
+    // `init.signal` (the AbortSignal block at the end): an aborted one sends nothing; an abort while in flight
+    // rejects at once, and the result the native request still brings back is dropped by `fetchDone`.
+    const signal = o.signal || null;
+    if (signal && signal.aborted) return Promise.reject(signal.reason);
     const method = String(o.method == null ? "GET" : o.method).toUpperCase();
     const pairs = [];
     if (o.headers && typeof o.headers.forEach === "function") o.headers.forEach((v, k) => pairs.push(String(k), String(v)));
@@ -737,8 +898,155 @@
       catch (e) { reject(e); return; }
       if (refused != null) { reject(new TypeError(String(refused))); return; }
       FETCHES.set(id, { resolve, reject });
+      if (signal && typeof signal.addEventListener === "function") {
+        signal.addEventListener("abort", () => { if (FETCHES.delete(id)) reject(signal.reason); }, { once: true });
+      }
     });
   };
+
+  // --- XMLHttpRequest: asynchronous only, text responses only, on top of `fetch` (so same-origin, the
+  // forbidden-header filter, the method list and the in-flight cap are fetch's, and a refusal is a network
+  // error). The three readyStates after `send` fire together when the response lands, since fetch hands
+  // the whole response over at once. `abort()` cannot cancel the request in flight, only ignore its result.
+  const STATUS_TEXT = {
+    200: "OK", 201: "Created", 202: "Accepted", 204: "No Content", 206: "Partial Content",
+    301: "Moved Permanently", 302: "Found", 303: "See Other", 304: "Not Modified", 307: "Temporary Redirect",
+    308: "Permanent Redirect", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
+    405: "Method Not Allowed", 408: "Request Timeout", 409: "Conflict", 410: "Gone", 413: "Payload Too Large",
+    418: "I'm a teapot", 429: "Too Many Requests", 500: "Internal Server Error", 501: "Not Implemented",
+    502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout",
+  };
+  class XMLHttpRequest {
+    constructor() {
+      this.readyState = 0;
+      this.status = 0;
+      this.statusText = "";
+      this.responseText = "";
+      this.response = "";
+      this.responseType = "";
+      this.withCredentials = false;
+      this.timeout = 0;
+      this.onreadystatechange = this.onload = this.onerror = this.onabort = this.onloadend = this.onloadstart = null;
+      this._l = {};
+      this._h = [];
+      this._r = null;
+      this._sent = false;
+      this._gen = 0;
+    }
+    _fire(type) {
+      const ev = { type, target: this, currentTarget: this, preventDefault() {}, stopPropagation() {} };
+      const handlers = (this._l[type] || []).slice();
+      const on = this["on" + type];
+      if (typeof on === "function") handlers.unshift(on);
+      for (const fn of handlers) {
+        try { fn.call(this, ev); } catch (e) { n.err("XMLHttpRequest " + type + " handler", errText(e)); }
+      }
+    }
+    _state(v) {
+      this.readyState = v;
+      this._fire("readystatechange");
+    }
+    addEventListener(type, fn) {
+      if (typeof fn !== "function") return;
+      const l = this._l[type] || (this._l[type] = []);
+      if (l.indexOf(fn) < 0) l.push(fn);
+    }
+    removeEventListener(type, fn) {
+      const l = this._l[type];
+      const i = l ? l.indexOf(fn) : -1;
+      if (i >= 0) l.splice(i, 1);
+    }
+    open(method, url, async) {
+      if (async === false) {
+        const e = new Error("synchronous XMLHttpRequest is not supported");
+        e.name = "InvalidAccessError";
+        throw e;
+      }
+      this._gen++;
+      this._m = String(method).toUpperCase();
+      this._u = String(url);
+      this._h = [];
+      this._r = null;
+      this._sent = false;
+      this.status = 0;
+      this.statusText = "";
+      this.responseText = this.response = "";
+      this._state(1);
+    }
+    setRequestHeader(name, value) {
+      if (this.readyState !== 1 || this._sent) {
+        const e = new Error("setRequestHeader needs an opened, unsent request");
+        e.name = "InvalidStateError";
+        throw e;
+      }
+      this._h.push(String(name), String(value));
+    }
+    send(body) {
+      if (this.readyState !== 1 || this._sent) {
+        const e = new Error("send needs an opened, unsent request");
+        e.name = "InvalidStateError";
+        throw e;
+      }
+      this._sent = true;
+      const gen = this._gen;
+      const init = { method: this._m, headers: {} };
+      for (let i = 0; i < this._h.length; i += 2) {
+        const k = this._h[i];
+        init.headers[k] = init.headers[k] === undefined ? this._h[i + 1] : init.headers[k] + ", " + this._h[i + 1];
+      }
+      if (body != null && this._m !== "GET" && this._m !== "HEAD") init.body = String(body);
+      this._fire("loadstart");
+      g.fetch(this._u, init).then(
+        (r) => r.text().then((t) => {
+          if (gen !== this._gen) return;
+          this._r = r;
+          this.status = r.status;
+          this.statusText = STATUS_TEXT[r.status] || "";
+          this._state(2);
+          this._state(3);
+          this.responseText = this.response = t;
+          this._state(4);
+          this._fire("load");
+          this._fire("loadend");
+        }),
+        () => {
+          if (gen !== this._gen) return;
+          this.status = 0;
+          this._state(4);
+          this._fire("error");
+          this._fire("loadend");
+        }
+      );
+    }
+    abort() {
+      const pending = this._sent && this.readyState !== 4;
+      this._gen++;
+      this._sent = false;
+      if (pending) {
+        this.status = 0;
+        this._state(4);
+        this._fire("abort");
+        this._fire("loadend");
+      }
+      this.readyState = 0;
+    }
+    getResponseHeader(name) {
+      return this._r ? this._r.headers.get(String(name)) : null;
+    }
+    getAllResponseHeaders() {
+      if (!this._r) return "";
+      let out = "";
+      this._r.headers.forEach((v, k) => { out += k + ": " + v + "\r\n"; });
+      return out;
+    }
+    overrideMimeType() {}
+  }
+  XMLHttpRequest.UNSENT = 0;
+  XMLHttpRequest.OPENED = 1;
+  XMLHttpRequest.HEADERS_RECEIVED = 2;
+  XMLHttpRequest.LOADING = 3;
+  XMLHttpRequest.DONE = 4;
+  g.XMLHttpRequest = XMLHttpRequest;
 
   // --- timers: a list scanned for the earliest (due, seq); the shell calls tick() from its event loop ---
   let seq = 0;
@@ -777,6 +1085,142 @@
     walk(ev, path);
     return ev;
   };
+  // --- observers ------------------------------------------------------------
+  // The tree-changing natives are wrapped at the prelude method level, so every scripted
+  // appendChild, removeChild, insertBefore, setAttribute, removeAttribute, textContent and
+  // innerHTML change funnels through moRecord below before a microtask delivers the records.
+  const moObservers = [];
+  const moSchedule = (o) => {
+    if (o.scheduled) return;
+    o.scheduled = true;
+    Promise.resolve().then(() => {
+      o.scheduled = false;
+      const records = o.pending.splice(0);
+      if (!records.length) return;
+      try { o.callback(records, o); } catch (e) { n.err("MutationObserver callback", errText(e)); }
+    });
+  };
+  const moRecord = (type, id, extra) => {
+    if (id == null) return;
+    for (const o of moObservers) {
+      let opt = o.targets.get(id);
+      if (!opt) {
+        // A non-subtree observer only sees changes to the node itself.
+        let p = n.parent(id);
+        while (p != null) {
+          const po = o.targets.get(p);
+          if (po && po.subtree) { opt = po; break; }
+          p = n.parent(p);
+        }
+      }
+      if (!opt) continue;
+      const want = type === "attributes" ? opt.attributes
+        : type === "characterData" ? opt.characterData : opt.childList;
+      if (!want) continue;
+      const rec = {
+        type, target: wrap(id), addedNodes: [], removedNodes: [], attributeName: null,
+      };
+      Object.assign(rec, extra);
+      o.pending.push(rec);
+      moSchedule(o);
+    }
+  };
+  g.MutationObserver = class MutationObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = new Map();
+      this.pending = [];
+      this.scheduled = false;
+    }
+    observe(target, options) {
+      if (!target || target._id == null) return;
+      this.targets.set(target._id, options || {});
+      if (moObservers.indexOf(this) < 0) moObservers.push(this);
+    }
+    disconnect() {
+      const i = moObservers.indexOf(this);
+      if (i >= 0) moObservers.splice(i, 1);
+      // Records already queued before disconnect still deliver; later changes are ignored.
+    }
+    takeRecords() { return this.pending.splice(0); }
+  };
+  const moPatch = (proto, name, make) => {
+    const orig = proto[name];
+    proto[name] = function (...args) {
+      const r = orig.apply(this, args);
+      make(this, args);
+      return r;
+    };
+  };
+  moPatch(Element.prototype, "appendChild", (el, a) =>
+    moRecord("childList", el._id, { addedNodes: [a[0]] }));
+  moPatch(Element.prototype, "insertBefore", (el, a) =>
+    moRecord("childList", el._id, { addedNodes: [a[0]] }));
+  moPatch(Element.prototype, "removeChild", (el, a) =>
+    moRecord("childList", el._id, { removedNodes: [a[0]] }));
+  moPatch(Element.prototype, "setAttribute", (el, a) =>
+    moRecord("attributes", el._id, { attributeName: String(a[0]) }));
+  if (!Element.prototype.removeAttribute) {
+    Element.prototype.removeAttribute = function (name) {
+      // shortcut: no native removes an attribute, so clearing its value is the closest we can do.
+      n.setAttr(this._id, String(name), "");
+      moRecord("attributes", this._id, { attributeName: String(name) });
+    };
+  }
+  const moText = Object.getOwnPropertyDescriptor(Node.prototype, "textContent");
+  Object.defineProperty(Node.prototype, "textContent", {
+    configurable: true,
+    get: moText.get,
+    set(v) {
+      moText.set.call(this, v);
+      moRecord("characterData", this._id, {});
+    },
+  });
+  const moHtml = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+  Object.defineProperty(Element.prototype, "innerHTML", {
+    configurable: true,
+    get: moHtml.get,
+    set(v) {
+      moHtml.set.call(this, v);
+      moRecord("childList", this._id, {});
+    },
+  });
+
+  g.IntersectionObserver = class IntersectionObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = new Set();
+      this.pending = [];
+    }
+    observe(target) {
+      if (!target || this.targets.has(target)) return;
+      this.targets.add(target);
+      // shortcut: no layout is read; the synthetic first record claims the element is visible.
+      this.pending.push({ target, isIntersecting: true, intersectionRatio: 1 });
+      Promise.resolve().then(() => {
+        const records = this.pending.splice(0);
+        if (!records.length) return;
+        try { this.callback(records, this); } catch (e) { n.err("IntersectionObserver callback", errText(e)); }
+      });
+    }
+    unobserve(target) { this.targets.delete(target); }
+    disconnect() { this.targets.clear(); this.pending.length = 0; }
+    takeRecords() { return this.pending.splice(0); }
+  };
+
+  g.ResizeObserver = class ResizeObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = new Set();
+      this.pending = [];
+    }
+    // shortcut: no layout is read, so observing never schedules a callback by itself.
+    observe(target) { if (target) this.targets.add(target); }
+    unobserve(target) { this.targets.delete(target); }
+    disconnect() { this.targets.clear(); this.pending.length = 0; }
+    takeRecords() { return this.pending.splice(0); }
+  };
+
   Object.defineProperty(g, "__meow", {
     value: {
       fetchDone(init) {
@@ -804,6 +1248,19 @@
       },
       lifecycle(type) {
         const ev = new Ev(type, { cancelable: false, bubbles: type === "DOMContentLoaded", target: document });
+        if (type === "load") {
+          // `<body onload=…>` is the window's load handler (P2-15). Every step below is a native call, and
+          // a page whose budget is already spent throws from the first one. There is no budget left to
+          // run a handler either, so skip the lookup quietly instead of logging a second budget error
+          // for a page the script budget has already stopped.
+          try {
+            const b = n.query("body");
+            const f = b == null ? null : attrHandler(wrap(b), "load");
+            if (f) {
+              try { f.call(g, ev); } catch (e) { n.err("onload attribute", errText(e)); }
+            }
+          } catch (_) { /* budget spent: no onload runs */ }
+        }
         walk(ev, type === "load" ? [g] : [document, g]);
       },
       tick(now) {
@@ -826,6 +1283,54 @@
       },
     },
   });
+
+  // --- AbortController / AbortSignal: a signal aborts once, with a reason (an AbortError DOMException unless
+  // one is given), fires `abort` through `onabort` and its listeners, and `fetch` rejects with that reason.
+  // `AbortSignal.timeout` is a timer from the list above, so it fires when the shell ticks.
+  class DOMException extends Error {
+    constructor(message, name) {
+      super(message === undefined ? "" : String(message));
+      this.name = name === undefined ? "Error" : String(name);
+    }
+  }
+  g.DOMException = DOMException;
+  const SIGNAL = Symbol("AbortSignal");
+  class AbortSignal {
+    constructor(key) {
+      if (key !== SIGNAL) throw new TypeError("Illegal constructor");
+      this._aborted = false;
+      this._reason = undefined;
+      this.onabort = null;
+      this._l = {};
+    }
+    get aborted() { return this._aborted; }
+    get reason() { return this._reason; }
+    throwIfAborted() { if (this._aborted) throw this._reason; }
+    _abort(reason) {
+      if (this._aborted) return;
+      this._aborted = true;
+      this._reason = reason === undefined ? new DOMException("signal is aborted without reason", "AbortError") : reason;
+      this.dispatchEvent(new Ev("abort", { cancelable: false, target: this }));
+    }
+    static abort(reason) {
+      const s = new AbortSignal(SIGNAL);
+      s._abort(reason);
+      return s;
+    }
+    static timeout(ms) {
+      const s = new AbortSignal(SIGNAL);
+      addTimer(() => s._abort(new DOMException("signal timed out", "TimeoutError")), ms, false, []);
+      return s;
+    }
+  }
+  Object.assign(AbortSignal.prototype, ET);
+  class AbortController {
+    constructor() { this._signal = new AbortSignal(SIGNAL); }
+    get signal() { return this._signal; }
+    abort(reason) { this._signal._abort(reason); }
+  }
+  g.AbortSignal = AbortSignal;
+  g.AbortController = AbortController;
 
   // --- history (KNOWN_ISSUES M6): `pushState`/`replaceState` keep this document's entries in the page and change
   // what `location` reports, with no navigation and no request; `back`/`forward`/`go` move only within those

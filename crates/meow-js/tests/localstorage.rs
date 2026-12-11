@@ -238,3 +238,27 @@ fn each_file_page_is_its_own_origin() {
         "page a's file, and nothing from the other page"
     );
 }
+
+#[test]
+fn a_key_named_proto_is_saved_and_read_back() {
+    // P2-15: a plain `{}` snapshot assigns `__proto__` to the prototype instead of an own key, so
+    // that item silently disappears from the file on the next save.
+    let dir = storage("proto-key");
+    let (_, errs) = run(
+        "https://proto.test/",
+        "<script>localStorage.setItem('__proto__', 'kept'); localStorage.setItem('other', 'v');</script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let saved = only_file(&dir);
+    assert!(saved.contains("\"__proto__\":\"kept\""), "{saved}");
+
+    let (doc, errs) = run(
+        "https://proto.test/",
+        "<p id=o></p><script>\
+         document.getElementById('o').textContent = String(localStorage.getItem('__proto__'));\
+         </script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "kept");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -244,3 +244,21 @@ fn a_hostile_title_is_flat_in_the_title_bar_and_escaped_in_the_page() {
         "the href is escaped: {page}"
     );
 }
+
+/// A line `read` skips (fewer than three cells) must not shift the typed flags onto other records:
+/// only the record whose own fourth cell says `1` is a typed address (full review, meow-shell low 8).
+#[test]
+fn a_corrupt_history_line_cannot_make_a_page_visit_typed() {
+    let home = Home::new();
+    let store = home.store();
+    fs::create_dir_all(home.0.join("meowrust")).unwrap();
+    fs::write(
+        home.file("history.tsv"),
+        "http://a.example/page\tA\t1\t0\nhttp://b.example/other\tB\t2\t1\ngarbage\n",
+    )
+    .unwrap();
+    let a = store.complete("a.example").expect("a match");
+    assert_eq!(a.known, meow_shell::store::Known::Page);
+    let b = store.complete("b.example").expect("a match");
+    assert_eq!(b.known, meow_shell::store::Known::Typed);
+}

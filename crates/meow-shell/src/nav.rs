@@ -1,6 +1,7 @@
 //! The window-free half of navigation: what a typed entry, back, forward and reload load, and what
 //! the window shows when a load fails. `main.rs` only maps keys to these calls and swaps documents.
 
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -240,10 +241,10 @@ enum Step {
     Push,
     /// A form POST's result: recorded as a POST, so Back/Reload show the notice and do not re-send it.
     Post,
-    /// A history move: the position changes when the page lands, so a move stopped with Esc leaves
-    /// history where it was.
-    Back,
-    Forward,
+    /// A history move of this many entries (negative is back): the position changes when the page lands,
+    /// so a move stopped with Esc leaves history where it was. More than one when a second Back or
+    /// Forward was pressed while the first was still loading (U7).
+    Move(isize),
     /// Reload: same entry, no move and no record.
     None,
 }
@@ -333,6 +334,10 @@ pub struct Navigator {
     home: Option<Url>,
     /// Where a top-level response that is not a page is saved (D45, D62).
     downloads: PathBuf,
+    /// Where the history move still loading is heading, in entries from the current position (U7); 0 when
+    /// none is. A second Back or Forward steps from there, so two quick presses move two entries, and any
+    /// other navigation or a landed page puts it back to 0, so Back then steps from the entry on screen.
+    heading: Cell<isize>,
 }
 
 impl Navigator {
@@ -347,6 +352,7 @@ impl Navigator {
             cwd,
             home: None,
             downloads,
+            heading: Cell::new(0),
         }
     }
 
@@ -448,8 +454,12 @@ impl Navigator {
     /// page, so it may download like any other (D74). The certificate page itself is not a history
     /// entry (`failed`), so this is what puts the site in history — once, now that it loads.
     pub fn certificate_continue_next(&mut self, page: &CertPage) -> Next {
-        meow_net::accept_certificate(&page.host);
-        match Url::parse(&page.url) {
+        let parsed = Url::parse(&page.url);
+        // The exception is for the server the page named: its port too (T5), the scheme's default when none.
+        if let Some(port) = parsed.as_ref().ok().and_then(Url::port_or_known_default) {
+            meow_net::accept_certificate(&page.host, port);
+        }
+        match parsed {
             Ok(url) => self.go_next(url, Download::Allow),
             Err(_) => Next::Page(error_page(
                 &page.url,
@@ -496,6 +506,7 @@ impl Navigator {
                 },
             ));
         }
+        self.heading.set(0);
         Next::Load(Load {
             job: Job::Post {
                 doc_url: doc_url.to_owned(),
@@ -509,33 +520,40 @@ impl Navigator {
 
     /// `None` at the start of history (D94). The entry is peeked, not moved: the position changes
     /// when the page lands, so a load stopped with Esc leaves history where it was. A POST entry
-    /// needs no request, so it moves and returns its notice page here.
+    /// needs no request, so it moves and returns its notice page here. Pressed again while an earlier
+    /// move is still loading, it steps one further from the entry that move is heading to (U7).
     pub fn back_next(&mut self) -> Option<Next> {
-        let (url, reached) = self
-            .history
-            .peek(-1)
-            .map(|(url, reached)| (url.clone(), reached))?;
-        Some(match reached {
-            Reached::Post => {
-                self.history.back();
-                Next::Page(resubmit_page(url.as_str()))
-            }
-            Reached::Get => Next::Load(self.get(url, Download::Allow, Step::Back)),
-        })
+        self.move_next(-1)
     }
 
     pub fn forward_next(&mut self) -> Option<Next> {
+        self.move_next(1)
+    }
+
+    fn move_next(&mut self, by: isize) -> Option<Next> {
+        let target = self.heading.get() + by;
         let (url, reached) = self
             .history
-            .peek(1)
+            .peek(target)
             .map(|(url, reached)| (url.clone(), reached))?;
         Some(match reached {
             Reached::Post => {
-                self.history.forward();
+                self.history.go(target);
+                self.heading.set(0);
                 Next::Page(resubmit_page(url.as_str()))
             }
-            Reached::Get => Next::Load(self.get(url, Download::Allow, Step::Forward)),
+            Reached::Get => {
+                let load = self.get(url, Download::Allow, Step::Move(target));
+                self.heading.set(target);
+                Next::Load(load)
+            }
         })
+    }
+
+    /// Esc (or anything else that abandons the load in flight): a history move that never landed is
+    /// forgotten, so the next Back steps from the entry on screen.
+    pub fn forget_moves(&self) {
+        self.heading.set(0);
     }
 
     pub fn reload_next(&self) -> Option<Next> {
@@ -563,6 +581,10 @@ impl Navigator {
 
     /// A GET job for `url`, to be taken off the UI thread by the shell (D94).
     fn get(&self, url: Url, download: Download, step: Step) -> Load {
+        // Anything but a history move replaces whatever move was heading somewhere (U7).
+        if !matches!(step, Step::Move(_)) {
+            self.heading.set(0);
+        }
         Load {
             job: Job::Get {
                 url,
@@ -580,14 +602,12 @@ impl Navigator {
         match done.step {
             Step::Push => self.push_loaded(done.requested, &done.page),
             Step::Post => self.push_posted(done.requested, &done.page),
-            Step::Back => {
-                self.history.back();
-            }
-            Step::Forward => {
-                self.history.forward();
+            Step::Move(by) => {
+                self.history.go(by);
             }
             Step::None => {}
         }
+        self.heading.set(0);
         done.page
     }
 
@@ -835,6 +855,8 @@ pub enum Action {
     Backspace,
     /// Ctrl+A while editing the shell's own entry.
     SelectAll,
+    /// Ctrl+V or Shift+Insert while editing: the clipboard into the entry ([`UrlEntry::paste`]).
+    Paste,
     /// ↓ while editing: accept the completion on screen, so Enter loads it (T4, batch 6).
     AcceptHint,
     /// Ctrl+A on a page: select all of its text (a focused text field selects its own, and the shell
@@ -885,6 +907,8 @@ pub fn key_action(
             KeyCode::Escape => Cancel,
             KeyCode::Backspace | KeyCode::Delete => Backspace,
             KeyCode::KeyA if ctrl && !alt => SelectAll,
+            KeyCode::KeyV if ctrl && !alt => Paste,
+            KeyCode::Insert if shift && !ctrl && !alt => Paste,
             _ if !ctrl && !alt => match text {
                 Some(t) if !t.is_empty() && t.chars().all(|c| !c.is_control()) => {
                     Type(t.to_owned())
@@ -1165,6 +1189,22 @@ pub fn bindings() -> Vec<Binding> {
             SelectAll,
         ),
         row(
+            "Ctrl+V",
+            "Paste into the address or find",
+            true,
+            KeyCode::KeyV,
+            CTRL,
+            Paste,
+        ),
+        row(
+            "Shift+Insert",
+            "Paste into the address or find",
+            true,
+            KeyCode::Insert,
+            SHIFT,
+            Paste,
+        ),
+        row(
             "Backspace",
             "Delete a character",
             true,
@@ -1192,6 +1232,15 @@ pub fn mouse_action(button: MouseButton) -> Option<Action> {
         MouseButton::Forward => Some(Action::Forward),
         _ => None,
     }
+}
+
+/// The most an address (or find) entry holds, in bytes: far past any URL a server takes, and a bound on
+/// what a 100 kB paste costs every completion lookup and title update after it.
+pub const MAX_ENTRY_BYTES: usize = 8 * 1024;
+
+/// A character a pasted address loses: a control character, or a bidi override or isolate.
+fn unpastable(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// The Ctrl+L address being typed. Seeded "all selected", as in other browsers: the first edit
@@ -1236,6 +1285,27 @@ impl UrlEntry {
             self.selected = false;
         }
         self.text.push_str(t);
+        let end = self.text.floor_char_boundary(MAX_ENTRY_BYTES);
+        self.text.truncate(end);
+    }
+
+    /// Ctrl+V or Shift+Insert with `clip` from the clipboard: its first line that is not blank (a URL
+    /// copied with its line break, or a multi-line selection, gives one line), without control or
+    /// bidi-override characters (a title-bar address must not hide or reorder what loads), typed at
+    /// the end like any text, so it replaces an entry that is all selected. Capped like typing.
+    pub fn paste(&mut self, clip: &str) {
+        let line = clip
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default();
+        let clean: String = line
+            .chars()
+            .filter(|&c| !unpastable(c))
+            .take(MAX_ENTRY_BYTES)
+            .collect();
+        if !clean.is_empty() {
+            self.type_str(&clean);
+        }
     }
 
     pub fn backspace(&mut self) {
@@ -1373,12 +1443,18 @@ fn zoom_after(zoom: f32, steps: i32) -> f32 {
     ((raw * 10.0).round() / 10.0).clamp(ZOOM_MIN, ZOOM_MAX)
 }
 
+/// Told when a document's tab becomes active or inactive; `None` in tests using stand-in documents.
+type VisibilityHook<D> = Option<Box<dyn FnMut(&mut D, bool)>>;
+
 /// The tabs of the window (D24). Moving documents in and out of the view is the caller's `swap`.
 pub struct Tabs<D> {
     tabs: Vec<Tab<D>>,
     active: usize,
     /// The zoom a new tab opens at and Ctrl+0 returns to (1.0, or the settings file's `zoom`).
     base_zoom: f32,
+    /// Told when a document's tab becomes active or inactive; the shell uses it to switch the
+    /// page's JS refill rate (D129). `None` in tests that use stand-in documents.
+    on_visibility: VisibilityHook<D>,
 }
 
 impl<D> Tabs<D> {
@@ -1393,6 +1469,18 @@ impl<D> Tabs<D> {
             }],
             active: 0,
             base_zoom: 1.0,
+            on_visibility: None,
+        }
+    }
+
+    /// Install the hook that tells a page engine when its tab becomes active or inactive (D129).
+    pub fn set_visibility_callback(&mut self, f: impl FnMut(&mut D, bool) + 'static) {
+        self.on_visibility = Some(Box::new(f));
+    }
+
+    fn tell_visibility(&mut self, i: usize, visible: bool) {
+        if let (Some(f), Some(doc)) = (&mut self.on_visibility, self.tabs[i].doc.as_mut()) {
+            f(doc, visible);
         }
     }
 
@@ -1432,7 +1520,9 @@ impl<D> Tabs<D> {
             label,
             zoom: self.base_zoom,
         });
-        self.tabs.len() - 1
+        let i = self.tabs.len() - 1;
+        self.tell_visibility(i, false);
+        i
     }
 
     pub fn next(&self) -> usize {
@@ -1447,13 +1537,17 @@ impl<D> Tabs<D> {
     /// replaced, which is kept for the tab being left. False (nothing done) for the active or an
     /// unknown tab.
     pub fn switch(&mut self, i: usize, swap: impl FnOnce(D) -> D) -> bool {
-        if i == self.active || i >= self.tabs.len() {
+        if i == self.active || i >= self.tabs.len() || self.tabs[i].doc.is_none() {
             return false;
         }
+        // The incoming document is still in its tab; the outgoing one comes back from `swap`.
+        self.tell_visibility(i, true);
+        let old = self.active;
         let Some(new) = self.tabs[i].doc.take() else {
             return false;
         };
-        self.tabs[self.active].doc = Some(swap(new));
+        self.tabs[old].doc = Some(swap(new));
+        self.tell_visibility(old, false);
         self.active = i;
         true
     }
@@ -1467,6 +1561,7 @@ impl<D> Tabs<D> {
         }
         self.tabs.remove(self.active);
         self.active = self.active.min(self.tabs.len() - 1);
+        self.tell_visibility(self.active, true);
         if let Some(new) = self.tabs[self.active].doc.take() {
             drop(swap(new));
         }
@@ -1626,6 +1721,30 @@ mod tests {
     fn list_marks_the_active_tab() {
         let tabs = tabs(&["A", "B", "C"], 1);
         assert_eq!(tabs.list(), "[1] A | [2*] B | [3] C");
+    }
+
+    #[test]
+    fn switching_tabs_tells_both_pages_whether_they_are_visible() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&events);
+        let mut tabs = Tabs::new(Navigator::new(PathBuf::from("/")), "A".to_owned());
+        tabs.set_visibility_callback(move |doc, visible| sink.borrow_mut().push((*doc, visible)));
+        tabs.open(Navigator::new(PathBuf::from("/")), "B", "B".to_owned());
+        assert_eq!(*events.borrow(), vec![("B", false)]);
+        // The swap hands the outgoing tab its document back, as the shell's `swap_doc` does.
+        assert!(tabs.switch(1, |_| "A"));
+        assert_eq!(
+            *events.borrow(),
+            vec![("B", false), ("B", true), ("A", false)]
+        );
+        assert!(tabs.close(|doc| doc));
+        assert_eq!(
+            *events.borrow(),
+            vec![("B", false), ("B", true), ("A", false), ("A", true)]
+        );
     }
 
     #[test]

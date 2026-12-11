@@ -29,6 +29,10 @@ pub const PAGE_BUDGET: Duration = Duration::from_secs(5);
 /// answering events and timers, while a script that runs back to back still hits the burst cap, and one
 /// that never idles is held to the cap.
 pub const PAGE_REFILL: f64 = 0.25;
+/// A hidden tab only earns a tenth of [`PAGE_REFILL`] per idle second (D129). A busy-looping background
+/// tab otherwise burns about a quarter of a core forever, since the refill lets it spin again as soon
+/// as its budget runs out. The visible rate and the 2 s script / 5 s page budgets are unchanged.
+pub const PAGE_REFILL_HIDDEN: f64 = PAGE_REFILL / 10.0;
 
 /// Largest string one `setHtml`/`setText`/`setAttr`/`setStyle` call may hand to Blitz (J2). A bigger
 /// input throws a `RangeError` before the copy: a native call runs outside the JS interrupt, so it
@@ -142,13 +146,21 @@ fn storage_fits(path: &Path, origin: &str, items: usize) -> bool {
     storage_total(path).saturating_add(own) <= STORAGE_TOTAL_QUOTA as u64
 }
 
+/// The temp file `write_atomic` uses for `path`: the name with `.tmp` appended. `with_extension` would
+/// replace the last dot segment, so `a.example.com` and `a.example.tmp` shared one temp name (P2-16).
+fn tmp_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    path.with_file_name(name)
+}
+
 /// Write `contents` to `path` atomically: a temp file in the same directory, renamed into place, so a
 /// crash or a failed write leaves the old file whole instead of a truncated one (S13).
 fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("tmp");
+    let tmp = tmp_path(path);
     std::fs::write(&tmp, contents)?;
     std::fs::rename(&tmp, path)
 }
@@ -293,11 +305,15 @@ pub struct Js {
     spent: Cell<Duration>,
     /// When the last call into JS ended (or the engine started): idle time since then refills `spent`.
     last: Cell<Instant>,
+    /// Whether this page is the active tab (D129); a hidden tab refills at [`PAGE_REFILL_HIDDEN`].
+    visible: Cell<bool>,
     /// The end of the current Rust-to-JS call's share of what is left of [`PAGE_BUDGET`]: callbacks
     /// inside one call never run past it, however often a budget is reset.
     page_deadline: Rc<Cell<Instant>>,
     /// Calls to natives that may have changed the document (P2-8): see [`Js::tree_changes`].
     tree_changes: Rc<Cell<u64>>,
+    /// This page's node handles (P2-11); see [`ACTIVE`].
+    handles: Handles,
 }
 
 /// One `fetch()` the page made: the id its promise is keyed by, and the channel its thread posts the
@@ -427,6 +443,8 @@ impl Js {
         let fetches: Rc<RefCell<Vec<InFlight>>> = Rc::default();
         let t0 = Instant::now();
         let page_deadline = Rc::new(Cell::new(t0 + PAGE_BUDGET));
+        let handles = Handles::default();
+        let active = Active::set(&handles);
         let tree_changes = ctx
             .with(|ctx| {
                 install(
@@ -440,6 +458,7 @@ impl Js {
                 )
             })
             .map_err(|e| e.to_string())?;
+        drop(active);
         Ok(Js {
             ctx,
             _rt: rt,
@@ -450,8 +469,10 @@ impl Js {
             t0,
             spent: Cell::new(Duration::ZERO),
             last: Cell::new(t0),
+            visible: Cell::new(true),
             page_deadline,
             tree_changes,
+            handles,
         })
     }
 
@@ -466,16 +487,33 @@ impl Js {
     /// the page's [`PAGE_BUDGET`] of JS time. Returns the start, for [`charge`](Self::charge).
     fn reset_budget(&self) -> Instant {
         let now = Instant::now();
-        // FR4: the time since the last call ended was idle, and gives some of the spent budget back.
-        let earned = now
-            .saturating_duration_since(self.last.get())
-            .mul_f64(PAGE_REFILL);
-        self.spent.set(self.spent.get().saturating_sub(earned));
-        self.last.set(now);
+        self.refill(now);
         let left = PAGE_BUDGET.saturating_sub(self.spent.get());
         self.page_deadline.set(now + left);
         self.deadline.set((now + SCRIPT_BUDGET).min(now + left));
         now
+    }
+
+    /// Settle the idle time up to `now` at the current rate. A visibility change settles it too, so
+    /// time spent hidden is never credited at the visible rate when the tab is shown again.
+    fn refill(&self, now: Instant) {
+        let rate = if self.visible.get() {
+            PAGE_REFILL
+        } else {
+            PAGE_REFILL_HIDDEN
+        };
+        let earned = now.saturating_duration_since(self.last.get()).mul_f64(rate);
+        self.spent.set(self.spent.get().saturating_sub(earned));
+        self.last.set(now);
+    }
+
+    /// Tell the engine whether its page is the active tab (D129). The shell calls this on a tab
+    /// switch; a hidden tab's idle refill is [`PAGE_REFILL_HIDDEN`] instead of [`PAGE_REFILL`].
+    pub fn set_visible(&self, visible: bool) {
+        let now = Instant::now();
+        self.refill(now);
+        self.visible.set(visible);
+        self.last.set(now);
     }
 
     /// End of a call into JS: the time it took comes off the page budget.
@@ -511,6 +549,7 @@ impl Js {
     ) -> Option<R> {
         let start = self.reset_budget();
         let timed_out = || Instant::now() > self.deadline.get();
+        let _active = Active::set(&self.handles);
         let r = self.ctx.with(|ctx| {
             let run = || -> rquickjs::Result<R> {
                 let host: Object = ctx.globals().get("__meow")?;
@@ -644,6 +683,7 @@ impl Js {
     pub fn eval(&self, label: &str, src: &str) -> Result<(), String> {
         let start = self.reset_budget();
         let timed_out = || Instant::now() > self.deadline.get();
+        let _active = Active::set(&self.handles);
         let r = self.ctx.with(|ctx| {
             let mut opts = rquickjs::context::EvalOptions::default();
             opts.strict = false;
@@ -911,37 +951,54 @@ fn check_depth(
     Ok(())
 }
 
+/// One document's handles: raw id by handle, handle by raw id.
+type Handles = Rc<RefCell<(Vec<u64>, std::collections::HashMap<u64, u32>)>>;
+
 thread_local! {
-    /// Handles the page's JS holds for nodes (P2-11). A `NodeId` is 32 bits of version over 32 bits of
+    /// The handle table the natives use right now (P2-11). A `NodeId` is 32 bits of version over 32 bits of
     /// slot, and an `f64` is exact only below 2^53, so once a slot's version passed 2^21 the raw id
     /// rounded and could name another node. The page gets a small sequential number instead, and this
-    /// table (raw id by handle, handle by raw id) turns it back. It only grows by nodes JS has seen.
-    static HANDLES: RefCell<(Vec<u64>, std::collections::HashMap<u64, u32>)> =
-        RefCell::new((Vec::new(), std::collections::HashMap::new()));
+    /// table turns it back. Each engine owns its table and makes it the active one around every call into
+    /// JS ([`Active`]), so it is freed with the page and one page's handles say nothing about another's.
+    /// Outside any engine (a bare `fid` in a test) this thread's own table is used.
+    static ACTIVE: RefCell<Handles> = RefCell::new(Handles::default());
+}
+
+/// Makes an engine's table the active one until dropped, then puts the previous one back.
+struct Active(Handles);
+
+impl Active {
+    fn set(table: &Handles) -> Active {
+        Active(ACTIVE.with(|a| std::mem::replace(&mut *a.borrow_mut(), table.clone())))
+    }
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        ACTIVE.with(|a| *a.borrow_mut() = self.0.clone());
+    }
 }
 
 /// The number JS holds for `i`: the same for the same node, exact, and never 2^53 or more.
 pub fn fid(i: NodeId) -> f64 {
-    HANDLES.with(|h| {
-        let (raw, index) = &mut *h.borrow_mut();
-        let handle = *index.entry(i.as_u64()).or_insert_with(|| {
-            raw.push(i.as_u64());
-            (raw.len() - 1) as u32
-        });
-        f64::from(handle)
-    })
+    let table: Handles = ACTIVE.with(|a| a.borrow().clone());
+    let (raw, index) = &mut *table.borrow_mut();
+    let handle = *index.entry(i.as_u64()).or_insert_with(|| {
+        raw.push(i.as_u64());
+        (raw.len() - 1) as u32
+    });
+    f64::from(handle)
 }
 
 /// The node a handle from [`fid`] stands for. A number that is not one (negative, fractional, past the
 /// table) is the null id, which never resolves to a node.
 pub fn unfid(handle: f64) -> NodeId {
-    HANDLES.with(|h| {
-        let raw = h.borrow().0.get(handle as usize).copied();
-        // `as usize` saturates NaN and negatives to 0 and the rest to a table index, so check it was whole.
-        NodeId::from_u64(match raw {
-            Some(raw) if handle.fract() == 0.0 && handle >= 0.0 => raw,
-            _ => 0,
-        })
+    let table: Handles = ACTIVE.with(|a| a.borrow().clone());
+    let raw = table.borrow().0.get(handle as usize).copied();
+    // `as usize` saturates NaN and negatives to 0 and the rest to a table index, so check it was whole.
+    NodeId::from_u64(match raw {
+        Some(raw) if handle.fract() == 0.0 && handle >= 0.0 => raw,
+        _ => 0,
     })
 }
 
@@ -1049,6 +1106,9 @@ fn install<'js>(
             d.mutate().set_node_text(id, &s);
             return Ok(());
         }
+        if !s.is_empty() {
+            b.nodes(&c, 1)?;
+        }
         let mut m = d.mutate();
         m.remove_and_drop_all_children(id);
         if !s.is_empty() {
@@ -1062,15 +1122,25 @@ fn install<'js>(
         let id = element(&c, d, id)?;
         let before = d.tree().len();
         // P2-1: refuse before the parse. A tree too deep must never exist, not even briefly: dropping one
-        // recurses per level and overflows the stack (found in tree_depth). Each opening tag adds at most
-        // one level, plus the parser's implied ones (tbody, ...), so tags * 1.5 bounds the depth the parse
-        // can make; a 16 KiB string holds at most ~5.4k tags, so only a parent thousands deep is refused.
+        // recurses per level and overflows the stack (found in tree_depth). Blitz parses straight into the
+        // tree, so the bound comes from the markup: each start tag puts at most one element on the parser's
+        // stack, and a `<td>` also its implied tbody and tr, but only under a `<table>` tag of its own, so
+        // `<table><td>` (2 tags, 4 levels) is the worst and 2 levels a tag bounds it (1.5 did not,
+        // sethtml_depth; 1.5 let a parent thousands deep plus a full 16 KiB string overshoot MAX_TREE_DEPTH).
+        // +2: a table context's first cell, and the leaf (text, a void tag) at the bottom.
+        // A string of over ~4.1k tags is refused at any depth; real markup with end tags is under half that.
         let opens = s
             .as_bytes()
             .windows(2)
             .filter(|w| w[0] == b'<' && w[1].is_ascii_alphabetic())
             .count();
-        if depth_of(d, id) + opens + opens / 2 > MAX_TREE_DEPTH {
+        // saturating arithmetic keeps a parent thousands deep from overflowing the count, and the +2 covers
+        // a table context's first cell and the leaf (text, a void tag) at the bottom.
+        if depth_of(d, id)
+            .saturating_add(opens.saturating_mul(2))
+            .saturating_add(2)
+            > MAX_TREE_DEPTH
+        {
             return throw_range(&c, "the tree would nest too deeply");
         }
         d.mutate().set_inner_html(id, &s);
@@ -1295,6 +1365,47 @@ fn install<'js>(
         } else {
             m.set_attribute(id, qn("value"), &s);
         }
+        Ok(())
+    });
+    // A checkbox or radio's checked state: the state Blitz keeps once the box is built, which is what
+    // the shell's form data reads; before the first layout there is none yet, so the `checked`
+    // attribute stands in. `None` for any other element.
+    native!("getChecked", |c, d, id: f64| {
+        let id = element(&c, d, id)?;
+        let Some(e) = d.get_node(id).and_then(|n| n.element_data()) else {
+            return Ok(None);
+        };
+        if let Some(on) = e.checkbox_input_checked() {
+            return Ok(Some(on));
+        }
+        let kind = e.attr(LocalName::from("type")).unwrap_or_default();
+        let boxed = &*e.name.local == "input"
+            && (kind.eq_ignore_ascii_case("checkbox") || kind.eq_ignore_ascii_case("radio"));
+        Ok(boxed.then(|| e.attr(LocalName::from("checked")).is_some()))
+    });
+    // shortcut: before the first layout the state is the `checked` attribute, so `defaultChecked`
+    // follows a script's change until the box is built; nothing a page reads after load sees it.
+    native_write!("setChecked", |c, d, _b, id: f64, on: bool| {
+        let id = element(&c, d, id)?;
+        let built = d
+            .get_node(id)
+            .and_then(|n| n.element_data())
+            .is_some_and(|e| e.checkbox_input_checked().is_some());
+        if built {
+            if let Some(e) = d.get_node_mut(id).and_then(|n| n.element_data_mut()) {
+                e.set_checkbox_input_checked(on);
+            }
+        } else if on {
+            d.mutate().set_attribute(id, qn("checked"), "");
+        } else {
+            d.mutate().clear_attribute(id, qn("checked"));
+        }
+        Ok(())
+    });
+    native_write!("delAttr", |c, d, _b, id: f64, name: String| {
+        let id = element(&c, d, id)?;
+        d.mutate()
+            .clear_attribute(id, qn(&name.to_ascii_lowercase()));
         Ok(())
     });
     native!("getHref", |_c, d| Ok::<_, Error>(d.url().to_string()));
@@ -1791,13 +1902,14 @@ pub fn run_document_scripts(doc: &mut BaseDocument, base: Option<&str>) -> Vec<S
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::time::{Duration, Instant};
 
     use blitz_html::HtmlDocument;
 
     use super::{
         DOM_NODES, DOM_TEXT_BYTES, DomBudget, Js, MAX_STRING_BYTES, PAGE_BUDGET, PLACEHOLDER,
-        SCRIPT_BUDGET, console_line, sanitize, start, write_line,
+        SCRIPT_BUDGET, console_line, sanitize, start, tmp_path, write_line,
     };
 
     #[test]
@@ -1924,5 +2036,14 @@ mod tests {
             js.page_deadline.get() > Instant::now() + Duration::from_secs(4),
             "twenty idle seconds earn the whole budget back"
         );
+    }
+
+    #[test]
+    fn the_temp_name_appends_tmp_instead_of_replacing_the_extension() {
+        let a = tmp_path(Path::new("/d/x.example.com"));
+        let b = tmp_path(Path::new("/d/x.example.tmp"));
+        assert_eq!(a, Path::new("/d/x.example.com.tmp"));
+        assert_ne!(a, Path::new("/d/x.example.tmp"), "another origin's file");
+        assert_eq!(b, Path::new("/d/x.example.tmp.tmp"));
     }
 }

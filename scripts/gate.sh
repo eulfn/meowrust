@@ -128,6 +128,15 @@ ignored=${counts##* }
 counts=${counts%% *}
 echo "TEST ok $counts ignored=$ignored"
 
+# Non-network: a status doc that names a test file or test function no longer on the tree is a gate
+# failure. Only runs where the doc and checker exist, so throwaway selftest trees stay scoped.
+if [ -f "$ROOT/docs/ALPHA.md" ] && [ -f "$SCRIPT_DIR/docs_check.sh" ]; then
+  if ! bash "$SCRIPT_DIR/docs_check.sh" "$ROOT/docs/ALPHA.md" >"$TMP/docs.log" 2>&1; then
+    step_fail DOCS "bash scripts/docs_check.sh docs/ALPHA.md" "$TMP/docs.log"
+  fi
+  echo "DOCS ok"
+fi
+
 # M7/D28: the harness also runs as a cargo test (so its result folds into `tests=`). Cargo captures a
 # passing test's stdout, so run the binary as its own step to surface the count (or the SKIP line).
 if [[ ${#CARGO_ARGS[@]} -eq 1 && ${CARGO_ARGS[0]} == --workspace && -d "$ROOT/crates/meow-conformance" ]]; then
@@ -158,6 +167,12 @@ if [[ ${#CARGO_ARGS[@]} -eq 1 && ${CARGO_ARGS[0]} == --workspace && -d "$ROOT/cr
     cat "$TMP/conformance.log" || true
     exit 1
   }
+fi
+
+# Doc drift: every test file docs/MILESTONES.md and docs/ALPHA.md name must exist. It needs no cargo, and a tree
+# without those docs (the workflow selftest's throwaway crates) has nothing to check.
+if [ -f "$ROOT/docs/MILESTONES.md" ] || [ -f "$ROOT/docs/ALPHA.md" ]; then
+  bash "$SCRIPT_DIR/check_doc_tests.sh" "$ROOT"
 fi
 
 perf=skipped

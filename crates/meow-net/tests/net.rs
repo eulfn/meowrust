@@ -1,6 +1,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -169,6 +170,18 @@ fn load_document_keeps_an_error_status_and_its_body() {
     assert!(err.contains("403"), "R4 must still refuse it: {err}");
 }
 
+/// Runs `work` on its own thread and fails the test with a message if it has not finished within
+/// `deadline`, so a fetch with no working timeout fails here instead of hanging the whole run (T13).
+fn within<T: Send + 'static>(deadline: Duration, work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    rx.recv_timeout(deadline).unwrap_or_else(|_| {
+        panic!("the fetch did not return within {deadline:?}: no timeout fired")
+    })
+}
+
 /// Accepts one connection and never writes a byte back.
 fn silent_socket() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -187,7 +200,10 @@ fn fetch_with_timeout_gives_up_on_a_silent_socket() {
     let url = silent_socket();
 
     let started = Instant::now();
-    let err = meow_net::fetch_with_timeout(&url, Duration::from_millis(500)).unwrap_err();
+    let target = url.clone();
+    let err = within(Duration::from_secs(10), move || {
+        meow_net::fetch_with_timeout(&target, Duration::from_millis(500)).unwrap_err()
+    });
     let elapsed = started.elapsed();
 
     let message = err.to_string();
@@ -221,7 +237,10 @@ fn fetch_with_timeout_gives_up_when_the_answer_is_late() {
     });
 
     let started = Instant::now();
-    let err = meow_net::fetch_with_timeout(&url, Duration::from_millis(500)).unwrap_err();
+    let target = url.clone();
+    let err = within(Duration::from_secs(10), move || {
+        meow_net::fetch_with_timeout(&target, Duration::from_millis(500)).unwrap_err()
+    });
     let elapsed = started.elapsed();
 
     assert!(

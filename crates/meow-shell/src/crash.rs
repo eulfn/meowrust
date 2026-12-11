@@ -70,6 +70,30 @@ fn remembered() -> Option<Vec<String>> {
     TAB_URLS.try_lock().ok().map(|slot| slot.clone())
 }
 
+/// Most reports kept in the crashes directory: a crash loop must not fill the disk, and
+/// `Session::after_crash` reads this directory on every start.
+pub const KEEP_REPORTS: usize = 20;
+
+/// Longest a message, location or tab line may be in a report. Tab URLs come from pages, and so can a
+/// panic message that quotes one.
+const MAX_FIELD: usize = 2048;
+
+/// Most tab lines in a report, and the longest backtrace kept.
+const MAX_TABS: usize = 100;
+const MAX_BACKTRACE: usize = 64 * 1024;
+
+/// `s` cut to at most `max` bytes on a character boundary, with a marker when it was cut.
+fn clip(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_owned();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}... [cut, {} bytes]", &s[..end], s.len())
+}
+
 /// `2026-12-10T19:34:12Z` for `secs` since the Unix epoch: UTC, no dependency (`AGENTS.md`: a new
 /// one needs a finding) and nothing locale- or timezone-dependent to get wrong.
 pub fn utc_stamp(secs: u64) -> String {
@@ -113,8 +137,12 @@ pub fn report_text(
     let _ = writeln!(out, "meow-shell crash report");
     let _ = writeln!(out, "version: {VERSION}");
     let _ = writeln!(out, "when: {stamp}");
-    let _ = writeln!(out, "where: {}", location.unwrap_or("unknown"));
-    let _ = writeln!(out, "message: {message}");
+    let _ = writeln!(
+        out,
+        "where: {}",
+        clip(location.unwrap_or("unknown"), MAX_FIELD)
+    );
+    let _ = writeln!(out, "message: {}", clip(message, MAX_FIELD));
     match urls {
         None => {
             let _ = writeln!(
@@ -127,15 +155,18 @@ pub fn report_text(
         }
         Some(urls) => {
             let _ = writeln!(out, "tabs: {}", urls.len());
-            for url in urls {
-                let _ = writeln!(out, "{url}");
+            for url in urls.iter().take(MAX_TABS) {
+                let _ = writeln!(out, "{}", clip(url, MAX_FIELD));
+            }
+            if urls.len() > MAX_TABS {
+                let _ = writeln!(out, "... {} more tabs", urls.len() - MAX_TABS);
             }
         }
     }
     // A backtrace is optional data from the runtime: `force_capture` is asked for one, but a build
     // with no debug info prints what it has, which may be little.
     let _ = writeln!(out, "backtrace:");
-    let _ = writeln!(out, "{backtrace}");
+    let _ = writeln!(out, "{}", clip(backtrace, MAX_BACKTRACE));
     out
 }
 
@@ -149,17 +180,50 @@ pub fn write_into(dir: &Path, text: &str, stamp: &str) -> std::io::Result<PathBu
     std::fs::create_dir_all(dir)?;
     let name = file_name(stamp);
     let path = dir.join(&name);
-    let path = if path.exists() {
-        dir.join(format!(
-            "{}-{}.txt",
+    // A second crash in the same second gets `-<pid>`, and a third `-<pid>-1`, so none overwrites another.
+    let mut path = path;
+    let mut taken = 0;
+    while path.exists() {
+        let suffix = if taken == 0 {
+            String::new()
+        } else {
+            format!("-{taken}")
+        };
+        path = dir.join(format!(
+            "{}-{}{suffix}.txt",
             name.trim_end_matches(".txt"),
             std::process::id()
-        ))
-    } else {
-        path
-    };
+        ));
+        taken += 1;
+    }
     std::fs::write(&path, text)?;
+    prune(dir, &path, KEEP_REPORTS);
     Ok(path)
+}
+
+/// Keep the newest `keep` reports in `dir`, `just_written` always among them. Only regular `*.txt` files
+/// count: a symlink is never followed (`symlink_metadata`) and anything else in the directory is left
+/// alone. Newest is by modified time, then by name, because a report's name starts with its UTC stamp and
+/// a filesystem's clock may not tell two crashes of one second apart. A failure to delete is silent.
+fn prune(dir: &Path, just_written: &Path, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut reports: Vec<(SystemTime, PathBuf)> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path != just_written && path.extension().is_some_and(|ext| ext == "txt"))
+        .filter_map(|path| {
+            let meta = std::fs::symlink_metadata(&path).ok()?;
+            meta.file_type()
+                .is_file()
+                .then_some((meta.modified().ok()?, path))
+        })
+        .collect();
+    reports.sort_by(|a, b| b.cmp(a));
+    for (_, old) in reports.into_iter().skip(keep.saturating_sub(1)) {
+        let _ = std::fs::remove_file(old);
+    }
 }
 
 /// [`write_into`] in the standard place; `None` when there is no state directory to use.
