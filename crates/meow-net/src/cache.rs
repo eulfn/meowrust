@@ -335,7 +335,16 @@ fn parse_http_date(text: &str) -> Option<u64> {
         hms.next()?.parse().ok()?,
         hms.next()?.parse().ok()?,
     );
-    if parts.next()? != "GMT" || !(1..=31).contains(&day) || h > 23 || m > 59 || s > 60 {
+    // P2-2: every field is range-checked before any arithmetic. An unbounded year multiplied into days and
+    // seconds overflowed `i64` (a panic in a debug build, and the shell exits on a panic on any thread).
+    // Nothing before 1970 is representable in the `u64` result anyway.
+    if parts.next()? != "GMT"
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&h)
+        || !(0..=59).contains(&m)
+        || !(0..=60).contains(&s)
+        || !(1970..=9999).contains(&year)
+    {
         return None;
     }
     // Days from the civil date (Howard Hinnant's algorithm).
@@ -388,6 +397,16 @@ mod tests {
             Some(1_204_286_400)
         );
         assert_eq!(parse_http_date("0"), None);
+        // P2-2: a year that would overflow the arithmetic is no date, in a debug build too.
+        for year in ["300000000000", "9223372036854775807", "10000", "1969", "-5"] {
+            let date = format!("Thu, 01 Jan {year} 00:00:00 GMT");
+            assert_eq!(parse_http_date(&date), None, "{date}");
+        }
+        assert_eq!(
+            parse_http_date("Fri, 31 Dec 9999 23:59:59 GMT"),
+            Some(253_402_300_799)
+        );
+        assert_eq!(parse_http_date("Thu, 01 Jan 1970 -1:00:00 GMT"), None);
         assert_eq!(parse_http_date("Sunday, 06-Nov-94 08:49:37 GMT"), None);
     }
 
