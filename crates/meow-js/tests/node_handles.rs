@@ -44,7 +44,9 @@ fn next_handle(before: &str) -> f64 {
     let mut doc = HtmlDocument::from_html(&html, config).into_inner();
     let errs = meow_js::run_document_scripts(&mut doc, None);
     let message = errs.first().expect("the script throws its handle");
-    let (_, id) = message.rsplit_once("id:").expect("the handle is in the message");
+    let (_, id) = message
+        .rsplit_once("id:")
+        .expect("the handle is in the message");
     id.trim().parse().unwrap_or_else(|_| panic!("{message}"))
 }
 
