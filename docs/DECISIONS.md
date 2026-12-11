@@ -2961,4 +2961,28 @@ Tests, in `tests/js_events.rs`: `a_submit_carries_what_the_click_handler_wrote`,
 `location_replace_reload_and_document_location_navigate`; written before the change and not run (no cargo on this machine). The
 review's P18 repro should use `location.href = ...`, since the bare assignment did nothing before this. D101 and D105 to D108 are
 held by unmerged branches, so this is D109.
+## D111: batch-7 follow-ups: U2 (end tags that make elements), T7, U8, N4; the rest recorded as not done
+
+What was done, each with a test written first and not run (no cargo on this machine):
+- **U2, items 2 and 4.** The depth scan charges one node for a `</br>` and for a `</p>` with no `p` open (the parser
+  answers each with an element), and a formatting end tag lowers the count of the parser's active-formatting list only
+  when that name is listed (`listed` per name). `</p>` x 32 MiB and `<b>` x K followed by `</i>` x K no longer slip under
+  the node cap or forget the list. Test: `end_tags_that_make_elements_are_charged_and_stray_ones_keep_the_list`.
+- **T7.** A URL over 4 096 bytes is not recorded in the history or bookmarks, so 500 records cannot be tens of MB read twice
+  per keystroke. Test: `a_huge_url_is_not_recorded_so_the_history_stays_cheap_to_read`.
+- **U8.** `new URL(relative)` with no base and `url.href = relative` throw a `TypeError`, as does an unparseable input, and a
+  `searchParams` object a page already holds follows `url.search` and `url.href`. Test: `tests/url_spec.rs`.
+- **N4.** The wrong decision-number cites in tests, `meow-conformance` and `meow-shell/Cargo.toml` now name the finding
+  (T4, T2, R3, R4, batch-6 T3). Comments only.
+
+Not done, and why:
+- **U2 items 1 and 3** (reconstruction triggered by text and by other start tags; the list returning after a marker closes):
+  a per-trigger charge needs the entries that are off the stack, which the scan does not model, and charging `active` at
+  every text run would refuse legitimate pages. The review's preferred fix is a counting `TreeSink` around blitz-html's
+  parser, which needs the sink's API read and built against; it belongs with a machine that compiles.
+- **U4** (`</p>` scope walk is O(depth)): probe-needed (P14); drop it if that probe finishes under 5 s.
+- **U5**: closed by the run marker of F1 (a launch that finds the marker does not restore).
+- **U6** (load threads unbounded), **U7** (one pending load per window; a double Back moves one step; Esc still saves a download),
+  **T5** (certificate pinning and source binding) and **T6** (the cookie race): each needs a design the report does not settle.
+D101 and D105 to D110 are held by unmerged branches, so this is D111.
 Date: 2026-12-11.

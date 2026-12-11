@@ -37,6 +37,6 @@ url.workspace = true
 [dev-dependencies]
 # D81: the certificate test serves a page over TLS with a self-signed certificate of its own.
 rustls.workspace = true
-# D87: the html5lib tree-construction inputs, for the depth scan's upper-bound property test
+# R3: the html5lib tree-construction inputs, for the depth scan's upper-bound property test
 # (`tests/depth_html5lib.rs`). A workspace crate, so no new external dependency.
 meow-conformance = { path = "../meow-conformance" }

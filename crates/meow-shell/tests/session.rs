@@ -1,4 +1,4 @@
-//! D84: the saved session (open tab URLs) round-trips, is written atomically, and a corrupt or empty
+//! Batch-6 T3: the saved session (open tab URLs) round-trips, is written atomically, and a corrupt or empty
 //! file is no session rather than an error that stops the window.
 //!
 //! batch-6 T3: a restored tab used to be shown as HTML whatever its `Content-Type`, so a `text/plain`

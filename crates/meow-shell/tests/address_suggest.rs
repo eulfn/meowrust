@@ -1,4 +1,4 @@
-//! The address bar's completion from history and bookmarks (D84): the best match is shown while
+//! The address bar's completion from history and bookmarks (T4): the best match is shown while
 //! typing, Enter loads exactly what is shown, and nothing but the store's own files is read on the
 //! typing path, so a keystroke cannot put a request on the network. Hostile titles are flattened
 //! before they reach the window title and escaped in the generated pages.

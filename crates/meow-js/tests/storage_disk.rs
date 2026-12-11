@@ -1,4 +1,4 @@
-//! Batch 5 R4 / S13 (D82): `localStorage` is capped by disk use, the total pre-check uses UTF-8
+//! Batch 5 R4 / S13: `localStorage` is capped by disk use, the total pre-check uses UTF-8
 //! bytes, a save that throws leaves no in-memory value, and a file is named by its origin rather than
 //! a hash. Adapted from the review's P8 probe (the disk count) plus the three sub-findings it lists;
 //! each asserted the safe behaviour and failed on the pre-fix tree.

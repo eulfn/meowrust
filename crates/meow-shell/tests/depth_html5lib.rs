@@ -8,7 +8,7 @@
 //! parser puts above every tree and the markup never mentions.
 //!
 //! Skips with a printed line when the gitignored WPT clone is absent (`MEOW_HTML5LIB_DIR` overrides the
-//! path), as the conformance suite does; D87.
+//! path), as the conformance suite does (R3).
 use std::thread;
 
 use blitz_dom::NodeId;
