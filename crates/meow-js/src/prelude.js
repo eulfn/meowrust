@@ -398,6 +398,16 @@
         // A file we cannot parse is treated as empty; the next write replaces it.
       }
     };
+    // A write starts from the file, not from this document's copy: another tab of the origin may have
+    // written since `load`, and saving our stale map would erase its keys (P2-3). Reads stay on the
+    // loaded copy. shortcut: a read can be stale until this tab's next write, upgrade with a native
+    // storeSet/storeRemove that owns the map.
+    const refresh = () => {
+      if (!persistent) return;
+      data.clear();
+      loaded = false;
+      load();
+    };
     const bytes = () => {
       let total = 0;
       for (const [k, v] of data) total += n.storeBytes(k) + n.storeBytes(v);
@@ -418,7 +428,7 @@
         return data.has(k) ? data.get(k) : null;
       },
       setItem: (k, v) => {
-        load();
+        refresh();
         k = String(k);
         v = String(v);
         const had = data.has(k);
@@ -442,7 +452,7 @@
         }
       },
       removeItem: (k) => {
-        load();
+        refresh();
         if (data.delete(String(k))) save();
       },
       clear: () => {
