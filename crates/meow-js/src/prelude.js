@@ -155,7 +155,12 @@
       if (p != null) return wrap(p);
       return this === document.documentElement ? document : null;
     }
-    get parentElement() { const p = n.parent(this._id); return p == null ? null : wrap(p); }
+    // The root element's parent is the document, which is not an element (`closest` and `remove` walk up to it).
+    get parentElement() {
+      if (this === document.documentElement) return null;
+      const p = n.parent(this._id);
+      return p == null ? null : wrap(p);
+    }
     get childNodes() { return this._kids(); }
     get firstChild() { return this._kids()[0] ?? null; }
     get lastChild() { const k = this._kids(); return k[k.length - 1] ?? null; }
