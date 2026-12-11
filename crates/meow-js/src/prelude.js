@@ -642,7 +642,12 @@
       if (ce.has(name)) throw new Error("custom element already defined: " + name);
       if (!HTMLElement.prototype.isPrototypeOf(ctor.prototype)) throw new TypeError("the class must extend HTMLElement");
       ce.set(name, ctor);
-      for (const el of document.querySelectorAll(name)) {
+      // A valid name may hold a `.`, which a type selector reads as a class, so it is escaped (the rest of the
+      // name grammar is identifier-safe). The tag is compared again, so a selector that matched more than the
+      // name can never upgrade another element (C1).
+      const sel = name.replace(/\./g, "\\.");
+      for (const el of document.querySelectorAll(sel)) {
+        if (el.tagName.toLowerCase() !== name) continue;
         Object.setPrototypeOf(el, ctor.prototype);
         if (typeof el.connectedCallback === "function") {
           try { el.connectedCallback(); } catch (e) { n.err("connectedCallback", errText(e)); }
