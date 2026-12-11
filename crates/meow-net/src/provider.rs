@@ -170,6 +170,9 @@ fn image_size(b: &[u8]) -> Option<(u32, u32)> {
     // 14-bit dim-1 values into a u32 after its 0x2F signature; VP8 (lossy) puts two 14-bit
     // dimensions after the 0x9d 0x01 0x2a start code. All three can be declared by a tiny file,
     // so read them before the decoder allocates (D105, image::Limits default is 512 MiB).
+    // An animated WebP needs no per-frame read, unlike a GIF: its ANMF frames must lie inside the
+    // VP8X canvas this reads, or `image-webp` refuses the file (`FrameOutsideImage`,
+    // image-webp-0.2.5 `decoder.rs:780-781`), so the canvas covers every frame's own buffer.
     if b.len() >= 16 && b.starts_with(b"RIFF") && &b[8..12] == b"WEBP" {
         match &b[12..16] {
             b"VP8X" if b.len() >= 30 => {
@@ -542,6 +545,31 @@ mod tests {
     fn gif_frames_within_the_limit_are_not_refused() {
         let b = gif_with_screen_and_frames((2, 2), &[(2, 2), (16, 16)]);
         assert_eq!(oversized_image(&b), None);
+    }
+
+    /// Two frames of 100x100 are well inside the 4096x4096 limit, and bigger than the screen, so the
+    /// walk does return them; nothing may be refused for that.
+    #[test]
+    fn two_frames_of_a_hundred_squared_are_not_refused() {
+        let b = gif_with_screen_and_frames((16, 16), &[(100, 100), (100, 100)]);
+        assert_eq!(oversized_image(&b), None);
+    }
+
+    /// A GIF cut off inside an image descriptor leaves the logical screen: every read is guarded, so
+    /// the walk stops at the malformed tail instead of indexing past the end or looping, and a file
+    /// the decoder cannot follow is judged by the screen it declares.
+    #[test]
+    fn a_truncated_gif_frame_leaves_the_logical_screen() {
+        let full = gif_with_screen_and_frames((2, 2), &[(60_000, 60_000)]);
+        // The header is 13 bytes; the descriptor's left/top are the next 4, and the width starts at
+        // 18, so 17 bytes end inside the descriptor with no size to read.
+        let cut = &full[..17];
+        assert_eq!(
+            gif_size(cut),
+            Some((2, 2)),
+            "a frame it cannot read is not counted"
+        );
+        assert_eq!(oversized_image(cut), None);
     }
 
     #[test]
