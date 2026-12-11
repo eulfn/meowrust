@@ -627,6 +627,14 @@ pub fn apply_scroll(doc: &mut BaseDocument, scroll: Scroll, viewport_h: f64) {
     doc.scroll_viewport_by(0.0, -(target - y).clamp(-1e9, 1e9));
 }
 
+/// Scroll the viewport so its top sits at `offset` (CSS px); Blitz clamps it to the document, so a
+/// history restore larger than the page now is stops at the page's end (D143).
+pub fn scroll_to(doc: &mut BaseDocument, offset: f64) {
+    let y = doc.viewport_scroll().y;
+    let wanted = offset.clamp(0.0, 1e9);
+    doc.scroll_viewport_by(0.0, -(wanted - y).clamp(-1e9, 1e9));
+}
+
 /// The link under `node` (the node itself or an ancestor `<a href>`), resolved against the page.
 pub fn link_at(doc: &BaseDocument, node: NodeId) -> Option<Url> {
     let mut id = Some(node);

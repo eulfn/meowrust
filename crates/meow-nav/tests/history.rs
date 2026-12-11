@@ -300,3 +300,47 @@ fn peek_reads_without_moving_and_stops_at_the_ends() {
     assert_eq!(h.peek(-1), None);
     assert_eq!(h.peek(-2), None);
 }
+
+#[test]
+fn an_entry_stores_and_returns_a_scroll_offset() {
+    let mut h = History::new();
+    assert_eq!(h.scroll(), 0.0, "no entry is the top");
+    h.push(u("https://a.test/"));
+    assert_eq!(h.scroll(), 0.0, "a new entry starts at the top");
+    h.set_scroll(400.0);
+    assert_eq!(h.scroll(), 400.0);
+    assert_eq!(h.peek_scroll(0), 400.0);
+    // A later entry starts at the top, and the first keeps its own offset.
+    h.push(u("https://b.test/"));
+    assert_eq!(h.scroll(), 0.0);
+    assert_eq!(h.peek_scroll(-1), 400.0);
+    // Moving does not change an offset: the entry keeps what it was left at.
+    assert_eq!(h.back().unwrap().as_str(), "https://a.test/");
+    assert_eq!(h.scroll(), 400.0);
+    assert_eq!(h.peek_scroll(1), 0.0);
+    // A negative offset (a viewport scrolled nowhere) is stored as the top.
+    h.set_scroll(-5.0);
+    assert_eq!(h.scroll(), 0.0);
+    // Past either end there is no entry, so the offset is the top.
+    assert_eq!(h.peek_scroll(-3), 0.0);
+    assert_eq!(h.peek_scroll(3), 0.0);
+}
+
+#[test]
+fn push_after_back_drops_forward_entries_together_with_their_offsets() {
+    let mut h = History::new();
+    h.push(u("https://a.test/"));
+    h.push(u("https://b.test/"));
+    h.push(u("https://c.test/"));
+    h.set_scroll(400.0);
+    assert_eq!(h.back().unwrap().as_str(), "https://b.test/");
+    assert_eq!(
+        h.peek_scroll(1),
+        400.0,
+        "the entry we left keeps its offset"
+    );
+    h.push(u("https://d.test/"));
+    assert!(h.forward().is_none(), "the forward entry is gone");
+    assert_eq!(h.peek_scroll(1), 0.0, "and so is its offset");
+    assert_eq!(h.scroll(), 0.0, "the new entry starts at the top");
+}

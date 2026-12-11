@@ -4,9 +4,10 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::thread;
 
+use blitz_traits::time::Timestamp;
 use meow_nav::Url;
 use meow_shell::build_document;
-use meow_shell::interact::link_at;
+use meow_shell::interact::{link_at, scroll_to};
 use meow_shell::nav::{Action, Download, Navigator, Next, key_action, mouse_action};
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
@@ -391,4 +392,55 @@ fn a_back_during_a_typed_load_steps_from_the_entry_that_load_replaces() {
     let page = land(&mut nav, back);
     assert!(page.html.contains("page b"), "{}", page.html);
     assert_eq!(nav.current().unwrap().as_str(), url("nav_b.html"));
+}
+
+#[test]
+fn a_back_after_scrolling_reports_the_offset_of_the_entry_left() {
+    let mut nav = nav(); // on nav_a.html
+    nav.enter(&url("nav_b.html"));
+    // The window records where the page being left is scrolled, as it does before a navigation.
+    nav.set_scroll(400.0);
+    assert!(nav.back().unwrap().html.contains("page a"));
+    assert_eq!(nav.scroll(), 0.0, "a was never scrolled");
+    assert_eq!(
+        nav.peek_scroll(1),
+        400.0,
+        "the entry we left (b) keeps the offset"
+    );
+}
+
+#[test]
+fn a_push_after_back_drops_forward_entries_and_their_offsets() {
+    let mut nav = nav();
+    nav.enter(&url("nav_b.html"));
+    nav.enter(&url("nav_c.html"));
+    nav.set_scroll(400.0);
+    nav.back();
+    assert_eq!(nav.peek_scroll(1), 400.0);
+    nav.enter(&url("nav_a.html")); // a push truncates what was ahead
+    assert!(nav.forward().is_none());
+    assert_eq!(
+        nav.peek_scroll(1),
+        0.0,
+        "the dropped entry's offset went too"
+    );
+}
+
+/// A restored offset larger than the page is clamped to the document, as keyboard scrolling is:
+/// the offset comes from a history entry but the page may have shrunk since it was left.
+#[test]
+fn a_restore_larger_than_the_page_clamps() {
+    let html = "<html><body><div style=\"height: 2000px\">tall</div></body></html>";
+    let mut doc = build_document(html, "file:///tall.html", None);
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(Timestamp::ZERO);
+    scroll_to(&mut doc, 1_000_000.0);
+    let y = doc.viewport_scroll().y;
+    assert!(
+        y > 0.0 && y < 1_000_000.0,
+        "the restore must clamp to the page, got {y}"
+    );
+    // A still larger offset cannot move past the same end.
+    scroll_to(&mut doc, 2_000_000.0);
+    assert_eq!(doc.viewport_scroll().y, y);
 }

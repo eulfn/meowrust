@@ -3477,3 +3477,19 @@ first-frame answer is inside it; the screen stays the answer for a file the walk
 `oversized_image` then holds that to `MAX_IMAGE_PIXELS` as it already does for PNG, JPEG and WebP. Tests in
 `meow-net/src/provider.rs`, written first and red on the old code.
 Number: D142 was the highest across all refs, so this is D143. Date: 2026-12-11.
+## D144: a history entry remembers the scroll offset it was left at (back/forward scroll restore)
+
+Why: Back and Forward rebuilt the page and showed it from the top, because a history entry held only its URL
+(`meow-nav` `History`) and a document's scroll offset lives on the document, which a navigation replaces. A
+reader who scrolled down a long page and pressed Back lost their place.
+
+How: `History`'s entry is now `{ url, reached, scroll }`. `Navigator::set_scroll` records the viewport's `y`
+on the entry being left; the shell calls it just before a navigation that pushes, moves or reloads history
+(Back, Forward, Reload, Home, an address entry, a link or form navigation, a meta refresh, the certificate
+controls) and when `Tabs::switch` moves a tab away. A push gives the new entry `0.0`, so an ordinary link
+navigation still starts at the top and a fragment link at its fragment. `Navigator::land` arms
+`take_restore()` for a landed Back/Forward/Reload only; `show()` holds it in `pending_scroll`, and the first
+`RedrawRequested` after the new document is laid out scrolls it there with `interact::scroll_to`, which lets
+Blitz clamp an offset larger than the page now is. The offset stays in memory: it is not written to the
+session file (which stores URLs) and never reaches a request.
+Number: D141 and D142 are held by an unmerged branch, so this is D143. Date: 2026-12-11.

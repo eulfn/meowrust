@@ -352,6 +352,10 @@ pub struct Navigator {
     /// none is. A second Back or Forward steps from there, so two quick presses move two entries, and any
     /// other navigation or a landed page puts it back to 0, so Back then steps from the entry on screen.
     heading: Cell<isize>,
+    /// The offset a landed back/forward/reload must scroll the new document to, once it is laid out
+    /// (D143). Taken (cleared) by the shell when it shows the page, so it is never applied twice. A
+    /// fresh page has none: a link navigation starts at the top or at its fragment.
+    restore: Cell<Option<f64>>,
 }
 
 impl Navigator {
@@ -377,6 +381,7 @@ impl Navigator {
             home: None,
             downloads,
             heading: Cell::new(0),
+            restore: Cell::new(None),
         }
     }
 
@@ -401,6 +406,30 @@ impl Navigator {
 
     pub fn current(&self) -> Option<&Url> {
         self.history.current()
+    }
+
+    /// Record the vertical scroll offset of the active page, on the entry being left (D143). The
+    /// shell calls this just before a navigation that pushes or moves history, and when it switches a
+    /// tab away; the offset is kept in memory only and never written to the session file or a request.
+    pub fn set_scroll(&mut self, offset: f64) {
+        self.history.set_scroll(offset);
+    }
+
+    /// The current entry's recorded scroll offset, `0.0` when there is no entry.
+    pub fn scroll(&self) -> f64 {
+        self.history.scroll()
+    }
+
+    /// The offset recorded `step` entries from the current one (negative is back), without moving.
+    pub fn peek_scroll(&self, step: isize) -> f64 {
+        self.history.peek_scroll(step)
+    }
+
+    /// The offset the page that just landed must scroll to once it is laid out; `None` for a fresh
+    /// page, so a link navigation starts at the top or at its fragment. Taken, so it applies once: the
+    /// shell reads it after [`land`](Self::land) and scrolls the new document with `interact::scroll_to`.
+    pub fn take_restore(&self) -> Option<f64> {
+        self.restore.take()
     }
 
     /// The URL to reopen after a restart or a crash (T3): the current page only when it was reached
@@ -560,10 +589,12 @@ impl Navigator {
             .history
             .peek(target)
             .map(|(url, reached)| (url.clone(), reached))?;
+        let offset = self.history.peek_scroll(target);
         Some(match reached {
             Reached::Post => {
                 self.history.go(target);
                 self.heading.set(0);
+                self.restore.set(Some(offset));
                 Next::Page(resubmit_page(url.as_str()))
             }
             Reached::Get => {
@@ -575,9 +606,11 @@ impl Navigator {
     }
 
     /// Esc (or anything else that abandons the load in flight): a history move that never landed is
-    /// forgotten, so the next Back steps from the entry on screen.
+    /// forgotten, so the next Back steps from the entry on screen, and so is any offset it would
+    /// have restored.
     pub fn forget_moves(&self) {
         self.heading.set(0);
+        self.restore.set(None);
     }
 
     pub fn reload_next(&self) -> Option<Next> {
@@ -605,9 +638,11 @@ impl Navigator {
 
     /// A GET job for `url`, to be taken off the UI thread by the shell (D94).
     fn get(&self, url: Url, download: Download, step: Step) -> Load {
-        // Anything but a history move replaces whatever move was heading somewhere (U7).
+        // Anything but a history move replaces whatever move was heading somewhere (U7), and its
+        // offset with it: only a landed move or reload restores a scroll position (D143).
         if !matches!(step, Step::Move(_)) {
             self.heading.set(0);
+            self.restore.set(None);
         }
         Load {
             job: Job::Get {
@@ -621,15 +656,23 @@ impl Navigator {
     }
 
     /// Apply a load that finished off the UI thread (D94): record or move as its kind says, then hand
-    /// the page back to be shown. A failed or downloaded page records nothing, as before.
+    /// the page back to be shown. A failed or downloaded page records nothing, as before. A move and a
+    /// reload also arm the offset the new document must scroll to (D143); a fresh page arms none.
     pub fn land(&mut self, done: Completed) -> Page {
         match done.step {
-            Step::Push => self.push_loaded(done.requested, &done.page),
-            Step::Post => self.push_posted(done.requested, &done.page),
+            Step::Push => {
+                self.push_loaded(done.requested, &done.page);
+                self.restore.set(None);
+            }
+            Step::Post => {
+                self.push_posted(done.requested, &done.page);
+                self.restore.set(None);
+            }
             Step::Move(by) => {
                 self.history.go(by);
+                self.restore.set(Some(self.history.scroll()));
             }
-            Step::None => {}
+            Step::None => self.restore.set(Some(self.history.scroll())),
         }
         self.heading.set(0);
         done.page

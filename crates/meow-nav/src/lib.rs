@@ -161,10 +161,20 @@ pub enum Reached {
     Post,
 }
 
+/// One visited page: its URL, how it was reached, and the vertical scroll offset the viewport was
+/// left at, in CSS px (`0.0` for a page reached by an ordinary navigation, which starts at the top).
+/// The offset lives in memory only: it is neither written to the session file nor sent in a request.
+#[derive(Debug, Clone)]
+struct Entry {
+    url: Url,
+    reached: Reached,
+    scroll: f64,
+}
+
 /// Back/forward list of visited URLs.
 #[derive(Debug, Default)]
 pub struct History {
-    entries: Vec<(Url, Reached)>,
+    entries: Vec<Entry>,
     pos: usize,
 }
 
@@ -187,23 +197,27 @@ impl History {
         if !self.entries.is_empty() {
             self.entries.truncate(self.pos + 1);
             // the same URL reached the same way replaces the entry, as browsers do
-            if self.entries[self.pos].0 == url && self.entries[self.pos].1 == reached {
+            if self.entries[self.pos].url == url && self.entries[self.pos].reached == reached {
                 return;
             }
             self.pos = self.entries.len();
         }
-        self.entries.push((url, reached));
+        self.entries.push(Entry {
+            url,
+            reached,
+            scroll: 0.0,
+        });
     }
 
     pub fn current(&self) -> Option<&Url> {
-        self.entries.get(self.pos).map(|(url, _)| url)
+        self.entries.get(self.pos).map(|entry| &entry.url)
     }
 
     /// How the current entry was reached; [`Reached::Get`] when there is no entry.
     pub fn reached(&self) -> Reached {
         self.entries
             .get(self.pos)
-            .map(|(_, r)| *r)
+            .map(|entry| entry.reached)
             .unwrap_or_default()
     }
 
@@ -212,7 +226,31 @@ impl History {
     /// (D94), so a cancelled move leaves the position where it was.
     pub fn peek(&self, step: isize) -> Option<(&Url, Reached)> {
         let at = self.pos.checked_add_signed(step)?;
-        self.entries.get(at).map(|(url, reached)| (url, *reached))
+        self.entries
+            .get(at)
+            .map(|entry| (&entry.url, entry.reached))
+    }
+
+    /// Record the vertical scroll offset of the viewport on the entry being left (D143). A no-op
+    /// with no entry. A negative offset is stored as the top.
+    pub fn set_scroll(&mut self, offset: f64) {
+        if let Some(entry) = self.entries.get_mut(self.pos) {
+            entry.scroll = offset.max(0.0);
+        }
+    }
+
+    /// The current entry's recorded scroll offset, `0.0` when there is no entry.
+    pub fn scroll(&self) -> f64 {
+        self.entries.get(self.pos).map_or(0.0, |entry| entry.scroll)
+    }
+
+    /// The scroll offset recorded `step` entries from the current one (negative is back), without
+    /// moving. `0.0` past either end, so a caller may apply it unconditionally.
+    pub fn peek_scroll(&self, step: isize) -> f64 {
+        self.pos
+            .checked_add_signed(step)
+            .and_then(|at| self.entries.get(at))
+            .map_or(0.0, |entry| entry.scroll)
     }
 
     /// Moves `step` entries (negative is back) and returns the entry reached; `None`, and no move, past either
