@@ -78,6 +78,88 @@ fn data_home_from(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathB
     dir_from(xdg, home, ".local/share")
 }
 
+/// Set `mode` on a path this process has just created, best effort: a filesystem or platform that
+/// refuses the mode costs the mode, never the save that made the file.
+#[cfg(unix)]
+pub(crate) fn set_mode_best_effort(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+}
+
+/// The mode every profile directory this shell creates gets: 0700, so another local user cannot even
+/// list the profile. The umask only ever removes bits, and its default (022) leaves 0755.
+#[cfg(unix)]
+pub(crate) const DIR_MODE: u32 = 0o700;
+/// The mode every profile file this shell creates gets: 0600. History and bookmarks hold every URL and
+/// title visited, the session every open tab, and a crash report the panic message and tab list.
+#[cfg(unix)]
+pub(crate) const FILE_MODE: u32 = 0o600;
+
+/// Create `dir` and any parent it needs, with the profile's 0700 on every directory this call creates
+/// (unix; elsewhere the plain `create_dir_all`, since the platform has no mode to set). A directory that
+/// is already there keeps its mode: this is not a migration, and an old profile is left as it is.
+pub(crate) fn ensure_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let mut created = Vec::new();
+        let mut at = Some(dir);
+        while let Some(path) = at {
+            if path.exists() {
+                break;
+            }
+            created.push(path.to_path_buf());
+            at = path.parent();
+        }
+        std::fs::create_dir_all(dir)?;
+        for path in created {
+            set_mode_best_effort(&path, DIR_MODE);
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+    }
+}
+
+/// Write `body` over `path`, 0600 on the file when this call creates it (unix). A file that is already
+/// there keeps its mode — a replace gets the new one because it writes a fresh temp and renames it — and
+/// a failed mode is not a failed write.
+pub(crate) fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(FILE_MODE)
+            .open(path)?
+            .write_all(body)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, body)
+    }
+}
+
+/// Open `path` for appending, 0600 on the file when this call creates it (unix); an existing file keeps
+/// its mode.
+pub(crate) fn open_private_append(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut options = OpenOptions::new();
+        options.create(true).append(true).mode(FILE_MODE);
+        options.open(path)
+    }
+    #[cfg(not(unix))]
+    {
+        OpenOptions::new().create(true).append(true).open(path)
+    }
+}
+
 /// One TSV record: who (URL), what (title) and when (Unix seconds).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -141,14 +223,11 @@ impl Store {
             return;
         };
         let time = now_secs();
-        let _ = fs::create_dir_all(dir);
+        let _ = ensure_dir(dir);
         let typed = if typed { 1 } else { 0 };
         let line = format!("{}\t{}\t{time}\t{typed}\n", cell(url), cell(title));
-        let result = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join(file))
-            .and_then(|mut f| f.write_all(line.as_bytes()));
+        let result =
+            open_private_append(&dir.join(file)).and_then(|mut f| f.write_all(line.as_bytes()));
         if let Err(e) = result {
             eprintln!("meow-shell: cannot write {file}: {e}");
         }
@@ -193,14 +272,19 @@ impl Store {
     }
 
     /// Replace `file` with `body`: written beside it and renamed over it, so a crash leaves either the old
-    /// file or the new one, never half a line.
+    /// file or the new one, never half a line. The file that lands is 0600 — the temp is created with that
+    /// mode, and the rename keeps it — so a replace gives the new mode even to a file an older build left
+    /// 0644 (nothing migrates existing files on its own).
     fn rewrite(&self, file: &str, body: &str) -> std::io::Result<()> {
         let Some(dir) = &self.dir else {
             return Ok(());
         };
-        fs::create_dir_all(dir)?;
+        ensure_dir(dir)?;
         let tmp = dir.join(format!("{file}.tmp"));
-        fs::write(&tmp, body)?;
+        write_private(&tmp, body.as_bytes())?;
+        // A temp file left behind by an older build was created under the process umask: force ours.
+        #[cfg(unix)]
+        set_mode_best_effort(&tmp, FILE_MODE);
         fs::rename(&tmp, dir.join(file))
     }
 
@@ -555,5 +639,78 @@ mod tests {
         assert!(store.history().is_empty());
         assert!(store.bookmarks().is_empty());
         assert!(store.complete("a").is_none());
+    }
+
+    /// A home of this test's own, created.
+    #[cfg(unix)]
+    fn owned_home(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("meow-store-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The permission bits of `path`, with the file-type bits masked off.
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::metadata(path)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    /// Every profile file this shell writes is 0600 and every directory it creates is 0700, whatever the
+    /// umask is: history and bookmarks hold every URL and title visited, and the default umask of 022
+    /// left them readable by every local user.
+    #[cfg(unix)]
+    #[test]
+    fn the_profile_is_written_private() {
+        let home = owned_home("private");
+        let store = Store::for_data_home(&home);
+        store.record_visit("https://a.example/", "a");
+        store.bookmark("https://a.example/", "b");
+        let dir = home.join("meowrust");
+        assert_eq!(mode(&dir), 0o700, "the profile directory is 0700");
+        assert_eq!(mode(&dir.join(HISTORY_FILE)), 0o600);
+        assert_eq!(mode(&dir.join(BOOKMARKS_FILE)), 0o600);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// An existing profile file keeps its mode: this is not a migration — an append never chmods — and a
+    /// directory that is already there keeps its mode too.
+    #[cfg(unix)]
+    #[test]
+    fn an_existing_profile_file_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = owned_home("existing-mode");
+        let dir = home.join("meowrust");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let history = dir.join(HISTORY_FILE);
+        std::fs::write(&history, "").unwrap();
+        std::fs::set_permissions(&history, std::fs::Permissions::from_mode(0o644)).unwrap();
+        Store::for_data_home(&home).record_visit("https://a.example/", "a");
+        assert_eq!(
+            mode(&history),
+            0o644,
+            "an old file is not chmodded by an append"
+        );
+        assert_eq!(mode(&dir), 0o755, "an old directory is not chmodded");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A mode that cannot be set costs the mode, not the save: the helper is silent, and a profile path
+    /// that cannot be written is reported the way any other write failure is, without a panic.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_mode_change_does_not_fail_the_save() {
+        // Nothing is there to chmod: no panic and no error out of the helper.
+        set_mode_best_effort(Path::new("/nonexistent-meow-shell/chmod-me"), 0o600);
+        // A directory that cannot exist on this platform: the save gives up with a message, not a panic.
+        let store = Store::with_dir(Some(PathBuf::from("/nonexistent-meow-shell/profile")));
+        store.record_visit("https://a.example/", "a");
+        store.bookmark("https://a.example/", "b");
     }
 }

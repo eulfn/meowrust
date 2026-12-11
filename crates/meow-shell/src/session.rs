@@ -115,9 +115,15 @@ impl Session {
             text.push('\n');
         }
         let tmp = path.with_extension("tmp");
-        let result = std::fs::create_dir_all(dir)
-            .and_then(|()| std::fs::write(&tmp, text))
-            .and_then(|()| std::fs::rename(&tmp, path));
+        // The session is private like the rest of the profile: the directory is 0700 and the temp file —
+        // which the rename keeps — is created 0600.
+        let result = crate::store::ensure_dir(dir)
+            .and_then(|()| crate::store::write_private(&tmp, text.as_bytes()))
+            .and_then(|()| {
+                #[cfg(unix)]
+                crate::store::set_mode_best_effort(&tmp, crate::store::FILE_MODE);
+                std::fs::rename(&tmp, path)
+            });
         if let Err(error) = result {
             eprintln!("meow-shell: cannot save the session: {error}");
         }
@@ -324,6 +330,34 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("meow-session-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    /// The permission bits of `path`, with the file-type bits masked off.
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::metadata(path)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    /// The saved session is 0600 in a 0700 directory: it lists every open tab, by URL.
+    #[cfg(unix)]
+    #[test]
+    fn the_session_file_is_private() {
+        let home = home("private-session");
+        let session = Session::for_data_home(&home);
+        session.save(&["https://a.example/".to_owned()]);
+        let path = session.path().expect("a data home");
+        assert_eq!(mode(path), 0o600, "the session file is 0600");
+        assert_eq!(
+            mode(path.parent().expect("a parent")),
+            0o700,
+            "its directory is 0700"
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
