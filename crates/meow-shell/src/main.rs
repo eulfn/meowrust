@@ -127,27 +127,32 @@ fn run() -> ExitCode {
     // through `meow-net` before any window exists (R29/D15), so an unreadable target is an error
     // naming it and no window is ever opened.
     let store = Store::new();
-    let session = Session::new();
+    let mut session = Session::new();
+    // F6: one instance owns the session. A second one runs read-only and starts clean: it neither reads
+    // the owner's tabs nor writes over them. The guard lives to the end of `main`.
+    let session_lock = session.try_own();
+    let owner = session_lock.is_some();
     // batch-6 T3: a crash report newer than the session means the last run died, most likely on one of
     // the tabs it saved; reopening them would do it again. Drop the session — the report lists the tabs
     // — so this launch starts clean and the next one is not held back either.
-    if session.after_crash() {
+    if owner && session.after_crash() {
         eprintln!(
-            "meow-shell: the previous run crashed; not reopening its tabs (its crash report lists them)"
+            "meow-shell: the previous run crashed; not reopening its tabs (kept in session.unclean)"
         );
-        session.save(&[]);
-    } else if session.was_unclean() {
+        session.set_aside();
+    } else if owner && session.was_unclean() {
         // F1: a signal or an OOM kill leaves no report, only the marker the run never removed.
         eprintln!("meow-shell: the previous run did not exit cleanly; not reopening its tabs");
-        session.save(&[]);
+        session.set_aside();
     }
     // batch-6 T3: a launch with no target reopens the last run's tabs, but only once the window exists:
     // they wait here and are fetched one at a time off the UI thread. Until this, up to 16 sequential
     // fetches — each with the full connect and read timeouts — ran before any window opened.
-    let mut restore: Vec<String> = Vec::new();
+    // F6: a launch with a target restores them too, behind the target's tab, so saving never replaces
+    // the saved session with one tab.
+    let restore = if owner { session.load() } else { Vec::new() };
     let (target, text) = match target {
         None => {
-            restore = session.load();
             (START_URL.to_owned(), store.start_page())
         }
         Some(target) => {
@@ -275,6 +280,7 @@ fn run() -> ExitCode {
         scheme,
     );
     application.refresh = first_refresh;
+    application.session = session.clone();
     application.add_window(WindowConfig::new(Box::new(doc), VelloWindowRenderer::new()));
     // batch-6 T3: only now do the saved tabs start loading, on a worker of their own, so no server's
     // wait can hold up the window.
@@ -284,6 +290,7 @@ fn run() -> ExitCode {
     session.mark_running();
     let ran = event_loop.run_app(Box::new(application));
     session.mark_clean();
+    drop(session_lock);
     if let Err(error) = ran {
         eprintln!("meow-shell: {error}");
         return ExitCode::from(1);
@@ -715,7 +722,12 @@ impl Shell {
         }
         let (tx, rx) = channel();
         let proxy = self.proxy.clone();
-        let wanted = urls.clone();
+        // F6: only the first MAX_TABS are fetched; the rest stay in `Restoring::urls` and are saved back.
+        let wanted: Vec<String> = urls
+            .iter()
+            .take(meow_shell::session::MAX_TABS)
+            .cloned()
+            .collect();
         std::thread::Builder::new()
             .name("meow-restore".to_owned())
             .spawn(move || {
