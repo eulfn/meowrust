@@ -13,6 +13,7 @@ use meow_nav::{History, LoadError, Reached, Url, parse_entry};
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
+use crate::session::MAX_OPEN_TABS;
 use crate::store::{Known, Store, Suggestion, prefix_match};
 
 /// GET the top-level URL through meow-net and return its final URL and the HTML to show: the body
@@ -1494,8 +1495,18 @@ impl<D> Tabs<D> {
         &mut self.tabs[self.active]
     }
 
-    /// Append an inactive tab; returns its index.
+    /// True at [`MAX_OPEN_TABS`]: further opens are refused until a tab is closed. The saved session
+    /// is capped separately ([`crate::session::MAX_TABS`]); this is the live, in-memory bound.
+    pub fn is_full(&self) -> bool {
+        self.tabs.len() >= MAX_OPEN_TABS
+    }
+
+    /// Append an inactive tab; returns its index. Refused at [`MAX_OPEN_TABS`]: nothing is added and
+    /// the active index comes back, so a caller that switches to the returned tab stays where it is.
     pub fn open(&mut self, nav: Navigator, doc: D, label: String) -> usize {
+        if self.is_full() {
+            return self.active;
+        }
         self.tabs.push(Tab {
             nav,
             doc: Some(doc),

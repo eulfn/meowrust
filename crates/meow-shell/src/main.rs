@@ -619,6 +619,11 @@ impl Shell {
         any.downcast_ref::<PageDoc>()?.certificate_page().cloned()
     }
 
+    /// The one line put in the window title when an open is refused at the cap.
+    fn tab_limit_message() -> String {
+        format!("tab limit ({}) reached", meow_shell::session::MAX_OPEN_TABS)
+    }
+
     /// Print the tab list to stderr; without a tab strip this is how a user sees the other tabs.
     fn report_tabs(&self) {
         eprintln!("tabs: {}", self.tabs.list());
@@ -692,6 +697,10 @@ impl Shell {
         };
         match pending.new_tab {
             Some(mut nav) => {
+                if self.tabs.is_full() {
+                    self.set_title(window_id, &Self::tab_limit_message());
+                    return;
+                }
                 let page = nav.land(done);
                 let doc = self.make_doc(&page);
                 let label = page_label(&doc, &page.url);
@@ -813,13 +822,17 @@ impl Shell {
         } else {
             let mut nav = self.tabs.tab().nav.sibling();
             nav.start(&page.url);
-            self.open_tab(nav, &page);
+            self.open_tab(window_id, nav, &page);
         }
     }
 
     /// Add `nav`'s page as a tab behind the active one, and save the session: a background tab changes
-    /// the session without changing the active tab's title.
-    fn open_tab(&mut self, nav: Navigator, page: &Page) {
+    /// the session without changing the active tab's title. At the cap only the title changes.
+    fn open_tab(&mut self, window_id: WindowId, nav: Navigator, page: &Page) {
+        if self.tabs.is_full() {
+            self.set_title(window_id, &Self::tab_limit_message());
+            return;
+        }
         let doc = self.make_doc(page);
         let label = page_label(&doc, &page.url);
         self.tabs.open(nav, Box::new(doc), label);
@@ -891,6 +904,10 @@ impl Shell {
     /// Load `url` into a new tab behind the active one (D94: the fetch runs off the UI thread, and the
     /// tab is added when its page lands).
     fn open_background(&mut self, window_id: WindowId, url: Url) {
+        if self.tabs.is_full() {
+            self.set_title(window_id, &Self::tab_limit_message());
+            return;
+        }
         let (nav, next) = self.tabs.tab().nav.open_link_next(url);
         match next {
             Next::Page(page) => {
@@ -979,6 +996,10 @@ impl Shell {
         );
         let next = match action {
             Action::NewTab => {
+                if self.tabs.is_full() {
+                    self.set_title(window_id, &Self::tab_limit_message());
+                    return true;
+                }
                 let nav = self.tabs.tab().nav.sibling();
                 let start = Page {
                     target: START_URL.into(),
