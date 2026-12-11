@@ -2775,3 +2775,20 @@ called from several entry paths. There is no settings page and no write path; th
 or run when written (no cargo on that machine): the parser is covered by three unit tests in `settings.rs`; the
 wiring in `main.rs` is not covered window-free.
 Date: 2026-12-11.
+
+## D100: a minimal `customElements` in the JS prelude
+
+Why: F013's `example.com` inline script died on `customElements is not defined`, which ends the whole script.
+
+How: `prelude.js` keeps a registry (`name -> class`) and a list of `whenDefined` waiters. `define(name, class)` checks the
+name (lowercase, with a hyphen), that the class extends `HTMLElement` and that the name is free, then gives every
+element with that tag the class's prototype — those in the document now (a `querySelectorAll`), and later ones in `wrap`
+as they are first wrapped — calls `connectedCallback` once on those already in the document, and resolves the waiters.
+`get` answers the class or `undefined`; `whenDefined` a promise of it.
+
+Not done, deliberately: the class's constructor never runs (an element here is a wrapper over a node, so a page's own
+`new MyEl()` still fails), and `attributeChangedCallback`, `disconnectedCallback` and `connectedCallback` for elements
+inserted later are never called, and there is no shadow DOM. A page that needs those still breaks, further in, and
+the survey will name it. Test: `crates/meow-js/tests/custom_elements.rs`, written before the prelude change and not run
+(no cargo on this machine). If another branch also took D100, renumber one at merge.
+Date: 2026-12-11.

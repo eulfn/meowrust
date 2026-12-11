@@ -3,6 +3,9 @@
 // Events, timers and `__meow` (the host object the Rust side calls) live here too (D27).
 (function (n, g) {
   const cache = new Map();
+  // D100: `customElements`' registry, name -> the page's class, and the `whenDefined` promises still waiting.
+  const ce = new Map();
+  const ceWaiting = new Map();
   const kebab = (s) => s.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
   // `el.dataset` is a view of the `data-*` attributes; property reads and writes go to the element
   // (F011 failure 5). It has no ownKeys, so a spread or `Object.keys` sees nothing — pages read named members.
@@ -46,6 +49,8 @@
         e = tag === "link" ? new HTMLLinkElement(id)
           : tag === "script" ? new HTMLScriptElement(id)
           : new HTMLElement(id);
+        const def = ce.get(tag);
+        if (def) Object.setPrototypeOf(e, def.prototype);
       }
       e = watch(e, e.constructor.name);
       cache.set(id, e);
@@ -529,6 +534,38 @@
   }
   g.URL = URL;
   g.URLSearchParams = URLSearchParams;
+
+  // D100: `customElements`. Defining a name makes every element with that tag, now or created later, take the
+  // class's prototype, and calls `connectedCallback` once on those already in the document. The class's
+  // constructor is never run (an element here is a wrapper over a node, not something `new` builds), and
+  // `attributeChangedCallback` and `disconnectedCallback` are never called.
+  g.customElements = {
+    define(name, ctor) {
+      name = String(name);
+      if (!/^[a-z][a-z0-9._]*-[a-z0-9._-]*$/.test(name)) throw new SyntaxError("invalid custom element name " + name);
+      if (typeof ctor !== "function") throw new TypeError("the constructor is not a function");
+      if (ce.has(name)) throw new Error("custom element already defined: " + name);
+      if (!HTMLElement.prototype.isPrototypeOf(ctor.prototype)) throw new TypeError("the class must extend HTMLElement");
+      ce.set(name, ctor);
+      for (const el of document.querySelectorAll(name)) {
+        Object.setPrototypeOf(el, ctor.prototype);
+        if (typeof el.connectedCallback === "function") {
+          try { el.connectedCallback(); } catch (e) { n.err("connectedCallback", errText(e)); }
+        }
+      }
+      for (const resolve of ceWaiting.get(name) ?? []) resolve(ctor);
+      ceWaiting.delete(name);
+    },
+    get(name) { return ce.get(String(name)); },
+    whenDefined(name) {
+      name = String(name);
+      if (ce.has(name)) return Promise.resolve(ce.get(name));
+      return new Promise((resolve) => {
+        if (!ceWaiting.has(name)) ceWaiting.set(name, []);
+        ceWaiting.get(name).push(resolve);
+      });
+    },
+  };
 
   // F013 (D90): `window.matchMedia`, the query mozilla.org's animation module builds `allowsMotion`
   // from. `matches` asks the native each time, so a scheme the shell changes later is seen.
