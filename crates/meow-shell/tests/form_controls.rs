@@ -277,3 +277,38 @@ fn a_control_that_names_its_own_form_is_sent_once() {
     let request = links.take_last().expect("the form submitted");
     assert_eq!(post_body(&request), "a=1&b=2&go=g");
 }
+
+/// A control in a disabled `<fieldset>` is not successful, except inside that fieldset's first
+/// `<legend>`; a fieldset that is not disabled changes nothing.
+#[test]
+fn a_disabled_fieldset_disables_its_controls_except_in_its_first_legend() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>Fieldset</title><body>\
+         <form action=\"http://example.test/f\" method=\"post\">\
+         <fieldset disabled>\
+         <legend><input name=\"legend\" value=\"1\"></legend>\
+         <legend><input name=\"second\" value=\"2\"></legend>\
+         <div><input name=\"inner\" value=\"3\"></div>\
+         </fieldset>\
+         <fieldset><input name=\"live\" value=\"4\"></fieldset>\
+         <input name=\"outside\" value=\"5\">\
+         <input type=\"submit\" name=\"go\" value=\"g\"></form></body>",
+    );
+    click(&mut doc, "[type=submit]");
+    let request = links.take_last().expect("the form submitted");
+    assert_eq!(post_body(&request), "legend=1&live=4&outside=5&go=g");
+}
+
+/// A textarea's line break goes out as CRLF (`%0D%0A`), as the HTML standard says.
+#[test]
+fn a_textarea_line_break_is_posted_as_crlf() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>Newline</title><body>\
+         <form action=\"http://example.test/f\" method=\"post\">\
+         <textarea name=\"t\">a&#10;b</textarea>\
+         <input type=\"submit\" name=\"go\" value=\"g\"></form></body>",
+    );
+    click(&mut doc, "[type=submit]");
+    let request = links.take_last().expect("the form submitted");
+    assert_eq!(post_body(&request), "t=a%0D%0Ab&go=g");
+}

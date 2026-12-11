@@ -107,6 +107,28 @@ fn is_labelable(doc: &BaseDocument, node: NodeId) -> bool {
         .any(|tag| is_tag(doc, node, tag))
 }
 
+/// Whether a disabled `<fieldset>` disables `node`: any disabled fieldset ancestor does, except for the
+/// controls inside that fieldset's first `<legend>` child.
+fn in_disabled_fieldset(doc: &BaseDocument, node: NodeId) -> bool {
+    let mut below = node;
+    for ancestor in AncestorTraverser::new(doc, node) {
+        if is_tag(doc, ancestor, "fieldset") && attr(doc, ancestor, "disabled").is_some() {
+            let first_legend = doc.get_node(ancestor).and_then(|fieldset| {
+                fieldset
+                    .children
+                    .iter()
+                    .copied()
+                    .find(|child| is_tag(doc, *child, "legend"))
+            });
+            if first_legend != Some(below) {
+                return true;
+            }
+        }
+        below = ancestor;
+    }
+    false
+}
+
 fn in_form(doc: &BaseDocument, node: NodeId, form: NodeId) -> bool {
     form_owner(doc, node) == Some(form)
 }
@@ -177,7 +199,10 @@ fn form_entries(doc: &BaseDocument, submitter: NodeId) -> Option<FormData> {
         let Some(name) = attr(doc, id, "name").filter(|name| !name.is_empty()) else {
             continue;
         };
-        if attr(doc, id, "disabled").is_some() || datalists.contains(&id) {
+        if attr(doc, id, "disabled").is_some()
+            || datalists.contains(&id)
+            || in_disabled_fieldset(doc, id)
+        {
             continue;
         }
 
@@ -371,6 +396,13 @@ fn form_body(options: &NavigationOptions) -> (String, Vec<u8>) {
     }
 }
 
+/// The HTML standard's newline normalisation for a submitted entry: a lone CR or LF becomes CRLF.
+fn crlf(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', "\r\n")
+}
+
 /// Encodes a form's entries as the request body. `content_type` is the form's `enctype`:
 /// `multipart/form-data` gets one part per entry, anything else is urlencoded (the HTML default).
 /// Text fields only: a file entry would need a filename and the file's bytes, so it is left out.
@@ -380,8 +412,9 @@ pub fn encode_form(content_type: &str, entries: &FormData) -> (String, Vec<u8>) 
         let mut body = String::new();
         for (name, value) in pairs(entries) {
             body.push_str(&format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{value}\r\n",
-                part_name(name)
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{}\r\n",
+                part_name(name),
+                crlf(value)
             ));
         }
         body.push_str(&format!("--{boundary}--\r\n"));
@@ -391,7 +424,8 @@ pub fn encode_form(content_type: &str, entries: &FormData) -> (String, Vec<u8>) 
         )
     } else {
         let mut body = String::new();
-        url::form_urlencoded::Serializer::new(&mut body).extend_pairs(pairs(entries));
+        url::form_urlencoded::Serializer::new(&mut body)
+            .extend_pairs(pairs(entries).map(|(name, value)| (crlf(name), crlf(value))));
         (URLENCODED.to_owned(), body.into_bytes())
     }
 }
