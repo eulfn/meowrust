@@ -128,7 +128,7 @@ fn continue_anyway_loads_that_host_for_the_rest_of_the_run() {
         page.html
     );
     assert!(page.html.contains("hello"), "{}", page.html);
-    assert!(meow_net::certificate_accepted("127.0.0.1"));
+    assert!(meow_net::certificate_accepted("127.0.0.1", port_of(&base)));
     assert_eq!(
         nav.current().map(ToString::to_string),
         Some(url),
@@ -149,7 +149,7 @@ fn continue_anyway_loads_that_host_for_the_rest_of_the_run() {
 fn an_accepted_host_does_not_cover_another_origin() {
     let accepted = serve("127.0.0.2", b"<title>a</title><p>hello</p>");
     let other = serve("127.0.0.3", b"<title>b</title><p>other</p>");
-    meow_net::accept_certificate("127.0.0.2");
+    meow_net::accept_certificate("127.0.0.2", port_of(&accepted));
 
     let mut nav = Navigator::with_downloads(".".into(), std::env::temp_dir());
     let page = nav.enter(&format!("{other}/page"));
@@ -290,7 +290,7 @@ fn a_cross_site_request_to_an_accepted_host_carries_no_cookie() {
         .into_bytes()
     }
     let base = serve_paths("127.0.0.4", Box::leak(Box::new(respond)));
-    meow_net::accept_certificate("127.0.0.4");
+    meow_net::accept_certificate("127.0.0.4", port_of(&base));
 
     // The accepted site's own visit stores its cookie in that agent's jar.
     meow_net::load_document(&format!("{base}/login")).expect("the accepted host loads");
@@ -309,4 +309,31 @@ fn a_cross_site_request_to_an_accepted_host_carries_no_cookie() {
         "a cross-site request carried the accepted host's cookie: {}",
         String::from_utf8_lossy(&cross)
     );
+}
+
+/// The port of a `serve` base URL.
+fn port_of(base: &str) -> u16 {
+    url::Url::parse(base).unwrap().port().expect("a loopback port")
+}
+
+/// T5: the exception is for one server, not for every service on its host. Two servers on the same address
+/// differ only by port; accepting one must leave the other refused.
+#[test]
+fn an_accepted_certificate_does_not_cover_another_port_of_the_host() {
+    let accepted = serve("127.0.0.5", b"<title>a</title><p>hello</p>");
+    let other = serve("127.0.0.5", b"<title>b</title><p>other</p>");
+    assert_ne!(port_of(&accepted), port_of(&other));
+    meow_net::accept_certificate("127.0.0.5", port_of(&accepted));
+    assert!(meow_net::certificate_accepted("127.0.0.5", port_of(&accepted)));
+    assert!(!meow_net::certificate_accepted("127.0.0.5", port_of(&other)));
+
+    let mut nav = Navigator::with_downloads(".".into(), std::env::temp_dir());
+    let page = nav.enter(&format!("{other}/page"));
+    assert!(
+        page.failed,
+        "another port rode the accepted server's exception: {}",
+        page.html
+    );
+    let page = nav.enter(&format!("{accepted}/page"));
+    assert!(!page.failed, "{}", page.html);
 }

@@ -448,8 +448,12 @@ impl Navigator {
     /// page, so it may download like any other (D74). The certificate page itself is not a history
     /// entry (`failed`), so this is what puts the site in history — once, now that it loads.
     pub fn certificate_continue_next(&mut self, page: &CertPage) -> Next {
-        meow_net::accept_certificate(&page.host);
-        match Url::parse(&page.url) {
+        let parsed = Url::parse(&page.url);
+        // The exception is for the server the page named: its port too (T5), the scheme's default when none.
+        if let Some(port) = parsed.as_ref().ok().and_then(Url::port_or_known_default) {
+            meow_net::accept_certificate(&page.host, port);
+        }
+        match parsed {
             Ok(url) => self.go_next(url, Download::Allow),
             Err(_) => Next::Page(error_page(
                 &page.url,
