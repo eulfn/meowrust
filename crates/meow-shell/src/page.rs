@@ -279,6 +279,12 @@ impl EventHandler for JsHandler<'_> {
                 matches!(&event.data, DomEventData::KeyDown(k) if k.key.to_string() == "Enter");
             if matches!(event.data, DomEventData::Click(_)) || is_enter {
                 prevented = self.submit(chain, doc, is_enter);
+                // P2-4: the snapshot taken before this event reached the page is stale once its listeners
+                // have run (a token filled in on click, a normalised field), so it is taken again now,
+                // before the submit that follows reads it.
+                if !prevented {
+                    snapshot_form(&doc.inner(), chain[0]);
+                }
             }
         }
         if prevented {
