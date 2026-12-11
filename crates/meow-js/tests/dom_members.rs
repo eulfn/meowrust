@@ -20,7 +20,8 @@ fn text(doc: &BaseDocument, id: &str) -> String {
 
 #[test]
 fn prepend_append_before_after_replace_and_remove() {
-    let (doc, errs) = run(r#"<div id=a><i id=m>m</i></div><p id=gone>x</p><b id=old>o</b>
+    let (doc, errs) = run(
+        r#"<div id=a><i id=m>m</i></div><p id=gone>x</p><b id=old>o</b>
         <script>
           var a = document.getElementById('a');
           var m = document.getElementById('m');
@@ -31,7 +32,8 @@ fn prepend_append_before_after_replace_and_remove() {
           document.getElementById('old').replaceWith('new', '!');
           document.getElementById('gone').remove();
           document.getElementById('detached');
-        </script>"#);
+        </script>"#,
+    );
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(text(&doc, "a"), "1<m>9");
     assert!(doc.get_element_by_id("gone").is_none());
@@ -41,7 +43,8 @@ fn prepend_append_before_after_replace_and_remove() {
 
 #[test]
 fn matches_and_closest() {
-    let (doc, errs) = run(r#"<div id=o class=x><p id=p><span id=s>t</span></p></div><i id=out></i>
+    let (doc, errs) = run(
+        r#"<div id=o class=x><p id=p><span id=s>t</span></p></div><i id=out></i>
         <script>
           var s = document.getElementById('s');
           var r = [
@@ -49,7 +52,8 @@ fn matches_and_closest() {
             s.closest('p').id, s.closest('.x').id, s.closest('table') === null,
           ];
           document.getElementById('out').textContent = r.join(',');
-        </script>"#);
+        </script>"#,
+    );
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(text(&doc, "out"), "true,true,false,p,o,true");
 }
