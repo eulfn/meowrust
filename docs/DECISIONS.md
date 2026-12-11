@@ -603,7 +603,7 @@ Date: 2026-12-10.
 
 Why: the M6 review's probes end in outcomes a thread cannot survive (a native stack overflow aborts the process, a native call
 that never returns cannot be cancelled), so `crates/meow-corpus/tests/js_corpus.rs` re-executes its own test binary per probe with
-`MEOW_JS_CASE`, builds the page with the real `meow_shell::build_page` plus one 800x600 layout, kills the child at 15 s and
+`MEOW_JS_CASE`, builds the page with the real `meow_shell::build_page` plus one 800x600 layout, kills the child at a deadline (15 s as first measured; D124 raises and serialises it) and
 checks exit status, stderr and peak RSS. Measured (debug build, i5-4300U) after D29 and D32: J1 console/exception/label escapes
 no raw ESC or BEL on stderr; J2 16 MB `innerHTML` 0.3 s; J3 the DOM budget stops 30 x 16 MB text nodes in 0.7 s ("DOM budget
 exceeded", RSS ~250 MB); J4 ten endless scripts 5.2 s; J5 300 JS-built nested divs survive.
@@ -3428,4 +3428,22 @@ deliver. Tests: `crates/meow-js/tests/observers.rs` was written first and stayed
 the deliberate gaps are listed in `docs/KNOWN_ISSUES.md`.
 
 D121 is held by another unmerged branch and D122-D124 are on staging, so this is D125.
+## D141: the corpus probes get one child at a time and a deadline that fits a loaded machine
+
+Why: the merged `hermes/find-scroll-proof` gate failed on j5_8000 and j5_9000 with `status None after 15.0s`,
+while the same tests passed on the branch alone. The 15 s limit in `crates/meow-corpus/tests/js_corpus.rs`
+is wall-clock, the deepest probes spend about 10 s of CPU laying out 8-9k nested nodes in a debug build,
+and six probes in that binary run at once while cargo builds other crates. The failure was the harness's
+guard flapping, not a page or find-code regression: the probe had built and was still laying out.
+
+Decision: `LIMIT` is 60 s so the guard still bounds a lost child but tolerates a shared machine, and
+`run()` holds a mutex so only one child probe runs at a time instead of five siblings competing for
+CPU and memory. No assertion, case or page changed; `finished()` still requires exit 0 and `PROBE_DONE`,
+and J3's layout probe stays `#[ignore]`d on its own measured 60 s result (D33).
+Test: `scripts/gate.sh` runs the full workspace suite; j5_8000 and j5_9000 must finish in it.
+A second gate run exposed the same class of flake in `crates/meow-js/tests/tree_depth.rs`: its join
+test built two 5000-node chains with 10000 JS `appendChild` calls and could hit the 2 s `SCRIPT_BUDGET`
+before the depth check ran (`script budget exceeded` instead of `nest too deeply`). It now builds each
+detached chain with the native `innerHTML` parse and still joins at the deepest node with `appendChild`,
+so the assertion about the join's depth check is unchanged and the setup no longer races a budget.
 Date: 2026-12-11.
