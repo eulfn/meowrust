@@ -2888,4 +2888,20 @@ decoder's own limit), what wgpu does with a texture past 8192 px (still probe-ne
 through another path than the provider (`data:` URLs do pass through it). Tests: `provider.rs` units for the header
 sizes and the ninth request waiting, `fetches_past_the_in_flight_cap_are_rejected` in `meow-js/tests/fetch.rs`; written
 before the code and not run (no cargo on this machine). D101 to D104 are held by other branches, so this is D105.
+## D106: mixed content is checked before the HTTP cache is asked (F5)
+
+Why: the full review's F5. `send` looked the URL up in the HTTP cache before the hop loop where a document-scoped
+request runs `mixed_content_refusal` (S5, D73). The cache key is (URL, first-party) and `same_site` ignores the scheme,
+so `http://site/app.js` cached for an http page on the site was a fresh hit for an https page on it: an on-path
+attacker who poisoned the entry with a long `max-age` during an http visit ran a script in any https page of that site
+that still named the http URL — what S5 exists to stop.
+
+How: in `send`, a `mixed` check (only for `Jar::ForDocument`, the document's own URL against the request) runs first and
+refuses before the cache lookup; a fresh hit's own `final_url` is checked as well, since a cached response can be the
+result of a redirect to an http URL. The hop loop's per-hop check stays for what the network returns. Top-level and
+isolated requests are unaffected, as before.
+
+Test: `crates/meow-net/tests/mixed_cache.rs` (the review's P20): an http document loads and caches a script, an https
+document on the same site is then refused. Written before the fix and not run (no cargo on this machine). D101, D105
+are held by unmerged branches, so this is D106.
 Date: 2026-12-11.
