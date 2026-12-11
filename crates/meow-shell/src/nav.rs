@@ -92,6 +92,9 @@ pub struct Fetched {
     pub status: u16,
     pub html: String,
     pub page: bool,
+    /// The URL the body came from after redirects (the target itself for a file). The page's base URL and
+    /// origin are this, never the address that was asked for (F3).
+    pub final_url: String,
 }
 
 /// Fetch `target` as a top-level page (batch-6 T3). The startup target and every restored tab go
@@ -116,6 +119,7 @@ pub fn fetch_page(target: &str) -> Result<Fetched, String> {
         status: response.status,
         html,
         page,
+        final_url: response.final_url,
     })
 }
 

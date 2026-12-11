@@ -43,6 +43,40 @@ fn serve(content_type: &str, status: &str, body: &'static str) -> String {
     url
 }
 
+/// Answers every request with a 302 to `to`, and returns its URL.
+fn redirect(to: String) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let url = format!("http://{}/out", listener.local_addr().unwrap());
+    let head = format!(
+        "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut socket) = stream else { continue };
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request);
+            let _ = socket.write_all(head.as_bytes());
+            let _ = socket.flush();
+        }
+    });
+    url
+}
+
+#[test]
+fn a_fetched_page_names_the_url_it_came_from_after_redirects() {
+    // F3: the startup target and a restored tab build their document from this, so it is the origin the
+    // page's scripts, storage and cookies belong to.
+    let landed = serve("text/html", "200 OK", "<p>there</p>");
+    let asked = redirect(landed.clone());
+    assert_ne!(asked, landed);
+    let fetched = fetch_page(&asked).expect("the redirect is followed");
+    assert!(fetched.html.contains("<p>there</p>"), "{}", fetched.html);
+    assert_eq!(fetched.final_url, landed);
+
+    // A page with no redirect is its own final URL.
+    assert_eq!(fetch_page(&landed).expect("loads").final_url, landed);
+}
+
 #[test]
 fn a_saved_session_round_trips_in_order() {
     let home = home("round-trip");
