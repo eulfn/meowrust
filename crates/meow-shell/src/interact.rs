@@ -736,6 +736,7 @@ pub enum Activation {
 pub fn activate(doc: &mut BaseDocument, space: bool) -> Activation {
     match plan_activation(doc, space) {
         Planned::Link(url, _) => Activation::Link(url),
+        Planned::NewTab(url) => Activation::NewTab(url),
         Planned::Click(id, event) => {
             snapshot_form(doc, id);
             doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
@@ -751,6 +752,9 @@ pub fn activate(doc: &mut BaseDocument, space: bool) -> Activation {
 pub enum Planned {
     /// A focused link, with the click that follows it.
     Link(Url, BlitzPointerEvent),
+    /// A focused `target=_blank` link: open it in a background tab, the Ctrl-click way. The page sees
+    /// neither the press nor the click, so its listeners on the link do not run.
+    NewTab(Url),
     /// A focused button, and the click that presses it.
     Click(NodeId, BlitzPointerEvent),
     Nothing,
@@ -766,7 +770,7 @@ pub fn plan_activation(doc: &BaseDocument, space: bool) -> Planned {
             .map(|node| node.synthetic_click_event_data(Default::default()))
     };
     if !space && let Some(url) = new_tab_link_at(doc, id) {
-        return Activation::NewTab(url);
+        return Planned::NewTab(url);
     }
     if !space && let Some(url) = link_at(doc, id) {
         return match click() {

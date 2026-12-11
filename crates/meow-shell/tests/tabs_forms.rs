@@ -342,8 +342,7 @@ fn a_target_blank_link_opens_a_background_tab_and_leaves_this_one() {
     doc.viewport_mut().window_size = (800, 600);
     doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
     let inside = doc.get_node(at(&doc, "#blank")).unwrap().children[0];
-    let url = new_tab_link_at(&doc, inside)
-        .expect("a click inside the anchor finds it");
+    let url = new_tab_link_at(&doc, inside).expect("a click inside the anchor finds it");
     assert_eq!(url.as_str(), "http://example.com/dir/next.html");
     let upper = new_tab_link_at(&doc, at(&doc, "#upper")).unwrap();
     assert_eq!(upper.as_str(), "http://example.com/up");
