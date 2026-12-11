@@ -15,7 +15,7 @@ use blitz_traits::node_id::NodeId;
 use meow_js::{Js, Val};
 
 use crate::depth;
-use crate::interact::{clear_form_snapshot, snapshot_form};
+use crate::interact::{Activation, Planned, clear_form_snapshot, plan_activation, snapshot_form};
 use crate::nav::CertPage;
 
 /// How often the event loop re-checks a `fetch()` in flight: the request runs on its own thread and has
@@ -110,6 +110,21 @@ impl PageDoc {
             self.html = refusal;
             self.js = None;
         }
+    }
+
+    /// Enter, or Space, on the focused element (P2-7). The click goes through [`Document::handle_ui_event`] like
+    /// a mouse click, so the page's listeners run first and may `preventDefault`, the form is read after
+    /// they have, and a link's navigation arrives through the `LinkNav` queue as a mouse click's does. A
+    /// document with no script keeps the direct path: a link is handed back for `Navigator::go`.
+    pub fn activate(&mut self, space: bool) -> Activation {
+        let event = match plan_activation(&self.inner(), space) {
+            Planned::Link(url, _) if self.js.is_none() => return Activation::Link(url),
+            Planned::Link(_, event) | Planned::Click(_, event) => event,
+            Planned::Nothing => return Activation::None,
+        };
+        self.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
+        self.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
+        Activation::Clicked
     }
 
     /// When the event loop should next wake: the next timer, or a [`FETCH_POLL`] from now while a

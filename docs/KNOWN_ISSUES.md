@@ -245,7 +245,4 @@
 - Text fields: Tab inside a `<textarea>` moves focus instead of typing a tab (D108), and the clipboard side of Ctrl+C/X/V
   is only exercised in a real window; the window-free tests cannot read it back. | minor | D108 | open, needs a
   clipboard-aware shell provider in the tests
-- Space and Enter on a checkbox or radio that Tab focused do not toggle it: `interact::activate` (D61) follows links and
-  clicks buttons only, and the checkbox click path Blitz has is reached by the pointer. | minor | D61 | open, needs a
-  decision on what Space does to each control kind
 - The S3 cookie fix rejects a `Set-Cookie` whose `Domain` is a public suffix when `send` sees the final response (F012). Two gaps remain: `Set-Cookie` on a redirect hop is stored by ureq before the final response, so a hop naming a public suffix is not removed here; and `site.rs:8` still uses the last-two-labels `same_site` heuristic, which treats `attacker.github.io` and `victim.github.io` as one site (no cookie for either can exist after S3, but sub-resource isolation still follows the heuristic). | minor | batch3 S3 review | open, needs a decision on manual redirects and a PSL-backed `registrable_domain`

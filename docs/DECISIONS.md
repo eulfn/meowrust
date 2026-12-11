@@ -3167,3 +3167,35 @@ the test; written before the fix and failing until the header check landed.
 
 D121 is held by another unmerged branch, so this is D122.
 Date: 2026-12-11.
+
+## D121: Enter and Space activate through the page's own document, so its JavaScript runs (P2-7)
+
+Why: the pass-2 review's P2-7. `interact::activate` sent the synthetic click to the plain `BaseDocument`, so it did not pass
+through `PageDoc::handle_ui_event` and `drive()` never ran: Enter or Space on a focused `<button onclick=…>` did nothing unless the
+button was a form submit, and Enter on a focused link skipped the page's click handlers, `preventDefault` included. A keyboard-only
+user could not use JS-driven controls.
+
+How: `interact::plan_activation` decides what the key does (a link with its click, a button with its click, or nothing) without
+sending anything, and `activate` (the window-free path the existing tests use) is now that decision plus the old direct clicks.
+`PageDoc::activate` takes the decision and sends the same pointer-down and pointer-up pair through its own `handle_ui_event`, as a
+mouse click does, so listeners run first, the form snapshot is taken (and retaken after them, D109) and a link's navigation arrives
+through the `LinkNav` queue. A document without script keeps the direct path (a link is returned for `Navigator::go`).
+`main.rs` hands the key to the `PageDoc` and only falls back to the plain document for a built-in page that is not one.
+
+Not covered: a link activated this way now navigates through the `LinkNav` queue instead of `Navigator::go`, so the request
+carries the click's usual `Download::Allow` and a source document (F2), and the window path itself has no window-free test.
+Tests: three in `tests/js_events.rs`, written before the change and not run (no cargo on this machine). D101 and D105 to D111 are
+held by unmerged branches, so this is D121.
+Date: 2026-12-11.
+
+## D125: Space toggles a focused checkbox or radio, Enter does not (KNOWN_ISSUES)
+
+- **Decision per control kind.** Space on a Tab-focused checkbox or radio is a click through the same path as a
+  pointer click (`plan_activation`, then `PageDoc::activate`), so Blitz's own default action flips the box or
+  selects the radio and the page's `click` listeners run first and may `preventDefault`. Enter does nothing on
+  them, as in other browsers; Space on a button or link and Space in a text field are unchanged (a text field
+  never reaches `plan_activation` as a toggle, so the page types the space).
+- **No `nav.rs` change.** `key_action` already hands Space to the page as `Pass`; the decision lives in
+  `interact::plan_activation`, which is the one place that knows the focused element's kind.
+- **Unchecked.** `change` events for a keyboard toggle come from Blitz's click default, as for the pointer; nothing here fires
+  them separately. Tests in `tests/activate.rs`, written before the change and not run on this machine.
