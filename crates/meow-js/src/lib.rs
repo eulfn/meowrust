@@ -340,6 +340,9 @@ pub struct Js {
     page_deadline: Rc<Cell<Instant>>,
     /// Calls to natives that may have changed the document (P2-8): see [`Js::tree_changes`].
     tree_changes: Rc<Cell<u64>>,
+    /// What [`Js::tree_changes`] read at the last pass over the scripts the page added (F4); `None` before
+    /// the first, so the first pass always runs.
+    added_pass: Cell<Option<u64>>,
     /// This page's node handles (P2-11); see [`ACTIVE`].
     handles: Handles,
     /// Script elements the page made and has not had run yet (M6): see [`Added`].
@@ -523,6 +526,7 @@ impl Js {
             visible: Cell::new(true),
             page_deadline,
             tree_changes,
+            added_pass: Cell::new(None),
             handles,
             added,
             script_fetches: RefCell::default(),
@@ -775,63 +779,114 @@ impl Js {
     /// they were inserted; an external one is fetched on its own thread, through the loader the parsed
     /// scripts use, and runs when [`Js::poll_fetches`] collects it. Past [`MAX_ADDED_SCRIPTS`] a script is
     /// refused with an error. Call with the page's document entered ([`Js::enter`]).
+    ///
+    /// F4: a pass costs the tree, not everything the page ever created. Only a tree change can add an entry
+    /// or connect one, so a page that has not touched the document pays one counter read here (P2-8), and the
+    /// connected entries are taken in a single scan and then run in insertion order — before that, every turn
+    /// rescanned every entry and walked its parent chain, so one append could hold the window thread for
+    /// seconds outside the budget.
     fn run_added(&self) {
+        let mut changes = self.tree_changes.get();
+        if self.added_pass.replace(Some(changes)) == Some(changes) {
+            return;
+        }
         loop {
-            let next = {
-                let d = self.shared.borrow();
-                let mut added = self.added.borrow_mut();
-                let first = added
-                    .waiting
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(at, &(id, order))| Some((at, id, order?)))
-                    .filter(|&(_, id, _)| connected(&d, id))
-                    .min_by_key(|&(_, _, order)| order);
-                let Some((at, id, _)) = first else {
-                    break;
-                };
-                added.waiting.swap_remove(at);
-                added.started += 1;
-                let refused = added.started > MAX_ADDED_SCRIPTS;
-                let base = Some(d.url().clone());
-                d.get_node(id)
-                    .and_then(classic_source)
-                    .map(|source| (id, source, base, refused))
-            };
-            // A script of another type (a module, a data block) is dropped; so is an inline one with no
-            // text yet. shortcut: a browser would still run the latter once text is added.
-            let Some((id, source, base, refused)) = next else {
-                continue;
-            };
-            let label = match &source {
-                ScriptSource::External(src) => src.clone(),
-                ScriptSource::Inline(_) => format!("added #{}", self.added.borrow().started),
-            };
-            let external = matches!(source, ScriptSource::External(_));
-            if refused {
-                let why = format!("too many scripts added (over {MAX_ADDED_SCRIPTS})");
-                self.run_added_script(id, &label, Err(why), external);
-                continue;
+            let batch = self.take_connected_added();
+            if batch.is_empty() {
+                return;
             }
-            match source {
-                ScriptSource::Inline(text) if !text.trim().is_empty() => {
-                    self.run_added_script(id, &label, Ok(text), false);
+            for (id, source, base, number) in batch {
+                self.run_one_added(id, source, base, number);
+            }
+            // Only a script that ran can have made and inserted another, so a pass that changed nothing
+            // ends here and the next one waits for the next tree change.
+            if self.tree_changes.get() == changes {
+                return;
+            }
+            changes = self.tree_changes.get();
+            self.added_pass.set(Some(changes));
+        }
+    }
+
+    /// Every waiting script that is in the document, taken out of the list in the order the page inserted
+    /// them, with its source (`None`: not a classic script), the document's base URL and its number, which
+    /// labels an inline one and says when the cap has been passed.
+    fn take_connected_added(&self) -> Vec<(NodeId, Option<ScriptSource>, Option<url::Url>, usize)> {
+        let d = self.shared.borrow();
+        let mut added = self.added.borrow_mut();
+        let mut batch: Vec<(u64, NodeId)> = added
+            .waiting
+            .iter()
+            .filter_map(|&(id, order)| Some((order?, id)))
+            .filter(|&(_, id)| connected(&d, id))
+            .collect();
+        batch.sort_unstable();
+        batch
+            .into_iter()
+            .map(|(_, id)| {
+                added.waiting.retain(|&(waiting, _)| waiting != id);
+                added.started += 1;
+                (
+                    id,
+                    d.get_node(id).and_then(classic_source),
+                    Some(d.url().clone()),
+                    added.started,
+                )
+            })
+            .collect()
+    }
+
+    /// One taken script: run it, fetch it, or refuse it past the cap. A script of another type (a module, a
+    /// data block) is dropped, and so is an inline one with no text yet — shortcut: a browser would still run
+    /// the latter once text is added.
+    fn run_one_added(
+        &self,
+        id: NodeId,
+        source: Option<ScriptSource>,
+        base: Option<url::Url>,
+        number: usize,
+    ) {
+        let Some(source) = source else {
+            return;
+        };
+        let label = match &source {
+            ScriptSource::External(src) => src.clone(),
+            ScriptSource::Inline(_) => format!("added #{number}"),
+        };
+        let external = matches!(source, ScriptSource::External(_));
+        if number > MAX_ADDED_SCRIPTS {
+            let why = format!("too many scripts added (over {MAX_ADDED_SCRIPTS})");
+            self.run_added_script(id, &label, Err(why), external);
+            return;
+        }
+        match source {
+            ScriptSource::Inline(text) if !text.trim().is_empty() => {
+                self.run_added_script(id, &label, Ok(text), false);
+            }
+            ScriptSource::Inline(_) => {}
+            ScriptSource::External(src) => {
+                // F4: each added `src` is a thread of its own that a server can hold open to its timeout, so
+                // they are held to the same limit `fetch()` has; past it the script gets `error` instead of
+                // another blocked thread (a page adding hundreds, then reloading, would pile them up).
+                let busy = self.script_fetches.borrow().len() >= MAX_PENDING_FETCHES;
+                if busy {
+                    let why =
+                        format!("too many script fetches in flight (limit {MAX_PENDING_FETCHES})");
+                    self.run_added_script(id, &label, Err(why), true);
+                    return;
                 }
-                ScriptSource::Inline(_) => {}
-                ScriptSource::External(src) => {
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    let spawned = thread::Builder::new()
-                        .name("meow-js".into())
-                        .spawn(move || {
-                            tx.send(fetch(base.as_ref(), &src)).ok();
-                        });
-                    match spawned {
-                        Ok(_) => {
-                            let pending = AddedFetch { id, label, rx };
-                            self.script_fetches.borrow_mut().push(pending);
-                        }
-                        Err(e) => self.run_added_script(id, &label, Err(e.to_string()), true),
+                let (tx, rx) = std::sync::mpsc::channel();
+                let spawned = thread::Builder::new()
+                    .name("meow-js".into())
+                    .spawn(move || {
+                        tx.send(fetch(base.as_ref(), &src)).ok();
+                    });
+                match spawned {
+                    Ok(_) => {
+                        let pending = AddedFetch { id, label, rx };
+                        self.script_fetches.borrow_mut().push(pending);
                     }
+                    Err(e) => self.run_added_script(id, &label, Err(e.to_string()), true),
                 }
             }
         }
@@ -1289,9 +1344,14 @@ fn install<'js>(
         b.nodes(&c, 1)?;
         let name = QualName::new(None, ns!(html), LocalName::from(tag.as_str()));
         let id = d.mutate().create_element(name, vec![]);
-        // M6: a script the page makes runs once it is in the document (`Js::run_added`).
+        // M6: a script the page makes runs once it is in the document (`Js::run_added`). F4: one that can
+        // never run under the cap is not tracked at all — tracking it would make every later scan, and the
+        // insert that scanned it, cost more for nothing.
         if tag == "script" {
-            made.borrow_mut().waiting.push((id, None));
+            let mut added = made.borrow_mut();
+            if added.waiting.len() < MAX_ADDED_SCRIPTS {
+                added.waiting.push((id, None));
+            }
         }
         Ok(fid(id))
     });
