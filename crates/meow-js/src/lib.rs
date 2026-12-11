@@ -1750,6 +1750,8 @@ pub fn run_document_scripts(doc: &mut BaseDocument, base: Option<&str>) -> Vec<S
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use blitz_html::HtmlDocument;
 
     use super::{
