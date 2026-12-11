@@ -99,6 +99,26 @@ fn text(doc: &BaseDocument, id: &str) -> String {
 }
 
 #[test]
+fn fetches_past_the_in_flight_cap_are_rejected() {
+    // F4: each in-flight fetch is a thread holding up to 32 MiB; a loop must not start hundreds.
+    let (base, _seen) = serve(|_| ok_json("{}"));
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          var refused = 0;
+          for (var i = 0; i < 40; i++) {
+            fetch("/x").catch(function (e) { if (String(e).indexOf("too many fetches") >= 0) refused++; });
+          }
+          Promise.resolve().then(function () {}).then(function () {
+            document.getElementById("o").textContent = String(refused);
+          });
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+    assert_eq!(text(&doc, "o"), "24", "40 fetches, 16 allowed in flight");
+    settle(&mut doc, &js);
+}
+
+#[test]
 fn a_get_response_reaches_the_page() {
     let (base, seen) = serve(|_| ok_json("{\"n\":7}"));
     let (mut doc, js) = page(

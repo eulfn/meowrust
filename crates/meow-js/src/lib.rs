@@ -286,6 +286,9 @@ struct Fetched {
 /// standard's default for a string body).
 const DEFAULT_FETCH_CONTENT_TYPE: &str = "text/plain;charset=UTF-8";
 
+/// Most `fetch()` calls a page may have in flight at once (F4): each is a thread that can hold a 32 MiB body.
+const MAX_PENDING_FETCHES: usize = 16;
+
 /// The rule `fetch()` enforces on its target for now: the same scheme, host and port as the page. A
 /// `file://` page's origin is opaque, so it can fetch nothing (CORS and cross-origin requests are not
 /// implemented).
@@ -1310,6 +1313,13 @@ fn install<'js>(
                         .into_iter()
                         .filter(|(name, _)| !name.eq_ignore_ascii_case("content-type"))
                         .collect();
+                    // F4: each in-flight fetch is a thread holding up to 32 MiB, so a loop inside the page's
+                    // script budget cannot start an unbounded number of them.
+                    if fetches.borrow().len() >= MAX_PENDING_FETCHES {
+                        return Ok(Some(format!(
+                            "too many fetches in flight (limit {MAX_PENDING_FETCHES})"
+                        )));
+                    }
                     let (tx, rx) = std::sync::mpsc::channel();
                     let doc_url = base.to_string();
                     let target = target.to_string();
