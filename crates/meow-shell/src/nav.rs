@@ -523,6 +523,14 @@ impl Navigator {
         Some(Next::Load(self.get(url, Download::Allow, Step::Push)))
     }
 
+    /// Alt+Home's target when the window opened without one (the settings file's `home`). A start target
+    /// the user gave keeps priority.
+    pub fn set_home(&mut self, url: Url) {
+        if self.home.is_none() {
+            self.home = Some(url);
+        }
+    }
+
     /// A GET job for `url`, to be taken off the UI thread by the shell (D94).
     fn get(&self, url: Url, download: Download, step: Step) -> Load {
         Load {
@@ -1095,6 +1103,8 @@ fn zoom_after(zoom: f32, steps: i32) -> f32 {
 pub struct Tabs<D> {
     tabs: Vec<Tab<D>>,
     active: usize,
+    /// The zoom a new tab opens at and Ctrl+0 returns to (1.0, or the settings file's `zoom`).
+    base_zoom: f32,
 }
 
 impl<D> Tabs<D> {
@@ -1108,6 +1118,15 @@ impl<D> Tabs<D> {
                 zoom: 1.0,
             }],
             active: 0,
+            base_zoom: 1.0,
+        }
+    }
+
+    /// Make `zoom` (clamped) the default zoom, and put it on the tabs that exist now.
+    pub fn set_base_zoom(&mut self, zoom: f32) {
+        self.base_zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+        for tab in &mut self.tabs {
+            tab.zoom = self.base_zoom;
         }
     }
 
@@ -1137,7 +1156,7 @@ impl<D> Tabs<D> {
             nav,
             doc: Some(doc),
             label,
-            zoom: 1.0,
+            zoom: self.base_zoom,
         });
         self.tabs.len() - 1
     }
@@ -1213,7 +1232,8 @@ impl<D> Tabs<D> {
 
     /// Ctrl+0: the active tab's zoom back to 100%.
     pub fn zoom_reset(&mut self) {
-        self.tab_mut().zoom = 1.0;
+        let base = self.base_zoom;
+        self.tab_mut().zoom = base;
     }
 
     /// `[1] a | [2*] b | [3] c` for the stderr list on open/close/switch.

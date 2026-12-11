@@ -39,9 +39,22 @@ impl std::error::Error for EntryError {}
 /// Where a typed search goes: DuckDuckGo's HTML-only page, which works without JavaScript.
 pub const SEARCH_URL: &str = "https://html.duckduckgo.com/html/";
 
+/// The search page the settings file chose (D99), set once at start.
+/// shortcut: a process-wide setting rather than a parameter of every entry parse; revisit if two windows
+/// ever need different engines.
+static SEARCH_OVERRIDE: std::sync::OnceLock<Url> = std::sync::OnceLock::new();
+
+/// Use `url` instead of [`SEARCH_URL`] for every later [`search_url`]. Only the first call counts.
+pub fn set_search_url(url: Url) -> bool {
+    SEARCH_OVERRIDE.set(url).is_ok()
+}
+
 /// The URL of a web search for `query` (form-urlencoded into `q`).
 pub fn search_url(query: &str) -> Url {
-    let mut url = Url::parse(SEARCH_URL).expect("SEARCH_URL is a valid URL");
+    let mut url = SEARCH_OVERRIDE
+        .get()
+        .cloned()
+        .unwrap_or_else(|| Url::parse(SEARCH_URL).expect("SEARCH_URL is a valid URL"));
     url.query_pairs_mut().append_pair("q", query);
     url
 }
