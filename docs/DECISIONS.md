@@ -3460,3 +3460,20 @@ Test: two cases in `crates/meow-shell/tests/interaction.rs` (A from source 1 the
 `take_last_for(1)` is A and leaves nothing; `take_last_for(3)` is `None` and clears both) failed to
 compile before the method existed and pass after it landed.
 Date: 2026-12-11.
+
+## D143: a GIF frame's declared size is read before decode (f616912 review, the open GIF item)
+
+Why: `oversized_image` read only a GIF's logical screen size. `image-0.25.10`'s gif decoder is built with
+`Limits::no_limits` (`codecs/gif.rs:65`), and `read_image` gives a frame that does not match the screen its own
+`frame.width * frame.height * 4` buffer (`codecs/gif.rs:164-176`), so a 24-byte file can ask for gigabytes and
+the kernel kills the browser by OOM. This is the fef01ea review's open GIF item and the only crash/security
+item of the f616912 review not already fixed on staging. A first-frame-only check (D135) stopped the smallest
+such file, but any later frame still reached the decoder.
+
+How: `meow-net`'s `gif_size` walks the logical screen descriptor, the global colour table and each block
+(image descriptors 0x2C, extensions 0x21, trailer 0x3B), skipping data sub-blocks by their length bytes, and
+returns the largest frame or the screen, whichever holds more pixels, so every frame is read and D135's
+first-frame answer is inside it; the screen stays the answer for a file the walk cannot follow.
+`oversized_image` then holds that to `MAX_IMAGE_PIXELS` as it already does for PNG, JPEG and WebP. Tests in
+`meow-net/src/provider.rs`, written first and red on the old code.
+Number: D142 was the highest across all refs, so this is D143. Date: 2026-12-11.
