@@ -30,6 +30,10 @@ const HISTORY_FILE: &str = "history.tsv";
 /// are dropped and the file rewritten. Half a megabyte is about [`HISTORY_LIMIT`] records.
 const HISTORY_MAX_BYTES: u64 = 512 << 10;
 
+/// The bookmarks file's ceilings: Ctrl+D rewrites the file, and past either the oldest records go.
+pub const BOOKMARKS_MAX: usize = 5000;
+const BOOKMARKS_MAX_BYTES: usize = 1 << 20;
+
 /// The longest URL a bookmark or history record keeps (T7). Browsers' own limits are about 2 000 to 8 000.
 const RECORD_URL_MAX: usize = 4096;
 
@@ -98,10 +102,7 @@ impl Store {
         if url.len() > RECORD_URL_MAX {
             return;
         }
-        let time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs().to_string())
-            .unwrap_or_else(|_| "0".to_owned());
+        let time = now_secs();
         let _ = fs::create_dir_all(&self.dir);
         let typed = if typed { 1 } else { 0 };
         let line = format!("{}\t{}\t{time}\t{typed}\n", cell(url), cell(title));
@@ -115,8 +116,48 @@ impl Store {
         }
     }
 
+    /// Bookmark `url`: a record for the same URL is replaced (one line, the newest title and time, moved to
+    /// the end), and past [`BOOKMARKS_MAX`] records or 1 MiB the oldest are dropped. The
+    /// whole file is rewritten through [`Store::rewrite`]; a malformed line is not copied.
     pub fn bookmark(&self, url: &str, title: &str) {
-        self.append(BOOKMARKS_FILE, url, title, false);
+        if url.len() > RECORD_URL_MAX {
+            return;
+        }
+        let url = cell(url);
+        let mut records: Vec<Entry> = self
+            .bookmarks()
+            .into_iter()
+            .filter(|entry| entry.url != url)
+            .collect();
+        records.push(Entry {
+            url,
+            title: cell(title),
+            time: now_secs(),
+        });
+        let first = records.len().saturating_sub(BOOKMARKS_MAX);
+        let lines: Vec<String> = records[first..]
+            .iter()
+            .map(|e| format!("{}\t{}\t{}\t0\n", e.url, e.title, e.time))
+            .collect();
+        // Drop the oldest until the rest fits; the newest record is always kept.
+        let mut total: usize = lines.iter().map(String::len).sum();
+        let mut oldest = 0;
+        while total > BOOKMARKS_MAX_BYTES && oldest + 1 < lines.len() {
+            total -= lines[oldest].len();
+            oldest += 1;
+        }
+        if let Err(e) = self.rewrite(BOOKMARKS_FILE, &lines[oldest..].concat()) {
+            eprintln!("meow-shell: cannot write {BOOKMARKS_FILE}: {e}");
+        }
+    }
+
+    /// Replace `file` with `body`: written beside it and renamed over it, so a crash leaves either the old
+    /// file or the new one, never half a line.
+    fn rewrite(&self, file: &str, body: &str) -> std::io::Result<()> {
+        fs::create_dir_all(&self.dir)?;
+        let tmp = self.dir.join(format!("{file}.tmp"));
+        fs::write(&tmp, body)?;
+        fs::rename(&tmp, self.dir.join(file))
     }
 
     /// A navigation the page made (a link the page drew, a script, a redirect, a meta refresh) or this
@@ -134,8 +175,7 @@ impl Store {
     }
 
     /// Keep the history file under [`HISTORY_MAX_BYTES`] (T7): past it only the newest
-    /// [`HISTORY_LIMIT`] records are kept. Written beside the file and renamed over it, so a crash
-    /// leaves either the old file or the new one — never half a line.
+    /// [`HISTORY_LIMIT`] records are kept, through [`Store::rewrite`].
     fn trim_history(&self) {
         let path = self.dir.join(HISTORY_FILE);
         let Ok(len) = fs::metadata(&path).map(|meta| meta.len()) else {
@@ -153,10 +193,7 @@ impl Store {
         for line in &lines[keep..] {
             let _ = writeln!(body, "{line}");
         }
-        let tmp = self.dir.join("history.tsv.tmp");
-        if fs::write(&tmp, body).is_ok() {
-            let _ = fs::rename(&tmp, &path);
-        }
+        let _ = self.rewrite(HISTORY_FILE, &body);
     }
 
     /// All records of `file`, oldest first, each with its typed flag; malformed lines are skipped. One
@@ -366,6 +403,14 @@ fn match_rank(typed: &str, entry: &Entry) -> Option<u8> {
 }
 
 /// TSV cells cannot contain tabs or newlines; drop them rather than corrupt the record.
+/// Now, in Unix seconds, as a record's time cell.
+fn now_secs() -> String {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs().to_string())
+        .unwrap_or_else(|_| "0".to_owned())
+}
+
 fn cell(s: &str) -> String {
     s.chars()
         .map(|c| {
