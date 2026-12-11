@@ -94,6 +94,12 @@ fn run() -> ExitCode {
             .copied()
             .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
             .unwrap_or("panicked");
+        // P2-9: a screenshot's render panics when there is no graphics device; `screenshot::png`
+        // catches it and shows the failure in the title, so this panic must not end the browser.
+        if meow_shell::screenshot::contained() {
+            eprintln!("meow-shell: screenshot render panicked: {message}");
+            return;
+        }
         // The location makes a field report actionable; on a payload-only panic it is absent.
         let location = info.location();
         match location {
