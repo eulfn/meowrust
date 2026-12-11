@@ -3364,3 +3364,16 @@ Number: D124 was the last entry on this branch, so this is D125. Date: 2026-12-1
 - **Limits.** A stylesheet rule is not seen, so a page that hides an element with CSS reads `block`. Upgrade
   when a computed read is available after the first style pass. Tests in `tests/computed_style.rs`, written
   before the change and not run on this machine.
+## D137: a minimal `XMLHttpRequest` on top of `fetch` (alpha item 8)
+Why: older scripts call `new XMLHttpRequest()` and threw "XMLHttpRequest is not defined", so the rest of their script never ran.
+
+How: a class in `prelude.js`, built on `g.fetch` so every rule is fetch's: same origin only, the forbidden-header filter,
+GET and POST only, the in-flight cap, a refusal being a network error (`onerror`, status 0). Supported: `open`
+(asynchronous only: a third argument of `false` throws `InvalidAccessError`), `setRequestHeader`, `send` with a string body,
+`abort`, `readyState`, `status`, `statusText` (a table of common reasons), `responseText`/`response`, `getResponseHeader`,
+`getAllResponseHeaders`, the `onreadystatechange`/`onload`/`onerror`/`onabort`/`onloadstart`/`onloadend` handlers and
+`addEventListener`. Not done: `responseType` other than text, `upload`, `timeout`, `overrideMimeType` (a no-op),
+`FormData` bodies, progress events. States 2 and 3 fire together with 4 because fetch hands the whole response over at
+once; `abort` cannot cancel the request in flight, it ignores the result.
+Test: `crates/meow-js/tests/xhr.rs`, loopback; written before the code and not run (no cargo on this machine).
+Date: 2026-12-11.

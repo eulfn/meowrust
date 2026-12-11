@@ -903,6 +903,150 @@
     });
   };
 
+  // --- XMLHttpRequest: asynchronous only, text responses only, on top of `fetch` (so same-origin, the
+  // forbidden-header filter, the method list and the in-flight cap are fetch's, and a refusal is a network
+  // error). The three readyStates after `send` fire together when the response lands, since fetch hands
+  // the whole response over at once. `abort()` cannot cancel the request in flight, only ignore its result.
+  const STATUS_TEXT = {
+    200: "OK", 201: "Created", 202: "Accepted", 204: "No Content", 206: "Partial Content",
+    301: "Moved Permanently", 302: "Found", 303: "See Other", 304: "Not Modified", 307: "Temporary Redirect",
+    308: "Permanent Redirect", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
+    405: "Method Not Allowed", 408: "Request Timeout", 409: "Conflict", 410: "Gone", 413: "Payload Too Large",
+    418: "I'm a teapot", 429: "Too Many Requests", 500: "Internal Server Error", 501: "Not Implemented",
+    502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout",
+  };
+  class XMLHttpRequest {
+    constructor() {
+      this.readyState = 0;
+      this.status = 0;
+      this.statusText = "";
+      this.responseText = "";
+      this.response = "";
+      this.responseType = "";
+      this.withCredentials = false;
+      this.timeout = 0;
+      this.onreadystatechange = this.onload = this.onerror = this.onabort = this.onloadend = this.onloadstart = null;
+      this._l = {};
+      this._h = [];
+      this._r = null;
+      this._sent = false;
+      this._gen = 0;
+    }
+    _fire(type) {
+      const ev = { type, target: this, currentTarget: this, preventDefault() {}, stopPropagation() {} };
+      const handlers = (this._l[type] || []).slice();
+      const on = this["on" + type];
+      if (typeof on === "function") handlers.unshift(on);
+      for (const fn of handlers) {
+        try { fn.call(this, ev); } catch (e) { n.err("XMLHttpRequest " + type + " handler", errText(e)); }
+      }
+    }
+    _state(v) {
+      this.readyState = v;
+      this._fire("readystatechange");
+    }
+    addEventListener(type, fn) {
+      if (typeof fn !== "function") return;
+      const l = this._l[type] || (this._l[type] = []);
+      if (l.indexOf(fn) < 0) l.push(fn);
+    }
+    removeEventListener(type, fn) {
+      const l = this._l[type];
+      const i = l ? l.indexOf(fn) : -1;
+      if (i >= 0) l.splice(i, 1);
+    }
+    open(method, url, async) {
+      if (async === false) {
+        const e = new Error("synchronous XMLHttpRequest is not supported");
+        e.name = "InvalidAccessError";
+        throw e;
+      }
+      this._gen++;
+      this._m = String(method).toUpperCase();
+      this._u = String(url);
+      this._h = [];
+      this._r = null;
+      this._sent = false;
+      this.status = 0;
+      this.statusText = "";
+      this.responseText = this.response = "";
+      this._state(1);
+    }
+    setRequestHeader(name, value) {
+      if (this.readyState !== 1 || this._sent) {
+        const e = new Error("setRequestHeader needs an opened, unsent request");
+        e.name = "InvalidStateError";
+        throw e;
+      }
+      this._h.push(String(name), String(value));
+    }
+    send(body) {
+      if (this.readyState !== 1 || this._sent) {
+        const e = new Error("send needs an opened, unsent request");
+        e.name = "InvalidStateError";
+        throw e;
+      }
+      this._sent = true;
+      const gen = this._gen;
+      const init = { method: this._m, headers: {} };
+      for (let i = 0; i < this._h.length; i += 2) {
+        const k = this._h[i];
+        init.headers[k] = init.headers[k] === undefined ? this._h[i + 1] : init.headers[k] + ", " + this._h[i + 1];
+      }
+      if (body != null && this._m !== "GET" && this._m !== "HEAD") init.body = String(body);
+      this._fire("loadstart");
+      g.fetch(this._u, init).then(
+        (r) => r.text().then((t) => {
+          if (gen !== this._gen) return;
+          this._r = r;
+          this.status = r.status;
+          this.statusText = STATUS_TEXT[r.status] || "";
+          this._state(2);
+          this._state(3);
+          this.responseText = this.response = t;
+          this._state(4);
+          this._fire("load");
+          this._fire("loadend");
+        }),
+        () => {
+          if (gen !== this._gen) return;
+          this.status = 0;
+          this._state(4);
+          this._fire("error");
+          this._fire("loadend");
+        }
+      );
+    }
+    abort() {
+      const pending = this._sent && this.readyState !== 4;
+      this._gen++;
+      this._sent = false;
+      if (pending) {
+        this.status = 0;
+        this._state(4);
+        this._fire("abort");
+        this._fire("loadend");
+      }
+      this.readyState = 0;
+    }
+    getResponseHeader(name) {
+      return this._r ? this._r.headers.get(String(name)) : null;
+    }
+    getAllResponseHeaders() {
+      if (!this._r) return "";
+      let out = "";
+      this._r.headers.forEach((v, k) => { out += k + ": " + v + "\r\n"; });
+      return out;
+    }
+    overrideMimeType() {}
+  }
+  XMLHttpRequest.UNSENT = 0;
+  XMLHttpRequest.OPENED = 1;
+  XMLHttpRequest.HEADERS_RECEIVED = 2;
+  XMLHttpRequest.LOADING = 3;
+  XMLHttpRequest.DONE = 4;
+  g.XMLHttpRequest = XMLHttpRequest;
+
   // --- timers: a list scanned for the earliest (due, seq); the shell calls tick() from its event loop ---
   let seq = 0;
   let timers = [];
