@@ -220,7 +220,12 @@ fn a_page_that_adds_many_scripts_at_once_does_not_stall_the_pass() {
     let took = began.elapsed();
     errors.extend(js.take_errors());
 
-    assert!(errors.is_empty(), "{errors:?}");
+    // The page made far more scripts than the cap, so the one refusal the cap logs (the entry just over it)
+    // is expected; anything else would be the pass failing.
+    assert!(
+        errors.iter().all(|e| e.contains("too many scripts added")),
+        "{errors:?}"
+    );
     assert_eq!(log(&doc), "done");
     assert!(
         took < Duration::from_secs(1),
@@ -275,6 +280,68 @@ fn added_scripts_with_src_are_capped_at_the_fetch_limit() {
         refused,
         20 - asked,
         "each script past the cap is refused: {errors:?}"
+    );
+}
+
+/// B1's general case, which d313947 left open: the cap counted only the entries still *waiting*, so a page
+/// that had already run the cap could park 255 unconnected scripts at the bottom of a detached chain and let
+/// an `error` listener insert one more refused `src` script per pass. Every pass rescanned the parked entries,
+/// inside one call and outside the JS budget, so a few seconds of page budget bought minutes of window-thread
+/// work. The cap now counts what it started too, so the listener's script is never tracked at all.
+#[test]
+fn a_page_cannot_buy_another_pass_with_an_error_listener() {
+    let (base, seen) = serve(Duration::ZERO);
+    // Turn one spends the cap: 256 added scripts run, so `started` is at `MAX_ADDED_SCRIPTS` and `waiting` is
+    // empty. Turn two (a timer) then parks 255 unconnected scripts at the bottom of a detached chain — the
+    // tracking cap still has room for them — and starts a listener that inserts one more refused `src` script
+    // per `error`.
+    let html = "<p id=log></p><script>var n = 0, again = 0;\n\
+        for (var i = 0; i < 256; i++) {\n\
+          var s = document.createElement('script'); s.textContent = 'n++'; document.body.appendChild(s);\n\
+        }\n\
+        setTimeout(function () {\n\
+          var deep = document.createElement('div'), e = deep;\n\
+          for (var i = 0; i < 50; i++) e = e.appendChild(document.createElement('i'));\n\
+          for (var i = 0; i < 255; i++) e.appendChild(document.createElement('script'));\n\
+          window.more = function () {\n\
+            again++; document.getElementById('log').textContent = String(again);\n\
+            var t = document.createElement('script'); t.src = 'x.js';\n\
+            t.addEventListener('error', window.more); document.body.appendChild(t);\n\
+          };\n\
+          window.more();\n\
+        }, 0);</script>";
+    let mut doc = document(html, &format!("{base}/page.html"));
+    let (js, mut errors) = start(&mut doc, Some(&format!("{base}/page.html")));
+    let js = js.expect("the page has scripts");
+
+    // The timer's turn: the parking and the listener's first script, then the pass over them.
+    let began = Instant::now();
+    js.enter(&mut doc, |_| js.tick(Instant::now()));
+    let took = began.elapsed();
+    errors.extend(js.take_errors());
+
+    // `more()` ran once, as the page asked; the script it made is over the cap and is not tracked, so no
+    // `error` fired and the listener never ran again.
+    assert_eq!(
+        log(&doc),
+        "1",
+        "the listener was re-entered ({took:?}, {} errors)",
+        errors.len()
+    );
+    assert!(
+        errors.len() < 5,
+        "{} errors, first: {:?}",
+        errors.len(),
+        errors.first()
+    );
+    assert!(
+        took < Duration::from_secs(5),
+        "the page held the thread for {took:?} to grow its own script list"
+    );
+    assert_eq!(
+        seen.requests.load(Ordering::SeqCst),
+        0,
+        "a refused script is not fetched"
     );
 }
 
