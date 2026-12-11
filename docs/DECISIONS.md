@@ -3341,3 +3341,15 @@ Number: D124 was the last entry on this branch, so this is D125. Date: 2026-12-1
 - **Rebase note.** Keyboard activation (P2-7, D121) reaches the same path as a pointer click through
   `PageDoc::handle_ui_event`, so Enter and Space on a focused submit button submit a `file:` form too.
 - **Unchecked.** `tests/file_forms.rs` was written before the change and is not run on this machine.
+
+## D135: the GIF size check reads the first frame as well as the screen (fef01ea review, item 1)
+
+- **Problem.** The header check read only the logical screen. image 0.25's `GifDecoder` allocates by the first image
+  descriptor's frame, so a 1x1 screen with a 65535x65535 frame passed the check and could cost hundreds of MiB
+  per decode, with up to 8 decodes at once.
+- **Decision.** `provider::gif_size` walks the blocks after the header (global colour table, extension blocks and
+  their sub-blocks) to the first image descriptor and reports the larger, by area, of the screen and that frame.
+  Every index is a `get`, so a truncated file ends the walk and leaves the screen size. An unknown block also ends
+  it: the decoder will refuse such a file itself.
+- **Not covered.** Later frames (the decoder allocates per frame, but the `image` limits apply to each) and
+  animation memory over many frames. Tests in `tests/gif_size.rs`, written before the change and not run here.

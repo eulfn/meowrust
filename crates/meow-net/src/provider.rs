@@ -164,11 +164,7 @@ fn image_size(b: &[u8]) -> Option<(u32, u32)> {
         return Some((be32(&b[16..20]), be32(&b[20..24])));
     }
     if b.len() >= 10 && (b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a")) {
-        let (w, h) = (
-            u16::from_le_bytes([b[6], b[7]]),
-            u16::from_le_bytes([b[8], b[9]]),
-        );
-        return Some((u32::from(w), u32::from(h)));
+        return Some(gif_size(b));
     }
     // WebP has three chunk kinds. VP8X stores 24-bit dim-1 values at 24/27; VP8L packs two
     // 14-bit dim-1 values into a u32 after its 0x2F signature; VP8 (lossy) puts two 14-bit
@@ -193,6 +189,55 @@ fn image_size(b: &[u8]) -> Option<(u32, u32)> {
     }
     if b.starts_with(&[0xFF, 0xD8]) {
         return jpeg_size(b);
+    }
+    None
+}
+
+/// The size a GIF will allocate for: the larger, by area, of its logical screen and its first image's
+/// frame. image 0.25's decoder sizes its buffer by the frame, so a 1x1 screen with a 65535x65535 frame
+/// would otherwise pass the header check. Walks the blocks after the header (global colour table,
+/// extensions and their sub-blocks) to the first image descriptor `0x2C`, never indexing past the end;
+/// anything it cannot follow leaves the screen size, which is what the decoder will see for a bad file.
+fn gif_size(b: &[u8]) -> (u32, u32) {
+    let le = |i: usize| u32::from(u16::from_le_bytes([b[i], b[i + 1]]));
+    let screen = (le(6), le(8));
+    let frame = first_gif_frame(b);
+    match frame {
+        Some((w, h)) if u64::from(w) * u64::from(h) > u64::from(screen.0) * u64::from(screen.1) => {
+            (w, h)
+        }
+        _ => screen,
+    }
+}
+
+/// The width and height in the first image descriptor of the GIF in `b` (at least 10 bytes, GIF header).
+fn first_gif_frame(b: &[u8]) -> Option<(u32, u32)> {
+    let packed = *b.get(10)?;
+    let mut i = 13;
+    if packed & 0x80 != 0 {
+        i += 3 << ((packed & 7) + 1);
+    }
+    while let Some(&block) = b.get(i) {
+        match block {
+            0x2C => {
+                let d = b.get(i + 5..i + 9)?;
+                let w = u32::from(u16::from_le_bytes([d[0], d[1]]));
+                let h = u32::from(u16::from_le_bytes([d[2], d[3]]));
+                return Some((w, h));
+            }
+            0x21 => {
+                // Extension: introducer, label, then sub-blocks (length byte, data) up to a zero length.
+                i += 2;
+                loop {
+                    let len = usize::from(*b.get(i)?);
+                    i += 1 + len;
+                    if len == 0 {
+                        break;
+                    }
+                }
+            }
+            _ => return None,
+        }
     }
     None
 }
