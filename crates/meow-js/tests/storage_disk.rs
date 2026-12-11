@@ -189,3 +189,74 @@ fn an_origin_with_a_very_long_name_is_hashed_and_still_stored() {
     assert_eq!(text(&doc, "o"), "v", "the next run finds the hashed file");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A `data:` document's origin is opaque, and `Url::origin` serializes every opaque origin as the
+/// string `null`, so two different `data:` pages used to share one store: each could read and
+/// overwrite the other's keys. Two `data:` URLs are two documents, so each gets a store of its own.
+#[test]
+fn two_data_documents_do_not_share_one_store() {
+    let dir = storage("data-two");
+    let (_, errs) = run(
+        "data:text/html,<p>first</p>",
+        "<script>localStorage.setItem('k','first');</script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let (doc, errs) = run(
+        "data:text/html,<p>second</p>",
+        "<p id=o></p><script>\
+           localStorage.setItem('j','second');\
+           document.getElementById('o').textContent = 'seen=' + localStorage.getItem('k');\
+         </script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let names = names(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        text(&doc, "o"),
+        "seen=null",
+        "one data: page read the other's localStorage"
+    );
+    assert_eq!(names.len(), 2, "one file per data: URL: {names:?}");
+}
+
+/// The same `data:` URL opened again keeps its keys: the key is the URL, so it must be stable.
+#[test]
+fn the_same_data_url_keeps_its_keys() {
+    let dir = storage("data-same");
+    let url = "data:text/html,<p>same</p>";
+    let (_, errs) = run(url, "<script>localStorage.setItem('k','v');</script>");
+    assert!(errs.is_empty(), "{errs:?}");
+    let (doc, errs) = run(
+        url,
+        "<p id=o></p><script>document.getElementById('o').textContent = localStorage.getItem('k');</script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        text(&doc, "o"),
+        "v",
+        "the same data: URL must find its store"
+    );
+}
+
+/// A document with no URL of its own still has a working store. Blitz gives such a document its own
+/// default document URL, so every one of them shares that single store (the `null` store's role for
+/// the documents that carry no address).
+#[test]
+fn a_document_with_no_url_still_has_a_store() {
+    let dir = storage("no-url");
+    let (_, errs) = run("", "<script>localStorage.setItem('k','v');</script>");
+    assert!(errs.is_empty(), "{errs:?}");
+    let (doc, errs) = run(
+        "",
+        "<p id=o></p><script>document.getElementById('o').textContent = localStorage.getItem('k');</script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let names = names(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        text(&doc, "o"),
+        "v",
+        "a document with no URL lost its store: {names:?}"
+    );
+}

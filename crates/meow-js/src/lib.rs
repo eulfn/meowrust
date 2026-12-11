@@ -171,13 +171,39 @@ fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
 
 /// The origin a page's storage belongs to: `scheme://host[:port]`, or for a `file://` page the file's
 /// own path (`file:///home/me/a.html`), so one local page, such as a downloaded attachment, cannot read
-/// another's storage (query and fragment are not part of it). A page whose origin is opaque (the
-/// default document URL) gets `null`.
+/// another's storage (query and fragment are not part of it). A `data:` document's origin is opaque and
+/// [`url::Url::origin`] serializes *every* opaque origin as the string `null`, so two different `data:`
+/// pages would share one store and could read and overwrite each other's keys (S13); a `data:` document
+/// is therefore keyed by its whole URL, hashed so the key — which is also the store file's first line —
+/// stays short even when the URL carries a page's worth of bytes. The same URL gives the same key on the
+/// next run, so a `data:` page keeps its keys when it is opened again.
+/// shortcut: every other opaque origin (`about:`, `blob:`) still shares the one `null` store, and so do
+/// documents that carry no URL of their own (Blitz gives them its default document URL, which is a
+/// `data:` URL, so they share that one store). A `null` store file written before this change stays on
+/// disk and is read by nobody.
 fn storage_origin(url: &url::Url) -> String {
-    if url.scheme() == "file" {
-        return format!("file://{}", url.path());
+    match url.scheme() {
+        "file" => format!("file://{}", url.path()),
+        "data" => format!(
+            "data~{:016x}{:016x}",
+            fnv(url.as_str(), FNV_BASIS),
+            fnv(url.as_str(), FNV_BASIS_SECOND)
+        ),
+        _ => url.origin().ascii_serialization(),
     }
-    url.origin().ascii_serialization()
+}
+
+/// The two FNV-1a bases the storage keys hash with. Two of them make 128 bits, so a collision needs a
+/// chosen pair of origins rather than luck; fixed rather than `DefaultHasher`'s, which Rust does not
+/// promise to keep stable across versions (a key must be the same on the next run).
+const FNV_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_BASIS_SECOND: u64 = 0x8422_2325_cbf2_9ce4;
+
+/// FNV-1a over `text` from `basis`, the hash [`origin_file`] and [`storage_origin`] shorten with.
+fn fnv(text: &str, basis: u64) -> u64 {
+    text.bytes().fold(basis, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 /// Longest file name `storage_path` produces, `.json` included. Filesystems stop at 255 bytes, and
@@ -204,17 +230,12 @@ fn origin_file(origin: &str) -> String {
     if name.len() + ".json".len() <= MAX_FILE_NAME {
         return name;
     }
-    let fnv = |basis: u64| {
-        origin.bytes().fold(basis, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-        })
-    };
     // Every byte of `name` is ASCII, so cutting at 120 is on a character boundary.
     format!(
         "{}~{:016x}{:016x}",
         &name[..120],
-        fnv(0xcbf2_9ce4_8422_2325),
-        fnv(0x8422_2325_cbf2_9ce4)
+        fnv(origin, FNV_BASIS),
+        fnv(origin, FNV_BASIS_SECOND)
     )
 }
 
