@@ -14,10 +14,16 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// Total body bytes the cache may hold; past it the least recently used entries go.
+/// Total accounted bytes (bodies, and every stored string: the URLs, the site, the headers the cache
+/// copies); past it the least recently used entries go.
 pub(crate) const CACHE_BYTES: usize = 64 << 20;
 /// One response bigger than this is not stored (it would flush a quarter of the cache for one page).
 pub(crate) const MAX_ENTRY_BYTES: usize = CACHE_BYTES / 4;
+/// Most entries the cache may hold, whatever their size: server-controlled strings (an ETag or
+/// Content-Disposition up to ureq's 64 KiB response-header cap) make a tiny body cost far more than its
+/// bytes, and a page can load thousands of small sub-resources, so the byte cap alone would still admit
+/// hundreds of thousands of entries and a linear scan per store.
+pub(crate) const MAX_ENTRIES: usize = 4096;
 
 /// What identifies a cached response: the top-level site that asked, the request URL and whether the request
 /// used the cookie jar. A cookie-less (third-party) request must never be answered with a response fetched
@@ -67,8 +73,21 @@ struct Entry {
 }
 
 impl Entry {
-    fn size(&self, url: &str) -> usize {
-        self.hit.bytes.len() + url.len() + self.hit.final_url.len() + 256
+    /// What the entry really holds: the body, every stored string (the server writes all of these, so an
+    /// ETag or Content-Disposition can be 64 KiB) and the key's site, not just the URL, plus 256 bytes of
+    /// structures.
+    fn size(&self, key: &Key) -> usize {
+        let string = |s: &Option<String>| s.as_deref().map_or(0, str::len);
+        self.hit.bytes.len()
+            + key.site.len()
+            + key.url.len()
+            + self.hit.final_url.len()
+            + self.hit.charset.as_deref().map_or(0, str::len)
+            + string(&self.hit.content_type)
+            + string(&self.hit.content_disposition)
+            + string(&self.etag)
+            + string(&self.last_modified)
+            + 256
     }
 
     fn fresh(&self, now: Instant) -> bool {
@@ -126,7 +145,7 @@ impl Cache {
 
     pub(crate) fn remove(&mut self, key: &Key) {
         if let Some(old) = self.map.remove(key) {
-            self.total -= old.size(&key.url);
+            self.total -= old.size(key);
         }
     }
 
@@ -161,7 +180,7 @@ impl Cache {
             lifetime,
             last_used: self.tick,
         };
-        self.total += entry.size(&key.url);
+        self.total += entry.size(&key);
         self.map.insert(key, entry);
         self.evict();
     }
@@ -176,6 +195,9 @@ impl Cache {
         self.tick += 1;
         let tick = self.tick;
         let entry = self.map.get_mut(key)?;
+        // The `304`'s ETag/Last-Modified replace the stored ones, and those are server-controlled: keep
+        // `total` true, or a growing validator would slip past the byte cap.
+        self.total -= entry.size(key);
         if let Some(fresh) = lifetime(meta, SystemTime::now()) {
             entry.lifetime = fresh;
         }
@@ -187,12 +209,17 @@ impl Cache {
         }
         entry.stored_at = now;
         entry.last_used = tick;
-        Some(entry.hit.clone())
+        self.total += entry.size(key);
+        let hit = entry.hit.clone();
+        self.evict();
+        Some(hit)
     }
 
     fn evict(&mut self) {
-        // shortcut: a linear scan for the oldest entry; the cache holds hundreds of entries, not millions.
-        while self.total > self.cap {
+        // shortcut: a linear scan for the oldest entry; both bounds keep it short — the cache holds at
+        // most MAX_ENTRIES (4 096) entries under CACHE_BYTES, so a scan is a few thousand comparisons, and
+        // a heap or clock list would need a second index of the same entries to maintain.
+        while self.total > self.cap || self.map.len() > MAX_ENTRIES {
             let Some(oldest) = self
                 .map
                 .iter()
@@ -500,8 +527,63 @@ mod tests {
     }
 
     #[test]
+    fn entry_size_counts_server_strings_and_the_entry_count_is_capped() {
+        // A tiny body with 60 KiB ETag and Content-Disposition strings: the old `Entry::size` counted the
+        // body, the URLs and 256 bytes, so a 64 MiB byte cap admitted about 262 000 such entries and the
+        // process-global cache grew toward gigabytes. Every stored string must be charged.
+        let t0 = Instant::now();
+        let big = "x".repeat(60 * 1024);
+        let mut m = cc("max-age=60");
+        m.etag = Some(big.clone());
+
+        let mut c = Cache::new(CACHE_BYTES);
+        let mut one = hit(64);
+        one.charset = Some("utf-8".into());
+        one.content_type = Some("text/html".into());
+        one.content_disposition = Some(big.clone());
+        c.store(key("one"), one, &m, t0);
+        assert_eq!(c.len(), 1);
+        assert!(
+            c.total() > 2 * big.len(),
+            "the 60 KiB strings are not charged: {} bytes",
+            c.total()
+        );
+
+        // A `304` can replace the stored ETag with a bigger one; that must be charged too, or `total`
+        // drifts under the cap while the entry really grows.
+        let mut bigger = cc("max-age=60");
+        bigger.etag = Some("y".repeat(120 * 1024));
+        assert!(c.revalidated(&key("one"), &bigger, t0).is_some());
+        assert!(
+            c.total() > 180 * 1024,
+            "the revalidated ETag is not charged: {}",
+            c.total()
+        );
+
+        // The byte cap still holds for these entries, with the count under MAX_ENTRIES.
+        let mut c = Cache::new(4 << 20);
+        for n in 0..200 {
+            let mut h = hit(64);
+            h.content_disposition = Some(big.clone());
+            c.store(key(&format!("u{n}")), h, &m, t0);
+        }
+        assert!(c.total() <= 4 << 20, "{}", c.total());
+        assert!(c.len() < 200, "the strings are not charged: {}", c.len());
+
+        // The count cap itself: many small entries are evicted past it even with room in the byte cap.
+        let mut c = Cache::new(CACHE_BYTES);
+        let small = cc("max-age=60");
+        for n in 0..(MAX_ENTRIES + 100) {
+            c.store(key(&format!("s{n}")), hit(1), &small, t0);
+        }
+        assert!(c.len() <= MAX_ENTRIES, "{}", c.len());
+        assert!(c.total() <= CACHE_BYTES, "{}", c.total());
+        assert_eq!(MAX_ENTRIES, 4_096);
+    }
+
+    #[test]
     fn the_cache_is_bounded_and_evicts_least_recently_used_first() {
-        let size = hit(1000).bytes.len() + 1 + 256; // one entry's accounted size with a 1-char url
+        let size = hit(1000).bytes.len() + "a.test".len() + 1 + 256; // one entry's accounted size with a 1-char url
         let mut c = Cache::new(size * 3 + 10);
         let t0 = Instant::now();
         let m = cc("max-age=600");
