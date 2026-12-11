@@ -345,3 +345,35 @@ fn a_second_unparseable_store_keeps_the_first_aside_copy() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The 39c12b1 review: the `.aside-N` copies were never pruned, so every unreadable store ever seen
+/// stayed on disk for ever — and they are not `*.json`, so the storage quota never counted them. The
+/// two newest are kept; the older ones go.
+#[test]
+fn a_third_unparseable_store_prunes_the_oldest_aside_copy() {
+    let dir = storage("aside-prune");
+    let origin = "https://a.example";
+    let live = dir.join("https%3A%2F%2Fa.example.json");
+    for round in 1..=3 {
+        std::fs::write(&live, format!("{origin}\n{{corrupt {round}")).unwrap();
+        let (_, errs) = run(
+            &format!("{origin}/"),
+            "<script>localStorage.setItem('k','v');</script>",
+        );
+        assert!(errs.is_empty(), "{errs:?}");
+    }
+    let asides: Vec<String> = names(&dir)
+        .into_iter()
+        .filter(|name| name.contains(".aside"))
+        .collect();
+    assert_eq!(asides.len(), 2, "the older copies are pruned: {asides:?}");
+    assert!(
+        asides
+            .iter()
+            .any(|name| std::fs::read_to_string(dir.join(name))
+                .unwrap()
+                .ends_with("{corrupt 3")),
+        "the newest copy survives: {asides:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

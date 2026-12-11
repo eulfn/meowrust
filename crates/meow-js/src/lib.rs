@@ -109,22 +109,66 @@ fn storage_path(origin: &str) -> Option<PathBuf> {
     Some(storage_dir()?.join(format!("{}.json", origin_file(origin))))
 }
 
-/// Where an unreadable store file is kept: `<file>.aside`, or the first free `<file>.aside-N` when that
-/// name is taken, so a second keep cannot destroy the first (65be427 after-promotion 3). Neither name is
-/// a `*.json` this module reads or counts.
+/// How many kept copies of one unreadable store file survive: the newest two. Without a bound the
+/// `.aside-N` copies grow without limit — the storage quota counts only `*.json`, so it never sees them
+/// (39c12b1 review) — and keeping the one before the newest means a hand recovery still has an earlier
+/// state if the newest is not the copy wanted.
+const KEPT_ASIDES: usize = 2;
+
+/// The aside copies of `path`, oldest generation first: `.aside` is generation 0 and `.aside-N` is `N`.
+fn asides_of(path: &Path) -> Vec<(usize, PathBuf)> {
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let Some(dir) = path.parent() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut copies: Vec<(usize, PathBuf)> = entries
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            let rest = file.strip_prefix(&format!("{name}.aside"))?;
+            let generation = match rest {
+                "" => 0,
+                rest => rest.strip_prefix('-')?.parse::<usize>().ok()?,
+            };
+            Some((generation, dir.join(file)))
+        })
+        .collect();
+    copies.sort_by_key(|(generation, _)| *generation);
+    copies
+}
+
+/// Where an unreadable store file is kept: `<file>.aside`, or one generation past the highest copy
+/// already there, so a second keep cannot destroy the first (65be427 after-promotion 3) and the
+/// generation order is creation order.
 fn aside_path(path: &Path) -> PathBuf {
     let name = path.file_name().unwrap_or_default();
+    let generation = asides_of(path)
+        .last()
+        .map_or(0, |(generation, _)| generation + 1);
     let mut aside = name.to_os_string();
-    aside.push(".aside");
-    let mut candidate = path.with_file_name(&aside);
-    let mut generation = 1;
-    while candidate.exists() {
-        let mut aside = name.to_os_string();
+    if generation == 0 {
+        aside.push(".aside");
+    } else {
         aside.push(format!(".aside-{generation}"));
-        candidate = path.with_file_name(&aside);
-        generation += 1;
     }
-    candidate
+    path.with_file_name(aside)
+}
+
+/// Keep only the newest [`KEPT_ASIDES`] aside copies of `path`, oldest first. Best effort: a copy that
+/// cannot be removed costs disk, never the page.
+fn prune_asides(path: &Path) {
+    let copies = asides_of(path);
+    let excess = copies.len().saturating_sub(KEPT_ASIDES);
+    for (_, old) in copies.into_iter().take(excess) {
+        let _ = std::fs::remove_file(old);
+    }
 }
 
 /// The stored JSON for `origin`, or `None` when the file is missing, unreadable, or records a
@@ -1873,11 +1917,13 @@ fn install<'js>(
         let origin = storage_origin(d.url());
         // 65be427 after-promotion 2: another tab of this origin may have saved a good file between this page's
         // read and this call. Only the file that was read — same origin line, same bytes — is kept; one that
-        // has since changed is left where it is.
+        // has since changed is left where it is. The keep is bounded (39c12b1 review): only the newest two
+        // aside copies survive, so a store that keeps going corrupt cannot grow the profile without limit.
         if let Some(path) = storage_path(&origin)
             && store_read_unchanged(&path, &origin, &unparseable)
+            && std::fs::rename(&path, aside_path(&path)).is_ok()
         {
-            let _ = std::fs::rename(&path, aside_path(&path));
+            prune_asides(&path);
         }
         Ok::<_, Error>(())
     });
