@@ -152,9 +152,7 @@ fn run() -> ExitCode {
     // the saved session with one tab.
     let restore = if owner { session.load() } else { Vec::new() };
     let (target, text) = match target {
-        None => {
-            (START_URL.to_owned(), store.start_page())
-        }
+        None => (START_URL.to_owned(), store.start_page()),
         Some(target) => {
             let (html, final_url) = match fetch_page(&target) {
                 Err(error) => {
