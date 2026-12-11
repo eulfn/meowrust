@@ -29,7 +29,10 @@ fn the_default_data_paths_are_relative_to_this_checkout() {
         meow_conformance::DEFAULT_DIR,
         meow_conformance::tokenizer::DEFAULT_DIR,
     ] {
-        assert!(default.starts_with(manifest), "{default} is not under {manifest}");
+        assert!(
+            default.starts_with(manifest),
+            "{default} is not under {manifest}"
+        );
         assert!(default.contains("/ref/"), "{default}");
     }
 }
