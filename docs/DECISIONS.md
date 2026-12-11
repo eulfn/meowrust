@@ -2927,3 +2927,19 @@ stays as the backstop after scripts, timers and events. Tests: `crates/meow-js/t
 detached chains, `innerHTML`) and `the_scripts_limit_is_the_markups_limit`; written before the fix and not run (no cargo on this
 machine). D101 and D105/D106 are held by unmerged branches, so this is D107.
 Date: 2026-12-11.
+
+## D108: `parse_http_date` range-checks every field before it calculates (P2-2)
+
+Why: the pass-2 review's P2-2. The year was parsed as an unbounded `i64` and multiplied into days and then seconds
+(`era * 146_097`, `days * 86_400`) with no checks, so `Expires: Thu, 01 Jan 300000000000 00:00:00 GMT` (or the same in `Date`,
+or in a 304) overflowed. A debug build panics there, `cache::storable` and `revalidated` reach it from any response, and
+the shell's panic hook exits the whole process for a panic on any thread: one sub-resource ended the browser.
+
+How: `parse_http_date` returns `None` unless the year is 1970 to 9999 and the hour, minute and second are in range (negatives
+included). Nothing earlier than 1970 fits the `u64` result, so no valid date is lost, and with the year bounded the arithmetic
+cannot overflow `i64`. A `None` already meant "already expired", as for any unparseable `Expires`.
+
+Test: the extended `http_dates` in `cache.rs` (huge, `i64::MAX`, 10000, 1969 and negative years; negative hour; the last
+representable second of 9999). Written before the fix and not run (no cargo on this machine). D101 and D105 to D107 are held
+by unmerged branches, so this is D108.
+Date: 2026-12-11.
