@@ -8,8 +8,8 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread;
 use std::time::Duration;
 
-use meow_shell::loading::{self, Loading};
-use meow_shell::nav::{Navigator, Next};
+use meow_shell::loading::{self, Abandoned, Loading};
+use meow_shell::nav::{Download, Navigator, Next};
 use url::Url;
 
 fn temp_dir() -> PathBuf {
@@ -118,9 +118,13 @@ fn a_stalled_load_runs_on_a_worker_and_stopping_it_lands_nothing() {
         panic!("a URL entry is a load");
     };
     let (woke_tx, woke_rx) = channel();
-    let pending = Loading::start(load, move || {
-        let _ = woke_tx.send(());
-    })
+    let pending = Loading::start(
+        load,
+        move || {
+            let _ = woke_tx.send(());
+        },
+        Abandoned::default(),
+    )
     .expect("a load thread");
 
     assert_eq!(pending.url(), url);
@@ -158,9 +162,13 @@ fn a_landed_load_is_collected_off_the_thread_and_recorded() {
         panic!("a URL entry is a load");
     };
     let (woke_tx, woke_rx) = channel();
-    let pending = Loading::start(load, move || {
-        let _ = woke_tx.send(());
-    })
+    let pending = Loading::start(
+        load,
+        move || {
+            let _ = woke_tx.send(());
+        },
+        Abandoned::default(),
+    )
     .expect("a load thread");
 
     // The worker comes back on its own and wakes the UI thread, which lands the page there.
@@ -219,6 +227,89 @@ fn a_post_entry_needs_no_request_when_it_is_moved_onto() {
     let next = nav.forward_next().expect("a later entry");
     assert!(matches!(next, Next::Page(_)));
     assert_eq!(nav.current().map(|u| u.as_str()), Some(posted.as_str()));
+}
+
+/// A stalled server that holds every connection at the same time, one thread each: a page that starts
+/// eight loads at once must have all eight in flight, not queued behind one accept.
+fn stall_at_once(hold: Duration) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut socket) = stream else { continue };
+            thread::spawn(move || {
+                let mut request = [0u8; 4096];
+                let _ = socket.read(&mut request);
+                thread::sleep(hold);
+                let body = "<h1>late</h1>\n";
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(head.as_bytes());
+                let _ = socket.write_all(body.as_bytes());
+                let _ = socket.flush();
+            });
+        }
+    });
+    base
+}
+
+#[test]
+fn a_page_that_abandons_its_loads_is_capped_while_the_user_is_not() {
+    // F4's thread half: `stop_pending` drops the result but the fetch thread keeps running to its
+    // timeout, so a page that navigates from a timer to a server that never answers starts one thread
+    // per wake. Eight abandoned threads are the cap; a page's own navigation is refused while they are
+    // running, the user's own is not, and a thread that ends gives its slot back.
+    let base = stall_at_once(Duration::from_millis(900));
+    let dir = temp_dir();
+    let mut nav = navigator(&dir);
+    let url = Url::parse(&format!("{base}/slow")).unwrap();
+    let abandoned = Abandoned::default();
+    let mut held = Vec::new();
+    for _ in 0..loading::MAX_ABANDONED {
+        // A script's navigation is the one the page's script marked (`Download::Refuse`).
+        let Next::Load(load) = nav.go_next(url.clone(), Download::Refuse) else {
+            panic!("a script navigation is a load");
+        };
+        let pending = Loading::start(load, || {}, abandoned.clone()).expect("a load thread");
+        // Esc: the shell abandons the request; its thread is still in the read.
+        pending.stop();
+        held.push(pending);
+    }
+    assert_eq!(
+        abandoned.count(),
+        loading::MAX_ABANDONED,
+        "every stopped thread that has not returned is counted"
+    );
+    assert!(
+        loading::script_load_refused(&abandoned),
+        "at the cap a page's own navigation is refused"
+    );
+
+    // The user's own navigation is never refused, whatever the count is.
+    let Next::Load(load) = nav.enter_next(&format!("{base}/typed")) else {
+        panic!("a typed address is a load");
+    };
+    let typed = Loading::start(load, || {}, abandoned.clone()).expect("a user load always starts");
+    assert_eq!(typed.url(), format!("{base}/typed"));
+
+    // Once the stalled threads come back their slots return, and a page may navigate again.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while abandoned.count() > 0 && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        abandoned.count(),
+        0,
+        "a thread that ended releases its slot"
+    );
+    assert!(
+        !loading::script_load_refused(&abandoned),
+        "with no abandoned thread running the page is not capped"
+    );
+    drop(typed);
+    drop(held);
 }
 
 #[test]
