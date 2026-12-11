@@ -3167,3 +3167,29 @@ the test; written before the fix and failing until the header check landed.
 
 D121 is held by another unmerged branch, so this is D122.
 Date: 2026-12-11.
+
+## D125: certificate exception binding (T5 points 1 and 2): the source rule already holds, pinning needs its own TLS connector
+
+Why: T5 points 1 and 2 of the batch-7 review, deferred in D95. Checked against `origin/staging`, nothing built.
+
+Point 2, binding the grant to the document and a user action: this already holds, and is tested. The only
+caller of `meow_net::accept_certificate` is `Navigator::certificate_continue_next`, reached from
+`main.rs` only for a `meow:cert-continue` click that (a) comes from the document on screen (`request.source`,
+F2), (b) is not a script navigation (`Download::Refuse` is dropped, U1) and (c) happens while that
+document is a certificate page (`showing_certificate`, read from the document itself, so a tab switch or a
+swap leaves nothing behind). `certificate.rs::only_a_click_on_the_certificate_page_reaches_its_controls`
+pins (c). A sub-resource or download cannot grant: only the shell calls it.
+
+Point 1, pinning the exception to the certificate the user saw, is not done, and cannot be done inside
+ureq 3.6.0: `TlsConfig` only offers `disable_verification` (its `DisabledVerifier` accepts everything), the
+`RustlsConnector` builds its `ClientConfig` itself, and neither it nor the response exposes the peer's
+certificate, so there is no place to read a leaf's SHA-256 or to compare one. A pin needs our own
+`Connector` for `Agent::with_parts`, which `build_agent` already passes: a copy of ureq's `RustlsConnector`
+(its `TransportAdapter` and `RustlsTransport` are private, so those come along) using a `ClientConfig` whose
+`ServerCertVerifier` (1) on the verified path delegates to rustls and, on failure, records the leaf's
+SHA-256 so `CertificateFailure` can carry it, and (2) on an accepted host checks `(host, port)` against the
+stored fingerprint and nothing else. That is a few hundred lines of unversioned ureq API with no way to
+build them on the machine this was written on, and it changes `accept_certificate`'s signature, which
+`fr-cert-hostport` is changing at the same time; so it is left as its own task, to be done after that one.
+
+Date: 2026-12-11.
