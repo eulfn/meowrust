@@ -30,6 +30,9 @@ pub struct PageDoc {
     /// accept. It travels with the document, so the shell never has a second copy to keep in step
     /// with the tab, the history stack or a document swap.
     certificate: Option<CertPage>,
+    /// Makes the config this page was built with, so the refusal page that replaces it from a timer or an
+    /// event has the same base, providers and shell (P2-12). `None` for a document built by hand.
+    config: Option<Box<dyn Fn() -> DocumentConfig>>,
 }
 
 impl PageDoc {
@@ -38,7 +41,14 @@ impl PageDoc {
             html,
             js,
             certificate: None,
+            config: None,
         }
+    }
+
+    /// Remember how to make this page's document config again (P2-12).
+    pub fn with_config(mut self, config: Box<dyn Fn() -> DocumentConfig>) -> Self {
+        self.config = Some(config);
+        self
     }
 
     /// The certificate page this document is, when it is one (D81). The shell acts on that page's two
@@ -72,9 +82,18 @@ impl PageDoc {
     /// F1: a timer, a settled `fetch()` or an event handler may have built a tree deeper than style and
     /// layout can recurse over. Measured (iteratively) before the next style pass; past a limit the document
     /// is replaced by the refusal page and the engine dropped, so nothing keeps building.
-    fn refuse_if_too_deep(&mut self) {
+    pub fn refuse_if_too_deep(&mut self) {
         if let Some(page) = depth::over_limit(&depth::measure(&self.html)) {
-            self.html = HtmlDocument::from_html(&page, DocumentConfig::default());
+            let config = self
+                .config
+                .as_ref()
+                .map_or_else(DocumentConfig::default, |make| make());
+            // The new document starts with the default viewport; the shell sets zoom and colour scheme only
+            // on a document swap, so what the window gave this one is carried over (P2-12).
+            let viewport = self.html.viewport().clone();
+            let mut refusal = HtmlDocument::from_html(&page, config);
+            refusal.set_viewport(viewport);
+            self.html = refusal;
             self.js = None;
         }
     }

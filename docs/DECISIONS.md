@@ -3044,4 +3044,20 @@ Tests: `a_download_stopped_before_it_is_saved_writes_no_file` in `meow-shell/tes
 (that needs fault injection), so it pins the observable parts: no temporary file is left and a blocked directory writes nothing.
 Both written before the change. The rename briefly replaces the empty file that reserves the final name; a crash in that window
 leaves an empty file under it. D101, D105 to D113 are held by unmerged branches, so this is D114.
+
+
+## D116: the refusal page a timer or event swaps in keeps the page's config and viewport (P2-12)
+
+Why: the pass-2 review's P2-12. `PageDoc::refuse_if_too_deep` (the swap after a timer, a settled `fetch()` or an event, D102)
+built the refusal document with `DocumentConfig::default()`: no base URL, no net or shell provider, no parser provider, and a default
+viewport. The shell sets the zoom and colour scheme only when a document is swapped into the window, not when a page swaps its own
+document, so the refusal page showed at 100% zoom, the default scheme and size until the next navigation.
+
+How: `lib.rs::page_config` is the one place a page's `DocumentConfig` is made, and `build_page` gives the `PageDoc` a closure that
+makes it again (`PageDoc::with_config`), over the same base and shell. The swap uses that config and carries the old document's
+`Viewport` over (`set_viewport`). A `PageDoc` built by hand (a test) has no closure and falls back to the default config.
+Not covered: the refusal document still gets a new document id (D102).
+
+Test: `the_refusal_a_timer_causes_keeps_the_pages_base_and_viewport` in `tests/script_depth.rs`, written before the change.
+D101 and D105 to D114 are held by other branches, so this is D115.
 Date: 2026-12-11.

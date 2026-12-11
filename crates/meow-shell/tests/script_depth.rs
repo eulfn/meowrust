@@ -3,7 +3,10 @@
 
 use std::time::{Duration, Instant};
 
+use blitz_dom::DocumentConfig;
+use blitz_html::HtmlDocument;
 use meow_shell::depth::{IMPLIED, MAX_DEPTH, measure};
+use meow_shell::page::PageDoc;
 
 const DEEP: &str = "let e = document.body;\
     for (let i = 0; i < 12000; i++) { const d = document.createElement('div'); e.appendChild(d); e = d; }";
@@ -38,4 +41,39 @@ fn a_timer_built_tree_is_refused_before_the_next_style_pass() {
 fn the_scripts_limit_is_the_markups_limit() {
     // meow-js cannot name `depth::MAX_DEPTH` (it sits below meow-shell), so it repeats the number.
     assert_eq!(meow_js::MAX_TREE_DEPTH, MAX_DEPTH + IMPLIED);
+}
+
+#[test]
+fn the_refusal_swapped_in_keeps_the_pages_base_and_viewport() {
+    // P2-12: the swap used a default config and viewport, so the refusal page lost the page's base URL and the
+    // window's zoom and size until the next navigation. The natives now stop a script short of the limit (P2-1),
+    // so the swap is reached here by handing the page a tree that is already too deep (parsing is iterative).
+    // The tree is 8 000 levels deep, so it is built, swapped out and dropped on the window's 256 MiB stack.
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(refusal_swap_keeps_base_and_viewport)
+        .unwrap()
+        .join()
+        .expect("the swap thread panicked");
+}
+
+fn refusal_swap_keeps_base_and_viewport() {
+    let deep = HtmlDocument::from_html(&"<div>".repeat(MAX_DEPTH + 10), DocumentConfig::default());
+    let mut page = PageDoc::new(deep, None).with_config(Box::new(|| DocumentConfig {
+        base_url: Some("http://example.com/dir/inline.html".to_owned()),
+        ..DocumentConfig::default()
+    }));
+    {
+        let mut viewport = page.viewport_mut();
+        viewport.window_size = (800, 600);
+        viewport.zoom = 1.5;
+    }
+    page.refuse_if_too_deep();
+    assert!(
+        page.query_selector("#reason").unwrap().is_some(),
+        "the refusal page is showing"
+    );
+    assert_eq!(page.viewport().window_size, (800, 600));
+    assert_eq!(page.viewport().zoom, 1.5);
+    assert_eq!(page.url().join("/x").unwrap().as_str(), "http://example.com/x");
 }
