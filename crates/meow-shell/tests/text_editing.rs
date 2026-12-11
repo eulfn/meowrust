@@ -66,7 +66,13 @@ fn ctrl(doc: &mut HtmlDocument, letter: &str) {
 
 fn type_str(doc: &mut HtmlDocument, text: &str) {
     for c in text.chars() {
-        press(doc, &c.to_string(), &format!("Key{}", c.to_ascii_uppercase()));
+        // A space is `Key::Character(" ")` but its physical code is `Space`, not `"Key "` (which no code parses as).
+        let code = if c == ' ' {
+            "Space".to_owned()
+        } else {
+            format!("Key{}", c.to_ascii_uppercase())
+        };
+        press(doc, &c.to_string(), &code);
     }
 }
 
@@ -175,7 +181,11 @@ fn ctrl_x_removes_the_selection_and_ctrl_c_does_not() {
     // The clipboard itself is the window's (blitz-shell's `ShellProvider`); the test document has none, so
     // what Ctrl+C/X put there and what Ctrl+V brings back are not observable here (KNOWN_ISSUES).
     ctrl(&mut doc, "v");
-    assert_eq!(value(&doc, "#q"), "", "paste arrives asynchronously, never inline");
+    assert_eq!(
+        value(&doc, "#q"),
+        "",
+        "paste arrives asynchronously, never inline"
+    );
 }
 
 #[test]
@@ -202,11 +212,20 @@ fn the_shell_leaves_every_editing_key_to_the_page() {
         KeyCode::Backspace,
         KeyCode::Delete,
     ] {
-        assert_eq!(key_action(false, false, false, false, code, None), Action::Pass);
-        assert_eq!(key_action(false, false, false, true, code, None), Action::Pass);
+        assert_eq!(
+            key_action(false, false, false, false, code, None),
+            Action::Pass
+        );
+        assert_eq!(
+            key_action(false, false, false, true, code, None),
+            Action::Pass
+        );
     }
     for code in [KeyCode::KeyC, KeyCode::KeyX, KeyCode::KeyV] {
-        assert_eq!(key_action(false, true, false, false, code, None), Action::Pass);
+        assert_eq!(
+            key_action(false, true, false, false, code, None),
+            Action::Pass
+        );
     }
     assert_eq!(
         key_action(false, true, false, false, KeyCode::KeyA, None),
