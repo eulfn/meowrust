@@ -184,9 +184,9 @@ fn origin_file(origin: &str) -> String {
         return name;
     }
     let fnv = |basis: u64| {
-        origin
-            .bytes()
-            .fold(basis, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
+        origin.bytes().fold(basis, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
     };
     // Every byte of `name` is ASCII, so cutting at 120 is on a character boundary.
     format!(
