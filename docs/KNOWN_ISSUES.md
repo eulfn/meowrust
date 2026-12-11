@@ -149,8 +149,9 @@
   Keyboard scrolling yields only to a focused text field; wheel scrolling is blitz-shell's. A link click loads on the UI
   thread like the address bar does. | minor | M4 | open
 - **M5 (tabs, forms): form submits need http(s), and a few form rules are missing.** A form is sent only when its action
-  resolves to http or https (GET with the query the shell builds, POST through `meow_net::post` with the jar, D44); on a
-  `file://` page a form still does nothing, PUT/DELETE are logged and dropped, and a POST that includes a file input sends
+  resolves to http or https (GET with the query the shell builds, POST through `meow_net::post` with the jar, D44); a form
+  on a `file://` page with a `file:` action GETs that file with its query (Blitz drops it, the shell queues it: `queue_file_form`,
+  `tests/file_forms.rs`) and a POST to `file:` is refused with a page, PUT/DELETE are logged and dropped, and a POST that includes a file input sends
   no file part (multipart carries text fields only). The data set itself is the shell's (D70), so `<select>`, `<textarea>`,
   hidden inputs, a control that names the form with `form=` and the clicked submit control are sent, and a click on a
   `<label>` submits the form of the control the label stands for (D82); still missing are `<input type=image>`'s `.x`/`.y`,

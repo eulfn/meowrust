@@ -3329,3 +3329,15 @@ Number: D124 was the last entry on this branch, so this is D125. Date: 2026-12-1
   report is under about 300 KB.
 - **Not covered.** The limit is by count, not bytes of the directory; 20 reports of 300 KB is 6 MB. Tests in
   `tests/crash_report.rs`, written before the change and not run on this machine.
+
+## D134: a GET form on a `file:` page submits; a POST is refused with a page (alpha item 7)
+
+- **Problem.** Blitz submits only http(s) actions, so a form on a `file://` page did nothing.
+- **Decision.** After Blitz and the page's own listeners have had their say (`queue_file_form`, called from the
+  script path in `JsHandler::handle_event` after the submit and from `PageDoc::handle_ui_event` for a page with
+  no script), a GET form whose resolved action is a `file:` URL queues a navigation to that URL with the form
+  snapshot as its query. A POST to `file:` is refused with a page instead of being dropped. A submit a script
+  prevented queues nothing.
+- **Rebase note.** Keyboard activation (P2-7, D121) reaches the same path as a pointer click through
+  `PageDoc::handle_ui_event`, so Enter and Space on a focused submit button submit a `file:` form too.
+- **Unchecked.** `tests/file_forms.rs` was written before the change and is not run on this machine.

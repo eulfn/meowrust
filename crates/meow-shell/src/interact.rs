@@ -47,6 +47,90 @@ pub fn snapshot_form(doc: &BaseDocument, node: NodeId) {
     FORM_SNAPSHOT.with(|slot| *slot.borrow_mut() = entries);
 }
 
+/// Whether `node` is a control whose click submits its form: a `<button>` of type submit (or none), an
+/// `<input type=submit>` or `<input type=image>`.
+fn is_submit_control(doc: &BaseDocument, node: NodeId) -> bool {
+    let Some(el) = doc.get_node(node).and_then(|n| n.element_data()) else {
+        return false;
+    };
+    match &*el.name.local {
+        "button" => el.is_submit_button(),
+        "input" => matches!(
+            attr(doc, node, "type").map(str::to_ascii_lowercase).as_deref(),
+            Some("submit" | "image")
+        ),
+        _ => false,
+    }
+}
+
+/// A single-line text field: Enter in one of these submits its form.
+fn is_text_field(doc: &BaseDocument, node: NodeId) -> bool {
+    is_tag(doc, node, "input")
+        && matches!(
+            attr(doc, node, "type").map(str::to_ascii_lowercase).as_deref(),
+            None | Some("text" | "search" | "email" | "url" | "tel" | "password" | "number")
+        )
+}
+
+/// Blitz's `submit_form` drops a form whose action is a `file:` URL (it sends http(s), data and
+/// mailto only), so a form on a local page did nothing. This queues the navigation itself, through
+/// the same provider and the same form snapshot an http form uses: a GET carries the query, a POST
+/// reaches the shell, which refuses it with a page that says why (`Navigator::submit_next`). It acts
+/// for a click on a submit control (`enter` false, `node` anywhere inside it) or Enter in a text field
+/// (`enter` true), and returns whether it queued anything; a page that already prevented the submit
+/// never gets here. Blitz's rule that a form with several text fields is not submitted by Enter is
+/// kept.
+pub fn queue_file_form(doc: &BaseDocument, node: NodeId, enter: bool) -> bool {
+    let target = label_control(doc, node).unwrap_or(node);
+    let control = if enter {
+        Some(target).filter(|id| is_text_field(doc, *id))
+    } else {
+        std::iter::once(target)
+            .chain(AncestorTraverser::new(doc, target))
+            .find(|id| is_submit_control(doc, *id))
+    };
+    let Some(control) = control else {
+        return false;
+    };
+    let Some(form) = form_owner(doc, control) else {
+        return false;
+    };
+    let submitter = if enter { None } else { Some(control) };
+    let own = |name: &str, form_name: &str| {
+        submitter
+            .and_then(|id| attr(doc, id, name))
+            .or_else(|| attr(doc, form, form_name))
+    };
+    let action = own("formaction", "action").unwrap_or_default();
+    let Ok(url) = doc.base_url().join(action) else {
+        return false;
+    };
+    if url.scheme() != "file" {
+        return false;
+    }
+    if enter {
+        let fields = form_controls(doc, form)
+            .0
+            .into_iter()
+            .filter(|id| is_text_field(doc, *id))
+            .count();
+        if fields > 1 {
+            return false;
+        }
+    }
+    let post = own("formmethod", "method").is_some_and(|m| m.eq_ignore_ascii_case("post"));
+    let content_type = own("formenctype", "enctype")
+        .unwrap_or(URLENCODED)
+        .to_owned();
+    snapshot_form(doc, control);
+    let mut options = NavigationOptions::new(url, Some(content_type), doc.id());
+    if post {
+        options = options.set_method(Method::POST);
+    }
+    doc.navigation_provider.navigate_to(options);
+    true
+}
+
 /// An event that cannot submit must not leave an earlier snapshot for a later navigation.
 pub fn clear_form_snapshot() {
     FORM_SNAPSHOT.with(|slot| *slot.borrow_mut() = None);
