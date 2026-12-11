@@ -9,11 +9,7 @@ fn ids_that_an_f64_could_not_tell_apart_get_different_handles_and_come_back() {
     // Same version, slots one apart, far past 2^53: as raw f64s these two are the same number.
     let a = NodeId::from_u64((3_000_000_000u64 << 32) | 5);
     let b = NodeId::from_u64((3_000_000_000u64 << 32) | 6);
-    assert_eq!(
-        a.as_u64() as f64,
-        b.as_u64() as f64,
-        "the premise: f64 loses it"
-    );
+    assert_eq!(a.as_u64() as f64, b.as_u64() as f64, "premise: f64 loses it");
     let (ha, hb) = (fid(a), fid(b));
     assert_ne!(ha, hb);
     assert_eq!(unfid(ha), a);
