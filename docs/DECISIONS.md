@@ -2761,7 +2761,7 @@ Why: all four were fixed in the code (DuckDuckGo's HTML page, no home page, 100%
 
 How: `crates/meow-shell/src/settings.rs` reads `$XDG_CONFIG_HOME/meowrust/settings` (else `~/.config/meowrust/settings`)
 once, right after the arguments parse. `key = value` per line, `#` comment lines, no dependency (the parser is 30
-lines; TOML would be a dependency for four keys). Keys: `search` (an http(s) URL, the query is appended as `q`, set
+lines; TOML would be a dependency for four keys). Keys: `search` (an https URL, the query is appended as `q`, set
 once through `meow_nav::set_search_url`), `home` (an http(s) URL, Alt+Home's target when the window opened without a
 target: `Navigator::set_home`, which never overrides a start target the user gave), `zoom` (0.25 to 5.0:
 `Tabs::set_base_zoom`, the zoom new tabs open at and Ctrl+0 returns to) and `scheme` (`light`, `dark` or `auto`;
@@ -3025,3 +3025,15 @@ Tests: `tests/http_cache.rs` `a_third_party_resource_is_cached_per_top_level_sit
 second load drops the entry), and the `cache.rs` unit test for per-site keys and `remove_url`. Written before the fix
 and not run (no cargo on this machine).
 Date: 2026-12-11.
+
+## D115: settings hardening (full review, meow-shell low 6: batch 9 S1-S3 and `home`)
+
+- S1: with neither `XDG_CONFIG_HOME` nor `HOME` an absolute path, there is no settings file (`settings::path_from`
+  returns `None`). It used to fall back to `./meowrust/settings`, so a browser started in a downloads folder read
+  settings anyone could put there. A relative or empty value is ignored, as the XDG spec says.
+- S2: `settings::read` reads only a regular file (a FIFO would block the start) and at most `MAX_BYTES` (64 KiB);
+  more is an error, reported like any unreadable file, and the browser starts with the defaults.
+- S3: `search` must be https; an http engine would send every typed search in the clear. `home` may still be http.
+- `Navigator::sibling` copies `home`, so Alt+Home works in new and restored tabs, not only the first.
+- Not done: `store::data_home` (history, session, crash reports) still falls back to the current directory without
+  `HOME`; that is the same pattern in another module, left for its own task.
