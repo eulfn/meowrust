@@ -620,9 +620,8 @@ pub fn plan_activation(doc: &BaseDocument, space: bool) -> Planned {
 /// elements Space and Enter activate.
 fn is_button(doc: &BaseDocument, id: NodeId) -> bool {
     is_tag(doc, id, "button")
-        || input_type(doc, id).is_some_and(|kind| {
-            matches!(kind.as_str(), "submit" | "button" | "reset" | "image")
-        })
+        || input_type(doc, id)
+            .is_some_and(|kind| matches!(kind.as_str(), "submit" | "button" | "reset" | "image"))
 }
 
 /// A checkbox or radio: Space clicks it, through the path a pointer click takes.

@@ -274,5 +274,8 @@ fn enter_on_a_focused_link_follows_it_unless_the_page_prevents_the_click() {
     );
     focus(&mut doc, "#a");
     assert_eq!(doc.activate(false), Activation::Clicked);
-    assert!(links.take().is_empty(), "preventDefault did not stop the link");
+    assert!(
+        links.take().is_empty(),
+        "preventDefault did not stop the link"
+    );
 }

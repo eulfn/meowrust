@@ -66,7 +66,10 @@ fn space_on_a_radio_selects_it_and_the_group_keeps_one() {
     assert_eq!(doc.activate(true), Activation::Clicked);
     assert!(checked(&doc, "r2") && !checked(&doc, "r1"));
     assert_eq!(doc.activate(true), Activation::Clicked);
-    assert!(checked(&doc, "r2"), "Space on a selected radio unselected it");
+    assert!(
+        checked(&doc, "r2"),
+        "Space on a selected radio unselected it"
+    );
 }
 
 #[test]
