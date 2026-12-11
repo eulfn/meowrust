@@ -170,6 +170,7 @@
   (set only), `insertBefore` and the ParentNode/ChildNode members `before`/`after`/`replaceWith`/`remove()`/`prepend`/`append`
   (D101, `meow-js/tests/dom_members.rs`), and `dataset` (D80, `compat_interfaces.rs`); no `removeAttribute`,
   `getComputedStyle` or `checked`, and no `select`.
+  (set only), and `getComputedStyle` (D128: inline style, then the initial `display` and `visibility`, `""` for the rest, because no style pass has run while scripts do); no `insertBefore`/`removeAttribute`/`remove()`/`dataset`/`checked`, and no `select`.
   Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`;
   no capture phase (`capture` is treated as bubble), no `mousemove`/`mouseover`/`scroll`/`resize`/`wheel`, no touch,
   `change` only for text fields (on blur), `submit` is synthesized from a click on a submit button or Enter in a text

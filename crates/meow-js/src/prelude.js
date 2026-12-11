@@ -552,6 +552,33 @@
   });
   g.Event = Ev;
   g.performance = { now: () => n.now() };
+  // getComputedStyle (M6). shortcut: scripts run before any style pass, so blitz-dom has no computed values to
+  // read yet. The answer is the element's inline `style` attribute, then the initial value for `display`
+  // (inline for phrasing tags, block for the rest) and `visibility`, and "" for every other property. The
+  // split on `;` ignores a `;` inside a quoted value. Upgrade when a cheap computed read exists.
+  const PHRASING = new Set(["a", "abbr", "b", "bdi", "bdo", "br", "cite", "code", "em", "font", "i", "img",
+    "input", "kbd", "label", "mark", "q", "s", "samp", "select", "small", "span", "strong", "sub", "sup",
+    "textarea", "time", "u", "var", "button"]);
+  const computedValue = (el, prop) => {
+    prop = String(prop).toLowerCase();
+    for (const d of (n.getAttr(el._id, "style") || "").split(";")) {
+      const at = d.indexOf(":");
+      if (at > 0 && d.slice(0, at).trim().toLowerCase() === prop) {
+        return d.slice(at + 1).replace(/!\s*important\s*$/i, "").trim();
+      }
+    }
+    if (prop === "display") return PHRASING.has(n.tag(el._id)) ? "inline" : "block";
+    if (prop === "visibility") return "visible";
+    return "";
+  };
+  g.getComputedStyle = (el) => {
+    if (!(el instanceof Element)) throw new TypeError("getComputedStyle: argument 1 is not an Element");
+    const own = { getPropertyValue: (name) => computedValue(el, name) };
+    return new Proxy(own, {
+      get: (t, p) => (p in t || typeof p !== "string" ? t[p] : computedValue(el, kebab(p))),
+      set: () => true, // read-only: a write is ignored, not thrown
+    });
+  };
   // F011 failure 4 (D77): a browser's `navigator`, so a bundle that feature-detects it (or reads
   // `userAgent`) runs. `userAgent` is exactly the string every request sends (D52), from one native.
   const userAgent = n.userAgent();
