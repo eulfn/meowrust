@@ -5,11 +5,43 @@
 //! window surface with (`blitz_shell::window`, both of its `paint_scene` calls) — so the file is the
 //! frame, not a second interpretation of the page.
 
+use std::cell::Cell;
+use std::io::Write as _;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyrender_vello::VelloImageRenderer;
 use blitz_dom::BaseDocument;
+
+thread_local! {
+    /// Set while [`contain`] runs on this thread, so the shell's panic hook lets the panic unwind to it
+    /// instead of exiting the process (P2-9).
+    static CONTAINED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the current thread is inside [`contain`]. The panic hook asks, and only reports then.
+pub fn contained() -> bool {
+    CONTAINED.with(Cell::get)
+}
+
+/// Run `f`, turning a panic inside it into an `Err` with its message. anyrender_vello panics (`expect`)
+/// when no wgpu device exists, and the shell's panic hook exits the process on any panic, so a
+/// screenshot on a machine without one would end the browser (P2-9). Needs the hook to check
+/// [`contained`].
+pub fn contain<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    CONTAINED.with(|c| c.set(true));
+    let result = catch_unwind(AssertUnwindSafe(f));
+    CONTAINED.with(|c| c.set(false));
+    result.map_err(|payload| {
+        let message = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("panicked");
+        format!("the renderer failed: {message}")
+    })
+}
 
 /// Where a screenshot goes: `~/Pictures`. `None` when `$HOME` is unset, which a window started from a
 /// service can have.
@@ -64,11 +96,13 @@ pub fn png(doc: &mut BaseDocument) -> Result<Vec<u8>, String> {
         return Err("the viewport has no size".to_owned());
     }
     let scale = doc.viewport().scale_f64();
-    let rgba = anyrender::render_to_buffer::<VelloImageRenderer, _>(
-        |scene| blitz_paint::paint_scene(scene, doc, scale, width, height, 0, 0),
-        width,
-        height,
-    );
+    let rgba = contain(|| {
+        anyrender::render_to_buffer::<VelloImageRenderer, _>(
+            |scene| blitz_paint::paint_scene(scene, doc, scale, width, height, 0, 0),
+            width,
+            height,
+        )
+    })?;
     encode_png(width, height, &rgba)
 }
 
@@ -99,7 +133,8 @@ pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Strin
     Ok(bytes)
 }
 
-/// Render `doc` and write it to `path`, creating its directory. Returns the path written.
+/// Render `doc` and write it to `path`, creating its directory. A file already at `path` is never
+/// replaced: the shot goes to `name-1.png`, `name-2.png`, … instead (P2-9). Returns the path written.
 pub fn save(doc: &mut BaseDocument, path: &Path) -> Result<PathBuf, String> {
     let bytes = png(doc)?;
     if let Some(dir) = path.parent()
@@ -108,7 +143,32 @@ pub fn save(doc: &mut BaseDocument, path: &Path) -> Result<PathBuf, String> {
         std::fs::create_dir_all(dir)
             .map_err(|err| format!("could not create {}: {err}", dir.display()))?;
     }
-    std::fs::write(path, bytes)
-        .map_err(|err| format!("could not write {}: {err}", path.display()))?;
-    Ok(path.to_path_buf())
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = path.extension().map(|e| e.to_string_lossy());
+    for n in 0..1000 {
+        let target = if n == 0 {
+            path.to_path_buf()
+        } else {
+            let name = match &ext {
+                Some(ext) => format!("{stem}-{n}.{ext}"),
+                None => format!("{stem}-{n}"),
+            };
+            path.with_file_name(name)
+        };
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
+            Ok(mut file) => {
+                return file
+                    .write_all(&bytes)
+                    .map(|()| target.clone())
+                    .map_err(|err| format!("could not write {}: {err}", target.display()));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(format!("could not write {}: {err}", target.display())),
+        }
+    }
+    Err(format!("too many screenshots named like {}", path.display()))
 }

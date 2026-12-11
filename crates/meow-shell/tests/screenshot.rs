@@ -106,6 +106,34 @@ fn saving_writes_the_frame_at_the_viewport_size() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[test]
+fn a_panic_in_the_renderer_is_an_error_not_the_end_of_the_process() {
+    let failed = screenshot::contain(|| -> u8 { panic!("No compatible device found") });
+    let message = failed.expect_err("the panic comes back as an error");
+    assert!(message.contains("No compatible device found"), "{message}");
+    assert!(!screenshot::contained(), "the flag is cleared afterwards");
+    assert_eq!(screenshot::contain(|| 7), Ok(7));
+}
+
+#[test]
+fn a_second_shot_in_the_same_second_gets_its_own_file() {
+    let mut page = page("<body style=\"margin:0\"><h1>Twice</h1></body>");
+    let dir = std::env::temp_dir().join(format!("meowrust-shot-twice-{}", std::process::id()));
+    let path = screenshot::path_for(&dir, at(5));
+
+    let first = screenshot::save(&mut page, &path).expect("first");
+    let before = std::fs::read(&first).expect("first file");
+    let second = screenshot::save(&mut page, &path).expect("second");
+    let third = screenshot::save(&mut page, &path).expect("third");
+
+    assert_eq!(first, path);
+    assert_ne!(second, first);
+    assert_ne!(third, second);
+    assert!(second.to_string_lossy().ends_with("-1.png"), "{second:?}");
+    assert_eq!(std::fs::read(&first).unwrap(), before, "the first is untouched");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 fn page(html: &str) -> PageDoc {
     let mut page = build_page(
         &format!("<!doctype html><meta charset=utf-8>{html}"),
