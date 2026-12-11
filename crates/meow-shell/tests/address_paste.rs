@@ -14,7 +14,10 @@ fn ctrl_v_and_shift_insert_paste_while_editing() {
     assert!(pastes(true, false, false, KeyCode::KeyV));
     assert!(pastes(false, false, true, KeyCode::Insert));
     assert!(!pastes(true, true, false, KeyCode::KeyV), "Ctrl+Alt+V");
-    assert!(!pastes(false, false, false, KeyCode::Insert), "a plain Insert");
+    assert!(
+        !pastes(false, false, false, KeyCode::Insert),
+        "a plain Insert"
+    );
     // On a page Ctrl+V stays the page's: a focused text field pastes on its own.
     assert_eq!(
         key_action(false, true, false, false, KeyCode::KeyV, None),
