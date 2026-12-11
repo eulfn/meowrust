@@ -4,8 +4,13 @@
 //! seed and case that reproduce it exactly; `MEOW_FUZZ_SEED` and `MEOW_FUZZ_CASES` override both.
 //!
 //! Each case runs on its own thread with the window's 256 MiB stack, like `bad_pages.rs`, so a deep
-//! tree or a stack overflow is reported as that case failing rather than taking down the suite. The
-//! bound is a hang guard, not a performance target: debug builds are slow.
+//! tree does not overflow where the window would not. A panic is caught and reported as that case
+//! failing. A stack overflow is *not*: it aborts the whole test process and `catch_unwind` cannot see it,
+//! so the seed and case index are printed to stderr before each case (`fuzz seed S case I`); the last such
+//! line of an aborted run is the case to reproduce with `MEOW_FUZZ_SEED=S MEOW_FUZZ_CASES=I+1`. A case that
+//! passes its time bound is reported as a timeout, its thread is detached (a hung thread cannot be
+//! cancelled), and the run stops there so the stuck thread cannot slow or confuse later cases. The bound is
+//! a hang guard, not a performance target: debug builds are slow.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::channel;
@@ -228,31 +233,38 @@ fn case(rng: &mut Rng, big: bool) -> String {
     html
 }
 
-/// Build one case and run the whole pipeline: depth scan, parse, scripts, style, layout, title. Every
-/// step is inside the timed region, with the teardown, because a drop can recurse too.
-fn build(html: String) -> Result<(), String> {
+/// Why a bounded run failed.
+#[derive(Debug, PartialEq, Eq)]
+enum Failure {
+    Panicked(String),
+    TimedOut(Duration),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::Panicked(message) => write!(f, "panicked: {message}"),
+            Failure::TimedOut(limit) => write!(f, "no result within {limit:?}"),
+        }
+    }
+}
+
+/// The line printed to stderr before a case, so an aborted process (a stack overflow cannot be caught) still
+/// names what to reproduce.
+fn case_line(seed: u64, index: usize) -> String {
+    format!("fuzz seed {seed} case {index}")
+}
+
+/// Run `work` on a thread of its own with the window's stack, and wait at most `limit` for it. A panic comes
+/// back as [`Failure::Panicked`]. On a timeout the thread is detached on purpose: a hung thread cannot be
+/// cancelled, and joining it would hang the suite, so the caller must not run more cases after a timeout.
+fn run_bounded(limit: Duration, work: impl FnOnce() + Send + 'static) -> Result<(), Failure> {
     let (tx, rx) = channel();
-    thread::Builder::new()
+    let handle = thread::Builder::new()
         .name("meow-fuzz".to_owned())
         .stack_size(STACK)
         .spawn(move || {
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                let mut doc = meow_shell::build_document(&html, TARGET, None);
-                let mut viewport = doc.viewport().clone();
-                viewport.window_size = (800, 600);
-                doc.set_viewport(viewport);
-                doc.resolve_at_time_origin();
-                doc.resolve_at_frame_time();
-                // The shell's own readers of the built tree, so a panic in one of them is this case's
-                // failure too: find (Ctrl+F), the tab label, and the meta refresh it would follow.
-                {
-                    let inner = doc.inner();
-                    let _ = meow_shell::find::find_matches(&inner, "x");
-                    let _ = meow_shell::page_label(&inner, "fuzz");
-                    let _ = meow_shell::page_refresh(&inner, "http://127.0.0.1/");
-                }
-                drop(doc);
-            }));
+            let result = catch_unwind(AssertUnwindSafe(work));
             let _ = tx.send(result.map_err(|panic| {
                 panic
                     .downcast_ref::<String>()
@@ -262,11 +274,44 @@ fn build(html: String) -> Result<(), String> {
             }));
         })
         .expect("spawn the case thread");
-    match rx.recv_timeout(LIMIT) {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(message)) => Err(format!("panicked: {message}")),
-        Err(_) => Err(format!("no result within {LIMIT:?}")),
+    match rx.recv_timeout(limit) {
+        Ok(Ok(())) => {
+            // Finished: the thread is on its way out, so joining returns at once.
+            let _ = handle.join();
+            Ok(())
+        }
+        Ok(Err(message)) => {
+            let _ = handle.join();
+            Err(Failure::Panicked(message))
+        }
+        Err(_) => {
+            // Detached explicitly: it may still be running, and it is not waited for.
+            drop(handle);
+            Err(Failure::TimedOut(limit))
+        }
     }
+}
+
+/// Build one case and run the whole pipeline: depth scan, parse, scripts, style, layout, title. Every
+/// step is inside the timed region, with the teardown, because a drop can recurse too.
+fn build(html: String) -> Result<(), Failure> {
+    run_bounded(LIMIT, move || {
+        let mut doc = meow_shell::build_document(&html, TARGET, None);
+        let mut viewport = doc.viewport().clone();
+        viewport.window_size = (800, 600);
+        doc.set_viewport(viewport);
+        doc.resolve_at_time_origin();
+        doc.resolve_at_frame_time();
+        // The shell's own readers of the built tree, so a panic in one of them is this case's failure
+        // too: find (Ctrl+F), the tab label, and the meta refresh it would follow.
+        {
+            let inner = doc.inner();
+            let _ = meow_shell::find::find_matches(&inner, "x");
+            let _ = meow_shell::page_label(&inner, "fuzz");
+            let _ = meow_shell::page_refresh(&inner, "http://127.0.0.1/");
+        }
+        drop(doc);
+    })
 }
 
 #[test]
@@ -284,8 +329,15 @@ fn random_hostile_pages_build_without_crashing_or_hanging() {
     for i in 0..cases {
         // Every tenth case is a bigger soup of the same tokens, so compositions grow too.
         let html = case(&mut rng, i % 10 == 9);
+        // Before the case, not after: a stack overflow aborts the process and prints nothing else.
+        eprintln!("{}", case_line(seed, i));
         if let Err(why) = build(html.clone()) {
+            let timed_out = matches!(why, Failure::TimedOut(_));
             failed.push((i, why, html));
+            if timed_out {
+                // Its thread is still running and cannot be stopped; later cases would share the CPU with it.
+                break;
+            }
         }
     }
     if !failed.is_empty() {
@@ -309,9 +361,31 @@ fn undecodable_bytes_are_decoded_and_built() {
             bytes.push((rng.next() & 0xff) as u8);
         }
         let (html, _) = meow_net::decode(&bytes, None);
+        eprintln!("fuzz undecodable bytes {bytes:?}");
         if let Err(why) = build(html.clone()) {
             panic!("undecodable case {bytes:?} {why}: {html:?}");
         }
         bytes.clear();
     }
+}
+
+#[test]
+fn the_printed_line_names_the_seed_and_the_case_index() {
+    assert_eq!(case_line(42, 7), "fuzz seed 42 case 7");
+    let line = case_line(0x9E37_79B9_7F4A_7C15, 79);
+    assert!(line.contains("11400714819323198485") && line.ends_with("case 79"), "{line}");
+}
+
+#[test]
+fn a_case_that_sleeps_past_its_bound_is_a_timeout_and_the_next_case_is_unaffected() {
+    let slow = run_bounded(Duration::from_millis(50), || {
+        thread::sleep(Duration::from_millis(400));
+    });
+    assert_eq!(slow, Err(Failure::TimedOut(Duration::from_millis(50))));
+    // The next case runs and finishes on its own thread, whatever the first is still doing.
+    assert_eq!(run_bounded(Duration::from_secs(5), || {}), Ok(()));
+    assert_eq!(
+        run_bounded(Duration::from_secs(5), || panic!("boom")),
+        Err(Failure::Panicked("boom".to_owned()))
+    );
 }
