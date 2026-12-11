@@ -126,18 +126,49 @@ impl Session {
     /// Every saved URL, in order (F6: not just the first [`MAX_TABS`], or the first save would drop the rest). A missing, empty, unreadable or corrupt file is no session (`[]`):
     /// a bad file must never stop the window opening. Every line is re-checked as an `http`/`https`
     /// URL, so a hand-edited file cannot make the shell open a local path or an internal page.
+    ///
+    /// A file that holds something but no usable URL is not "no session": the next [`save`](Self::save)
+    /// would write over it and the saved tabs would be lost for good. The run marker and the crash
+    /// report only catch a crash of this build, and the temp-and-rename only protects our own write, so
+    /// a hand-edited, truncated or foreign-cut file lands here. Such a file is renamed to
+    /// `session.unclean` — [`set_aside`](Self::set_aside)'s name — once, before any save, so the tab
+    /// list stays recoverable by hand, and the path it went to is printed on stderr.
     pub fn load(&self) -> Vec<String> {
         let Some(path) = &self.path else {
             return vec![];
         };
         let Ok(text) = std::fs::read_to_string(path) else {
+            // A file that is there but not text (a truncation, a foreign writer, a permission change)
+            // still holds whatever the tabs were: keep it rather than let the next save write over it.
+            if std::fs::metadata(path).is_ok_and(|meta| meta.len() > 0) {
+                self.keep_unreadable();
+            }
             return vec![];
         };
-        text.lines()
+        let urls: Vec<String> = text
+            .lines()
             .map(str::trim)
             .filter(|line| is_web_url(line))
             .map(str::to_owned)
-            .collect()
+            .collect();
+        if urls.is_empty() && !text.trim().is_empty() {
+            self.keep_unreadable();
+        }
+        urls
+    }
+
+    /// Rename a session this build cannot use to `session.unclean`, replacing an older copy, and say
+    /// where it went: the tab list stays recoverable by hand and the next save cannot write over it. A
+    /// read-only session (another instance owns it) moves nothing.
+    fn keep_unreadable(&self) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        let kept = path.with_extension("unclean");
+        self.set_aside();
+        if kept.exists() {
+            eprintln!("meow-shell: session set aside at {}", kept.display());
+        }
     }
 
     /// Skip this session without destroying it (A1): rename it to `session.unclean`, so the next
@@ -295,6 +326,101 @@ mod tests {
         )
         .unwrap();
         assert_eq!(session.load(), vec!["https://ok.example/".to_owned()]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A file that holds something but no usable URL is not "no session": the next save would write
+    /// over it and the tab list would be gone for good. It is moved aside when it is loaded, once, and
+    /// the next save leaves the copy alone.
+    #[test]
+    fn a_session_with_no_usable_url_is_set_aside_before_it_can_be_overwritten() {
+        let home = home("garbage");
+        let session = Session::for_data_home(&home);
+        std::fs::create_dir_all(home.join("meowrust")).unwrap();
+        std::fs::write(
+            session.path().expect("a data home"),
+            "<html>not a session</html>\n",
+        )
+        .unwrap();
+
+        assert!(session.load().is_empty(), "nothing usable is restored");
+        let aside = session
+            .path()
+            .expect("a data home")
+            .with_extension("unclean");
+        assert_eq!(
+            std::fs::read_to_string(&aside).unwrap(),
+            "<html>not a session</html>\n",
+            "the file is kept, not deleted"
+        );
+        assert!(
+            !session.path().expect("a data home").exists(),
+            "and it is out of the way of the next save"
+        );
+
+        assert!(session.load().is_empty(), "a second load is a no-op");
+        session.save(&["https://next.example/".to_owned()]);
+        assert_eq!(
+            std::fs::read_to_string(&aside).unwrap(),
+            "<html>not a session</html>\n",
+            "the next save did not overwrite the copy"
+        );
+        assert_eq!(
+            std::fs::read_to_string(session.path().expect("a data home")).unwrap(),
+            "https://next.example/\n",
+            "and the new session was written normally"
+        );
+
+        // A file that is there but unreadable (not UTF-8) is kept the same way, replacing the older
+        // copy: its bytes were the only record of those tabs.
+        std::fs::write(session.path().expect("a data home"), b"\xff\xfe\x00garbage").unwrap();
+        assert!(session.load().is_empty());
+        assert_eq!(
+            std::fs::read(&aside).unwrap(),
+            b"\xff\xfe\x00garbage",
+            "an unreadable session is kept, not overwritten"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A usable session is left where it is, and an empty file is still "no session" rather than a
+    /// corrupt one, so neither is ever moved aside.
+    #[test]
+    fn a_loadable_or_empty_session_is_not_set_aside() {
+        let home = home("keep");
+        let session = Session::for_data_home(&home);
+        std::fs::create_dir_all(home.join("meowrust")).unwrap();
+        std::fs::write(
+            session.path().expect("a data home"),
+            "https://ok.example/\n",
+        )
+        .unwrap();
+        assert_eq!(session.load(), vec!["https://ok.example/".to_owned()]);
+        assert!(
+            session.path().expect("a data home").exists(),
+            "a usable session stays put"
+        );
+        assert!(
+            !session
+                .path()
+                .expect("a data home")
+                .with_extension("unclean")
+                .exists()
+        );
+
+        std::fs::write(session.path().expect("a data home"), "\n\n").unwrap();
+        assert!(session.load().is_empty());
+        assert!(
+            session.path().expect("a data home").exists(),
+            "an empty file is no session, not a corrupt one"
+        );
+        assert!(
+            !session
+                .path()
+                .expect("a data home")
+                .with_extension("unclean")
+                .exists()
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 

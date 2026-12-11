@@ -3526,3 +3526,24 @@ scroll restore and the background-tab open both work. The earlier resolution (st
 `MAX_OPEN_TABS` and the KNOWN_ISSUES bullet keeping both sides) is unchanged. This entry is renumbered
 because staging now holds D143 and D144 and `lith/js-dynamic-scripts` holds D145. No test was edited to pass.
 Number: D145 is the highest across all refs, so this is D146. Date: 2026-12-11.
+
+## D147: a session the next save would overwrite is set aside, and the rebase keeps the no-data-home guard
+
+Why: `Session::load` kept only the lines that were http(s) URLs, so a file that held something but no
+usable URL read as "no session", and the next `save` — written on every title change — replaced it with
+just the tabs open then. The run marker and the crash report only cover a crash of this build, and the
+temp-and-rename only protects our own write, so a hand-edited, truncated or foreign-cut file was
+destroyed. The A1 branch renames such a file to `session.unclean` (the name `set_aside` already uses)
+once, before anything can write over it, and prints the path. Staging meanwhile made the data home an
+`Option` (a relative or absent `XDG_DATA_HOME`/`HOME` means an inert profile), so the rebase conflicted in
+`load` and `keep_unreadable`, which both used `&self.path`.
+
+How: keep both. `load` returns `[]` at once when there is no path; otherwise it keeps the A1 behaviour,
+and `keep_unreadable` takes the same guard before it computes the `session.unclean` name. `set_aside`
+already moves nothing in a read-only session (another instance owns it) and now also nothing when there is
+no path, so a service or sandbox with no data home still writes nowhere. Tests first on the branch: the
+text-garbage case failed before the fix and now pins the kept copy, the second-load no-op and the following
+save writing a fresh session without touching the copy; the not-UTF-8 case is kept the same way;
+`a_loadable_or_empty_session_is_not_set_aside` pins the untouched cases. The whole session suite (unit and
+integration) stays green, and no test was edited to pass.
+Number: D146 is the highest across all refs, so this is D147. Date: 2026-12-12.
