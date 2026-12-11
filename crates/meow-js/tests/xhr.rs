@@ -126,7 +126,10 @@ fn a_get_fills_response_text_and_fires_onload() {
     );
     let request = seen.recv().unwrap();
     assert!(request.starts_with("GET /data.json "), "{request}");
-    assert!(request.to_ascii_lowercase().contains("x-test: 1"), "{request}");
+    assert!(
+        request.to_ascii_lowercase().contains("x-test: 1"),
+        "{request}"
+    );
 }
 
 #[test]
