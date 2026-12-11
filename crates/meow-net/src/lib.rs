@@ -738,6 +738,13 @@ fn send(
     let _inflight = inflight::InFlight::enter();
     let key = match (&shape.post, cache) {
         (None, Some(first_party)) => Some(cache::Key {
+            // P2-14: the top-level site that asked. A document's sub-resource belongs to the document's
+            // site, a navigation to its own, and an isolated request to none.
+            site: match route.jar {
+                Jar::TopLevel => site::site_of(url),
+                Jar::ForDocument(doc) => site::site_of(doc),
+                Jar::Isolated => String::new(),
+            },
             url: url.to_owned(),
             first_party,
         }),
@@ -856,9 +863,14 @@ fn send(
     if let Some(key) = &key
         && validators.is_some()
         && status == 304
-        && let Some(hit) = cache::revalidated(key, &cache_meta(resp.headers()))
     {
-        return cached_response(hit, url, limit);
+        if let Some(hit) = cache::revalidated(key, &cache_meta(resp.headers())) {
+            return cached_response(hit, url, limit);
+        }
+        // P2-13: the entry went (evicted, or replaced by a `no-store` answer) between the lookup and this
+        // 304, so there is no body to serve. Ask again; the lookup now misses, so the request is
+        // unconditional and cannot answer 304 again.
+        return send(agent, url, limit, shape, cache, accept, route);
     }
 
     let meta = key.as_ref().map(|_| cache_meta(resp.headers()));

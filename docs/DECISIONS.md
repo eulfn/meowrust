@@ -3006,3 +3006,22 @@ Date: 2026-12-11.
   `undefined` on any other tag. `document.scripts` is the document's `<script>` elements.
 - **Not verified.** The survey does not name which member each page read, so this is the likeliest cause, not a
   proven one: re-run the 25 pages after merging. shortcut: `document.scripts` is a snapshot array, not live.
+
+## D114: the HTTP cache is keyed by top-level site, and a 304 without its entry repeats the request (P2-13, P2-14)
+Why: P2-14 — the key was `(url, first_party)`, so every document's third-party requests shared one copy of a CDN
+resource, and site A could time it to learn that the user had visited site B. P2-13 — the entry can be evicted or
+dropped (a `no-store` answer to a concurrent load) between `lookup` and the response; `revalidated` then returned
+`None` and `send` fell through with status 304 and an empty body, which the document paths showed as an empty page.
+
+How: `cache::Key` gains `site`, the top-level site that asked: the document's site for a sub-resource
+(`Jar::ForDocument`), the URL's own site for a navigation (`Jar::TopLevel`), none for an isolated request. It is
+`site::site_of`, the same registrable-domain notion `same_site` uses. Same-site documents still share their copies, so
+the existing one-fetch-for-two-documents behaviour is unchanged. `invalidate` (after a POST) now drops every site's copy
+of the URL (`Cache::remove_url`). A 304 whose entry is gone makes `send` call itself again with the same arguments: the
+lookup now misses, so the second request carries no validators and cannot be a 304 for a body we hold.
+
+Tests: `tests/http_cache.rs` `a_third_party_resource_is_cached_per_top_level_site` and
+`a_304_whose_entry_is_gone_repeats_the_request_unconditionally` (a server that holds the conditional request while a
+second load drops the entry), and the `cache.rs` unit test for per-site keys and `remove_url`. Written before the fix
+and not run (no cargo on this machine).
+Date: 2026-12-11.
