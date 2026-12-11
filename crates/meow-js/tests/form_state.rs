@@ -22,8 +22,7 @@ fn text(doc: &BaseDocument, id: &str) -> String {
 
 #[test]
 fn a_script_reads_and_sets_checkboxes_radios_selects_and_disabled() {
-    let (doc, errs) = run(
-        r#"<form id=f>
+    let (doc, errs) = run(r#"<form id=f>
           <input type=checkbox id=c>
           <input type=radio name=r id=r1 checked>
           <input type=radio name=r id=r2>
@@ -50,8 +49,7 @@ fn a_script_reads_and_sets_checkboxes_radios_selects_and_disabled() {
           out.push($('t').getAttribute('disabled'));
           out.push($('r1').defaultChecked);
           $('out').textContent = out.join(',');
-        </script>"#,
-    );
+        </script>"#);
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(
         text(&doc, "out"),
