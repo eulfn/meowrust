@@ -137,13 +137,13 @@ fn run() -> ExitCode {
     // — so this launch starts clean and the next one is not held back either.
     if owner && session.after_crash() {
         eprintln!(
-            "meow-shell: the previous run crashed; not reopening its tabs (its crash report lists them)"
+            "meow-shell: the previous run crashed; not reopening its tabs (kept in session.unclean)"
         );
-        session.save(&[]);
+        session.set_aside();
     } else if owner && session.was_unclean() {
         // F1: a signal or an OOM kill leaves no report, only the marker the run never removed.
         eprintln!("meow-shell: the previous run did not exit cleanly; not reopening its tabs");
-        session.save(&[]);
+        session.set_aside();
     }
     // batch-6 T3: a launch with no target reopens the last run's tabs, but only once the window exists:
     // they wait here and are fetched one at a time off the UI thread. Until this, up to 16 sequential

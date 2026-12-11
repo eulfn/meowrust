@@ -113,6 +113,16 @@ impl Session {
             .collect()
     }
 
+    /// Skip this session without destroying it (A1): rename it to `session.unclean`, so the next
+    /// launch opens the start page and the crash loop is broken, but the tab list survives for the
+    /// user to recover. Replaces an older `session.unclean`. A missing session or a failed rename is
+    /// ignored.
+    pub fn set_aside(&self) {
+        if !self.readonly {
+            let _ = std::fs::rename(&self.path, self.path.with_extension("unclean"));
+        }
+    }
+
     fn running_path(&self) -> PathBuf {
         self.path.with_file_name(RUNNING_FILE)
     }
@@ -260,6 +270,21 @@ mod tests {
         drop(guard);
         let mut later = Session::for_data_home(&home);
         assert!(later.try_own().is_some(), "released when the owner ends");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn setting_a_session_aside_keeps_its_tabs_but_skips_the_restore() {
+        let home = home("aside");
+        let session = Session::for_data_home(&home);
+        let urls = vec!["https://one.example/".to_owned()];
+        session.save(&urls);
+        session.set_aside();
+        assert!(session.load().is_empty(), "nothing is restored");
+        let kept = std::fs::read_to_string(session.path().with_extension("unclean")).unwrap();
+        assert_eq!(kept, "https://one.example/\n");
+        session.set_aside(); // nothing to move: no panic, the backup stays
+        assert!(session.path().with_extension("unclean").exists());
         let _ = std::fs::remove_dir_all(&home);
     }
 
