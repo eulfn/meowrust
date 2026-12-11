@@ -26,10 +26,11 @@ const LOCK_FILE: &str = "lock";
 /// signal or the OOM killer, which write no crash report.
 const RUNNING_FILE: &str = "running";
 
-/// `$XDG_DATA_HOME/meowrust/session` (or the data home a test gives it).
+/// `$XDG_DATA_HOME/meowrust/session` (or the data home a test gives it). With no absolute home there
+/// is no path and the session is inert: it owns nothing, saves nothing, and reports no error (S1).
 #[derive(Clone)]
 pub struct Session {
-    path: PathBuf,
+    path: Option<PathBuf>,
     /// Set by [`try_own`](Self::try_own) when another instance owns the session: this one then neither
     /// saves nor marks, so it cannot overwrite the owner's tabs (F6).
     readonly: bool,
@@ -40,12 +41,18 @@ pub struct Session {
 
 impl Session {
     pub fn new() -> Self {
-        Self::for_data_home(crate::store::data_home())
+        Self::with_path(
+            crate::store::data_home().map(|home| home.join("meowrust").join(SESSION_FILE)),
+        )
     }
 
     pub fn for_data_home(home: impl AsRef<Path>) -> Self {
+        Self::with_path(Some(home.as_ref().join("meowrust").join(SESSION_FILE)))
+    }
+
+    fn with_path(path: Option<PathBuf>) -> Self {
         Self {
-            path: home.as_ref().join("meowrust").join(SESSION_FILE),
+            path,
             readonly: false,
             lock_error: None,
         }
@@ -57,8 +64,12 @@ impl Session {
     /// restore from it either (F6). The lock is held on a file apart from the session, which `save`
     /// replaces by rename.
     pub fn try_own(&mut self) -> Option<std::fs::File> {
-        let path = self.path.with_file_name(LOCK_FILE);
-        let file = match lock(&path) {
+        let Some(path) = &self.path else {
+            // No data home: nothing to own, and this is not a failure to report.
+            return None;
+        };
+        let lock_path = path.with_file_name(LOCK_FILE);
+        let file = match lock(&lock_path) {
             Ok(file) => file,
             Err(reason) => {
                 eprintln!("meow-shell: read-only session: {reason}");
@@ -75,9 +86,9 @@ impl Session {
         self.lock_error.as_deref()
     }
 
-    /// The saved path, for a test that checks what was written.
-    pub fn path(&self) -> &Path {
-        &self.path
+    /// The saved path, for a test that checks what was written; `None` when the session is inert.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// Write `urls` atomically: a temp file beside the target, renamed over it, so a crash while
@@ -88,11 +99,14 @@ impl Session {
         if self.readonly {
             return;
         }
+        let Some(path) = &self.path else {
+            return;
+        };
         if urls.is_empty() {
-            let _ = std::fs::remove_file(&self.path);
+            let _ = std::fs::remove_file(path);
             return;
         }
-        let Some(dir) = self.path.parent() else {
+        let Some(dir) = path.parent() else {
             return;
         };
         let mut text = String::new();
@@ -100,10 +114,10 @@ impl Session {
             text.push_str(url);
             text.push('\n');
         }
-        let tmp = self.path.with_extension("tmp");
+        let tmp = path.with_extension("tmp");
         let result = std::fs::create_dir_all(dir)
             .and_then(|()| std::fs::write(&tmp, text))
-            .and_then(|()| std::fs::rename(&tmp, &self.path));
+            .and_then(|()| std::fs::rename(&tmp, path));
         if let Err(error) = result {
             eprintln!("meow-shell: cannot save the session: {error}");
         }
@@ -113,7 +127,10 @@ impl Session {
     /// a bad file must never stop the window opening. Every line is re-checked as an `http`/`https`
     /// URL, so a hand-edited file cannot make the shell open a local path or an internal page.
     pub fn load(&self) -> Vec<String> {
-        let Ok(text) = std::fs::read_to_string(&self.path) else {
+        let Some(path) = &self.path else {
+            return vec![];
+        };
+        let Ok(text) = std::fs::read_to_string(path) else {
             return vec![];
         };
         text.lines()
@@ -128,20 +145,25 @@ impl Session {
     /// user to recover. Replaces an older `session.unclean`. A missing session or a failed rename is
     /// ignored.
     pub fn set_aside(&self) {
+        let Some(path) = &self.path else {
+            return;
+        };
         if !self.readonly {
-            let _ = std::fs::rename(&self.path, self.path.with_extension("unclean"));
+            let _ = std::fs::rename(path, path.with_extension("unclean"));
         }
     }
 
-    fn running_path(&self) -> PathBuf {
-        self.path.with_file_name(RUNNING_FILE)
+    fn running_path(&self) -> Option<PathBuf> {
+        self.path
+            .as_ref()
+            .map(|path| path.with_file_name(RUNNING_FILE))
     }
 
     /// Whether the last run never reached [`mark_clean`](Self::mark_clean). Call it before
     /// [`mark_running`](Self::mark_running). shortcut: two windows at once share the one marker, so the first
     /// to exit clears it and a kill of the other is missed; a pid per marker would fix that.
     pub fn was_unclean(&self) -> bool {
-        self.running_path().exists()
+        self.running_path().is_some_and(|path| path.exists())
     }
 
     /// Leave the marker: this run is in progress. A write failure is reported and ignored.
@@ -149,7 +171,9 @@ impl Session {
         if self.readonly {
             return;
         }
-        let path = self.running_path();
+        let Some(path) = self.running_path() else {
+            return;
+        };
         let result = path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
@@ -164,7 +188,9 @@ impl Session {
         if self.readonly {
             return;
         }
-        let _ = std::fs::remove_file(self.running_path());
+        if let Some(path) = self.running_path() {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     /// Whether the last run crashed, judged from what it left on disk (batch-6 T3): a crash report
@@ -181,7 +207,11 @@ impl Session {
     /// [`after_crash`](Self::after_crash) against a given report directory, so a test (and a caller
     /// that already resolved it) does not depend on the process environment.
     pub fn after_crash_in(&self, crashes: &Path) -> bool {
-        let Some(saved) = modified(&self.path) else {
+        let Some(path) = &self.path else {
+            // No session to reopen: whatever the reports say, nothing is held back.
+            return false;
+        };
+        let Some(saved) = modified(path) else {
             // No session on disk: a crash report has nothing to hold back.
             return false;
         };
@@ -260,7 +290,7 @@ mod tests {
         let session = Session::for_data_home(&home);
         std::fs::create_dir_all(home.join("meowrust")).unwrap();
         std::fs::write(
-            session.path(),
+            session.path().expect("a data home"),
             "file:///etc/passwd\nmeow://start\njavascript:alert(1)\nhttps://ok.example/\n",
         )
         .unwrap();
@@ -318,10 +348,22 @@ mod tests {
         session.save(&urls);
         session.set_aside();
         assert!(session.load().is_empty(), "nothing is restored");
-        let kept = std::fs::read_to_string(session.path().with_extension("unclean")).unwrap();
+        let kept = std::fs::read_to_string(
+            session
+                .path()
+                .expect("a data home")
+                .with_extension("unclean"),
+        )
+        .unwrap();
         assert_eq!(kept, "https://one.example/\n");
         session.set_aside(); // nothing to move: no panic, the backup stays
-        assert!(session.path().with_extension("unclean").exists());
+        assert!(
+            session
+                .path()
+                .expect("a data home")
+                .with_extension("unclean")
+                .exists()
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -352,9 +394,16 @@ mod tests {
         set_time(&report, base);
         assert!(!session.after_crash_in(&crashes));
 
-        std::fs::write(session.path(), "https://ok.example/\n").unwrap();
+        std::fs::write(
+            session.path().expect("a data home"),
+            "https://ok.example/\n",
+        )
+        .unwrap();
         // A report older than the save is some earlier run's crash, not this one's.
-        set_time(session.path(), base + std::time::Duration::from_secs(10));
+        set_time(
+            session.path().expect("a data home"),
+            base + std::time::Duration::from_secs(10),
+        );
         assert!(!session.after_crash_in(&crashes));
 
         // Newer than the save: the run that saved the session died after saving it.

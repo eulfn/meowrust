@@ -6,13 +6,16 @@
 //! one place the startup target and the restore now choose the view, and these tests hold it to the
 //! in-window rule: text stays text, an image stays an image.
 
+use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::thread;
 
 use meow_shell::nav::fetch_page;
 use meow_shell::session::Session;
+use meow_shell::store::Store;
 
 /// A data home of this test's own.
 fn home(tag: &str) -> PathBuf {
@@ -105,11 +108,11 @@ fn an_empty_or_missing_file_is_no_session() {
     assert!(session.load().is_empty());
     // Present but empty.
     std::fs::create_dir_all(home.join("meowrust")).unwrap();
-    std::fs::write(session.path(), b"").unwrap();
+    std::fs::write(session.path().expect("a data home"), b"").unwrap();
     assert!(session.load().is_empty());
     // Saving nothing removes the file, so a launch with no tabs opens the start page.
     session.save(&[]);
-    assert!(!session.path().exists());
+    assert!(!session.path().expect("a data home").exists());
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -120,13 +123,13 @@ fn a_corrupt_file_is_no_session() {
     std::fs::create_dir_all(home.join("meowrust")).unwrap();
 
     // Not text at all: unreadable, so there is nothing to reopen.
-    std::fs::write(session.path(), b"\xff\xfe\x00garbage").unwrap();
+    std::fs::write(session.path().expect("a data home"), b"\xff\xfe\x00garbage").unwrap();
     assert!(session.load().is_empty());
 
     // Text, but not a session: every line that is not an http(s) URL is dropped, and a NUL or a
     // local path is never handed to the window.
     std::fs::write(
-        session.path(),
+        session.path().expect("a data home"),
         "not a url\nfile:///etc/passwd\nmeow://start\njavascript:alert(1)\nhttps://ok.example/\n\x00\n",
     )
     .unwrap();
@@ -231,4 +234,180 @@ fn a_lock_another_instance_holds_is_not_an_error() {
     assert!(second.try_own().is_none());
     assert!(second.lock_error().is_none());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Serialises the tests that change the process environment: they are the only readers of these two
+/// variables in this binary, and `set_var` is `unsafe` in edition 2024 for exactly this reason.
+static ENV: Mutex<()> = Mutex::new(());
+
+/// Run `body` in `cwd` with `XDG_DATA_HOME` and `HOME` set to the given values (or removed when
+/// `None`), then put the working directory and both variables back. A panicking body fails the test
+/// anyway; the restore keeps the other tests unaffected until then.
+fn with_environment(
+    cwd: &Path,
+    xdg: Option<&OsStr>,
+    home_value: Option<&OsStr>,
+    body: impl FnOnce(),
+) {
+    let previous_cwd = std::env::current_dir().expect("a working directory");
+    let previous_xdg = std::env::var_os("XDG_DATA_HOME");
+    let previous_home = std::env::var_os("HOME");
+    std::fs::create_dir_all(cwd).unwrap();
+    std::env::set_current_dir(cwd).unwrap();
+    // SAFETY: setting the environment is `unsafe` in edition 2024 because a concurrent reader is a data
+    // race. The tests that read `XDG_DATA_HOME`/`HOME` in this binary take [`ENV`], and no other test
+    // here resolves them; the same reasoning as `main.rs`'s `remove_var`.
+    unsafe {
+        match xdg {
+            Some(value) => std::env::set_var("XDG_DATA_HOME", value),
+            None => std::env::remove_var("XDG_DATA_HOME"),
+        }
+        match home_value {
+            Some(value) => std::env::set_var("HOME", value),
+            None => std::env::remove_var("HOME"),
+        }
+    }
+    body();
+    let _ = std::env::set_current_dir(previous_cwd);
+    unsafe {
+        match previous_xdg {
+            Some(value) => std::env::set_var("XDG_DATA_HOME", value),
+            None => std::env::remove_var("XDG_DATA_HOME"),
+        }
+        match previous_home {
+            Some(value) => std::env::set_var("HOME", value),
+            None => std::env::remove_var("HOME"),
+        }
+    }
+}
+
+/// The names directly under `dir`, sorted, so a test can say what appeared there.
+fn entries(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// With no absolute home there is nowhere to persist the profile: the session and the store become
+/// inert, and nothing appears under the directory the browser was started in (the old `.` fallback
+/// wrote `./meowrust` here).
+#[test]
+fn with_no_home_nothing_is_written_under_the_working_directory() {
+    let _serial = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cwd = home("no-home-cwd");
+    with_environment(&cwd, None, None, || {
+        let mut session = Session::new();
+        assert!(
+            session.try_own().is_none(),
+            "with no data home there is no session to own"
+        );
+        assert!(
+            session.lock_error().is_none(),
+            "an absent data home is not an error to report"
+        );
+        session.save(&["https://a.example/".to_owned()]);
+        assert!(
+            session.load().is_empty(),
+            "a disabled session saves nothing"
+        );
+
+        let store = Store::new();
+        store.record_visit("https://a.example/", "a");
+        store.bookmark("https://a.example/", "a");
+        assert!(store.history().is_empty());
+        assert!(store.bookmarks().is_empty());
+
+        assert_eq!(
+            entries(Path::new(".")),
+            Vec::<String>::new(),
+            "nothing lands in the working directory"
+        );
+    });
+    let _ = std::fs::remove_dir_all(&cwd);
+}
+
+/// A relative `XDG_DATA_HOME` is ignored as the XDG spec says: with no `HOME` either, there is no data
+/// home, so the same inert profile and the same clean working directory.
+#[test]
+fn a_relative_xdg_data_home_is_ignored() {
+    let _serial = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cwd = home("relative-xdg");
+    with_environment(&cwd, Some(OsStr::new("relative/data")), None, || {
+        let mut session = Session::new();
+        assert!(session.try_own().is_none());
+        assert!(session.lock_error().is_none());
+        session.save(&["https://a.example/".to_owned()]);
+        assert!(session.load().is_empty());
+
+        let store = Store::new();
+        store.record_visit("https://a.example/", "a");
+        store.bookmark("https://a.example/", "a");
+        assert!(store.history().is_empty());
+        assert!(store.bookmarks().is_empty());
+        assert_eq!(
+            entries(Path::new(".")),
+            Vec::<String>::new(),
+            "a relative XDG_DATA_HOME must not move the profile into the working directory"
+        );
+    });
+    let _ = std::fs::remove_dir_all(&cwd);
+}
+
+/// A relative `HOME` counts as unset, for the same reason.
+#[test]
+fn a_relative_home_counts_as_unset() {
+    let _serial = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cwd = home("relative-home");
+    with_environment(&cwd, None, Some(OsStr::new("relative-home")), || {
+        let mut session = Session::new();
+        assert!(session.try_own().is_none());
+        assert!(session.lock_error().is_none());
+        session.save(&["https://a.example/".to_owned()]);
+        assert!(session.load().is_empty());
+
+        let store = Store::new();
+        store.record_visit("https://a.example/", "a");
+        store.bookmark("https://a.example/", "a");
+        assert!(store.history().is_empty());
+        assert!(store.bookmarks().is_empty());
+        assert_eq!(
+            entries(Path::new(".")),
+            Vec::<String>::new(),
+            "a relative HOME must not move the profile into the working directory"
+        );
+    });
+    let _ = std::fs::remove_dir_all(&cwd);
+}
+
+/// An absolute `HOME` is still the data home: the session, history and bookmarks land under
+/// `~/.local/share/meowrust` exactly as before.
+#[test]
+fn an_absolute_home_still_gets_the_history_bookmarks_and_session() {
+    let _serial = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root = home("absolute-home");
+    let cwd = root.join("cwd");
+    with_environment(&cwd, None, Some(root.as_os_str()), || {
+        let session = Session::new();
+        session.save(&["https://a.example/".to_owned()]);
+        let data = root.join(".local/share/meowrust");
+        assert_eq!(
+            std::fs::read_to_string(data.join("session")).unwrap(),
+            "https://a.example/\n"
+        );
+
+        let store = Store::new();
+        store.record_visit("https://a.example/", "a");
+        store.bookmark("https://a.example/", "b");
+        assert!(data.join("history.tsv").is_file());
+        assert!(data.join("bookmarks.tsv").is_file());
+        assert_eq!(
+            entries(&cwd),
+            Vec::<String>::new(),
+            "the working directory stays empty when there is a real data home"
+        );
+    });
+    let _ = std::fs::remove_dir_all(&root);
 }
