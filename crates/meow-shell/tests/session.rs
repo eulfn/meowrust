@@ -215,7 +215,10 @@ fn a_lock_that_cannot_be_taken_says_why_and_the_session_is_read_only() {
     let reason = session.lock_error().expect("a failure has a reason");
     assert!(reason.contains("cannot create"), "{reason}");
     session.save(&["http://example.com/".to_owned()]);
-    assert!(session.load().is_empty(), "a read-only session saves nothing");
+    assert!(
+        session.load().is_empty(),
+        "a read-only session saves nothing"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
