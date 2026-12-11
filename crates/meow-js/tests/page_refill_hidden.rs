@@ -1,5 +1,6 @@
-//! FR4 / D117: the idle refill is a tenth as fast while the tab is hidden (D129). Measurement is
-//! through the public `Js` API, the same way `page_refill.rs` measures the visible rate.
+//! FR4 / D129: a hidden tab earns no idle refill at all, so a background page only runs what wakes it and a
+//! `setInterval` stops until the tab is shown. Measurement is through the public `Js` API, the same way
+//! `page_refill.rs` measures the visible rate.
 
 use std::time::{Duration, Instant};
 
@@ -27,26 +28,28 @@ fn spent_page() -> Js {
 }
 
 fn idle_then_spin(js: &Js) -> Duration {
-    std::thread::sleep(Duration::from_secs(4));
+    std::thread::sleep(Duration::from_secs(8));
     let started = Instant::now();
     assert!(js.eval("spin", "while(true){}").is_err());
     started.elapsed()
 }
 
 #[test]
-fn the_idle_refill_is_a_tenth_while_hidden_and_full_again_when_visible() {
+fn the_idle_refill_stops_while_hidden_and_comes_back_when_visible() {
     let js = spent_page();
     let visible = idle_then_spin(&js);
     assert!(
         visible > Duration::from_millis(500),
-        "visible: 4 idle seconds should earn about a second, got {visible:?}"
+        "visible: 8 idle seconds should earn about two seconds, got {visible:?}"
     );
 
+    // D129/FR4: eight hidden seconds at the old tenth-rate earned about 200 ms; now they earn nothing, so the
+    // spin is cut at once.
     js.set_visible(false);
     let hidden = idle_then_spin(&js);
     assert!(
-        hidden < Duration::from_millis(400),
-        "hidden: 4 idle seconds should earn about a tenth of a second, got {hidden:?}"
+        hidden < Duration::from_millis(100),
+        "hidden: 8 idle seconds earned {hidden:?} of JS, so the hidden refill is not zero"
     );
 
     js.set_visible(true);
