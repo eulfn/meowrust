@@ -2,7 +2,7 @@
 //! parse can really make. `<table><td>` is 2 tags but 4 levels (the parser adds tbody and tr), so 1.5
 //! levels per tag let one `innerHTML` pass the cap. Iterative walks, so these tests cannot overflow.
 
-use blitz_dom::{BaseDocument, DocumentConfig};
+use blitz_dom::{BaseDocument, DocumentConfig, LocalName, NodeId};
 use blitz_html::HtmlDocument;
 
 fn run(html: &str) -> (BaseDocument, Vec<String>) {
@@ -60,4 +60,51 @@ fn a_fragment_right_under_the_cap_still_inserts() {
     let depth = deepest(&doc);
     assert!(depth > 8100, "the fragment was not inserted: {depth}");
     assert!(depth <= meow_js::MAX_TREE_DEPTH, "{depth}");
+}
+
+/// The node an attribute names, so a test can look at what the guard left behind.
+fn tagged(doc: &BaseDocument, attr: &str, value: &str) -> Option<NodeId> {
+    let mut stack = vec![doc.root_node().id];
+    while let Some(id) = stack.pop() {
+        if let Some(node) = doc.get_node(id) {
+            if node.attr(LocalName::from(attr)) == Some(value) {
+                return Some(id);
+            }
+            stack.extend(node.children.iter().copied());
+        }
+    }
+    None
+}
+
+#[test]
+fn a_parse_that_builds_past_the_measured_limit_is_removed_and_refused() {
+    // P2-1 residue: the precheck is an estimate, so setHtml also measures the tree the parse really
+    // built and refuses that. No markup found passes the two-levels-a-tag precheck and builds deeper
+    // (probed: `<table><td>` pairs build four levels between them, formatting reconstruction about one
+    // a tag), so the guard is proved by lowering its ceiling through the test seam; the precheck still
+    // uses MAX_TREE_DEPTH and lets this tiny string through. The div sits at level 4, and
+    // `<table><td>` builds four levels under it.
+    let (doc, errs) = meow_js::with_measured_depth_limit(4, || {
+        run("<body><script>\
+            var d = document.createElement('div');\
+            d.setAttribute('data-probe', 'div');\
+            document.body.appendChild(d);\
+            d.innerHTML = '<table><td>x';\
+            </script>")
+    });
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(errs[0].contains("nest too deeply"), "{errs:?}");
+    let probe = tagged(&doc, "data-probe", "div").expect("the probe div");
+    let children = doc.get_node(probe).expect("the probe div").children.clone();
+    assert!(
+        children.is_empty(),
+        "the inserted children were removed: {children:?}"
+    );
+    // The guard removed the div's four-level parse (the deepest node left is the script's own text at
+    // 5, the document being 1); without it the tree would be 8 deep.
+    assert!(
+        deepest(&doc) < 8,
+        "the parse's levels are still there: {}",
+        deepest(&doc)
+    );
 }
