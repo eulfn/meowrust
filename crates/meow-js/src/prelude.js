@@ -1387,6 +1387,13 @@
     if (parts[8] !== now[8] || parts[1] !== now[1]) {
       throw securityError("a history entry must keep the document's origin");
     }
+    // A `file:` or `data:` document's origin serialises as "null" for every URL, so the origin check
+    // above lets it push a different path. The HTML spec refuses anything but a change of query or
+    // fragment for a document whose scheme is not http(s) (69af6e6 review, after-promotion 1). Its own
+    // path is `url_parts[5]`; the pushed URL is `parts[0]`, so a refusal changes nothing.
+    if (parts[1] !== "http:" && parts[1] !== "https:" && parts[5] !== now[5]) {
+      throw securityError("a non-http(s) document can only change its query or fragment");
+    }
     return parts[0];
   };
   const history = {

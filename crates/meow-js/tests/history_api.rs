@@ -22,10 +22,15 @@ const URL: &str = "http://127.0.0.1:9/dir/page.html";
 
 /// The page's `#o` text once its scripts ran, and every navigation they asked the shell for.
 fn run(script: &str) -> (String, Vec<String>, Option<Js>) {
+    run_at(URL, script)
+}
+
+/// The same, at `url`: a `file:` or `data:` document has no host, and its own rules depend on that.
+fn run_at(url: &str, script: &str) -> (String, Vec<String>, Option<Js>) {
     let mut doc: BaseDocument = HtmlDocument::from_html(
         &format!("<p id=o></p><script>var log = [];\n{script}\nout();</script>"),
         DocumentConfig {
-            base_url: Some(URL.to_owned()),
+            base_url: Some(url.to_owned()),
             html_parser_provider: Some(Arc::new(blitz_html::HtmlProvider)),
             ..DocumentConfig::default()
         },
@@ -33,7 +38,7 @@ fn run(script: &str) -> (String, Vec<String>, Option<Js>) {
     .into_inner();
     let recorded = Arc::new(Recorded::default());
     doc.set_navigation_provider(recorded.clone());
-    let (js, errors) = start(&mut doc, Some(URL));
+    let (js, errors) = start(&mut doc, Some(url));
     assert!(errors.is_empty(), "{errors:?}");
     let node = doc.get_element_by_id("o").expect("#o");
     let text = doc.get_node(node).unwrap().text_content();
@@ -95,5 +100,48 @@ fn back_fires_popstate_with_the_earlier_state_and_stays_in_the_document() {
     ));
     // Back from the first entry, and a `go` past the end, do nothing; the one real step fires once.
     assert_eq!(text, "first-entry,pop:{\"p\":1}:/one:3");
+    assert!(navigations.is_empty(), "{navigations:?}");
+}
+
+/// The 69af6e6 review's after-promotion 1: a `file:` or `data:` document's origin serialises as `"null"`
+/// for every URL, so the origin check alone let it `pushState` a whole new path. The HTML spec refuses
+/// anything but a change of query or fragment for a document whose scheme is not http(s).
+#[test]
+fn a_non_http_document_can_only_change_its_query_or_fragment() {
+    let page = "file:///tmp/page.html";
+    let (text, navigations, _js) = run_at(
+        page,
+        &format!(
+            "{OUT}\
+        log.push(location.href);\
+        history.pushState(null, '', '?q=1#h');\
+        log.push(location.href);\
+        try {{ history.pushState(null, '', 'file:///tmp/other.html'); log.push('pushed'); }}\
+        catch (e) {{ log.push(e.name); }}\
+        try {{ history.replaceState(null, '', 'file:///tmp/other.html'); log.push('replaced'); }}\
+        catch (e) {{ log.push(e.name); }}\
+        log.push(history.length, location.href);"
+        ),
+    );
+    assert_eq!(
+        text,
+        format!("{page},{page}?q=1#h,SecurityError,SecurityError,2,{page}?q=1#h"),
+        "a file: page may change its query or fragment and nothing else"
+    );
+    assert!(navigations.is_empty(), "{navigations:?}");
+
+    // A `data:` document is the same case: another `data:` URL is a different path to the same opaque
+    // origin, which used to be allowed.
+    let data = "data:text/html,<p>x</p>";
+    let (text, navigations, _js) = run_at(
+        data,
+        &format!(
+            "{OUT}\
+        try {{ history.pushState(null, '', 'data:text/html,<p>y</p>'); log.push('pushed'); }}\
+        catch (e) {{ log.push(e.name); }}\
+        log.push(history.length);"
+        ),
+    );
+    assert_eq!(text, "SecurityError,1");
     assert!(navigations.is_empty(), "{navigations:?}");
 }
