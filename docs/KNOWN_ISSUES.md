@@ -170,7 +170,11 @@
   repeating timer is clamped to >= 4 ms and runs once per tick; a tick runs at most 100 callbacks; `requestAnimationFrame`
   is a 16 ms timer, not vsync. Only the active tab's timers run (a background tab's pause). `location.href = x`
   navigates through the same queue as a link, but not before the first paint (the provider is installed after
-  `build_page`); there is no `history`, `location.reload`, or `window.open`. Scripts added by script are not run.
+  `build_page`); `location.replace` and `location.reload` navigate (D109); `history` keeps this document's
+  `pushState`/`replaceState` entries in the page with no navigation (a cross-origin URL is a `SecurityError`), and
+  `back`/`forward`/`go` fire `popstate` within them but never leave the document; only `location` sees a pushed URL
+  (`document.URL`, relative fetches and links keep the loaded address) and `go(0)` does nothing
+  (`meow-js/tests/history_api.rs`); there is no `window.open`. Scripts added by script are not run.
   `document.title = x` is ignored when the page has no `<title>`. A page with scripts costs one throwaway
   `BaseDocument::new` (system font scan) per load. A script, handler or timer callback that never returns is cut at
   2 s each, but the UI thread is blocked until then (everything runs synchronously on the event loop).
