@@ -254,12 +254,10 @@
       for (const k of this._nodes(items)) this.insertBefore(k, ref);
     }
     append(...items) { for (const k of this._nodes(items)) this.appendChild(k); }
-    // shortcut: asks the parent's descendant query and looks for this node, so it is O(page) per call and
-    // false for an element that is not in a tree; a native selector match would fix both.
-    matches(s) {
-      const p = this.parentNode;
-      return p ? p.querySelectorAll(s).includes(this) : false;
-    }
+    // shortcut: runs the document-wide query (so an ancestor in the selector is matched, which a query scoped
+    // to the parent might not) and looks for this node: O(page) per call, and false for an element that is not
+    // in the document. A native selector match would fix both.
+    matches(s) { return document.querySelectorAll(s).includes(this); }
     closest(s) {
       for (let e = this; e && e.nodeType === 1; e = e.parentElement) if (e.matches(s)) return e;
       return null;
