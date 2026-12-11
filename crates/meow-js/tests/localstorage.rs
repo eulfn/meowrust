@@ -216,7 +216,11 @@ fn each_file_page_is_its_own_origin() {
         </script>"#,
     );
     assert!(errs.is_empty(), "{errs:?}");
-    assert_eq!(text(&doc, "o"), "null", "another file does not see page a's items");
+    assert_eq!(
+        text(&doc, "o"),
+        "null",
+        "another file does not see page a's items"
+    );
 
     // The same file again, with a query and a fragment, is still page a.
     let (doc, errs) = run(
@@ -228,5 +232,9 @@ fn each_file_page_is_its_own_origin() {
     );
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(text(&doc, "o"), "from-a");
-    assert_eq!(files(&dir).len(), 1, "page a's file, and nothing from the other page");
+    assert_eq!(
+        files(&dir).len(),
+        1,
+        "page a's file, and nothing from the other page"
+    );
 }

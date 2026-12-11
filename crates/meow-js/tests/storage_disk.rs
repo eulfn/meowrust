@@ -176,7 +176,10 @@ fn an_origin_with_a_very_long_name_is_hashed_and_still_stored() {
     assert!(errs.is_empty(), "{errs:?}");
     let names = names(&dir);
     assert_eq!(names.len(), 2, "one file each: {names:?}");
-    assert!(names.iter().all(|n| n.len() <= 200 && n.contains('~')), "{names:?}");
+    assert!(
+        names.iter().all(|n| n.len() <= 200 && n.contains('~')),
+        "{names:?}"
+    );
 
     let (doc, errs) = run(
         &format!("https://{host_a}/"),
