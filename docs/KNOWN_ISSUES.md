@@ -150,8 +150,8 @@
   no file part (multipart carries text fields only). The data set itself is the shell's (D70), so `<select>`, `<textarea>`,
   hidden inputs, a control that names the form with `form=` and the clicked submit control are sent, and a click on a
   `<label>` submits the form of the control the label stands for (D82); still missing are `<input type=image>`'s `.x`/`.y`,
-  a submit control's default label as its value, a control inside a disabled `<fieldset>`, `<object>`, and CRLF
-  normalization of POST bodies. blitz-dom tracks no `<select>` selectedness, so the `selected` attribute is what the shell
+  a submit control's default label as its value, and `<object>`. A control inside a disabled `<fieldset>`
+  (outside its first legend) is not sent, and POST bodies (urlencoded and multipart) normalise line breaks to CRLF. blitz-dom tracks no `<select>` selectedness, so the `selected` attribute is what the shell
   reads.
   Tabs: no visible tab strip (title only), background tabs load on the UI thread, and a closed tab's document
   is simply dropped. The Ctrl/middle-click and tab swap paths run only in a real window and are not covered headless.
