@@ -240,27 +240,33 @@ fn a_lock_another_instance_holds_is_not_an_error() {
 /// variables in this binary, and `set_var` is `unsafe` in edition 2024 for exactly this reason.
 static ENV: Mutex<()> = Mutex::new(());
 
-/// Run `body` in `cwd` with `XDG_DATA_HOME` and `HOME` set to the given values (or removed when
-/// `None`), then put the working directory and both variables back. A panicking body fails the test
-/// anyway; the restore keeps the other tests unaffected until then.
+/// Run `body` in `cwd` with `XDG_DATA_HOME`, `XDG_STATE_HOME` and `HOME` set to the given values (or
+/// removed when `None`), then put the working directory and all three variables back. A panicking body
+/// fails the test anyway; the restore keeps the other tests unaffected until then.
 fn with_environment(
     cwd: &Path,
     xdg: Option<&OsStr>,
+    state: Option<&OsStr>,
     home_value: Option<&OsStr>,
     body: impl FnOnce(),
 ) {
     let previous_cwd = std::env::current_dir().expect("a working directory");
     let previous_xdg = std::env::var_os("XDG_DATA_HOME");
+    let previous_state = std::env::var_os("XDG_STATE_HOME");
     let previous_home = std::env::var_os("HOME");
     std::fs::create_dir_all(cwd).unwrap();
     std::env::set_current_dir(cwd).unwrap();
     // SAFETY: setting the environment is `unsafe` in edition 2024 because a concurrent reader is a data
-    // race. The tests that read `XDG_DATA_HOME`/`HOME` in this binary take [`ENV`], and no other test
-    // here resolves them; the same reasoning as `main.rs`'s `remove_var`.
+    // race. The tests that read `XDG_DATA_HOME`/`XDG_STATE_HOME`/`HOME` in this binary take [`ENV`], and
+    // no other test here resolves them; the same reasoning as `main.rs`'s `remove_var`.
     unsafe {
         match xdg {
             Some(value) => std::env::set_var("XDG_DATA_HOME", value),
             None => std::env::remove_var("XDG_DATA_HOME"),
+        }
+        match state {
+            Some(value) => std::env::set_var("XDG_STATE_HOME", value),
+            None => std::env::remove_var("XDG_STATE_HOME"),
         }
         match home_value {
             Some(value) => std::env::set_var("HOME", value),
@@ -273,6 +279,10 @@ fn with_environment(
         match previous_xdg {
             Some(value) => std::env::set_var("XDG_DATA_HOME", value),
             None => std::env::remove_var("XDG_DATA_HOME"),
+        }
+        match previous_state {
+            Some(value) => std::env::set_var("XDG_STATE_HOME", value),
+            None => std::env::remove_var("XDG_STATE_HOME"),
         }
         match previous_home {
             Some(value) => std::env::set_var("HOME", value),
@@ -298,7 +308,7 @@ fn entries(dir: &Path) -> Vec<String> {
 fn with_no_home_nothing_is_written_under_the_working_directory() {
     let _serial = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let cwd = home("no-home-cwd");
-    with_environment(&cwd, None, None, || {
+    with_environment(&cwd, None, None, None, || {
         let mut session = Session::new();
         assert!(
             session.try_own().is_none(),
@@ -335,7 +345,7 @@ fn with_no_home_nothing_is_written_under_the_working_directory() {
 fn a_relative_xdg_data_home_is_ignored() {
     let _serial = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let cwd = home("relative-xdg");
-    with_environment(&cwd, Some(OsStr::new("relative/data")), None, || {
+    with_environment(&cwd, Some(OsStr::new("relative/data")), None, None, || {
         let mut session = Session::new();
         assert!(session.try_own().is_none());
         assert!(session.lock_error().is_none());
@@ -361,7 +371,7 @@ fn a_relative_xdg_data_home_is_ignored() {
 fn a_relative_home_counts_as_unset() {
     let _serial = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let cwd = home("relative-home");
-    with_environment(&cwd, None, Some(OsStr::new("relative-home")), || {
+    with_environment(&cwd, None, None, Some(OsStr::new("relative-home")), || {
         let mut session = Session::new();
         assert!(session.try_own().is_none());
         assert!(session.lock_error().is_none());
@@ -389,7 +399,7 @@ fn an_absolute_home_still_gets_the_history_bookmarks_and_session() {
     let _serial = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let root = home("absolute-home");
     let cwd = root.join("cwd");
-    with_environment(&cwd, None, Some(root.as_os_str()), || {
+    with_environment(&cwd, None, None, Some(root.as_os_str()), || {
         let session = Session::new();
         session.save(&["https://a.example/".to_owned()]);
         let data = root.join(".local/share/meowrust");
@@ -497,4 +507,126 @@ fn a_restored_tab_refused_at_the_cap_keeps_its_url_for_the_next_save() {
     }
     assert!(queue.is_empty());
     assert!(fresh.restore_urls().ends_with(&[one, two]));
+}
+
+/// S1's rule for every writer of profile data (5778ae3 follow-up): with no absolute `HOME` and no
+/// absolute `XDG_DATA_HOME`/`XDG_STATE_HOME` there is no crash directory, no screenshot directory and
+/// no storage directory, so a panic report, a screenshot path and a `localStorage` write all leave the
+/// working directory — and every other directory they could fall back to — untouched.
+fn assert_the_profile_stays_out_of(cwd: &Path) {
+    let (crashes, pictures, data) = (
+        meow_shell::crash::crashes_dir(),
+        meow_shell::screenshot::pictures_dir(),
+        meow_shell::store::data_home(),
+    );
+    let report = meow_shell::crash::record("a test panic", None);
+    // The shell points `localStorage` at the profile's storage directory on the window thread at
+    // startup; with no absolute data home that is `None`, which must leave storage a no-op.
+    meow_shell::store::use_profile_storage();
+    let _doc = meow_shell::build_document(
+        "<script>localStorage.setItem('k','v')</script>",
+        "https://a.test/",
+        None,
+    );
+    let landed = entries(cwd);
+    eprintln!(
+        "crashes={crashes:?} pictures={pictures:?} data={data:?} report={report:?} cwd={landed:?}"
+    );
+    assert_eq!(crashes, None, "a crash directory without an absolute home");
+    assert_eq!(
+        pictures, None,
+        "a screenshot directory without an absolute home"
+    );
+    assert_eq!(data, None, "a data home without an absolute home");
+    assert_eq!(report, None, "a report written with nowhere to put it");
+    assert_eq!(
+        landed,
+        Vec::<String>::new(),
+        "the working directory stays empty"
+    );
+}
+
+/// A relative `HOME` counts as unset for the crash report, the screenshot and storage alike (5778ae3
+/// follow-up): the crash report used to take it, and the screenshot took any `HOME` at all.
+#[test]
+fn a_relative_home_leaves_the_crash_report_screenshot_and_storage_in_no_directory() {
+    let _serial = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root = home("profile-dirs-relative-home");
+    let cwd = root.join("cwd");
+    with_environment(&cwd, None, None, Some(OsStr::new("relative-home")), || {
+        assert_the_profile_stays_out_of(&cwd);
+    });
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A relative `XDG_DATA_HOME` is ignored for storage too: meow-js used to take a non-empty one and put
+/// the origin files under the working directory.
+#[test]
+fn a_relative_xdg_data_home_leaves_storage_in_no_directory() {
+    let _serial = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root = home("profile-dirs-relative-xdg");
+    let cwd = root.join("cwd");
+    with_environment(&cwd, Some(OsStr::new("relative/data")), None, None, || {
+        assert_the_profile_stays_out_of(&cwd);
+    });
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// An empty `HOME` is no home: `PathBuf::from("").join("Pictures")` is the relative `Pictures`, which
+/// is the working directory.
+#[test]
+fn an_empty_home_is_no_home() {
+    let _serial = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root = home("profile-dirs-empty-home");
+    let cwd = root.join("cwd");
+    with_environment(&cwd, None, None, Some(OsStr::new("")), || {
+        assert_the_profile_stays_out_of(&cwd);
+    });
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The regression the rule must not cost: an absolute `HOME` still lands each writer where it lands
+/// today — reports and pictures under `HOME`, storage under `~/.local/share/meowrust/storage`.
+#[test]
+fn an_absolute_home_still_lands_the_crash_report_screenshot_and_storage_where_they_do_today() {
+    let _serial = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root = home("profile-dirs-absolute");
+    let data = root.join("home");
+    let cwd = root.join("cwd");
+    with_environment(&cwd, None, None, Some(data.as_os_str()), || {
+        let share = data.join(".local/share");
+        let state = data.join(".local/state");
+        assert_eq!(meow_shell::store::data_home(), Some(share.clone()));
+        assert_eq!(
+            meow_shell::crash::crashes_dir(),
+            Some(state.join("meowrust/crashes"))
+        );
+        assert_eq!(
+            meow_shell::screenshot::pictures_dir(),
+            Some(data.join("Pictures"))
+        );
+        let report =
+            meow_shell::crash::record("a test panic", None).expect("a report under the state home");
+        assert!(
+            report.starts_with(state.join("meowrust/crashes")),
+            "{report:?}"
+        );
+        meow_shell::store::use_profile_storage();
+        let _doc = meow_shell::build_document(
+            "<script>localStorage.setItem('k','v')</script>",
+            "https://a.test/",
+            None,
+        );
+        assert_eq!(
+            entries(&share.join("meowrust/storage")).len(),
+            1,
+            "one origin's storage file, in the data home"
+        );
+        assert_eq!(
+            entries(&cwd),
+            Vec::<String>::new(),
+            "the working directory stays empty"
+        );
+    });
+    let _ = std::fs::remove_dir_all(&root);
 }

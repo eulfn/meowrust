@@ -45,17 +45,37 @@ pub fn data_home() -> Option<PathBuf> {
     data_home_from(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
 }
 
+/// An absolute directory named by `var`, else an absolute `HOME` joined with `suffix`, else `None`
+/// (S1). A relative or empty value never names a directory, so nothing lands in the working directory.
+/// Every writer of profile data goes through this: history, bookmarks, the session, crash reports,
+/// screenshots and `localStorage`.
+pub fn dir_from(var: Option<OsString>, home: Option<OsString>, suffix: &str) -> Option<PathBuf> {
+    let absolute = |v: OsString| Some(PathBuf::from(v)).filter(|p| p.is_absolute());
+    match var.and_then(absolute) {
+        Some(dir) => Some(dir),
+        None => home.and_then(absolute).map(|home| home.join(suffix)),
+    }
+}
+
+/// [`dir_from`] on the process environment: the absolute directory `var` names, else an absolute
+/// `HOME` joined with `suffix`.
+pub fn dir_from_env(var: &str, suffix: &str) -> Option<PathBuf> {
+    dir_from(std::env::var_os(var), std::env::var_os("HOME"), suffix)
+}
+
+/// Point `localStorage` at this profile's storage directory (S1): the data home's `meowrust/storage`,
+/// or `None` when there is no absolute data home, which makes storage a no-op instead of a write under
+/// the working directory. Called on the window thread at startup, before any document is built — a
+/// page's scripts write `localStorage` while it is parsed.
+pub fn use_profile_storage() {
+    meow_js::set_storage_dir(data_home().map(|home| home.join("meowrust/storage")));
+}
+
 /// The data home from the values of `XDG_DATA_HOME` and `HOME`, so the rule is testable without the
 /// process environment. An absolute `XDG_DATA_HOME` wins; else an absolute `HOME`'s `~/.local/share`;
 /// else `None`. A relative `HOME` counts as unset.
 fn data_home_from(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
-    let absolute = |v: OsString| Some(PathBuf::from(v)).filter(|p| p.is_absolute());
-    match xdg.and_then(absolute) {
-        Some(dir) => Some(dir),
-        None => home
-            .and_then(absolute)
-            .map(|home| home.join(".local/share")),
-    }
+    dir_from(xdg, home, ".local/share")
 }
 
 /// One TSV record: who (URL), what (title) and when (Unix seconds).
@@ -498,6 +518,30 @@ mod tests {
         assert_eq!(data_home_from(None, os("home")), None);
         assert_eq!(data_home_from(os("relative"), os("home")), None);
         assert_eq!(data_home_from(None, None), None);
+    }
+
+    /// The same rule serves every other writer of profile data — a screenshot's `Pictures`, a report's
+    /// `.local/state`: the variable if it names an absolute directory, else an absolute `HOME` with the
+    /// suffix, else nothing.
+    #[test]
+    fn the_shared_rule_takes_an_absolute_variable_else_an_absolute_home() {
+        assert_eq!(
+            dir_from(os("/state"), os("/home/u"), ".local/state"),
+            Some(PathBuf::from("/state"))
+        );
+        assert_eq!(
+            dir_from(None, os("/home/u"), "Pictures"),
+            Some(PathBuf::from("/home/u/Pictures"))
+        );
+        // A relative variable is ignored in favour of the absolute HOME, and a relative or empty HOME
+        // is no HOME.
+        assert_eq!(
+            dir_from(os("state"), os("/home/u"), ".local/state"),
+            Some(PathBuf::from("/home/u/.local/state"))
+        );
+        assert_eq!(dir_from(None, os("home"), "Pictures"), None);
+        assert_eq!(dir_from(None, os(""), "Pictures"), None);
+        assert_eq!(dir_from(None, None, "Pictures"), None);
     }
 
     /// No data home means no files: every write is skipped and every read is empty, so the profile is

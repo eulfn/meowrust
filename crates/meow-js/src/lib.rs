@@ -91,25 +91,17 @@ pub fn set_prefers_dark(dark: bool) {
     PREFERS_DARK.store(dark, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Point `localStorage` at `dir`, or back at the platform default with `None`
-/// (`$XDG_DATA_HOME/meowrust/storage`, i.e. `~/.local/share/meowrust/storage`).
+/// Point `localStorage` at `dir`, or turn storage off with `None`. The shell calls this with the
+/// profile's storage directory (S1: an absolute data home); nothing in this crate reads the
+/// environment to find one, so `None` stays `None` and storage is a no-op.
 pub fn set_storage_dir(dir: Option<PathBuf>) {
     STORAGE_DIR.with(|d| *d.borrow_mut() = dir);
 }
 
-/// Where `localStorage` keeps its files: [`set_storage_dir`]'s value, else the platform data
-/// directory, else `None` (no `XDG_DATA_HOME` and no `HOME`) and storage is a no-op.
+/// Where `localStorage` keeps its files: [`set_storage_dir`]'s value, or `None` and storage is a no-op.
+/// The directory is the shell's decision (S1), never this module's guess from the environment.
 fn storage_dir() -> Option<PathBuf> {
-    if let Some(dir) = STORAGE_DIR.with(|d| d.borrow().clone()) {
-        return Some(dir);
-    }
-    let base = match std::env::var_os("XDG_DATA_HOME") {
-        Some(v) if !v.is_empty() => PathBuf::from(v),
-        _ => PathBuf::from(std::env::var_os("HOME")?)
-            .join(".local")
-            .join("share"),
-    };
-    Some(base.join("meowrust").join("storage"))
+    STORAGE_DIR.with(|d| d.borrow().clone())
 }
 
 /// The file one origin's `localStorage` lives in; `None` when there is no data directory at all.

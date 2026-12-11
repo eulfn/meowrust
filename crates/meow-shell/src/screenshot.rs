@@ -43,10 +43,11 @@ pub fn contain<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     })
 }
 
-/// Where a screenshot goes: `~/Pictures`. `None` when `$HOME` is unset, which a window started from a
-/// service can have.
+/// Where a screenshot goes: `~/Pictures`. `None` when `$HOME` is unset, relative or empty (S1), which
+/// a window started from a service can have — and which would otherwise name `Pictures` in the working
+/// directory.
 pub fn pictures_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Pictures"))
+    crate::store::dir_from(None, std::env::var_os("HOME"), "Pictures")
 }
 
 /// `dir/meowrust-<UTC time>.png`. The time is `YYYYMMDDTHHMMSSZ`: it sorts as text, is the same on
