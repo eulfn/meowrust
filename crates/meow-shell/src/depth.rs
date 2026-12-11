@@ -26,8 +26,8 @@
 //! `<style>`, `<textarea>`, `<title>`, `<xmp>`, `<iframe>`, `<noembed>`, `<noframes>` or `<plaintext>` is
 //! counted (there it is text, not an element). It over-counts where the parser implies or reparents
 //! (a `<p>` inside a `<span>` inside a `<p>` counts both, and the parser keeps only one open), in a cell outside any table, and where foreign content
-//! honours `/>`, which is the safe direction. A script that builds a deep DOM is a different path and not
-//! covered here (`KNOWN_ISSUES`).
+//! honours `/>`, which is the safe direction. A script that builds a deep DOM is a different path: `meow-js`
+//! refuses an insertion past [`MAX_DEPTH`] + [`IMPLIED`] (D107), and `measure` re-checks after scripts run.
 //!
 //! The scan also bounds the *elements the parse can create* (T2): one per start tag, plus, for a formatting
 //! start tag, one per element in the active-formatting list it would reopen. `<div><b>…</b></div>` leaves
