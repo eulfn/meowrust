@@ -335,3 +335,67 @@ fn an_error_status_is_never_cached_and_drops_a_stale_copy() {
     assert_eq!(requests(&heads), 3);
     assert_eq!(sent(&heads, "if-none-match"), None);
 }
+
+#[test]
+fn a_third_party_resource_is_cached_per_top_level_site() {
+    // P2-14: one copy shared by every site would let site A time it to learn the user visited site B.
+    let (base, heads) = serve(|_, _| ok("Cache-Control: max-age=60\r\n", "lib"));
+    let url = format!("{base}/cdn.js");
+    assert_eq!(subresource("http://a.test/one.html", &url), "lib");
+    assert_eq!(subresource("http://a.test/two.html", &url), "lib");
+    assert_eq!(requests(&heads), 1, "the same site shares its copy");
+    assert_eq!(subresource("http://b.test/", &url), "lib");
+    assert_eq!(requests(&heads), 2, "another site gets its own request");
+}
+
+#[test]
+fn a_304_whose_entry_is_gone_repeats_the_request_unconditionally() {
+    // P2-13: the entry is dropped between the lookup and the 304, here by a second load of the same URL
+    // that the server answers `no-store` while it holds the first one's conditional request.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/page", listener.local_addr().unwrap());
+    let (held_tx, held_rx) = channel::<()>();
+    let (release_tx, release_rx) = channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    thread::spawn(move || {
+        for (n, stream) in listener.incoming().enumerate() {
+            let Ok(mut stream) = stream else { return };
+            let held_tx = held_tx.clone();
+            let release_rx = release_rx.clone();
+            thread::spawn(move || {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(k) => raw.extend_from_slice(&buf[..k]),
+                    }
+                }
+                let response = match n {
+                    0 => ok("Cache-Control: max-age=0\r\nETag: \"v1\"\r\n", "one"),
+                    1 => {
+                        held_tx.send(()).unwrap();
+                        let _ = release_rx.lock().unwrap().recv();
+                        not_modified("ETag: \"v1\"\r\n")
+                    }
+                    2 => ok("Cache-Control: no-store\r\n", "two"),
+                    _ => ok("Cache-Control: no-store\r\n", "three"),
+                };
+                stream.write_all(response.as_bytes()).ok();
+            });
+        }
+    });
+    assert_eq!(fetch(&url), "one");
+    let first = {
+        let url = url.clone();
+        thread::spawn(move || fetch(&url))
+    };
+    held_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(fetch(&url), "two", "drops the stale entry");
+    release_tx.send(()).unwrap();
+    assert_eq!(
+        first.join().unwrap(),
+        "three",
+        "the 304 had no entry to serve, so the request was repeated"
+    );
+}

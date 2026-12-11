@@ -20,6 +20,15 @@ fn site_key(host: &str) -> String {
     psl::domain_str(&host).map(str::to_owned).unwrap_or(host)
 }
 
+/// The site `url` belongs to, the same notion [`same_site`] compares; empty for a URL with no host
+/// (`file:`, `data:`) or an unparseable one. It is the cache's partition (P2-14).
+pub fn site_of(url: &str) -> String {
+    Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(site_key))
+        .unwrap_or_default()
+}
+
 /// True when `url` is plain `http` while the document at `doc_url` is `https`: mixed content, which this
 /// browser refuses instead of fetching (S5). An http script on an https page is script injection for
 /// any network attacker, and a stylesheet or an image is the same mix at lower stakes. A missing or

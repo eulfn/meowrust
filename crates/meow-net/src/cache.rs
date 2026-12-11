@@ -1,4 +1,4 @@
-//! The in-memory HTTP cache for one browser run (D40): GET responses, keyed by URL, bounded at
+//! The in-memory HTTP cache for one browser run (D40): GET responses, keyed by top-level site and URL (D109), bounded at
 //! [`CACHE_BYTES`] with least-recently-used eviction. Nothing is written to disk.
 //!
 //! What is stored and for how long follows RFC 9111 for a private cache, minus what an alpha does not
@@ -19,11 +19,14 @@ pub(crate) const CACHE_BYTES: usize = 64 << 20;
 /// One response bigger than this is not stored (it would flush a quarter of the cache for one page).
 pub(crate) const MAX_ENTRY_BYTES: usize = CACHE_BYTES / 4;
 
-/// What identifies a cached response: the request URL and whether the request used the cookie jar. A
-/// cookie-less (third-party) request must never be answered with a response fetched with cookies, or
-/// the other way round, because the server may have sent different bodies.
+/// What identifies a cached response: the top-level site that asked, the request URL and whether the request
+/// used the cookie jar. A cookie-less (third-party) request must never be answered with a response fetched
+/// with cookies, or the other way round, because the server may have sent different bodies. The site
+/// partitions the cache (P2-14): one copy of a CDN resource per top-level site, so a page cannot time a
+/// shared copy to learn that the user visited another site.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Key {
+    pub site: String,
     pub url: String,
     pub first_party: bool,
 }
@@ -124,6 +127,14 @@ impl Cache {
     pub(crate) fn remove(&mut self, key: &Key) {
         if let Some(old) = self.map.remove(key) {
             self.total -= old.size(&key.url);
+        }
+    }
+
+    /// Drop every copy of `url`, whichever site or jar it was stored for.
+    pub(crate) fn remove_url(&mut self, url: &str) {
+        let keys: Vec<Key> = self.map.keys().filter(|k| k.url == url).cloned().collect();
+        for key in keys {
+            self.remove(&key);
         }
     }
 
@@ -230,14 +241,9 @@ pub(crate) fn remove(key: &Key) {
     with(|c| c.remove(key));
 }
 
-/// Drop both copies (first-party and cookie-less) of `url`.
+/// Drop every copy of `url`: each top-level site's, first-party and cookie-less.
 pub(crate) fn invalidate(url: &str) {
-    for first_party in [true, false] {
-        remove(&Key {
-            url: url.to_owned(),
-            first_party,
-        });
-    }
+    with(|c| c.remove_url(url));
 }
 
 /// Whether a `200` with these headers and this body size would be stored, so the caller only copies
@@ -363,6 +369,7 @@ mod tests {
 
     fn key(url: &str) -> Key {
         Key {
+            site: "a.test".into(),
             url: url.to_owned(),
             first_party: true,
         }
@@ -527,9 +534,20 @@ mod tests {
         let m = cc("max-age=60");
         c.store(key("u"), hit(1), &m, Instant::now());
         let third = Key {
+            site: "a.test".into(),
             url: "u".into(),
             first_party: false,
         };
         assert!(matches!(c.lookup(&third, Instant::now()), Lookup::Miss));
+        // P2-14: another top-level site gets its own copy, and a POST's invalidation drops all of them.
+        let other = Key {
+            site: "b.test".into(),
+            ..key("u")
+        };
+        assert!(matches!(c.lookup(&other, Instant::now()), Lookup::Miss));
+        c.store(other.clone(), hit(1), &m, Instant::now());
+        assert!(matches!(c.lookup(&other, Instant::now()), Lookup::Fresh(_)));
+        c.remove_url("u");
+        assert_eq!(c.len(), 0);
     }
 }
