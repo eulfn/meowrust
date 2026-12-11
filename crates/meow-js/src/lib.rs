@@ -298,6 +298,8 @@ pub struct Js {
     page_deadline: Rc<Cell<Instant>>,
     /// Calls to natives that may have changed the document (P2-8): see [`Js::tree_changes`].
     tree_changes: Rc<Cell<u64>>,
+    /// This page's node handles (P2-11); see [`ACTIVE`].
+    handles: Handles,
 }
 
 /// One `fetch()` the page made: the id its promise is keyed by, and the channel its thread posts the
@@ -427,6 +429,8 @@ impl Js {
         let fetches: Rc<RefCell<Vec<InFlight>>> = Rc::default();
         let t0 = Instant::now();
         let page_deadline = Rc::new(Cell::new(t0 + PAGE_BUDGET));
+        let handles = Handles::default();
+        let active = Active::set(&handles);
         let tree_changes = ctx
             .with(|ctx| {
                 install(
@@ -440,6 +444,7 @@ impl Js {
                 )
             })
             .map_err(|e| e.to_string())?;
+        drop(active);
         Ok(Js {
             ctx,
             _rt: rt,
@@ -452,6 +457,7 @@ impl Js {
             last: Cell::new(t0),
             page_deadline,
             tree_changes,
+            handles,
         })
     }
 
@@ -511,6 +517,7 @@ impl Js {
     ) -> Option<R> {
         let start = self.reset_budget();
         let timed_out = || Instant::now() > self.deadline.get();
+        let _active = Active::set(&self.handles);
         let r = self.ctx.with(|ctx| {
             let run = || -> rquickjs::Result<R> {
                 let host: Object = ctx.globals().get("__meow")?;
@@ -644,6 +651,7 @@ impl Js {
     pub fn eval(&self, label: &str, src: &str) -> Result<(), String> {
         let start = self.reset_budget();
         let timed_out = || Instant::now() > self.deadline.get();
+        let _active = Active::set(&self.handles);
         let r = self.ctx.with(|ctx| {
             let mut opts = rquickjs::context::EvalOptions::default();
             opts.strict = false;
@@ -911,37 +919,54 @@ fn check_depth(
     Ok(())
 }
 
+/// One document's handles: raw id by handle, handle by raw id.
+type Handles = Rc<RefCell<(Vec<u64>, std::collections::HashMap<u64, u32>)>>;
+
 thread_local! {
-    /// Handles the page's JS holds for nodes (P2-11). A `NodeId` is 32 bits of version over 32 bits of
+    /// The handle table the natives use right now (P2-11). A `NodeId` is 32 bits of version over 32 bits of
     /// slot, and an `f64` is exact only below 2^53, so once a slot's version passed 2^21 the raw id
     /// rounded and could name another node. The page gets a small sequential number instead, and this
-    /// table (raw id by handle, handle by raw id) turns it back. It only grows by nodes JS has seen.
-    static HANDLES: RefCell<(Vec<u64>, std::collections::HashMap<u64, u32>)> =
-        RefCell::new((Vec::new(), std::collections::HashMap::new()));
+    /// table turns it back. Each engine owns its table and makes it the active one around every call into
+    /// JS ([`Active`]), so it is freed with the page and one page's handles say nothing about another's.
+    /// Outside any engine (a bare `fid` in a test) this thread's own table is used.
+    static ACTIVE: RefCell<Handles> = RefCell::new(Handles::default());
+}
+
+/// Makes an engine's table the active one until dropped, then puts the previous one back.
+struct Active(Handles);
+
+impl Active {
+    fn set(table: &Handles) -> Active {
+        Active(ACTIVE.with(|a| std::mem::replace(&mut *a.borrow_mut(), table.clone())))
+    }
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        ACTIVE.with(|a| *a.borrow_mut() = self.0.clone());
+    }
 }
 
 /// The number JS holds for `i`: the same for the same node, exact, and never 2^53 or more.
 pub fn fid(i: NodeId) -> f64 {
-    HANDLES.with(|h| {
-        let (raw, index) = &mut *h.borrow_mut();
-        let handle = *index.entry(i.as_u64()).or_insert_with(|| {
-            raw.push(i.as_u64());
-            (raw.len() - 1) as u32
-        });
-        f64::from(handle)
-    })
+    let table: Handles = ACTIVE.with(|a| a.borrow().clone());
+    let (raw, index) = &mut *table.borrow_mut();
+    let handle = *index.entry(i.as_u64()).or_insert_with(|| {
+        raw.push(i.as_u64());
+        (raw.len() - 1) as u32
+    });
+    f64::from(handle)
 }
 
 /// The node a handle from [`fid`] stands for. A number that is not one (negative, fractional, past the
 /// table) is the null id, which never resolves to a node.
 pub fn unfid(handle: f64) -> NodeId {
-    HANDLES.with(|h| {
-        let raw = h.borrow().0.get(handle as usize).copied();
-        // `as usize` saturates NaN and negatives to 0 and the rest to a table index, so check it was whole.
-        NodeId::from_u64(match raw {
-            Some(raw) if handle.fract() == 0.0 && handle >= 0.0 => raw,
-            _ => 0,
-        })
+    let table: Handles = ACTIVE.with(|a| a.borrow().clone());
+    let raw = table.borrow().0.get(handle as usize).copied();
+    // `as usize` saturates NaN and negatives to 0 and the rest to a table index, so check it was whole.
+    NodeId::from_u64(match raw {
+        Some(raw) if handle.fract() == 0.0 && handle >= 0.0 => raw,
+        _ => 0,
     })
 }
 
@@ -1048,6 +1073,9 @@ fn install<'js>(
         if d.get_node(id).is_some_and(|n| n.is_text_node()) {
             d.mutate().set_node_text(id, &s);
             return Ok(());
+        }
+        if !s.is_empty() {
+            b.nodes(&c, 1)?;
         }
         let mut m = d.mutate();
         m.remove_and_drop_all_children(id);

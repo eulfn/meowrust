@@ -3167,3 +3167,18 @@ the test; written before the fix and failing until the header check landed.
 
 D121 is held by another unmerged branch, so this is D122.
 Date: 2026-12-11.
+
+## D126: each page's engine owns its node-handle table (review of fef01ea, B1)
+
+- **Problem.** P2-11 (D-entry for node ids) kept the raw-id/handle table in one `thread_local`, shared by every
+  document and tab on the window thread, and nothing ever removed an entry. A page that rebuilt nodes in a loop,
+  or reloaded itself, grew the table until the process was killed, and the sequential handles let one page
+  watch how many nodes another tab's scripts touched.
+- **Decision.** The table is a field of `Js`. `fid` and `unfid` use whichever table is active; `Js` makes its own
+  active around every call into JS (`host`, `eval`, and construction) and puts the previous one back after, so the
+  table is freed with the page. A bare `fid` outside any engine uses the thread's own table (tests only).
+  `setText` on an element now charges `DOM_NODES` for the text node it creates, so one document's table stays
+  bounded by `DOM_NODES` plus its parsed nodes.
+- **Checked.** `tests/node_handles.rs` has a second-document test. The `setText` charge has no test of its own:
+  hitting 200 000 nodes through `textContent` inside the 2 s script budget is too slow in a debug build.
+  Written and not run on this machine.
