@@ -1202,6 +1202,31 @@ fn check_depth(
     Ok(())
 }
 
+thread_local! {
+    /// The ceiling `setHtml`'s post-parse guard enforces: [`MAX_TREE_DEPTH`], except inside
+    /// [`with_measured_depth_limit`]. No markup that passes the two-levels-a-tag precheck has been found
+    /// that builds deeper (probed: `<table><td>` pairs build four levels between them, reconstructed
+    /// formatting elements about one a tag), so a test can only reach the guard by lowering this.
+    static MEASURED_DEPTH: Cell<usize> = const { Cell::new(MAX_TREE_DEPTH) };
+}
+
+/// Run `f` with `setHtml`'s measured-depth guard at `limit`. The precheck keeps using
+/// [`MAX_TREE_DEPTH`], so the test's string still passes it. This is a test seam, not a setting: the
+/// guard it proves is otherwise unreachable through markup that the precheck lets through.
+#[doc(hidden)]
+pub fn with_measured_depth_limit<T>(limit: usize, f: impl FnOnce() -> T) -> T {
+    /// Puts the previous ceiling back even when `f` panics.
+    struct Restore(usize);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            MEASURED_DEPTH.with(|cell| cell.set(self.0));
+        }
+    }
+    let previous = MEASURED_DEPTH.with(|cell| cell.replace(limit));
+    let _restore = Restore(previous);
+    f()
+}
+
 /// One document's handles: raw id by handle, handle by raw id.
 type Handles = Rc<RefCell<(Vec<u64>, std::collections::HashMap<u64, u32>)>>;
 
@@ -1411,6 +1436,20 @@ fn install<'js>(
             return throw_range(&c, "the tree would nest too deeply");
         }
         d.mutate().set_inner_html(id, &s);
+        // P2-1: the precheck above counts opening tags, but html5ever can add elements no tag wrote
+        // (implied tbody/tr, reconstructed active formatting elements), so the estimate is not a proof.
+        // Measure what was built and refuse that too, before anything can recurse on it: the walk is
+        // iterative and stops at the ceiling, so it cannot overflow, and a tree that does go too deep is
+        // removed here rather than found after the script returns.
+        let limit = MEASURED_DEPTH.with(Cell::get);
+        if depth_of(d, id)
+            .saturating_add(subtree_height(d, id, limit))
+            .saturating_sub(1)
+            > limit
+        {
+            d.mutate().remove_and_drop_all_children(id);
+            return throw_range(&c, "the tree would nest too deeply");
+        }
         let added = d.tree().len().saturating_sub(before);
         b.nodes(&c, added)?;
         Ok(())
