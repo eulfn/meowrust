@@ -6,7 +6,10 @@ use meow_shell::find::{MAX_MATCHES, count_label, find_matches};
 
 #[test]
 fn a_search_with_more_matches_than_the_cap_stops_at_the_cap() {
-    let html = format!("<html><body><p>{}</p></body></html>", "e ".repeat(MAX_MATCHES + 500));
+    let html = format!(
+        "<html><body><p>{}</p></body></html>",
+        "e ".repeat(MAX_MATCHES + 500)
+    );
     let doc = build_document(&html, "", None);
     let doc = doc.inner();
     assert_eq!(find_matches(&doc, "e").len(), MAX_MATCHES);
