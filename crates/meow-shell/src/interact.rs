@@ -56,7 +56,9 @@ fn is_submit_control(doc: &BaseDocument, node: NodeId) -> bool {
     match &*el.name.local {
         "button" => el.is_submit_button(),
         "input" => matches!(
-            attr(doc, node, "type").map(str::to_ascii_lowercase).as_deref(),
+            attr(doc, node, "type")
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
             Some("submit" | "image")
         ),
         _ => false,
@@ -67,7 +69,9 @@ fn is_submit_control(doc: &BaseDocument, node: NodeId) -> bool {
 fn is_text_field(doc: &BaseDocument, node: NodeId) -> bool {
     is_tag(doc, node, "input")
         && matches!(
-            attr(doc, node, "type").map(str::to_ascii_lowercase).as_deref(),
+            attr(doc, node, "type")
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
             None | Some("text" | "search" | "email" | "url" | "tel" | "password" | "number")
         )
 }

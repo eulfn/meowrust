@@ -76,8 +76,12 @@ fn a_post_form_to_a_file_url_is_queued_and_refused_with_a_page_that_says_so() {
     assert_eq!(request.url.scheme(), "file");
     let (content_type, body) = request.post.clone().expect("a POST carries a body");
     let nav = Navigator::with_downloads(".".into(), std::env::temp_dir());
-    let Next::Page(page) = nav.submit_next("file:///tmp/site/index.html", request.url, &content_type, &body)
-    else {
+    let Next::Page(page) = nav.submit_next(
+        "file:///tmp/site/index.html",
+        request.url,
+        &content_type,
+        &body,
+    ) else {
         panic!("a POST to a file URL must be refused, not loaded");
     };
     assert!(page.html.contains("cannot be posted"), "{}", page.html);
