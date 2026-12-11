@@ -151,7 +151,7 @@ fn run() -> ExitCode {
             (START_URL.to_owned(), store.start_page())
         }
         Some(target) => {
-            let html = match fetch_page(&target) {
+            let (html, final_url) = match fetch_page(&target) {
                 Err(error) => {
                     eprintln!("meow-shell: {error}");
                     return ExitCode::from(1);
@@ -165,15 +165,17 @@ fn run() -> ExitCode {
                             "meow-shell: HTTP status {} for {target}, showing the response body",
                             fetched.status
                         );
-                        status_title(&fetched.html, fetched.status)
+                        (status_title(&fetched.html, fetched.status), fetched.final_url)
                     } else {
                         eprintln!("meow-shell: HTTP status {} for {target}", fetched.status);
                         return ExitCode::from(1);
                     }
                 }
-                Ok(fetched) => fetched.html,
+                Ok(fetched) => (fetched.html, fetched.final_url),
             };
-            (target, html)
+            // F3: the page's base URL, script origin and history entry are where the body came from, not
+            // the address that was asked for: an open redirect must not lend its origin to the target.
+            (final_url, html)
         }
     };
 
@@ -740,8 +742,10 @@ impl Shell {
             return;
         };
         restoring.urls.retain(|wanted| wanted != &url);
-        let html = match page {
-            Ok(fetched) if fetched.page || !(400..=599).contains(&fetched.status) => fetched.html,
+        let (html, final_url) = match page {
+            Ok(fetched) if fetched.page || !(400..=599).contains(&fetched.status) => {
+                (fetched.html, fetched.final_url)
+            }
             // F011/3: a 4xx/5xx body is only shown when it is a page. Anything else did not load, and
             // a saved tab that no longer loads is skipped rather than opened on an error.
             Ok(_) => return,
@@ -750,9 +754,10 @@ impl Shell {
                 return;
             }
         };
+        // F3: as at startup, the page lives at the URL the body came from after redirects.
         let page = Page {
-            target: url.clone(),
-            url,
+            target: final_url.clone(),
+            url: final_url,
             html,
             failed: false,
             downloaded: false,

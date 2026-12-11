@@ -2833,3 +2833,20 @@ window-free test, only that the source survives the queue (`a_queued_request_nam
 document the page replaces itself (the F1 refusal swap) gets a new id, so a request queued before it is dropped too.
 D101 and D102 are held by unmerged branches, so this is D103. Written without compiling or running.
 Date: 2026-12-11.
+
+## D104: the startup target and restored tabs live at their final URL, not the address asked for (F3)
+
+Why: the full review's F3. `fetch_page` followed redirects but `Fetched` dropped the final URL, so `run` and
+`poll_restore` built the document with the requested URL as `target`: the base URL, the script origin, the
+localStorage file, the `fetch()` same-origin rule and the cookies the page's sub-resources carry. Through an open
+redirect (`meow-shell 'https://victim.example/out?to=https://evil.example/p'`) the evil page's script ran as
+`victim.example`; and after any path-changing redirect its relative links resolved against the wrong base.
+
+How: `Fetched` gains `final_url` (`DocumentResponse::final_url`; for a file the path it was given). The startup target,
+the history entry `navigator.start` records, and a restored tab's `Page.target` and `Page.url` all use it. The in-window
+navigation path already did (`land` uses the response's final URL).
+
+Test: `a_fetched_page_names_the_url_it_came_from_after_redirects` in `tests/session.rs`, a loopback 302 to a loopback
+page, written before the change and not run (no cargo on this machine). The `main.rs` wiring has no window-free test.
+D101 to D103 are held by branches not yet merged, so this is D104.
+Date: 2026-12-11.
