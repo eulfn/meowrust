@@ -162,7 +162,7 @@
   element), `createElement`, `createTextNode`, `title`, `body`/`head`/`documentElement`, and on nodes `parentNode`,
   `firstChild`/`lastChild`/`childNodes`/`children`, `nextSibling`/`previousSibling`, `textContent`, `innerHTML`, `id`,
   `className`, `classList`, `value` (text fields), `get/setAttribute`, `appendChild`, `removeChild`, `style.<prop> =`
-  (set only); no `insertBefore`/`removeAttribute`/`remove()`/`dataset`/`getComputedStyle`/`checked`, and no `select`.
+  (set only), and `getComputedStyle` (D128: inline style, then the initial `display` and `visibility`, `""` for the rest, because no style pass has run while scripts do); no `insertBefore`/`removeAttribute`/`remove()`/`dataset`/`checked`, and no `select`.
   Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`;
   no capture phase (`capture` is treated as bubble), no `mousemove`/`mouseover`/`scroll`/`resize`/`wheel`, no touch,
   `change` only for text fields (on blur), `submit` is synthesized from a click on a submit button or Enter in a text

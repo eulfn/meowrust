@@ -3167,3 +3167,15 @@ the test; written before the fix and failing until the header check landed.
 
 D121 is held by another unmerged branch, so this is D122.
 Date: 2026-12-11.
+
+## D128: `getComputedStyle` answers from the inline style and the initial values (M6)
+
+- **Why a shortcut.** Scripts run before any style pass, so blitz-dom has no computed values on the nodes to
+  read. A pass per call would be a layout inside the script budget, which the budget exists to prevent.
+- **Decision.** `window.getComputedStyle(el)` returns a read-only object (`getPropertyValue`, and camelCase
+  access): the element's inline `style` attribute first, then the initial `display` (inline for phrasing tags,
+  block otherwise) and `visibility` (visible), and `""` for every other property. A non-element throws a
+  `TypeError`; writes are ignored. Pure prelude JS over `getAttr` and `tag`; no new native.
+- **Limits.** A stylesheet rule is not seen, so a page that hides an element with CSS reads `block`. Upgrade
+  when a computed read is available after the first style pass. Tests in `tests/computed_style.rs`, written
+  before the change and not run on this machine.
