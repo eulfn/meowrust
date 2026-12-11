@@ -165,7 +165,10 @@ fn run() -> ExitCode {
                             "meow-shell: HTTP status {} for {target}, showing the response body",
                             fetched.status
                         );
-                        (status_title(&fetched.html, fetched.status), fetched.final_url)
+                        (
+                            status_title(&fetched.html, fetched.status),
+                            fetched.final_url,
+                        )
                     } else {
                         eprintln!("meow-shell: HTTP status {} for {target}", fetched.status);
                         return ExitCode::from(1);
