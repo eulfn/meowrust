@@ -3317,7 +3317,7 @@ and the meow-js style tests still pass. The full gate ran green twice in a row; 
 was changed.
 Number: D124 was the last entry on this branch, so this is D125. Date: 2026-12-11.
 
-## D132: one retry flag for a 304 with no entry, and a named cache partition for hostless documents (fef01ea review items 4, 5)
+## D138: one retry flag for a 304 with no entry, and a named cache partition for hostless documents (fef01ea review items 4, 5)
 
 - **Retry.** The P2-13 repeat of a 304 whose entry had gone called `send` again, so a thread that kept storing
   and evicting an entry could make it recurse for as long as the race lasted. `send` now calls `send_once` with
@@ -3393,3 +3393,22 @@ GET and POST only, the in-flight cap, a refusal being a network error (`onerror`
 once; `abort` cannot cancel the request in flight, it ignores the result.
 Test: `crates/meow-js/tests/xhr.rs`, loopback; written before the code and not run (no cargo on this machine).
 Date: 2026-12-11.
+
+## D139: a hidden tab refills its JS budget at a tenth of the visible rate
+
+Why: FR4 (D117) hands back 0.25 s of JS per idle second, so a busy loop in a background tab wakes up
+as soon as it is interrupted and keeps one quarter of a core busy indefinitely (full-review item 2 of
+fef01ea).
+
+How: `Js::set_visible(bool)` settles the idle time at the current rate and then switches the rate used
+by the next refill: `PAGE_REFILL_HIDDEN = PAGE_REFILL / 10 = 0.025` when hidden, `PAGE_REFILL` when
+visible. Settling on the switch matters: ten hidden seconds must not be credited at the visible rate
+when the tab is shown again. The visible rate, the 2 s script budget and the 5 s page budget are
+unchanged. `PageDoc::set_visible` forwards to the engine; `Tabs` gains a visibility callback that
+marks an opened tab hidden and both sides of a switch (and the tab promoted by a close) accordingly,
+and `main.rs` installs it with a `PageDoc` downcast. Test: `crates/meow-js/tests/page_refill_hidden.rs`
+measures a full second after 4 idle seconds when visible, about a tenth when hidden, and a full second
+again after showing the page; written first and red until `set_visible` existed. The tab wiring is
+pinned by `nav.rs::tests::switching_tabs_tells_both_pages_whether_they_are_visible`.
+
+D125-D128 are taken on staging, so this is D129. Date: 2026-12-11.

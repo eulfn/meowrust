@@ -29,6 +29,10 @@ pub const PAGE_BUDGET: Duration = Duration::from_secs(5);
 /// answering events and timers, while a script that runs back to back still hits the burst cap, and one
 /// that never idles is held to the cap.
 pub const PAGE_REFILL: f64 = 0.25;
+/// A hidden tab only earns a tenth of [`PAGE_REFILL`] per idle second (D129). A busy-looping background
+/// tab otherwise burns about a quarter of a core forever, since the refill lets it spin again as soon
+/// as its budget runs out. The visible rate and the 2 s script / 5 s page budgets are unchanged.
+pub const PAGE_REFILL_HIDDEN: f64 = PAGE_REFILL / 10.0;
 
 /// Largest string one `setHtml`/`setText`/`setAttr`/`setStyle` call may hand to Blitz (J2). A bigger
 /// input throws a `RangeError` before the copy: a native call runs outside the JS interrupt, so it
@@ -301,6 +305,8 @@ pub struct Js {
     spent: Cell<Duration>,
     /// When the last call into JS ended (or the engine started): idle time since then refills `spent`.
     last: Cell<Instant>,
+    /// Whether this page is the active tab (D129); a hidden tab refills at [`PAGE_REFILL_HIDDEN`].
+    visible: Cell<bool>,
     /// The end of the current Rust-to-JS call's share of what is left of [`PAGE_BUDGET`]: callbacks
     /// inside one call never run past it, however often a budget is reset.
     page_deadline: Rc<Cell<Instant>>,
@@ -463,6 +469,7 @@ impl Js {
             t0,
             spent: Cell::new(Duration::ZERO),
             last: Cell::new(t0),
+            visible: Cell::new(true),
             page_deadline,
             tree_changes,
             handles,
@@ -480,16 +487,33 @@ impl Js {
     /// the page's [`PAGE_BUDGET`] of JS time. Returns the start, for [`charge`](Self::charge).
     fn reset_budget(&self) -> Instant {
         let now = Instant::now();
-        // FR4: the time since the last call ended was idle, and gives some of the spent budget back.
-        let earned = now
-            .saturating_duration_since(self.last.get())
-            .mul_f64(PAGE_REFILL);
-        self.spent.set(self.spent.get().saturating_sub(earned));
-        self.last.set(now);
+        self.refill(now);
         let left = PAGE_BUDGET.saturating_sub(self.spent.get());
         self.page_deadline.set(now + left);
         self.deadline.set((now + SCRIPT_BUDGET).min(now + left));
         now
+    }
+
+    /// Settle the idle time up to `now` at the current rate. A visibility change settles it too, so
+    /// time spent hidden is never credited at the visible rate when the tab is shown again.
+    fn refill(&self, now: Instant) {
+        let rate = if self.visible.get() {
+            PAGE_REFILL
+        } else {
+            PAGE_REFILL_HIDDEN
+        };
+        let earned = now.saturating_duration_since(self.last.get()).mul_f64(rate);
+        self.spent.set(self.spent.get().saturating_sub(earned));
+        self.last.set(now);
+    }
+
+    /// Tell the engine whether its page is the active tab (D129). The shell calls this on a tab
+    /// switch; a hidden tab's idle refill is [`PAGE_REFILL_HIDDEN`] instead of [`PAGE_REFILL`].
+    pub fn set_visible(&self, visible: bool) {
+        let now = Instant::now();
+        self.refill(now);
+        self.visible.set(visible);
+        self.last.set(now);
     }
 
     /// End of a call into JS: the time it took comes off the page budget.
