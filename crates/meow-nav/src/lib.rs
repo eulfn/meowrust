@@ -171,6 +171,11 @@ struct Entry {
     scroll: f64,
 }
 
+/// Most entries the back/forward list keeps. A page can navigate to a fresh URL on every load (a 1 MiB
+/// `#fragment` plus a counter never reaches the server), so without a cap one tab's list grew by an entry
+/// per landing, without end; dropping the oldest keeps a reader's trail and bounds the memory.
+pub const MAX_ENTRIES: usize = 100;
+
 /// Back/forward list of visited URLs.
 #[derive(Debug, Default)]
 pub struct History {
@@ -207,6 +212,13 @@ impl History {
             reached,
             scroll: 0.0,
         });
+        // F4: the oldest entries are dropped past the cap, and the position moves with them, so the entry
+        // just pushed stays the current one.
+        let extra = self.entries.len().saturating_sub(MAX_ENTRIES);
+        if extra > 0 {
+            self.entries.drain(..extra);
+            self.pos -= extra;
+        }
     }
 
     pub fn current(&self) -> Option<&Url> {

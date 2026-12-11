@@ -430,6 +430,11 @@ impl LinkNav {
     }
 }
 
+/// Longest URL that may become a navigation request: Chrome's 2 MiB limit. A page that sets `location.href`
+/// to a fresh URL of that size each time it loads (a 1 MiB `#fragment` plus a counter never reaches the
+/// server) would otherwise queue one per navigation, and the tab would carry it in its history for ever.
+const MAX_URL_BYTES: usize = 2 * 1024 * 1024;
+
 impl NavigationProvider for LinkNav {
     fn navigate_to(&self, options: NavigationOptions) {
         // S11/B2: the page's script marks the navigation it asks for, and this is where that request
@@ -444,6 +449,12 @@ impl NavigationProvider for LinkNav {
         // snapshot from the click replaces both; a navigation from a script has none, so its
         // entries from Blitz stand. Always take it: a link must not inherit an earlier form.
         let entries = take_form_snapshot();
+        // F4: over the cap the request is dropped here, before it is queued or the loop is woken — after the
+        // two marks are taken, so neither leaks into the next navigation.
+        if options.url.as_str().len() > MAX_URL_BYTES {
+            eprintln!("meow-shell: ignoring a navigation to a URL over {MAX_URL_BYTES} bytes");
+            return;
+        }
         let request = if options.method == Method::GET {
             let mut url = options.url.clone();
             // Only a form submit brings entries here: blitz-dom passes the form's `enctype` for one
