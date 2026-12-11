@@ -790,22 +790,27 @@ impl Js {
         if self.added_pass.replace(Some(changes)) == Some(changes) {
             return;
         }
+        // F4: the pass is Rust, where the interrupt handler cannot reach, so it is held to the page's budget
+        // like any JS — its time is charged and it stops at the end of this call's slice. The tracking cap
+        // bounds how many passes a document can make in all; this bounds each one.
+        let start = self.reset_budget();
         loop {
             let batch = self.take_connected_added();
             if batch.is_empty() {
-                return;
+                break;
             }
             for (id, source, base, number) in batch {
                 self.run_one_added(id, source, base, number);
             }
             // Only a script that ran can have made and inserted another, so a pass that changed nothing
             // ends here and the next one waits for the next tree change.
-            if self.tree_changes.get() == changes {
-                return;
+            if self.tree_changes.get() == changes || Instant::now() > self.deadline.get() {
+                break;
             }
             changes = self.tree_changes.get();
             self.added_pass.set(Some(changes));
         }
+        self.charge(start);
     }
 
     /// Every waiting script that is in the document, taken out of the list in the order the page inserted
@@ -1371,10 +1376,12 @@ fn install<'js>(
         let id = d.mutate().create_element(name, vec![]);
         // M6: a script the page makes runs once it is in the document (`Js::run_added`). F4: one that can
         // never run under the cap is not tracked at all — tracking it would make every later scan, and the
-        // insert that scanned it, cost more for nothing.
+        // insert that scanned it, cost more for nothing. The count is what is waiting *plus* what it has
+        // already started, so a page that has spent the cap cannot park entries and buy more passes with
+        // them; the one entry over the cap is kept, so its refusal with an error stays observable.
         if tag == "script" {
             let mut added = made.borrow_mut();
-            if added.waiting.len() < MAX_ADDED_SCRIPTS {
+            if added.waiting.len() + added.started <= MAX_ADDED_SCRIPTS {
                 added.waiting.push((id, None));
             }
         }
