@@ -837,6 +837,8 @@ pub enum Action {
     FocusNext,
     /// Shift+Tab: the previous one.
     FocusPrev,
+    /// F1: show the generated help page (D108).
+    ShowHelp,
 }
 
 pub fn key_action(
@@ -906,11 +908,105 @@ pub fn key_action(
             GotoTab(key as usize - KeyCode::Digit1 as usize)
         }
         KeyCode::F5 => Reload,
+        KeyCode::F1 if !ctrl && !alt => ShowHelp,
         KeyCode::Home if alt => Home,
         KeyCode::ArrowLeft if alt => Back,
         KeyCode::ArrowRight if alt => Forward,
         _ => Pass,
     }
+}
+
+const CTRL: u8 = 1;
+const ALT: u8 = 2;
+const SHIFT: u8 = 4;
+
+/// One row of the key table the help page (`meow://help`) is generated from (D108). The test in
+/// `tests/help_page.rs` feeds every row back through [`key_action`], so a listed key that the shell does
+/// not handle fails there.
+#[derive(Debug)]
+pub struct Binding {
+    /// What the page shows, e.g. `Ctrl+Shift+S`.
+    pub keys: &'static str,
+    pub what: &'static str,
+    /// Only while the address bar or find entry is open.
+    pub editing: bool,
+    pub code: KeyCode,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    /// What [`key_action`] must answer for `code` and the modifiers.
+    pub action: Action,
+}
+
+impl Binding {
+    /// What the shell does with this row's key, asked of the real [`key_action`].
+    pub fn handled(&self) -> Action {
+        key_action(
+            self.editing,
+            self.ctrl,
+            self.alt,
+            self.shift,
+            self.code,
+            None,
+        )
+    }
+}
+
+/// Every key the shell handles itself, in the order the help page lists them. shortcut: the list is
+/// written by hand next to `key_action`, and the test only proves each row is handled, not that every
+/// handled key has a row; upgrade by deriving both from one table.
+pub fn bindings() -> Vec<Binding> {
+    fn row(
+        keys: &'static str,
+        what: &'static str,
+        editing: bool,
+        code: KeyCode,
+        mods: u8,
+        action: Action,
+    ) -> Binding {
+        Binding {
+            keys,
+            what,
+            editing,
+            code,
+            ctrl: mods & CTRL != 0,
+            alt: mods & ALT != 0,
+            shift: mods & SHIFT != 0,
+            action,
+        }
+    }
+    use Action::*;
+    vec![
+        row("Ctrl+L", "Edit the address", false, KeyCode::KeyL, CTRL, Focus),
+        row("Ctrl+F", "Find in the page", false, KeyCode::KeyF, CTRL, Find),
+        row("Ctrl+D", "Bookmark this page", false, KeyCode::KeyD, CTRL, Bookmark),
+        row("Ctrl+B", "Show bookmarks", false, KeyCode::KeyB, CTRL, ShowBookmarks),
+        row("Ctrl+H", "Show history", false, KeyCode::KeyH, CTRL, ShowHistory),
+        row("F1", "Show this help", false, KeyCode::F1, 0, ShowHelp),
+        row("Ctrl+T", "New tab", false, KeyCode::KeyT, CTRL, NewTab),
+        row("Ctrl+W", "Close the tab", false, KeyCode::KeyW, CTRL, CloseTab),
+        row("Ctrl+Tab", "Next tab", false, KeyCode::Tab, CTRL, NextTab),
+        row("Ctrl+Shift+Tab", "Previous tab", false, KeyCode::Tab, CTRL | SHIFT, PrevTab),
+        row("Ctrl+1 … Ctrl+9", "Go to tab 1 … 9", false, KeyCode::Digit1, CTRL, GotoTab(0)),
+        row("Alt+Left", "Back", false, KeyCode::ArrowLeft, ALT, Back),
+        row("Alt+Right", "Forward", false, KeyCode::ArrowRight, ALT, Forward),
+        row("Alt+Home", "Back to the page the window opened with", false, KeyCode::Home, ALT, Home),
+        row("Ctrl+R", "Reload", false, KeyCode::KeyR, CTRL, Reload),
+        row("F5", "Reload", false, KeyCode::F5, 0, Reload),
+        row("Ctrl+=", "Zoom in", false, KeyCode::Equal, CTRL, ZoomIn),
+        row("Ctrl+-", "Zoom out", false, KeyCode::Minus, CTRL, ZoomOut),
+        row("Ctrl+0", "Zoom back to 100%", false, KeyCode::Digit0, CTRL, ZoomReset),
+        row("Ctrl+A", "Select all text on the page", false, KeyCode::KeyA, CTRL, SelectAllPage),
+        row("Tab", "Focus the next link or field", false, KeyCode::Tab, 0, FocusNext),
+        row("Shift+Tab", "Focus the previous link or field", false, KeyCode::Tab, SHIFT, FocusPrev),
+        row("Ctrl+Shift+D", "Flip dark mode for this run", false, KeyCode::KeyD, CTRL | SHIFT, ToggleDark),
+        row("Ctrl+Shift+S", "Save a screenshot to ~/Pictures", false, KeyCode::KeyS, CTRL | SHIFT, Screenshot),
+        row("Enter", "Load the address, or run the find", true, KeyCode::Enter, 0, Submit),
+        row("Down", "Accept the address completion shown", true, KeyCode::ArrowDown, 0, AcceptHint),
+        row("Ctrl+A", "Select the whole address", true, KeyCode::KeyA, CTRL, SelectAll),
+        row("Backspace", "Delete a character", true, KeyCode::Backspace, 0, Backspace),
+        row("Esc", "Leave the address bar or find", true, KeyCode::Escape, 0, Cancel),
+    ]
 }
 
 /// What a mouse button means to the shell. The two side buttons (browser "back"/"forward", BS4/BS5
