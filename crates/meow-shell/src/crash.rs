@@ -168,7 +168,7 @@ pub fn report_text(
 /// The name is that timestamp, so two crashes in the same second must not overwrite each other: the
 /// second one gets `-<pid>` appended. Never destructive: an existing file is left alone.
 pub fn write_into(dir: &Path, text: &str, stamp: &str) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
+    crate::store::ensure_dir(dir)?;
     let name = file_name(stamp);
     let path = dir.join(&name);
     // A second crash in the same second gets `-<pid>`, and a third `-<pid>-1`, so none overwrites another.
@@ -187,7 +187,9 @@ pub fn write_into(dir: &Path, text: &str, stamp: &str) -> std::io::Result<PathBu
         ));
         taken += 1;
     }
-    std::fs::write(&path, text)?;
+    // The report is private like the rest of the profile: 0600, in a 0700 directory. It holds the panic
+    // message, its location and every tab's URL.
+    crate::store::write_private(&path, text.as_bytes())?;
     prune(dir, &path, KEEP_REPORTS);
     Ok(path)
 }

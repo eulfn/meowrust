@@ -630,3 +630,60 @@ fn an_absolute_home_still_lands_the_crash_report_screenshot_and_storage_where_th
     });
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The permission bits of `path`, with the file-type bits masked off.
+#[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+/// Every part of the profile is private: the directories this shell creates are 0700 and every file it
+/// writes is 0600, whatever the process umask is. History and bookmarks hold every URL and title
+/// visited, the session holds every open tab, and a crash report holds the panic message, its location
+/// and the tab list — the default umask of 022 left all of them readable by every local user.
+#[cfg(unix)]
+#[test]
+fn the_profile_files_and_directories_are_private() {
+    let _serial = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root = home("profile-perms");
+    let data = root.join("home");
+    let cwd = root.join("cwd");
+    with_environment(&cwd, None, None, Some(data.as_os_str()), || {
+        let session = Session::new();
+        session.save(&["https://a.example/".to_owned()]);
+        let store = Store::new();
+        store.record_visit("https://a.example/", "a");
+        store.bookmark("https://a.example/", "b");
+        let report =
+            meow_shell::crash::record("a test panic", None).expect("a report under the state home");
+
+        let share = data.join(".local/share/meowrust");
+        let state = data.join(".local/state/meowrust");
+        assert_eq!(mode(&share), 0o700, "the data directory is 0700");
+        assert_eq!(mode(&state), 0o700, "the state directory is 0700");
+        assert_eq!(
+            mode(&state.join("crashes")),
+            0o700,
+            "the crash directory is 0700"
+        );
+        for path in [
+            share.join("history.tsv"),
+            share.join("bookmarks.tsv"),
+            share.join("session"),
+            report,
+        ] {
+            assert_eq!(
+                mode(&path) & 0o077,
+                0,
+                "{} is readable by another local user",
+                path.display()
+            );
+        }
+    });
+    let _ = std::fs::remove_dir_all(&root);
+}
