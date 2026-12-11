@@ -845,10 +845,6 @@ impl Shell {
         };
         let (html, final_url) = match page {
             Ok(fetched) if fetched.page || !(400..=599).contains(&fetched.status) => {
-                // Only a tab that actually opens is done with. A fetch that failed (or an error body
-                // we will not show) stays in `restoring.urls`, or an offline launch would silently
-                // erase those saved tabs on its next save (c9941cf follow-up).
-                restoring.urls.retain(|wanted| wanted != &url);
                 (fetched.html, fetched.final_url)
             }
             // F011/3: a 4xx/5xx body is only shown when it is a page. Anything else did not load, and
@@ -859,8 +855,6 @@ impl Shell {
                 return;
             }
         };
-        // Only a page that opened leaves the queue; a failed one stays in the saved session.
-        meow_shell::session::landed(&mut restoring.urls, &url, true);
         // F3: as at startup, the page lives at the URL the body came from after redirects.
         let page = Page {
             target: final_url.clone(),
@@ -874,26 +868,44 @@ impl Shell {
         // one is a tab of its own, and that tab's history starts at the URL it shows.
         if self.tabs.tab().nav.current().is_none() {
             self.tabs.tab_mut().nav.start(&page.url);
+            // Replacing the start page cannot be refused, so its URL leaves the queue before `show`
+            // saves the session (5262006 after-promotion 3).
+            if let Some(restoring) = self.restoring.as_mut() {
+                meow_shell::session::landed(&mut restoring.urls, &url, true);
+            }
             self.show(window_id, page, false);
         } else {
             let mut nav = self.tabs.tab().nav.sibling();
             nav.start(&page.url);
-            self.open_tab(window_id, nav, &page);
+            self.open_tab(window_id, nav, &page, Some(&url));
         }
     }
 
     /// Add `nav`'s page as a tab behind the active one, and save the session: a background tab changes
-    /// the session without changing the active tab's title. At the cap only the title changes.
-    fn open_tab(&mut self, window_id: WindowId, nav: Navigator, page: &Page) {
+    /// the session without changing the active tab's title. At the cap only the title changes, and
+    /// `false` tells a restore to keep its URL. `restored` is that URL: it leaves the saved queue only
+    /// once the tab is really open (5262006 after-promotion 3), so a refusal at the cap keeps it for the
+    /// next save instead of consuming it.
+    fn open_tab(
+        &mut self,
+        window_id: WindowId,
+        nav: Navigator,
+        page: &Page,
+        restored: Option<&str>,
+    ) -> bool {
         if self.tabs.is_full() {
             self.set_title(window_id, &Self::tab_limit_message());
-            return;
+            return false;
         }
         let doc = self.make_doc(page);
         let label = page_label(&doc, &page.url);
         self.tabs.open(nav, Box::new(doc), label);
         self.report_tabs();
+        if let (Some(url), Some(restoring)) = (restored, self.restoring.as_mut()) {
+            meow_shell::session::landed(&mut restoring.urls, url, true);
+        }
         self.session.save(&self.session_urls());
+        true
     }
 
     /// Every URL a restart should reopen (batch-6 T3): the tabs' own, then the saved ones still queued —

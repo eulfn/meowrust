@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread;
 
-use meow_shell::nav::fetch_page;
-use meow_shell::session::Session;
+use meow_shell::nav::{Navigator, Tabs, fetch_page};
+use meow_shell::session::{MAX_OPEN_TABS, Session, landed};
 use meow_shell::store::Store;
 
 /// A data home of this test's own.
@@ -410,4 +410,91 @@ fn an_absolute_home_still_gets_the_history_bookmarks_and_session() {
         );
     });
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A navigator for a tab that will only be given a URL, with no downloads directory to resolve.
+fn tab_nav() -> Navigator {
+    Navigator::without_downloads(std::env::temp_dir())
+}
+
+/// Open a restored URL the way the shell does: the live tab cap refuses it.
+fn open_restored(tabs: &mut Tabs<()>, url: &str) -> bool {
+    if tabs.is_full() {
+        return false;
+    }
+    let mut nav = tab_nav();
+    nav.start(url);
+    tabs.open(nav, (), url.to_owned());
+    true
+}
+
+/// 5262006 after-promotion 3: a restore refused at the live tab cap had already taken its URL out of the
+/// saved queue, so the next save wrote a session without that tab and the address was gone for good. The
+/// shell's `poll_restore` lives in the binary, so this holds the rule it must keep — a URL leaves the
+/// queue only once its tab is really open (`Tabs::is_full` decides, and `landed` is passed that result)
+/// — against the primitives it uses: `Tabs`, `landed`, and `Session`.
+#[test]
+fn a_restored_tab_refused_at_the_cap_keeps_its_url_for_the_next_save() {
+    let dir = home("restore-cap");
+    let session = Session::for_data_home(&dir);
+    let one = "https://one.example/".to_owned();
+    let two = "https://two.example/".to_owned();
+    session.save(&[one.clone(), two.clone()]);
+    let mut pending = session.load();
+    assert_eq!(pending, vec![one.clone(), two.clone()]);
+
+    // A window already at MAX_OPEN_TABS: the restore's open is refused.
+    let mut tabs: Tabs<()> = Tabs::new(tab_nav(), "start".into());
+    while tabs.len() < MAX_OPEN_TABS {
+        let mut nav = tab_nav();
+        nav.start(&format!("https://t{}.example/", tabs.len()));
+        tabs.open(nav, (), format!("T{}", tabs.len()));
+    }
+    assert!(tabs.is_full());
+    let opened = open_restored(&mut tabs, &one);
+    landed(&mut pending, &one, opened);
+    assert!(!opened, "the tab cap refuses the restored tab");
+    assert_eq!(
+        pending,
+        vec![one.clone(), two.clone()],
+        "a refused restore keeps its URL in the queue"
+    );
+    assert_eq!(tabs.len(), MAX_OPEN_TABS, "no tab was added");
+
+    // The next save still lists it, after the tabs' own URLs.
+    let mut urls = tabs.restore_urls();
+    urls.extend(pending.clone());
+    session.save(&urls);
+    assert!(
+        session.load().ends_with(&[one.clone(), two.clone()]),
+        "{:?}",
+        session.load()
+    );
+
+    // Once the tabs are closed (the cap frees), the queue is written as it stands and a fresh window
+    // restores everything in order, the refused URL included.
+    while tabs.len() > 1 {
+        assert!(tabs.close(|_| ()));
+    }
+    let left: Vec<String> = tabs
+        .restore_urls()
+        .into_iter()
+        .chain(pending.clone())
+        .collect();
+    session.save(&left);
+    let saved_again = session.load();
+    assert!(
+        saved_again.ends_with(&[one.clone(), two.clone()]),
+        "{saved_again:?}"
+    );
+
+    let mut fresh: Tabs<()> = Tabs::new(tab_nav(), "start".into());
+    let mut queue = saved_again;
+    while let Some(url) = queue.first().cloned() {
+        let opened = open_restored(&mut fresh, &url);
+        landed(&mut queue, &url, opened);
+        assert!(opened, "{url} opens into the freed window");
+    }
+    assert!(queue.is_empty());
+    assert!(fresh.restore_urls().ends_with(&[one, two]));
 }
