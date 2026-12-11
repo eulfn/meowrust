@@ -145,6 +145,13 @@ fn read_storage(path: &Path, origin: &str) -> Option<String> {
     (stored == origin).then(|| items.to_owned())
 }
 
+/// Whether the file at `path` is still the one a page read and could not parse: the same recorded origin and
+/// the same bytes (65be427 after-promotion 2). Another tab's valid save, a file of another origin, or a file
+/// that is gone is not ours to move aside — moving it would hide a store that works.
+fn store_read_unchanged(path: &Path, origin: &str, unparseable: &str) -> bool {
+    read_storage(path, origin).as_deref() == Some(unparseable)
+}
+
 /// Bytes every *other* origin's storage file accounts for, not counting `keep` (the file about to be
 /// replaced). Only the `*.json` files this module writes are counted (S13's total cap).
 fn storage_total(keep: &Path) -> u64 {
@@ -1870,9 +1877,14 @@ fn install<'js>(
     // original name and adds `.aside` (or `.aside-N` when that name is taken, so a second keep does not
     // destroy the first), so it is not a `*.json` this module reads or counts. Best effort: the page
     // must keep working even when the rename cannot happen.
-    native!("storeAside", |_c, d| {
+    native!("storeAside", |_c, d, unparseable: String| {
         let origin = storage_origin(d.url());
-        if let Some(path) = storage_path(&origin) {
+        // 65be427 after-promotion 2: another tab of this origin may have saved a good file between this page's
+        // read and this call. Only the file that was read — same origin line, same bytes — is kept; one that
+        // has since changed is left where it is.
+        if let Some(path) = storage_path(&origin)
+            && store_read_unchanged(&path, &origin, &unparseable)
+        {
             let _ = std::fs::rename(&path, aside_path(&path));
         }
         Ok::<_, Error>(())
@@ -2320,8 +2332,35 @@ mod tests {
 
     use super::{
         DOM_NODES, DOM_TEXT_BYTES, DomBudget, Js, MAX_STRING_BYTES, PAGE_BUDGET, PLACEHOLDER,
-        SCRIPT_BUDGET, console_line, sanitize, start, tmp_path, write_line,
+        SCRIPT_BUDGET, console_line, sanitize, start, store_read_unchanged, tmp_path, write_line,
     };
+
+    #[test]
+    fn an_unparseable_store_is_kept_only_while_it_is_still_the_one_that_was_read() {
+        // 65be427 after-promotion 2: another tab of this origin can save a good file between this page's
+        // read and the aside that read asked for. Moving that file aside would hide a valid store, so the
+        // aside happens only when the file is still exactly what the page could not parse.
+        let dir = std::env::temp_dir().join(format!("meow-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let origin = "https://a.example";
+        let path = dir.join("store.json");
+        std::fs::write(&path, format!("{origin}\n{{not json")).unwrap();
+        assert!(
+            store_read_unchanged(&path, origin, "{not json"),
+            "the file the page read is the one to keep"
+        );
+        // Another tab saved a valid store meanwhile: not ours to move.
+        std::fs::write(&path, format!("{origin}\n{{\"k\":\"v\"}}")).unwrap();
+        assert!(!store_read_unchanged(&path, origin, "{not json"));
+        // A planted file belonging to another origin is not moved either.
+        std::fs::write(&path, "https://other.example\n{not json").unwrap();
+        assert!(!store_read_unchanged(&path, origin, "{not json"));
+        // And a file that is gone is nothing to keep.
+        std::fs::remove_file(&path).unwrap();
+        assert!(!store_read_unchanged(&path, origin, "{not json"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn console_output_prints_no_raw_escape_byte() {
