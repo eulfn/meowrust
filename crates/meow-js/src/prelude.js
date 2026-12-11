@@ -155,7 +155,12 @@
       if (p != null) return wrap(p);
       return this === document.documentElement ? document : null;
     }
-    get parentElement() { const p = n.parent(this._id); return p == null ? null : wrap(p); }
+    // The root element's parent is the document, which is not an element (`closest` and `remove` walk up to it).
+    get parentElement() {
+      if (this === document.documentElement) return null;
+      const p = n.parent(this._id);
+      return p == null ? null : wrap(p);
+    }
     get childNodes() { return this._kids(); }
     get firstChild() { return this._kids()[0] ?? null; }
     get lastChild() { const k = this._kids(); return k[k.length - 1] ?? null; }
@@ -169,6 +174,29 @@
       if (!p) return null;
       const k = p.childNodes;
       return k[k.indexOf(this) + d] ?? null;
+    }
+    // ChildNode (D101): strings become text nodes, as in a browser.
+    _nodes(items) { return items.map((x) => (x instanceof Node ? x : document.createTextNode(String(x)))); }
+    before(...items) {
+      const p = this.parentElement;
+      if (p) for (const k of this._nodes(items)) p.insertBefore(k, this);
+    }
+    after(...items) {
+      const p = this.parentElement;
+      if (!p) return;
+      const ref = this.nextSibling;
+      for (const k of this._nodes(items)) p.insertBefore(k, ref);
+    }
+    replaceWith(...items) {
+      const p = this.parentElement;
+      if (!p) return;
+      const ref = this.nextSibling;
+      p.removeChild(this);
+      for (const k of this._nodes(items)) p.insertBefore(k, ref);
+    }
+    remove() {
+      const p = this.parentElement;
+      if (p) p.removeChild(this);
     }
   }
   Object.assign(Node.prototype, ET);
@@ -225,6 +253,20 @@
     removeChild(c) { n.remove(this._id, idOf(c)); return c; }
     querySelector(s) { return wrap(n.queryIn(this._id, String(s))); }
     querySelectorAll(s) { return n.queryAllIn(this._id, String(s)).map(wrap); }
+    // ParentNode (D101).
+    prepend(...items) {
+      const ref = this.firstChild;
+      for (const k of this._nodes(items)) this.insertBefore(k, ref);
+    }
+    append(...items) { for (const k of this._nodes(items)) this.appendChild(k); }
+    // shortcut: runs the document-wide query (so an ancestor in the selector is matched, which a query scoped
+    // to the parent might not) and looks for this node: O(page) per call, and false for an element that is not
+    // in the document. A native selector match would fix both.
+    matches(s) { return document.querySelectorAll(s).includes(this); }
+    closest(s) {
+      for (let e = this; e && e.nodeType === 1; e = e.parentElement) if (e.matches(s)) return e;
+      return null;
+    }
     get innerText() { return this.textContent; }
     set innerText(v) { this.textContent = v; }
     // A page's script runs before the document has been laid out, so the box is zero here — a layout
