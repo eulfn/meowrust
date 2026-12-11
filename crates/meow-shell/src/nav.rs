@@ -22,7 +22,7 @@ use crate::store::{Known, Store, Suggestion, prefix_match};
 /// The third value says the response was saved rather than rendered.
 fn load_http(
     url: &Url,
-    downloads: &Path,
+    downloads: Option<&Path>,
     download: Download,
     stop: &AtomicBool,
 ) -> Result<(String, String, bool), LoadError> {
@@ -58,17 +58,27 @@ fn load_http(
                 true,
             ));
         }
+        // S1: with no downloads directory (no `HOME`, or one that is not absolute) there is nowhere the
+        // user chose to put this file, and the working directory is not a substitute. A named error page
+        // says so; nothing is written anywhere.
+        let Some(dir) = downloads else {
+            return Err(LoadError::Download {
+                path: "~/Downloads".to_owned(),
+                detail: "HOME is not set or is not an absolute path, so there is no directory to save into"
+                    .to_owned(),
+            });
+        };
         // FR5: a download the user stopped with Esc is not written. The result is dropped either way; this
         // is what keeps the file out of `~/Downloads`.
         if stop.load(Ordering::Relaxed) {
             return Err(LoadError::Download {
-                path: downloads.to_string_lossy().into_owned(),
+                path: dir.to_string_lossy().into_owned(),
                 detail: "stopped before it was saved".to_owned(),
             });
         }
         let path =
-            download::save(downloads, &name, &loaded.bytes).map_err(|err| LoadError::Download {
-                path: downloads.to_string_lossy().into_owned(),
+            download::save(dir, &name, &loaded.bytes).map_err(|err| LoadError::Download {
+                path: dir.to_string_lossy().into_owned(),
                 detail: err.to_string(),
             })?;
         return Ok((final_url, downloaded_html(&path), true));
@@ -259,7 +269,9 @@ pub struct Load {
 enum Job {
     Get {
         url: Url,
-        downloads: PathBuf,
+        /// Where a saved response goes; `None` when there is no usable home, and then a download is a
+        /// named error page instead of a file (S1).
+        downloads: Option<PathBuf>,
         download: Download,
         /// Set by `Loading::stop` (Esc); checked before a download is saved (FR5).
         stop: Arc<AtomicBool>,
@@ -305,7 +317,7 @@ impl Load {
                 download,
                 stop,
             } => {
-                let page = load(&url, &downloads, download, &stop);
+                let page = load(&url, downloads.as_deref(), download, &stop);
                 (url, page)
             }
             Job::Post {
@@ -332,8 +344,9 @@ pub struct Navigator {
     /// The page the window opened with (Alt+Home). `None` when it was not parseable, in which case
     /// Alt+Home does nothing.
     home: Option<Url>,
-    /// Where a top-level response that is not a page is saved (D45, D62).
-    downloads: PathBuf,
+    /// Where a top-level response that is not a page is saved (D45, D62); `None` when there is no usable
+    /// home, so a download is then a named error page rather than a file in the working directory (S1).
+    downloads: Option<PathBuf>,
     /// Where the history move still loading is heading, in entries from the current position (U7); 0 when
     /// none is. A second Back or Forward steps from there, so two quick presses move two entries, and any
     /// other navigation or a landed page puts it back to 0, so Back then steps from the entry on screen.
@@ -342,11 +355,21 @@ pub struct Navigator {
 
 impl Navigator {
     pub fn new(cwd: PathBuf) -> Self {
-        Self::with_downloads(cwd, download::downloads_dir())
+        Self::with_downloads_dir(cwd, download::downloads_dir())
     }
 
     /// The same navigator with an explicit download directory, so tests can use a temp HOME.
     pub fn with_downloads(cwd: PathBuf, downloads: PathBuf) -> Self {
+        Self::with_downloads_dir(cwd, Some(downloads))
+    }
+
+    /// The same navigator with no downloads directory at all: a response that would be saved is a named
+    /// error page instead (S1, and the test for it).
+    pub fn without_downloads(cwd: PathBuf) -> Self {
+        Self::with_downloads_dir(cwd, None)
+    }
+
+    fn with_downloads_dir(cwd: PathBuf, downloads: Option<PathBuf>) -> Self {
         Self {
             history: History::new(),
             cwd,
@@ -371,7 +394,7 @@ impl Navigator {
     pub fn sibling(&self) -> Self {
         Self {
             home: self.home.clone(),
-            ..Self::with_downloads(self.cwd.clone(), self.downloads.clone())
+            ..Self::with_downloads_dir(self.cwd.clone(), self.downloads.clone())
         }
     }
 
@@ -681,7 +704,7 @@ impl Navigator {
     }
 }
 
-fn load(url: &Url, downloads: &Path, download: Download, stop: &AtomicBool) -> Page {
+fn load(url: &Url, downloads: Option<&Path>, download: Download, stop: &AtomicBool) -> Page {
     if url.as_str() == "about:blank" {
         return Page {
             target: String::new(),

@@ -2,6 +2,7 @@
 //! come from `meow_net::load_with_final_url`, so the existing body cap and timeouts apply here
 //! unchanged; this module only decides *whether* to save and *where*.
 
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -39,15 +40,18 @@ pub fn should_download(loaded: &Loaded) -> bool {
     !matches!(kind, "text" | "image")
 }
 
-/// `~/Downloads`, from the environment. Without `HOME` it is `./Downloads` under the current directory,
-/// like `store::data_home`.
-/// shortcut: an unset `HOME` writes downloads wherever the shell was started (the S1 point, D115);
-/// refuse to save instead if that ever matters outside a test runner.
-pub fn downloads_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("Downloads")
+/// `~/Downloads`, from the environment; `None` when `HOME` is unset or is not an absolute path, so a
+/// browser started by a service or a sandbox with no home never writes a page's bytes into whatever
+/// directory it was started from (S1: the rule `settings.rs` follows for its file).
+pub fn downloads_dir() -> Option<PathBuf> {
+    downloads_in(std::env::var_os("HOME"))
+}
+
+/// [`downloads_dir`]'s decision without the environment, so a test can drive every case: a home that is
+/// not absolute names no place the user chose, so it counts as no home at all.
+fn downloads_in(home: Option<OsString>) -> Option<PathBuf> {
+    let home = PathBuf::from(home?);
+    home.is_absolute().then(|| home.join("Downloads"))
 }
 
 /// The name to save: `filename` from Content-Disposition (or `filename*`), then the last URL
@@ -350,5 +354,23 @@ mod tests {
         assert!(save(&blocked, "b.pdf", b"x").is_err());
         assert!(!blocked.exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// S1: a browser started by a service or a sandbox has no `HOME`, and it must not write a page's
+    /// bytes into whatever directory it was started from. A relative home is no home: `./Downloads`
+    /// names a place the user never chose.
+    #[test]
+    fn a_downloads_directory_needs_an_absolute_home() {
+        assert_eq!(
+            downloads_in(None),
+            None,
+            "no HOME must not mean ./Downloads"
+        );
+        assert_eq!(downloads_in(Some("relative".into())), None);
+        assert_eq!(downloads_in(Some("".into())), None);
+        assert_eq!(
+            downloads_in(Some("/home/u".into())),
+            Some(PathBuf::from("/home/u/Downloads"))
+        );
     }
 }

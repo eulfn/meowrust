@@ -403,3 +403,34 @@ fn a_download_stopped_before_it_is_saved_writes_no_file() {
     );
     std::fs::remove_dir_all(&home).unwrap();
 }
+
+#[test]
+fn a_download_with_no_downloads_directory_is_a_named_error_and_writes_nothing_here() {
+    // S1: with no HOME (or a relative one) there is no ~/Downloads, and the page's bytes must not land
+    // in whatever directory the browser was started from either — the download is refused with a page
+    // that says why.
+    let cwd = temp_home(); // a fresh empty directory standing in for the shell's working directory
+    let url = serve(
+        "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"notes.pdf\"\r\n",
+        "%PDF-1.7 body",
+    );
+    let mut nav = Navigator::without_downloads(cwd.clone());
+    let page = nav.enter(&url);
+
+    assert!(
+        page.failed,
+        "a download with nowhere to go must be an error page: {}",
+        page.html
+    );
+    assert!(page.html.contains("could not be saved"), "{}", page.html);
+    assert!(
+        page.html.contains("HOME"),
+        "the page must say why there is no downloads directory: {}",
+        page.html
+    );
+    assert!(
+        std::fs::read_dir(&cwd).unwrap().next().is_none(),
+        "nothing may be written into the directory the browser was started from"
+    );
+    std::fs::remove_dir_all(&cwd).unwrap();
+}
