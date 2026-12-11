@@ -8,19 +8,26 @@ use std::time::SystemTime;
 
 use meow_nav::Url;
 
-/// Most tabs a launch restores. A bound on the startup fetches a crash could leave behind; every tab
-/// is still saved, so nothing is lost from the file.
+/// Most tabs a launch fetches. A bound on the startup fetches a crash could leave behind; [`Session::load`]
+/// returns every saved URL, and the caller keeps the ones past this in what it saves back (F6).
 pub const MAX_TABS: usize = 16;
 
 const SESSION_FILE: &str = "session";
+
+/// Held (flock) for as long as a run lives, so a second instance knows it is not the session's owner (F6).
+const LOCK_FILE: &str = "lock";
 
 /// Exists while a run is in progress (F1): a launch that finds it knows the last run was killed by a
 /// signal or the OOM killer, which write no crash report.
 const RUNNING_FILE: &str = "running";
 
 /// `$XDG_DATA_HOME/meowrust/session` (or the data home a test gives it).
+#[derive(Clone)]
 pub struct Session {
     path: PathBuf,
+    /// Set by [`try_own`](Self::try_own) when another instance owns the session: this one then neither
+    /// saves nor marks, so it cannot overwrite the owner's tabs (F6).
+    readonly: bool,
 }
 
 impl Session {
@@ -31,7 +38,31 @@ impl Session {
     pub fn for_data_home(home: impl AsRef<Path>) -> Self {
         Self {
             path: home.as_ref().join("meowrust").join(SESSION_FILE),
+            readonly: false,
         }
+    }
+
+    /// Take the session lock. The returned file must be kept alive for the whole run; the OS drops the
+    /// lock when the process dies, so a crash leaves nothing stale. `None` means another instance holds
+    /// it (or the lock file cannot be opened): this session turns read-only and the caller should not
+    /// restore from it either (F6). The lock is held on a file apart from the session, which `save`
+    /// replaces by rename.
+    pub fn try_own(&mut self) -> Option<std::fs::File> {
+        let path = self.path.with_file_name(LOCK_FILE);
+        let file = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(false)
+                    .open(&path)
+            })
+            .ok()
+            .filter(|file| file.try_lock().is_ok());
+        self.readonly = file.is_none();
+        file
     }
 
     /// The saved path, for a test that checks what was written.
@@ -44,6 +75,9 @@ impl Session {
     /// the file, so a launch with no session opens the start page. A write failure is reported and
     /// ignored: losing the session must never take the window down.
     pub fn save(&self, urls: &[String]) {
+        if self.readonly {
+            return;
+        }
         if urls.is_empty() {
             let _ = std::fs::remove_file(&self.path);
             return;
@@ -65,7 +99,7 @@ impl Session {
         }
     }
 
-    /// The saved URLs, in order. A missing, empty, unreadable or corrupt file is no session (`[]`):
+    /// Every saved URL, in order (F6: not just the first [`MAX_TABS`], or the first save would drop the rest). A missing, empty, unreadable or corrupt file is no session (`[]`):
     /// a bad file must never stop the window opening. Every line is re-checked as an `http`/`https`
     /// URL, so a hand-edited file cannot make the shell open a local path or an internal page.
     pub fn load(&self) -> Vec<String> {
@@ -75,7 +109,6 @@ impl Session {
         text.lines()
             .map(str::trim)
             .filter(|line| is_web_url(line))
-            .take(MAX_TABS)
             .map(str::to_owned)
             .collect()
     }
@@ -93,6 +126,9 @@ impl Session {
 
     /// Leave the marker: this run is in progress. A write failure is reported and ignored.
     pub fn mark_running(&self) {
+        if self.readonly {
+            return;
+        }
         let path = self.running_path();
         let result = path
             .parent()
@@ -105,6 +141,9 @@ impl Session {
 
     /// Remove the marker: this run ended in an orderly way.
     pub fn mark_clean(&self) {
+        if self.readonly {
+            return;
+        }
         let _ = std::fs::remove_file(self.running_path());
     }
 
@@ -188,6 +227,40 @@ mod tests {
         let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
         file.set_times(std::fs::FileTimes::new().set_modified(at))
             .unwrap();
+    }
+
+    #[test]
+    fn load_keeps_every_saved_tab_past_the_restore_bound() {
+        let home = home("many");
+        let session = Session::for_data_home(&home);
+        let urls: Vec<String> = (0..MAX_TABS + 4)
+            .map(|n| format!("https://t{n}.example/"))
+            .collect();
+        session.save(&urls);
+        assert_eq!(session.load(), urls);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_second_instance_cannot_overwrite_the_owners_session() {
+        let home = home("lock");
+        let mut owner = Session::for_data_home(&home);
+        let guard = owner.try_own();
+        assert!(guard.is_some());
+        owner.save(&["https://one.example/".to_owned()]);
+
+        let mut second = Session::for_data_home(&home);
+        assert!(second.try_own().is_none(), "the lock is already held");
+        second.save(&[]);
+        second.save(&["https://two.example/".to_owned()]);
+        second.mark_running();
+        assert!(!second.was_unclean(), "a read-only run leaves no marker");
+        assert_eq!(owner.load(), vec!["https://one.example/".to_owned()]);
+
+        drop(guard);
+        let mut later = Session::for_data_home(&home);
+        assert!(later.try_own().is_some(), "released when the owner ends");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
