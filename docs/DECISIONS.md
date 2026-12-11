@@ -2905,3 +2905,25 @@ Test: `crates/meow-net/tests/mixed_cache.rs` (the review's P20): an http documen
 document on the same site is then refused. Written before the fix and not run (no cargo on this machine). D101, D105
 are held by unmerged branches, so this is D106.
 Date: 2026-12-11.
+
+## D107: the depth limit is enforced inside the DOM natives (P2-1)
+
+Why: F1's re-measure (D102) runs only after JS returns, but several natives recurse over the subtree inside Blitz while the
+script is still running: `setHtml` and `setText` drop children recursively, `append` and `insertBefore` call `remove_node`, and a
+drop of a deep tree holds a large frame per level. `<q>` x 5 000 is 15 KB, under the `innerHTML` cap, and a few of them parsed
+into the deepest node of the last give 150 000 levels inside the 200 000-node budget; `document.body.textContent = ''` then
+overflows the stack.
+
+How: `meow_js::MAX_TREE_DEPTH` (`depth::MAX_DEPTH + IMPLIED`, kept equal by a test in meow-shell, because meow-js sits below
+meow-shell). `append` and `insertBefore` already walk up from the parent for the cycle check; the walk now counts the levels, and
+`check_depth` adds the height of the child's subtree (an iterative walk that stops once past the limit) and throws a
+`RangeError` past the limit, before anything moves. `setHtml` measures after the parse (the parser decides the depth), and
+past the limit drops what it just built — one parse is shallow, about 5 400 levels at most, so that drop is safe — and throws.
+`depth.rs`'s module comment no longer says script depth is not covered.
+
+Not covered: `createElement` plus `append` of a subtree that is already past the limit can only come from a parse, which is
+already bounded; `getText`/`getHtml` still recurse over what exists, which is now at most the limit; `meow_shell`'s `measure`
+stays as the backstop after scripts, timers and events. Tests: `crates/meow-js/tests/tree_depth.rs` (top-down append, joining two
+detached chains, `innerHTML`) and `the_scripts_limit_is_the_markups_limit`; written before the fix and not run (no cargo on this
+machine). D101 and D105/D106 are held by unmerged branches, so this is D107.
+Date: 2026-12-11.

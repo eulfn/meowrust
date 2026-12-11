@@ -33,3 +33,9 @@ fn a_timer_built_tree_is_refused_before_the_next_style_pass() {
         built.depth
     );
 }
+
+#[test]
+fn the_scripts_limit_is_the_markups_limit() {
+    // meow-js cannot name `depth::MAX_DEPTH` (it sits below meow-shell), so it repeats the number.
+    assert_eq!(meow_js::MAX_TREE_DEPTH, MAX_DEPTH + IMPLIED);
+}

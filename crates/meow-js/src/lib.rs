@@ -754,6 +754,53 @@ fn node(ctx: &Ctx<'_>, d: &BaseDocument, id: f64) -> rquickjs::Result<NodeId> {
     }
 }
 
+/// The deepest a script may make the tree: meow-shell's `depth::MAX_DEPTH + depth::IMPLIED`, which a test in
+/// meow-shell keeps equal. The document counts as level 1, as in `depth::measure` (P2-1).
+pub const MAX_TREE_DEPTH: usize = 8192 + 3;
+
+/// How deep `id` sits: the node itself and every ancestor up to the document, so the document is 1.
+fn depth_of(d: &BaseDocument, id: NodeId) -> usize {
+    let mut depth = 0;
+    let mut up = Some(id);
+    while let Some(a) = up {
+        depth += 1;
+        up = d.get_node(a).and_then(|n| n.parent);
+    }
+    depth
+}
+
+/// The levels of the subtree at `from`, `from` itself being 1. Iterative, and it stops once past `limit`, so a
+/// deep subtree costs at most `limit` levels of walking and cannot overflow the stack.
+fn subtree_height(d: &BaseDocument, from: NodeId, limit: usize) -> usize {
+    let mut deepest = 0;
+    let mut stack = vec![(from, 1usize)];
+    while let Some((id, depth)) = stack.pop() {
+        deepest = deepest.max(depth);
+        if deepest > limit {
+            break;
+        }
+        if let Some(node) = d.get_node(id) {
+            stack.extend(node.children.iter().map(|child| (*child, depth + 1)));
+        }
+    }
+    deepest
+}
+
+/// A `RangeError` when putting `child`'s subtree under a parent `parent_depth` levels deep would pass
+/// [`MAX_TREE_DEPTH`]. Style, layout and the tree's own drop recurse per level, so a deeper tree must never
+/// exist, not only be found after the script returns (P2-1).
+fn check_depth(
+    ctx: &Ctx<'_>,
+    d: &BaseDocument,
+    parent_depth: usize,
+    child: NodeId,
+) -> rquickjs::Result<()> {
+    if parent_depth + subtree_height(d, child, MAX_TREE_DEPTH) > MAX_TREE_DEPTH {
+        return throw_range(ctx, "the tree would nest too deeply");
+    }
+    Ok(())
+}
+
 fn fid(i: NodeId) -> f64 {
     i.as_u64() as f64
 }
@@ -870,6 +917,12 @@ fn install<'js>(
         let id = element(&c, d, id)?;
         let before = d.tree().len();
         d.mutate().set_inner_html(id, &s);
+        // P2-1: one 16 KiB parse is shallow, so what it built can be dropped safely when it makes the tree
+        // too deep; the check cannot come first because the parser decides the depth.
+        if depth_of(d, id) - 1 + subtree_height(d, id, MAX_TREE_DEPTH) > MAX_TREE_DEPTH {
+            d.mutate().remove_and_drop_all_children(id);
+            return throw_range(&c, "the tree would nest too deeply");
+        }
         let added = d.tree().len().saturating_sub(before);
         b.nodes(&c, added)?;
         Ok(())
@@ -910,12 +963,15 @@ fn install<'js>(
         let (p, ch) = (element(&c, d, parent)?, node(&c, d, child)?);
         // A node cannot go inside itself or its own descendants.
         let mut up = Some(p);
+        let mut parent_depth = 0;
         while let Some(a) = up {
             if a == ch {
                 return throw(&c, "cannot append a node into itself");
             }
+            parent_depth += 1;
             up = d.get_node(a).and_then(|n| n.parent);
         }
+        check_depth(&c, d, parent_depth, ch)?;
         let mut m = d.mutate();
         m.remove_node(ch);
         m.append_children(p, &[ch]);
@@ -944,15 +1000,18 @@ fn install<'js>(
         }
         // A node cannot go inside itself or its own descendants.
         let mut up = Some(p);
+        let mut parent_depth = 0;
         while let Some(a) = up {
             if a == ch {
                 return throw(&c, "cannot insert a node into itself");
             }
+            parent_depth += 1;
             up = d.get_node(a).and_then(|n| n.parent);
         }
         if d.get_node(b).and_then(|n| n.parent) != Some(p) {
             return throw(&c, "the reference node is not a child of this element");
         }
+        check_depth(&c, d, parent_depth, ch)?;
         let mut m = d.mutate();
         m.remove_node(ch);
         m.insert_nodes_before(b, &[ch]);
