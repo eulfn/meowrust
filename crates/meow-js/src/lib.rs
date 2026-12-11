@@ -296,6 +296,8 @@ pub struct Js {
     /// The end of the current Rust-to-JS call's share of what is left of [`PAGE_BUDGET`]: callbacks
     /// inside one call never run past it, however often a budget is reset.
     page_deadline: Rc<Cell<Instant>>,
+    /// Calls to natives that may have changed the document (P2-8): see [`Js::tree_changes`].
+    tree_changes: Rc<Cell<u64>>,
 }
 
 /// One `fetch()` the page made: the id its promise is keyed by, and the channel its thread posts the
@@ -425,18 +427,19 @@ impl Js {
         let fetches: Rc<RefCell<Vec<InFlight>>> = Rc::default();
         let t0 = Instant::now();
         let page_deadline = Rc::new(Cell::new(t0 + PAGE_BUDGET));
-        ctx.with(|ctx| {
-            install(
-                &ctx,
-                doc.clone(),
-                deadline.clone(),
-                errors.clone(),
-                fetches.clone(),
-                t0,
-                page_deadline.clone(),
-            )
-        })
-        .map_err(|e| e.to_string())?;
+        let tree_changes = ctx
+            .with(|ctx| {
+                install(
+                    &ctx,
+                    doc.clone(),
+                    deadline.clone(),
+                    errors.clone(),
+                    fetches.clone(),
+                    t0,
+                    page_deadline.clone(),
+                )
+            })
+            .map_err(|e| e.to_string())?;
         Ok(Js {
             ctx,
             _rt: rt,
@@ -448,7 +451,15 @@ impl Js {
             spent: Cell::new(Duration::ZERO),
             last: Cell::new(t0),
             page_deadline,
+            tree_changes,
         })
+    }
+
+    /// A count that moves whenever a native that may have changed the document ran (P2-8), so the shell
+    /// measures the tree again only then, not after every event and tick. Reads never move it; Blitz's own
+    /// default actions are not counted.
+    pub fn tree_changes(&self) -> u64 {
+        self.tree_changes.get()
     }
 
     /// Start of a call into JS: it gets at most `SCRIPT_BUDGET`, and never more than what is left of
@@ -942,9 +953,10 @@ fn install<'js>(
     fetches: Rc<RefCell<Vec<InFlight>>>,
     t0: Instant,
     page_deadline: Rc<Cell<Instant>>,
-) -> rquickjs::Result<()> {
+) -> rquickjs::Result<Rc<Cell<u64>>> {
     let n = Object::new(ctx.clone())?;
     let budget: Rc<RefCell<DomBudget>> = Rc::default();
+    let tree_changes: Rc<Cell<u64>> = Rc::default();
     // A native call runs outside the JS interrupt (QuickJS's handler only fires between JS
     // instructions), so a single call could outrun the whole budget (J2). Every native checks the
     // per-document deadline first and throws once it has passed.
@@ -967,19 +979,23 @@ fn install<'js>(
             )?;
         }};
     }
-    // [`native!`] plus the document's DOM budget, for the bindings that hand page text or nodes to
-    // Blitz. The body charges the budget through `$b` (J2's size caps, J3's totals).
+    // [`native!`] plus the document's DOM budget, for every binding that changes the document (each call
+    // moves `tree_changes`, P2-8: a binding that mutates through `native!` would skip the shell's depth
+    // backstop). The body charges the budget through `$b` (J2's size caps, J3's totals).
     macro_rules! native_write {
         ($name:literal, |$c:ident, $d:ident, $b:ident $(, $a:ident : $t:ty)*| $body:expr) => {{
             let doc = doc.clone();
             let deadline = deadline.clone();
             let budget = budget.clone();
+            let changes = tree_changes.clone();
             n.set(
                 $name,
                 Function::new(ctx.clone(), move |$c: Ctx<'js> $(, $a: $t)*| {
                     if Instant::now() > deadline.get() {
                         return throw(&$c, "script budget exceeded");
                     }
+                    // Counted before the body: one that throws halfway may already have changed the tree.
+                    changes.set(changes.get().wrapping_add(1));
                     let $d = &mut *doc.borrow_mut();
                     let $b = &mut *budget.borrow_mut();
                     #[allow(clippy::redundant_closure_call)]
@@ -1094,7 +1110,7 @@ fn install<'js>(
         d.mutate().set_style_property(id, &prop, &v);
         Ok(())
     });
-    native!("append", |c, d, parent: f64, child: f64| {
+    native_write!("append", |c, d, _b, parent: f64, child: f64| {
         let (p, ch) = (element(&c, d, parent)?, node(&c, d, child)?);
         // A node cannot go inside itself or its own descendants.
         let mut up = Some(p);
@@ -1112,7 +1128,7 @@ fn install<'js>(
         m.append_children(p, &[ch]);
         Ok(())
     });
-    native!("remove", |c, d, parent: f64, child: f64| {
+    native_write!("remove", |c, d, _b, parent: f64, child: f64| {
         let (p, ch) = (element(&c, d, parent)?, node(&c, d, child)?);
         if d.get_node(ch).and_then(|n| n.parent) != Some(p) {
             return throw(&c, "node is not a child of this element");
@@ -1120,38 +1136,37 @@ fn install<'js>(
         d.mutate().remove_node(ch);
         Ok(())
     });
-    native!("insertBefore", |c,
-                             d,
-                             parent: f64,
-                             child: f64,
-                             before: f64| {
-        let (p, ch, b) = (
-            node(&c, d, parent)?,
-            node(&c, d, child)?,
-            node(&c, d, before)?,
-        );
-        if ch == b {
-            return Ok(());
-        }
-        // A node cannot go inside itself or its own descendants.
-        let mut up = Some(p);
-        let mut parent_depth = 0;
-        while let Some(a) = up {
-            if a == ch {
-                return throw(&c, "cannot insert a node into itself");
+    native_write!(
+        "insertBefore",
+        |c, d, _b, parent: f64, child: f64, before: f64| {
+            let (p, ch, b) = (
+                node(&c, d, parent)?,
+                node(&c, d, child)?,
+                node(&c, d, before)?,
+            );
+            if ch == b {
+                return Ok(());
             }
-            parent_depth += 1;
-            up = d.get_node(a).and_then(|n| n.parent);
+            // A node cannot go inside itself or its own descendants.
+            let mut up = Some(p);
+            let mut parent_depth = 0;
+            while let Some(a) = up {
+                if a == ch {
+                    return throw(&c, "cannot insert a node into itself");
+                }
+                parent_depth += 1;
+                up = d.get_node(a).and_then(|n| n.parent);
+            }
+            if d.get_node(b).and_then(|n| n.parent) != Some(p) {
+                return throw(&c, "the reference node is not a child of this element");
+            }
+            check_depth(&c, d, parent_depth, ch)?;
+            let mut m = d.mutate();
+            m.remove_node(ch);
+            m.insert_nodes_before(b, &[ch]);
+            Ok(())
         }
-        if d.get_node(b).and_then(|n| n.parent) != Some(p) {
-            return throw(&c, "the reference node is not a child of this element");
-        }
-        check_depth(&c, d, parent_depth, ch)?;
-        let mut m = d.mutate();
-        m.remove_node(ch);
-        m.insert_nodes_before(b, &[ch]);
-        Ok(())
-    });
+    );
     native!("getTitle", |_c, d| Ok::<_, Error>(
         d.find_title_node()
             .map(|n| n.text_content().trim().to_owned())
@@ -1568,7 +1583,8 @@ fn install<'js>(
         )?;
     }
     let prelude: Function = ctx.eval(PRELUDE)?;
-    prelude.call::<_, ()>((n, ctx.globals()))
+    prelude.call::<_, ()>((n, ctx.globals()))?;
+    Ok(tree_changes)
 }
 
 /// A `<script>` we run: how it is named in logs and its source (or why it could not be read).

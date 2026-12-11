@@ -3119,3 +3119,15 @@ Date: 2026-12-11.
 - `Navigator::sibling` copies `home`, so Alt+Home works in new and restored tabs, not only the first.
 - Not done: `store::data_home` (history, session, crash reports) still falls back to the current directory without
   `HOME`; that is the same pattern in another module, left for its own task.
+
+## D122: the depth guard measures only after a native changes the tree (P2-8)
+
+- **Why.** The pass-2 review's P2-8: `refuse_if_too_deep` walked every node after an event or tick that ran no
+  native at all, so a pointer move on a page near `MAX_NODES` paid a full-tree walk for no possible depth change.
+- **How.** Every native that may mutate the document goes through `native_write!`, which advances
+  `Js::tree_changes`. `PageDoc` remembers the count it last measured at and skips the walk while it is unchanged.
+  A document with no engine is still measured, so the refusal page keeps the base, providers and viewport of a
+  hand-built page (P2-12, D116); the guard stays public for that caller.
+- **Test.** `crates/meow-js/tests/tree_changes.rs` pins the count; the existing `script_depth.rs` refusal test
+  covers the no-engine path. D121 is claimed by the rebased P2-7 branch, so this is D122.
+Date: 2026-12-11.
