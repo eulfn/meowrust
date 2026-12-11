@@ -3148,3 +3148,19 @@ Not covered: what Ctrl+C/X put on the clipboard and what Ctrl+V pastes need a wi
 that copy keeps the value, cut empties it, and paste is never inline. Written without cargo (not run); D107 is held by
 the unmerged p2-1 branch, so this is D108.
 Date: 2026-12-11.
+## D124: rebase of P2-15/P2-16 onto staging keeps both sides' meow-js tests; onload yields to a spent budget
+
+Why: both sides added a test at the same `#[test]` slot at the end of `crates/meow-js/src/lib.rs` — staging's
+FR4 idle-refill test and the branch's temp-name test — and both added a `use` to the test module. Taking
+either side alone would drop the other's behaviour: the idle refill or the `.tmp` naming fix. The same
+branch's new `<body onload>` support introduced a second, non-conflicting failure: its `load` lifecycle hook
+called `n.query("body")` unconditionally, so a page whose four spinning scripts had spent the budget got a
+fifth `script budget exceeded` error and broke staging's `a_page_gets_at_most_five_seconds_of_script_time_in_total`
+(4 errors, unchanged).
+
+How: the conflict keeps both tests and both imports (the branch's `Path`/`tmp_path` arriving in 8b84c21), so
+the FR4 refill and the temp-name fix both stand. The onload lookup is wrapped in a `try`: a page with no budget
+left cannot run the handler either, so the lookup is skipped quietly instead of logging a second error;
+`<body onload>` still fires with time left (`prelude_apis.rs::body_onload_fires`, unchanged). No test was edited.
+Number: D121 is claimed by the rebased P2-7 branch and D122/D123 are on staging, so this is D124.
+Date: 2026-12-11.

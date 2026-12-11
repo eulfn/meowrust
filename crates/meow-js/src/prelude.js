@@ -850,12 +850,17 @@
       lifecycle(type) {
         const ev = new Ev(type, { cancelable: false, bubbles: type === "DOMContentLoaded", target: document });
         if (type === "load") {
-          // `<body onload=…>` is the window's load handler (P2-15).
-          const b = n.query("body");
-          const f = b == null ? null : attrHandler(wrap(b), "load");
-          if (f) {
-            try { f.call(g, ev); } catch (e) { n.err("onload attribute", errText(e)); }
-          }
+          // `<body onload=…>` is the window's load handler (P2-15). Every step below is a native call, and
+          // a page whose budget is already spent throws from the first one. There is no budget left to
+          // run a handler either, so skip the lookup quietly instead of logging a second budget error
+          // for a page the script budget has already stopped.
+          try {
+            const b = n.query("body");
+            const f = b == null ? null : attrHandler(wrap(b), "load");
+            if (f) {
+              try { f.call(g, ev); } catch (e) { n.err("onload attribute", errText(e)); }
+            }
+          } catch (_) { /* budget spent: no onload runs */ }
         }
         walk(ev, type === "load" ? [g] : [document, g]);
       },
