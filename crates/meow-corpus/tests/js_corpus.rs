@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 /// about 10 s of CPU in a debug build. Six probes share this binary and the gate builds other crates
 /// alongside it, so a 15 s wall-clock deadline flapped under contention (`status None after 15.0s`
 /// on j5_8000 and j5_9000 in the merged gate). This is a guard against a lost child, not the behaviour
-/// under test, so it gets room for a loaded machine while still bounding a hang. J3's layout probe is
-/// separately `#[ignore]`d: it never finished within 60 s even alone.
+/// under test, so it gets room for a loaded machine while still bounding a hang. J3's text fits the DOM
+/// budget at 64 MiB, far past what layout can take, so it is refused by the text cap before any layout.
 const LIMIT: Duration = Duration::from_secs(60);
 const CASE_ENV: &str = "MEOW_JS_CASE";
 /// The shell's own worker stack (`MAX_DEPTH` is sized for it), so a result here is about the engine and
@@ -248,7 +248,6 @@ fn j3_the_dom_budget_stops_thirty_16mb_text_nodes() {
 }
 
 #[test]
-#[ignore = "J3: measured (debug build): after the budget stops the scripts in 0.7 s, the first layout of the text that fit never finishes within 60 s (RSS ~250 MB); the budget bounds memory, not layout time"]
 fn j3_the_page_with_the_budgeted_text_lays_out_within_the_limit() {
     let o = run("j3");
     assert!(o.finished(), "{}", o.describe());

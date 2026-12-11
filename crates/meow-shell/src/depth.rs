@@ -522,17 +522,32 @@ pub struct Built {
     pub depth: usize,
     /// Every node, capped at `MAX_NODES + 1`.
     pub nodes: usize,
+    /// The text the tree carries, in bytes, capped at `MAX_TEXT_BYTES + 1`.
+    pub text: usize,
 }
+
+/// Most text a page may carry, in bytes (J3). The style and line-breaking pass that follows is Rust, on the
+/// window thread, where neither the JS budget nor the interrupt handler reaches, and its cost follows the
+/// text: measured in a debug build on this laptop (build a page, give it an 800x600 viewport, time
+/// `resolve_at_time_origin`), 64 KiB in one unbroken run laid out in 0.5 s, 256 KiB in 1.5 s, 1 MiB in 5.1 s,
+/// 1 MiB of ordinary spaced text in 6.6 s, 1 MiB split over sixteen runs in 5.1 s, and 16 MiB in 81 s — so
+/// it is about 5 s per MiB whatever the shape. A page at this cap therefore lays out in about 10 s, inside
+/// the J3 corpus limit of 60 s with room for a machine several times slower.
+pub const MAX_TEXT_BYTES: usize = 2 << 20;
 
 /// The levels the parser puts above the markup: the document node, `html` and `body`.
 pub const IMPLIED: usize = 3;
 
 /// Walk `doc` and measure it — the guard the scan can only predict (T2). Iterative, so a deep tree cannot
-/// overflow the stack it is meant to protect, and it stops as soon as either limit is passed.
+/// overflow the stack it is meant to protect, and it stops as soon as any limit is passed.
 pub fn measure(doc: &BaseDocument) -> Built {
     let root = doc.root_node().id;
     let mut stack = vec![(root, 1usize)];
-    let mut built = Built { depth: 0, nodes: 0 };
+    let mut built = Built {
+        depth: 0,
+        nodes: 0,
+        text: 0,
+    };
     while let Some((id, depth)) = stack.pop() {
         built.nodes += 1;
         built.depth = built.depth.max(depth);
@@ -545,6 +560,14 @@ pub fn measure(doc: &BaseDocument) -> Built {
             return built;
         }
         if let Some(node) = doc.get_node(id) {
+            // J3: what the text costs is what layout costs, and layout runs after the scripts.
+            if let Some(text) = node.text_data() {
+                built.text += text.content.len();
+                if built.text > MAX_TEXT_BYTES {
+                    built.text = MAX_TEXT_BYTES + 1;
+                    return built;
+                }
+            }
             stack.extend(node.children.iter().map(|child| (*child, depth + 1)));
         }
     }
@@ -627,16 +650,38 @@ pub fn refusal(nesting: usize) -> String {
     )
 }
 
-/// The refusal page for a tree [`measure`] found over either limit, `None` when it is within both. One
+/// The refusal page for a tree [`measure`] found over any limit, `None` when it is within all of them. One
 /// place for the rule the parse and every later script change are judged by (F1).
 pub fn over_limit(built: &Built) -> Option<String> {
     if built.depth > MAX_DEPTH + IMPLIED {
         Some(refusal(built.depth))
     } else if built.nodes > MAX_NODES {
         Some(refusal_nodes(built.nodes))
+    } else if built.text > MAX_TEXT_BYTES {
+        Some(refusal_text(built.text))
     } else {
         None
     }
+}
+
+/// The page shown instead of one carrying more than [`MAX_TEXT_BYTES`] of text (J3). Same shape and the same
+/// title, because the reason the user cares about is the same — the page was refused, not loaded.
+pub fn refusal_text(bytes: usize) -> String {
+    let size = if bytes > MAX_TEXT_BYTES {
+        format!("more than {} MiB", MAX_TEXT_BYTES >> 20)
+    } else {
+        format!("{} KiB", bytes >> 10)
+    };
+    format!(
+        "<!doctype html><html><head><title>Page has too much text (limit {} MiB)</title></head>\
+         <body style=\"font-family:sans-serif;margin:48px;max-width:640px\">\
+         <h1>Page has too much text</h1>\
+         <p id=\"reason\">This page carries {size} of text. The limit is {} MiB: laying out more would \
+         freeze the window for minutes, and the layout pass cannot be interrupted.</p>\
+         <p>Alt+Left goes back.</p></body></html>",
+        MAX_TEXT_BYTES >> 20,
+        MAX_TEXT_BYTES >> 20
+    )
 }
 
 /// The page shown instead of one that builds more than [`MAX_NODES`] elements (T2). Same shape and the same

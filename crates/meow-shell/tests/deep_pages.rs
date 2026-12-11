@@ -42,6 +42,61 @@ fn build_on_the_window_stack(html: String) -> String {
 }
 
 #[test]
+fn a_page_with_more_text_than_the_layout_cap_is_refused() {
+    // J3's other half: style and line breaking cost what the text costs (16 MiB in one unbroken run took
+    // 81 s to lay out in a debug build, 1 MiB 5 s), and that pass runs on the window thread after the
+    // scripts, where no budget reaches it. Past the cap the page is refused before the first layout.
+    let html = format!(
+        "<!doctype html><title>big</title><body><p>{}</p>",
+        "x".repeat(3 << 20)
+    );
+    let page = meow_shell::build_page(&html, "http://127.0.0.1/big", None);
+    let title = page
+        .find_title_node()
+        .map(|node| node.text_content())
+        .unwrap_or_default();
+    assert!(
+        title.contains("too much text"),
+        "a page over the text cap is refused, got {title:?}"
+    );
+    let reason = page
+        .query_selector("#reason")
+        .ok()
+        .flatten()
+        .and_then(|id| page.get_node(id))
+        .map(|node| node.text_content())
+        .unwrap_or_default();
+    assert!(
+        reason.contains("MiB"),
+        "the refusal names its limit: {reason:?}"
+    );
+}
+
+#[test]
+fn a_page_under_the_text_cap_still_lays_its_text_out() {
+    let text = "y".repeat(256 << 10);
+    let html = format!("<!doctype html><title>fine</title><body><p id=p>{text}</p>");
+    let mut page = meow_shell::build_page(&html, "http://127.0.0.1/fine", None);
+    let mut viewport = page.viewport().clone();
+    viewport.window_size = (800, 600);
+    page.set_viewport(viewport);
+    page.resolve_at_time_origin();
+    let title = page
+        .find_title_node()
+        .map(|node| node.text_content())
+        .unwrap_or_default();
+    assert_eq!(title, "fine", "a page under the cap is not refused");
+    let shown = page
+        .query_selector("#p")
+        .ok()
+        .flatten()
+        .and_then(|id| page.get_node(id))
+        .map(|node| node.text_content())
+        .unwrap_or_default();
+    assert_eq!(shown.len(), text.len(), "its text is laid out, not dropped");
+}
+
+#[test]
 fn a_page_nested_past_the_limit_is_refused_instead_of_aborting() {
     // The reviewer's probe: 20 000 nested `<div>` (about 100 KB) aborted the window thread on its own
     // 256 MiB stack. The shell must name the limit instead.
