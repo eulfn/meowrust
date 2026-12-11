@@ -252,7 +252,10 @@ fn a_corrupt_bookmarks_line_is_dropped_not_copied() {
     home.store().bookmark("https://c.test/", "C");
 
     let urls: Vec<String> = rows(&file).into_iter().map(|row| row[0].clone()).collect();
-    assert_eq!(urls, ["https://a.test/", "https://b.test/", "https://c.test/"]);
+    assert_eq!(
+        urls,
+        ["https://a.test/", "https://b.test/", "https://c.test/"]
+    );
     let tmp = home.file("bookmarks.tsv.tmp");
     assert!(!tmp.exists(), "the temporary file was renamed");
 }
