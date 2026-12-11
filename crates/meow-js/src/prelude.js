@@ -1332,6 +1332,89 @@
   g.AbortSignal = AbortSignal;
   g.AbortController = AbortController;
 
+  // --- history (KNOWN_ISSUES M6): `pushState`/`replaceState` keep this document's entries in the page and change
+  // what `location` reports, with no navigation and no request; `back`/`forward`/`go` move only within those
+  // entries and fire `popstate` on window. Leaving the document stays the shell's (Alt+Left), so the list starts
+  // at the loaded page. shortcut: only `location` sees a pushed URL; `document.URL`, relative fetches and links
+  // still resolve against the loaded address, and a state is kept as is, not cloned. Upgrade by telling the
+  // shell about a same-document URL change.
+  if (typeof g.DOMException !== "function") {
+    g.DOMException = class DOMException extends Error {
+      constructor(message, name) {
+        super(message === undefined ? "" : String(message));
+        this.name = name === undefined ? "Error" : String(name);
+      }
+    };
+  }
+  const securityError = (message) => {
+    const e = new g.DOMException(message, "SecurityError");
+    Object.defineProperty(e, "code", { value: 18, configurable: true });
+    return e;
+  };
+  const histEntries = [{ state: null, href: null }];
+  let histAt = 0;
+  const hrefNow = () => histEntries[histAt].href ?? n.getHref();
+  let histHref = "";
+  let histParts = null;
+  const partsNow = () => {
+    const href = hrefNow();
+    if (histParts === null || histHref !== href) {
+      histHref = href;
+      histParts = n.urlParts(href, "");
+    }
+    return histParts;
+  };
+  ["protocol", "hostname", "port", "host", "pathname", "search", "hash", "origin"].forEach((k, i) => {
+    Object.defineProperty(loc, k, { get: () => partsNow()[i + 1], enumerable: true, configurable: true });
+  });
+  Object.defineProperty(loc, "href", {
+    get: hrefNow,
+    set: (v) => { n.navigate(String(v)); },
+    enumerable: true,
+    configurable: true,
+  });
+  loc.toString = hrefNow;
+  loc.reload = () => { n.navigate(hrefNow()); };
+  // The entry URL for `url`: the current one when absent, else resolved against it and of the same origin.
+  const entryHref = (url) => {
+    if (url === undefined || url === null) return hrefNow();
+    let parts;
+    try { parts = n.urlParts(String(url), hrefNow()); } catch (e) { throw securityError("invalid URL"); }
+    const now = partsNow();
+    if (parts[8] !== now[8] || parts[1] !== now[1]) {
+      throw securityError("a history entry must keep the document's origin");
+    }
+    return parts[0];
+  };
+  const history = {
+    scrollRestoration: "auto",
+    get length() { return histEntries.length; },
+    get state() { return histEntries[histAt].state; },
+    pushState(state, title, url) {
+      const href = entryHref(url);
+      histEntries.splice(histAt + 1);
+      histEntries.push({ state: state === undefined ? null : state, href });
+      histAt = histEntries.length - 1;
+    },
+    replaceState(state, title, url) {
+      const href = entryHref(url);
+      histEntries[histAt] = { state: state === undefined ? null : state, href };
+    },
+    // Async like a browser's traversal: `popstate` fires after the calling script, with the entry's state.
+    go(delta) {
+      const to = histAt + (Math.trunc(Number(delta)) || 0);
+      if (to === histAt || to < 0 || to >= histEntries.length) return;
+      histAt = to;
+      const state = histEntries[to].state;
+      Promise.resolve().then(() => {
+        walk(new Ev("popstate", { cancelable: false, state, target: g }), [g]);
+      });
+    },
+    back() { history.go(-1); },
+    forward() { history.go(1); },
+  };
+  g.history = history;
+
   // --- base64 and crypto (alpha item 8): a bundle that decodes a token (`atob`) or makes a nonce
   // (`crypto.getRandomValues`) otherwise throws. `btoa`/`atob` are Latin-1 over code units 0..255 and
   // throw an `InvalidCharacterError` on a bad string; `atob` ignores ASCII whitespace, as the spec says.
