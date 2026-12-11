@@ -208,46 +208,45 @@
     get nodeValue() { return this.textContent; }
     set nodeValue(v) { this.textContent = v; }
   }
+  // P2-15: reads parse the `style` attribute the native setters write. The state lives on the proxy
+  // target, and these helpers are made once: a closure per element cost seconds in an 8000-node page.
+  const styleDecls = (id) => {
+    const o = new Map();
+    for (const d of (n.getAttr(id, "style") || "").split(";")) {
+      const i = d.indexOf(":");
+      if (i > 0) o.set(d.slice(0, i).trim().toLowerCase(), d.slice(i + 1).trim());
+    }
+    return o;
+  };
+  const styleLive = (t) => (t.cur ??= styleDecls(t.id));
+  const stylePut = (t, k, v) => { n.setStyle(t.id, k, v); styleLive(t).set(k, v); };
+  const styleHandler = {
+    get(t, p) {
+      if (typeof p !== "string") return undefined;
+      if (p === "cssText") return [...styleLive(t)].map(([k, v]) => k + ": " + v).join("; ");
+      if (p === "setProperty") return (k, v) => stylePut(t, String(k).toLowerCase(), String(v));
+      if (p === "removeProperty") {
+        return (k) => {
+          k = String(k).toLowerCase();
+          const old = styleLive(t).get(k) ?? "";
+          n.setStyle(t.id, k, "");
+          styleLive(t).delete(k);
+          return old;
+        };
+      }
+      if (p === "getPropertyValue") return (k) => styleLive(t).get(String(k).toLowerCase()) ?? "";
+      return styleLive(t).get(kebab(p)) ?? "";
+    },
+    set(t, p, v) {
+      if (p === "cssText") { n.setAttr(t.id, "style", String(v)); t.cur = null; }
+      else stylePut(t, kebab(String(p)), String(v));
+      return true;
+    },
+  };
   class Element extends Node {
     constructor(id) {
       super(id);
-      // Reads parse the `style` attribute the setters write (P2-15); `cssText`, `setProperty`,
-      // `removeProperty` and `getPropertyValue` are the usual CSSStyleDeclaration members.
-      const decls = () => {
-        const o = new Map();
-        for (const d of (n.getAttr(id, "style") || "").split(";")) {
-          const i = d.indexOf(":");
-          if (i > 0) o.set(d.slice(0, i).trim().toLowerCase(), d.slice(i + 1).trim());
-        }
-        return o;
-      };
-      // The native setter edits Blitz's style, not the attribute, so what a page set is kept here too.
-      let cur = null;
-      const live = () => (cur ??= decls());
-      const put = (k, v) => { n.setStyle(id, k, v); live().set(k, v); };
-      this.style = new Proxy({}, {
-        get(_, p) {
-          if (typeof p !== "string") return undefined;
-          if (p === "cssText") return [...live()].map(([k, v]) => k + ": " + v).join("; ");
-          if (p === "setProperty") return (k, v) => put(String(k).toLowerCase(), String(v));
-          if (p === "removeProperty") {
-            return (k) => {
-              k = String(k).toLowerCase();
-              const old = live().get(k) ?? "";
-              n.setStyle(id, k, "");
-              live().delete(k);
-              return old;
-            };
-          }
-          if (p === "getPropertyValue") return (k) => live().get(String(k).toLowerCase()) ?? "";
-          return live().get(kebab(p)) ?? "";
-        },
-        set(_, p, v) {
-          if (p === "cssText") { n.setAttr(id, "style", String(v)); cur = null; }
-          else put(kebab(String(p)), String(v));
-          return true;
-        },
-      });
+      // `style` is made on first use: a deep page can build thousands of elements without style.
       this.classList = {
         _l() { return (n.getAttr(id, "class") || "").split(/\s+/).filter(Boolean); },
         _s(a) { n.setAttr(id, "class", a.join(" ")); },
@@ -263,6 +262,11 @@
         get length() { return this._l().length; },
         toString() { return n.getAttr(id, "class") || ""; },
       };
+    }
+    get style() {
+      const style = new Proxy({ id: this._id, cur: null }, styleHandler);
+      Object.defineProperty(this, "style", { value: style, configurable: true });
+      return style;
     }
     get nodeType() { return 1; }
     get nodeName() { return this.tagName; }

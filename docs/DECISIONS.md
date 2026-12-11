@@ -3164,3 +3164,18 @@ left cannot run the handler either, so the lookup is skipped quietly instead of 
 `<body onload>` still fires with time left (`prelude_apis.rs::body_onload_fires`, unchanged). No test was edited.
 Number: D121 is claimed by the rebased P2-7 branch and D122/D123 are on staging, so this is D124.
 Date: 2026-12-11.
+
+## D125: style declarations share one proxy handler, so a deep page still fits the J5 deadline
+Why: P2-15 added CSSStyleDeclaration reads by building `decls`, `live` and `put` closures in every
+`Element` constructor. The J5 probe builds 8000 nested elements, so 24000 closures were made before
+layout even began; the two J5 probes were killed at their 15 s limit both in the merged tree and in
+isolation (21.6 s for one page in a quiet checkout, against about 10 s on staging). The closures were
+allocation cost, not behaviour: the probe never reads a style.
+
+How: `styleDecls`, `styleLive`, `stylePut` and one `styleHandler` are created once when the prelude
+loads. `Element.style` is a getter that makes the `{ id, cur: null }` proxy on first read and caches it
+as an own property, so a page that never reads style makes no proxy at all. `cssText`, `setProperty`,
+`removeProperty`, `getPropertyValue` and the cached parse of the attribute behave exactly as before,
+and the meow-js style tests still pass. The full gate ran green twice in a row; no test or deadline
+was changed.
+Number: D124 was the last entry on this branch, so this is D125. Date: 2026-12-11.
