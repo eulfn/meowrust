@@ -2986,3 +2986,12 @@ Not done, and why:
   **T5** (certificate pinning and source binding) and **T6** (the cookie race): each needs a design the report does not settle.
 D101 and D105 to D110 are held by unmerged branches, so this is D111.
 Date: 2026-12-11.
+## D112: the help page is generated from the key table, and a test feeds every row back through `key_action`
+
+- **What.** F1 or `about:help` / `meow://help` in the address bar shows a generated page: `nav::bindings()` is the
+  key table (keys, meaning, whether it applies while the address bar or find is open, and the `Action` the shell
+  must answer), `help::FEATURES` lists what is not one key. `tests/help_page.rs` runs each row through the real
+  `key_action` and checks the page names every row.
+- **Limit.** The table is written by hand beside `key_action`. A listed key that is not handled fails the test; a
+  handled key with no row does not. Deriving both from one table would close that.
+- **Number.** D107 is claimed by the unmerged `lith/js-currentscript`; this takes D108 so the two do not collide.

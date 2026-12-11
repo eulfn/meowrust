@@ -13,6 +13,8 @@ use meow_nav::view::BUILT_IN_STYLE;
 pub const BOOKMARKS_URL: &str = "meow://bookmarks";
 /// The internal URL shown in the title bar for the generated history page.
 pub const HISTORY_URL: &str = "meow://history";
+/// The internal URL shown in the title bar for the generated help page (D108).
+pub const HELP_URL: &str = "meow://help";
 /// The internal URL shown in the title bar for the start page a new tab or a launch without a
 /// target shows.
 pub const START_URL: &str = "meow://start";

@@ -32,7 +32,7 @@ use meow_shell::page::PageDoc;
 use meow_shell::scheme;
 use meow_shell::screenshot;
 use meow_shell::session::Session;
-use meow_shell::store::{BOOKMARKS_URL, HISTORY_URL, START_URL, Store};
+use meow_shell::store::{BOOKMARKS_URL, HELP_URL, HISTORY_URL, START_URL, Store};
 use meow_shell::{EarlyRedraw, build_document, build_page, page_label, page_refresh};
 use url::Url;
 use winit::application::ApplicationHandler;
@@ -477,6 +477,18 @@ struct Pending {
 /// A page's own navigation (a meta refresh, a script) is not allowed to cancel a load the user typed (U1).
 fn page_may_navigate(typed_load_pending: bool) -> bool {
     !typed_load_pending
+}
+
+/// The help page as a [`Page`] (D108), generated in process.
+fn help_page_for_window() -> Page {
+    Page {
+        target: HELP_URL.into(),
+        url: HELP_URL.into(),
+        html: meow_shell::help::help_page(),
+        failed: false,
+        downloaded: false,
+        certificate: None,
+    }
 }
 
 /// The saved session's tabs, fetched on a worker after the window opened (batch-6 T3). Each page is
@@ -1102,6 +1114,7 @@ impl Shell {
                     certificate: None,
                 }))
             }
+            Action::ShowHelp => Some(Next::Page(help_page_for_window())),
             Action::Type(t) => {
                 if self.finding.is_some() {
                     self.find_status = None;
@@ -1148,7 +1161,12 @@ impl Shell {
                 let input = self.editing.take().map(|e| e.accept()).unwrap_or_default();
                 // T4: this is the user's own address, so its record may complete for Enter later.
                 self.typed = true;
-                Some(self.tabs.tab_mut().nav.enter_next(&input))
+                // D108: `about:help` is the help page, not a URL to fetch.
+                if matches!(input.trim(), "about:help" | HELP_URL) {
+                    Some(Next::Page(help_page_for_window()))
+                } else {
+                    Some(self.tabs.tab_mut().nav.enter_next(&input))
+                }
             }
             Action::AcceptHint => {
                 // T4: ↓ accepts the completion on screen; the title says so from now on.
