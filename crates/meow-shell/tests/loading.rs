@@ -27,6 +27,40 @@ fn navigator(dir: &std::path::Path) -> Navigator {
     Navigator::with_downloads(dir.to_path_buf(), dir.to_path_buf())
 }
 
+/// Read one whole request: the head, then `Content-Length` bytes of body. A POST's head and body can arrive
+/// in separate segments, and a server that answers and closes with the body still unread makes the kernel
+/// reset the connection, so the client sees a transport error instead of the response (the flake in
+/// `a_post_entry_needs_no_request_when_it_is_moved_onto`).
+fn read_request(socket: &mut std::net::TcpStream) {
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    let head_end = loop {
+        if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+        match socket.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => raw.extend_from_slice(&buf[..n]),
+        }
+    };
+    let head = String::from_utf8_lossy(&raw[..head_end]).to_ascii_lowercase();
+    let wanted = head
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("content-length:")?
+                .trim()
+                .parse::<usize>()
+                .ok()
+        })
+        .unwrap_or(0);
+    while raw.len() < head_end + wanted {
+        match socket.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => raw.extend_from_slice(&buf[..n]),
+        }
+    }
+}
+
 /// Loopback HTTP server answering every request with `body`, one connection at a time.
 fn serve(body: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
@@ -34,8 +68,7 @@ fn serve(body: &'static str) -> String {
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut socket) = stream else { continue };
-            let mut request = [0u8; 4096];
-            let _ = socket.read(&mut request);
+            read_request(&mut socket);
             let head = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
