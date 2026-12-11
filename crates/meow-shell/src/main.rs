@@ -1213,8 +1213,15 @@ impl Shell {
             && matches!(code, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space)
         {
             let space = code == KeyCode::Space;
+            // P2-7: the page's own document takes the key as a click, so its listeners run.
             let activation = match self.inner.windows.get_mut(&window_id) {
-                Some(view) => activate(&mut view.doc.inner_mut(), space),
+                Some(view) => {
+                    let any = &mut *view.doc as &mut dyn std::any::Any;
+                    match any.downcast_mut::<PageDoc>() {
+                        Some(page) => page.activate(space),
+                        None => activate(&mut view.doc.inner_mut(), space),
+                    }
+                }
                 None => Activation::None,
             };
             match activation {

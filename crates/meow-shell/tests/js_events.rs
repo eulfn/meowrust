@@ -7,7 +7,7 @@ use blitz_dom::Document;
 use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent, UiEventData};
 use blitz_traits::time::Timestamp;
 use meow_shell::build_page;
-use meow_shell::interact::LinkNav;
+use meow_shell::interact::{Activation, LinkNav};
 use meow_shell::page::PageDoc;
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/");
@@ -239,4 +239,40 @@ fn location_replace_reload_and_document_location_navigate() {
         .map(|request| request.url.path().to_owned())
         .collect();
     assert_eq!(paths, ["/a", "/dir/inline.html", "/b"]);
+}
+
+fn focus(doc: &mut PageDoc, selector: &str) {
+    let id = doc.query_selector(selector).unwrap().unwrap();
+    assert!(doc.set_focus_to(id), "{selector} takes focus");
+}
+
+#[test]
+fn enter_on_a_focused_button_runs_the_pages_click_listener() {
+    // P2-7: the key is a click through the page's own document, so its listeners run.
+    let (mut doc, _) = page(
+        "<button id=b>go</button><i id=o>0</i><script>\
+         document.getElementById('b').addEventListener('click', () => \
+           { document.getElementById('o').textContent = 'clicked'; });</script>",
+    );
+    focus(&mut doc, "#b");
+    assert_eq!(doc.activate(false), Activation::Clicked);
+    assert_eq!(text(&doc, "o"), "clicked");
+}
+
+#[test]
+fn enter_on_a_focused_link_follows_it_unless_the_page_prevents_the_click() {
+    let (mut doc, links) = page("<a id=a href=/next>n</a><script>1</script>");
+    focus(&mut doc, "#a");
+    assert_eq!(doc.activate(false), Activation::Clicked);
+    let sent = links.take();
+    assert_eq!(sent.len(), 1, "the click on the link queued no navigation");
+    assert_eq!(sent[0].url.path(), "/next");
+
+    let (mut doc, links) = page(
+        "<a id=a href=/next>n</a><script>\
+         document.getElementById('a').addEventListener('click', (e) => e.preventDefault());</script>",
+    );
+    focus(&mut doc, "#a");
+    assert_eq!(doc.activate(false), Activation::Clicked);
+    assert!(links.take().is_empty(), "preventDefault did not stop the link");
 }

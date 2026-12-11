@@ -10,7 +10,7 @@ use blitz_dom::{
     BaseDocument, Document, NodeId,
     traversal::{AncestorTraverser, TreeTraverser},
 };
-use blitz_traits::events::{UiEvent, UiEventData};
+use blitz_traits::events::{BlitzPointerEvent, UiEvent, UiEventData};
 use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
 use blitz_traits::net::{Body, Entry, EntryValue, FormData, Method};
 use meow_nav::Url;
@@ -569,25 +569,50 @@ pub enum Activation {
 /// `PageDoc::handle_ui_event`, which is what takes the form snapshot for a real click (D70). The
 /// focused button is the submitter, so the snapshot is taken here instead.
 pub fn activate(doc: &mut BaseDocument, space: bool) -> Activation {
+    match plan_activation(doc, space) {
+        Planned::Link(url, _) => Activation::Link(url),
+        Planned::Click(id, event) => {
+            snapshot_form(doc, id);
+            doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
+            doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
+            Activation::Clicked
+        }
+        Planned::Nothing => Activation::None,
+    }
+}
+
+/// What Enter or Space on the focused element would do, decided but not done, so the caller can do it
+/// through whatever receives UI events for that document (P2-7: a page's own listeners).
+pub enum Planned {
+    /// A focused link, with the click that follows it.
+    Link(Url, BlitzPointerEvent),
+    /// A focused button, and the click that presses it.
+    Click(NodeId, BlitzPointerEvent),
+    Nothing,
+}
+
+/// The decision [`activate`] makes, without sending anything.
+pub fn plan_activation(doc: &BaseDocument, space: bool) -> Planned {
     let Some(id) = doc.get_focussed_node_id() else {
-        return Activation::None;
+        return Planned::Nothing;
+    };
+    let click = || {
+        doc.get_node(id)
+            .map(|node| node.synthetic_click_event_data(Default::default()))
     };
     if !space && let Some(url) = link_at(doc, id) {
-        return Activation::Link(url);
+        return match click() {
+            Some(event) => Planned::Link(url, event),
+            None => Planned::Nothing,
+        };
     }
     if !is_button(doc, id) {
-        return Activation::None;
+        return Planned::Nothing;
     }
-    let Some(event) = doc
-        .get_node(id)
-        .map(|node| node.synthetic_click_event_data(Default::default()))
-    else {
-        return Activation::None;
-    };
-    snapshot_form(doc, id);
-    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
-    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
-    Activation::Clicked
+    match click() {
+        Some(event) => Planned::Click(id, event),
+        None => Planned::Nothing,
+    }
 }
 
 /// A `<button>`, or an `<input>` that acts as one (`submit`, `button`, `reset`, `image`): the
