@@ -2791,4 +2791,21 @@ Not done, deliberately: the class's constructor never runs (an element here is a
 inserted later are never called, and there is no shadow DOM. A page that needs those still breaks, further in, and
 the survey will name it. Test: `crates/meow-js/tests/custom_elements.rs`, written before the prelude change and not run
 (no cargo on this machine). If another branch also took D100, renumber one at merge.
+
+## D101: ParentNode/ChildNode members and `matches`/`closest` in the JS prelude
+
+Why: F013's debug read-watch named `HTMLElement.prepend` on `example.com`, and 6 of the 14 remaining script errors
+are "not a function" on members the survey could not name; a page calling `append`, `before`, `after`,
+`replaceWith`, `remove`, `matches` or `closest` hit the same error. Only `prepend` is evidenced by name; the rest are
+the members a script written for a browser calls next, added together so the survey does not need a round per name.
+
+How: all in `prelude.js`, over the natives that exist (no Rust change). `Node` gets `before`/`after`/`replaceWith`/
+`remove` (a text node has them too) and `Element` gets `prepend`/`append`/`matches`/`closest`; a string argument
+becomes a text node. They reuse `insertBefore`/`appendChild`/`removeChild`, so the node budget and the batch-7 limits apply
+unchanged. `matches` asks the parent's descendant query and looks for the element, which is O(page) per call and false
+for an element that is not in a tree (marked `shortcut:`); `closest` walks `parentElement` calling it. Not done: the
+viable-sibling rule when an argument is the element's own sibling, `DocumentFragment` arguments, and widening the read-watch
+past elements and `document` (the finding's other half).
+
+Tests: `crates/meow-js/tests/dom_members.rs`, written before the prelude change and not run (no cargo on this machine).
 Date: 2026-12-11.
