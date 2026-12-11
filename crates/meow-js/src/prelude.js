@@ -510,8 +510,9 @@
       } catch (_) {
         // A file we cannot parse is set aside once (a hand edit, a half-written file, another
         // program's clobber), so the next write cannot destroy bytes that are still recoverable by
-        // hand; then it is treated as empty.
-        n.storeAside();
+        // hand; then it is treated as empty. The text read is handed over with it: a file another tab
+        // has replaced with a good one since is not ours to move (65be427 after-promotion 2).
+        n.storeAside(text);
       }
     };
     // A write starts from the file, not from this document's copy: another tab of the origin may have
