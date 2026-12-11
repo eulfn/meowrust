@@ -29,10 +29,13 @@ pub const PAGE_BUDGET: Duration = Duration::from_secs(5);
 /// answering events and timers, while a script that runs back to back still hits the burst cap, and one
 /// that never idles is held to the cap.
 pub const PAGE_REFILL: f64 = 0.25;
-/// A hidden tab only earns a tenth of [`PAGE_REFILL`] per idle second (D129). A busy-looping background
-/// tab otherwise burns about a quarter of a core forever, since the refill lets it spin again as soon
-/// as its budget runs out. The visible rate and the 2 s script / 5 s page budgets are unchanged.
-pub const PAGE_REFILL_HIDDEN: f64 = PAGE_REFILL / 10.0;
+/// A hidden tab earns nothing at all: no idle top-up (D129/FR4). A busy-looping background tab otherwise
+/// burns about 2.5% of a core for as long as it stays hidden, because the refill lets it spin again as soon
+/// as its budget runs out. Everything that actually wakes a page still runs while it is hidden — a landed
+/// script, a timer that was already due, a message — and the tab earns the visible rate again the moment it
+/// is shown; a `setInterval` in a hidden tab therefore stops until the tab is shown. The visible rate and
+/// the 2 s script / 5 s page budgets are unchanged.
+pub const PAGE_REFILL_HIDDEN: f64 = 0.0;
 
 /// Largest string one `setHtml`/`setText`/`setAttr`/`setStyle` call may hand to Blitz (J2). A bigger
 /// input throws a `RangeError` before the copy: a native call runs outside the JS interrupt, so it
@@ -565,7 +568,10 @@ impl Js {
     }
 
     /// Tell the engine whether its page is the active tab (D129). The shell calls this on a tab
-    /// switch; a hidden tab's idle refill is [`PAGE_REFILL_HIDDEN`] instead of [`PAGE_REFILL`].
+    /// switch; while hidden the page earns no idle refill at all ([`PAGE_REFILL_HIDDEN`]), so a
+    /// background page only runs what wakes it (a landed script, a due timer, a message) and a
+    /// `setInterval` stops until the tab is shown. Budget already earned is kept: the switch settles
+    /// the idle stretch at the rate that was in force before it.
     pub fn set_visible(&self, visible: bool) {
         let now = Instant::now();
         self.refill(now);
