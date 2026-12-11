@@ -134,7 +134,11 @@
 - **`<img>` decodes PNG only.** meow-shell enabled just the `image` crate's `png` feature (D19), so jpeg, gif and
   webp images fail to decode and render as nothing. | minor | batch-2 review | fixed: D124 names all four
   features, pins the resolved decoders and closes the WebP `VP8L`/`VP8` declared-size gap; 2x2 JPEG/GIF/WebP
-  fixtures now lay out at their natural size in `meow-shell/tests/image_formats.rs`
+  fixtures now lay out at their natural size in `meow-shell/tests/image_formats.rs`. The GIF declared-size
+  gap is closed too: `oversized_image` now walks the GIF blocks and holds a frame's own width and height to
+  `MAX_IMAGE_PIXELS`, since a frame larger than the logical screen is decoded into a `frame.width *
+  frame.height * 4` buffer (`image-0.25.10` `codecs/gif.rs:164-176`) with `Limits::no_limits`, so a tiny file
+  could otherwise ask for gigabytes | minor | staging f616912 review | fixed in `meow-net`
 - **The address bar is a title-bar entry mode, not a drawn field (D20).** Ctrl+L, type, Enter/Esc; no click-to-focus,
   caret movement or selection, and the typed text lives only in the window title. Ctrl+V and Shift+Insert paste the
   clipboard's first non-blank line at the end (control and bidi-override characters dropped, the entry capped at
@@ -204,6 +208,10 @@
   owns `file://<path>` as its own origin instead of sharing one `file` store, and an escaped origin over 200
   bytes gets a hashed file name (`crates/meow-js/tests/storage_disk.rs`).
   | minor | M6 | open
+- **`file://` pages no longer share one storage origin (D116), so any `localStorage` a local page saved under the old
+  shared `file` origin is orphaned.** One-time loss, deliberate: per-file origins stop one local page (a downloaded
+  attachment) reading another's storage. The old `file.json` stays on disk, read by nobody. | minor | staging f616912
+  review | open, by design
 - **(Fixed by D102 for scripts: the tree is measured again after scripts, timers and events; and by D107 inside the DOM natives.) Deeply nested *markup* is refused at parse time; a *script*-built deep DOM still overflowed the stack.**
   The 256 MiB worker stack (below) moved the abort from about 450 levels on an 8 MiB stack into the tens of
   thousands but not out of reach: re-measured by the batch 3 security review (S10) on that stack in a debug

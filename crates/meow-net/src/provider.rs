@@ -164,7 +164,7 @@ fn image_size(b: &[u8]) -> Option<(u32, u32)> {
         return Some((be32(&b[16..20]), be32(&b[20..24])));
     }
     if b.len() >= 10 && (b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a")) {
-        return Some(gif_size(b));
+        return gif_size(b);
     }
     // WebP has three chunk kinds. VP8X stores 24-bit dim-1 values at 24/27; VP8L packs two
     // 14-bit dim-1 values into a u32 after its 0x2F signature; VP8 (lossy) puts two 14-bit
@@ -193,53 +193,65 @@ fn image_size(b: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-/// The size a GIF will allocate for: the larger, by area, of its logical screen and its first image's
-/// frame. image 0.25's decoder sizes its buffer by the frame, so a 1x1 screen with a 65535x65535 frame
-/// would otherwise pass the header check. Walks the blocks after the header (global colour table,
-/// extensions and their sub-blocks) to the first image descriptor `0x2C`, never indexing past the end;
-/// anything it cannot follow leaves the screen size, which is what the decoder will see for a bad file.
-fn gif_size(b: &[u8]) -> (u32, u32) {
-    let le = |i: usize| u32::from(u16::from_le_bytes([b[i], b[i + 1]]));
-    let screen = (le(6), le(8));
-    let frame = first_gif_frame(b);
-    match frame {
-        Some((w, h)) if u64::from(w) * u64::from(h) > u64::from(screen.0) * u64::from(screen.1) => {
-            (w, h)
-        }
-        _ => screen,
+/// The largest frame the GIF declares, or its logical screen, whichever holds more pixels, from the
+/// structure alone. A frame that matches the screen is decoded into the screen-sized buffer, but a
+/// frame that does not (`image` `codecs/gif.rs:164-176`) gets its own buffer of `frame.width` times
+/// `frame.height` times four bytes, and `image` builds this decoder with `Limits::no_limits`, so the
+/// frame dimensions must be read here or a tiny file can ask for gigabytes. Walks past the logical
+/// screen descriptor, the global colour table and one block at a time (image descriptors 0x2C,
+/// extensions 0x21, trailer 0x3B), each block's sub-blocks skipped by their length bytes; a
+/// malformed tail stops the walk and leaves what was found.
+fn gif_size(b: &[u8]) -> Option<(u32, u32)> {
+    let dim = |at: usize| u32::from(u16::from_le_bytes([b[at], b[at + 1]]));
+    let mut best = (dim(6), dim(8)); // the logical screen, at 6/8 after the 6-byte header
+    if b.len() < 13 {
+        return Some(best);
     }
+    // Past the logical screen descriptor (13) and the global colour table, when the flag at 10 says
+    // there is one: `3 * 2^(size+1)` bytes.
+    let mut at = 13;
+    if b[10] & 0x80 != 0 {
+        at += 3 * (1usize << ((b[10] & 0x07) + 1));
+    }
+    while at < b.len() {
+        match b[at] {
+            // Image descriptor: left, top, width, height (8), packed (1), then the frame's LZW data.
+            0x2C if at + 10 <= b.len() => {
+                let frame = (dim(at + 5), dim(at + 7));
+                if u64::from(frame.0) * u64::from(frame.1) > u64::from(best.0) * u64::from(best.1) {
+                    best = frame;
+                }
+                let packed = b[at + 9];
+                let mut next = at + 10;
+                if packed & 0x80 != 0 {
+                    next += 3 * (1usize << ((packed & 0x07) + 1));
+                }
+                next += 1; // LZW minimum code size
+                at = skip_sub_blocks(b, next);
+            }
+            // An extension, then its label byte, then sub-blocks.
+            0x21 if at + 2 <= b.len() => at = skip_sub_blocks(b, at + 2),
+            0x3B => break, // trailer
+            _ => break,    // padding, block terminator or malformed: nothing more to read
+        }
+    }
+    Some(best)
 }
 
-/// The width and height in the first image descriptor of the GIF in `b` (at least 10 bytes, GIF header).
-fn first_gif_frame(b: &[u8]) -> Option<(u32, u32)> {
-    let packed = *b.get(10)?;
-    let mut i = 13;
-    if packed & 0x80 != 0 {
-        i += 3 << ((packed & 7) + 1);
-    }
-    while let Some(&block) = b.get(i) {
-        match block {
-            0x2C => {
-                let d = b.get(i + 5..i + 9)?;
-                let w = u32::from(u16::from_le_bytes([d[0], d[1]]));
-                let h = u32::from(u16::from_le_bytes([d[2], d[3]]));
-                return Some((w, h));
-            }
-            0x21 => {
-                // Extension: introducer, label, then sub-blocks (length byte, data) up to a zero length.
-                i += 2;
-                loop {
-                    let len = usize::from(*b.get(i)?);
-                    i += 1 + len;
-                    if len == 0 {
-                        break;
-                    }
-                }
-            }
-            _ => return None,
+/// Past the GIF sub-blocks that start at `at` (a length byte, its data, …) and the terminating 0x00.
+/// `b.len()` when the last block is truncated, so the caller's walk simply ends.
+fn skip_sub_blocks(b: &[u8], mut at: usize) -> usize {
+    while at < b.len() {
+        let len = usize::from(b[at]);
+        if len == 0 {
+            return at + 1;
+        }
+        match at.checked_add(1 + len) {
+            Some(end) if end <= b.len() => at = end,
+            _ => return b.len(),
         }
     }
-    None
+    at
 }
 
 /// Walks the JPEG's marker segments to the first start-of-frame, which holds the height and width.
@@ -481,6 +493,55 @@ mod tests {
         assert_eq!(oversized_image(b"<html>"), None);
         assert_eq!(oversized_image(&png(1, 1)[..10]), None);
         assert_eq!(oversized_image(&[0xFF, 0xD8, 0xFF]), None);
+    }
+
+    fn gif_frame(width: u16, height: u16) -> Vec<u8> {
+        let mut b = vec![0x2C]; // image descriptor
+        b.extend_from_slice(&0u16.to_le_bytes()); // left
+        b.extend_from_slice(&0u16.to_le_bytes()); // top
+        b.extend_from_slice(&width.to_le_bytes());
+        b.extend_from_slice(&height.to_le_bytes());
+        b.push(0x00); // no local colour table
+        b.push(0x02); // LZW minimum code size
+        b.push(0x00); // no data sub-blocks
+        b
+    }
+
+    fn gif_with_screen_and_frames(screen: (u16, u16), frames: &[(u16, u16)]) -> Vec<u8> {
+        let mut b = b"GIF89a".to_vec();
+        b.extend_from_slice(&screen.0.to_le_bytes());
+        b.extend_from_slice(&screen.1.to_le_bytes());
+        b.extend_from_slice(&[0x00, 0x00, 0x00]); // no global colour table
+        for &(w, h) in frames {
+            b.extend_from_slice(&gif_frame(w, h));
+        }
+        b.push(0x3B); // trailer
+        b
+    }
+
+    /// The logical screen is tiny, so the header-only check used to think this was fine, but the
+    /// first frame declares 3.6e9 pixels. `image` allocates `frame.width * frame.height * 4` for a
+    /// frame that does not match the screen (`codecs/gif.rs:164-176`), 512 MiB of `Limits` at most,
+    /// so it must be refused from the structure before the decoder runs.
+    #[test]
+    fn a_gif_frame_larger_than_its_screen_is_refused() {
+        let b = gif_with_screen_and_frames((2, 2), &[(60_000, 60_000)]);
+        assert_eq!(oversized_image(&b), Some((60_000, 60_000)));
+    }
+
+    /// The first frame fits; a later one does not. The scan must reach every image descriptor, or
+    /// the decoder still allocates for the later frame.
+    #[test]
+    fn a_later_gif_frame_larger_than_the_screen_is_refused() {
+        let b = gif_with_screen_and_frames((2, 2), &[(2, 2), (60_000, 60_000)]);
+        assert_eq!(oversized_image(&b), Some((60_000, 60_000)));
+    }
+
+    /// A frame that fits the limit, in a file whose screen also fits, is left to the decoder.
+    #[test]
+    fn gif_frames_within_the_limit_are_not_refused() {
+        let b = gif_with_screen_and_frames((2, 2), &[(2, 2), (16, 16)]);
+        assert_eq!(oversized_image(&b), None);
     }
 
     #[test]

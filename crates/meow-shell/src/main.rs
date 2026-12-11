@@ -627,6 +627,11 @@ impl Shell {
         any.downcast_ref::<PageDoc>()?.certificate_page().cloned()
     }
 
+    /// The one line put in the window title when an open is refused at the cap.
+    fn tab_limit_message() -> String {
+        format!("tab limit ({}) reached", meow_shell::session::MAX_OPEN_TABS)
+    }
+
     /// Print the tab list to stderr; without a tab strip this is how a user sees the other tabs.
     fn report_tabs(&self) {
         eprintln!("tabs: {}", self.tabs.list());
@@ -700,6 +705,10 @@ impl Shell {
         };
         match pending.new_tab {
             Some(mut nav) => {
+                if self.tabs.is_full() {
+                    self.set_title(window_id, &Self::tab_limit_message());
+                    return;
+                }
                 let page = nav.land(done);
                 let doc = self.make_doc(&page);
                 let label = page_label(&doc, &page.url);
@@ -825,13 +834,17 @@ impl Shell {
         } else {
             let mut nav = self.tabs.tab().nav.sibling();
             nav.start(&page.url);
-            self.open_tab(nav, &page);
+            self.open_tab(window_id, nav, &page);
         }
     }
 
     /// Add `nav`'s page as a tab behind the active one, and save the session: a background tab changes
-    /// the session without changing the active tab's title.
-    fn open_tab(&mut self, nav: Navigator, page: &Page) {
+    /// the session without changing the active tab's title. At the cap only the title changes.
+    fn open_tab(&mut self, window_id: WindowId, nav: Navigator, page: &Page) {
+        if self.tabs.is_full() {
+            self.set_title(window_id, &Self::tab_limit_message());
+            return;
+        }
         let doc = self.make_doc(page);
         let label = page_label(&doc, &page.url);
         self.tabs.open(nav, Box::new(doc), label);
@@ -902,6 +915,10 @@ impl Shell {
     /// Load `url` into a new tab behind the active one (D94: the fetch runs off the UI thread, and the
     /// tab is added when its page lands).
     fn open_background(&mut self, window_id: WindowId, url: Url) {
+        if self.tabs.is_full() {
+            self.set_title(window_id, &Self::tab_limit_message());
+            return;
+        }
         let (nav, next) = self.tabs.tab().nav.open_link_next(url);
         match next {
             Next::Page(page) => {
@@ -990,6 +1007,10 @@ impl Shell {
         );
         let next = match action {
             Action::NewTab => {
+                if self.tabs.is_full() {
+                    self.set_title(window_id, &Self::tab_limit_message());
+                    return true;
+                }
                 let nav = self.tabs.tab().nav.sibling();
                 let start = Page {
                     target: START_URL.into(),
@@ -1344,17 +1365,20 @@ impl ApplicationHandler for Shell {
         // A load that finished on its worker is applied here, on the UI thread (D94).
         self.poll_load();
         // Navigations queued by `LinkNav`: load them here, not inside Blitz's click handler.
-        // Only the last one loads; earlier ones in the same batch are dropped.
-        if let Some(request) = self.links.take_last()
+        // Filter by the document on screen before choosing the newest: a request from a document that
+        // has since been replaced must not displace the live page's own click in the same batch (F2).
+        let source = self.inner.windows.values().next().map(|view| view.doc.id());
+        let request = match source {
+            Some(source) => self.links.take_last_for(source),
+            // No document on screen: drop what is queued, as taking the last one used to do.
+            None => {
+                self.links.take();
+                None
+            }
+        };
+        if let Some(request) = request
             && let Some(window_id) = self.inner.windows.keys().next().copied()
         {
-            // F2: a request belongs to the document that made it. One queued by a page that a load has since
-            // replaced is dropped here, which also keeps a script from pressing "Continue anyway" on the
-            // certificate page that replaced it (the controls below are only reachable from that page).
-            if self.inner.windows.values().next().map(|view| view.doc.id()) != Some(request.source)
-            {
-                return self.inner.proxy_wake_up(event_loop);
-            }
             // D81: a certificate page's two controls are the shell's own actions, and they act only
             // while that page is the document on screen. Anything else — including a page's own link
             // to the same address — is an ordinary navigation.
