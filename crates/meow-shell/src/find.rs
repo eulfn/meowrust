@@ -13,7 +13,20 @@ pub struct TextMatch {
     pub offset: usize,
 }
 
-/// Case-insensitive, non-overlapping matches of `needle`, in document order.
+/// The most matches [`find_matches`] returns (P2-10): each one costs a layout lookup in `match_y`, so a
+/// one-letter search of a multi-megabyte page would stall the window and allocate tens of megabytes.
+pub const MAX_MATCHES: usize = 10_000;
+
+/// How the title counts `n` matches: the number, or `10000+` once [`find_matches`] stopped at its cap.
+pub fn count_label(n: usize) -> String {
+    if n >= MAX_MATCHES {
+        format!("{MAX_MATCHES}+")
+    } else {
+        n.to_string()
+    }
+}
+
+/// Case-insensitive, non-overlapping matches of `needle`, in document order, at most [`MAX_MATCHES`].
 ///
 /// Head, script, style and template text is not page content, so it is skipped. A match cannot span
 /// two text nodes (`Hello <b>world</b>` does not contain `Hello world`): the smallest useful search
@@ -46,6 +59,9 @@ pub fn find_matches(doc: &BaseDocument, needle: &str) -> Vec<TextMatch> {
         if let NodeData::Text(text) = &node.data {
             let hay = text.content.to_ascii_lowercase();
             for (offset, _) in hay.match_indices(&needle) {
+                if out.len() >= MAX_MATCHES {
+                    return out;
+                }
                 out.push(TextMatch { node: id, offset });
             }
         }
