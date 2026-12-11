@@ -145,19 +145,21 @@ fn agent_for(doc_url: Option<&str>, url: &str) -> (ureq::Agent, bool) {
     }
 }
 
-/// Hosts whose certificate the user accepted from the certificate page, for this run only (T5): in
-/// memory, never written down. Keyed by host — the name TLS verifies and the only scope rustls can
-/// see. What another origin does not get from it is this browser's *cookies*: the accepted host's
-/// agent has its own jar, so a third-party request to it carries none of the first-party session, and
-/// the request is a sub-resource of the including page either way. It does get the connection
-/// unverified, which is what "Continue anyway" said; a script from the accepted host then runs in the
-/// including page's origin (T5), as it does in Firefox. Only the shell adds an entry, and only from a
-/// click on the interstitial's own "Continue anyway": a page cannot reach this.
-static ACCEPTED_CERTIFICATES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Servers whose certificate the user accepted from the certificate page, for this run only (T5): in
+/// memory, never written down. Keyed by host *and port*: the exception is for the server the user was
+/// shown, not for every service on that machine, so accepting `https://dev.test:8443` says nothing about
+/// `https://dev.test` (a different server, with its own certificate). What another origin does not get
+/// from it is this browser's *cookies*: the accepted host's agent has its own jar, so a third-party
+/// request to it carries none of the first-party session, and the request is a sub-resource of the
+/// including page either way. It does get the connection unverified, which is what "Continue anyway"
+/// said; a script from the accepted server then runs in the including page's origin (T5), as it does in
+/// Firefox. Only the shell adds an entry, and only from a click on the interstitial's own "Continue
+/// anyway": a page cannot reach this.
+static ACCEPTED_CERTIFICATES: Mutex<Vec<(String, u16)>> = Mutex::new(Vec::new());
 
-/// Accept whatever certificate `host` presents until this process exits. What "Continue anyway" on a
-/// certificate page asks for, and nothing else calls it.
-pub fn accept_certificate(host: &str) {
+/// Accept whatever certificate the server at `host`:`port` presents until this process exits. What
+/// "Continue anyway" on a certificate page asks for, and nothing else calls it.
+pub fn accept_certificate(host: &str, port: u16) {
     let host = host.trim().to_ascii_lowercase();
     if host.is_empty() {
         return;
@@ -165,23 +167,37 @@ pub fn accept_certificate(host: &str) {
     let mut accepted = ACCEPTED_CERTIFICATES
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if !accepted.contains(&host) {
-        accepted.push(host);
+    let entry = (host, port);
+    if !accepted.contains(&entry) {
+        accepted.push(entry);
     }
 }
 
-/// Whether `host`'s certificate is already accepted for this run.
-pub fn certificate_accepted(host: &str) -> bool {
-    let host = host.trim().to_ascii_lowercase();
+/// Whether the certificate of `host`:`port` is already accepted for this run.
+pub fn certificate_accepted(host: &str, port: u16) -> bool {
+    let entry = (host.trim().to_ascii_lowercase(), port);
     ACCEPTED_CERTIFICATES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .contains(&host)
+        .contains(&entry)
 }
 
-/// Whether `url` names an accepted host, in the form the accepted set is keyed by.
+/// Whether `url` names an accepted server, in the form the accepted set is keyed by.
 fn accepted_host(url: &str) -> bool {
-    host_of(url).is_some_and(|host| certificate_accepted(&host))
+    server_of(url).is_some_and(|(host, port)| certificate_accepted(&host, port))
+}
+
+/// `url`'s host, lowercased, and port (the scheme's default when none is written): the server whose
+/// certificate rustls verifies.
+fn server_of(url: &str) -> Option<(String, u16)> {
+    let uri: ureq::http::Uri = url.parse().ok()?;
+    let host = uri.host()?.to_ascii_lowercase();
+    let port = uri.port_u16().or_else(|| match uri.scheme_str() {
+        Some("https") => Some(443),
+        Some("http") => Some(80),
+        _ => None,
+    })?;
+    Some((host, port))
 }
 
 /// `url`'s host, lowercased: the name rustls verifies a certificate against.
@@ -796,10 +812,8 @@ fn send(
         let hop = match route.jar {
             // D81: the user accepted this host's certificate, so the one agent that does not verify
             // certificates serves it — and every other host keeps the agent it was given.
-            Jar::TopLevel => match host_of(&current) {
-                Some(host) if certificate_accepted(&host) => accepted_agent().clone(),
-                _ => agent.clone(),
-            },
+            Jar::TopLevel if accepted_host(&current) => accepted_agent().clone(),
+            Jar::TopLevel => agent.clone(),
             Jar::ForDocument(doc) => {
                 if let Some(why) = mixed_content_refusal(Some(doc), &current) {
                     return Err(refused(&current, why));

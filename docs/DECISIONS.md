@@ -3236,3 +3236,15 @@ typed or link load steps from the entry that load replaces, and a Back after Esc
 entry moves at once, as before. `Loading`'s stop flag and Esc handling are unchanged.
 Test: `tests/navigation.rs` (a double Back lands two entries back and a Forward then returns one; each of the other cases
 above). Written before the code and not run (no cargo on this machine). Date: 2026-12-11.
+## D128: an accepted certificate is keyed by host and port (T5 points 1-2)
+Why: "Continue anyway" on the certificate page accepted a host name, so the unverified agent also served every other
+port of that host: accepting `https://dev.test:8443` made `https://dev.test` and any service on any port of the machine
+skip certificate verification. The exception is for the server the user was shown.
+
+How: `ACCEPTED_CERTIFICATES` holds `(host, port)`; `accept_certificate` and `certificate_accepted` take the port. The
+port comes from the URL (the scheme's default when none is written), via `server_of`, in `accepted_host` and so in
+every agent choice (`agent_for`, the top-level hop, the isolated hop). The shell reads it from the certificate page's
+own address. Not done: pinning the certificate itself, and binding the click to the source document (T5 point 3 was
+D-earlier; the other points stay open).
+Test: `crates/meow-shell/tests/certificate.rs::an_accepted_certificate_does_not_cover_another_port_of_the_host`, two
+TLS servers on one address; written before the fix and not run. Date: 2026-12-11.
