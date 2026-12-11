@@ -50,8 +50,16 @@ fn appending_top_down_stops_at_the_limit() {
     ));
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert!(errs[0].contains("nest too deeply"), "{errs:?}");
-    assert!(deepest(&doc) <= meow_js::MAX_TREE_DEPTH, "{}", deepest(&doc));
-    assert!(deepest(&doc) > 7000, "the build never got deep: {}", deepest(&doc));
+    assert!(
+        deepest(&doc) <= meow_js::MAX_TREE_DEPTH,
+        "{}",
+        deepest(&doc)
+    );
+    assert!(
+        deepest(&doc) > 7000,
+        "the build never got deep: {}",
+        deepest(&doc)
+    );
 }
 
 #[test]
@@ -78,5 +86,9 @@ fn inner_html_that_could_make_the_tree_too_deep_is_refused_before_the_parse() {
         </script>");
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert!(errs[0].contains("nest too deeply"), "{errs:?}");
-    assert!(deepest(&doc) <= meow_js::MAX_TREE_DEPTH, "{}", deepest(&doc));
+    assert!(
+        deepest(&doc) <= meow_js::MAX_TREE_DEPTH,
+        "{}",
+        deepest(&doc)
+    );
 }
