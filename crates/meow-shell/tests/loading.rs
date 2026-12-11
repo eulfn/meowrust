@@ -46,7 +46,12 @@ fn read_request(socket: &mut std::net::TcpStream) {
     let head = String::from_utf8_lossy(&raw[..head_end]).to_ascii_lowercase();
     let wanted = head
         .lines()
-        .find_map(|line| line.strip_prefix("content-length:")?.trim().parse::<usize>().ok())
+        .find_map(|line| {
+            line.strip_prefix("content-length:")?
+                .trim()
+                .parse::<usize>()
+                .ok()
+        })
         .unwrap_or(0);
     while raw.len() < head_end + wanted {
         match socket.read(&mut buf) {
