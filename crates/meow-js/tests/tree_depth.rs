@@ -68,10 +68,10 @@ fn joining_two_detached_chains_is_refused_where_the_depth_adds_up() {
 }
 
 #[test]
-fn inner_html_that_makes_the_tree_too_deep_is_dropped_and_throws() {
+fn inner_html_that_could_make_the_tree_too_deep_is_refused_before_the_parse() {
     let (doc, errs) = run("<body><script>\
         var s = '<q>'.repeat(5000);\
-        document.body.innerHTML = s;\
+        document.body.innerHTML = '<q>'.repeat(2000);\
         var e = document.body;\
         while (e.firstChild && e.firstChild.nodeType === 1) e = e.firstChild;\
         e.innerHTML = s;\

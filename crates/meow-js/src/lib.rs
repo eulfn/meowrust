@@ -916,13 +916,19 @@ fn install<'js>(
         b.html_text(&c, s.len())?;
         let id = element(&c, d, id)?;
         let before = d.tree().len();
-        d.mutate().set_inner_html(id, &s);
-        // P2-1: one 16 KiB parse is shallow, so what it built can be dropped safely when it makes the tree
-        // too deep; the check cannot come first because the parser decides the depth.
-        if depth_of(d, id) - 1 + subtree_height(d, id, MAX_TREE_DEPTH) > MAX_TREE_DEPTH {
-            d.mutate().remove_and_drop_all_children(id);
+        // P2-1: refuse before the parse. A tree too deep must never exist, not even briefly: dropping one
+        // recurses per level and overflows the stack (found in tree_depth). Each opening tag adds at most
+        // one level, plus the parser's implied ones (tbody, ...), so tags * 1.5 bounds the depth the parse
+        // can make; a 16 KiB string holds at most ~5.4k tags, so only a parent thousands deep is refused.
+        let opens = s
+            .as_bytes()
+            .windows(2)
+            .filter(|w| w[0] == b'<' && w[1].is_ascii_alphabetic())
+            .count();
+        if depth_of(d, id) + opens + opens / 2 > MAX_TREE_DEPTH {
             return throw_range(&c, "the tree would nest too deeply");
         }
+        d.mutate().set_inner_html(id, &s);
         let added = d.tree().len().saturating_sub(before);
         b.nodes(&c, added)?;
         Ok(())
