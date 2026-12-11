@@ -129,6 +129,9 @@ impl PageDoc {
     pub fn activate(&mut self, space: bool) -> Activation {
         let event = match plan_activation(&self.inner(), space) {
             Planned::Link(url, _) if self.js.is_none() => return Activation::Link(url),
+            // A `target=_blank` link opens a background tab the Ctrl-click way: the page sees neither
+            // the press nor the click, so its listeners on the link do not run.
+            Planned::NewTab(url) => return Activation::NewTab(url),
             Planned::Link(_, event) | Planned::Click(_, event) => event,
             Planned::Nothing => return Activation::None,
         };

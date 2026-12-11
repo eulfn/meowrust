@@ -3510,3 +3510,19 @@ external script is `doc.url().clone()`, not a `to_string`/`parse` round-trip. Th
 keeps staging's `location.*` facts (one copy of the timer sentence) and the branch's added-script
 behaviour. No test was edited to pass.
 Number: D143 and D144 are held by unmerged branches, so this is D145. Date: 2026-12-11.
+
+## D146: rebasing target=_blank background tabs onto the scroll-restore staging keeps both sides (alpha item 3)
+
+Why: the branch opens a `target=_blank` link in a background tab, the Ctrl-click path, by click and by Enter,
+and leaves the current tab where it was. It had already been rebased once against the tab-cap staging
+(recorded then as D144); staging then merged the history scroll restore as D144 and gained
+`interact::scroll_to` plus `main.rs`'s `pending_scroll`. Replaying the branch conflicted in `interact.rs`
+(`scroll_to` sat where the branch split out `anchor_at`), in `main.rs` (the `interact` import list) and in
+`DECISIONS.md` (two entries appended at the same point).
+
+How: both behaviours stand. `scroll_to` and the branch's `anchor_at`/`link_at`/`new_tab_link_at`/
+`hovered_new_tab_link` all remain; `main.rs` imports `scroll_to` and `hovered_new_tab_link` together, so the
+scroll restore and the background-tab open both work. The earlier resolution (staging's tab cap
+`MAX_OPEN_TABS` and the KNOWN_ISSUES bullet keeping both sides) is unchanged. This entry is renumbered
+because staging now holds D143 and D144 and `lith/js-dynamic-scripts` holds D145. No test was edited to pass.
+Number: D145 is the highest across all refs, so this is D146. Date: 2026-12-11.
