@@ -159,30 +159,30 @@ impl Store {
         }
     }
 
-    /// All records of `file`, oldest first; malformed lines are skipped.
-    fn read(&self, file: &str) -> Vec<Entry> {
+    /// All records of `file`, oldest first, each with its typed flag; malformed lines are skipped. One
+    /// pass yields both, so a skipped line cannot shift a flag onto another record (full review, low 8).
+    fn read_flagged(&self, file: &str) -> Vec<(Entry, bool)> {
         let Ok(text) = fs::read_to_string(self.dir.join(file)) else {
             return vec![];
         };
         text.lines()
             .filter_map(|line| {
                 let mut cells = line.splitn(4, '\t');
-                Some(Entry {
+                let entry = Entry {
                     url: cells.next()?.to_owned(),
                     title: cells.next()?.to_owned(),
                     time: cells.next()?.to_owned(),
-                })
+                };
+                Some((entry, cells.next() == Some("1")))
             })
             .collect()
     }
 
-    /// The typed flag of every record of `file`, in the same order [`Store::read`] returns them.
-    fn typed_flags(&self, file: &str) -> Vec<bool> {
-        let Ok(text) = fs::read_to_string(self.dir.join(file)) else {
-            return vec![];
-        };
-        text.lines()
-            .map(|line| line.split('\t').nth(3) == Some("1"))
+    /// All records of `file`, oldest first; malformed lines are skipped.
+    fn read(&self, file: &str) -> Vec<Entry> {
+        self.read_flagged(file)
+            .into_iter()
+            .map(|(entry, _)| entry)
             .collect()
     }
 
@@ -209,19 +209,16 @@ impl Store {
             return None;
         }
         let mut best: Option<(u8, u8, std::cmp::Reverse<u64>, Suggestion)> = None;
-        // Bookmarks first only as the tie-break rank; both lists are read newest-first where it matters.
-        // `history()` is newest first; the typed flags are file order, so walk them from the end.
-        let listed = self.history();
-        let flags = self.typed_flags(HISTORY_FILE);
-        let history: Vec<(Entry, Known)> = listed
+        // Bookmarks first only as the tie-break rank; the history is read newest-first.
+        let all = self.read_flagged(HISTORY_FILE);
+        let start = all.len().saturating_sub(HISTORY_LIMIT);
+        let history: Vec<(Entry, Known)> = all[start..]
             .iter()
-            .enumerate()
-            .map(|(i, entry)| {
-                let typed =
-                    flags.len().checked_sub(1 + i).and_then(|k| flags.get(k)) == Some(&true);
+            .rev()
+            .map(|(entry, typed)| {
                 (
                     entry.clone(),
-                    if typed { Known::Typed } else { Known::Page },
+                    if *typed { Known::Typed } else { Known::Page },
                 )
             })
             .collect();
