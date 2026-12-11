@@ -855,6 +855,8 @@ pub enum Action {
     Backspace,
     /// Ctrl+A while editing the shell's own entry.
     SelectAll,
+    /// Ctrl+V or Shift+Insert while editing: the clipboard into the entry ([`UrlEntry::paste`]).
+    Paste,
     /// ↓ while editing: accept the completion on screen, so Enter loads it (T4, batch 6).
     AcceptHint,
     /// Ctrl+A on a page: select all of its text (a focused text field selects its own, and the shell
@@ -905,6 +907,8 @@ pub fn key_action(
             KeyCode::Escape => Cancel,
             KeyCode::Backspace | KeyCode::Delete => Backspace,
             KeyCode::KeyA if ctrl && !alt => SelectAll,
+            KeyCode::KeyV if ctrl && !alt => Paste,
+            KeyCode::Insert if shift && !ctrl && !alt => Paste,
             _ if !ctrl && !alt => match text {
                 Some(t) if !t.is_empty() && t.chars().all(|c| !c.is_control()) => {
                     Type(t.to_owned())
@@ -1185,6 +1189,22 @@ pub fn bindings() -> Vec<Binding> {
             SelectAll,
         ),
         row(
+            "Ctrl+V",
+            "Paste into the address or find",
+            true,
+            KeyCode::KeyV,
+            CTRL,
+            Paste,
+        ),
+        row(
+            "Shift+Insert",
+            "Paste into the address or find",
+            true,
+            KeyCode::Insert,
+            SHIFT,
+            Paste,
+        ),
+        row(
             "Backspace",
             "Delete a character",
             true,
@@ -1212,6 +1232,15 @@ pub fn mouse_action(button: MouseButton) -> Option<Action> {
         MouseButton::Forward => Some(Action::Forward),
         _ => None,
     }
+}
+
+/// The most an address (or find) entry holds, in bytes: far past any URL a server takes, and a bound on
+/// what a 100 kB paste costs every completion lookup and title update after it.
+pub const MAX_ENTRY_BYTES: usize = 8 * 1024;
+
+/// A character a pasted address loses: a control character, or a bidi override or isolate.
+fn unpastable(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// The Ctrl+L address being typed. Seeded "all selected", as in other browsers: the first edit
@@ -1256,6 +1285,27 @@ impl UrlEntry {
             self.selected = false;
         }
         self.text.push_str(t);
+        let end = self.text.floor_char_boundary(MAX_ENTRY_BYTES);
+        self.text.truncate(end);
+    }
+
+    /// Ctrl+V or Shift+Insert with `clip` from the clipboard: its first line that is not blank (a URL
+    /// copied with its line break, or a multi-line selection, gives one line), without control or
+    /// bidi-override characters (a title-bar address must not hide or reorder what loads), typed at
+    /// the end like any text, so it replaces an entry that is all selected. Capped like typing.
+    pub fn paste(&mut self, clip: &str) {
+        let line = clip
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default();
+        let clean: String = line
+            .chars()
+            .filter(|&c| !unpastable(c))
+            .take(MAX_ENTRY_BYTES)
+            .collect();
+        if !clean.is_empty() {
+            self.type_str(&clean);
+        }
     }
 
     pub fn backspace(&mut self) {

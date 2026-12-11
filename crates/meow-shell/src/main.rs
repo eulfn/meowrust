@@ -36,8 +36,9 @@ use meow_shell::store::{BOOKMARKS_URL, HELP_URL, HISTORY_URL, START_URL, Store};
 use meow_shell::{EarlyRedraw, build_document, build_page, page_label, page_refresh};
 use url::Url;
 use winit::application::ApplicationHandler;
+use winit::data_transfer::TypeHint;
 use winit::event::{ButtonSource, ElementState, MouseButton, StartCause, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, AsyncRequestSerial, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::WindowId;
 
@@ -450,6 +451,11 @@ struct Shell {
     restoring: Option<Restoring>,
     /// A Ctrl/middle click opened a background tab; its button release must not reach the page.
     swallow_release: bool,
+    /// Ctrl+V or Shift+Insert in the address bar or find asked for the clipboard; `window_event` sends
+    /// the request, since only it holds the event loop.
+    paste_wanted: bool,
+    /// The clipboard read in flight for that paste: its reply is the entry's, never the page's.
+    paste_serial: Option<AsyncRequestSerial>,
     /// Keys whose press we handled; their release must not reach the page either.
     held_ours: std::collections::HashSet<KeyCode>,
     titled: bool,
@@ -531,6 +537,8 @@ impl Shell {
             pending: None,
             restoring: None,
             swallow_release: false,
+            paste_wanted: false,
+            paste_serial: None,
             held_ours: Default::default(),
             titled: false,
             refresh: None,
@@ -921,6 +929,22 @@ impl Shell {
         }
     }
 
+    /// The clipboard's text into whichever entry is open (the address bar or find); none, if Esc closed
+    /// it while the clipboard was read.
+    fn paste_into_entry(&mut self, window_id: WindowId, clip: &str) {
+        if let Some(entry) = self.finding.as_mut() {
+            entry.paste(clip);
+            self.find_status = None;
+            let title = self.find_title();
+            self.set_title(window_id, &title);
+        } else if self.editing.is_some() {
+            self.edit_address(|entry| entry.paste(clip));
+            if let Some(entry) = &self.editing {
+                self.set_title(window_id, &entry.title());
+            }
+        }
+    }
+
     /// An edit to the address bar: the completion is recomputed from the store afterwards (T4), so the
     /// title always shows the match Enter would load.
     fn edit_address(&mut self, edit: impl FnOnce(&mut UrlEntry)) {
@@ -1155,6 +1179,10 @@ impl Shell {
                 }
                 None
             }
+            Action::Paste => {
+                self.paste_wanted = true;
+                None
+            }
             Action::Cancel => {
                 self.editing = None;
                 self.finding = None;
@@ -1384,6 +1412,11 @@ impl ApplicationHandler for Shell {
                 let ours = if key.state.is_pressed() {
                     let text = key.text.as_deref();
                     let ours = self.key(window_id, key.physical_key, text);
+                    if std::mem::take(&mut self.paste_wanted) {
+                        // The same winit clipboard read blitz-shell makes for a text field's paste,
+                        // but answered to the entry: blitz-shell would hand it to the page.
+                        self.paste_serial = request_clipboard(event_loop);
+                    }
                     if let PhysicalKey::Code(c) = key.physical_key
                         && ours
                     {
@@ -1437,6 +1470,21 @@ impl ApplicationHandler for Shell {
                     self.refresh_title(window_id);
                     return;
                 }
+            }
+            WindowEvent::DataTransferReceived { serial, value, .. }
+                if self.paste_serial == Some(*serial) =>
+            {
+                match value.try_as_string() {
+                    // Not all of it yet; another event brings it (blitz-shell waits the same way).
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                    result => {
+                        self.paste_serial = None;
+                        if let Ok(clip) = result {
+                            self.paste_into_entry(window_id, &clip);
+                        }
+                    }
+                }
+                return;
             }
             WindowEvent::Ime(_) if self.editing.is_some() || self.finding.is_some() => return,
             _ => {}
@@ -1567,6 +1615,14 @@ fn swap_doc(
     let old = std::mem::replace(&mut view.doc, Box::new(stand_in));
     view.replace_document(new, false);
     old
+}
+
+/// Ask winit for the clipboard as plain text, as blitz-shell does for a text field's paste; the text
+/// comes back later as a `DataTransferReceived` with this serial.
+fn request_clipboard(event_loop: &dyn ActiveEventLoop) -> Option<AsyncRequestSerial> {
+    let id = event_loop.clipboard().ok().flatten()?;
+    let serial = event_loop.fetch_data_transfer(id, &TypeHint::Plaintext);
+    serial.ok()
 }
 
 #[cfg(test)]

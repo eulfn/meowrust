@@ -92,7 +92,7 @@ Ordered by how often an ordinary website runs into it. Each names the file or is
    state and Esc stops it (`crates/meow-shell/tests/loading.rs`).
 4. **One `innerHTML` (or `setText`) call can run for minutes** past the JS budget (KNOWN_ISSUES.md, J2).
 5. **The address bar is not a field.** Ctrl+L and the window title, with one completion and no dropdown
-   (KNOWN_ISSUES.md, D20/D87); no paste, no caret, no click-to-focus.
+   (KNOWN_ISSUES.md, D20/D87); Ctrl+V pastes one line at the end, but no caret, no click-to-focus.
 6. **No tab strip**, no drawn controls of any kind: the window shows the page and the title bar, nothing else.
 7. **`target=_blank` opens in place** (KNOWN_ISSUES.md), and a wheel scroll is whatever blitz-shell does.
 8. **Forms need http(s)** and are missing the smaller rules listed under item 7 above; `file://` forms do nothing.

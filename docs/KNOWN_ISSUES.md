@@ -136,7 +136,9 @@
   features, pins the resolved decoders and closes the WebP `VP8L`/`VP8` declared-size gap; 2x2 JPEG/GIF/WebP
   fixtures now lay out at their natural size in `meow-shell/tests/image_formats.rs`
 - **The address bar is a title-bar entry mode, not a drawn field (D20).** Ctrl+L, type, Enter/Esc; no click-to-focus,
-  caret movement, paste or selection, and the typed text lives only in the window title. The key paths are unit-tested
+  caret movement or selection, and the typed text lives only in the window title. Ctrl+V and Shift+Insert paste the
+  clipboard's first non-blank line at the end (control and bidi-override characters dropped, the entry capped at
+  `MAX_ENTRY_BYTES`, 8 KiB); `UrlEntry::paste` is tested window-free, the clipboard read itself needs a window. The key paths are unit-tested
   but a real key press into the window is untested headless. It completes from history and bookmarks (D84) with one
   best match, shown in the title; there is no list to cycle through (no widget to draw it in), no frecency beyond
   recency, and the completion is never spliced into the text. | minor | M3 A2 | open
