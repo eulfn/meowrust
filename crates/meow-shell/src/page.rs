@@ -82,7 +82,7 @@ impl PageDoc {
     /// F1: a timer, a settled `fetch()` or an event handler may have built a tree deeper than style and
     /// layout can recurse over. Measured (iteratively) before the next style pass; past a limit the document
     /// is replaced by the refusal page and the engine dropped, so nothing keeps building.
-    fn refuse_if_too_deep(&mut self) {
+    pub fn refuse_if_too_deep(&mut self) {
         if let Some(page) = depth::over_limit(&depth::measure(&self.html)) {
             let config = self
                 .config

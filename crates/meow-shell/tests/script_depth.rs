@@ -3,7 +3,10 @@
 
 use std::time::{Duration, Instant};
 
+use blitz_dom::DocumentConfig;
+use blitz_html::HtmlDocument;
 use meow_shell::depth::{IMPLIED, MAX_DEPTH, measure};
+use meow_shell::page::PageDoc;
 
 const DEEP: &str = "let e = document.body;\
     for (let i = 0; i < 12000; i++) { const d = document.createElement('div'); e.appendChild(d); e = d; }";
@@ -41,18 +44,21 @@ fn the_scripts_limit_is_the_markups_limit() {
 }
 
 #[test]
-fn the_refusal_a_timer_causes_keeps_the_pages_base_and_viewport() {
+fn the_refusal_swapped_in_keeps_the_pages_base_and_viewport() {
     // P2-12: the swap used a default config and viewport, so the refusal page lost the page's base URL and the
-    // window's zoom and size until the next navigation.
-    let html = format!("<body><script>setTimeout(function () {{ {DEEP} }}, 0);</script>");
-    let mut page = meow_shell::build_page(&html, "http://example.com/dir/inline.html", None);
+    // window's zoom and size until the next navigation. The natives now stop a script short of the limit (P2-1),
+    // so the swap is reached here by handing the page a tree that is already too deep (parsing is iterative).
+    let deep = HtmlDocument::from_html(&"<div>".repeat(MAX_DEPTH + 10), DocumentConfig::default());
+    let mut page = PageDoc::new(deep, None).with_config(Box::new(|| DocumentConfig {
+        base_url: Some("http://example.com/dir/inline.html".to_owned()),
+        ..DocumentConfig::default()
+    }));
     {
         let mut viewport = page.viewport_mut();
         viewport.window_size = (800, 600);
         viewport.zoom = 1.5;
     }
-    std::thread::sleep(Duration::from_millis(20));
-    assert!(page.tick(Instant::now()), "the timer ran");
+    page.refuse_if_too_deep();
     assert!(
         page.query_selector("#reason").unwrap().is_some(),
         "the refusal page is showing"
