@@ -11,8 +11,16 @@ fn meow(args: &[&str]) -> Output {
         .expect("spawn meow")
 }
 
+/// Cargo's own scratch directory for this package's tests, not a predictable name in the shared `/tmp`
+/// that a symlink there could redirect (P2-17).
+fn fixture_dir() -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    fs::create_dir_all(&dir).expect("create the target tmpdir");
+    dir
+}
+
 fn page(name: &str, body: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("meow-cli-{}-{name}.html", std::process::id()));
+    let path = fixture_dir().join(format!("meow-cli-{}-{name}.html", std::process::id()));
     fs::write(&path, body).expect("write the fixture page");
     path
 }
@@ -88,4 +96,11 @@ fn an_unreadable_target_exits_1_and_prints_no_tree() {
         stderr.contains("/no/such/meow-file.html"),
         "stderr: {stderr}"
     );
+}
+
+#[test]
+fn fixture_pages_live_under_the_target_tmpdir() {
+    let path = page("where", "<p>x</p>");
+    assert!(path.starts_with(env!("CARGO_TARGET_TMPDIR")), "{path:?}");
+    fs::remove_file(path).ok();
 }

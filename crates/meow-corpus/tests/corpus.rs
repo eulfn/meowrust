@@ -139,6 +139,15 @@ fn known_issue_deep_list_nesting_regression() {
     survive("known_issue_deep_list", repeat("<ul><li>", 5_000));
 }
 
+/// P2-17: every case above stops at 5 000, so nothing proved the limit itself is safe. `<html>` and `<body>` take
+/// the first levels, so this fills the tree to exactly `meow_shell::depth::MAX_DEPTH` levels.
+#[test]
+fn generated_nesting_at_max_depth() {
+    let levels = meow_shell::depth::MAX_DEPTH - 3;
+    survive("nesting_at_max_depth", repeat("<div>", levels));
+    survive("inline_nesting_at_max_depth", repeat("<span>x", levels));
+}
+
 #[test]
 fn generated_wide_flat() {
     survive("wide_flat", repeat("<span>a</span>", 20_000));
