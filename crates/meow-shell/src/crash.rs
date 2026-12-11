@@ -215,7 +215,9 @@ fn prune(dir: &Path, just_written: &Path, keep: usize) {
         .filter(|path| path != just_written && path.extension().is_some_and(|ext| ext == "txt"))
         .filter_map(|path| {
             let meta = std::fs::symlink_metadata(&path).ok()?;
-            meta.file_type().is_file().then_some((meta.modified().ok()?, path))
+            meta.file_type()
+                .is_file()
+                .then_some((meta.modified().ok()?, path))
         })
         .collect();
     reports.sort_by(|a, b| b.cmp(a));

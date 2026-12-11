@@ -197,12 +197,24 @@ fn only_the_newest_twenty_reports_are_kept_and_other_files_are_left_alone() {
     assert_eq!(kept.len(), KEEP_REPORTS, "{kept:?}");
     assert!(written[24].exists(), "the newest report is kept");
     assert!(!written[0].exists(), "the oldest report is gone");
-    assert!(written[5].exists() && !written[4].exists(), "the cut is at the twentieth newest");
-    assert_eq!(fs::read_to_string(dir.join("notes.md")).unwrap(), "not a report");
+    assert!(
+        written[5].exists() && !written[4].exists(),
+        "the cut is at the twentieth newest"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("notes.md")).unwrap(),
+        "not a report"
+    );
     #[cfg(unix)]
     {
-        assert!(dir.join("link.txt").symlink_metadata().is_ok(), "the symlink stays");
-        assert_eq!(fs::read_to_string(dir.join("outside-target")).unwrap(), "keep me");
+        assert!(
+            dir.join("link.txt").symlink_metadata().is_ok(),
+            "the symlink stays"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("outside-target")).unwrap(),
+            "keep me"
+        );
     }
     let _ = fs::remove_dir_all(&dir);
 }
@@ -212,11 +224,22 @@ fn one_report_is_bounded_whatever_a_page_put_in_it() {
     use meow_shell::crash::report_text;
 
     let huge = "A".repeat(1_000_000);
-    let urls: Vec<String> = (0..1000).map(|i| format!("[{i}] https://x.example/{huge}")).collect();
-    let text = report_text(&huge, Some(&huge), Some(&urls), &huge, "2026-12-10T19:34:12Z");
+    let urls: Vec<String> = (0..1000)
+        .map(|i| format!("[{i}] https://x.example/{huge}"))
+        .collect();
+    let text = report_text(
+        &huge,
+        Some(&huge),
+        Some(&urls),
+        &huge,
+        "2026-12-10T19:34:12Z",
+    );
     assert!(text.len() < 300_000, "{} bytes", text.len());
     assert!(text.contains("more tabs"), "the tab list is cut");
-    assert!(text.contains("[cut, 1000000 bytes]"), "a long field says it was cut");
+    assert!(
+        text.contains("[cut, 1000000 bytes]"),
+        "a long field says it was cut"
+    );
     // A cut never splits a character.
     let wide = "é".repeat(3000);
     let text = report_text(&wide, None, None, "", "2026-12-10T19:34:12Z");
