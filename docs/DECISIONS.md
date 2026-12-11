@@ -3147,4 +3147,23 @@ in the cargo registry), so nothing new is compiled; Cargo.lock gains only meow-s
 Not covered: what Ctrl+C/X put on the clipboard and what Ctrl+V pastes need a window's clipboard, so the tests only pin
 that copy keeps the value, cut empties it, and paste is never inline. Written without cargo (not run); D107 is held by
 the unmerged p2-1 branch, so this is D108.
+## D124: all four photograph formats, and the WebP header gap (alpha gap 1)
+
+Why: `docs/ALPHA.md`'s first daily-use gap. `meow-shell/Cargo.toml` named only `image`'s `png` feature (D19), but
+`blitz-paint`'s default `svg` feature already enables `anyrender_svg`'s four `image_format_*` features, so Cargo's
+feature unification had been compiling the JPEG/GIF/WebP decoders all along (finding 015). The declaration was
+misleading and fragile, not the whole story.
+
+How: name `png`, `jpeg`, `gif` and `webp` explicitly in `meow-shell`; pin `image =0.25.10` and its three
+resolved decoders (`zune-jpeg =0.5.15`, `gif =0.14.2`, `image-webp =0.2.5`) in the workspace. No package or
+binary-size cost: the tree stays at 450 unique normal-dependency lines and the debug binary grows 3,232 bytes
+(the new header check). The real gap was D105's declared-size refusal: `image_size` read WebP `VP8X` only, so a
+25-byte `VP8L` or 30-byte `VP8` file could declare 16,384 x 16,384 and reach Blitz's decoder, which calls
+`decode()` with no `.limits()` and therefore uses `image`'s default 512 MiB `max_alloc`. Read both headers
+before decode so the 4096 x 4096 (= 64 MiB RGBA) cap holds for every WebP kind. `oversized_image` is exported
+from `meow-net` so a shell-side test can assert the cap directly. Tests: `tests/image_formats.rs` with 2x2
+JPEG/GIF/WebP fixtures (690/46/52 bytes), a truncated JPEG, an oversized `VP8X` and a `VP8L` header built in
+the test; written before the fix and failing until the header check landed.
+
+D121 is held by another unmerged branch, so this is D122.
 Date: 2026-12-11.

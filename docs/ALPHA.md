@@ -82,8 +82,9 @@ Tab order under focus, wheel scrolling, the swap between tabs — is logic-teste
 
 Ordered by how often an ordinary website runs into it. Each names the file or issue that records it.
 
-1. **Images other than PNG.** `<img>` decodes only PNG (`crates/meow-shell/Cargo.toml`, KNOWN_ISSUES.md), so
-   most photographs on the web do not appear.
+1. **Images other than PNG — fixed (D122).** `<img>` used to be described as PNG-only
+   (`crates/meow-shell/Cargo.toml`, KNOWN_ISSUES.md); the shell now names `png`, `jpeg`, `gif` and `webp`
+   explicitly and a 2x2 fixture of each lays out at its natural size.
 2. **A page's own scripts are the slowest thing on big sites.** Fetching them six at a time halved `bbc.com`'s
    script phase (12.1 s → 6.4 s, `docs/findings/014-load-speed.md`), but its remaining seconds are execution
    under the 5 s page budget — a page with a heavy bundle still shows nothing for seconds.

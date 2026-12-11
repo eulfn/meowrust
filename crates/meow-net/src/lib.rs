@@ -15,7 +15,7 @@ mod site;
 
 pub use error::NetError;
 pub use inflight::{inflight, wait_until_quiet};
-pub use provider::MeowNetProvider;
+pub use provider::{MeowNetProvider, oversized_image};
 
 /// How long a fetch may spend establishing a connection. This is fetch policy, not a tunable.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);

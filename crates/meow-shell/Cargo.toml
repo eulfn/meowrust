@@ -29,9 +29,10 @@ blitz-paint.workspace = true
 anyrender.workspace = true
 anyrender_vello.workspace = true
 winit.workspace = true
-# Never named in code: blitz-dom depends on `image` with no decoders, so without this feature
-# every <img> fails to decode. shortcut: PNG only; add jpeg/gif/webp when a page needs them.
-image = { workspace = true, features = ["png"] }
+# Named in code only through the unified `image` crate; this feature set is what makes the four
+# photograph formats decode in blitz-dom's `ImageReader` (D19, D122). An explicit list also keeps
+# the shipped binary independent of whichever decoders anyrender_svg happens to enable.
+image = { workspace = true, features = ["png", "jpeg", "gif", "webp"] }
 url.workspace = true
 
 [dev-dependencies]

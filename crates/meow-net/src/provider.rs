@@ -147,9 +147,9 @@ impl NetProvider for MeowNetProvider {
     }
 }
 
-/// The declared size of a PNG, GIF, JPEG or WebP (VP8X) when it is over [`MAX_IMAGE_PIXELS`], read from the
-/// header alone, before any decoder allocates for it. `None` for anything else, including an image whose size
-/// cannot be read here (WebP lossy and lossless are left to the decoder's own limits).
+/// The declared size of a PNG, GIF, JPEG or WebP (VP8X, VP8L or VP8) when it is over
+/// [`MAX_IMAGE_PIXELS`], read from the header alone, before any decoder allocates for it. `None` for
+/// anything else, including an image whose header is too short to hold a size.
 pub fn oversized_image(bytes: &[u8]) -> Option<(u32, u32)> {
     let (w, h) = image_size(bytes)?;
     (u64::from(w) * u64::from(h) > MAX_IMAGE_PIXELS).then_some((w, h))
@@ -170,9 +170,26 @@ fn image_size(b: &[u8]) -> Option<(u32, u32)> {
         );
         return Some((u32::from(w), u32::from(h)));
     }
-    if b.len() >= 30 && b.starts_with(b"RIFF") && &b[8..12] == b"WEBP" && &b[12..16] == b"VP8X" {
-        let dim = |i: usize| 1 + u32::from_le_bytes([b[i], b[i + 1], b[i + 2], 0]);
-        return Some((dim(24), dim(27)));
+    // WebP has three chunk kinds. VP8X stores 24-bit dim-1 values at 24/27; VP8L packs two
+    // 14-bit dim-1 values into a u32 after its 0x2F signature; VP8 (lossy) puts two 14-bit
+    // dimensions after the 0x9d 0x01 0x2a start code. All three can be declared by a tiny file,
+    // so read them before the decoder allocates (D105, image::Limits default is 512 MiB).
+    if b.len() >= 16 && b.starts_with(b"RIFF") && &b[8..12] == b"WEBP" {
+        match &b[12..16] {
+            b"VP8X" if b.len() >= 30 => {
+                let dim = |i: usize| 1 + u32::from_le_bytes([b[i], b[i + 1], b[i + 2], 0]);
+                return Some((dim(24), dim(27)));
+            }
+            b"VP8L" if b.len() >= 25 && b[20] == 0x2F => {
+                let packed = u32::from_le_bytes([b[21], b[22], b[23], b[24]]);
+                return Some(((packed & 0x3FFF) + 1, ((packed >> 14) & 0x3FFF) + 1));
+            }
+            b"VP8 " if b.len() >= 30 && b[23..26] == [0x9D, 0x01, 0x2A] => {
+                let dim = |i: usize| u32::from(u16::from_le_bytes([b[i], b[i + 1]])) & 0x3FFF;
+                return Some((dim(26), dim(28)));
+            }
+            _ => {}
+        }
     }
     if b.starts_with(&[0xFF, 0xD8]) {
         return jpeg_size(b);
