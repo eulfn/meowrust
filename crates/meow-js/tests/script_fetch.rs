@@ -110,3 +110,112 @@ fn scripts_are_fetched_at_the_same_time_and_run_in_document_order() {
     );
     assert_eq!(log(&doc), "0;1;2;3;4;5;", "scripts run in document order");
 }
+
+/// [`start`], then what the event loop does: poll until every script the page added has loaded and run.
+/// Returns the document and every error, from the start and from the polls.
+fn run_added(html: &str, base: &str) -> (BaseDocument, Vec<String>) {
+    let mut doc = document(html, base);
+    let (js, mut errors) = start(&mut doc, Some(base));
+    let js = js.expect("the page has scripts");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while js.has_pending_fetches() {
+        js.enter(&mut doc, |_| js.poll_fetches());
+        assert!(Instant::now() < deadline, "an added script never loaded");
+        thread::sleep(Duration::from_millis(5));
+    }
+    errors.extend(js.take_errors());
+    (doc, errors)
+}
+
+/// Appends `x;` to `#log`.
+const LOG: &str = "function log(x) { document.getElementById('log').textContent += x + ';'; }";
+
+#[test]
+fn a_script_element_with_src_added_by_script_runs_and_fires_load() {
+    let (base, seen) = serve(Duration::ZERO);
+    let (doc, errors) = run_added(
+        &format!(
+            "<p id=log></p><script>{LOG}\
+            var s = document.createElement('script');\
+            s.src = '/7.js';\
+            s.addEventListener('load', function () {{ log('load'); }});\
+            document.head.appendChild(s);\
+            log('after');</script>"
+        ),
+        &format!("{base}/page.html"),
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(log(&doc), "after;7;load;");
+    assert_eq!(seen.requests.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn an_added_inline_script_runs_once_as_the_current_script_and_innerhtml_scripts_never_run() {
+    let (base, _seen) = serve(Duration::ZERO);
+    let (doc, errors) = run_added(
+        &format!(
+            "<p id=log></p><div id=box></div><script>{LOG}\
+            var t = document.createElement('script');\
+            t.textContent = \"log('inline:' + (document.currentScript === t))\";\
+            document.body.appendChild(t);\
+            document.head.appendChild(t);\
+            document.getElementById('box').innerHTML = '<script>log(\"innerHTML\")<' + '/script>';\
+            log('end');</script>\
+            <script>document.body.appendChild(t); log('moved');</script>"
+        ),
+        &format!("{base}/page.html"),
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(log(&doc), "end;inline:true;moved;");
+}
+
+#[test]
+fn a_failing_src_fires_error_and_the_page_goes_on() {
+    let (base, _seen) = serve(Duration::ZERO);
+    let (doc, errors) = run_added(
+        &format!(
+            "<p id=log></p><script>{LOG}\
+            var s = document.createElement('script');\
+            s.src = 'http://127.0.0.1:1/missing.js';\
+            s.onerror = function () {{ log('error'); }};\
+            s.onload = function () {{ log('load'); }};\
+            document.body.appendChild(s);\
+            var u = document.createElement('script');\
+            u.src = '/3.js';\
+            document.body.appendChild(u);</script>"
+        ),
+        &format!("{base}/page.html"),
+    );
+    let text = log(&doc);
+    assert!(text.contains("error;"), "{text}");
+    assert!(text.contains("3;"), "the next script still ran: {text}");
+    assert!(!text.contains("load;"), "{text}");
+    assert!(
+        errors.iter().any(|e| e.contains("missing.js")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn scripts_adding_scripts_stop_at_the_cap() {
+    let (base, _seen) = serve(Duration::ZERO);
+    let started = Instant::now();
+    let (doc, errors) = run_added(
+        "<p id=log></p><script>var n = 0;\
+        function next() {\
+          n++; document.getElementById('log').textContent = String(n);\
+          var s = document.createElement('script'); s.textContent = 'next()';\
+          document.body.appendChild(s);\
+        }\
+        next();</script>",
+        &format!("{base}/page.html"),
+    );
+    // The parsed script made the first; each added one ran and made the next, up to the cap.
+    let ran = meow_js::MAX_ADDED_SCRIPTS + 1;
+    assert_eq!(log(&doc), ran.to_string());
+    assert!(
+        errors.iter().any(|e| e.contains("too many scripts")),
+        "{errors:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5), "it looped");
+}

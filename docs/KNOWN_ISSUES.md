@@ -198,6 +198,11 @@
   `back`/`forward`/`go` fire `popstate` within them but never leave the document; only `location` sees a pushed URL
   (`document.URL`, relative fetches and links keep the loaded address) and `go(0)` does nothing
   (`meow-js/tests/history_api.rs`); there is no `window.open`. Scripts added by script are not run.
+  `build_page`); `location.replace`, `location.reload` and `document.location` navigate too (D109); there is no
+  `history` or `window.open`. A `<script>` the page makes with `createElement` runs once it is in the document
+  (inline at once, a `src` fetched on a thread through the parsed scripts' loader, then `load` or `error` on the
+  element), at most `MAX_ADDED_SCRIPTS` (256) per page; one parsed by `innerHTML` never runs, as in a browser, and
+  an inline one inserted with no text is dropped rather than run when text arrives later.
   `document.title = x` is ignored when the page has no `<title>`. A page with scripts costs one throwaway
   `BaseDocument::new` (system font scan) per load. A script, handler or timer callback that never returns is cut at
   2 s each, but the UI thread is blocked until then (everything runs synchronously on the event loop).

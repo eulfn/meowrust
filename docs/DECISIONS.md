@@ -3493,3 +3493,20 @@ navigation still starts at the top and a fragment link at its fragment. `Navigat
 Blitz clamp an offset larger than the page now is. The offset stays in memory: it is not written to the
 session file (which stores URLs) and never reaches a request.
 Number: D141 and D142 are held by an unmerged branch, so this is D143. Date: 2026-12-11.
+## D145: rebasing dynamic `<script>` insertion onto staging keeps both sides and is clippy-clean
+
+Why: the branch makes `<script>` elements the page creates with `createElement` run once inserted, an
+external `src` fetched through the parsed scripts' loader, with `load`/`error`, `document.currentScript`
+and a 256-script cap (M6). Staging had meanwhile given each page its own node-handle table (P2-11) and
+`location.*`/`document.location` navigation (D109), so the rebase conflicted in `meow-js/src/lib.rs`
+(the `Js` fields and `Js::new`) and in the KNOWN_ISSUES M6 bullet. The merged tree then failed the gate
+on two clippy lints: `Url::parse(&doc.url().to_string())` was a pointless round-trip, and `install`'s
+`rquickjs::Result<(Rc<Cell<u64>>, Rc<RefCell<Added>>)>` tripped `type_complexity`.
+
+How: keep both sides. `Js` owns `handles` (P2-11) and `added`/`script_fetches` (M6) together; `install`
+returns `rquickjs::Result<Installed>` with `Installed = (Rc<Cell<u64>>, Rc<RefCell<Added>>)`, so the
+tree-change counter (P2-8) and the added-script queue reach `Js::new` in one value. The base for an added
+external script is `doc.url().clone()`, not a `to_string`/`parse` round-trip. The KNOWN_ISSUES bullet
+keeps staging's `location.*` facts (one copy of the timer sentence) and the branch's added-script
+behaviour. No test was edited to pass.
+Number: D143 and D144 are held by unmerged branches, so this is D145. Date: 2026-12-11.

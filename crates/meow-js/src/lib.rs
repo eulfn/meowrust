@@ -62,6 +62,9 @@ pub const STORAGE_QUOTA: usize = 5 << 20;
 /// `setItem` throws a `QuotaExceededError` and stores nothing, and [`storeSave`] refuses to grow a
 /// file; shrinking a file is always allowed, so a page can still clear what it already wrote.
 pub const STORAGE_TOTAL_QUOTA: usize = 10 << 20;
+/// Most scripts a page may add by script and have run (M6): a script that adds a script that adds a script
+/// would otherwise run until the page's JS budget ran out, every pass.
+pub const MAX_ADDED_SCRIPTS: usize = 256;
 
 /// Bytes a storage file is counted as, at least: one tiny file still takes a block and an inode, so
 /// counting only its logical size let a chain of origins fill the disk far past the cap (S13/R4).
@@ -318,6 +321,29 @@ pub struct Js {
     tree_changes: Rc<Cell<u64>>,
     /// This page's node handles (P2-11); see [`ACTIVE`].
     handles: Handles,
+    /// Script elements the page made and has not had run yet (M6): see [`Added`].
+    added: Rc<RefCell<Added>>,
+    /// Added scripts whose `src` is being fetched; [`Js::poll_fetches`] runs each when it arrives.
+    script_fetches: RefCell<Vec<AddedFetch>>,
+}
+
+/// The `<script>` elements the page made with `createElement` (M6). Only these run when inserted: a script
+/// parsed by `innerHTML` never runs, as in a browser. Each runs once, the first time a pass finds it in the
+/// document, in the order the page first inserted them, however often it is moved after that.
+#[derive(Default)]
+struct Added {
+    /// Made and not run yet, with the order of their first insertion (`None`: not inserted yet).
+    waiting: Vec<(NodeId, Option<u64>)>,
+    inserted: u64,
+    /// How many have been started, against [`MAX_ADDED_SCRIPTS`].
+    started: usize,
+}
+
+/// An added script's `src` on its way: the element, its log label, and the channel the fetch answers on.
+struct AddedFetch {
+    id: NodeId,
+    label: String,
+    rx: std::sync::mpsc::Receiver<Result<String, String>>,
 }
 
 /// One `fetch()` the page made: the id its promise is keyed by, and the channel its thread posts the
@@ -449,7 +475,7 @@ impl Js {
         let page_deadline = Rc::new(Cell::new(t0 + PAGE_BUDGET));
         let handles = Handles::default();
         let active = Active::set(&handles);
-        let tree_changes = ctx
+        let (tree_changes, added) = ctx
             .with(|ctx| {
                 install(
                     &ctx,
@@ -477,6 +503,8 @@ impl Js {
             page_deadline,
             tree_changes,
             handles,
+            added,
+            script_fetches: RefCell::default(),
         })
     }
 
@@ -583,7 +611,8 @@ impl Js {
     }
 
     /// Deliver one event to the page: target first, then up `chain` (ancestors, target first) and, when it
-    /// bubbles, `document` and `window`. Listener exceptions are logged, never thrown.
+    /// bubbles, `document` and `window`. Listener exceptions are logged, never thrown. Scripts the listeners
+    /// added run after it (M6).
     pub fn dispatch(
         &self,
         ty: &str,
@@ -591,6 +620,13 @@ impl Js {
         chain: &[NodeId],
         init: &[(&str, Val)],
     ) -> Outcome {
+        let outcome = self.fire(ty, bubbles, chain, init);
+        self.run_added();
+        outcome
+    }
+
+    /// [`Js::dispatch`] without running the scripts the listeners added.
+    fn fire(&self, ty: &str, bubbles: bool, chain: &[NodeId], init: &[(&str, Val)]) -> Outcome {
         let bits: Option<u32> = self.host("dispatch", |ctx| {
             let o = Object::new(ctx.clone())?;
             o.set("type", ty)?;
@@ -621,6 +657,13 @@ impl Js {
 
     /// Run the timers due at `now`, at most [`MAX_TIMERS_PER_TICK`] callbacks; returns how many ran.
     pub fn tick(&self, now: Instant) -> usize {
+        let ran = self.run_timers(now);
+        self.run_added();
+        ran
+    }
+
+    /// [`Js::tick`] without running the scripts the callbacks added.
+    fn run_timers(&self, now: Instant) -> usize {
         let ms = now.saturating_duration_since(self.t0).as_secs_f64() * 1000.0;
         self.host::<u32>("tick", |c| Ok(rquickjs::Value::new_number(c.clone(), ms)))
             .unwrap_or(0) as usize
@@ -675,12 +718,132 @@ impl Js {
                 Ok(init.into_value())
             });
         }
-        done.len()
+        // Added scripts whose `src` arrived run now, each before the next is looked at (M6).
+        let scripts: Vec<(NodeId, String, Result<String, String>)> = {
+            let mut in_flight = self.script_fetches.borrow_mut();
+            let mut arrived = Vec::new();
+            in_flight.retain(|fetch| match fetch.rx.try_recv() {
+                Ok(result) => {
+                    arrived.push((fetch.id, fetch.label.clone(), result));
+                    false
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => true,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    let lost = Err("the script fetch ended without an answer".to_owned());
+                    arrived.push((fetch.id, fetch.label.clone(), lost));
+                    false
+                }
+            });
+            arrived
+        };
+        let settled = done.len() + scripts.len();
+        for (id, label, source) in scripts {
+            self.run_added_script(id, &label, source, true);
+        }
+        self.run_added();
+        settled
     }
 
-    /// True while a `fetch()` is still in flight, so the event loop knows to wake and collect it.
+    /// True while a `fetch()`, or the `src` of a script the page added, is still in flight, so the event
+    /// loop knows to wake and collect it.
     pub fn has_pending_fetches(&self) -> bool {
-        !self.fetches.borrow().is_empty()
+        !self.fetches.borrow().is_empty() || !self.script_fetches.borrow().is_empty()
+    }
+
+    /// Run the scripts the page added since the last pass (M6, [`Added`]): the inline ones now, in the order
+    /// they were inserted; an external one is fetched on its own thread, through the loader the parsed
+    /// scripts use, and runs when [`Js::poll_fetches`] collects it. Past [`MAX_ADDED_SCRIPTS`] a script is
+    /// refused with an error. Call with the page's document entered ([`Js::enter`]).
+    fn run_added(&self) {
+        loop {
+            let next = {
+                let d = self.shared.borrow();
+                let mut added = self.added.borrow_mut();
+                let first = added
+                    .waiting
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(at, &(id, order))| Some((at, id, order?)))
+                    .filter(|&(_, id, _)| connected(&d, id))
+                    .min_by_key(|&(_, _, order)| order);
+                let Some((at, id, _)) = first else {
+                    break;
+                };
+                added.waiting.swap_remove(at);
+                added.started += 1;
+                let refused = added.started > MAX_ADDED_SCRIPTS;
+                let base = Some(d.url().clone());
+                d.get_node(id)
+                    .and_then(classic_source)
+                    .map(|source| (id, source, base, refused))
+            };
+            // A script of another type (a module, a data block) is dropped; so is an inline one with no
+            // text yet. shortcut: a browser would still run the latter once text is added.
+            let Some((id, source, base, refused)) = next else {
+                continue;
+            };
+            let label = match &source {
+                ScriptSource::External(src) => src.clone(),
+                ScriptSource::Inline(_) => format!("added #{}", self.added.borrow().started),
+            };
+            let external = matches!(source, ScriptSource::External(_));
+            if refused {
+                let why = format!("too many scripts added (over {MAX_ADDED_SCRIPTS})");
+                self.run_added_script(id, &label, Err(why), external);
+                continue;
+            }
+            match source {
+                ScriptSource::Inline(text) if !text.trim().is_empty() => {
+                    self.run_added_script(id, &label, Ok(text), false);
+                }
+                ScriptSource::Inline(_) => {}
+                ScriptSource::External(src) => {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let spawned = thread::Builder::new()
+                        .name("meow-js".into())
+                        .spawn(move || {
+                            tx.send(fetch(base.as_ref(), &src)).ok();
+                        });
+                    match spawned {
+                        Ok(_) => {
+                            let pending = AddedFetch { id, label, rx };
+                            self.script_fetches.borrow_mut().push(pending);
+                        }
+                        Err(e) => self.run_added_script(id, &label, Err(e.to_string()), true),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Run one added script as `document.currentScript`, or log why it has no text; an external one then
+    /// gets `load`, or `error` when it could not be fetched or was refused.
+    fn run_added_script(
+        &self,
+        id: NodeId,
+        label: &str,
+        source: Result<String, String>,
+        external: bool,
+    ) {
+        let loaded = match source {
+            Ok(text) => {
+                CURRENT_SCRIPT.with(|c| c.set(Some(id)));
+                let r = self.eval(label, &text);
+                CURRENT_SCRIPT.with(|c| c.set(None));
+                if let Err(e) = r {
+                    self.log_error(e);
+                }
+                true
+            }
+            Err(e) => {
+                self.log_error(format!("meow-js: {label}:0: {e}"));
+                false
+            }
+        };
+        if external {
+            let ty = if loaded { "load" } else { "error" };
+            self.fire(ty, false, &[id], &[]);
+        }
     }
 
     /// Run one script, then its microtasks. The error is `meow-js: <label>:<line>: <message>`.
@@ -1014,6 +1177,10 @@ pub fn unfid(handle: f64) -> NodeId {
     })
 }
 
+/// What [`install`] hands back to [`Js::new`]: the counter that moves when a native changed the
+/// document (P2-8) and the queue of scripts the page added (M6).
+type Installed = (Rc<Cell<u64>>, Rc<RefCell<Added>>);
+
 fn install<'js>(
     ctx: &Ctx<'js>,
     doc: Doc,
@@ -1022,10 +1189,11 @@ fn install<'js>(
     fetches: Rc<RefCell<Vec<InFlight>>>,
     t0: Instant,
     page_deadline: Rc<Cell<Instant>>,
-) -> rquickjs::Result<Rc<Cell<u64>>> {
+) -> rquickjs::Result<Installed> {
     let n = Object::new(ctx.clone())?;
     let budget: Rc<RefCell<DomBudget>> = Rc::default();
     let tree_changes: Rc<Cell<u64>> = Rc::default();
+    let added: Rc<RefCell<Added>> = Rc::default();
     // A native call runs outside the JS interrupt (QuickJS's handler only fires between JS
     // instructions), so a single call could outrun the whole budget (J2). Every native checks the
     // per-document deadline first and throws once it has passed.
@@ -1088,6 +1256,7 @@ fn install<'js>(
             Err(_) => throw(&c, "invalid selector"),
         }
     );
+    let made = added.clone();
     native_write!("create", |c, d, b, tag: String| {
         // D90: the name rule is the DOM's (the XML `Name` production), not "letters and a dash".
         // Modernizr feature-tests with `document.createElement("_")`, and every browser builds that
@@ -1098,7 +1267,12 @@ fn install<'js>(
         let tag = tag.to_ascii_lowercase();
         b.nodes(&c, 1)?;
         let name = QualName::new(None, ns!(html), LocalName::from(tag.as_str()));
-        Ok(fid(d.mutate().create_element(name, vec![])))
+        let id = d.mutate().create_element(name, vec![]);
+        // M6: a script the page makes runs once it is in the document (`Js::run_added`).
+        if tag == "script" {
+            made.borrow_mut().waiting.push((id, None));
+        }
+        Ok(fid(id))
     });
     native!("tag", |c, d, id: f64| {
         let id = element(&c, d, id)?;
@@ -1192,6 +1366,7 @@ fn install<'js>(
         d.mutate().set_style_property(id, &prop, &v);
         Ok(())
     });
+    let appended = added.clone();
     native_write!("append", |c, d, _b, parent: f64, child: f64| {
         let (p, ch) = (element(&c, d, parent)?, node(&c, d, child)?);
         // A node cannot go inside itself or its own descendants.
@@ -1208,6 +1383,8 @@ fn install<'js>(
         let mut m = d.mutate();
         m.remove_node(ch);
         m.append_children(p, &[ch]);
+        drop(m);
+        note_inserted(d, &appended, ch);
         Ok(())
     });
     native_write!("remove", |c, d, _b, parent: f64, child: f64| {
@@ -1218,6 +1395,7 @@ fn install<'js>(
         d.mutate().remove_node(ch);
         Ok(())
     });
+    let inserted = added.clone();
     native_write!(
         "insertBefore",
         |c, d, _b, parent: f64, child: f64, before: f64| {
@@ -1246,6 +1424,8 @@ fn install<'js>(
             let mut m = d.mutate();
             m.remove_node(ch);
             m.insert_nodes_before(b, &[ch]);
+            drop(m);
+            note_inserted(d, &inserted, ch);
             Ok(())
         }
     );
@@ -1724,7 +1904,38 @@ fn install<'js>(
     }
     let prelude: Function = ctx.eval(PRELUDE)?;
     prelude.call::<_, ()>((n, ctx.globals()))?;
-    Ok(tree_changes)
+    Ok((tree_changes, added))
+}
+
+/// After `node` went into a parent: each waiting added script that is `node` or inside it gets its
+/// insertion order, the first time ([`Added`]).
+fn note_inserted(d: &BaseDocument, added: &RefCell<Added>, node: NodeId) {
+    let mut added = added.borrow_mut();
+    let mut next = added.inserted;
+    for (id, order) in &mut added.waiting {
+        if order.is_none() && within(d, node, *id) {
+            next += 1;
+            *order = Some(next);
+        }
+    }
+    added.inserted = next;
+}
+
+/// True when `id` is `ancestor` or one of its descendants.
+fn within(d: &BaseDocument, ancestor: NodeId, id: NodeId) -> bool {
+    let mut up = Some(id);
+    while let Some(at) = up {
+        if at == ancestor {
+            return true;
+        }
+        up = d.get_node(at).and_then(|n| n.parent);
+    }
+    false
+}
+
+/// True when `id` is in the document, not in a detached subtree.
+fn connected(d: &BaseDocument, id: NodeId) -> bool {
+    within(d, d.root_node().id, id)
 }
 
 /// A `<script>` we run: how it is named in logs and its source (or why it could not be read).
@@ -1741,6 +1952,26 @@ enum ScriptSource {
     External(String),
 }
 
+/// A `<script>`'s source when it is a classic script: its `src` to fetch, else its text. shortcut: classic
+/// scripts only; modules and data blocks (json, templates) are skipped.
+fn classic_source(node: &blitz_dom::Node) -> Option<ScriptSource> {
+    let ty = node
+        .attr(LocalName::from("type"))
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(
+        ty.as_str(),
+        "" | "text/javascript" | "application/javascript"
+    ) {
+        return None;
+    }
+    Some(match node.attr(LocalName::from("src")) {
+        None => ScriptSource::Inline(node.text_content()),
+        Some(src) => ScriptSource::External(src.to_owned()),
+    })
+}
+
 fn collect(doc: &BaseDocument, base: Option<&str>) -> Vec<Script> {
     let Ok(ids) = doc.query_selector_all("script") else {
         return vec![];
@@ -1748,29 +1979,14 @@ fn collect(doc: &BaseDocument, base: Option<&str>) -> Vec<Script> {
     let base = base.and_then(|b| url::Url::parse(b).ok());
     let mut planned: Vec<(NodeId, String, ScriptSource)> = vec![];
     for (i, id) in ids.into_iter().enumerate() {
-        let Some(node) = doc.get_node(id) else {
+        let Some(source) = doc.get_node(id).and_then(classic_source) else {
             continue;
         };
-        let ty = node
-            .attr(LocalName::from("type"))
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        // shortcut: classic scripts only; modules and data blocks (json, templates) are skipped.
-        if !matches!(
-            ty.as_str(),
-            "" | "text/javascript" | "application/javascript"
-        ) {
-            continue;
-        }
-        planned.push(match node.attr(LocalName::from("src")) {
-            None => (
-                id,
-                format!("inline #{}", i + 1),
-                ScriptSource::Inline(node.text_content()),
-            ),
-            Some(src) => (id, src.to_owned(), ScriptSource::External(src.to_owned())),
-        });
+        let label = match &source {
+            ScriptSource::Inline(_) => format!("inline #{}", i + 1),
+            ScriptSource::External(src) => src.clone(),
+        };
+        planned.push((id, label, source));
     }
 
     // Every external script is fetched concurrently, at most `SCRIPT_THREADS` at a time, and the
@@ -1910,9 +2126,12 @@ pub fn start(doc: &mut BaseDocument, base: Option<&str>) -> (Option<Js>, Vec<Str
                         .and_then(|src| js.eval(&s.label, &src));
                     CURRENT_SCRIPT.with(|c| c.set(None));
                     errors.extend(r.err());
+                    js.run_added();
                 }
                 js.lifecycle("DOMContentLoaded");
+                js.run_added();
                 js.lifecycle("load");
+                js.run_added();
             });
             errors.extend(js.take_errors());
             Some(js)
