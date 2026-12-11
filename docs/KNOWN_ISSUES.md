@@ -131,9 +131,10 @@
   all three and only their wall times differ (the numbers stay honest; the RSS column does not separate them).
   Splitting it needs a blitz-dom API that does not exist at this version. | minor | T24 Developer (documented in
   `scripts/bench.sh` and docs/PROGRESS.md) | open, M8 may want it
-- **`<img>` decodes PNG only.** meow-shell enables just the `image` crate's `png` feature (D19), so jpeg, gif and
-  webp images fail to decode and render as nothing. | minor | batch-2 review | open, add the `image` features
-  when a page needs them
+- **`<img>` decodes PNG only.** meow-shell enabled just the `image` crate's `png` feature (D19), so jpeg, gif and
+  webp images fail to decode and render as nothing. | minor | batch-2 review | fixed: D122 names all four
+  features, pins the resolved decoders and closes the WebP `VP8L`/`VP8` declared-size gap; 2x2 JPEG/GIF/WebP
+  fixtures now lay out at their natural size in `meow-shell/tests/image_formats.rs`
 - **The address bar is a title-bar entry mode, not a drawn field (D20).** Ctrl+L, type, Enter/Esc; no click-to-focus,
   caret movement, paste or selection, and the typed text lives only in the window title. The key paths are unit-tested
   but a real key press into the window is untested headless. It completes from history and bookmarks (D84) with one

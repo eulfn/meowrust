@@ -19,8 +19,12 @@ url = "2.5.9"
 psl = "=2.1.276"
 # D25: the JavaScript engine (D13).
 rquickjs = "=0.15.0"
-# Decoders are chosen per crate; meow-shell enables png only.
-image = { version = "0.25", default-features = false }
+# D122: decoders are chosen per crate; meow-shell names all four formats explicitly. The exact
+# versions below are the decoders `image` resolves for jpeg / gif / webp (finding 015).
+image = { version = "=0.25.10", default-features = false }
+zune-jpeg = "=0.5.15"
+gif = "=0.14.2"
+image-webp = "=0.2.5"
 html5ever = "0.40.1"
 markup5ever_rcdom = "0.40.1"
 encoding_rs = "0.8.44"
