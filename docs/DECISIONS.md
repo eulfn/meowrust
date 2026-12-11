@@ -3263,3 +3263,15 @@ TLS servers on one address; written before the fix and not run. Date: 2026-12-11
 - **Checked.** `tests/node_handles.rs` has a second-document test. The `setText` charge has no test of its own:
   hitting 200 000 nodes through `textContent` inside the 2 s script budget is too slow in a debug build.
   Written and not run on this machine.
+
+## D133: the GIF size check reads the first frame as well as the screen (fef01ea review, item 1)
+
+- **Problem.** The header check read only the logical screen. image 0.25's `GifDecoder` allocates by the first image
+  descriptor's frame, so a 1x1 screen with a 65535x65535 frame passed the check and could cost hundreds of MiB
+  per decode, with up to 8 decodes at once.
+- **Decision.** `provider::gif_size` walks the blocks after the header (global colour table, extension blocks and
+  their sub-blocks) to the first image descriptor and reports the larger, by area, of the screen and that frame.
+  Every index is a `get`, so a truncated file ends the walk and leaves the screen size. An unknown block also ends
+  it: the decoder will refuse such a file itself.
+- **Not covered.** Later frames (the decoder allocates per frame, but the `image` limits apply to each) and
+  animation memory over many frames. Tests in `tests/gif_size.rs`, written before the change and not run here.
