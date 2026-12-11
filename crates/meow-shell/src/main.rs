@@ -1248,6 +1248,13 @@ impl ApplicationHandler for Shell {
         if let Some(request) = self.links.take_last()
             && let Some(window_id) = self.inner.windows.keys().next().copied()
         {
+            // F2: a request belongs to the document that made it. One queued by a page that a load has since
+            // replaced is dropped here, which also keeps a script from pressing "Continue anyway" on the
+            // certificate page that replaced it (the controls below are only reachable from that page).
+            if self.inner.windows.values().next().map(|view| view.doc.id()) != Some(request.source)
+            {
+                return self.inner.proxy_wake_up(event_loop);
+            }
             // D81: a certificate page's two controls are the shell's own actions, and they act only
             // while that page is the document on screen. Anything else — including a page's own link
             // to the same address — is an ordinary navigation.

@@ -109,6 +109,18 @@ fn a_post_is_queued_with_its_body_and_a_get_without_one() {
 }
 
 #[test]
+fn a_queued_request_names_the_document_that_made_it() {
+    let (_, links, _) = page();
+    let url: Url = "http://example.com/next".parse().unwrap();
+    links.navigate_to(NavigationOptions::new(url.clone(), None, 7));
+    links.navigate_to(NavigationOptions::new(url, None, 9).set_method(Method::POST));
+    let queued = links.take();
+    assert_eq!(queued.len(), 2);
+    assert_eq!(queued[0].source, 7, "a GET keeps its source document");
+    assert_eq!(queued[1].source, 9, "a POST keeps its source document");
+}
+
+#[test]
 fn a_clicked_link_ends_in_a_page_or_an_error_page() {
     let (mut doc, links, _) = page();
     let mut nav = Navigator::new(std::env::current_dir().unwrap());

@@ -2792,3 +2792,21 @@ inserted later are never called, and there is no shadow DOM. A page that needs t
 the survey will name it. Test: `crates/meow-js/tests/custom_elements.rs`, written before the prelude change and not run
 (no cargo on this machine). If another branch also took D100, renumber one at merge.
 Date: 2026-12-11.
+
+## D103: a navigation request carries its source document, and a stale one is dropped (F2)
+
+Why: the full review's F2. `proxy_wake_up` landed a finished load (`poll_load`) and then took the request the
+replaced page had queued, judging it against whatever was on screen. A page that spammed `location = X` from a
+`setInterval(…, 0)` timer got one request taken right after a typed load landed, when U1's pending-load check no
+longer applied (a U1 bypass), and `location = 'meow:cert-continue'` was read as the certificate page's own
+"Continue anyway" control (an interstitial bypass).
+
+How: `NavRequest` gains `source`, the `NavigationOptions::source_document` Blitz or the `navigate` native set (the id of
+the document that asked). `proxy_wake_up` drops any request whose source is not the id of the document in the window,
+before the U1 and certificate checks, so the certificate controls can only act on a request the certificate page's own
+document made. The review's other suggestion, calling `take_last()` before `poll_load()`, is not needed once the source is
+checked. Not covered: the manual window repro (P18) needs the window; the drop itself is in `main.rs` and has no
+window-free test, only that the source survives the queue (`a_queued_request_names_the_document_that_made_it`). A
+document the page replaces itself (the F1 refusal swap) gets a new id, so a request queued before it is dropped too.
+D101 and D102 are held by unmerged branches, so this is D103. Written without compiling or running.
+Date: 2026-12-11.

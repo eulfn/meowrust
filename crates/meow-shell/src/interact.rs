@@ -271,6 +271,10 @@ pub struct NavRequest {
     /// request that mark belongs to (B2); a thread-local taken by the next navigation instead was
     /// how a meta refresh or an Enter-activated link could inherit a script's mark.
     pub download: Download,
+    /// The id of the document that asked (`NavigationOptions::source_document`), so the shell can drop a
+    /// request whose document has since been replaced (F2): a script that queued one just before its page
+    /// was swapped out must not act on the page that replaced it.
+    pub source: usize,
 }
 
 /// Blitz calls `navigate_to` from inside event dispatch, so a navigation only queues the request
@@ -328,6 +332,7 @@ impl NavigationProvider for LinkNav {
                 url,
                 post: None,
                 download,
+                source: options.source_document,
             }
         } else if options.method == Method::POST {
             // A POST form arrives as the entry list, which this encodes into the body the form's
@@ -341,6 +346,7 @@ impl NavigationProvider for LinkNav {
                 url: options.url,
                 post: Some((content_type, body)),
                 download,
+                source: options.source_document,
             }
         } else {
             // PUT, DELETE and the rest have no form to send (KNOWN_ISSUES).
