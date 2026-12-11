@@ -221,18 +221,30 @@
         }
         return o;
       };
+      // The native setter edits Blitz's style, not the attribute, so what a page set is kept here too.
+      let cur = null;
+      const live = () => (cur ??= decls());
+      const put = (k, v) => { n.setStyle(id, k, v); live().set(k, v); };
       this.style = new Proxy({}, {
         get(_, p) {
           if (typeof p !== "string") return undefined;
-          if (p === "cssText") return n.getAttr(id, "style") || "";
-          if (p === "setProperty") return (k, v) => n.setStyle(id, String(k), String(v));
-          if (p === "removeProperty") return (k) => { const old = decls().get(String(k)) ?? ""; n.setStyle(id, String(k), ""); return old; };
-          if (p === "getPropertyValue") return (k) => decls().get(String(k).toLowerCase()) ?? "";
-          return decls().get(kebab(p)) ?? "";
+          if (p === "cssText") return [...live()].map(([k, v]) => k + ": " + v).join("; ");
+          if (p === "setProperty") return (k, v) => put(String(k).toLowerCase(), String(v));
+          if (p === "removeProperty") {
+            return (k) => {
+              k = String(k).toLowerCase();
+              const old = live().get(k) ?? "";
+              n.setStyle(id, k, "");
+              live().delete(k);
+              return old;
+            };
+          }
+          if (p === "getPropertyValue") return (k) => live().get(String(k).toLowerCase()) ?? "";
+          return live().get(kebab(p)) ?? "";
         },
         set(_, p, v) {
-          if (p === "cssText") n.setAttr(id, "style", String(v));
-          else n.setStyle(id, kebab(String(p)), String(v));
+          if (p === "cssText") { n.setAttr(id, "style", String(v)); cur = null; }
+          else put(kebab(String(p)), String(v));
           return true;
         },
       });

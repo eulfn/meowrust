@@ -34,7 +34,7 @@ fn body_onload_fires() {
 fn a_bad_url_is_a_type_error() {
     let (doc, errs) = run(r#"<p id=p></p><script>
         var r = [];
-        try { new URL('bad'); } catch (e) { r.push(e instanceof TypeError, e.name); }
+        try { new URL('http://'); } catch (e) { r.push(e instanceof TypeError, e.name); }
         document.title = r.join('|');
     </script>"#);
     assert!(errs.is_empty(), "{errs:?}");
@@ -85,7 +85,8 @@ fn a_proto_key_survives_the_storage_snapshot() {
     meow_js::set_storage_dir(Some(dir.clone()));
     let (_doc, errs) = run("<script>localStorage.setItem('__proto__', 'kept');</script>");
     assert!(errs.is_empty(), "{errs:?}");
-    let (doc, errs) = run("<script>document.title = String(localStorage.getItem('__proto__'));</script>");
+    let (doc, errs) =
+        run("<script>document.title = String(localStorage.getItem('__proto__'));</script>");
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(title(&doc), "kept");
     let _ = std::fs::remove_dir_all(&dir);

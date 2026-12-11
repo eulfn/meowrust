@@ -1939,7 +1939,7 @@ mod tests {
         let a = tmp_path(Path::new("/d/x.example.com"));
         let b = tmp_path(Path::new("/d/x.example.tmp"));
         assert_eq!(a, Path::new("/d/x.example.com.tmp"));
-        assert_ne!(a, Path::new("/d/x.example.tmp"), "that is another origin's file");
+        assert_ne!(a, Path::new("/d/x.example.tmp"), "another origin's file");
         assert_eq!(b, Path::new("/d/x.example.tmp.tmp"));
     }
 }
