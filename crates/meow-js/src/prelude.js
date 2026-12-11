@@ -338,7 +338,7 @@
     return v == null || v === "" ? "" : n.resolve(v);
   };
   class HTMLElement extends Element {
-    // Form state (D126): a change by script fires no input or change event, as in a browser.
+    // Form state: a change by script fires no input or change event, as in a browser.
     get checked() { return n.tag(this._id) === "input" ? !!n.getChecked(this._id) : undefined; }
     set checked(v) {
       if (n.tag(this._id) !== "input") return;
