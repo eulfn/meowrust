@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use blitz_dom::Document;
+use blitz_dom::{Document, NodeId};
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent, UiEventData};
 use meow_shell::build_document;
@@ -331,7 +331,7 @@ const BLANK: &str = r#"<!doctype html><body>
 <a id="js" target="_blank" href="javascript:alert(1)">js</a>
 "#;
 
-fn at(doc: &HtmlDocument, selector: &str) -> usize {
+fn at(doc: &HtmlDocument, selector: &str) -> NodeId {
     doc.query_selector(selector).unwrap().unwrap()
 }
 
