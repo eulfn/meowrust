@@ -238,6 +238,45 @@ fn a_cross_origin_fetch_rejects_with_a_type_error() {
 }
 
 #[test]
+fn forbidden_request_headers_are_dropped_and_the_rest_sent() {
+    // Full review, meow-net low 3: the browser owns framing, the target host, cookies and the origin, so the
+    // Fetch standard's forbidden names never leave the page; the request still goes out without them.
+    let (base, seen) = serve(|_| ok_json("{}"));
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          fetch("/h", { headers: {
+            "Host": "evil.test", "content-LENGTH": "5", "Transfer-Encoding": "chunked",
+            "Cookie": "sid=stolen", "Origin": "http://evil.test", "Referer": "http://evil.test/r",
+            "Connection": "upgrade", "Sec-Meow": "1", "Proxy-Meow": "1",
+            "X-HTTP-Method-Override": "GET, trace", "X-Method-Override": "PUT", "X-Ok": "1",
+          } }).then(function (r) {
+            document.getElementById("o").textContent = "status " + r.status;
+          }).catch(function (e) { document.getElementById("o").textContent = "ERR " + e; });
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+
+    settle(&mut doc, &js);
+
+    assert_eq!(text(&doc, "o"), "status 200");
+    let lower = seen.recv().unwrap().to_ascii_lowercase();
+    for gone in [
+        "evil.test",
+        "content-length",
+        "transfer-encoding",
+        "cookie",
+        "connection: upgrade",
+        "sec-meow",
+        "proxy-meow",
+        "x-http-method-override",
+    ] {
+        assert!(!lower.contains(gone), "{gone} was sent: {lower}");
+    }
+    assert!(lower.contains("\r\nx-ok: 1"), "{lower}");
+    assert!(lower.contains("\r\nx-method-override: put"), "{lower}");
+}
+
+#[test]
 fn a_refused_request_rejects_and_sends_nothing() {
     let (base, seen) = serve(|_| ok_json("{}"));
     let (mut doc, js) = page(
