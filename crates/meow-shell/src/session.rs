@@ -14,6 +14,10 @@ pub const MAX_TABS: usize = 16;
 
 const SESSION_FILE: &str = "session";
 
+/// Exists while a run is in progress (F1): a launch that finds it knows the last run was killed by a
+/// signal or the OOM killer, which write no crash report.
+const RUNNING_FILE: &str = "running";
+
 /// `$XDG_DATA_HOME/meowrust/session` (or the data home a test gives it).
 pub struct Session {
     path: PathBuf,
@@ -74,6 +78,34 @@ impl Session {
             .take(MAX_TABS)
             .map(str::to_owned)
             .collect()
+    }
+
+    fn running_path(&self) -> PathBuf {
+        self.path.with_file_name(RUNNING_FILE)
+    }
+
+    /// Whether the last run never reached [`mark_clean`](Self::mark_clean). Call it before
+    /// [`mark_running`](Self::mark_running). shortcut: two windows at once share the one marker, so the first
+    /// to exit clears it and a kill of the other is missed; a pid per marker would fix that.
+    pub fn was_unclean(&self) -> bool {
+        self.running_path().exists()
+    }
+
+    /// Leave the marker: this run is in progress. A write failure is reported and ignored.
+    pub fn mark_running(&self) {
+        let path = self.running_path();
+        let result = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, std::process::id().to_string()));
+        if let Err(error) = result {
+            eprintln!("meow-shell: cannot write the run marker: {error}");
+        }
+    }
+
+    /// Remove the marker: this run ended in an orderly way.
+    pub fn mark_clean(&self) {
+        let _ = std::fs::remove_file(self.running_path());
     }
 
     /// Whether the last run crashed, judged from what it left on disk (batch-6 T3): a crash report
@@ -156,6 +188,18 @@ mod tests {
         let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
         file.set_times(std::fs::FileTimes::new().set_modified(at))
             .unwrap();
+    }
+
+    #[test]
+    fn a_run_marker_left_behind_means_the_last_run_did_not_exit_cleanly() {
+        let home = home("marker");
+        let session = Session::for_data_home(&home);
+        assert!(!session.was_unclean());
+        session.mark_running();
+        assert!(session.was_unclean(), "a run in progress leaves the marker");
+        session.mark_clean();
+        assert!(!session.was_unclean(), "an orderly exit removes it");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

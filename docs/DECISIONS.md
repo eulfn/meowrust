@@ -2792,3 +2792,28 @@ inserted later are never called, and there is no shadow DOM. A page that needs t
 the survey will name it. Test: `crates/meow-js/tests/custom_elements.rs`, written before the prelude change and not run
 (no cargo on this machine). If another branch also took D100, renumber one at merge.
 Date: 2026-12-11.
+
+## D102: a script-built deep DOM is refused, and an unclean exit stops the session restore (F1)
+
+Why: the full review's F1. `build_page` measured the tree before scripts ran, and the `append`/`insertBefore` natives
+enforce only the node budget, so a ten-line loop built a 20 000-deep tree that style and layout overflowed (SIGSEGV).
+A signal writes no crash report, so `Session::after_crash` saw nothing and the next launch restored the page and
+crashed again, every time.
+
+How, depth: `depth::over_limit(&Built)` is the one rule (depth past `MAX_DEPTH + IMPLIED`, or more than `MAX_NODES`) and
+gives the refusal page. `build_page` applies it after the parse as before and again after `meow_js::start`, returning
+the refusal page with no engine. `PageDoc::refuse_if_too_deep` applies it after `tick` when something ran and after
+every event the page's handlers saw, replacing the document and dropping the engine. All of it before the next style
+pass, with the iterative `measure`, so the check cannot overflow. Not covered: a deep tree built and styled inside a single
+script run (a script that reads `getComputedStyle` of it), which the natives would have to bound; and the replaced
+document gets a new document id, which only matters for redraw requests the old document's resources queued.
+
+How, restart: `Session::mark_running` writes `$XDG_DATA_HOME/meowrust/running` right before the event loop starts and
+`mark_clean` removes it when the loop returns; a launch that finds the file (`was_unclean`, read first) drops the saved
+session like a crash report does, which covers SIGSEGV, SIGABRT and the OOM killer. shortcut: one marker for all
+windows, so a second instance can hide the first one's kill (a pid per marker would fix it).
+
+Tests: `crates/meow-shell/tests/script_depth.rs` (a script-built and a timer-built 12 000-deep tree), and
+`a_run_marker_left_behind_means_the_last_run_did_not_exit_cleanly` in `session.rs`. Written before the fix and not
+run (no cargo on this machine). D101 is held by the unmerged `lith/js-dom-members`, so this is D102.
+Date: 2026-12-11.

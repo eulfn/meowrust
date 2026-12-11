@@ -6,7 +6,7 @@
 use std::ops::{Deref, DerefMut};
 use std::time::{Duration, Instant};
 
-use blitz_dom::{DocGuard, DocGuardMut, Document, EventDriver, EventHandler};
+use blitz_dom::{DocGuard, DocGuardMut, Document, DocumentConfig, EventDriver, EventHandler};
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{
     BlitzPointerEvent, DomEvent, DomEventData, EventState, MouseEventButton, UiEvent, UiEventData,
@@ -14,6 +14,7 @@ use blitz_traits::events::{
 use blitz_traits::node_id::NodeId;
 use meow_js::{Js, Val};
 
+use crate::depth;
 use crate::interact::{clear_form_snapshot, snapshot_form};
 use crate::nav::CertPage;
 
@@ -61,7 +62,21 @@ impl PageDoc {
     pub fn tick(&mut self, now: Instant) -> bool {
         let Some(js) = &self.js else { return false };
         let (settled, ran) = js.enter(&mut self.html, |_| (js.poll_fetches(), js.tick(now)));
-        settled > 0 || ran > 0
+        let changed = settled > 0 || ran > 0;
+        if changed {
+            self.refuse_if_too_deep();
+        }
+        changed
+    }
+
+    /// F1: a timer, a settled `fetch()` or an event handler may have built a tree deeper than style and
+    /// layout can recurse over. Measured (iteratively) before the next style pass; past a limit the document
+    /// is replaced by the refusal page and the engine dropped, so nothing keeps building.
+    fn refuse_if_too_deep(&mut self) {
+        if let Some(page) = depth::over_limit(&depth::measure(&self.html)) {
+            self.html = HtmlDocument::from_html(&page, DocumentConfig::default());
+            self.js = None;
+        }
     }
 
     /// When the event loop should next wake: the next timer, or a [`FETCH_POLL`] from now while a
@@ -90,6 +105,7 @@ impl PageDoc {
             let mut driver = EventDriver::new(&mut doc, JsHandler { js });
             f(&mut driver);
         });
+        self.refuse_if_too_deep();
     }
 }
 
