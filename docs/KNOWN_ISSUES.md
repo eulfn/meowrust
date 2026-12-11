@@ -241,6 +241,9 @@
   keeps such a field and `tests/tab_focus.rs` pins the order as it is, so the day Blitz reads it as false the tab-order
   test turns red and the expectation gets corrected rather than the bug spreading. | minor | D61, blitz-dom | open,
   blitz-dom's `flush_is_focussable`
+- Text fields: Tab inside a `<textarea>` moves focus instead of typing a tab (D108), and the clipboard side of Ctrl+C/X/V
+  is only exercised in a real window; the window-free tests cannot read it back. | minor | D108 | open, needs a
+  clipboard-aware shell provider in the tests
 - Space and Enter on a checkbox or radio that Tab focused do not toggle it: `interact::activate` (D61) follows links and
   clicks buttons only, and the checkbox click path Blitz has is reached by the pointer. | minor | D61 | open, needs a
   decision on what Space does to each control kind

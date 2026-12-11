@@ -1850,6 +1850,7 @@ dependencies = [
  "blitz-shell",
  "blitz-traits",
  "image",
+ "keyboard-types",
  "meow-conformance",
  "meow-js",
  "meow-nav",

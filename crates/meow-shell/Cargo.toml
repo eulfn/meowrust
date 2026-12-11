@@ -35,6 +35,8 @@ image = { workspace = true, features = ["png"] }
 url.workspace = true
 
 [dev-dependencies]
+# D108: `Modifiers` for the text-editing tests.
+keyboard-types.workspace = true
 # D81: the certificate test serves a page over TLS with a self-signed certificate of its own.
 rustls.workspace = true
 # R3: the html5lib tree-construction inputs, for the depth scan's upper-bound property test
