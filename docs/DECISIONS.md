@@ -2995,3 +2995,14 @@ Date: 2026-12-11.
 - **Limit.** The table is written by hand beside `key_action`. A listed key that is not handled fails the test; a
   handled key with no row does not. Deriving both from one table would close that.
 - **Number.** D107 is claimed by the unmerged `lith/js-currentscript`; this takes D108 so the two do not collide.
+## D113: URL-valued members read back as resolved strings — `link.href`, `a.href`, `img.src`, `document.scripts`
+
+- **Why.** Compat survey 013 (item 3): `docs.rs` failed with `cannot read property 'endsWith' of undefined` and
+  `man7.org`'s statcounter with `'record_pageview' of undefined`. The `src` getter of `HTMLScriptElement` and
+  `document.currentScript` already existed (D78); the loaders read `href`/`src` of other elements, which were
+  `undefined`.
+- **What.** `HTMLElement` gets `href` (`a`, `area`, `link`, `base`) and `src` (`img`, `iframe`, `source`,
+  `audio`, `video`, `embed`, `track`, `input`): the attribute resolved against the document, `""` when absent,
+  `undefined` on any other tag. `document.scripts` is the document's `<script>` elements.
+- **Not verified.** The survey does not name which member each page read, so this is the likeliest cause, not a
+  proven one: re-run the 25 pages after merging. shortcut: `document.scripts` is a snapshot array, not live.
