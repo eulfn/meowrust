@@ -1078,7 +1078,7 @@ Why: a new tab showed a blank page, and `meow-shell` with no target was a usage 
 usually offers a way in were dead ends.
 
 How: `store::start_page` — the module that already generates `meow://bookmarks` and `meow://history` — builds a
-self-contained page: a search box, a GET form to `meow_nav::SEARCH_URL` (the DuckDuckGo HTML endpoint the address
+self-contained page: a search box, a GET form to `meow_nav::SEARCH_URL` (since D99, the configured engine; the DuckDuckGo HTML endpoint the address
 bar's search already uses, so submitting the form is the same query the browser would run), and the
 `START_BOOKMARKS` (8) most recent bookmarks from `bookmarks.tsv` as links, newest first. Both the form action and
 the titles and hrefs go through the existing `text`/`attr` escapers. The page has no sub-resources at all — no
@@ -2762,7 +2762,8 @@ Why: all four were fixed in the code (DuckDuckGo's HTML page, no home page, 100%
 How: `crates/meow-shell/src/settings.rs` reads `$XDG_CONFIG_HOME/meowrust/settings` (else `~/.config/meowrust/settings`)
 once, right after the arguments parse. `key = value` per line, `#` comment lines, no dependency (the parser is 30
 lines; TOML would be a dependency for four keys). Keys: `search` (an https URL, the query is appended as `q`, set
-once through `meow_nav::set_search_url`), `home` (an http(s) URL, Alt+Home's target when the window opened without a
+once through `meow_nav::set_search_url`; the start page's form submits to it too, its query pairs as hidden inputs, since
+a GET form drops its action's query), `home` (an http(s) URL, Alt+Home's target when the window opened without a
 target: `Navigator::set_home`, which never overrides a start target the user gave), `zoom` (0.25 to 5.0:
 `Tabs::set_base_zoom`, the zoom new tabs open at and Ctrl+0 returns to) and `scheme` (`light`, `dark` or `auto`;
 `auto` or unset keeps `scheme::detect`, Ctrl+Shift+D still toggles at run time). A missing file is the defaults

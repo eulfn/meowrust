@@ -277,16 +277,28 @@ impl Store {
         Self::listing("History", &self.history())
     }
 
-    /// The start page: a search box that GETs the DuckDuckGo HTML endpoint the address bar already
-    /// searches through, and the [`START_BOOKMARKS`] most recent bookmarks as links. Generated here
-    /// and never fetched: a new tab and a launch without a target show it from memory.
+    /// The start page: a search box that GETs the engine the address bar already searches through
+    /// ([`meow_nav::search_engine`], D99), and the [`START_BOOKMARKS`] most recent bookmarks as links.
+    /// Generated here and never fetched: a new tab and a launch without a target show it from memory.
     pub fn start_page(&self) -> String {
+        // A GET form replaces its action's query, so the engine's own pairs go in as hidden inputs.
+        let mut engine = meow_nav::search_engine();
+        let mut hidden = String::new();
+        for (name, value) in engine.query_pairs() {
+            let _ = write!(
+                hidden,
+                "<input type=\"hidden\" name=\"{}\" value=\"{}\">",
+                attr(&name),
+                attr(&value)
+            );
+        }
+        engine.set_query(None);
         let mut html = format!(
             "<!doctype html><html><head><meta charset=\"utf-8\"><title>Start</title>{BUILT_IN_STYLE}</head>\
-             <body><h1>meow</h1><form method=\"get\" action=\"{}\">\
+             <body><h1>meow</h1><form method=\"get\" action=\"{}\">{hidden}\
              <input type=\"search\" name=\"q\" placeholder=\"Search the web\" autofocus>\
              <button type=\"submit\">Search</button></form>",
-            attr(meow_nav::SEARCH_URL)
+            attr(engine.as_str())
         );
         let all = self.bookmarks();
         let start = all.len().saturating_sub(START_BOOKMARKS);
