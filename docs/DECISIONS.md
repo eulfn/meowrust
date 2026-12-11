@@ -3526,3 +3526,21 @@ scroll restore and the background-tab open both work. The earlier resolution (st
 `MAX_OPEN_TABS` and the KNOWN_ISSUES bullet keeping both sides) is unchanged. This entry is renumbered
 because staging now holds D143 and D144 and `lith/js-dynamic-scripts` holds D145. No test was edited to pass.
 Number: D145 is the highest across all refs, so this is D146. Date: 2026-12-11.
+
+## D147: an unparseable storage file is renamed aside rather than replaced
+
+Why: `makeStorage`'s `load` parsed an origin's storage file with `JSON.parse` and treated a failure as an
+empty store, so the page's next `setItem` wrote that empty map back and destroyed every key with no copy left
+— a hand edit, a file cut short by a killed run and another program's clobber all ended that way.
+
+How: on a parse failure `load` calls a new `storeAside` native before carrying on with the empty store. The
+native renames the origin's file to a sibling `*.json.aside` in the same directory: the module reads and counts
+only `*.json`, so the copy is never loaded again and does not count toward the total quota, and the next save
+replaces a path that no longer exists, so a second write makes no second copy. It is best effort — a rename
+that fails leaves the page working with the empty store, as before. The saved session gets the same treatment
+(`Session::set_aside`, `session.unclean`), so both kinds of profile data survive a file this build cannot read.
+
+Rebase: staging had meanwhile given each `data:` document a store of its own (two `data:` pages no longer
+sharing the opaque `null` origin), adding three tests at the same end of `storage_disk.rs`. Both sides stand:
+the `data:`-origin, same-URL and no-URL tests, and the aside test after them. No test was edited to pass.
+Number: D146 is the highest across all refs, so this is D147. Date: 2026-12-11.

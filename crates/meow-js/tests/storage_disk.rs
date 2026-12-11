@@ -260,3 +260,52 @@ fn a_document_with_no_url_still_has_a_store() {
         "a document with no URL lost its store: {names:?}"
     );
 }
+
+/// A storage file whose body is not JSON must not be silently replaced by the page's first write
+/// (a hand edit, a half-written file, another program's clobber). The bytes are renamed aside once,
+/// out of the `*.json` set this module reads and counts, and the page carries on with an empty store.
+#[test]
+fn an_unparseable_store_is_set_aside_once_before_the_first_write() {
+    let dir = storage("corrupt");
+    let origin = "https://a.example";
+    let live = dir.join("https%3A%2F%2Fa.example.json");
+    std::fs::write(&live, format!("{origin}\n{{not json")).unwrap();
+    let (doc, errs) = run(
+        &format!("{origin}/"),
+        r#"<p id=o></p><script>
+           var old = localStorage.getItem('old');
+           localStorage.setItem('k', 'v');
+           document.getElementById('o').textContent =
+             String(old) + '/' + localStorage.getItem('k') + '/' + (localStorage.getItem('old') === null);
+           </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "o"),
+        "null/v/true",
+        "the page sees an empty store, then its own key"
+    );
+    // The unreadable bytes are still on disk, under the aside name, not overwritten.
+    let aside = dir.join("https%3A%2F%2Fa.example.json.aside");
+    assert_eq!(
+        std::fs::read_to_string(&aside).unwrap(),
+        format!("{origin}\n{{not json"),
+        "the corrupt bytes are kept"
+    );
+    // A second page and write sees the valid file: no second aside copy.
+    let (_, errs) = run(
+        &format!("{origin}/"),
+        "<script>localStorage.setItem('k2','v2');</script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let asides = names(&dir).iter().filter(|n| n.ends_with(".aside")).count();
+    assert_eq!(asides, 1, "{:?}", names(&dir));
+    // And a valid file still round-trips across a reload.
+    let (doc, errs) = run(
+        &format!("{origin}/"),
+        "<p id=o></p><script>document.getElementById('o').textContent = localStorage.getItem('k') + ',' + localStorage.getItem('k2');</script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "v,v2", "a valid file round-trips");
+    let _ = std::fs::remove_dir_all(&dir);
+}
