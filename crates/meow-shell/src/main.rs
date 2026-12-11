@@ -714,6 +714,8 @@ impl Shell {
     /// Esc: stop the load and put the active tab's own title back; the page on screen stays.
     fn stop_load(&mut self, window_id: WindowId) {
         self.stop_pending();
+        // A history move that never landed is forgotten (U7), so Back steps from the page on screen.
+        self.tabs.tab().nav.forget_moves();
         self.refresh_title(window_id);
     }
 
