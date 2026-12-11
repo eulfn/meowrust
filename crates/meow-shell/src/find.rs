@@ -94,6 +94,52 @@ pub fn next_index(ys: &[f64], after: f64) -> Option<usize> {
     Some(ys.iter().position(|&y| y > after + 1.0).unwrap_or(0))
 }
 
+/// One Enter in find mode, with no window involved: the match number to show and the scroll that
+/// puts it 24 px below the viewport top. `Shell::run_find` applies `scroll_delta` and nothing else,
+/// so the count and the scroll cannot drift apart.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FindStep {
+    /// 1-based match number for the status; `None` when there is nothing to find, which leaves the
+    /// status at `0/{total_label}`.
+    pub index: Option<usize>,
+    pub total_label: String,
+    /// The argument for `scroll_viewport_by` that puts the match 24 px below the viewport top.
+    /// Blitz negates that argument, so this is the current scroll minus the target; zero when there
+    /// is no match to scroll to.
+    pub scroll_delta: f64,
+}
+
+/// The find step from `from_scroll` (the document's current `viewport_scroll().y`). An empty needle
+/// has no step at all; a needle with no match has a step with no index and a `0/0` status.
+pub fn find_step(doc: &BaseDocument, needle: &str, from_scroll: f64) -> Option<FindStep> {
+    if needle.is_empty() {
+        return None;
+    }
+    let matches = find_matches(doc, needle);
+    // The scroll that puts each match 24 px below the viewport top. Comparing these positions (not
+    // the raw match tops) is what makes the next Enter advance: once a match is at 24 px, its target
+    // is the current scroll, so `next_index` moves on instead of picking it again.
+    let ys = matches
+        .iter()
+        .map(|m| (match_y(doc, m) - 24.0).max(0.0))
+        .collect::<Vec<_>>();
+    let total_label = count_label(matches.len());
+    let Some(i) = next_index(&ys, from_scroll) else {
+        return Some(FindStep {
+            index: None,
+            total_label,
+            scroll_delta: 0.0,
+        });
+    };
+    Some(FindStep {
+        index: Some(i + 1),
+        total_label,
+        // Blitz negates the argument to `scroll_viewport_by`, so scrolling down to `ys[i]` is a
+        // negative argument.
+        scroll_delta: from_scroll - ys[i],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use blitz_dom::Document;

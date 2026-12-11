@@ -81,8 +81,7 @@ Human steps: M2's is recorded in docs/PROGRESS.md. The human steps MILESTONES.md
 | mixed-content refusals | `crates/meow-net/tests/mixed_content.rs`, `crates/meow-shell/tests/mixed_content.rs` | a form POST from https to http is refused, stricter than browsers |
 | error and status pages | `crates/meow-nav/tests/error_page.rs`, `crates/meow-shell/tests/http_error_body.rs`, `crates/meow-shell/tests/status_title.rs` | — |
 | page titles, meta refresh | `crates/meow-nav/tests/page_meta.rs` | — |
-| find in page (Ctrl+F) | `crates/meow-shell/tests/find_cap.rs` (the match cap and its count, P2-10) and the unit tests in `crates/meow-shell/src/find.rs` (document order, repeated matches, offsets, next-below-and-wrap) | case-insensitive text matching only; the Ctrl+F key, the highlight and the scroll in a real window are untested |
-| find in page (Ctrl+F) | `crates/meow-shell/tests/find_cap.rs` (`a_search_with_more_matches_than_the_cap_stops_at_the_cap`, `a_search_under_the_cap_is_not_cut`, `the_count_says_plus_once_the_cap_was_hit`) | case-insensitive text matching only; the cap is tested, but no window-level test proves the highlight or the scroll-to-match |
+| find in page (Ctrl+F) | `crates/meow-shell/tests/find_scroll.rs` (three matches cycle 1→2→3→1, wrap from above the viewport, no match `0/0`, ASCII case-insensitive, script/style skipped), `crates/meow-shell/tests/find_cap.rs` (`a_search_with_more_matches_than_the_cap_stops_at_the_cap`, `a_search_under_the_cap_is_not_cut`, `the_count_says_plus_once_the_cap_was_hit`, P2-10) and the unit tests in `crates/meow-shell/src/find.rs` (document order, repeated matches, offsets, next-below-and-wrap) | case-insensitive text matching only; `find_step` in `src/find.rs` shares the count and scroll with Ctrl+F, but the highlight and a real Ctrl+F key press into a window are untested |
 | help page (F1) | `crates/meow-shell/tests/help_page.rs` (`f1_shows_help_and_the_page_lists_every_key_and_feature`, `every_listed_key_is_handled_as_listed`) | no real F1 keypress into a window |
 | settings file | `crates/meow-shell/tests/settings.rs` (`without_an_absolute_home_there_is_no_settings_file`, `the_read_is_bounded_and_takes_only_a_regular_file`, `a_search_engine_must_be_https`) | no UI to edit it |
 | loading and stopping a navigation | `crates/meow-shell/tests/loading.rs` (`a_stalled_load_runs_on_a_worker_and_stopping_it_lands_nothing`, `a_landed_load_is_collected_off_the_thread_and_recorded`, `a_stopped_history_move_leaves_the_position_where_it_was`) | no drawn progress or cancel button |
@@ -135,7 +134,8 @@ Ordered by how often an ordinary website runs into it. Each names the file or is
 8. **Forms** are missing the smaller rules listed under item 7 above; a `file://` form GETs a `file:` page but cannot POST.
 9. **A script-built deep DOM is not capped** (KNOWN_ISSUES.md): markup is measured and refused, a DOM a script
    grows is not.
-10. **No find-in-page proof** and no visible effect of Ctrl+F in a headless test (see the table above).
+10. **No visible effect of Ctrl+F in a headless test.** The match cycling and scroll are proved window-free
+    (`crates/meow-shell/tests/find_scroll.rs`); a real key press into the window is still not tested.
 11. **The conformance suite needs a gitignored clone** (`ref/wpt`); without it the gate prints `SKIP` and the
     parser has no regression guard beyond the corpus.
 9. **A corrupt session file loses every tab** — `crates/meow-shell/tests/session.rs`

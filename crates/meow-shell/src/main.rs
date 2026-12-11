@@ -18,7 +18,7 @@ use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConf
 use blitz_traits::shell::ColorScheme;
 use meow_shell::crash;
 use meow_shell::exit::{EXIT_WAIT, quiet_before_exit};
-use meow_shell::find::{count_label, find_matches, match_y, next_index};
+use meow_shell::find::find_step;
 use meow_shell::interact::{
     Activation, LinkNav, activate, apply_scroll, focus_step, hovered_link, page_wants_keys,
     scroll_for_key, select_all_text,
@@ -869,21 +869,20 @@ impl Shell {
                 return;
             };
             let mut doc = view.doc.inner_mut();
-            let matches = find_matches(&doc, &needle);
-            let ys = matches.iter().map(|m| match_y(&doc, m)).collect::<Vec<_>>();
             let scroll = doc.viewport_scroll().y;
-            let total = count_label(matches.len());
-            let mut status = format!("find: {needle} (0/{total})");
-            if let Some(i) = next_index(&ys, scroll) {
-                let delta = (ys[i] - 24.0).max(0.0) - scroll;
-                if delta.abs() > 0.5 {
-                    doc.scroll_viewport_by(0.0, delta);
-                }
-                status = format!("find: {needle} ({}/{total})", i + 1);
+            let Some(step) = find_step(&doc, &needle, scroll) else {
+                return;
+            };
+            if step.scroll_delta.abs() > 0.5 {
+                doc.scroll_viewport_by(0.0, step.scroll_delta);
             }
             drop(doc);
             view.request_redraw();
-            status
+            format!(
+                "find: {needle} ({}/{})",
+                step.index.unwrap_or(0),
+                step.total_label
+            )
         };
         self.find_status = Some(status);
     }
