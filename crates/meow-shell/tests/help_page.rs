@@ -17,7 +17,12 @@ fn every_listed_key_is_handled_as_listed() {
             row.keys,
             row.what
         );
-        assert_ne!(row.handled(), Action::Pass, "{} falls through to the page", row.keys);
+        assert_ne!(
+            row.handled(),
+            Action::Pass,
+            "{} falls through to the page",
+            row.keys
+        );
     }
 }
 
@@ -29,7 +34,11 @@ fn f1_shows_help_and_the_page_lists_every_key_and_feature() {
     );
     let html = help_page();
     for row in bindings() {
-        assert!(html.contains(&row.keys.replace('&', "&amp;")), "{} missing", row.keys);
+        assert!(
+            html.contains(&row.keys.replace('&', "&amp;")),
+            "{} missing",
+            row.keys
+        );
         assert!(html.contains(row.what), "{} missing", row.what);
     }
     for (name, _) in FEATURES {
