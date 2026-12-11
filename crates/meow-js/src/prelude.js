@@ -725,6 +725,10 @@
   g.Response = Response;
   g.fetch = (input, init) => {
     const o = init || {};
+    // `init.signal` (the AbortSignal block at the end): an aborted one sends nothing; an abort while in flight
+    // rejects at once, and the result the native request still brings back is dropped by `fetchDone`.
+    const signal = o.signal || null;
+    if (signal && signal.aborted) return Promise.reject(signal.reason);
     const method = String(o.method == null ? "GET" : o.method).toUpperCase();
     const pairs = [];
     if (o.headers && typeof o.headers.forEach === "function") o.headers.forEach((v, k) => pairs.push(String(k), String(v)));
@@ -737,6 +741,9 @@
       catch (e) { reject(e); return; }
       if (refused != null) { reject(new TypeError(String(refused))); return; }
       FETCHES.set(id, { resolve, reject });
+      if (signal && typeof signal.addEventListener === "function") {
+        signal.addEventListener("abort", () => { if (FETCHES.delete(id)) reject(signal.reason); }, { once: true });
+      }
     });
   };
 
@@ -826,4 +833,52 @@
       },
     },
   });
+
+  // --- AbortController / AbortSignal: a signal aborts once, with a reason (an AbortError DOMException unless
+  // one is given), fires `abort` through `onabort` and its listeners, and `fetch` rejects with that reason.
+  // `AbortSignal.timeout` is a timer from the list above, so it fires when the shell ticks.
+  class DOMException extends Error {
+    constructor(message, name) {
+      super(message === undefined ? "" : String(message));
+      this.name = name === undefined ? "Error" : String(name);
+    }
+  }
+  g.DOMException = DOMException;
+  const SIGNAL = Symbol("AbortSignal");
+  class AbortSignal {
+    constructor(key) {
+      if (key !== SIGNAL) throw new TypeError("Illegal constructor");
+      this._aborted = false;
+      this._reason = undefined;
+      this.onabort = null;
+      this._l = {};
+    }
+    get aborted() { return this._aborted; }
+    get reason() { return this._reason; }
+    throwIfAborted() { if (this._aborted) throw this._reason; }
+    _abort(reason) {
+      if (this._aborted) return;
+      this._aborted = true;
+      this._reason = reason === undefined ? new DOMException("signal is aborted without reason", "AbortError") : reason;
+      this.dispatchEvent(new Ev("abort", { cancelable: false, target: this }));
+    }
+    static abort(reason) {
+      const s = new AbortSignal(SIGNAL);
+      s._abort(reason);
+      return s;
+    }
+    static timeout(ms) {
+      const s = new AbortSignal(SIGNAL);
+      addTimer(() => s._abort(new DOMException("signal timed out", "TimeoutError")), ms, false, []);
+      return s;
+    }
+  }
+  Object.assign(AbortSignal.prototype, ET);
+  class AbortController {
+    constructor() { this._signal = new AbortSignal(SIGNAL); }
+    get signal() { return this._signal; }
+    abort(reason) { this._signal._abort(reason); }
+  }
+  g.AbortSignal = AbortSignal;
+  g.AbortController = AbortController;
 })
