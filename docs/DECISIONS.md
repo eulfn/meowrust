@@ -3167,3 +3167,18 @@ the test; written before the fix and failing until the header check landed.
 
 D121 is held by another unmerged branch, so this is D122.
 Date: 2026-12-11.
+
+## D125: filter the link queue by source before taking the newest request
+
+Why: the c9941cf F2 review found that `main.rs` took the newest queued navigation and only then dropped
+it when its source document was no longer on screen. A late request from a replaced script could queue
+after the user's click on the live page, so the valid click was discarded with the stale one.
+
+Decision: `LinkNav::take_last_for(source)` retains only requests whose `source` is that document and
+returns the newest of them, clearing every other request in the same call. `proxy_wake_up` passes the
+id of the document on screen. The certificate-page controls and the typed-load rule run after the
+filter exactly as before; `take_last` stays for callers that want the newest of any source.
+Test: two cases in `crates/meow-shell/tests/interaction.rs` (A from source 1 then B from source 2:
+`take_last_for(1)` is A and leaves nothing; `take_last_for(3)` is `None` and clears both) failed to
+compile before the method existed and pass after it landed.
+Date: 2026-12-11.

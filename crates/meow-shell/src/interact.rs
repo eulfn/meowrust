@@ -303,6 +303,15 @@ impl LinkNav {
     pub fn take_last(&self) -> Option<NavRequest> {
         self.take().pop()
     }
+
+    /// The most recent request from `source`, dropping every request from another document. Requests
+    /// from a stale document are dropped even when they are newer: a script on a page that has since
+    /// been replaced must not overwrite a live page's click in the same batch (F2).
+    pub fn take_last_for(&self, source: usize) -> Option<NavRequest> {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        queue.retain(|request| request.source == source);
+        queue.pop()
+    }
 }
 
 impl NavigationProvider for LinkNav {

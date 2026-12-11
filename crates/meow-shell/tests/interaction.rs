@@ -121,6 +121,35 @@ fn a_queued_request_names_the_document_that_made_it() {
 }
 
 #[test]
+fn take_last_for_keeps_only_the_live_documents_newest_request() {
+    let (_, links, _) = page();
+    let live: Url = "http://example.com/from-live".parse().unwrap();
+    let stale: Url = "http://example.com/from-stale".parse().unwrap();
+    links.navigate_to(NavigationOptions::new(live.clone(), None, 1));
+    links.navigate_to(NavigationOptions::new(stale, None, 2));
+    // The user's click on the live page queued A; a stale script then queued B. Taking for the live
+    // document must return A, not B, and must not leave B to hit the next document.
+    let kept = links.take_last_for(1).expect("the live request survives");
+    assert_eq!(kept.source, 1);
+    assert_eq!(kept.url, live);
+    assert!(links.take().is_empty(), "the stale request is dropped too");
+}
+
+#[test]
+fn take_last_for_a_document_with_no_request_clears_the_queue() {
+    let (_, links, _) = page();
+    let a: Url = "http://example.com/a".parse().unwrap();
+    let b: Url = "http://example.com/b".parse().unwrap();
+    links.navigate_to(NavigationOptions::new(a, None, 1));
+    links.navigate_to(NavigationOptions::new(b, None, 2));
+    assert!(links.take_last_for(3).is_none());
+    assert!(
+        links.take().is_empty(),
+        "the other sources' requests are dropped"
+    );
+}
+
+#[test]
 fn a_clicked_link_ends_in_a_page_or_an_error_page() {
     let (mut doc, links, _) = page();
     let mut nav = Navigator::new(std::env::current_dir().unwrap());
