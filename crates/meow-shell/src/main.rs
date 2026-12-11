@@ -21,7 +21,7 @@ use meow_shell::exit::{EXIT_WAIT, quiet_before_exit};
 use meow_shell::find::{count_label, find_matches, match_y, next_index};
 use meow_shell::interact::{
     Activation, LinkNav, activate, apply_scroll, focus_step, hovered_link, page_wants_keys,
-    scroll_for_key, select_all_text,
+    scroll_for_key, scroll_to, select_all_text,
 };
 use meow_shell::loading::{self, Loading};
 use meow_shell::nav::{
@@ -481,6 +481,9 @@ struct Shell {
     /// Set by Enter in the address entry (T4) for the one `apply_next` that follows it, which moves the mark
     /// into the load it starts (`Pending::typed`) or the page it shows. It is never left set between events.
     typed: bool,
+    /// The scroll offset a landed back/forward/reload must restore (D143), applied on the first redraw
+    /// after the new document is laid out and then cleared. `None` otherwise.
+    pending_scroll: Option<f64>,
 }
 
 /// One navigation in flight (D94): the load's worker, and — for a Ctrl/middle-clicked link — the new
@@ -554,6 +557,7 @@ impl Shell {
             quit: false,
             scheme,
             typed: false,
+            pending_scroll: None,
         }
     }
 
@@ -588,7 +592,27 @@ impl Shell {
         // `replace_document` hands the new document the viewport of the one it replaced, so without
         // this a navigation would keep showing whatever zoom the previous document had.
         self.sync_viewport(window_id);
+        // D143: a landed back/forward/reload may carry a scroll offset to restore. A fresh page arms
+        // none, so a link navigation (or a fragment link) still starts at the top or the fragment; the
+        // offset is applied on the first redraw, once the new document is laid out.
+        self.pending_scroll = self.tabs.tab().nav.take_restore();
         self.refresh_title(window_id);
+    }
+
+    /// The active document's vertical scroll offset in CSS px, `0.0` when there is no window.
+    fn current_scroll(&self, window_id: WindowId) -> f64 {
+        self.inner
+            .windows
+            .get(&window_id)
+            .map(|view| view.doc.inner().viewport_scroll().y)
+            .unwrap_or(0.0)
+    }
+
+    /// Remember where the active tab's page is scrolled, on the entry being left (D143). Called just
+    /// before a navigation that pushes, moves or reloads history, and when a tab is switched away.
+    fn remember_scroll(&mut self, window_id: WindowId) {
+        let y = self.current_scroll(window_id);
+        self.tabs.tab_mut().nav.set_scroll(y);
     }
 
     /// Put the active tab's zoom and this run's colour scheme on the document in the window.
@@ -922,6 +946,9 @@ impl Shell {
     fn switch_tab(&mut self, window_id: WindowId, i: usize) {
         // The old tab's pending navigation belongs to the old tab (D94).
         self.cancel_current_load(window_id);
+        // D143: remember where the tab being left is scrolled, on its current entry, so a later
+        // Back/Forward/Reload in it returns to that offset.
+        self.remember_scroll(window_id);
         let switched = {
             let windows = &mut self.inner.windows;
             self.tabs.switch(i, |new| swap_doc(windows, window_id, new))
@@ -1215,6 +1242,7 @@ impl Shell {
                 if matches!(input.trim(), "about:help" | HELP_URL) {
                     Some(Next::Page(help_page_for_window()))
                 } else {
+                    self.remember_scroll(window_id);
                     Some(self.tabs.tab_mut().nav.enter_next(&input))
                 }
             }
@@ -1227,10 +1255,22 @@ impl Shell {
                 }
                 None
             }
-            Action::Back => self.tabs.tab_mut().nav.back_next(),
-            Action::Forward => self.tabs.tab_mut().nav.forward_next(),
-            Action::Reload => self.tabs.tab().nav.reload_next(),
-            Action::Home => self.tabs.tab_mut().nav.home_next(),
+            Action::Back => {
+                self.remember_scroll(window_id);
+                self.tabs.tab_mut().nav.back_next()
+            }
+            Action::Forward => {
+                self.remember_scroll(window_id);
+                self.tabs.tab_mut().nav.forward_next()
+            }
+            Action::Reload => {
+                self.remember_scroll(window_id);
+                self.tabs.tab().nav.reload_next()
+            }
+            Action::Home => {
+                self.remember_scroll(window_id);
+                self.tabs.tab_mut().nav.home_next()
+            }
         };
         if let Some(next) = next {
             self.finding = None;
@@ -1270,6 +1310,7 @@ impl Shell {
             match activation {
                 Activation::Link(url) => {
                     // Enter on a focused link is the user's own navigation, so it may download.
+                    self.remember_scroll(window_id);
                     let page = self.tabs.tab_mut().nav.go(url, Download::Allow);
                     self.show(window_id, page, false);
                     return true;
@@ -1366,6 +1407,7 @@ impl ApplicationHandler for Shell {
             }
             let showing = self.showing_certificate();
             if let Some(control) = certificate_click(&request.url, showing.as_ref()) {
+                self.remember_scroll(window_id);
                 let next = match control {
                     meow_nav::CertControl::Continue => match showing {
                         Some(pending) => {
@@ -1382,6 +1424,7 @@ impl ApplicationHandler for Shell {
                 self.apply_next(window_id, next);
                 return self.inner.proxy_wake_up(event_loop);
             }
+            self.remember_scroll(window_id);
             let next = match request.post {
                 // A form POST: the body was encoded when the submit was queued.
                 Some((content_type, body)) => {
@@ -1450,6 +1493,7 @@ impl ApplicationHandler for Shell {
                 button: ButtonSource::Mouse(button),
                 ..
             } if *state == ElementState::Pressed && mouse_action(*button).is_some() => {
+                self.remember_scroll(window_id);
                 let next = match mouse_action(*button) {
                     Some(Action::Back) => self.tabs.tab_mut().nav.back_next(),
                     Some(Action::Forward) => self.tabs.tab_mut().nav.forward_next(),
@@ -1513,6 +1557,16 @@ impl ApplicationHandler for Shell {
         }
 
         if redraw {
+            // D143: the redraw above laid the new document out, so a landed back/forward/reload can
+            // now be scrolled to its entry's offset; the repaint at that offset is the next frame.
+            if let Some(offset) = self.pending_scroll.take()
+                && let Some(view) = self.inner.windows.get_mut(&window_id)
+            {
+                let mut doc = view.doc.inner_mut();
+                scroll_to(&mut doc, offset);
+                drop(doc);
+                view.request_redraw();
+            }
             let rendered = self.frames.fetch_add(1, Ordering::Relaxed) + 1;
             if self
                 .target
@@ -1544,6 +1598,7 @@ impl ApplicationHandler for Shell {
             && let Some((_, url)) = self.refresh.take()
             && let Some(window_id) = self.inner.windows.keys().next().copied()
         {
+            self.remember_scroll(window_id);
             let next = self.tabs.tab_mut().nav.follow_refresh_next(url);
             self.apply_next(window_id, next);
         }
