@@ -193,3 +193,50 @@ fn enter_in_a_field_fires_submit_and_prevent_default_blocks_it() {
     press(&mut doc, "Enter", "Enter");
     assert_eq!(links.take().len(), 1);
 }
+
+#[test]
+fn a_submit_carries_what_the_click_handler_wrote() {
+    // P2-4: the form is read after the page's own listeners ran, not before them.
+    let (mut doc, links) = page(
+        "<form action=/s><input type=hidden id=h name=h value=old>\
+         <input id=b type=submit value=Go></form>\
+         <script>document.getElementById('b').addEventListener('click', () => \
+           { document.getElementById('h').value = 'new'; });</script>",
+    );
+    click(&mut doc, "#b");
+    let sent = links.take();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].url.query(), Some("h=new"), "{:?}", sent[0].url);
+}
+
+#[test]
+fn assigning_location_navigates() {
+    // P2-5: `location = url` queues a navigation and leaves `location` an object.
+    let (mut doc, links) = page(
+        "<script>setTimeout(() => { location = '/next'; \
+         document.title = typeof location + ':' + location.pathname; }, 0);</script>",
+    );
+    assert!(doc.tick(Instant::now() + Duration::from_secs(1)));
+    let sent = links.take();
+    assert_eq!(sent.len(), 1, "location = url queued no navigation");
+    assert_eq!(sent[0].url.path(), "/next");
+    assert_eq!(
+        doc.find_title_node().unwrap().text_content(),
+        "object:/dir/inline.html"
+    );
+}
+
+#[test]
+fn location_replace_reload_and_document_location_navigate() {
+    let (mut doc, links) = page(
+        "<script>setTimeout(() => { location.replace('/a'); location.reload(); \
+         document.location = '/b'; }, 0);</script>",
+    );
+    assert!(doc.tick(Instant::now() + Duration::from_secs(1)));
+    let paths: Vec<String> = links
+        .take()
+        .iter()
+        .map(|request| request.url.path().to_owned())
+        .collect();
+    assert_eq!(paths, ["/a", "/dir/inline.html", "/b"]);
+}

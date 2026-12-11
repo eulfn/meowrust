@@ -2905,3 +2905,24 @@ Test: `crates/meow-net/tests/mixed_cache.rs` (the review's P20): an http documen
 document on the same site is then refused. Written before the fix and not run (no cargo on this machine). D101, D105
 are held by unmerged branches, so this is D106.
 Date: 2026-12-11.
+
+## D109: forms are read after the page's listeners ran, and `location` is assignable (P2-4, P2-5)
+
+Why: P2-4: `PageDoc::handle_ui_event` snapshots the form before `drive()` runs the page's `click`/`submit` listeners, and
+`navigate_to` then replaces Blitz's own (later-built) entry list with that snapshot, so anything a handler wrote — a CSRF token
+filled in on click, a hashed password, a normalised field — was not sent. P2-5: `g.location` was a plain data property, so
+`location = '/next'` (the commonest script redirect) replaced the object with a string and navigated nowhere, breaking every
+later `location.href`; `location.replace` and `location.reload` threw, and `document.location` had no setter.
+
+How, P2-4: `JsHandler::handle_event` takes the snapshot again from the event's target (`chain[0]`) after `dispatch` and `submit`,
+when the event was not prevented and can submit (a click, or Enter). The early snapshot stays for documents without JS, which
+have no listeners to wait for. How, P2-5: `location` is an accessor on the global whose getter returns the one `location` object
+and whose setter navigates; the object gains `replace` and `reload` (a navigation to the current address), and
+`document.location` gets the same setter. shortcut: there is no history-replacing navigation, so `replace` adds an entry like
+`assign`.
+
+Tests, in `tests/js_events.rs`: `a_submit_carries_what_the_click_handler_wrote`, `assigning_location_navigates`,
+`location_replace_reload_and_document_location_navigate`; written before the change and not run (no cargo on this machine). The
+review's P18 repro should use `location.href = ...`, since the bare assignment did nothing before this. D101 and D105 to D108 are
+held by unmerged branches, so this is D109.
+Date: 2026-12-11.
