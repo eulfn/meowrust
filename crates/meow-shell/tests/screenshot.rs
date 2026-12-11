@@ -130,7 +130,11 @@ fn a_second_shot_in_the_same_second_gets_its_own_file() {
     assert_ne!(second, first);
     assert_ne!(third, second);
     assert!(second.to_string_lossy().ends_with("-1.png"), "{second:?}");
-    assert_eq!(std::fs::read(&first).unwrap(), before, "the first is untouched");
+    assert_eq!(
+        std::fs::read(&first).unwrap(),
+        before,
+        "the first is untouched"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

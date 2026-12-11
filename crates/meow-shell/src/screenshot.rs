@@ -170,5 +170,8 @@ pub fn save(doc: &mut BaseDocument, path: &Path) -> Result<PathBuf, String> {
             Err(err) => return Err(format!("could not write {}: {err}", target.display())),
         }
     }
-    Err(format!("too many screenshots named like {}", path.display()))
+    Err(format!(
+        "too many screenshots named like {}",
+        path.display()
+    ))
 }
