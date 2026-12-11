@@ -33,9 +33,9 @@
 - `gate.sh --perf` with no baseline used to pass silently; it now exits 1 with `GATE fail no baseline`
   (R10). | — | Reviewer (T6) | fixed in T9
 - The two timeout tests drive `fetch_with_timeout`, so the default `CONNECT_TIMEOUT`/`TOTAL_TIMEOUT` constants
-  are not asserted by any test — only by hand (30 s, twice: Orchestrator and Reviewer). Removing the timeouts
-  makes the silent-socket test hang rather than fail an assertion, so the signal depends on an outside
-  watchdog. | minor | Reviewer (T13) | open, assert the policy constants in M2
+  were asserted by no test. | minor | Reviewer (T13) | fixed: `shared_timeouts()` is what the shared agent is built
+  with, `the_shared_agent_is_built_with_the_policy_timeouts` holds 10 s and 30 s, and the two tests run the fetch
+  under a thread watchdog (`within` in `tests/net.rs`), so a missing timeout fails with a message and does not hang
 - `meow dump` matches `<title>` by local name only, so an `<svg><title>` that appears earlier in the document
   would be reported as the page title. Nothing in `bench/pages/` does this. | minor | T4 | open, revisit when
   the DOM gets its own type in M2
