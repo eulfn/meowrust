@@ -3060,6 +3060,21 @@ Not covered: the refusal document still gets a new document id (D102).
 
 Test: `the_refusal_a_timer_causes_keeps_the_pages_base_and_viewport` in `tests/script_depth.rs`, written before the change.
 D101 and D105 to D114 are held by other branches, so this is D115.
+
+## D117: the page's JS budget refills while the page is idle (FR4)
+
+Why: `PAGE_BUDGET` (5 s) was JS time for the whole life of a page, spent and never returned, so a page that had used it stopped
+answering events and timers for good. A long-lived application hits that in ordinary use.
+
+How: `Js` remembers when its last call into JS ended (`last`), and `reset_budget` gives back `PAGE_REFILL` (0.25) of the idle
+time since then, to the most the page has spent. The budget is now a burst of 5 s that comes back at a quarter of a second of
+JS per idle second. Runaway scripts stay bounded: one call is still capped at `SCRIPT_BUDGET` (2 s), scripts that run back to
+back earn nothing between calls and hit the same 5 s cap (the existing `a_page_gets_at_most_five_seconds_of_script_time_in_total`
+is unchanged), and a page that never idles is held to the burst. A page that is busy 20% of the time or less is never throttled;
+one that spins in every timer tick runs at a quarter of the CPU, which is what the old rule killed it for.
+
+Test: `idle_time_gives_a_spent_page_budget_back` (a unit test, setting `spent` and `last` directly), written before the change
+and not run (no cargo on this machine). D113 and D114 are on staging; D115, D116 are held by other branches, so this is D117.
 Date: 2026-12-11.
 
 ## D116: a `file://` page is its own storage origin, and a very long origin gets a hashed file name

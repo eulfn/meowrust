@@ -21,9 +21,14 @@ use rquickjs::{CatchResultExt, Coerced, Context, Ctx, Error, Function, Object, R
 pub const MEMORY_LIMIT: usize = 64 << 20;
 /// Wall-clock budget for one script (and for the microtasks it queued); past it the script is interrupted.
 pub const SCRIPT_BUDGET: Duration = Duration::from_secs(2);
-/// Wall-clock budget for one whole page, across all of its scripts and callbacks. A callback's
-/// [`SCRIPT_BUDGET`] is clamped to what is left of this.
+/// The most JS time a page can have banked: a burst of this much, across its scripts and callbacks, and a
+/// callback's [`SCRIPT_BUDGET`] is clamped to what is left of it.
 pub const PAGE_BUDGET: Duration = Duration::from_secs(5);
+/// How much of the page's spent budget comes back per unit of idle time (FR4): a page that has used its
+/// burst earns a quarter of a second of JS per second it is not running, so a long-lived page keeps
+/// answering events and timers, while a script that runs back to back still hits the burst cap, and one
+/// that never idles is held to the cap.
+pub const PAGE_REFILL: f64 = 0.25;
 
 /// Largest string one `setHtml`/`setText`/`setAttr`/`setStyle` call may hand to Blitz (J2). A bigger
 /// input throws a `RangeError` before the copy: a native call runs outside the JS interrupt, so it
@@ -286,6 +291,8 @@ pub struct Js {
     /// Time spent inside JS so far (S6). The page budget is this, not time since load: an idle page
     /// must keep working when the user clicks 5 s after it loaded.
     spent: Cell<Duration>,
+    /// When the last call into JS ended (or the engine started): idle time since then refills `spent`.
+    last: Cell<Instant>,
     /// The end of the current Rust-to-JS call's share of what is left of [`PAGE_BUDGET`]: callbacks
     /// inside one call never run past it, however often a budget is reset.
     page_deadline: Rc<Cell<Instant>>,
@@ -439,6 +446,7 @@ impl Js {
             fetches,
             t0,
             spent: Cell::new(Duration::ZERO),
+            last: Cell::new(t0),
             page_deadline,
         })
     }
@@ -447,6 +455,12 @@ impl Js {
     /// the page's [`PAGE_BUDGET`] of JS time. Returns the start, for [`charge`](Self::charge).
     fn reset_budget(&self) -> Instant {
         let now = Instant::now();
+        // FR4: the time since the last call ended was idle, and gives some of the spent budget back.
+        let earned = now
+            .saturating_duration_since(self.last.get())
+            .mul_f64(PAGE_REFILL);
+        self.spent.set(self.spent.get().saturating_sub(earned));
+        self.last.set(now);
         let left = PAGE_BUDGET.saturating_sub(self.spent.get());
         self.page_deadline.set(now + left);
         self.deadline.set((now + SCRIPT_BUDGET).min(now + left));
@@ -456,6 +470,7 @@ impl Js {
     /// End of a call into JS: the time it took comes off the page budget.
     fn charge(&self, start: Instant) {
         self.spent.set(self.spent.get() + start.elapsed());
+        self.last.set(Instant::now());
     }
 
     /// Run `f` with the page's document swapped into the engine's `Rc` (what the natives read), then swap it
@@ -1760,6 +1775,8 @@ pub fn run_document_scripts(doc: &mut BaseDocument, base: Option<&str>) -> Vec<S
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use blitz_html::HtmlDocument;
 
     use super::{
@@ -1872,5 +1889,24 @@ mod tests {
         js.reset_budget();
         assert_eq!(js.deadline.get(), js.page_deadline.get());
         assert!(PAGE_BUDGET > SCRIPT_BUDGET);
+    }
+
+    #[test]
+    fn idle_time_gives_a_spent_page_budget_back() {
+        // FR4: a page that used its whole budget answers again after sitting idle, instead of never.
+        let js = Js::new(PLACEHOLDER.with(|d| d.clone())).expect("engine");
+        js.spent.set(PAGE_BUDGET);
+        js.reset_budget();
+        assert!(
+            js.page_deadline.get() < Instant::now() + Duration::from_millis(100),
+            "an exhausted page has almost nothing left"
+        );
+        js.spent.set(PAGE_BUDGET);
+        js.last.set(Instant::now() - Duration::from_secs(20));
+        js.reset_budget();
+        assert!(
+            js.page_deadline.get() > Instant::now() + Duration::from_secs(4),
+            "twenty idle seconds earn the whole budget back"
+        );
     }
 }
