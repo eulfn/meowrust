@@ -2817,3 +2817,25 @@ Tests: `crates/meow-shell/tests/script_depth.rs` (a script-built and a timer-bui
 `a_run_marker_left_behind_means_the_last_run_did_not_exit_cleanly` in `session.rs`. Written before the fix and not
 run (no cargo on this machine). D101 is held by the unmerged `lith/js-dom-members`, so this is D102.
 Date: 2026-12-11.
+
+## D105: request caps — eight sub-resources, sixteen `fetch()`es, and no image over 4096 x 4096 pixels (F4)
+
+Why: the full review's F4. Every sub-resource and every `fetch()` was its own thread holding up to `MAX_BODY_BYTES`
+(32 MiB) until taken, so a page with a few hundred `<img>` tags, or a `fetch()` loop inside its script budget, aimed at
+a server that sends big bodies went past 12 GB and the OOM killer ended the process (F1's crash loop). Separately blitz
+decodes an image with the `image` crate's default 512 MiB allocation limit, and a few KB of PNG can declare 11 000 x
+11 000.
+
+How: in `meow-net` a per-document counting semaphore (`Slots`, `MAX_CONCURRENT` = 8) is acquired by the request's worker
+thread before it fetches and held until the handler has the bytes, so at most eight bodies are in memory per document.
+The threads still exist while they wait (the `shortcut:` note says so). Before handing bytes to Blitz,
+`oversized_image` reads the declared size from the header — PNG IHDR, GIF logical screen, the first JPEG SOF, WebP VP8X —
+and a page past 4096 x 4096 pixels is refused through the handler's `error`, as any failed fetch is. In `meow-js`,
+`fetch()` rejects with "too many fetches in flight" once `MAX_PENDING_FETCHES` (16) are outstanding in the page.
+
+Not covered: a total in-flight byte budget (the review's second cap), lossy and lossless WebP sizes (left to the
+decoder's own limit), what wgpu does with a texture past 8192 px (still probe-needed), and images that reach blitz
+through another path than the provider (`data:` URLs do pass through it). Tests: `provider.rs` units for the header
+sizes and the ninth request waiting, `fetches_past_the_in_flight_cap_are_rejected` in `meow-js/tests/fetch.rs`; written
+before the code and not run (no cargo on this machine). D101 to D104 are held by other branches, so this is D105.
+Date: 2026-12-11.
