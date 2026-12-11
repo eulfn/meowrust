@@ -313,7 +313,10 @@ fn a_cross_site_request_to_an_accepted_host_carries_no_cookie() {
 
 /// The port of a `serve` base URL.
 fn port_of(base: &str) -> u16 {
-    url::Url::parse(base).unwrap().port().expect("a loopback port")
+    url::Url::parse(base)
+        .unwrap()
+        .port()
+        .expect("a loopback port")
 }
 
 /// T5: the exception is for one server, not for every service on its host. Two servers on the same address
@@ -324,8 +327,14 @@ fn an_accepted_certificate_does_not_cover_another_port_of_the_host() {
     let other = serve("127.0.0.5", b"<title>b</title><p>other</p>");
     assert_ne!(port_of(&accepted), port_of(&other));
     meow_net::accept_certificate("127.0.0.5", port_of(&accepted));
-    assert!(meow_net::certificate_accepted("127.0.0.5", port_of(&accepted)));
-    assert!(!meow_net::certificate_accepted("127.0.0.5", port_of(&other)));
+    assert!(meow_net::certificate_accepted(
+        "127.0.0.5",
+        port_of(&accepted)
+    ));
+    assert!(!meow_net::certificate_accepted(
+        "127.0.0.5",
+        port_of(&other)
+    ));
 
     let mut nav = Navigator::with_downloads(".".into(), std::env::temp_dir());
     let page = nav.enter(&format!("{other}/page"));
