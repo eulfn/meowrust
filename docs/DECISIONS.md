@@ -3187,3 +3187,15 @@ carries the click's usual `Download::Allow` and a source document (F2), and the 
 Tests: three in `tests/js_events.rs`, written before the change and not run (no cargo on this machine). D101 and D105 to D111 are
 held by unmerged branches, so this is D121.
 Date: 2026-12-11.
+
+## D125: Space toggles a focused checkbox or radio, Enter does not (KNOWN_ISSUES)
+
+- **Decision per control kind.** Space on a Tab-focused checkbox or radio is a click through the same path as a
+  pointer click (`plan_activation`, then `PageDoc::activate`), so Blitz's own default action flips the box or
+  selects the radio and the page's `click` listeners run first and may `preventDefault`. Enter does nothing on
+  them, as in other browsers; Space on a button or link and Space in a text field are unchanged (a text field
+  never reaches `plan_activation` as a toggle, so the page types the space).
+- **No `nav.rs` change.** `key_action` already hands Space to the page as `Pass`; the decision lives in
+  `interact::plan_activation`, which is the one place that knows the focused element's kind.
+- **Unchecked.** `change` events for a keyboard toggle come from Blitz's click default, as for the pointer; nothing here fires
+  them separately. Tests in `tests/activate.rs`, written before the change and not run on this machine.

@@ -606,7 +606,8 @@ pub fn plan_activation(doc: &BaseDocument, space: bool) -> Planned {
             None => Planned::Nothing,
         };
     }
-    if !is_button(doc, id) {
+    // Space toggles a checkbox and selects a radio; Enter does neither, as in other browsers.
+    if !is_button(doc, id) && !(space && is_toggle(doc, id)) {
         return Planned::Nothing;
     }
     match click() {
@@ -616,25 +617,23 @@ pub fn plan_activation(doc: &BaseDocument, space: bool) -> Planned {
 }
 
 /// A `<button>`, or an `<input>` that acts as one (`submit`, `button`, `reset`, `image`): the
-/// elements Space and Enter activate. A checkbox or radio is a form field Tab reaches but neither
-/// key toggles here yet (KNOWN_ISSUES).
+/// elements Space and Enter activate.
 fn is_button(doc: &BaseDocument, id: NodeId) -> bool {
-    let Some(el) = doc.get_node(id).and_then(|node| node.element_data()) else {
-        return false;
-    };
-    match &*el.name.local {
-        "button" => true,
-        "input" => {
-            let kind = el
-                .attrs()
-                .iter()
-                .find(|attr| &*attr.name.local == "type")
-                .map(|attr| attr.value.to_ascii_lowercase());
-            matches!(
-                kind.as_deref(),
-                Some("submit" | "button" | "reset" | "image")
-            )
-        }
-        _ => false,
+    is_tag(doc, id, "button")
+        || input_type(doc, id).is_some_and(|kind| {
+            matches!(kind.as_str(), "submit" | "button" | "reset" | "image")
+        })
+}
+
+/// A checkbox or radio: Space clicks it, through the path a pointer click takes.
+fn is_toggle(doc: &BaseDocument, id: NodeId) -> bool {
+    input_type(doc, id).is_some_and(|kind| matches!(kind.as_str(), "checkbox" | "radio"))
+}
+
+/// The lowercased `type` of an `<input>`; `None` for any other element or an input without one.
+fn input_type(doc: &BaseDocument, id: NodeId) -> Option<String> {
+    if !is_tag(doc, id, "input") {
+        return None;
     }
+    attr(doc, id, "type").map(str::to_ascii_lowercase)
 }
