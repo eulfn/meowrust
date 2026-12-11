@@ -177,8 +177,9 @@ fn within<T: Send + 'static>(deadline: Duration, work: impl FnOnce() -> T + Send
     thread::spawn(move || {
         let _ = tx.send(work());
     });
-    rx.recv_timeout(deadline)
-        .unwrap_or_else(|_| panic!("the fetch did not return within {deadline:?}: no timeout fired"))
+    rx.recv_timeout(deadline).unwrap_or_else(|_| {
+        panic!("the fetch did not return within {deadline:?}: no timeout fired")
+    })
 }
 
 /// Accepts one connection and never writes a byte back.
