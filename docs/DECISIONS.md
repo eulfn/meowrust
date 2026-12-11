@@ -630,3 +630,33 @@ Rebase: staging had meanwhile given each `data:` document a store of its own (tw
 sharing the opaque `null` origin), adding three tests at the same end of `storage_disk.rs`. Both sides stand:
 the `data:`-origin, same-URL and no-URL tests, and the aside test after them. No test was edited to pass.
 Number: D146 is the highest across all refs, so this is D147. Date: 2026-12-11.
+## D149: every profile writer takes one absolute-directory rule, and the rebase keeps both test groups
+
+Why: 5778ae3 made history, bookmarks and the session live only under an absolute data home, but three writers
+kept rules of their own: `meow-js`'s `storage_dir` took a non-empty `XDG_DATA_HOME` — relative or not — or a
+`HOME`, so `localStorage` could land under the working directory; `crash::crashes_dir` rejected a relative
+`XDG_STATE_HOME` but took a relative `HOME`; and `screenshot::pictures_dir` took any `HOME`, including the
+empty one, whose `Pictures` is relative. All three put page data in whatever directory the browser happened to
+be started in.
+
+How: meow-shell has one rule, `store::dir_from(var, home, suffix)` — the absolute directory the variable
+names, else an absolute `HOME` joined with the writer's suffix, else nothing — with `dir_from_env` reading the
+environment and `data_home` as the same rule with `.local/share`. `crash::crashes_dir` uses it with
+`XDG_STATE_HOME`/`.local/state`, so a *relative* `XDG_STATE_HOME` is now ignored like any other and the report
+lands under an absolute `HOME` rather than nowhere, and `pictures_dir` is an absolute `HOME`'s `Pictures`.
+meow-js no longer reads the environment at all: its storage directory is only what `set_storage_dir` set, and
+the shell calls the new `store::use_profile_storage()` on the window thread at startup, before any document is
+built — a page's scripts write `localStorage` while it is parsed — pointing `localStorage` at the data home's
+`meowrust/storage` or at nothing (a no-op, as before).
+
+Tests first: three cases in `crates/meow-shell/tests/session.rs` (a relative `HOME`, a relative
+`XDG_DATA_HOME`, an empty `HOME`, each with a temporary working directory) assert that a panic report, a
+screenshot path and a `localStorage` write leave it empty, plus a rule table in `store.rs`'s `mod tests` and an
+absolute-`HOME` regression case. Red before the fix: with a relative `HOME` the crash directory was
+`relative-home/.local/state/meowrust/crashes` and the screenshot directory `relative-home/Pictures` with the
+report written there, and with a relative `XDG_DATA_HOME` the storage write landed in `relative/`.
+
+Rebase: staging had meanwhile added the restore-cap test and its `tab_nav`/`open_restored` helpers at the same
+end of `tests/session.rs`, so the rebase conflicted there. Both sides stand: the restore-cap helpers and test
+first, then the profile-directory helper and its four tests, with both import sets. No test was edited to pass.
+Number: D148 is the highest across all refs, so this is D149. Date: 2026-12-12.

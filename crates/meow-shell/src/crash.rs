@@ -28,19 +28,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Where reports go: `$XDG_STATE_HOME/meowrust/crashes`, or the spec's `~/.local/state` fallback.
-/// `None` when neither is set, or when the value is not absolute (the spec says a relative
-/// `XDG_STATE_HOME` must be ignored, and a crash report must not land in the working directory).
+/// `None` when neither names an absolute directory (S1): a relative `XDG_STATE_HOME` is ignored like
+/// any other, and a crash report must not land in the working directory.
 pub fn crashes_dir() -> Option<PathBuf> {
-    let state = match std::env::var_os("XDG_STATE_HOME") {
-        Some(value) => {
-            let path = PathBuf::from(value);
-            if !path.is_absolute() {
-                return None;
-            }
-            path
-        }
-        None => PathBuf::from(std::env::var_os("HOME")?).join(".local/state"),
-    };
+    let state = crate::store::dir_from_env("XDG_STATE_HOME", ".local/state")?;
     Some(state.join("meowrust").join("crashes"))
 }
 

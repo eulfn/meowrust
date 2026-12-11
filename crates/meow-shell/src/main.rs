@@ -248,6 +248,10 @@ fn run() -> ExitCode {
     let rendered = Arc::new(AtomicUsize::new(0));
     // R32: built after the loop so sub-resource arrivals have an event loop to wake.
     let early = EarlyRedraw::new(proxy.clone());
+    // S1: the profile's storage directory, before any document is built — a page's scripts write
+    // `localStorage` while it is parsed, and with no absolute data home storage is a no-op rather than
+    // a write under the working directory.
+    meow_shell::store::use_profile_storage();
     let mut doc = build_page(&text, &target, Some(early.clone()));
     early.bind(doc.id());
     let links = LinkNav::new({
