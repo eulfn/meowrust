@@ -401,6 +401,19 @@ else
   bad "parse/large -6.8%: exit $rc, output: $(cat "$OUT")"
 fi
 
+# 22) docs_check.sh: a doc naming a test file that is not on the tree fails with exit 1.
+DOCS_CHECK=$SCRIPTS/docs_check.sh
+BAD_DOC=$TMP/missing-test-doc.md
+cat >"$BAD_DOC" <<'BAD'
+This doc claims proof from `crates/meow-shell/tests/never_existed.rs`.
+BAD
+if (cd "$PROJ" && bash "$DOCS_CHECK" "$BAD_DOC") >"$OUT" 2>&1; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 1 ] && grep -q 'crates/meow-shell/tests/never_existed.rs' "$OUT"; then
+  ok "docs_check: a doc naming a missing test file exits 1 and names it"
+else
+  bad "docs_check: doc naming a missing test file should exit 1 and name it (rc=$rc): $(tr '\n' ' ' <"$OUT")"
+fi
+
 if [ "$failed" -ne 0 ]; then
   echo "selftest: FAILED"
   exit 1

@@ -65,6 +65,7 @@ Exit criteria:
 scripts/gate.sh --perf
 cargo test -p meow-nav --test history           # the history and address rules, window-free
 cargo test -p meow-shell --test navigation      # window-free: drives the shell logic, needs no compositor
+cargo test -p meow-nav --test history         # window-free: the history stack in meow-nav; the shell side is crates/meow-shell/tests/navigation.rs
 cargo test -p meow-shell --test subresources    # fixture page with an external stylesheet + an image: both load (R32)
 ```
 Human step (docs/PROGRESS.md): type a URL, navigate, go back, forward, reload; a page whose look comes from an
@@ -145,6 +146,10 @@ recorded in docs/PROGRESS.md.
 | render HTML + CSS readably | M2 | `scripts/headless_window.sh` renders a page; human step shows it |
 | click links | M4 | `cargo test -p meow-shell --test interaction` + human step |
 | back/forward/reload | M3 | `cargo test -p meow-nav --test history` + `cargo test -p meow-shell --test navigation` + human step |
+| type a URL and load it (http/https) | M3 | human step in docs/PROGRESS.md + `cargo test -p meow-nav --test history` |
+| render HTML + CSS readably | M2 | `scripts/headless_window.sh` renders a page; human step shows it |
+| click links | M4 | `cargo test -p meow-shell --test interaction` + human step |
+| back/forward/reload | M3 | `cargo test -p meow-nav --test history` + human step |
 | scroll | M4 | `cargo test -p meow-shell --test interaction` + human step |
 | several tabs | M5 | `cargo test -p meow-shell --test tabs_forms` + human step |
 | text input and simple forms | M5 | `cargo test -p meow-shell --test tabs_forms` + `cargo test -p meow-shell --test post_forms` + human step |
