@@ -197,6 +197,88 @@ fn a_failing_src_fires_error_and_the_page_goes_on() {
 }
 
 #[test]
+fn a_page_that_adds_many_scripts_at_once_does_not_stall_the_pass() {
+    let (base, _seen) = serve(Duration::ZERO);
+    // 10 000 empty inline scripts in one detached box, connected by a single append from a timer. The pass
+    // that follows the append must be bounded by the cap and by the page's changes, not by how many the page
+    // made: before that, every turn rescanned every entry and walked its parent chain, so the append held
+    // the window thread for tens of seconds outside the JS budget (measured at 20 000: 49 s for the run).
+    // Building the box costs the page its own time; the append is the window's.
+    let html = "<p id=log></p><script>var box = document.createElement('div');\n\
+        for (var i = 0; i < 10000; i++) { box.appendChild(document.createElement('script')); }\n\
+        setTimeout(function () {\n\
+          document.body.appendChild(box);\n\
+          document.getElementById('log').textContent = 'done';\n\
+        }, 0);</script>";
+    let mut doc = document(html, &format!("{base}/page.html"));
+    let (js, mut errors) = start(&mut doc, Some(&format!("{base}/page.html")));
+    let js = js.expect("the page has scripts");
+
+    // The timer's append, and the pass over the entries it connected, in one tick.
+    let began = Instant::now();
+    js.enter(&mut doc, |_| js.tick(Instant::now()));
+    let took = began.elapsed();
+    errors.extend(js.take_errors());
+
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(log(&doc), "done");
+    assert!(
+        took < Duration::from_secs(1),
+        "the append held the thread for {took:?} with nothing but added scripts"
+    );
+}
+
+/// Added `src` scripts are threads of their own, so they are held to the same limit `fetch()` has: past
+/// it the script gets `error` instead of another blocked thread (a page that adds hundreds to a server
+/// that never answers, then reloads, would otherwise pile them up without bound).
+#[test]
+fn added_scripts_with_src_are_capped_at_the_fetch_limit() {
+    let (base, seen) = serve(Duration::from_millis(600));
+    let page = format!("{base}/page.html");
+    let mut doc = document(
+        &format!(
+            "<p id=log></p><script>{LOG}\n\
+            for (var i = 0; i < 20; i++) {{\n\
+              var s = document.createElement('script');\n\
+              s.src = '/' + i + '.js';\n\
+              s.onerror = function () {{ log('error'); }};\n\
+              document.body.appendChild(s);\n\
+            }}</script>"
+        ),
+        &page,
+    );
+    let (js, mut errors) = start(&mut doc, Some(&page));
+    let js = js.expect("the page has scripts");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while js.has_pending_fetches() {
+        js.enter(&mut doc, |_| js.poll_fetches());
+        assert!(Instant::now() < deadline, "an added script never loaded");
+        thread::sleep(Duration::from_millis(5));
+    }
+    errors.extend(js.take_errors());
+
+    let asked = seen.requests.load(Ordering::SeqCst);
+    assert!(
+        asked <= 16,
+        "{asked} of 20 scripts reached the server, so the thread cap is not in force"
+    );
+    assert!(
+        seen.max_in_flight.load(Ordering::SeqCst) <= 16,
+        "max {} in flight",
+        seen.max_in_flight.load(Ordering::SeqCst)
+    );
+    let refused = errors
+        .iter()
+        .filter(|e| e.contains("too many script fetches"))
+        .count();
+    assert_eq!(
+        refused,
+        20 - asked,
+        "each script past the cap is refused: {errors:?}"
+    );
+}
+
+#[test]
 fn scripts_adding_scripts_stop_at_the_cap() {
     let (base, _seen) = serve(Duration::ZERO);
     let started = Instant::now();
