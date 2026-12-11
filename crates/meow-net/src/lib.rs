@@ -783,7 +783,7 @@ fn send_once(
             site: match route.jar {
                 Jar::TopLevel => site::partition_of(url),
                 Jar::ForDocument(doc) => site::partition_of(doc),
-                Jar::Isolated => "none".to_owned(),
+                Jar::Isolated => site::NO_DOCUMENT_PARTITION.to_owned(),
             },
             url: url.to_owned(),
             first_party,

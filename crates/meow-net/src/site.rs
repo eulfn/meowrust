@@ -29,19 +29,32 @@ pub fn site_of(url: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Partition name for a `file:` document. It ends in `:`, which no host can contain — a host has a colon
+/// only inside an IPv6 bracket pair, and such a host starts with `[` — so a single-label intranet host
+/// called `file` gets a partition of its own instead of sharing this one (f8014c6 review, P2-14
+/// follow-up: `http://file/` used to share the `file:` documents' cache partition and each could read
+/// the other's cached response).
+pub const FILE_PARTITION: &str = "file:";
+/// Partition name for a `data:` document: no host can be `data:` either, for the same reason.
+pub const DATA_PARTITION: &str = "data:";
+/// Partition name for a request with no document at all, and for one whose document URL names no host:
+/// no host can be `none:` either.
+pub const NO_DOCUMENT_PARTITION: &str = "none:";
+
 /// The cache partition for a request made for the document or URL `url`: its site, or for a URL with no
-/// host a fixed name per scheme (`file`, `data`), and `none` for anything else. Without the names, every
-/// hostless document shared the empty partition, so a `file:` page's cached response could be served to a
-/// `data:` page or a request with no document (P2-14 follow-up).
+/// host a fixed name per scheme ([`FILE_PARTITION`], [`DATA_PARTITION`]), and [`NO_DOCUMENT_PARTITION`]
+/// for anything else. Without the names, every hostless document shared the empty partition, so a `file:`
+/// page's cached response could be served to a `data:` page or a request with no document (P2-14
+/// follow-up). Each name carries a `:`, so no host can be mistaken for one of them.
 pub fn partition_of(url: &str) -> String {
     let site = site_of(url);
     if !site.is_empty() {
         return site;
     }
     match Url::parse(url).ok().as_ref().map(Url::scheme) {
-        Some("file") => "file".to_owned(),
-        Some("data") => "data".to_owned(),
-        _ => "none".to_owned(),
+        Some("file") => FILE_PARTITION.to_owned(),
+        Some("data") => DATA_PARTITION.to_owned(),
+        _ => NO_DOCUMENT_PARTITION.to_owned(),
     }
 }
 
@@ -179,5 +192,25 @@ mod tests {
             Some("http://localhost:1/"),
             "http://127.0.0.1:1/"
         ));
+    }
+
+    /// P2-14 follow-up (f8014c6 review): the hostless partition names were `file`, `data` and `none` —
+    /// each also the site of a single-label intranet host, so `http://file/` shared a cache partition
+    /// with every `file:` document and one could read the other's cached response. A name with a `:` in
+    /// it is one no host can be: a host never contains a colon outside an IPv6 bracket pair, and such a
+    /// host starts with `[`.
+    #[test]
+    fn a_hostless_partition_name_is_one_no_host_can_have() {
+        assert_eq!(partition_of("file:///tmp/page.html"), "file:");
+        assert_eq!(partition_of("data:text/html,x"), "data:");
+        assert_eq!(partition_of("about:blank"), "none:");
+        assert_eq!(partition_of(""), "none:");
+        // The intranet hosts that carry those old names are sites of their own, in their own partitions.
+        assert_eq!(partition_of("http://file/"), "file");
+        assert_eq!(partition_of("http://data/"), "data");
+        assert_eq!(partition_of("http://none/"), "none");
+        // A real site is unchanged; a port is not part of it.
+        assert_eq!(partition_of("https://a.example.com/x"), "example.com");
+        assert_eq!(partition_of("http://127.0.0.1:8080/x"), "127.0.0.1");
     }
 }
