@@ -208,12 +208,45 @@
     get nodeValue() { return this.textContent; }
     set nodeValue(v) { this.textContent = v; }
   }
+  // P2-15: reads parse the `style` attribute the native setters write. The state lives on the proxy
+  // target, and these helpers are made once: a closure per element cost seconds in an 8000-node page.
+  const styleDecls = (id) => {
+    const o = new Map();
+    for (const d of (n.getAttr(id, "style") || "").split(";")) {
+      const i = d.indexOf(":");
+      if (i > 0) o.set(d.slice(0, i).trim().toLowerCase(), d.slice(i + 1).trim());
+    }
+    return o;
+  };
+  const styleLive = (t) => (t.cur ??= styleDecls(t.id));
+  const stylePut = (t, k, v) => { n.setStyle(t.id, k, v); styleLive(t).set(k, v); };
+  const styleHandler = {
+    get(t, p) {
+      if (typeof p !== "string") return undefined;
+      if (p === "cssText") return [...styleLive(t)].map(([k, v]) => k + ": " + v).join("; ");
+      if (p === "setProperty") return (k, v) => stylePut(t, String(k).toLowerCase(), String(v));
+      if (p === "removeProperty") {
+        return (k) => {
+          k = String(k).toLowerCase();
+          const old = styleLive(t).get(k) ?? "";
+          n.setStyle(t.id, k, "");
+          styleLive(t).delete(k);
+          return old;
+        };
+      }
+      if (p === "getPropertyValue") return (k) => styleLive(t).get(String(k).toLowerCase()) ?? "";
+      return styleLive(t).get(kebab(p)) ?? "";
+    },
+    set(t, p, v) {
+      if (p === "cssText") { n.setAttr(t.id, "style", String(v)); t.cur = null; }
+      else stylePut(t, kebab(String(p)), String(v));
+      return true;
+    },
+  };
   class Element extends Node {
     constructor(id) {
       super(id);
-      this.style = new Proxy({}, {
-        set(_, p, v) { n.setStyle(id, kebab(String(p)), String(v)); return true; },
-      });
+      // `style` is made on first use: a deep page can build thousands of elements without style.
       this.classList = {
         _l() { return (n.getAttr(id, "class") || "").split(/\s+/).filter(Boolean); },
         _s(a) { n.setAttr(id, "class", a.join(" ")); },
@@ -229,6 +262,11 @@
         get length() { return this._l().length; },
         toString() { return n.getAttr(id, "class") || ""; },
       };
+    }
+    get style() {
+      const style = new Proxy({ id: this._id, cur: null }, styleHandler);
+      Object.defineProperty(this, "style", { value: style, configurable: true });
+      return style;
     }
     get nodeType() { return 1; }
     get nodeName() { return this.tagName; }
@@ -414,7 +452,8 @@
       return total;
     };
     const snapshot = () => {
-      const o = {};
+      // No prototype, so a key named `__proto__` is stored as data instead of replacing the prototype (P2-15).
+      const o = Object.create(null);
       for (const [k, v] of data) o[k] = v;
       return JSON.stringify(o);
     };
@@ -579,6 +618,10 @@
     [Symbol.iterator]() { return this.entries()[Symbol.iterator](); }
     toString() { return this._p.map(([k, v]) => formEnc(k) + "=" + formEnc(v)).join("&"); }
   }
+  // A browser's `new URL('bad')` throws a TypeError; the native throws a plain Error (P2-15).
+  const urlParts = (input, base) => {
+    try { return n.urlParts(input, base); } catch (_) { throw new TypeError("Invalid URL: " + input); }
+  };
   // U8: with no base the input must itself be absolute, as in a browser; the native would resolve a relative
   // one against the document and call it a URL.
   const absoluteOrThrow = (input) => {
@@ -587,18 +630,14 @@
   class URL {
     constructor(input, base) {
       if (base == null) absoluteOrThrow(input);
-      try {
-        this._p = n.urlParts(String(input), base == null ? "" : String(base));
-      } catch (_) {
-        throw new TypeError("Invalid URL: " + input);
-      }
+      this._p = urlParts(String(input), base == null ? "" : String(base));
       this._sp = null;
     }
-    _set(field, v) { this._p = n.urlParts(n.urlSet(this._p[0], field, String(v)), ""); }
+    _set(field, v) { this._p = urlParts(n.urlSet(this._p[0], field, String(v)), ""); }
     get href() { return this._p[0]; }
     set href(v) {
       absoluteOrThrow(v);
-      this._p = n.urlParts(String(v), "");
+      this._p = urlParts(String(v), "");
       this._sync();
     }
     // U8: a `searchParams` object a page already holds follows the URL's query when the URL is set directly.
@@ -694,14 +733,24 @@
   // it (`Js::poll_fetches`), so a page never blocks the UI on the network. Same origin only for now; a
   // refusal is a rejected promise, like a network failure.
   class Headers {
-    constructor(pairs) {
+    // `init` is what a page passes (nothing, a Headers, an array of pairs, or an object) or the flat
+    // `[k, v, k, v]` list the natives build (P2-15).
+    constructor(init) {
       this._m = new Map();
-      for (let i = 0; i + 1 < pairs.length; i += 2) {
-        const k = String(pairs[i]).toLowerCase();
-        const v = String(pairs[i + 1]);
-        this._m.set(k, this._m.has(k) ? this._m.get(k) + ", " + v : v);
-      }
+      if (init == null) return;
+      if (init instanceof Headers) init.forEach((v, k) => this.append(k, v));
+      else if (Array.isArray(init)) {
+        if (init.length && Array.isArray(init[0])) for (const [k, v] of init) this.append(k, v);
+        else for (let i = 0; i + 1 < init.length; i += 2) this.append(init[i], init[i + 1]);
+      } else for (const k of Object.keys(init)) this.append(k, init[k]);
     }
+    append(k, v) {
+      k = String(k).toLowerCase();
+      v = String(v);
+      this._m.set(k, this._m.has(k) ? this._m.get(k) + ", " + v : v);
+    }
+    set(k, v) { this._m.set(String(k).toLowerCase(), String(v)); }
+    delete(k) { this._m.delete(String(k).toLowerCase()); }
     get(n) { const v = this._m.get(String(n).toLowerCase()); return v === undefined ? null : v; }
     has(n) { return this._m.has(String(n).toLowerCase()); }
     forEach(fn, self) { for (const [k, v] of this._m) fn.call(self, v, k, this); }
@@ -816,6 +865,19 @@
       },
       lifecycle(type) {
         const ev = new Ev(type, { cancelable: false, bubbles: type === "DOMContentLoaded", target: document });
+        if (type === "load") {
+          // `<body onload=…>` is the window's load handler (P2-15). Every step below is a native call, and
+          // a page whose budget is already spent throws from the first one. There is no budget left to
+          // run a handler either, so skip the lookup quietly instead of logging a second budget error
+          // for a page the script budget has already stopped.
+          try {
+            const b = n.query("body");
+            const f = b == null ? null : attrHandler(wrap(b), "load");
+            if (f) {
+              try { f.call(g, ev); } catch (e) { n.err("onload attribute", errText(e)); }
+            }
+          } catch (_) { /* budget spent: no onload runs */ }
+        }
         walk(ev, type === "load" ? [g] : [document, g]);
       },
       tick(now) {
