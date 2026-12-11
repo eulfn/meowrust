@@ -3314,3 +3314,18 @@ Number: D124 was the last entry on this branch, so this is D125. Date: 2026-12-1
   Tests in `tests/http_cache.rs`, written before the change and not run on this machine; the retry test passes
   on the old code too, because the old repeat was unconditional and could not 304 twice without a third thread,
   so it pins the request count rather than proving a regression.
+
+## D133: the crashes directory keeps 20 reports, and one report is bounded (crash-report-cap)
+
+- **Problem.** `crash::write_into` added a file per panic and nothing removed one, so a crash loop filled the
+  state directory, and `Session::after_crash` scans that directory at every start.
+- **Decision.** After writing, `write_into` keeps the newest `KEEP_REPORTS` (20) regular `*.txt` files, the one
+  just written always among them. Newest is by modified time, then by name (a name starts with its UTC
+  stamp, and a filesystem clock can tie two crashes of one second). A symlink is never followed (it is not a
+  regular file by `symlink_metadata`), other files are untouched and a failed delete is silent. A third crash
+  in one second used to overwrite the second (`-<pid>` was tried once); it now gets `-<pid>-1`, and so on.
+- **Size.** `report_text` cuts the message, location and each tab line to 2 KiB (a page controls tab URLs and
+  can be quoted in a panic message), lists at most 100 tabs and keeps at most 64 KiB of backtrace, so one
+  report is under about 300 KB.
+- **Not covered.** The limit is by count, not bytes of the directory; 20 reports of 300 KB is 6 MB. Tests in
+  `tests/crash_report.rs`, written before the change and not run on this machine.
