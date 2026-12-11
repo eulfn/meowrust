@@ -7,8 +7,10 @@ use blitz_dom::Document;
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent, UiEventData};
 use meow_shell::build_document;
-use meow_shell::interact::{LinkNav, link_at, page_wants_keys};
-use meow_shell::nav::{Action, Navigator, Tabs, key_action};
+use meow_shell::interact::{
+    Activation, LinkNav, activate, link_at, new_tab_link_at, page_wants_keys,
+};
+use meow_shell::nav::{Action, Navigator, Next, Tabs, key_action};
 use meow_shell::session::MAX_OPEN_TABS;
 use winit::keyboard::KeyCode;
 
@@ -319,6 +321,60 @@ fn a_link_resolves_for_a_background_tab() {
     );
     let q = doc.query_selector("#q").unwrap().unwrap();
     assert!(link_at(&doc, q).is_none());
+}
+
+const BLANK: &str = r#"<!doctype html><body>
+<a id="blank" target="_blank" href="next.html"><b>new tab</b></a>
+<a id="upper" target=" _BLANK " href="/up">upper</a>
+<a id="self" target="_self" href="self.html">self</a>
+<a id="plain" href="plain.html">plain</a>
+<a id="js" target="_blank" href="javascript:alert(1)">js</a>
+"#;
+
+fn at(doc: &HtmlDocument, selector: &str) -> usize {
+    doc.query_selector(selector).unwrap().unwrap()
+}
+
+#[test]
+fn a_target_blank_link_opens_a_background_tab_and_leaves_this_one() {
+    // Blitz ignores `target`; the shell opens such a link the way a Ctrl-click does.
+    let mut doc = build_document(BLANK, BASE, None);
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
+    let inside = doc.get_node(at(&doc, "#blank")).unwrap().children[0];
+    let url = new_tab_link_at(&doc, inside)
+        .expect("a click inside the anchor finds it");
+    assert_eq!(url.as_str(), "http://example.com/dir/next.html");
+    let upper = new_tab_link_at(&doc, at(&doc, "#upper")).unwrap();
+    assert_eq!(upper.as_str(), "http://example.com/up");
+    for id in ["#self", "#plain"] {
+        let node = at(&doc, id);
+        assert_eq!(new_tab_link_at(&doc, node), None, "{id}: in place");
+        assert!(link_at(&doc, node).is_some(), "{id}");
+    }
+
+    // The new tab gets a sibling Navigator; this tab's URL and history stay as they were.
+    let mut tabs: Tabs<String> = Tabs::new(nav_at("nav_a.html"), "A".into());
+    let before = tabs.tab().nav.current().cloned();
+    let (nav, next) = tabs.tab().nav.open_link_next(url.clone());
+    match next {
+        Next::Load(load) => assert_eq!(load.url(), &url),
+        Next::Page(_) => panic!("an http link must load"),
+    }
+    tabs.open(nav, "doc-b".into(), "B".into());
+    assert_eq!((tabs.len(), tabs.active()), (2, 0));
+    assert_eq!(tabs.tab().nav.current().cloned(), before);
+    assert!(tabs.tab_mut().nav.back_next().is_none(), "no history");
+
+    // An unsupported scheme is still refused, with no request.
+    let js = new_tab_link_at(&doc, at(&doc, "#js")).unwrap();
+    let (_, next) = tabs.tab().nav.open_link_next(js);
+    assert!(matches!(next, Next::Page(_)), "js must not load");
+
+    // Enter on the focused link takes the same path.
+    let blank = at(&doc, "#blank");
+    assert!(doc.set_focus_to(blank));
+    assert_eq!(activate(&mut doc, false), Activation::NewTab(url));
 }
 
 #[test]
