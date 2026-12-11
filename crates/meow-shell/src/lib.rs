@@ -77,7 +77,9 @@ pub fn build_page(
     // may later swap in; without it that page had no base, provider or shell.
     let keeps_config = |page: page::PageDoc| {
         let (base, shell) = (base.clone(), shell.clone());
-        page.with_config(Box::new(move || page_config(base.as_deref(), shell.clone())))
+        page.with_config(Box::new(move || {
+            page_config(base.as_deref(), shell.clone())
+        }))
     };
 
     // S10: the cheap early exit, before the parse costs anything. It refuses absurd markup outright, and
@@ -109,7 +111,10 @@ pub fn build_page(
     // F1: scripts build DOM through natives that do not check depth, so the tree is measured again now they
     // have run, before the first style pass. A page past a limit is replaced and its engine dropped.
     if let Some(page) = depth::over_limit(&depth::measure(&doc)) {
-        return keeps_config(page::PageDoc::new(HtmlDocument::from_html(&page, config()), None));
+        return keeps_config(page::PageDoc::new(
+            HtmlDocument::from_html(&page, config()),
+            None,
+        ));
     }
     keeps_config(page::PageDoc::new(doc, js))
 }

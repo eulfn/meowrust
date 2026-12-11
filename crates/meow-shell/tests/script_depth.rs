@@ -75,5 +75,8 @@ fn refusal_swap_keeps_base_and_viewport() {
     );
     assert_eq!(page.viewport().window_size, (800, 600));
     assert_eq!(page.viewport().zoom, 1.5);
-    assert_eq!(page.url().join("/x").unwrap().as_str(), "http://example.com/x");
+    assert_eq!(
+        page.url().join("/x").unwrap().as_str(),
+        "http://example.com/x"
+    );
 }
