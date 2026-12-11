@@ -16,7 +16,7 @@ use blitz_traits::net::{Body, Entry, EntryValue, FormData, Method};
 use meow_nav::Url;
 use winit::keyboard::KeyCode;
 
-use crate::nav::Download;
+use crate::nav::{Download, MAX_URL_BYTES};
 
 /// Line step of the arrow keys, in CSS px.
 const LINE_PX: f64 = 40.0;
@@ -430,11 +430,9 @@ impl LinkNav {
     }
 }
 
-/// Longest URL that may become a navigation request: Chrome's 2 MiB limit. A page that sets `location.href`
-/// to a fresh URL of that size each time it loads (a 1 MiB `#fragment` plus a counter never reaches the
-/// server) would otherwise queue one per navigation, and the tab would carry it in its history for ever.
-const MAX_URL_BYTES: usize = 2 * 1024 * 1024;
-
+/// Longest URL that may become a navigation request: [`MAX_URL_BYTES`], documented where the cap is
+/// enforced. Over the cap the request is dropped here, before it is queued, and the funnel in
+/// `Navigator::go_from_next` refuses one that arrives by another route (a `refresh` or a new-tab open).
 impl NavigationProvider for LinkNav {
     fn navigate_to(&self, options: NavigationOptions) {
         // S11/B2: the page's script marks the navigation it asks for, and this is where that request

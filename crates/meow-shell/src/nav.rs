@@ -16,6 +16,13 @@ use winit::keyboard::KeyCode;
 use crate::session::MAX_OPEN_TABS;
 use crate::store::{Known, Store, Suggestion, prefix_match};
 
+/// Longest URL that may become a navigation: Chrome's 2 MiB limit. A page that sets `location.href` to a
+/// fresh URL of that size each time it loads (a 1 MiB `#fragment` plus a counter never reaches the
+/// server) would otherwise queue one per navigation, and the tab would carry it in its history for ever.
+/// Every navigation funnels through [`Navigator::go_from_next`], so the cap is enforced there;
+/// `LinkNav` also drops an over-long request before it is queued at all.
+pub const MAX_URL_BYTES: usize = 2 * 1024 * 1024;
+
 /// GET the top-level URL through meow-net and return its final URL and the HTML to show: the body
 /// for a page, the page this browser generates for an image or a text file, or — when the response is
 /// meant to be downloaded — a small status page naming the file it was saved as. meow-net reports
@@ -524,6 +531,20 @@ impl Navigator {
     }
 
     fn go_from_next(&self, from_file: bool, url: Url, download: Download) -> Next {
+        // 192b4b8 review after-promotion 1: the 2 MiB cap is checked here, the one funnel every
+        // navigation passes through — a link, a script, a form, the address entry, a `target=_blank`
+        // open and a `<meta http-equiv=refresh>`, which `LinkNav`'s own check never sees. Over the cap
+        // the URL is refused rather than loaded: a server that serves each page with a fresh huge
+        // refresh could otherwise put tens of MB into one tab's history.
+        if url.as_str().len() > MAX_URL_BYTES {
+            return Next::Page(error_page(
+                url.as_str(),
+                &LoadError::Refused {
+                    url: url.to_string(),
+                    reason: format!("the URL is over {MAX_URL_BYTES} bytes"),
+                },
+            ));
+        }
         let refusal = match url.scheme() {
             "http" | "https" => None,
             "file" if from_file => None,

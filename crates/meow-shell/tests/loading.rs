@@ -326,3 +326,40 @@ fn the_loading_title_escapes_bidi_controls() {
     assert!(!title.contains('\u{202e}'), "{title:?}");
     assert!(title.contains("\\u{202e}"), "{title:?}");
 }
+
+/// The 192b4b8 review's after-promotion 1: the 2 MiB URL cap covered only `LinkNav`, so a
+/// `<meta http-equiv=refresh>` (and a `target=_blank` open) could still queue a tens-of-MB URL into one
+/// tab's history — a server serving each page with a fresh huge refresh climbs toward a few GB. Both
+/// paths go through `Navigator::go_from_next`, which is where the cap sits.
+#[test]
+fn a_url_over_the_cap_is_refused_however_the_navigation_was_asked_for() {
+    let dir = temp_dir();
+    let mut nav = navigator(&dir);
+    nav.start("https://a.example/");
+    let over = |tail: &str| {
+        Url::parse(&format!(
+            "https://b.example/?q={}",
+            tail.repeat(2 * 1024 * 1024)
+        ))
+        .unwrap()
+    };
+
+    match nav.follow_refresh_next(over("x")) {
+        Next::Page(page) => assert!(page.failed, "a refusal page, not a load"),
+        Next::Load(_) => panic!("a refresh over the URL cap was queued for loading"),
+    }
+    let (_, next) = nav.open_link_next(over("y"));
+    assert!(
+        matches!(next, Next::Page(_)),
+        "an over-long new-tab open is refused too"
+    );
+
+    // Just under the cap still loads: the limit is 2 MiB, not a few KiB.
+    let long_but_ok =
+        Url::parse(&format!("https://d.example/?q={}", "z".repeat(64 * 1024))).unwrap();
+    assert!(
+        matches!(nav.follow_refresh_next(long_but_ok), Next::Load(_)),
+        "a long URL under the cap still loads"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -117,6 +117,24 @@ fn storage_path(origin: &str) -> Option<PathBuf> {
     Some(storage_dir()?.join(format!("{}.json", origin_file(origin))))
 }
 
+/// Where an unreadable store file is kept: `<file>.aside`, or the first free `<file>.aside-N` when that
+/// name is taken, so a second keep cannot destroy the first (65be427 after-promotion 3). Neither name is
+/// a `*.json` this module reads or counts.
+fn aside_path(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default();
+    let mut aside = name.to_os_string();
+    aside.push(".aside");
+    let mut candidate = path.with_file_name(&aside);
+    let mut generation = 1;
+    while candidate.exists() {
+        let mut aside = name.to_os_string();
+        aside.push(format!(".aside-{generation}"));
+        candidate = path.with_file_name(&aside);
+        generation += 1;
+    }
+    candidate
+}
+
 /// The stored JSON for `origin`, or `None` when the file is missing, unreadable, or records a
 /// different origin. The file's first line is the origin it belongs to (S13): the file name is the
 /// escaped origin (or, for a very long one, a prefix and a hash of it), so this is what makes a
@@ -1849,14 +1867,13 @@ fn install<'js>(
     });
     // A file that is this origin's but not JSON is renamed aside once, so the page's next write cannot
     // destroy bytes a hand edit, a half-written file or another program left. The sibling keeps the
-    // original name and adds `.aside`, so it is not a `*.json` this module reads or counts. Best
-    // effort: the page must keep working even when the rename cannot happen.
+    // original name and adds `.aside` (or `.aside-N` when that name is taken, so a second keep does not
+    // destroy the first), so it is not a `*.json` this module reads or counts. Best effort: the page
+    // must keep working even when the rename cannot happen.
     native!("storeAside", |_c, d| {
         let origin = storage_origin(d.url());
         if let Some(path) = storage_path(&origin) {
-            let mut name = path.file_name().unwrap_or_default().to_os_string();
-            name.push(".aside");
-            let _ = std::fs::rename(&path, path.with_file_name(name));
+            let _ = std::fs::rename(&path, aside_path(&path));
         }
         Ok::<_, Error>(())
     });
