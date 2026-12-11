@@ -3168,7 +3168,7 @@ the test; written before the fix and failing until the header check landed.
 D121 is held by another unmerged branch, so this is D122.
 Date: 2026-12-11.
 
-## D126: a second Back or Forward steps from the entry the first is heading to (U7)
+## D127: a second Back or Forward steps from the entry the first is heading to (U7)
 Why: one load is pending per window, so a second Back abandons the first's load; it then peeked `-1` from the entry still
 shown, which is the same entry, and two quick presses moved one step.
 
