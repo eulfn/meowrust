@@ -542,14 +542,30 @@
     [Symbol.iterator]() { return this.entries()[Symbol.iterator](); }
     toString() { return this._p.map(([k, v]) => formEnc(k) + "=" + formEnc(v)).join("&"); }
   }
+  // U8: with no base the input must itself be absolute, as in a browser; the native would resolve a relative
+  // one against the document and call it a URL.
+  const absoluteOrThrow = (input) => {
+    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(String(input).trim())) throw new TypeError("Invalid URL: " + input);
+  };
   class URL {
     constructor(input, base) {
-      this._p = n.urlParts(String(input), base == null ? "" : String(base));
+      if (base == null) absoluteOrThrow(input);
+      try {
+        this._p = n.urlParts(String(input), base == null ? "" : String(base));
+      } catch (_) {
+        throw new TypeError("Invalid URL: " + input);
+      }
       this._sp = null;
     }
     _set(field, v) { this._p = n.urlParts(n.urlSet(this._p[0], field, String(v)), ""); }
     get href() { return this._p[0]; }
-    set href(v) { this._p = n.urlParts(String(v), ""); }
+    set href(v) {
+      absoluteOrThrow(v);
+      this._p = n.urlParts(String(v), "");
+      this._sync();
+    }
+    // U8: a `searchParams` object a page already holds follows the URL's query when the URL is set directly.
+    _sync() { if (this._sp) this._sp._p = new URLSearchParams(this._p[6])._p; }
     get protocol() { return this._p[1]; }
     set protocol(v) { this._set("protocol", v); }
     get hostname() { return this._p[2]; }
@@ -561,7 +577,7 @@
     get pathname() { return this._p[5]; }
     set pathname(v) { this._set("pathname", v); }
     get search() { return this._p[6]; }
-    set search(v) { this._set("search", v); }
+    set search(v) { this._set("search", v); this._sync(); }
     get hash() { return this._p[7]; }
     set hash(v) { this._set("hash", v); }
     get origin() { return this._p[8]; }

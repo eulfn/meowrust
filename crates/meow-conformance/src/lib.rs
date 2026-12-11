@@ -38,7 +38,7 @@ pub fn dat_dir() -> PathBuf {
 }
 
 /// Every tree-construction case of every `.dat` file under [`dat_dir`], in file order. The depth guard's
-/// property test (D87) reads them, so the format has one reader in the tree rather than two.
+/// property test (R3) reads them, so the format has one reader in the tree rather than two.
 pub fn cases() -> Result<Vec<Case>, String> {
     let dir = dat_dir();
     let mut files = std::fs::read_dir(&dir)

@@ -1,4 +1,4 @@
-//! B3 of the batch 4 security review and R3 of batch 5, end to end (D87): `<div/>` nests in HTML and a
+//! B3 of the batch 4 security review and R3 of batch 5, end to end (T2): `<div/>` nests in HTML and a
 //! `<td>` makes the parser insert `<tbody><tr>`, so 20 000 self-closing divs and 4 096 nested tables must
 //! both be refused by the depth guard instead of aborting the window thread with "has overflowed its stack".
 //!

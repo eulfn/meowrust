@@ -164,3 +164,15 @@ fn the_history_file_is_capped_and_keeps_the_newest_records() {
     // reaches the cap, so what must hold is that it never passes it and never loses the newest record.
     println!("{} bytes, {} lines", len, text.lines().count());
 }
+
+#[test]
+fn a_huge_url_is_not_recorded_so_the_history_stays_cheap_to_read() {
+    // T7: records are bounded by count, so each one must be bounded by size too.
+    let home = Home::new();
+    let store = home.store();
+    store.record_visit(&format!("http://example.test/{}", "a".repeat(60_000)), "huge");
+    store.record_visit("http://example.test/ok", "ok");
+    let history = store.history();
+    assert_eq!(history.len(), 1, "{history:?}");
+    assert_eq!(history[0].url, "http://example.test/ok");
+}

@@ -28,6 +28,9 @@ const HISTORY_FILE: &str = "history.tsv";
 /// are dropped and the file rewritten. Half a megabyte is about [`HISTORY_LIMIT`] records.
 const HISTORY_MAX_BYTES: u64 = 512 << 10;
 
+/// The longest URL a bookmark or history record keeps (T7). Browsers' own limits are about 2 000 to 8 000.
+const RECORD_URL_MAX: usize = 4096;
+
 /// `$XDG_DATA_HOME` (or `~/.local/share` when unset), as the XDG spec defines it.
 pub fn data_home() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME")
@@ -87,6 +90,12 @@ impl Store {
     /// Append one record. The fourth cell says the user typed this address (T4): files written before
     /// it have three cells, and a missing cell reads as a page's visit, which is the safe reading.
     fn append(&self, file: &str, url: &str, title: &str, typed: bool) {
+        // T7: the history file is bounded by records, not bytes, and each keystroke of the address bar reads
+        // it twice. A URL of tens of KiB would make 500 records tens of MB, so it is not recorded at all
+        // (a truncated URL would be a different address).
+        if url.len() > RECORD_URL_MAX {
+            return;
+        }
         let time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs().to_string())

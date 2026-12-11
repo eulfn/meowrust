@@ -382,6 +382,9 @@ pub fn scan(html: &str) -> Scan {
     // list — it only ever grows on a formatting start tag and shrinks on a matching end tag or a marker —
     // so `nodes` is an upper bound and a page cannot slip under it.
     let mut active = 0usize;
+    // U2: how many of those entries each formatting name holds, so an end tag for a name the list does not
+    // hold (a stray `</i>`) cannot lower `active` while the parser's list stays full.
+    let mut listed = [0usize; FORMATTING.len()];
     let mut nodes = 1usize;
     while at < bytes.len() {
         let Some(offset) = bytes[at..].iter().position(|byte| *byte == b'<') else {
@@ -406,8 +409,25 @@ pub fn scan(html: &str) -> Scan {
             // reinvented inside the element above it, so its level is not lost: `<b><div></b>` × 20 000
             // nests 20 000 levels deep while the markup's own stack never exceeds 2 (S10, B3).
             if let Some(name) = tag_name(bytes, at + 2) {
-                if named(&FORMATTING, name) {
+                if let Some(i) = FORMATTING
+                    .iter()
+                    .position(|f| name.eq_ignore_ascii_case(f.as_bytes()))
+                    && listed[i] > 0
+                {
+                    listed[i] -= 1;
                     active = active.saturating_sub(1);
+                }
+                // U2: an end tag the parser answers with an element: `</br>` is a `<br>`, and `</p>` with no `p`
+                // open inserts one, so 32 MiB of `</p>` is millions of elements the scan would not count.
+                if named(&["br"], name) || (named(&["p"], name) && open.last_index(name).is_none())
+                {
+                    nodes = nodes.saturating_add(1);
+                    if nodes > MAX_NODES {
+                        return Scan {
+                            depth: deepest,
+                            nodes: MAX_NODES + 1,
+                        };
+                    }
                 }
                 if open.close(name) == Some(true) {
                     // `close` popped the element and everything above it; when it reports that the
@@ -435,11 +455,16 @@ pub fn scan(html: &str) -> Scan {
         } else {
             // `/>` does not close an HTML element — only foreign content honours it — so `<div/>` opens a
             // div, and counting it as open everywhere over-estimates at worst.
-            nodes = nodes.saturating_add(1 + if named(&FORMATTING, name) { active } else { 0 });
-            if named(&FORMATTING, name) {
+            let fmt = FORMATTING
+                .iter()
+                .position(|f| name.eq_ignore_ascii_case(f.as_bytes()));
+            nodes = nodes.saturating_add(1 + if fmt.is_some() { active } else { 0 });
+            if let Some(i) = fmt {
                 active = active.saturating_add(1);
+                listed[i] += 1;
             } else if named(&MARKERS, name) {
                 active = 0;
+                listed = [0; FORMATTING.len()];
             }
             push_start(&mut open, name);
         }
@@ -611,6 +636,21 @@ pub fn refusal_nodes(nodes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn end_tags_that_make_elements_are_charged_and_stray_ones_keep_the_list() {
+        // U2: `</br>` is a `<br>` and a `</p>` with no `p` open inserts one.
+        assert!(scan(&"</p>".repeat(MAX_NODES + 5)).nodes > MAX_NODES);
+        assert!(scan(&"</br>".repeat(MAX_NODES + 5)).nodes > MAX_NODES);
+        // A `</p>` that closes an open `p` makes nothing new.
+        assert_eq!(scan(&"<p>x</p>".repeat(1000)).nodes, 1001);
+        // A stray `</i>` leaves the parser's list of 1000 `<b>` alone, so the next `<b>` still pays for them.
+        let html = format!("{}{}<b>", "<b>".repeat(1000), "</i>".repeat(1000));
+        assert_eq!(scan(&html).nodes, 501_502);
+        // A matching end tag does remove the entry.
+        let html = format!("{}{}<b>", "<b>".repeat(1000), "</b>".repeat(1000));
+        assert_eq!(scan(&html).nodes, 500_502);
+    }
 
     #[test]
     fn unclosed_siblings_the_parser_closes_are_one_level() {
