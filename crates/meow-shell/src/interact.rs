@@ -638,24 +638,45 @@ pub fn scroll_to(doc: &mut BaseDocument, offset: f64) {
     doc.scroll_viewport_by(0.0, -(wanted - y).clamp(-1e9, 1e9));
 }
 
-/// The link under `node` (the node itself or an ancestor `<a href>`), resolved against the page.
-pub fn link_at(doc: &BaseDocument, node: NodeId) -> Option<Url> {
+/// The `<a href>` that is `node` or its nearest such ancestor.
+fn anchor_at(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
     let mut id = Some(node);
     while let Some(n) = id.and_then(|i| doc.get_node(i)) {
-        if let Some(el) = n.element_data()
-            && &*el.name.local == "a"
-            && let Some(href) = el.attrs().iter().find(|a| &*a.name.local == "href")
-        {
-            return doc.url().join(&href.value).ok();
+        if is_tag(doc, n.id, "a") && attr(doc, n.id, "href").is_some() {
+            return Some(n.id);
         }
         id = n.parent;
     }
     None
 }
 
+/// The link under `node` (the node itself or an ancestor `<a href>`), resolved against the page.
+pub fn link_at(doc: &BaseDocument, node: NodeId) -> Option<Url> {
+    let a = anchor_at(doc, node)?;
+    doc.url().join(attr(doc, a, "href")?).ok()
+}
+
+/// The link under `node` when its anchor says `target=_blank`: Blitz ignores `target`, so the shell
+/// opens it in a background tab, the Ctrl-click path. There is no `window.opener` to cut, so it is
+/// `noopener` by construction.
+pub fn new_tab_link_at(doc: &BaseDocument, node: NodeId) -> Option<Url> {
+    let a = anchor_at(doc, node)?;
+    let target = attr(doc, a, "target")?;
+    if target.trim().eq_ignore_ascii_case("_blank") {
+        link_at(doc, a)
+    } else {
+        None
+    }
+}
+
 /// The link the pointer is over.
 pub fn hovered_link(doc: &BaseDocument) -> Option<Url> {
     link_at(doc, doc.get_hover_node_id()?)
+}
+
+/// The `target=_blank` link the pointer is over.
+pub fn hovered_new_tab_link(doc: &BaseDocument) -> Option<Url> {
+    new_tab_link_at(doc, doc.get_hover_node_id()?)
 }
 
 /// The elements Tab walks, in document order. Blitz decides what accepts focus
@@ -695,6 +716,8 @@ pub fn focus_step(doc: &mut BaseDocument, back: bool) -> Option<NodeId> {
 pub enum Activation {
     /// Follow this link. The shell owns the `Navigator`, so it loads it with `Navigator::go`.
     Link(Url),
+    /// Open this `target=_blank` link in a background tab, as a Ctrl-click would.
+    NewTab(Url),
     /// A button was clicked here. Whatever it does (a form submit) travels the usual `LinkNav`
     /// queue, the same path a mouse click takes.
     Clicked,
@@ -742,6 +765,9 @@ pub fn plan_activation(doc: &BaseDocument, space: bool) -> Planned {
         doc.get_node(id)
             .map(|node| node.synthetic_click_event_data(Default::default()))
     };
+    if !space && let Some(url) = new_tab_link_at(doc, id) {
+        return Activation::NewTab(url);
+    }
     if !space && let Some(url) = link_at(doc, id) {
         return match click() {
             Some(event) => Planned::Link(url, event),

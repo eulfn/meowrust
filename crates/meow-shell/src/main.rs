@@ -20,8 +20,8 @@ use meow_shell::crash;
 use meow_shell::exit::{EXIT_WAIT, quiet_before_exit};
 use meow_shell::find::find_step;
 use meow_shell::interact::{
-    Activation, LinkNav, activate, apply_scroll, focus_step, hovered_link, page_wants_keys,
-    scroll_for_key, scroll_to, select_all_text,
+    Activation, LinkNav, activate, apply_scroll, focus_step, hovered_link, hovered_new_tab_link,
+    page_wants_keys, scroll_for_key, scroll_to, select_all_text,
 };
 use meow_shell::loading::{self, Loading};
 use meow_shell::nav::{
@@ -457,7 +457,8 @@ struct Shell {
     pending: Option<Pending>,
     /// The saved session's tabs, being fetched on a worker after the window opened (batch-6 T3).
     restoring: Option<Restoring>,
-    /// A Ctrl/middle click opened a background tab; its button release must not reach the page.
+    /// A Ctrl/middle click, or a click on a `target=_blank` link, opened a background tab; its button
+    /// release must not reach the page.
     swallow_release: bool,
     /// Ctrl+V or Shift+Insert in the address bar or find asked for the clipboard; `window_event` sends
     /// the request, since only it holds the event loop.
@@ -936,6 +937,18 @@ impl Shell {
         self.find_status = Some(status);
     }
 
+    /// The link a press opens in a background tab: any link under the pointer for Ctrl or middle
+    /// (`any`), else only a `target=_blank` one.
+    fn background_link(&self, window_id: WindowId, any: bool) -> Option<Url> {
+        let view = self.inner.windows.get(&window_id)?;
+        let doc = view.doc.inner();
+        if any {
+            hovered_link(&doc)
+        } else {
+            hovered_new_tab_link(&doc)
+        }
+    }
+
     /// Load `url` into a new tab behind the active one (D94: the fetch runs off the UI thread, and the
     /// tab is added when its page lands).
     fn open_background(&mut self, window_id: WindowId, url: Url) {
@@ -1335,6 +1348,11 @@ impl Shell {
                     self.show(window_id, page, false);
                     return true;
                 }
+                Activation::NewTab(url) => {
+                    self.open_background(window_id, url);
+                    self.refresh_title(window_id);
+                    return true;
+                }
                 Activation::Clicked => return true,
                 // Nothing focused to activate: Space scrolls, Enter does nothing here.
                 Activation::None => {}
@@ -1531,19 +1549,17 @@ impl ApplicationHandler for Shell {
                 state,
                 button: ButtonSource::Mouse(button),
                 ..
-            } if matches!(button, MouseButton::Middle)
-                || (matches!(button, MouseButton::Left) && self.mods.control_key()) =>
-            {
+            } if matches!(button, MouseButton::Middle | MouseButton::Left) => {
+                // Ctrl or middle opens any link in a background tab; a plain click only a
+                // `target=_blank` one, which Blitz would otherwise follow in place.
+                // shortcut: the page sees neither the press nor the click, so its click listeners on
+                // such a link do not run; route through `LinkNav` if a page needs them.
+                let any = matches!(button, MouseButton::Middle) || self.mods.control_key();
                 if *state == ElementState::Released {
                     if std::mem::take(&mut self.swallow_release) {
                         return;
                     }
-                } else if let Some(url) = self
-                    .inner
-                    .windows
-                    .get(&window_id)
-                    .and_then(|v| hovered_link(&v.doc.inner()))
-                {
+                } else if let Some(url) = self.background_link(window_id, any) {
                     self.open_background(window_id, url);
                     self.swallow_release = true;
                     self.refresh_title(window_id);
