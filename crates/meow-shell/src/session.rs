@@ -157,31 +157,28 @@ impl Session {
         urls
     }
 
-    /// Rename a session this build cannot use to `session.unclean`, replacing an older copy, and say
-    /// where it went: the tab list stays recoverable by hand and the next save cannot write over it. A
-    /// read-only session (another instance owns it) moves nothing.
+    /// Rename a session this build cannot use to `session.unclean` — or `session.unclean-1`, `-2` … when
+    /// that name is taken, so a second keep never destroys the first (65be427 after-promotion 3) — and
+    /// say where it went: the tab list stays recoverable by hand. A read-only session (another instance
+    /// owns it) moves nothing.
     fn keep_unreadable(&self) {
-        let Some(path) = &self.path else {
-            return;
-        };
-        let kept = path.with_extension("unclean");
-        self.set_aside();
-        if kept.exists() {
+        if let Some(kept) = self.set_aside() {
             eprintln!("meow-shell: session set aside at {}", kept.display());
         }
     }
 
-    /// Skip this session without destroying it (A1): rename it to `session.unclean`, so the next
-    /// launch opens the start page and the crash loop is broken, but the tab list survives for the
-    /// user to recover. Replaces an older `session.unclean`. A missing session or a failed rename is
-    /// ignored.
-    pub fn set_aside(&self) {
-        let Some(path) = &self.path else {
-            return;
-        };
-        if !self.readonly {
-            let _ = std::fs::rename(path, path.with_extension("unclean"));
+    /// Skip this session without destroying it (A1): rename it to `session.unclean`, or the first free
+    /// `session.unclean-N`, so the next launch opens the start page and the crash loop is broken, but
+    /// the tab list survives for the user to recover. An older copy under another name is left alone;
+    /// the path this session went to is returned. A missing session, a read-only one or a failed rename
+    /// is ignored.
+    pub fn set_aside(&self) -> Option<PathBuf> {
+        let path = self.path.as_ref()?;
+        if self.readonly {
+            return None;
         }
+        let kept = next_free(path, "unclean");
+        std::fs::rename(path, &kept).ok().map(|()| kept)
     }
 
     fn running_path(&self) -> Option<PathBuf> {
@@ -278,6 +275,18 @@ pub fn landed(pending: &mut Vec<String>, url: &str, opened: bool) {
     }
 }
 
+/// `<path>` with the extension `name`, or the first free `<path>.<name>-<n>` when that name is taken: a
+/// kept copy never destroys an earlier one (65be427 after-promotion 3).
+fn next_free(path: &Path, name: &str) -> PathBuf {
+    let mut candidate = path.with_extension(name);
+    let mut generation = 1;
+    while candidate.exists() {
+        candidate = path.with_extension(format!("{name}-{generation}"));
+        generation += 1;
+    }
+    candidate
+}
+
 fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
@@ -371,14 +380,25 @@ mod tests {
             "and the new session was written normally"
         );
 
-        // A file that is there but unreadable (not UTF-8) is kept the same way, replacing the older
-        // copy: its bytes were the only record of those tabs.
+        // A file that is there but unreadable (not UTF-8) is kept the same way — and it must not
+        // destroy the first copy: every keep gets a name of its own (65be427 after-promotion 3).
         std::fs::write(session.path().expect("a data home"), b"\xff\xfe\x00garbage").unwrap();
         assert!(session.load().is_empty());
         assert_eq!(
             std::fs::read(&aside).unwrap(),
+            b"<html>not a session</html>\n".to_vec(),
+            "the first kept copy is not replaced"
+        );
+        assert_eq!(
+            std::fs::read(
+                session
+                    .path()
+                    .expect("a data home")
+                    .with_extension("unclean-1")
+            )
+            .unwrap(),
             b"\xff\xfe\x00garbage",
-            "an unreadable session is kept, not overwritten"
+            "an unreadable session is kept under its own name"
         );
         let _ = std::fs::remove_dir_all(&home);
     }

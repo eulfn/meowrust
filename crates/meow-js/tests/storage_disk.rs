@@ -309,3 +309,39 @@ fn an_unparseable_store_is_set_aside_once_before_the_first_write() {
     assert_eq!(text(&doc, "o"), "v,v2", "a valid file round-trips");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The 65be427 review's after-promotion 3: a second unparseable file replaced the first `.aside` copy,
+/// so the older bytes — the only record of those keys — were destroyed. Each keep gets its own name.
+#[test]
+fn a_second_unparseable_store_keeps_the_first_aside_copy() {
+    let dir = storage("aside-twice");
+    let origin = "https://a.example";
+    let live = dir.join("https%3A%2F%2Fa.example.json");
+    std::fs::write(&live, format!("{origin}\n{{first corrupt")).unwrap();
+    let (_, errs) = run(
+        &format!("{origin}/"),
+        "<script>localStorage.setItem('k','v');</script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+
+    // A hand edit makes the store unreadable again: the second keep must not destroy the first.
+    std::fs::write(&live, format!("{origin}\n{{second corrupt")).unwrap();
+    let (_, errs) = run(
+        &format!("{origin}/"),
+        "<script>localStorage.setItem('k2','v2');</script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+
+    let all = names(&dir);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("https%3A%2F%2Fa.example.json.aside")).unwrap(),
+        format!("{origin}\n{{first corrupt"),
+        "the first kept copy survives: {all:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("https%3A%2F%2Fa.example.json.aside-1")).unwrap(),
+        format!("{origin}\n{{second corrupt"),
+        "the second keep has its own name: {all:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
