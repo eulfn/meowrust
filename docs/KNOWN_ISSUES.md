@@ -270,6 +270,16 @@
   check before parsing oversized markup. **Since D66:** one `innerHTML` input is capped at 16 KiB (about 2 300
   minimal elements, 1-2 s in a debug build), so the minutes-long case is closed; `setText`/`setAttr` keep the 1 MiB cap and
   the same budget still cannot interrupt a native call. | minor | J2 review, js-budgets Developer | mitigated, blitz-dom's parser
+- The observer constructors are present now (pages that constructed one at load used to abort the rest of their script),
+  but they are deliberately partial. `MutationObserver` sees only changes made through the prelude's native-backed
+  `appendChild`, `removeChild`, `insertBefore`, `setAttribute`, `textContent` and `innerHTML` methods; parser, layout and
+  direct-native changes are invisible, and `attributeFilter`, `attributeOldValue` and `characterDataOldValue` are
+  ignored. There is no native that removes an attribute, so
+  `removeAttribute` clears its value to `""` instead of removing it. `IntersectionObserver` reads no layout and
+  delivers one synthetic visible record per observed element (`isIntersecting: true`, `intersectionRatio: 1`);
+  `ResizeObserver` never calls back on its own. Neither tracks real geometry, so a script cannot use them to react to
+  an actual resize or scroll into view. | minor | js-observers | open, intentional stubs pinned by
+  `crates/meow-js/tests/observers.rs`
 - **A control that the markup marks `disabled` still takes focus**, so it stays in the Tab order (D61). Blitz stores
   `is_focussable` from `ElementData::flush_is_focussable`, which reads `disabled` through `attr_parsed::<bool>` — an
   empty attribute, which is what the parser writes for a bare `disabled`, does not parse as true. `tests/fixtures/focus.html`

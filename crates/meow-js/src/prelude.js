@@ -1085,6 +1085,142 @@
     walk(ev, path);
     return ev;
   };
+  // --- observers ------------------------------------------------------------
+  // The tree-changing natives are wrapped at the prelude method level, so every scripted
+  // appendChild, removeChild, insertBefore, setAttribute, removeAttribute, textContent and
+  // innerHTML change funnels through moRecord below before a microtask delivers the records.
+  const moObservers = [];
+  const moSchedule = (o) => {
+    if (o.scheduled) return;
+    o.scheduled = true;
+    Promise.resolve().then(() => {
+      o.scheduled = false;
+      const records = o.pending.splice(0);
+      if (!records.length) return;
+      try { o.callback(records, o); } catch (e) { n.err("MutationObserver callback", errText(e)); }
+    });
+  };
+  const moRecord = (type, id, extra) => {
+    if (id == null) return;
+    for (const o of moObservers) {
+      let opt = o.targets.get(id);
+      if (!opt) {
+        // A non-subtree observer only sees changes to the node itself.
+        let p = n.parent(id);
+        while (p != null) {
+          const po = o.targets.get(p);
+          if (po && po.subtree) { opt = po; break; }
+          p = n.parent(p);
+        }
+      }
+      if (!opt) continue;
+      const want = type === "attributes" ? opt.attributes
+        : type === "characterData" ? opt.characterData : opt.childList;
+      if (!want) continue;
+      const rec = {
+        type, target: wrap(id), addedNodes: [], removedNodes: [], attributeName: null,
+      };
+      Object.assign(rec, extra);
+      o.pending.push(rec);
+      moSchedule(o);
+    }
+  };
+  g.MutationObserver = class MutationObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = new Map();
+      this.pending = [];
+      this.scheduled = false;
+    }
+    observe(target, options) {
+      if (!target || target._id == null) return;
+      this.targets.set(target._id, options || {});
+      if (moObservers.indexOf(this) < 0) moObservers.push(this);
+    }
+    disconnect() {
+      const i = moObservers.indexOf(this);
+      if (i >= 0) moObservers.splice(i, 1);
+      // Records already queued before disconnect still deliver; later changes are ignored.
+    }
+    takeRecords() { return this.pending.splice(0); }
+  };
+  const moPatch = (proto, name, make) => {
+    const orig = proto[name];
+    proto[name] = function (...args) {
+      const r = orig.apply(this, args);
+      make(this, args);
+      return r;
+    };
+  };
+  moPatch(Element.prototype, "appendChild", (el, a) =>
+    moRecord("childList", el._id, { addedNodes: [a[0]] }));
+  moPatch(Element.prototype, "insertBefore", (el, a) =>
+    moRecord("childList", el._id, { addedNodes: [a[0]] }));
+  moPatch(Element.prototype, "removeChild", (el, a) =>
+    moRecord("childList", el._id, { removedNodes: [a[0]] }));
+  moPatch(Element.prototype, "setAttribute", (el, a) =>
+    moRecord("attributes", el._id, { attributeName: String(a[0]) }));
+  if (!Element.prototype.removeAttribute) {
+    Element.prototype.removeAttribute = function (name) {
+      // shortcut: no native removes an attribute, so clearing its value is the closest we can do.
+      n.setAttr(this._id, String(name), "");
+      moRecord("attributes", this._id, { attributeName: String(name) });
+    };
+  }
+  const moText = Object.getOwnPropertyDescriptor(Node.prototype, "textContent");
+  Object.defineProperty(Node.prototype, "textContent", {
+    configurable: true,
+    get: moText.get,
+    set(v) {
+      moText.set.call(this, v);
+      moRecord("characterData", this._id, {});
+    },
+  });
+  const moHtml = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+  Object.defineProperty(Element.prototype, "innerHTML", {
+    configurable: true,
+    get: moHtml.get,
+    set(v) {
+      moHtml.set.call(this, v);
+      moRecord("childList", this._id, {});
+    },
+  });
+
+  g.IntersectionObserver = class IntersectionObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = new Set();
+      this.pending = [];
+    }
+    observe(target) {
+      if (!target || this.targets.has(target)) return;
+      this.targets.add(target);
+      // shortcut: no layout is read; the synthetic first record claims the element is visible.
+      this.pending.push({ target, isIntersecting: true, intersectionRatio: 1 });
+      Promise.resolve().then(() => {
+        const records = this.pending.splice(0);
+        if (!records.length) return;
+        try { this.callback(records, this); } catch (e) { n.err("IntersectionObserver callback", errText(e)); }
+      });
+    }
+    unobserve(target) { this.targets.delete(target); }
+    disconnect() { this.targets.clear(); this.pending.length = 0; }
+    takeRecords() { return this.pending.splice(0); }
+  };
+
+  g.ResizeObserver = class ResizeObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = new Set();
+      this.pending = [];
+    }
+    // shortcut: no layout is read, so observing never schedules a callback by itself.
+    observe(target) { if (target) this.targets.add(target); }
+    unobserve(target) { this.targets.delete(target); }
+    disconnect() { this.targets.clear(); this.pending.length = 0; }
+    takeRecords() { return this.pending.splice(0); }
+  };
+
   Object.defineProperty(g, "__meow", {
     value: {
       fetchDone(init) {

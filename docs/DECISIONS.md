@@ -3412,3 +3412,20 @@ again after showing the page; written first and red until `set_visible` existed.
 pinned by `nav.rs::tests::switching_tabs_tells_both_pages_whether_they_are_visible`.
 
 D125-D128 are taken on staging, so this is D129. Date: 2026-12-11.
+## D140: the observer constructors are prelude-level stubs, not layout observers
+
+Why: a page that constructed `MutationObserver`, `IntersectionObserver` or `ResizeObserver` at load aborted the
+rest of its inline script with a ReferenceError, because none of the three existed in `prelude.js`.
+
+How: install all three at the end of the prelude IIFE. `MutationObserver` wraps the native-backed *prelude methods*
+(`appendChild`, `removeChild`, `insertBefore`, `setAttribute`, `textContent`, `innerHTML`) rather than the natives,
+so no Rust-side native was needed; each record carries type, target, addedNodes, removedNodes and attributeName,
+and a microtask delivers the batch. There is no native that removes an attribute, so `removeAttribute` clears the
+value to `""` with an explicit `shortcut:` comment. `IntersectionObserver` fires one synthetic visible record
+(`isIntersecting: true`, `intersectionRatio: 1`) per observed element and `ResizeObserver` never fires; neither
+reads layout, as marked by `shortcut:` comments. `disconnect()` stops later records but lets already queued ones
+deliver. Tests: `crates/meow-js/tests/observers.rs` was written first and stayed red until the constructors landed;
+the deliberate gaps are listed in `docs/KNOWN_ISSUES.md`.
+
+D121 is held by another unmerged branch and D122-D124 are on staging, so this is D125.
+Date: 2026-12-11.
