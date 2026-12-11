@@ -446,7 +446,7 @@ impl Js {
             o.set("bubbles", bubbles)?;
             o.set(
                 "chain",
-                chain.iter().map(|i| i.as_u64() as f64).collect::<Vec<_>>(),
+                chain.iter().map(|&i| fid(i)).collect::<Vec<_>>(),
             )?;
             for (k, v) in init {
                 match v {
@@ -739,8 +739,8 @@ fn qn(name: &str) -> QualName {
 
 /// A live element, or a JS exception: the id may be stale (its node was dropped from the document).
 fn element(ctx: &Ctx<'_>, d: &BaseDocument, id: f64) -> rquickjs::Result<NodeId> {
-    // Ids cross as f64 (exact below 2^53); NodeId is versioned, so a dropped node never resolves.
-    match d.get_node(NodeId::from_u64(id as u64)) {
+    // Ids cross as `fid` handles; NodeId is versioned, so a dropped node never resolves.
+    match d.get_node(unfid(id)) {
         Some(n) if n.is_element() => Ok(n.id),
         _ => throw(ctx, "stale or invalid node handle"),
     }
@@ -748,7 +748,7 @@ fn element(ctx: &Ctx<'_>, d: &BaseDocument, id: f64) -> rquickjs::Result<NodeId>
 
 /// Any live node (element or text), or a JS exception.
 fn node(ctx: &Ctx<'_>, d: &BaseDocument, id: f64) -> rquickjs::Result<NodeId> {
-    match d.get_node(NodeId::from_u64(id as u64)) {
+    match d.get_node(unfid(id)) {
         Some(n) if n.is_element() || n.is_text_node() => Ok(n.id),
         _ => throw(ctx, "stale or invalid node handle"),
     }
@@ -801,8 +801,38 @@ fn check_depth(
     Ok(())
 }
 
-fn fid(i: NodeId) -> f64 {
-    i.as_u64() as f64
+thread_local! {
+    /// Handles the page's JS holds for nodes (P2-11). A `NodeId` is 32 bits of version over 32 bits of
+    /// slot, and an `f64` is exact only below 2^53, so once a slot's version passed 2^21 the raw id
+    /// rounded and could name another node. The page gets a small sequential number instead, and this
+    /// table (raw id by handle, handle by raw id) turns it back. It only grows by nodes JS has seen.
+    static HANDLES: RefCell<(Vec<u64>, std::collections::HashMap<u64, u32>)> =
+        RefCell::new((Vec::new(), std::collections::HashMap::new()));
+}
+
+/// The number JS holds for `i`: the same for the same node, exact, and never 2^53 or more.
+pub fn fid(i: NodeId) -> f64 {
+    HANDLES.with(|h| {
+        let (raw, index) = &mut *h.borrow_mut();
+        let handle = *index.entry(i.as_u64()).or_insert_with(|| {
+            raw.push(i.as_u64());
+            (raw.len() - 1) as u32
+        });
+        f64::from(handle)
+    })
+}
+
+/// The node a handle from [`fid`] stands for. A number that is not one (negative, fractional, past the
+/// table) is the null id, which never resolves to a node.
+pub fn unfid(handle: f64) -> NodeId {
+    HANDLES.with(|h| {
+        let raw = h.borrow().0.get(handle as usize).copied();
+        // `as usize` saturates NaN and negatives to 0 and the rest to a table index, so check it was whole.
+        NodeId::from_u64(match raw {
+            Some(raw) if handle.fract() == 0.0 && handle >= 0.0 => raw,
+            _ => 0,
+        })
+    })
 }
 
 fn install<'js>(
@@ -861,16 +891,16 @@ fn install<'js>(
         }};
     }
     native!("byId", |_c, d, id: String| Ok::<_, Error>(
-        d.get_element_by_id(&id).map(|i| i.as_u64() as f64)
+        d.get_element_by_id(&id).map(fid)
     ));
     native!("query", |c, d, s: String| match d.query_selector(&s) {
-        Ok(r) => Ok(r.map(|i| i.as_u64() as f64)),
+        Ok(r) => Ok(r.map(fid)),
         Err(_) => throw(&c, "invalid selector"),
     });
     native!(
         "queryAll",
         |c, d, s: String| match d.query_selector_all(&s) {
-            Ok(r) => Ok(r.iter().map(|&i| i.as_u64() as f64).collect::<Vec<_>>()),
+            Ok(r) => Ok(r.iter().map(|&i| fid(i)).collect::<Vec<_>>()),
             Err(_) => throw(&c, "invalid selector"),
         }
     );
@@ -884,7 +914,7 @@ fn install<'js>(
         let tag = tag.to_ascii_lowercase();
         b.nodes(&c, 1)?;
         let name = QualName::new(None, ns!(html), LocalName::from(tag.as_str()));
-        Ok(d.mutate().create_element(name, vec![]).as_u64() as f64)
+        Ok(fid(d.mutate().create_element(name, vec![])))
     });
     native!("tag", |c, d, id: f64| {
         let id = element(&c, d, id)?;
@@ -1058,7 +1088,7 @@ fn install<'js>(
     });
 
     native!("kind", |_c, d, id: f64| Ok::<_, Error>(
-        match d.get_node(NodeId::from_u64(id as u64)) {
+        match d.get_node(unfid(id)) {
             Some(n) if n.is_element() => 1,
             Some(n) if n.is_text_node() => 3,
             _ => 0,
