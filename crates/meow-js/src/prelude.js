@@ -508,7 +508,10 @@
         const o = JSON.parse(text);
         for (const k of Object.keys(o)) data.set(k, String(o[k]));
       } catch (_) {
-        // A file we cannot parse is treated as empty; the next write replaces it.
+        // A file we cannot parse is set aside once (a hand edit, a half-written file, another
+        // program's clobber), so the next write cannot destroy bytes that are still recoverable by
+        // hand; then it is treated as empty.
+        n.storeAside();
       }
     };
     // A write starts from the file, not from this document's copy: another tab of the origin may have

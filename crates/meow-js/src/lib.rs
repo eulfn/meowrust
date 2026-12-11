@@ -1834,6 +1834,19 @@ fn install<'js>(
         let origin = storage_origin(d.url());
         Ok::<_, Error>(storage_path(&origin).and_then(|p| read_storage(&p, &origin)))
     });
+    // A file that is this origin's but not JSON is renamed aside once, so the page's next write cannot
+    // destroy bytes a hand edit, a half-written file or another program left. The sibling keeps the
+    // original name and adds `.aside`, so it is not a `*.json` this module reads or counts. Best
+    // effort: the page must keep working even when the rename cannot happen.
+    native!("storeAside", |_c, d| {
+        let origin = storage_origin(d.url());
+        if let Some(path) = storage_path(&origin) {
+            let mut name = path.file_name().unwrap_or_default().to_os_string();
+            name.push(".aside");
+            let _ = std::fs::rename(&path, path.with_file_name(name));
+        }
+        Ok::<_, Error>(())
+    });
     native!("storeSave", |c, d, text: String| {
         if text.len() > STORAGE_QUOTA {
             return throw(&c, "storage quota exceeded");
