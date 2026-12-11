@@ -39,8 +39,10 @@ pub fn should_download(loaded: &Loaded) -> bool {
     !matches!(kind, "text" | "image")
 }
 
-/// `~/Downloads`, from the environment. Without `HOME` there is no home directory to write to,
-/// so the current directory is the least surprising fallback for a test runner.
+/// `~/Downloads`, from the environment. Without `HOME` it is `./Downloads` under the current directory,
+/// like `store::data_home`.
+/// shortcut: an unset `HOME` writes downloads wherever the shell was started (the S1 point, D115);
+/// refuse to save instead if that ever matters outside a test runner.
 pub fn downloads_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)

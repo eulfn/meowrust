@@ -36,7 +36,7 @@ impl fmt::Display for EntryError {
 
 impl std::error::Error for EntryError {}
 
-/// Where a typed search goes: DuckDuckGo's HTML-only page, which works without JavaScript.
+/// The default search page: DuckDuckGo's HTML-only page, which works without JavaScript.
 pub const SEARCH_URL: &str = "https://html.duckduckgo.com/html/";
 
 /// The search page the settings file chose (D99), set once at start.
@@ -49,12 +49,17 @@ pub fn set_search_url(url: Url) -> bool {
     SEARCH_OVERRIDE.set(url).is_ok()
 }
 
-/// The URL of a web search for `query` (form-urlencoded into `q`).
-pub fn search_url(query: &str) -> Url {
-    let mut url = SEARCH_OVERRIDE
+/// The search page in use: the one [`set_search_url`] chose, else [`SEARCH_URL`].
+pub fn search_engine() -> Url {
+    SEARCH_OVERRIDE
         .get()
         .cloned()
-        .unwrap_or_else(|| Url::parse(SEARCH_URL).expect("SEARCH_URL is a valid URL"));
+        .unwrap_or_else(|| Url::parse(SEARCH_URL).expect("SEARCH_URL is a valid URL"))
+}
+
+/// The URL of a web search for `query` (form-urlencoded into `q`) on [`search_engine`].
+pub fn search_url(query: &str) -> Url {
+    let mut url = search_engine();
     url.query_pairs_mut().append_pair("q", query);
     url
 }
@@ -86,10 +91,10 @@ fn scheme_and_rest(s: &str) -> Option<(&str, &str)> {
 /// 6. Otherwise it is a host: `https://<text>`, but `http://` for `localhost`, IP addresses and
 ///    `localhost:8000`-style entries. A host with no dot (and not one of those) is a search.
 ///
-/// A search is [`search_url`]. Known gaps: there is no check against real top-level domains (`node.js`
-/// is a host, `intranet` a search; type `http://intranet/` for the latter); only `about:blank` exists
-/// of the `about:` pages; a bare `user@host` is a search, not a URL with userinfo; the search engine is
-/// not configurable.
+/// A search is [`search_url`], on the engine the settings file chose (D99). Known gaps: there is no check
+/// against real top-level domains (`node.js` is a host, `intranet` a search; type `http://intranet/` for
+/// the latter); only `about:blank` exists of the `about:` pages; a bare `user@host` is a search, not a URL
+/// with userinfo.
 pub fn parse_entry(input: &str, cwd: &Path) -> Result<Url, EntryError> {
     let s = input.trim();
     if s.is_empty() {
