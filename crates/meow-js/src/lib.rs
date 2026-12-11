@@ -299,7 +299,8 @@ fn same_origin(doc: &url::Url, target: &url::Url) -> bool {
 
 /// The page's `fetch()` headers as name/value pairs, or the message for a header that cannot be sent:
 /// a name is an HTTP token and a value carries no CR, LF or NUL, so a page cannot smuggle another
-/// header (or a request line) into the request.
+/// header (or a request line) into the request. A forbidden header is dropped, as the Fetch standard
+/// does, not refused.
 fn header_pairs(flat: &[String]) -> Result<Vec<(String, String)>, String> {
     if !flat.len().is_multiple_of(2) {
         return Err("invalid headers".to_owned());
@@ -310,9 +311,65 @@ fn header_pairs(flat: &[String]) -> Result<Vec<(String, String)>, String> {
         if !valid_header(name, value) {
             return Err(format!("invalid header {name}"));
         }
-        pairs.push((name.clone(), value.clone()));
+        if !forbidden_header(name, value) {
+            pairs.push((name.clone(), value.clone()));
+        }
     }
     Ok(pairs)
+}
+
+/// The Fetch standard's forbidden request-header names, lowercase. The browser owns these (framing, the
+/// target host, cookies, the origin): a page that could set them could smuggle a second request past a
+/// proxy or speak for another origin.
+const FORBIDDEN_HEADERS: &[&str] = &[
+    "accept-charset",
+    "accept-encoding",
+    "access-control-request-headers",
+    "access-control-request-method",
+    "connection",
+    "content-length",
+    "cookie",
+    "cookie2",
+    "date",
+    "dnt",
+    "expect",
+    "host",
+    "keep-alive",
+    "origin",
+    "referer",
+    "set-cookie",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "via",
+];
+
+/// The method-override headers, forbidden only when they name a forbidden method.
+const METHOD_OVERRIDES: &[&str] = &[
+    "x-http-method",
+    "x-http-method-override",
+    "x-method-override",
+];
+
+/// True for a request header the Fetch standard forbids a page to set: a listed name, a `proxy-` or
+/// `sec-` prefix, or a method override naming `CONNECT`, `TRACE` or `TRACK`.
+fn forbidden_header(name: &str, value: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    FORBIDDEN_HEADERS.contains(&name.as_str())
+        || name.starts_with("proxy-")
+        || name.starts_with("sec-")
+        || (METHOD_OVERRIDES.contains(&name.as_str()) && forbidden_method(value))
+}
+
+/// True when the comma-separated `value` names `CONNECT`, `TRACE` or `TRACK`, in any case.
+fn forbidden_method(value: &str) -> bool {
+    value.split(',').any(|method| {
+        let method = method.trim();
+        ["CONNECT", "TRACE", "TRACK"]
+            .iter()
+            .any(|forbidden| method.eq_ignore_ascii_case(forbidden))
+    })
 }
 
 /// True when `name` is an HTTP token and `value` has no CR, LF or NUL.
