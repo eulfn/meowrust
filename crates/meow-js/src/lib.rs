@@ -1297,6 +1297,47 @@ fn install<'js>(
         }
         Ok(())
     });
+    // A checkbox or radio's checked state: the state Blitz keeps once the box is built, which is what
+    // the shell's form data reads; before the first layout there is none yet, so the `checked`
+    // attribute stands in. `None` for any other element.
+    native!("getChecked", |c, d, id: f64| {
+        let id = element(&c, d, id)?;
+        let Some(e) = d.get_node(id).and_then(|n| n.element_data()) else {
+            return Ok(None);
+        };
+        if let Some(on) = e.checkbox_input_checked() {
+            return Ok(Some(on));
+        }
+        let kind = e.attr(LocalName::from("type")).unwrap_or_default();
+        let boxed = &*e.name.local == "input"
+            && (kind.eq_ignore_ascii_case("checkbox") || kind.eq_ignore_ascii_case("radio"));
+        Ok(boxed.then(|| e.attr(LocalName::from("checked")).is_some()))
+    });
+    // shortcut: before the first layout the state is the `checked` attribute, so `defaultChecked`
+    // follows a script's change until the box is built; nothing a page reads after load sees it.
+    native_write!("setChecked", |c, d, _b, id: f64, on: bool| {
+        let id = element(&c, d, id)?;
+        let built = d
+            .get_node(id)
+            .and_then(|n| n.element_data())
+            .is_some_and(|e| e.checkbox_input_checked().is_some());
+        if built {
+            if let Some(e) = d.get_node_mut(id).and_then(|n| n.element_data_mut()) {
+                e.set_checkbox_input_checked(on);
+            }
+        } else if on {
+            d.mutate().set_attribute(id, qn("checked"), "");
+        } else {
+            d.mutate().clear_attribute(id, qn("checked"));
+        }
+        Ok(())
+    });
+    native_write!("delAttr", |c, d, _b, id: f64, name: String| {
+        let id = element(&c, d, id)?;
+        d.mutate()
+            .clear_attribute(id, qn(&name.to_ascii_lowercase()));
+        Ok(())
+    });
     native!("getHref", |_c, d| Ok::<_, Error>(d.url().to_string()));
     // The one string every request sends is the one `navigator.userAgent` reports (D52), read from
     // the same constant so the page and the wire cannot disagree (F011 failure 4, D77).

@@ -237,8 +237,33 @@
     set id(v) { n.setAttr(this._id, "id", String(v)); }
     get className() { return n.getAttr(this._id, "class") ?? ""; }
     set className(v) { n.setAttr(this._id, "class", String(v)); }
-    get value() { return n.getValue(this._id) ?? ""; }
-    set value(v) { n.setValue(this._id, String(v)); }
+    get value() {
+      if (n.tag(this._id) === "select") return this._chosen()[0]?.value ?? "";
+      if (n.tag(this._id) === "option") return n.getAttr(this._id, "value") ?? this.textContent;
+      return n.getValue(this._id) ?? "";
+    }
+    set value(v) {
+      if (n.tag(this._id) !== "select") { n.setValue(this._id, String(v)); return; }
+      // No option with that value leaves nothing marked, as in a browser.
+      let hit = false;
+      for (const o of this.querySelectorAll("option")) {
+        const on = !hit && o.value === String(v);
+        if (on) hit = true;
+        o._mark(on);
+      }
+    }
+    hasAttribute(name) { return n.getAttr(this._id, String(name)) != null; }
+    removeAttribute(name) { n.delAttr(this._id, String(name)); }
+    // A select's selected options by the rule the form data set uses (D70): blitz-dom keeps no option
+    // selectedness, so the `selected` attribute is the state: every marked option of a `multiple`
+    // select, the last marked one otherwise, and the first option when none is marked.
+    _chosen() {
+      const all = this.querySelectorAll("option");
+      const marked = all.filter((o) => n.getAttr(o._id, "selected") != null);
+      if (n.getAttr(this._id, "multiple") != null) return marked;
+      return marked.length ? [marked[marked.length - 1]] : all.slice(0, 1);
+    }
+    _mark(on) { if (on) n.setAttr(this._id, "selected", ""); else n.delAttr(this._id, "selected"); }
     get innerHTML() { return n.getHtml(this._id); }
     set innerHTML(v) { n.setHtml(this._id, String(v)); }
     get children() { return this.childNodes.filter((k) => k.nodeType === 1); }
@@ -313,6 +338,56 @@
     return v == null || v === "" ? "" : n.resolve(v);
   };
   class HTMLElement extends Element {
+    // Form state (D126): a change by script fires no input or change event, as in a browser.
+    get checked() { return n.tag(this._id) === "input" ? !!n.getChecked(this._id) : undefined; }
+    set checked(v) {
+      if (n.tag(this._id) !== "input") return;
+      const on = !!v;
+      n.setChecked(this._id, on);
+      const name = n.getAttr(this._id, "name");
+      if (on && name && (n.getAttr(this._id, "type") ?? "").toLowerCase() === "radio") {
+        const root = this.closest("form") ?? document;
+        for (const p of root.querySelectorAll("input")) {
+          if (p._id !== this._id && p.getAttribute("name") === name && (p.getAttribute("type") ?? "").toLowerCase() === "radio") {
+            n.setChecked(p._id, false);
+          }
+        }
+      }
+    }
+    get defaultChecked() { return n.getAttr(this._id, "checked") != null; }
+    set defaultChecked(v) { if (v) n.setAttr(this._id, "checked", ""); else n.delAttr(this._id, "checked"); }
+    get disabled() { return n.getAttr(this._id, "disabled") != null; }
+    set disabled(v) { if (v) n.setAttr(this._id, "disabled", ""); else n.delAttr(this._id, "disabled"); }
+    get options() { return n.tag(this._id) === "select" ? this.querySelectorAll("option") : undefined; }
+    get selectedOptions() { return n.tag(this._id) === "select" ? this._chosen() : undefined; }
+    get selectedIndex() {
+      if (n.tag(this._id) !== "select") return undefined;
+      const first = this._chosen()[0];
+      return first ? this.querySelectorAll("option").findIndex((o) => o._id === first._id) : -1;
+    }
+    set selectedIndex(i) {
+      if (n.tag(this._id) !== "select") return;
+      this.querySelectorAll("option").forEach((o, k) => o._mark(k === Number(i)));
+    }
+    get selected() {
+      if (n.tag(this._id) !== "option") return undefined;
+      const select = this.closest("select");
+      return select ? select._chosen().some((o) => o._id === this._id) : n.getAttr(this._id, "selected") != null;
+    }
+    set selected(v) {
+      if (n.tag(this._id) !== "option") return;
+      const select = this.closest("select");
+      if (v && select && n.getAttr(select._id, "multiple") == null) {
+        for (const o of select.querySelectorAll("option")) o._mark(o._id === this._id);
+      } else {
+        this._mark(!!v);
+      }
+    }
+    get text() { return n.tag(this._id) === "option" ? this.textContent : undefined; }
+    get index() {
+      const select = n.tag(this._id) === "option" ? this.closest("select") : null;
+      return select ? select.querySelectorAll("option").findIndex((o) => o._id === this._id) : undefined;
+    }
     get href() { return urlAttr(this, "href", ["a", "area", "link", "base"]); }
     set href(v) { n.setAttr(this._id, "href", String(v)); }
     get src() { return urlAttr(this, "src", ["img", "iframe", "source", "audio", "video", "embed", "track", "input"]); }
