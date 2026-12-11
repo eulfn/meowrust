@@ -49,3 +49,39 @@ fn define_upgrades_existing_and_later_elements_and_resolves_when_defined() {
         "undefined,true,yes:hi,hi,dup+name,when:true"
     );
 }
+
+#[test]
+fn a_name_with_a_dot_upgrades_only_its_own_elements() {
+    // C1: the name went into querySelectorAll as written, so `x-a.b` meant "x-a with class b" and upgraded
+    // the wrong element (or none).
+    let (doc, errs) = run(r#"<x-a id=a></x-a><x-b id=b></x-b><x-a.b id=ab></x-a.b><x-a id=c class=b></x-a>
+        <i id=out></i>
+        <script>
+          class Dotted extends HTMLElement { who() { return 'dotted'; } }
+          customElements.define('x-a.b', Dotted);
+          var seen = ['a', 'b', 'ab', 'c'].map(function (id) {
+            return typeof document.getElementById(id).who === 'function' ? id : '-';
+          });
+          document.getElementById('out').textContent = seen.join('');
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "out"), "--ab-");
+}
+
+#[test]
+fn invalid_names_still_throw_a_syntax_error() {
+    let (doc, errs) = run(r#"<i id=out></i>
+        <script>
+          class C extends HTMLElement {}
+          var names = ['nodash', 'X-upper', 'x-a:b', 'x-a b', 'x-a[b]', '1-a', ''];
+          var kinds = names.map(function (n) {
+            try { customElements.define(n, C); return 'ok'; } catch (e) { return e.name; }
+          });
+          document.getElementById('out').textContent = kinds.join(',');
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError"
+    );
+}
