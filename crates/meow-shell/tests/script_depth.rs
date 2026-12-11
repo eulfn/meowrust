@@ -48,6 +48,16 @@ fn the_refusal_swapped_in_keeps_the_pages_base_and_viewport() {
     // P2-12: the swap used a default config and viewport, so the refusal page lost the page's base URL and the
     // window's zoom and size until the next navigation. The natives now stop a script short of the limit (P2-1),
     // so the swap is reached here by handing the page a tree that is already too deep (parsing is iterative).
+    // The tree is 8 000 levels deep, so it is built, swapped out and dropped on the window's 256 MiB stack.
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(refusal_swap_keeps_base_and_viewport)
+        .unwrap()
+        .join()
+        .expect("the swap thread panicked");
+}
+
+fn refusal_swap_keeps_base_and_viewport() {
     let deep = HtmlDocument::from_html(&"<div>".repeat(MAX_DEPTH + 10), DocumentConfig::default());
     let mut page = PageDoc::new(deep, None).with_config(Box::new(|| DocumentConfig {
         base_url: Some("http://example.com/dir/inline.html".to_owned()),
