@@ -1505,8 +1505,17 @@
     }
   }
   g.MessageEvent = MessageEvent;
+  // The second argument says which window is meant: `*` any, `/` (the default, and a missing argument)
+  // this caller's own origin, and anything else its origin — the spec reduces a targetOrigin to that, so
+  // a path or a trailing slash is not a reason to drop a message, and an options object's
+  // `targetOrigin` is read the same way (057def0 review 1).
   g.postMessage = (data, targetOrigin = "/") => {
     const origin = locationParts()[8];
+    if (typeof targetOrigin === "object" && targetOrigin) {
+      targetOrigin = targetOrigin.targetOrigin === undefined ? "/" : targetOrigin.targetOrigin;
+    }
+    if (targetOrigin === "/") targetOrigin = origin;
+    else if (targetOrigin !== "*") targetOrigin = n.urlParts(String(targetOrigin), "")[8];
     if (targetOrigin !== "*" && targetOrigin !== origin) return;
     const ev = new MessageEvent("message", {
       data,

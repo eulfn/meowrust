@@ -86,3 +86,32 @@ fn a_foreign_target_origin_is_dropped_but_the_pages_own_is_delivered() {
     });
     assert_eq!(text(&doc, "o"), "before|ok");
 }
+
+/// 057def0 review item 1: the default second argument was compared literally with the origin, so
+/// `postMessage(data)` — the call most pages make — and `postMessage(data, "/")` were dropped, as were
+/// the options object and a targetOrigin carrying a path. The spec reads `/` as the caller's own origin
+/// and reduces any other targetOrigin to its origin.
+#[test]
+fn the_default_slash_options_and_path_forms_all_reach_this_window() {
+    let (mut doc, js) = page(
+        "<p id=o></p><script>
+          var o = document.getElementById('o');
+          o.textContent = 'before';
+          window.onmessage = function (e) { o.textContent += '|' + e.data; };
+          window.postMessage('default');
+          window.postMessage('slash', '/');
+          window.postMessage('options', { targetOrigin: '/' });
+          window.postMessage('path', 'http://example.test/some/path');
+          window.postMessage('star', '*');
+          window.postMessage('other', 'https://evil.test');
+        </script>",
+    );
+    js.enter(&mut doc, |_| {
+        js.tick(Instant::now() + Duration::from_millis(1))
+    });
+    assert_eq!(
+        text(&doc, "o"),
+        "before|default|slash|options|path|star",
+        "a form the spec delivers was dropped"
+    );
+}
