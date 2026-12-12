@@ -215,6 +215,47 @@ fn upgrade_in(table: &mut Table, url: &str) -> Option<String> {
     Some(format!("https://{authority}{tail}"))
 }
 
+/// Whether `host` has a live entry — its own, or a parent's that covers subdomains. Used where a
+/// certificate error must not offer the user a way through (RFC 6797 12.1): a host that asked for https
+/// only gets no recourse at all, not a page that can accept the bad certificate.
+pub fn hsts_known(host: &str) -> bool {
+    let host = host.trim().trim_start_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    let mut table = table().lock().unwrap();
+    let now = Instant::now();
+    table.entries.retain(|_, entry| entry.expires > now);
+    table.entries.contains_key(&host)
+        || (!is_numeric(&host)
+            && parents(&host).any(|parent| {
+                table
+                    .entries
+                    .get(parent)
+                    .is_some_and(|entry| entry.include_subdomains)
+            }))
+}
+
+/// Put an entry in the table without a response, for a test that needs a host to be HSTS-known before
+/// any verified https load could have taught it — the self-signed fixtures in the tests never can.
+/// Not part of the browser's behaviour; nothing in a normal run calls it.
+#[doc(hidden)]
+pub fn hsts_seed(host: &str, max_age_secs: u64) {
+    let host = host.trim().trim_start_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
+        return;
+    }
+    let mut table = table().lock().unwrap();
+    table.entries.insert(
+        host.clone(),
+        Entry {
+            expires: Instant::now() + Duration::from_secs(max_age_secs).min(MAX_AGE),
+            include_subdomains: false,
+            site: crate::site::site_of(&format!("https://{host}")),
+        },
+    );
+}
+
 /// Whether `host` is a numeric address. RFC 6797 6.1 ignores `includeSubDomains` for one, and it has
 /// no subdomains to cover anyway.
 fn is_numeric(host: &str) -> bool {

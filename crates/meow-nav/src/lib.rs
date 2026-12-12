@@ -377,11 +377,13 @@ pub enum LoadError {
         reason: String,
     },
     /// The server's certificate could not be verified (D81): `host` is the name that was checked and
-    /// `reason` is TLS's own account of it. The one failure the user may overrule.
+    /// `reason` is TLS's own account of it. `overridable` is false for a host with a live HSTS entry:
+    /// RFC 6797 12.1 gives the user no recourse there, so its page carries no "Continue anyway".
     Certificate {
         url: String,
         host: String,
         reason: String,
+        overridable: bool,
     },
 }
 
@@ -405,7 +407,9 @@ impl fmt::Display for LoadError {
             }
             LoadError::BadUrl { input } => write!(f, "{input:?} is not a valid address"),
             LoadError::Refused { url, reason } => write!(f, "{url}: {reason}"),
-            LoadError::Certificate { url, host, reason } => {
+            LoadError::Certificate {
+                url, host, reason, ..
+            } => {
                 write!(
                     f,
                     "the certificate for {host} could not be verified ({url}): {reason}"
@@ -434,10 +438,14 @@ impl From<meow_net::NetError> for LoadError {
         // D81: a certificate failure is its own page, because it is the one a user may overrule.
         // Every other transport failure stays a connection error, which it could not help with.
         if let Some(failure) = meow_net::certificate_failure(&e) {
+            // RFC 6797 12.1: a host that asked for https only has no recourse to a certificate
+            // error, so its page must not offer "Continue anyway".
+            let overridable = !meow_net::hsts_known(&failure.host);
             return LoadError::Certificate {
                 url: failure.url,
                 host: failure.host,
                 reason: failure.reason,
+                overridable,
             };
         }
         match e {

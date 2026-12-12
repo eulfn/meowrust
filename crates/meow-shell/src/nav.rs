@@ -58,10 +58,16 @@ fn clean_error(error: LoadError) -> LoadError {
             url: clean_final_url(&url),
             reason,
         },
-        LoadError::Certificate { url, host, reason } => LoadError::Certificate {
+        LoadError::Certificate {
+            url,
+            host,
+            reason,
+            overridable,
+        } => LoadError::Certificate {
             url: clean_final_url(&url),
             host,
             reason,
+            overridable,
         },
         other => other,
     }
@@ -309,6 +315,11 @@ pub struct Page {
 pub struct CertPage {
     pub host: String,
     pub url: String,
+    /// TLS's account of the failure, so the page can be shown again unchanged.
+    pub reason: String,
+    /// False for a host with a live HSTS entry: RFC 6797 12.1 leaves no way to override, so
+    /// "Continue anyway" is neither shown nor acted on.
+    pub overridable: bool,
 }
 
 /// What the shell must do for the next page (D94): show one that needed no network, or run a GET or
@@ -599,6 +610,19 @@ impl Navigator {
     /// page, so it may download like any other (D74). The certificate page itself is not a history
     /// entry (`failed`), so this is what puts the site in history — once, now that it loads.
     pub fn certificate_continue_next(&mut self, page: &CertPage) -> Next {
+        // RFC 6797 12.1: a host that asked for https only gets no recourse to a certificate error. Its
+        // page carries no "Continue anyway"; a forced one is a no-op that leaves the same page up.
+        if !page.overridable {
+            return Next::Page(error_page(
+                &page.url,
+                &LoadError::Certificate {
+                    url: page.url.clone(),
+                    host: page.host.clone(),
+                    reason: page.reason.clone(),
+                    overridable: false,
+                },
+            ));
+        }
         let parsed = Url::parse(&page.url);
         // The exception is for the server the page named: its port too (T5), the scheme's default when none.
         if let Some(port) = parsed.as_ref().ok().and_then(Url::port_or_known_default) {
@@ -995,9 +1019,16 @@ fn escape(s: &str) -> String {
 /// failure also records what "Continue anyway" on that page would accept (D81).
 pub fn error_page(target: &str, error: &LoadError) -> Page {
     let certificate = match error {
-        LoadError::Certificate { url, host, .. } => Some(CertPage {
+        LoadError::Certificate {
+            url,
+            host,
+            reason,
+            overridable,
+        } => Some(CertPage {
             host: host.clone(),
             url: url.clone(),
+            reason: reason.clone(),
+            overridable: *overridable,
         }),
         _ => None,
     };

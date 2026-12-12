@@ -188,6 +188,8 @@ fn only_a_click_on_the_certificate_page_reaches_its_controls() {
     let pending = CertPage {
         host: "127.0.0.1".into(),
         url: "https://127.0.0.1/page".into(),
+        reason: "certificate expired".into(),
+        overridable: true,
     };
     let continue_url = meow_nav::Url::parse(CERT_CONTINUE).expect("a URL");
     let back_url = meow_nav::Url::parse(CERT_BACK).expect("a URL");
@@ -233,11 +235,14 @@ fn a_click_on_continue_anyway_reaches_the_shell() {
     let pending = CertPage {
         host: "127.0.0.1".into(),
         url: "https://127.0.0.1/page".into(),
+        reason: "certificate expired".into(),
+        overridable: true,
     };
     let html = meow_nav::error_page_html(&LoadError::Certificate {
         url: pending.url.clone(),
         host: pending.host.clone(),
         reason: "certificate expired".into(),
+        overridable: true,
     });
     let mut doc = meow_shell::build_page(&html, &pending.url, None);
     doc.set_certificate_page(Some(pending.clone()));
@@ -345,4 +350,43 @@ fn an_accepted_certificate_does_not_cover_another_port_of_the_host() {
     );
     let page = nav.enter(&format!("{accepted}/page"));
     assert!(!page.failed, "{}", page.html);
+}
+
+/// RFC 6797 12.1: a host that asked for https only (a live `Strict-Transport-Security` entry) has no
+/// user recourse to a certificate error — not even "Continue anyway". Its certificate page offers no
+/// such control, and Continue through the API accepts nothing.
+#[test]
+fn a_known_hsts_host_offers_no_certificate_continue() {
+    let base = serve("127.0.0.6", b"<title>pinned</title><p>hi</p>");
+    // A self-signed fixture can never be learned from (8.1), so seed the entry a verified https load
+    // would have left behind: the state this test is about, not the way it was reached.
+    meow_net::hsts_seed("127.0.0.6", 3600);
+    let mut nav = Navigator::with_downloads(".".into(), std::env::temp_dir());
+    let page = nav.enter(&format!("{base}/page"));
+
+    assert!(page.failed, "the certificate failure did not load a page");
+    assert!(
+        !page.html.contains("Continue anyway"),
+        "an HSTS host offered a certificate bypass: {}",
+        page.html
+    );
+    assert!(
+        page.html.contains("Go back"),
+        "the pinned certificate page has no way away from it: {}",
+        page.html
+    );
+
+    let pending = page
+        .certificate
+        .clone()
+        .expect("it is still a certificate page");
+    let again = nav.certificate_continue(&pending);
+    assert!(
+        again.failed,
+        "Continue anyway reloaded an HSTS host's bad certificate"
+    );
+    assert!(
+        !meow_net::certificate_accepted("127.0.0.6", port_of(&base)),
+        "Continue anyway accepted the certificate of an HSTS host"
+    );
 }

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 pub use encoding::decode;
+pub use hsts::{hsts_known, hsts_seed};
 mod inflight;
 mod provider;
 mod site;

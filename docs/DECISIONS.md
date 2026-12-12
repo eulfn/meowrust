@@ -1025,3 +1025,33 @@ Verify: `crates/meow-net/tests/provider.rs::a_document_image_budget_refuses_the_
 was RED with no `with_image_budget` constructor, then GREEN: a test-only 9-pixel budget admits two
 2 x 2 PNGs served under distinct query strings and refuses the third with `over the document's 9 pixel
 budget`. Date: 2026-12-13.
+
+## D167: an HSTS host's certificate error has no way through, and an accepted certificate's HSTS is ignored
+
+Why: two RFC 6797 rules the shell broke. (1) Section 12.1: a host with a live `Strict-Transport-Security`
+entry must not let the user override a certificate error, but every certificate failure became the
+overridable page (D81) and "Continue anyway" accepted it — so the one host that asked to be reached over
+https only was the one a user could click through. (2) Section 8.1: a header received on a connection with
+a certificate error is ignored, so an accepted (unverified) server's `max-age=0` must not delete the
+entry; on this base that half was already fixed by D157 (`send_once` calls `hsts::observe` only when
+`accepted_host(&current)` is false), so it needed a regression test rather than a second fix.
+
+How: `meow_net::hsts_known(host)` answers whether a host has a live entry (its own, or a parent's with
+`includeSubDomains`), and a `#[doc(hidden)]` `hsts_seed` lets a test put an entry in without a verified
+https load (the self-signed fixtures never can). `LoadError::Certificate` gains `overridable`, set to
+`!hsts_known(&host)` in `From<NetError>`; `error_page_html` renders "Continue anyway" only when it is true
+and keeps "Go back" either way. The shell's `CertPage` carries `reason` and `overridable`;
+`certificate_continue_next` for a non-overridable page re-renders that same page without accepting the
+certificate or navigating, so a forced `meow:cert-continue` is a no-op.
+
+Verify: `crates/meow-shell/tests/certificate.rs::a_known_hsts_host_offers_no_certificate_continue` was RED
+first (the page carried "Continue anyway" and Continue accepted the certificate), and now checks no
+Continue, "Go back" kept, and no acceptance after Continue.
+`crates/meow-shell/tests/hsts.rs::a_max_age_zero_from_an_accepted_certificate_leaves_the_entry_in_place`
+seeds a live entry, accepts the self-signed server, loads its `max-age=0`, and asserts the entry survives
+(it passes on the pre-change tree: D157 already skipped `observe` for an accepted host).
+
+Ceiling: `accept_certificate` itself still accepts a known HSTS host when a caller reaches it directly;
+only the shell's page and Continue are gated. The HSTS table is still run-only.
+
+Review: audit of the HSTS/certificate path (hermes/audit-hsts-cert-recourse). Date: 2026-12-12.
