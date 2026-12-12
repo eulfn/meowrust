@@ -3,7 +3,7 @@
 //! header exists to prevent is the *next* plain `http://` request for that host — a link, a typed
 //! address, a redirect target — which would be sent in the clear before the site could redirect it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -14,24 +14,30 @@ use std::time::{Duration, Instant};
 /// entry, exactly as in a fresh browser profile.
 const MAX_AGE: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
 
-/// One host's entry: when the site's request runs out, and whether it covers subdomains.
+/// One host's entry: when the site's request runs out, whether it covers subdomains, and the site the
+/// host belongs to, so the cap can hold one domain to its share (§[`MAX_HOSTS_PER_SITE`]).
 struct Entry {
     expires: Instant,
     include_subdomains: bool,
+    site: String,
 }
 
 /// How many hosts one run remembers. RFC 6797 lets a user agent cap what it keeps, and a page can walk
 /// through as many hosts as it likes (a redirect chain, a mirror, images from a thousand domains), so
-/// an uncapped table is memory a page chooses to spend. 256 is far more than a session visits, and the
-/// host remembered longest ago is the one dropped.
-const MAX_HOSTS: usize = 256;
+/// an uncapped table is memory a page chooses to spend. A few thousand entries of under a hundred bytes
+/// is far more than a session visits, and the cap never takes away a host it has already learned: a new
+/// host is simply not remembered at the limit (4dc9413 review B1 — evicting the oldest let a page drop
+/// the protection of the site the user had opened first, a downgrade main does not have).
+const MAX_HOSTS: usize = 4096;
 
-/// The hosts that have asked for https only, for this run: their entries, and their names in the order
-/// they were first seen, so the cap can drop the oldest.
+/// How many hosts one site may hold, so a single wildcard domain cannot spend the whole table on
+/// itself. A site that needs more than this for its own subdomains is rarer than the attack.
+const MAX_HOSTS_PER_SITE: usize = 8;
+
+/// The hosts that have asked for https only, for this run.
 #[derive(Default)]
 struct Table {
     entries: HashMap<String, Entry>,
-    order: VecDeque<String>,
 }
 
 /// The table, for this run.
@@ -110,7 +116,6 @@ fn remember(table: &mut Table, url: &str, headers: &ureq::http::HeaderMap) {
         };
         if seconds == 0 {
             table.entries.remove(&host);
-            table.order.retain(|seen| seen != &host);
             continue;
         }
         let expires = Instant::now() + Duration::from_secs(seconds).min(MAX_AGE);
@@ -119,20 +124,26 @@ fn remember(table: &mut Table, url: &str, headers: &ureq::http::HeaderMap) {
             entry.include_subdomains |= include_subdomains;
             continue;
         }
+        // A new host is remembered only while both caps have room. At the limit it is *this* host that is
+        // not learned, never one already protecting the user: a page can then only stop new hosts from
+        // being learned, which is no worse than the run before HSTS existed (4dc9413 review B1).
+        let site = crate::site::site_of(&format!("https://{host}"));
+        let held = table
+            .entries
+            .values()
+            .filter(|entry| entry.site == site)
+            .count();
+        if held >= MAX_HOSTS_PER_SITE || table.entries.len() >= MAX_HOSTS {
+            continue;
+        }
         table.entries.insert(
             host.clone(),
             Entry {
                 expires,
                 include_subdomains,
+                site,
             },
         );
-        table.order.push_back(host.clone());
-        while table.entries.len() > MAX_HOSTS {
-            let Some(oldest) = table.order.pop_front() else {
-                break;
-            };
-            table.entries.remove(&oldest);
-        }
     }
 }
 
@@ -156,7 +167,6 @@ fn upgrade_in(table: &mut Table, url: &str) -> Option<String> {
     }
     let now = Instant::now();
     table.entries.retain(|_, entry| entry.expires > now);
-    table.order.retain(|host| table.entries.contains_key(host));
     let live = table.entries.contains_key(&host)
         || (!is_numeric(&host)
             && parents(&host).any(|parent| {
@@ -350,35 +360,74 @@ mod tests {
     }
 
     #[test]
-    fn the_table_forgets_the_host_it_remembered_longest_ago() {
-        // 30150b4 review 5: the table had no cap, so a page that walked through hosts — or a mirror of
-        // many — grew it without bound for the whole run.
+    fn a_page_cannot_evict_the_protection_of_a_host_learned_before_it() {
+        // 4dc9413 review B1: the cap dropped the entry seen first, so a page that named 256 hosts of its
+        // own could take away the upgrade of the site the user visited earlier in the run — the
+        // downgrade HSTS exists to prevent, which main never does. New entries are refused instead now,
+        // and one site may hold only a handful.
         let mut table = Table::default();
-        for n in 0..MAX_HOSTS + 50 {
-            let url = format!("https://cap-{n}.example/page");
-            remember(&mut table, &url, &headers("max-age=3600"));
+        remember(
+            &mut table,
+            "https://bank.example/page",
+            &headers("max-age=3600"),
+        );
+        for n in 0..300 {
+            let url = format!("https://{n}.evil.test/img");
+            remember(&mut table, &url, &headers("max-age=1"));
+        }
+        assert_eq!(
+            upgrade_in(&mut table, "http://bank.example/x").as_deref(),
+            Some("https://bank.example/x"),
+            "a page took away the protection of a host learned earlier"
+        );
+        assert_eq!(
+            table
+                .entries
+                .values()
+                .filter(|entry| entry.site == "evil.test")
+                .count(),
+            MAX_HOSTS_PER_SITE,
+            "one site filled more than its share of the table"
+        );
+        // And a site with room is still learned.
+        remember(
+            &mut table,
+            "https://shop.example/page",
+            &headers("max-age=3600"),
+        );
+        assert!(upgrade_in(&mut table, "http://shop.example/x").is_some());
+    }
+
+    /// The table has a total too: at the cap a new host is not learned, and nothing already learned is
+    /// dropped for it.
+    #[test]
+    fn the_table_refuses_new_hosts_instead_of_forgetting_learned_ones() {
+        let mut table = Table::default();
+        remember(
+            &mut table,
+            "https://bank.example/page",
+            &headers("max-age=3600"),
+        );
+        for n in 0..MAX_HOSTS + 20 {
+            remember(
+                &mut table,
+                &format!("https://host-{n}.example/page"),
+                &headers("max-age=3600"),
+            );
         }
         assert_eq!(table.entries.len(), MAX_HOSTS, "the table outgrew its cap");
-        assert_eq!(
-            upgrade_in(&mut table, "http://cap-0.example/x"),
-            None,
-            "the oldest entry survived the cap"
+        assert!(
+            upgrade_in(&mut table, "http://bank.example/x").is_some(),
+            "the cap forgot a host that was learned first"
         );
         assert_eq!(
             upgrade_in(
                 &mut table,
-                &format!("http://cap-{}.example/x", MAX_HOSTS + 49)
-            )
-            .as_deref(),
-            Some(format!("https://cap-{}.example/x", MAX_HOSTS + 49).as_str())
+                &format!("http://host-{}.example/x", MAX_HOSTS + 19)
+            ),
+            None,
+            "a host past the cap was learned anyway"
         );
-        // A host that asks again refreshes its entry instead of adding a second one.
-        remember(
-            &mut table,
-            &format!("https://cap-{}.example/page", MAX_HOSTS + 49),
-            &headers("max-age=7200"),
-        );
-        assert_eq!(table.entries.len(), MAX_HOSTS, "a refresh grew the table");
     }
 
     #[test]
