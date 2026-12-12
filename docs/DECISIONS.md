@@ -715,3 +715,22 @@ Rebase: staging had edited the same `Action::NewTab` arm and the same import blo
 Both sides stand: staging's cap and its test imports/helpers, and the reopen arm, stack tests and `url::Url`
 import. No test was edited to pass. Number: D152 is taken by `hermes/portal-read-deadline`, so this is
 D153. Date: 2026-12-12.
+
+## D157: the text cap measures text layout will see, and an error page clips what it quotes
+
+Why: f0dc329 review items 1 and 2. The 2 MiB cap exists to bound the layout pass, but it summed every
+text node, so a page whose inline JSON state, CSS or template contents were large was refused although
+its rendered text was small. And `error_page_html` quoted the whole address into the refusal for an
+over-long URL, so that page was itself refused and the user saw "too much text" instead of the reason.
+
+How: `depth::measure` skips a text node whose parent is `script`, `style`, `template` or `noscript`;
+the walk stays iterative and every other text node still counts. `error_page_html` clips the shown
+address and the detail to 256 characters, with `…` when it truncated; escaping and the retry link are
+unchanged. Both new tests were RED first: the first built a page with 2.4 MiB of inert text and got the
+refusal, the second built an over-long-URL refusal and got a 3 MiB page.
+
+Ceiling: genuinely visible text over 2 MiB is still refused (the deliberate trade), and a text page
+still shares the page cap — the review's separate suggestion of a higher bound or truncation for
+`view.rs` is not taken here. The clip is on displayed text, not on the retry target.
+
+Review: 20261211T210550Z-staging-f0dc329-review.md items 1 and 2. Date: 2026-12-12.

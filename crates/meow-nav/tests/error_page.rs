@@ -253,3 +253,37 @@ fn a_relative_file_path_has_nothing_to_retry() {
     });
     assert!(links(&html).is_empty());
 }
+
+/// f0dc329 review item 2: the over-long-URL refusal is built with the whole URL in `<code>`. That page
+/// would itself be refused by the text cap, so the user would see the wrong reason. Clip the text, keep
+/// the reason and the beginning of the address.
+#[test]
+fn an_over_long_url_error_page_stays_under_the_text_cap() {
+    let huge = "a".repeat(3 << 20);
+    let html = error_page_html(&LoadError::Refused {
+        url: huge.clone(),
+        reason: "the URL is over 2097152 bytes".into(),
+    });
+    assert!(
+        html.len() < 8 << 10,
+        "the refusal page itself stays small: {} bytes",
+        html.len()
+    );
+    assert!(
+        html.contains("did not open this link"),
+        "the reason survives"
+    );
+    assert!(html.contains("over 2097152 bytes"), "the detail survives");
+    assert!(!html.contains(&huge), "the whole address is not repeated");
+
+    let html = error_page_html(&LoadError::Connect {
+        url: "http://x/".into(),
+        detail: huge.clone(),
+    });
+    assert!(
+        html.len() < 8 << 10,
+        "a long detail stays small too: {} bytes",
+        html.len()
+    );
+    assert!(!html.contains(&huge), "the whole detail is not repeated");
+}

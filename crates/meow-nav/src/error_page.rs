@@ -21,6 +21,20 @@ fn esc(s: &str) -> String {
     out
 }
 
+/// The error page is itself a page, under the shell's 2 MiB text cap. An over-long URL or detail would
+/// otherwise be clipped away by that cap and the user would see "too much text" instead of the reason
+/// (f0dc329 review 2). A few hundred characters are enough to recognise the address; say when we stop.
+const MAX_SHOWN_CHARS: usize = 256;
+
+fn clipped(s: &str) -> String {
+    let mut chars = s.chars();
+    let mut out: String = chars.by_ref().take(MAX_SHOWN_CHARS).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
 /// A short phrase for the status codes a user is likely to meet; empty for the rest.
 fn status_phrase(code: u16) -> &'static str {
     match code {
@@ -164,11 +178,13 @@ pub fn error_page_html(error: &LoadError) -> String {
             None,
         ),
     };
+    let shown = clipped(shown);
+    let detail = detail.map(clipped);
     let mut body = format!("<p>{}</p>", esc(&sentence));
     if !shown.is_empty() {
-        body.push_str(&format!("<p><code>{}</code></p>", esc(shown)));
+        body.push_str(&format!("<p><code>{}</code></p>", esc(&shown)));
     }
-    if let Some(detail) = detail {
+    if let Some(detail) = &detail {
         body.push_str(&format!("<p><small>Details: {}</small></p>", esc(detail)));
     }
     if let Some(hint) = hint {
