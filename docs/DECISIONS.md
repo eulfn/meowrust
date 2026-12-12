@@ -770,3 +770,24 @@ address without credentials is unchanged, and that a credential-looking query va
 `crates/meow-shell/tests/session.rs` loads a userinfo URL and a redirect to one, then checks
 `history.tsv`, `bookmarks.tsv`, the session file, a crash report and `Tabs::title()` for `pass@`.
 Date: 2026-12-12.
+
+## D156: the HSTS table shares its free half and sweeps expired hosts on insert
+
+Why: b5a5556 review 1 measured the new per-site share against the table's free half: one wildcard-certificate
+site can ask for HSTS on 2049 hosts while the table is under half full, so about 33 sites fill all 4096 slots
+and no host visited later in the run is learned — fail-open to pre-HSTS behaviour. Review 2 found that an
+expired entry is dropped only when that exact host is looked up in `upgrade_in`, so a `max-age=1` host nobody
+revisits keeps its slot for the whole run.
+
+How: `MAX_HOSTS_PER_SITE_EARLY = MAX_HOSTS / 4` bounds a site even while the table has room, leaving the
+existing 64-host share for pressure; neither cap forgets a host already learned. Before a new host is filed,
+`remember` runs the same `entries.retain(|_, e| e.expires > now)` sweep `upgrade_in` uses, but only once the
+table is at least half full, so a short header can no longer reserve a slot until the run ends. The per-host
+update path still refreshes in place and `max-age=0` still forgets that host.
+
+Tests first: `expired_entries_give_their_slots_back_to_new_hosts` ages a full table without sleeping and
+`one_site_cannot_take_the_free_half_of_the_table` fills one site to 2049; both failed on staging (13 passed,
+2 failed, `hsts::tests`), the first with “a host visited after the junk expired was not learned” and the
+second with “one site took 2049 hosts while the table had room”. Number: D155 is taken by
+`hermes/followups-b1f914c`, so this is D156. Date: 2026-12-12.
+
