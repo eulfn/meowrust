@@ -466,6 +466,9 @@ pub struct Js {
     /// does not run, whether the parser found it or the page adds it later. A policy that restricts
     /// nothing is the default, so a page without the header behaves as it always did.
     policy: meow_net::ScriptPolicy,
+    /// Whether this engine's inline `on…=` handlers may run (b1f914c review 1). The prelude's native
+    /// reads this cell, not a thread-local, so two live pages keep their own policies.
+    inline_handlers: Rc<Cell<bool>>,
 }
 
 /// The `<script>` elements the page made with `createElement` (M6). Only these run when inserted: a script
@@ -616,7 +619,7 @@ impl Js {
         let page_deadline = Rc::new(Cell::new(t0 + PAGE_BUDGET));
         let handles = Handles::default();
         let active = Active::set(&handles);
-        let (tree_changes, added) = ctx
+        let (tree_changes, added, inline_handlers) = ctx
             .with(|ctx| {
                 install(
                     &ctx,
@@ -648,13 +651,15 @@ impl Js {
             added,
             script_fetches: RefCell::default(),
             policy: meow_net::ScriptPolicy::default(),
+            inline_handlers,
         })
     }
 
     /// Give the engine the document's `Content-Security-Policy` (S13). Called once, right after the
-    /// engine is built and before any script runs.
+    /// engine is built and before any script runs. The inline-handler answer lives on this engine, so
+    /// building another page never changes it (b1f914c review 1).
     pub fn set_script_policy(&mut self, policy: meow_net::ScriptPolicy) {
-        INLINE_HANDLERS.with(|allowed| allowed.set(policy.allows_inline(None)));
+        self.inline_handlers.set(policy.allows_inline(None));
         self.policy = policy;
     }
 
@@ -1441,8 +1446,8 @@ pub fn unfid(handle: f64) -> NodeId {
 }
 
 /// What [`install`] hands back to [`Js::new`]: the counter that moves when a native changed the
-/// document (P2-8) and the queue of scripts the page added (M6).
-type Installed = (Rc<Cell<u64>>, Rc<RefCell<Added>>);
+/// document (P2-8), the queue of scripts the page added (M6), and this engine's inline-handler gate.
+type Installed = (Rc<Cell<u64>>, Rc<RefCell<Added>>, Rc<Cell<bool>>);
 
 fn install<'js>(
     ctx: &Ctx<'js>,
@@ -1890,8 +1895,11 @@ fn install<'js>(
     native!("userAgent", |_c, _d| Ok::<_, Error>(meow_net::USER_AGENT));
     // S13: the prelude asks before it compiles an `on…=` attribute, so a policy without
     // `'unsafe-inline'` leaves the handler unrun (6079b2b review 2).
+    // The prelude asks this instead of carrying a global, so each engine reads its own page's answer.
+    let inline_handlers: Rc<Cell<bool>> = Rc::new(Cell::new(true));
+    let allowed = inline_handlers.clone();
     native!("inlineHandlersAllowed", |_c, _d| Ok::<_, Error>(
-        INLINE_HANDLERS.with(Cell::get)
+        allowed.get()
     ));
     // F011 failure 5: `document.currentScript` is the `<script>` whose code is running; `start`
     // sets it around each eval, and it is empty for an inline handler or a timer, as a browser reports.
@@ -2212,7 +2220,7 @@ fn install<'js>(
     }
     let prelude: Function = ctx.eval(PRELUDE)?;
     prelude.call::<_, ()>((n, ctx.globals()))?;
-    Ok((tree_changes, added))
+    Ok((tree_changes, added, inline_handlers))
 }
 
 /// After `node` went into a parent: each waiting added script that is `node` or inside it gets its
@@ -2505,14 +2513,6 @@ thread_local! {
     /// The `<script>` whose code is running, for `document.currentScript` (D78); `None` in an inline
     /// handler or a timer, which is what a browser reports.
     static CURRENT_SCRIPT: Cell<Option<NodeId>> = const { Cell::new(None) };
-}
-
-thread_local! {
-    /// S13: whether an inline `on…=` handler may run for the page being built — `'unsafe-inline'` and
-    /// nothing else, because a handler cannot carry a nonce. Set with the page's policy ([`Js`]'s
-    /// `set_script_policy`) and read by the prelude at each dispatch: the attribute is inline script and
-    /// the classic place an injected one lands (6079b2b review 2).
-    static INLINE_HANDLERS: Cell<bool> = const { Cell::new(true) };
 }
 
 /// Takes the "a script asked for this navigation" mark: `true` once, for the navigation a page's
