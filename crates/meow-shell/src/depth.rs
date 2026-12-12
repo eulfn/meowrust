@@ -44,9 +44,10 @@
 
 use blitz_dom::{BaseDocument, NodeId};
 
-/// f0dc329 review 1: the text cap bounds what layout costs. Text under these elements is never laid
+/// f0dc329 review 1: the text cap bounds what layout costs. Text under these elements is not laid
 /// out — inline script or JSON state, CSS, template contents, the fallback copy — so counting it
-/// refuses a page whose rendered text is small.
+/// refuses a page whose rendered text is small. `page_config`'s own UA sheet `!important`s their
+/// `display: none`, so an author rule cannot make this exemption false (efc3ebc review 1).
 fn is_non_rendered_text(doc: &BaseDocument, id: NodeId) -> bool {
     let Some(parent) = doc.get_node(id).and_then(|node| node.parent) else {
         return false;

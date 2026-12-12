@@ -853,3 +853,23 @@ still shares the page cap — the review's separate suggestion of a higher bound
 `view.rs` is not taken here. The clip is on displayed text, not on the retry target.
 
 Review: 20261211T210550Z-staging-f0dc329-review.md items 1 and 2. Date: 2026-12-12.
+
+## D159: the text cap's inert-text exemption is enforced by a UA `!important` sheet
+
+Why: efc3ebc review 1. 9a394da stopped the J3 text cap counting text under script, style, template and
+noscript, on the grounds that layout never lays it out. That holds only while those elements are
+`display: none`, and blitz's UA rule for them is not `!important` (`default.css`: `script, …, title {
+display: none; }`), so an author rule `script{display:block}` beat it. A big `<script type=text/plain>`
+(under the body cap, no JS) was then laid out after the cap had skipped it — tens of MiB at about 5 s
+per MiB on the window thread, out of reach of the JS budget, where on the pre-9a394da tree the same page
+was refused at 2 MiB.
+
+How: every page document is built with a second UA sheet, `script, style, template, noscript { display:
+none !important; }` (`meow_shell::inert_text_ua_sheet`, added to `page_config`). A UA `!important`
+declaration outranks every author declaration in the cascade, so the exemption is true whatever the
+page asks; `measure`'s four-way skip is unchanged, and the usability half (large inline JSON or CSS
+does not refuse a page whose visible text is small) still holds.
+
+Verify: `crates/meow-shell/tests/deep_pages.rs` adds `an_author_rule_cannot_lay_out_text_the_cap_skips`.
+It was RED first — under `script,style,template,noscript{display:block}` the script's computed display
+was not `none`, and resolving the 2 MiB page took 10 s — and GREEN after. Date: 2026-12-12.

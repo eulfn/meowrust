@@ -1,7 +1,7 @@
 //! The document the window shows. Kept out of `main.rs` so a test can build it without a window.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 pub mod crash;
 pub mod depth;
@@ -18,7 +18,7 @@ pub mod session;
 pub mod settings;
 pub mod store;
 
-use blitz_dom::DocumentConfig;
+use blitz_dom::{DocumentConfig, UserAgentStylesheet};
 use blitz_html::HtmlDocument;
 use blitz_shell::{BlitzShellEvent, BlitzShellProxy};
 use blitz_traits::shell::ShellProvider;
@@ -50,6 +50,19 @@ pub fn build_document(
     build_page(html, target, shell).into_html()
 }
 
+/// efc3ebc review 1: the depth guard skips text under script/style/template/noscript because layout
+/// never lays it out, but blitz's UA `display: none` for them is not `!important`, so an author rule
+/// (`script{display:block}`) can force a big inert body to lay out while the guard skipped it. A UA
+/// `!important` rule wins the cascade, so the exemption holds whatever the page asks.
+fn inert_text_ua_sheet() -> UserAgentStylesheet {
+    static SHEET: LazyLock<UserAgentStylesheet> = LazyLock::new(|| {
+        UserAgentStylesheet::parse(
+            "script, style, template, noscript { display: none !important; }",
+        )
+    });
+    SHEET.clone()
+}
+
 /// The one document config every page of a window is built with: the same providers, base and shell.
 fn page_config(base: Option<&str>, shell: Option<Arc<dyn ShellProvider>>) -> DocumentConfig {
     DocumentConfig {
@@ -59,6 +72,8 @@ fn page_config(base: Option<&str>, shell: Option<Arc<dyn ShellProvider>>) -> Doc
         shell_provider: shell,
         // Without it `innerHTML = ...` parses nothing.
         html_parser_provider: Some(Arc::new(blitz_html::HtmlProvider)),
+        // The default sheet plus the one that makes the text cap's exemption true (efc3ebc review 1).
+        ua_stylesheets: vec![UserAgentStylesheet::default_sheet(), inert_text_ua_sheet()],
         ..DocumentConfig::default()
     }
 }
