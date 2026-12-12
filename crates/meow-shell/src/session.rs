@@ -282,8 +282,13 @@ fn lock(path: &Path) -> Result<Option<std::fs::File>, String> {
 /// rule covers a restore refused at the tab cap (5262006 after-promotion 3), which is why the caller
 /// passes the result of the open rather than `true`.
 pub fn landed(pending: &mut Vec<String>, url: &str, opened: bool) {
-    if opened {
-        pending.retain(|wanted| wanted != url);
+    if !opened {
+        return;
+    }
+    // One open tab claims one saved URL: a session with the same address twice (two tabs on one page) keeps
+    // its second copy for the second tab, so a restore never costs a tab (891f99e review 3).
+    if let Some(at) = pending.iter().position(|wanted| wanted == url) {
+        pending.remove(at);
     }
 }
 
