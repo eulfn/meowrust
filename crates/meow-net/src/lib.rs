@@ -416,14 +416,27 @@ fn transport_error(url: &str, err: ureq::Error) -> NetError {
 
 /// What [`load`] read: the bytes, the `charset` label of a response's `Content-Type` header, which
 /// outranks a `<meta>` declaration when decoding, the `Content-Type` itself, which says whether the
-/// body is a page, an image or text, and the `Content-Disposition` a top-level download decision
-/// needs (a file read from disk has neither header).
+/// body is a page, an image or text, the `Content-Disposition` a top-level download decision
+/// needs (a file read from disk has neither header), and the whole `Content-Security-Policy` a
+/// document's scripts are held to ([`ScriptPolicy`]; `None` when the response carried none).
 #[derive(Debug)]
 pub struct Loaded {
     pub bytes: Vec<u8>,
     pub charset: Option<String>,
     pub content_type: Option<String>,
     pub content_disposition: Option<String>,
+    pub csp: Option<String>,
+}
+
+impl Loaded {
+    /// The policy this document's scripts must satisfy, or `None` when the response carried no
+    /// `Content-Security-Policy` and so nothing restricts them.
+    pub fn script_policy(&self) -> Option<ScriptPolicy> {
+        self.csp
+            .as_deref()
+            .map(ScriptPolicy::parse)
+            .filter(|policy| policy.restricts())
+    }
 }
 
 /// Fetches `http://`/`https://` targets and reads anything else from disk.
@@ -436,6 +449,7 @@ pub fn load(target: &str) -> Result<Loaded, NetError> {
             charset: None,
             content_type: None,
             content_disposition: None,
+            csp: None,
         })
     }
 }
@@ -687,9 +701,285 @@ fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<Raw, NetE
             charset: hit.charset,
             content_type: hit.content_type,
             content_disposition: hit.content_disposition,
+            csp: hit.csp,
         },
         final_url: hit.final_url,
     })
+}
+
+/// What a document's `Content-Security-Policy` says about its scripts (S13). One header value holds
+/// one or more policies separated by commas, and every policy that mentions `script-src` (else
+/// `default-src`) must allow a script for it to run: that intersection is the spec's rule, and it is
+/// what stops a second, looser policy from opening what the first one closed.
+///
+/// Only the sources this build can judge take part: `'none'`, `'self'`, `'unsafe-inline'`,
+/// `'nonce-…'`, a scheme (`https:`, `data:`, `blob:`), a host (with an optional scheme and a `*.`
+/// subdomain wildcard) and `*`. A directive whose sources are all forms this build cannot judge — a
+/// relative path, a hash — is read as no restriction at all, so a page that pins its scripts in a
+/// way nobody here can check keeps the behaviour it had before policies existed instead of losing
+/// every script to a list that cannot match anything. The path prefix of a host source
+/// (`https://cdn.example.com/js/`) is not compared either, which can only allow more.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScriptPolicy {
+    /// One entry per policy in the header. Empty means "nothing restricts scripts here".
+    policies: Vec<Policy>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Policy {
+    /// `None` when this policy names neither `script-src` nor `default-src`, or names only sources
+    /// this build cannot judge: either way it says nothing about scripts.
+    sources: Option<Vec<Source>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Source {
+    /// `'none'`: matches nothing at all.
+    Nothing,
+    /// `'self'`: the document's own origin.
+    SameOrigin,
+    /// `'unsafe-inline'`: an inline `<script>` (or an inline handler) counts as allowed.
+    Inline,
+    /// `*`: any `http:`/`https:` URL (a `data:` or `blob:` script still needs its own source).
+    AnyHttp,
+    /// `'nonce-…'`: the base64 value a `<script nonce>` must equal exactly.
+    Nonce(String),
+    /// `https:` and the like: any URL with that scheme.
+    Scheme(String),
+    /// `example.com`, `https://example.com:8443`, `*.example.com`.
+    Host {
+        scheme: Option<String>,
+        host: String,
+        wildcard: bool,
+    },
+}
+
+impl ScriptPolicy {
+    /// The policy a header value holds. Empty (or whitespace-only) input gives a policy that
+    /// restricts nothing.
+    pub fn parse(header: &str) -> Self {
+        let policies = header
+            .split(',')
+            .map(Policy::parse)
+            .filter(|policy| policy.sources.is_some())
+            .collect();
+        Self { policies }
+    }
+
+    /// Whether any script is restricted at all: false for an empty header and for one whose every
+    /// directive uses sources this build does not recognise.
+    pub fn restricts(&self) -> bool {
+        !self.policies.is_empty()
+    }
+
+    /// Whether an inline `<script>` runs under every policy. `nonce` is the element's `nonce`
+    /// attribute, when it has one.
+    pub fn allows_inline(&self, nonce: Option<&str>) -> bool {
+        self.policies
+            .iter()
+            .all(|policy| policy.allows_inline(nonce))
+    }
+
+    /// Whether a script at `url` may be fetched and run by the document at `document`, under every
+    /// policy. Both are URLs as strings: this crate reads them with the same `ureq::http::Uri` the
+    /// request path does, so a policy compares what the request will.
+    pub fn allows_external(&self, document: &str, url: &str) -> bool {
+        self.policies
+            .iter()
+            .all(|policy| policy.allows_external(document, url))
+    }
+}
+
+impl Policy {
+    fn parse(text: &str) -> Self {
+        let mut list: Option<Vec<&str>> = None;
+        let mut fallback: Option<Vec<&str>> = None;
+        for directive in text.split(';') {
+            let mut parts = directive.split_whitespace();
+            let Some(name) = parts.next() else {
+                continue;
+            };
+            let rest: Vec<&str> = parts.collect();
+            match name.to_ascii_lowercase().as_str() {
+                // `script-src` wins over `default-src`, and an empty one is a directive with no
+                // source at all: nothing matches, rather than "not mentioned".
+                "script-src" => list = Some(rest),
+                "default-src" => fallback = Some(rest),
+                _ => {}
+            }
+        }
+        let Some(raw) = list.or(fallback) else {
+            return Self { sources: None };
+        };
+        if raw.is_empty() {
+            return Self {
+                sources: Some(Vec::new()),
+            };
+        }
+        let recognised: Vec<Source> = raw
+            .iter()
+            .filter_map(|token| Source::parse(token))
+            .collect();
+        // Nothing in the list this build can judge: read it as no restriction, so an unjudgeable
+        // policy is not a page that loses every script.
+        Self {
+            sources: (!recognised.is_empty()).then_some(recognised),
+        }
+    }
+
+    fn allows_inline(&self, nonce: Option<&str>) -> bool {
+        let Some(sources) = &self.sources else {
+            return true;
+        };
+        let inline = sources.contains(&Source::Inline);
+        let nonce_ok = nonce.is_some_and(|nonce| {
+            sources
+                .iter()
+                .any(|source| matches!(source, Source::Nonce(listed) if listed == nonce))
+        });
+        inline || nonce_ok
+    }
+
+    fn allows_external(&self, document: &str, url: &str) -> bool {
+        let Some(sources) = &self.sources else {
+            return true;
+        };
+        let document = Parts::of(document);
+        let url = Parts::of(url);
+        sources.iter().any(|source| source.matches(&document, &url))
+    }
+}
+
+impl Source {
+    fn parse(token: &str) -> Option<Self> {
+        let token = token.trim();
+        match token.to_ascii_lowercase().as_str() {
+            "'none'" => return Some(Self::Nothing),
+            "'self'" => return Some(Self::SameOrigin),
+            "'unsafe-inline'" => return Some(Self::Inline),
+            "*" => return Some(Self::AnyHttp),
+            _ => {}
+        }
+        if let Some(nonce) = token
+            .to_ascii_lowercase()
+            .strip_prefix("'nonce-")
+            .and_then(|rest| rest.strip_suffix('\''))
+        {
+            return Some(Self::Nonce(nonce.to_owned()));
+        }
+        // A scheme source: `https:`, `data:`, `blob:`, `ws:`.
+        if let Some(scheme) = token.to_ascii_lowercase().strip_suffix(':') {
+            return (!scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphabetic()))
+                .then(|| Self::Scheme(scheme.to_owned()));
+        }
+        let (scheme, authority) = match token.split_once("://") {
+            Some((scheme, rest)) => (Some(scheme.to_ascii_lowercase()), rest),
+            None => (None, token),
+        };
+        let host = authority
+            .split(['/', ':'])
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let wildcard = authority.starts_with("*.");
+        let host = host.trim_start_matches("*.");
+        // A wildcard is judged on its own: `*.example` names a parent the dot after the `*` already
+        // separated, so it does not need a second dot to be a host (and matches `example` itself, which
+        // can only allow more than the spec's subdomain rule).
+        if host.is_empty() || !(wildcard || host.contains('.') || host == "localhost") {
+            return None;
+        }
+        Some(Self::Host {
+            scheme,
+            host: host.to_owned(),
+            wildcard,
+        })
+    }
+
+    fn matches(&self, document: &Parts, url: &Parts) -> bool {
+        match self {
+            // A nonce and `'unsafe-inline'` are about inline scripts, not URLs.
+            Self::Nothing | Self::Inline | Self::Nonce(_) => false,
+            Self::AnyHttp => matches!(url.scheme.as_deref(), Some("http" | "https")),
+            Self::Scheme(scheme) => url.scheme.as_deref() == Some(scheme.as_str()),
+            Self::SameOrigin => same_origin(document, url),
+            Self::Host {
+                scheme,
+                host,
+                wildcard,
+            } => {
+                let Some(url_host) = url.host.as_deref() else {
+                    return false;
+                };
+                let host_ok = if *wildcard {
+                    url_host == host || url_host.ends_with(&format!(".{host}"))
+                } else {
+                    url_host == host
+                };
+                // A source with no scheme matches the document's own scheme; `https:` matches too,
+                // which is the upgrade the spec allows. With a scheme, both must agree.
+                let scheme_ok = match scheme {
+                    Some(scheme) => url.scheme.as_deref() == Some(scheme.as_str()),
+                    None => url.scheme == document.scheme || url.scheme.as_deref() == Some("https"),
+                };
+                host_ok && scheme_ok
+            }
+        }
+    }
+}
+
+/// The parts of a URL a policy compares: its scheme, host and port. Read with `ureq::http::Uri`,
+/// which is how this crate reads a URL everywhere else.
+#[derive(Default)]
+struct Parts {
+    scheme: Option<String>,
+    host: Option<String>,
+    port: Option<u16>,
+}
+
+impl Parts {
+    fn of(url: &str) -> Self {
+        if let Ok(uri) = ureq::http::Uri::try_from(url) {
+            return Self {
+                scheme: uri.scheme_str().map(str::to_owned),
+                host: uri
+                    .host()
+                    .map(|host| host.trim_matches(['[', ']']).to_ascii_lowercase())
+                    .filter(|host| !host.is_empty()),
+                port: uri.port_u16(),
+            };
+        }
+        // A `data:` or `blob:` URL is not an `http::Uri`; the URL parser names its scheme (and its host,
+        // when it has one), so a policy's `data:` source can match it.
+        let Ok(parsed) = blitz_traits::net::Url::parse(url) else {
+            return Self::default();
+        };
+        Self {
+            scheme: Some(parsed.scheme().to_owned()),
+            host: parsed.host_str().map(str::to_ascii_lowercase),
+            port: parsed.port(),
+        }
+    }
+
+    fn effective_port(&self) -> Option<u16> {
+        self.port.or(match self.scheme.as_deref() {
+            Some("https") => Some(443),
+            Some("http") => Some(80),
+            _ => None,
+        })
+    }
+}
+
+/// Whether two URLs share an origin: scheme, host and effective port. A `file:` page's origin is
+/// opaque on the web, so `'self'` never matches one — as a browser has it.
+fn same_origin(a: &Parts, b: &Parts) -> bool {
+    if a.scheme.as_deref() != b.scheme.as_deref() || a.scheme.is_none() {
+        return false;
+    }
+    if a.scheme.as_deref() == Some("file") {
+        return false;
+    }
+    a.host == b.host && a.effective_port() == b.effective_port()
 }
 
 /// Whether `domain` is a public suffix: a name shared by unrelated sites, which no single site
@@ -1073,6 +1363,18 @@ fn send_once(
     };
     let (content_type, content_disposition) =
         (header("content-type"), header("content-disposition"));
+    // Every `Content-Security-Policy` value, in the order the response gave them: a value may hold
+    // several policies, and each applies (the shell holds the document to all of them).
+    let csp = {
+        let joined = resp
+            .headers()
+            .get_all("content-security-policy")
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect::<Vec<_>>()
+            .join(", ");
+        (!joined.trim().is_empty()).then_some(joined)
+    };
     let mut body = resp.into_body();
     // ureq keeps any quotes around the label (`charset="utf-8"`); encoding_rs would reject them.
     let charset = body
@@ -1105,6 +1407,7 @@ fn send_once(
                     final_url: final_url.clone(),
                     content_type: content_type.clone(),
                     content_disposition: content_disposition.clone(),
+                    csp: csp.clone(),
                 };
                 cache::store(key.clone(), hit, meta);
             }
@@ -1123,6 +1426,7 @@ fn send_once(
             charset,
             content_type,
             content_disposition,
+            csp,
         },
         final_url,
     })

@@ -1,0 +1,198 @@
+//! S13: a response's `Content-Security-Policy` decides which of the document's scripts run. Window-free:
+//! each page is fetched from a loopback server that sends the header, then built the way the shell builds
+//! it, so the policy travels the path it travels in the browser — header → `Loaded` → `Fetched`/`Page` →
+//! `build_page_with_policy` — rather than being handed to the engine directly.
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use blitz_traits::time::Timestamp;
+use meow_shell::page::PageDoc;
+
+type Log = Arc<Mutex<Vec<String>>>;
+
+/// A loopback server: every `*.js` path answers with `script`, everything else with `body`, both under
+/// `headers`. It records the paths it was asked for, so a `<script src>` the policy refused is a request
+/// that never happened rather than an error the page could hide.
+fn serve(headers: &'static str, body: String, script: String) -> (String, Log) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    let log: Log = Arc::default();
+    let record = log.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut buf = [0u8; 2048];
+            let read = stream.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..read]).into_owned();
+            let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+            record.lock().unwrap().push(path.clone());
+            let (content_type, reply) = if path.ends_with(".js") {
+                ("text/javascript", script.as_str())
+            } else {
+                ("text/html", body.as_str())
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n{headers}\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+            stream.write_all(response.as_bytes()).ok();
+        }
+    });
+    (base, log)
+}
+
+/// The document `url` serves, built the way the shell builds it: the response's policy goes to the
+/// engine with the page.
+fn page(url: &str) -> PageDoc {
+    let fetched = meow_shell::nav::fetch_page(url).expect("the page loads");
+    let mut doc = meow_shell::build_page_with_policy(
+        &fetched.html,
+        &fetched.final_url,
+        None,
+        fetched.script_policy.as_ref(),
+    );
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(Timestamp::ZERO);
+    doc
+}
+
+fn text(doc: &PageDoc, id: &str) -> String {
+    let node = doc.get_element_by_id(id).expect("the log element");
+    doc.get_node(node).expect("node").text_content()
+}
+
+fn asked(log: &Log, path: &str) -> bool {
+    log.lock().unwrap().iter().any(|seen| seen == path)
+}
+
+const INLINE: &str = "<script>document.getElementById('log').textContent += 'inline;';</script>";
+
+#[test]
+fn an_inline_script_does_not_run_under_script_src_none() {
+    let (base, _log) = serve(
+        "Content-Security-Policy: script-src 'none'\r\n",
+        format!("<p id=log></p>{INLINE}"),
+        String::new(),
+    );
+    let doc = page(&format!("{base}/page"));
+    assert_eq!(
+        text(&doc, "log"),
+        "",
+        "an inline script ran under script-src 'none'"
+    );
+}
+
+#[test]
+fn self_lets_the_same_hosts_script_run() {
+    let (base, log) = serve(
+        "Content-Security-Policy: script-src 'self'\r\n",
+        "<p id=log></p><script src=\"/s.js\"></script>".to_owned(),
+        "document.getElementById('log').textContent += 'self;';".to_owned(),
+    );
+    let doc = page(&format!("{base}/page"));
+    assert_eq!(text(&doc, "log"), "self;", "a same-host script was refused");
+    assert!(
+        asked(&log, "/s.js"),
+        "the same-host script was never fetched"
+    );
+}
+
+#[test]
+fn a_foreign_hosts_script_is_never_fetched() {
+    let (foreign, foreign_log) = serve(
+        "",
+        "<p>x</p>".to_owned(),
+        "document.getElementById('log').textContent += 'foreign;';".to_owned(),
+    );
+    let (base, _log) = serve(
+        "Content-Security-Policy: script-src 'self'\r\n",
+        format!("<p id=log></p><script src=\"{foreign}/f.js\"></script>"),
+        String::new(),
+    );
+    let doc = page(&format!("{base}/page"));
+    assert_eq!(
+        text(&doc, "log"),
+        "",
+        "a script from another origin ran under script-src 'self'"
+    );
+    assert!(
+        !asked(&foreign_log, "/f.js"),
+        "the refused script was fetched anyway"
+    );
+}
+
+#[test]
+fn script_src_none_blocks_the_inline_and_the_external_script_alike() {
+    let (base, log) = serve(
+        "Content-Security-Policy: script-src 'none'\r\n",
+        format!("<p id=log></p>{INLINE}<script src=\"/s.js\"></script>"),
+        "document.getElementById('log').textContent += 'self;';".to_owned(),
+    );
+    let doc = page(&format!("{base}/page"));
+    assert_eq!(text(&doc, "log"), "", "a script ran under 'none'");
+    assert!(!asked(&log, "/s.js"), "the blocked src was fetched anyway");
+}
+
+#[test]
+fn an_unsafe_inline_page_is_unchanged() {
+    let (base, _log) = serve(
+        "Content-Security-Policy: script-src 'unsafe-inline'\r\n",
+        format!("<p id=log></p>{INLINE}"),
+        String::new(),
+    );
+    let doc = page(&format!("{base}/page"));
+    assert_eq!(
+        text(&doc, "log"),
+        "inline;",
+        "a policy with 'unsafe-inline' took the page's own script away"
+    );
+}
+
+/// A script the page adds with `createElement` is held to the same rule as one the parser found: under
+/// `'self' 'nonce-abc'` the creator runs (its nonce is the one the policy names), the inline script it
+/// appends does not, and the same-host one it appends does.
+#[test]
+fn a_script_the_page_adds_is_held_to_the_same_rule() {
+    let (base, log) = serve(
+        "Content-Security-Policy: script-src 'self' 'nonce-abc'\r\n",
+        "<p id=log></p><script nonce=abc>\
+         function log(x) { document.getElementById('log').textContent += x; }\
+         var inline = document.createElement('script');\
+         inline.textContent = \"log('added-inline;')\";\
+         document.body.appendChild(inline);\
+         var same = document.createElement('script');\
+         same.src = '/s.js';\
+         document.body.appendChild(same);\
+         log('creator;');</script>"
+            .to_owned(),
+        "log('same-host;');".to_owned(),
+    );
+    let mut doc = page(&format!("{base}/page"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !text(&doc, "log").contains("same-host;") && Instant::now() < deadline {
+        doc.tick(Instant::now());
+        thread::sleep(Duration::from_millis(5));
+    }
+    let seen = text(&doc, "log");
+    assert!(
+        seen.contains("creator;"),
+        "the nonce-protected creator did not run: {seen}"
+    );
+    assert!(
+        !seen.contains("added-inline;"),
+        "an inline script the page added ran under 'self': {seen}"
+    );
+    assert!(
+        seen.contains("same-host;"),
+        "a same-host script the page added was refused: {seen}"
+    );
+    assert!(
+        asked(&log, "/s.js"),
+        "the same-host added script was never fetched"
+    );
+}

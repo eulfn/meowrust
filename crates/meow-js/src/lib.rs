@@ -457,6 +457,10 @@ pub struct Js {
     added: Rc<RefCell<Added>>,
     /// Added scripts whose `src` is being fetched; [`Js::poll_fetches`] runs each when it arrives.
     script_fetches: RefCell<Vec<AddedFetch>>,
+    /// The document's `Content-Security-Policy` (S13), as `meow-net` read it: a script this refuses
+    /// does not run, whether the parser found it or the page adds it later. A policy that restricts
+    /// nothing is the default, so a page without the header behaves as it always did.
+    policy: meow_net::ScriptPolicy,
 }
 
 /// The `<script>` elements the page made with `createElement` (M6). Only these run when inserted: a script
@@ -638,7 +642,14 @@ impl Js {
             handles,
             added,
             script_fetches: RefCell::default(),
+            policy: meow_net::ScriptPolicy::default(),
         })
+    }
+
+    /// Give the engine the document's `Content-Security-Policy` (S13). Called once, right after the
+    /// engine is built and before any script runs.
+    pub fn set_script_policy(&mut self, policy: meow_net::ScriptPolicy) {
+        self.policy = policy;
     }
 
     /// A count that moves whenever a native that may have changed the document ran (P2-8), so the shell
@@ -974,6 +985,34 @@ impl Js {
             let why = format!("too many scripts added (over {MAX_ADDED_SCRIPTS})");
             self.run_added_script(id, &label, Err(why), external);
             return;
+        }
+        // S13: a script the page's policy refuses never runs — one the page adds is held to exactly
+        // what the parsed ones were. A refused inline one is dropped silently (a browser fires nothing
+        // for it); a refused external one is a failed load, so it gets the `error` event that carries.
+        let nonce = self
+            .shared
+            .borrow()
+            .get_node(id)
+            .and_then(|node| node.attr(LocalName::from("nonce")).map(str::to_owned));
+        match &source {
+            ScriptSource::Inline(_) if !self.policy.allows_inline(nonce.as_deref()) => return,
+            ScriptSource::External { src, .. } => {
+                let refused = match (
+                    base.as_ref(),
+                    base.as_ref().and_then(|base| base.join(src).ok()),
+                ) {
+                    (Some(base), Some(url)) => {
+                        !self.policy.allows_external(base.as_str(), url.as_str())
+                    }
+                    _ => false,
+                };
+                if refused {
+                    let why = "refused by the page's Content-Security-Policy".to_owned();
+                    self.run_added_script(id, &label, Err(why), true);
+                    return;
+                }
+            }
+            ScriptSource::Inline(_) => {}
         }
         match source {
             ScriptSource::Inline(text) if !text.trim().is_empty() => {
@@ -2236,16 +2275,28 @@ fn classic_source(node: &blitz_dom::Node) -> Option<ScriptSource> {
     })
 }
 
-fn collect(doc: &BaseDocument, base: Option<&str>) -> Vec<Script> {
+fn collect(
+    doc: &BaseDocument,
+    base: Option<&str>,
+    policy: Option<&meow_net::ScriptPolicy>,
+) -> Vec<Script> {
     let Ok(ids) = doc.query_selector_all("script") else {
         return vec![];
     };
     let base = base.and_then(|b| url::Url::parse(b).ok());
     let mut planned: Vec<(NodeId, String, ScriptSource)> = vec![];
     for (i, id) in ids.into_iter().enumerate() {
-        let Some(source) = doc.get_node(id).and_then(classic_source) else {
+        let Some(node) = doc.get_node(id) else {
             continue;
         };
+        let Some(source) = classic_source(node) else {
+            continue;
+        };
+        // S13: a `<script>` the document's `Content-Security-Policy` refuses is not fetched and not
+        // run at all, and the page keeps going around it.
+        if !policy.is_none_or(|policy| allowed_by_policy(node, &source, base.as_ref(), policy)) {
+            continue;
+        }
         let label = match &source {
             ScriptSource::Inline(_) => format!("inline #{}", i + 1),
             ScriptSource::External { src, .. } => src.clone(),
@@ -2315,6 +2366,27 @@ fn collect(doc: &BaseDocument, base: Option<&str>) -> Vec<Script> {
             },
         })
         .collect()
+}
+
+/// Whether a `<script>` may run under `policy` (S13): an inline one needs `'unsafe-inline'` or its own
+/// `nonce`, an external one needs a source that matches the URL its `src` resolves to. A `src` that
+/// does not resolve at all is left to the loader's own error, which is what reported it before there
+/// was a policy to ask.
+fn allowed_by_policy(
+    node: &blitz_dom::Node,
+    source: &ScriptSource,
+    base: Option<&url::Url>,
+    policy: &meow_net::ScriptPolicy,
+) -> bool {
+    match source {
+        ScriptSource::Inline(_) => policy.allows_inline(node.attr(LocalName::from("nonce"))),
+        ScriptSource::External { src, .. } => {
+            match (base, base.and_then(|base| base.join(src).ok())) {
+                (Some(base), Some(url)) => policy.allows_external(base.as_str(), url.as_str()),
+                _ => true,
+            }
+        }
+    }
 }
 
 /// A script's text through meow-net (same body cap). A local file is only readable from a local page.
@@ -2416,7 +2488,18 @@ pub fn take_script_navigation() -> bool {
 /// `meow-js: <file/inline #n>:<line>: <message>` each); the page still shows. The engine is returned so
 /// the caller can keep feeding it events and timers (`None`: the page has no script and no inline handler).
 pub fn start(doc: &mut BaseDocument, base: Option<&str>) -> (Option<Js>, Vec<String>) {
-    let scripts = collect(doc, base);
+    start_with_policy(doc, base, None)
+}
+
+/// [`start`] with the document's `Content-Security-Policy` (S13). A `<script>` the policy refuses is
+/// not fetched and not run, and neither is one the page adds later; every script the policy allows
+/// behaves exactly as it did before there was one.
+pub fn start_with_policy(
+    doc: &mut BaseDocument,
+    base: Option<&str>,
+    policy: Option<&meow_net::ScriptPolicy>,
+) -> (Option<Js>, Vec<String>) {
+    let scripts = collect(doc, base, policy);
     if scripts.is_empty() && !has_inline_handlers(doc) {
         return (None, vec![]);
     }
@@ -2431,6 +2514,10 @@ pub fn start(doc: &mut BaseDocument, base: Option<&str>) -> (Option<Js>, Vec<Str
             None
         }
         Ok(js) => {
+            let mut js = js;
+            // S13: the engine keeps the document's policy, so a script the page adds later gets the
+            // same answer the parsed ones got.
+            js.set_script_policy(policy.cloned().unwrap_or_default());
             js.enter(doc, |_| {
                 for s in scripts {
                     CURRENT_SCRIPT.with(|c| c.set(Some(s.id)));

@@ -33,7 +33,7 @@ use meow_shell::scheme;
 use meow_shell::screenshot;
 use meow_shell::session::Session;
 use meow_shell::store::{BOOKMARKS_URL, HELP_URL, HISTORY_URL, START_URL, Store};
-use meow_shell::{EarlyRedraw, build_document, build_page, page_label, page_refresh};
+use meow_shell::{EarlyRedraw, build_document, build_page_with_policy, page_label, page_refresh};
 use url::Url;
 use winit::application::ApplicationHandler;
 use winit::data_transfer::TypeHint;
@@ -158,10 +158,10 @@ fn run() -> ExitCode {
     // F6: a launch with a target restores them too, behind the target's tab, so saving never replaces
     // the saved session with one tab.
     let restore = if owner { session.load() } else { Vec::new() };
-    let (target, text) = match target {
-        None => (START_URL.to_owned(), store.start_page()),
+    let (target, text, policy) = match target {
+        None => (START_URL.to_owned(), store.start_page(), None),
         Some(target) => {
-            let (html, final_url) = match fetch_page(&target) {
+            let (html, final_url, script_policy) = match fetch_page(&target) {
                 Err(error) => {
                     eprintln!("meow-shell: {error}");
                     return ExitCode::from(1);
@@ -178,17 +178,18 @@ fn run() -> ExitCode {
                         (
                             status_title(&fetched.html, fetched.status),
                             fetched.final_url,
+                            fetched.script_policy,
                         )
                     } else {
                         eprintln!("meow-shell: HTTP status {} for {target}", fetched.status);
                         return ExitCode::from(1);
                     }
                 }
-                Ok(fetched) => (fetched.html, fetched.final_url),
+                Ok(fetched) => (fetched.html, fetched.final_url, fetched.script_policy),
             };
             // F3: the page's base URL, script origin and history entry are where the body came from, not
             // the address that was asked for: an open redirect must not lend its origin to the target.
-            (final_url, html)
+            (final_url, html, script_policy)
         }
     };
 
@@ -252,7 +253,7 @@ fn run() -> ExitCode {
     // `localStorage` while it is parsed, and with no absolute data home storage is a no-op rather than
     // a write under the working directory.
     meow_shell::store::use_profile_storage();
-    let mut doc = build_page(&text, &target, Some(early.clone()));
+    let mut doc = build_page_with_policy(&text, &target, Some(early.clone()), policy.as_ref());
     early.bind(doc.id());
     let links = LinkNav::new({
         let proxy = proxy.clone();
@@ -520,6 +521,7 @@ fn help_page_for_window() -> Page {
         failed: false,
         downloaded: false,
         certificate: None,
+        script_policy: None,
     }
 }
 
@@ -646,7 +648,12 @@ impl Shell {
 
     fn make_doc(&self, page: &Page) -> PageDoc {
         let early = EarlyRedraw::new(self.proxy.clone());
-        let mut doc = build_page(&page.html, &page.target, Some(early.clone()));
+        let mut doc = build_page_with_policy(
+            &page.html,
+            &page.target,
+            Some(early.clone()),
+            page.script_policy.as_ref(),
+        );
         doc.set_navigation_provider(Arc::new(self.links.clone()));
         doc.set_certificate_page(page.certificate.clone());
         early.bind(doc.id());
@@ -847,9 +854,9 @@ impl Shell {
         let Ok((url, page)) = restoring.rx.try_recv() else {
             return;
         };
-        let (html, final_url) = match page {
+        let (html, final_url, script_policy) = match page {
             Ok(fetched) if fetched.page || !(400..=599).contains(&fetched.status) => {
-                (fetched.html, fetched.final_url)
+                (fetched.html, fetched.final_url, fetched.script_policy)
             }
             // F011/3: a 4xx/5xx body is only shown when it is a page. Anything else did not load, and
             // a saved tab that no longer loads is kept for the next launch rather than dropped.
@@ -867,6 +874,7 @@ impl Shell {
             failed: false,
             downloaded: false,
             certificate: None,
+            script_policy,
         };
         // The start page has no history entry yet, so the first saved page takes its place; every later
         // one is a tab of its own, and that tab's history starts at the URL it shows.
@@ -1094,6 +1102,7 @@ impl Shell {
                     failed: false,
                     downloaded: false,
                     certificate: None,
+                    script_policy: None,
                 };
                 let doc = self.make_doc(&start);
                 let i = self.tabs.open(nav, Box::new(doc), "New tab".into());
@@ -1253,6 +1262,7 @@ impl Shell {
                     failed: false,
                     downloaded: false,
                     certificate: None,
+                    script_policy: None,
                 }))
             }
             Action::ShowHelp => Some(Next::Page(help_page_for_window())),

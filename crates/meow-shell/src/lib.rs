@@ -69,6 +69,18 @@ pub fn build_page(
     target: &str,
     shell: Option<Arc<dyn ShellProvider>>,
 ) -> page::PageDoc {
+    build_page_with_policy(html, target, shell, None)
+}
+
+/// [`build_page`] with the document's `Content-Security-Policy` (S13): every script this build would run
+/// is held to it, and so is any script the page adds later. `None` is a page whose response carried no
+/// header, which behaves exactly as it did before there was a policy to ask.
+pub fn build_page_with_policy(
+    html: &str,
+    target: &str,
+    shell: Option<Arc<dyn ShellProvider>>,
+    policy: Option<&meow_net::ScriptPolicy>,
+) -> page::PageDoc {
     let base = base_url(target);
     // The document config is built twice on the refusal path (the page, then the refusal page), so it is
     // made in one place: the same providers, the same base, the same shell.
@@ -102,7 +114,7 @@ pub fn build_page(
     }
     // M6/D25: the one place JavaScript runs: after parse, before the first paint, fresh per document
     // (every navigation and tab builds its document here). Errors are logged by meow-js, the page shows.
-    let (js, _errors) = meow_js::start(&mut doc, base.as_deref());
+    let (js, _errors) = meow_js::start_with_policy(&mut doc, base.as_deref(), policy);
     // S11/B2: a load-time script that asks to navigate reaches this document before the window has
     // installed its `LinkNav`, so that navigation goes nowhere. Its "the page asked for this" mark
     // must not outlive the scripts, or the next navigation — the user's, once the provider is in —
