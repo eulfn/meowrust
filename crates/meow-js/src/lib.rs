@@ -31,10 +31,11 @@ pub const PAGE_BUDGET: Duration = Duration::from_secs(5);
 pub const PAGE_REFILL: f64 = 0.25;
 /// A hidden tab earns nothing at all: no idle top-up (D129/FR4). A busy-looping background tab otherwise
 /// burns about 2.5% of a core for as long as it stays hidden, because the refill lets it spin again as soon
-/// as its budget runs out. Everything that actually wakes a page still runs while it is hidden — a landed
-/// script, a timer that was already due, a message — and the tab earns the visible rate again the moment it
-/// is shown; a `setInterval` in a hidden tab therefore stops until the tab is shown. The visible rate and
-/// the 2 s script / 5 s page budgets are unchanged.
+/// as its budget runs out. Hidden is not frozen, but nothing is added: whatever is delivered to the page —
+/// a `fetch()` settling, an event — runs only while its page budget has time left, and a timer only while
+/// the tab is still the active one (only the active tab is ticked). Once the 5 s page budget is spent
+/// nothing in it runs until it is shown, and showing it earns the visible rate again from that moment. The
+/// visible rate and the 2 s script / 5 s page budgets are unchanged.
 pub const PAGE_REFILL_HIDDEN: f64 = 0.0;
 
 /// Largest string one `setHtml`/`setText`/`setAttr`/`setStyle` call may hand to Blitz (J2). A bigger

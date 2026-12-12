@@ -136,9 +136,10 @@
   field (nearest `<form>` ancestor; the `form=` attribute and implicit-submission blocking are ignored). Timers: a
   repeating timer is clamped to >= 4 ms and runs once per tick; a tick runs at most 100 callbacks; `requestAnimationFrame`
   is a 16 ms timer, not vsync. Only the active tab's timers run (a background tab's pause), and a hidden tab
-  earns no idle refill of its JS budget at all (FR4/D129), so nothing in it runs on a timer until the tab is
-  shown again — a `setInterval` stops, while a landed script, an overdue timer or a message still runs and the
-  tab earns the visible rate from the moment it is shown. `location.href = x`
+  earns no idle refill of its JS budget at all (FR4/D129): whatever is still delivered to it — a settling
+  `fetch()`, an event — runs only while its page budget has time left, and once the 5 s is spent nothing in
+  it runs until the tab is shown, when it earns the visible rate again; a `setInterval` in a hidden tab
+  therefore stops. `location.href = x`
   navigates through the same queue as a link, but not before the first paint (the provider is installed after
   `build_page`); `location.replace`, `location.reload` and `document.location` navigate through the same queue (D109,
   `crates/meow-shell/tests/js_events.rs`); `history` keeps this document's

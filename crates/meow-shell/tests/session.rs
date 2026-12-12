@@ -509,6 +509,43 @@ fn a_restored_tab_refused_at_the_cap_keeps_its_url_for_the_next_save() {
     assert!(fresh.restore_urls().ends_with(&[one, two]));
 }
 
+/// 891f99e review 3: `landed` removed every copy of the URL from the queue, so a session saved with the
+/// same address twice (two tabs on one page) lost its second tab the moment the first one opened, and the
+/// next save wrote a session without it — the tab was gone after the restart. One open tab claims one
+/// saved URL.
+#[test]
+fn a_session_with_the_same_url_twice_keeps_its_second_tab_when_the_first_opens() {
+    let dir = home("restore-dup");
+    let session = Session::for_data_home(&dir);
+    let url = "https://same.example/".to_owned();
+    let other = "https://other.example/".to_owned();
+    session.save(&[url.clone(), other.clone(), url.clone()]);
+    let mut pending = session.load();
+    assert_eq!(pending, vec![url.clone(), other.clone(), url.clone()]);
+
+    let mut tabs: Tabs<()> = Tabs::new(tab_nav(), "start".into());
+    let opened = open_restored(&mut tabs, &url);
+    assert!(opened);
+    landed(&mut pending, &url, opened);
+    assert_eq!(
+        pending,
+        vec![other.clone(), url.clone()],
+        "one open tab took both copies of its address out of the queue"
+    );
+
+    // The next save still lists two tabs for that address, so a restart restores both.
+    let mut urls = tabs.restore_urls();
+    urls.extend(pending.clone());
+    session.save(&urls);
+    let saved = session.load();
+    assert_eq!(
+        saved.iter().filter(|saved| **saved == url).count(),
+        2,
+        "{saved:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// S1's rule for every writer of profile data (5778ae3 follow-up): with no absolute `HOME` and no
 /// absolute `XDG_DATA_HOME`/`XDG_STATE_HOME` there is no crash directory, no screenshot directory and
 /// no storage directory, so a panic report, a screenshot path and a `localStorage` write all leave the
