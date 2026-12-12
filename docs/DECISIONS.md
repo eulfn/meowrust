@@ -853,3 +853,36 @@ still shares the page cap — the review's separate suggestion of a higher bound
 `view.rs` is not taken here. The clip is on displayed text, not on the retry target.
 
 Review: 20261211T210550Z-staging-f0dc329-review.md items 1 and 2. Date: 2026-12-12.
+
+## D159: a refused or non-secure `Set-Cookie` keeps the cookie it replaced, and a `Secure` cookie keeps its flag
+
+Why: an audit of `crates/meow-net/src/lib.rs`. `cookie_store` 0.22.1 files a host-only cookie and a
+`Domain=` cookie of the same name under one `(domain, path, name)` key, and ureq files every `Set-Cookie`
+inside `call()`, before `send_once` sees the response. So (a) a sibling subdomain's
+`sid=v; Domain=example.com; Path=/` replaces the apex's host-only `sid`; (b) a refused
+`__Host-sid=x; Domain=example.com; Path=/` either replaces the real `__Host-sid` or, with `Max-Age=0`,
+expires it, and `drop_prefixed_cookies` then deletes the entry — a forced logout; and (c) a response over
+http overwrites a `Secure` cookie, which 6265bis 5.4 forbids. The root of (c) is worse: ureq files a
+response's cookies through `cookie_store`'s `From<Cookie> for RawCookie`, which keeps only the name,
+value, domain, path and expiry, so the `Secure` flag never reaches the jar and a `Secure` cookie is sent
+over http in the first place.
+
+How: before each hop, `hop_cookie_snapshot` records the cookies filed under the hop's host or a parent of
+it, each as the `Set-Cookie` string that files it again (the jar exposes no key, so the domain and path
+are read back with `get` over the parent domains and the paths the jar names). After `call()` and the
+existing drops — kept in order — `keep_secure_cookies` re-files this response's kept `Secure` values
+through the jar's own `Cookie::parse`, which keeps the flag; then `restore_clobbered_cookies` files a
+snapshot value back under its own domain and path when the header was refused by the prefix or
+public-suffix rule, came over http for a `Secure` cookie, or carried a `Domain=` replacing a host-only
+one. `cap_cookies` still runs last. Tests first: four cases in `crates/meow-net/tests/redirect_proxy.rs`
+(the apex host-only cookie vs a subdomain's `Domain=` cookie; a refused `__Host-` with and without
+`Max-Age=0`; an http overwrite of a `Secure` cookie) were red on the pre-fix tree, showing the attacker's
+value or an empty `Cookie` header, and pass now.
+
+Ceiling: a `Domain=` cookie that replaces a host-only one always leaves the host-only one in place —
+`cookie_store` cannot hold both — so a site that sets a host-only cookie and then a `Domain=` cookie of
+the same name on its own host loses the second. A host-only cookie filed under a request URL's default
+path that no other cookie names is not snapshotted. `HttpOnly` and `SameSite` are still dropped by the
+same ureq path, but nothing enforces them here, so only `Secure` is re-filed.
+
+Review: audit of the cookie jar (hermes/audit-cookie-overwrite). Date: 2026-12-12.

@@ -1057,6 +1057,194 @@ fn default_path(url: &str) -> String {
     }
 }
 
+/// `host` and each parent domain above it (`x.example.com`, `example.com`, `com`); an IP address is its
+/// own only domain. Every jar entry a `Set-Cookie` from `host` can replace by its `Domain` attribute is
+/// filed under one of these — the domain key the jar uses is always `host` or a suffix of it.
+fn parent_domains(host: &str) -> Vec<String> {
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return vec![host.to_owned()];
+    }
+    let mut domains = Vec::new();
+    let mut rest = host;
+    loop {
+        domains.push(rest.to_owned());
+        match rest.split_once('.') {
+            Some((_, parent)) if !parent.is_empty() => rest = parent,
+            _ => break,
+        }
+    }
+    domains
+}
+
+/// The cookies already in the jar that a `Set-Cookie` from a server on `url` can replace. A browser keeps
+/// a host-only cookie and a `Domain=` cookie of the same name apart, but `cookie_store` 0.22.1 files
+/// both under one `(domain, path, name)` key: a hop on `x.example.com` that sets `Domain=example.com`
+/// overwrites the apex's host-only cookie of that name, a refused `__Host-` value clobbers the valid one
+/// before it is dropped, and a non-https response overwrites a `Secure` cookie the jar never defends.
+/// ureq stores every `Set-Cookie` inside `call()`, so the value being replaced is available only before
+/// the request: this captures each cookie filed under `host` or a parent of it, as the `Set-Cookie`
+/// string that files it again, keyed the way [`cap_key`] keys the header that would replace it.
+///
+/// `ureq::CookieJar::iter` yields the stored cookie but not its key, so the domain and path are read back
+/// with a probe: `get(domain, path, name)` over the possible parent domains, and over the cookie's own
+/// `Path` attribute or — when the string names none, because it was filed under a request URL's default
+/// path — `/`, the request's default path, and every explicit path in the jar. Those cover the paths a
+/// site uses; a host-only cookie filed under a directory no other cookie names is not seen.
+fn hop_cookie_snapshot(agent: &ureq::Agent, url: &str) -> Vec<((String, String, String), String)> {
+    let Some(host) = host_of(url) else {
+        return Vec::new();
+    };
+    let domains = parent_domains(&host);
+    let jar = agent.cookie_jar_lock();
+    // (Set-Cookie string, name, its own Path attribute if any): the cookie as the jar re-reads it.
+    let mut stored: Vec<(String, String, Option<String>)> = Vec::new();
+    for cookie in jar.iter() {
+        let raw = cookie.to_string();
+        let (name, path) = match cookie::Cookie::parse(raw.as_str()) {
+            Ok(parsed) => (
+                parsed.name().to_owned(),
+                parsed
+                    .path()
+                    .filter(|path| path.starts_with('/'))
+                    .map(str::to_owned),
+            ),
+            Err(_) => continue,
+        };
+        stored.push((raw, name, path));
+    }
+    // A cookie with no `Path` attribute is filed under the request URL's default path, which its string
+    // no longer names; try the paths the rest of the jar and this request use.
+    let mut paths: Vec<String> = vec!["/".to_owned(), default_path(url)];
+    for (_, _, own) in &stored {
+        if let Some(path) = own {
+            paths.push(path.clone());
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    let mut snapshot = Vec::new();
+    for (raw, name, own) in &stored {
+        let candidates: &[String] = match own {
+            Some(path) => std::slice::from_ref(path),
+            None => &paths,
+        };
+        for domain in &domains {
+            for path in candidates {
+                let hit = jar.get(domain, path, name);
+                if hit.map(|cookie| cookie.to_string()).as_deref() == Some(raw.as_str()) {
+                    snapshot.push(((name.clone(), domain.clone(), path.clone()), raw.clone()));
+                }
+            }
+        }
+    }
+    snapshot
+}
+
+/// The URL a snapshot cookie is filed from: its own host and a path whose RFC 6265 5.1.4 default is its
+/// stored path (a trailing `/` makes the default the directory itself), so `cookie_store` keys the value
+/// exactly where it was, and restoring it can never plant it on another host.
+fn restore_uri(domain: &str, path: &str) -> Option<ureq::http::Uri> {
+    let mut path = path.to_owned();
+    if !path.ends_with('/') {
+        path.push('/');
+    }
+    format!("http://{domain}{path}").parse().ok()
+}
+
+/// Put back the cookie a `Set-Cookie` replaced when it must not have. A value the prefix or public-suffix
+/// rule refuses is ignored, not an instruction to delete the cookie it replaced; a response over http
+/// leaves a `Secure` cookie alone ("leave secure cookies alone", 6265bis 5.4); and a `Domain=` cookie
+/// must not replace a host-only one of the same name, which a browser keeps as a separate cookie. ureq
+/// filed each of these inside `call()`, under cookie_store's shared `(domain, path, name)` key, before
+/// the drops above removed the entry — so the snapshot entry for the key is filed back here, before the
+/// cap counts it. The last `Set-Cookie` for a key is the one the jar kept; an accepted value the response
+/// also set under that key is the newer one and wins.
+fn restore_clobbered_cookies(
+    agent: &ureq::Agent,
+    headers: &ureq::http::HeaderMap,
+    url: &str,
+    snapshot: &[((String, String, String), String)],
+) {
+    let https = ureq::http::Uri::try_from(url)
+        .ok()
+        .and_then(|uri| {
+            uri.scheme_str()
+                .map(|scheme| scheme.eq_ignore_ascii_case("https"))
+        })
+        .unwrap_or(false);
+    let mut last: Vec<((String, String, String), &str)> = Vec::new();
+    for value in headers
+        .get_all(ureq::http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+    {
+        let Some(key) = cap_key(value, url) else {
+            continue;
+        };
+        match last.iter_mut().find(|(seen, _)| seen == &key) {
+            Some(slot) => slot.1 = value,
+            None => last.push((key, value)),
+        }
+    }
+    let mut jar = agent.cookie_jar_lock();
+    for (key, value) in last {
+        let Some((_, raw)) = snapshot.iter().find(|(stored, _)| stored == &key) else {
+            continue;
+        };
+        let Ok(old) = cookie::Cookie::parse(raw.as_str()) else {
+            continue;
+        };
+        let Ok(new) = cookie::Cookie::parse(value) else {
+            continue;
+        };
+        let refused_prefix = !prefixed_cookie_is_allowed(value);
+        let refused_suffix =
+            cookie_key(value, url).is_some_and(|(_, domain, _)| is_public_suffix(&domain));
+        let secure_clobber = !https && old.secure().unwrap_or(false);
+        let host_only_clobber = old.domain().is_none() && new.domain().is_some();
+        if !(refused_prefix || refused_suffix || secure_clobber || host_only_clobber) {
+            continue;
+        }
+        let Some(target) = restore_uri(&key.1, &key.2) else {
+            continue;
+        };
+        if let Ok(cookie) = ureq::Cookie::parse(raw.clone(), &target) {
+            let _ = jar.insert(cookie, &target);
+        }
+    }
+}
+
+/// File this response's `Secure` cookies again. ureq hands a response's cookies to `cookie_store` through
+/// its `From<Cookie> for RawCookie`, which keeps only the name, value, domain, path and expiry: the
+/// `Secure` flag is dropped on the way into the jar, so the jar sends a `Secure` cookie over http and a
+/// non-https response replaces it with no rule to stop it (S-c). The jar's own `Cookie::parse` — the path
+/// [`restore_clobbered_cookies`] files with — keeps the flag, so a kept `Secure` value is filed through it
+/// here: the next hop's snapshot can then see the flag, and "leave secure cookies alone" has something to
+/// protect. A value the prefix or public-suffix rule refused is not filed again, which would undo the drop.
+fn keep_secure_cookies(agent: &ureq::Agent, headers: &ureq::http::HeaderMap, url: &str) {
+    let Ok(uri) = ureq::http::Uri::try_from(url) else {
+        return;
+    };
+    let mut jar = agent.cookie_jar_lock();
+    for value in headers
+        .get_all(ureq::http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+    {
+        if cookie::Cookie::parse(value).map(|cookie| cookie.secure()) != Ok(Some(true)) {
+            continue;
+        }
+        let refused_suffix =
+            cookie_key(value, url).is_some_and(|(_, domain, _)| is_public_suffix(&domain));
+        if refused_suffix || !prefixed_cookie_is_allowed(value) {
+            continue;
+        }
+        if let Ok(cookie) = ureq::Cookie::parse(value.to_owned(), &uri) {
+            let _ = jar.insert(cookie, &uri);
+        }
+    }
+}
+
 /// Whether a `Set-Cookie` value satisfies the rules for the prefix its name carries (RFC 6265bis
 /// 4.1.3), `true` for a name with no prefix. A `__Host-` cookie must carry `Secure`, must not carry a
 /// `Domain` attribute, and must carry `Path=/`; a `__Secure-` cookie must carry `Secure`. The prefix
@@ -1347,6 +1535,10 @@ fn send_once(
                 None,
             ),
         };
+        // Snapshot before `call()` overwrites any cookie: a refused prefix, a non-https overwrite of a
+        // Secure one, or a `Domain=` cookie replacing a host-only one must leave the old value alone,
+        // and by this point the jar still holds it.
+        let saved = hop_cookie_snapshot(&hop, &current);
         let resp = request(&hop, &current, &shape, accept, validators.as_ref())
             .map_err(|err| transport_error(&current, err))?;
         // ureq stored this hop's Set-Cookie in its jar inside `call()`; drop a public-suffix one now,
@@ -1357,6 +1549,12 @@ fn send_once(
         // The prefix rules run before the cap: a `__Host-`/`__Secure-` cookie that its prefix does not
         // allow is gone before any later hop or request can send it, and the cap never counts it.
         drop_prefixed_cookies(&hop, resp.headers(), &current);
+        // ureq's own store dropped the `Secure` flag on the way into the jar; file those values again
+        // through the jar's `Cookie::parse`, before the restore and the cap look at them.
+        keep_secure_cookies(&hop, resp.headers(), &current);
+        // Put back whatever those drops, or an overwrite the rules forbid, removed from the jar, so a
+        // refused or non-secure header cannot log the user out or replace another host's cookie.
+        restore_clobbered_cookies(&hop, resp.headers(), &current, &saved);
         cap_cookies(&hop, resp.headers(), &current, order);
         let Some(location) = redirect_target(&resp) else {
             break resp;
@@ -1934,6 +2132,28 @@ mod tests {
         assert_eq!(path, "/");
         // A host-only cookie has no Domain attribute and cannot name a public suffix.
         assert!(cookie_key("sid=1", "http://x/set").is_none());
+    }
+
+    #[test]
+    fn parent_domains_walks_up_to_the_tld_and_leaves_an_address_whole() {
+        assert_eq!(
+            parent_domains("x.example.com"),
+            ["x.example.com", "example.com", "com"]
+        );
+        assert_eq!(parent_domains("localhost"), ["localhost"]);
+        assert_eq!(parent_domains("127.0.0.1"), ["127.0.0.1"]);
+    }
+
+    #[test]
+    fn restore_uri_files_a_cookie_under_its_stored_path() {
+        // A path with no trailing slash is filed from its own directory, so RFC 6265's default path is
+        // the path itself; `/` is filed from the root.
+        let uri = restore_uri("example.com", "/app").unwrap();
+        assert_eq!(uri.host(), Some("example.com"));
+        assert_eq!(default_path(&uri.to_string()), "/app");
+        let uri = restore_uri("127.0.0.1", "/").unwrap();
+        assert_eq!(uri.host(), Some("127.0.0.1"));
+        assert_eq!(default_path(&uri.to_string()), "/");
     }
 
     #[test]

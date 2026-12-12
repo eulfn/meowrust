@@ -18,6 +18,18 @@ static SEEN: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
 /// How many times `svc.example/r` was asked; the first answer is a redirect, later ones its own page.
 static HOPPED: AtomicUsize = AtomicUsize::new(0);
 
+// The `Set-Cookie` headers the cookie-overwrite cases (a-c) answer with. Names are unique to their test
+// because the jar is process-wide.
+const SET_A: &str = "Set-Cookie: ovr_a=apex; Path=/\r\n";
+const SET_A_ATTACK: &str = "Set-Cookie: ovr_a=sub; Domain=example.com; Path=/\r\n";
+const SET_B1: &str = "Set-Cookie: __Host-ovrb1=real; Secure; Path=/\r\n";
+const SET_B1_ATTACK: &str = "Set-Cookie: __Host-ovrb1=evil; Domain=127.0.0.1; Path=/\r\n";
+const SET_B2: &str = "Set-Cookie: __Host-ovrb2=real; Secure; Path=/\r\n";
+const SET_B2_ATTACK: &str =
+    "Set-Cookie: __Host-ovrb2=evil; Domain=127.0.0.1; Path=/; Max-Age=0\r\n";
+const SET_C: &str = "Set-Cookie: ovr_c=secure; Secure; Path=/\r\n";
+const SET_C_ATTACK: &str = "Set-Cookie: ovr_c=evil; Path=/\r\n";
+
 fn read_head(s: &mut TcpStream) -> String {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
@@ -116,6 +128,21 @@ fn handle(mut s: TcpStream) {
             let set = "SECRET42=1; HttpOnly; SameSite=Strict";
             resp("200 OK", &format!("Set-Cookie: {set}\r\n"), "<p>in")
         }
+        // Case (a): the apex files a host-only cookie; a sibling subdomain sets a `Domain=` cookie of
+        // the same name, which `cookie_store` keys identically to the host-only one.
+        ("example.com", "/a/set") => resp("200 OK", SET_A, "<p>x"),
+        ("x.example.com", "/a/attack") => resp("200 OK", SET_A_ATTACK, "<p>x"),
+        // Case (b): `127.0.0.1` is a secure origin to `cookie_store` even over http (loopback), so the
+        // `Secure` cookie the prefix rule protects is actually sent and can be observed here.
+        ("127.0.0.1", "/b1/set") => resp("200 OK", SET_B1, "<p>x"),
+        ("127.0.0.1", "/b1/attack") => resp("200 OK", SET_B1_ATTACK, "<p>x"),
+        ("127.0.0.1", "/b2/set") => resp("200 OK", SET_B2, "<p>x"),
+        ("127.0.0.1", "/b2/attack") => resp("200 OK", SET_B2_ATTACK, "<p>x"),
+        // Case (c): a secure cookie, then the same site over http setting a non-secure one of the same
+        // name. If the http one wins it is sent (it is not Secure); if the Secure one is kept, nothing
+        // is sent over http.
+        ("example.com", "/c/set") => resp("200 OK", SET_C, "<p>x"),
+        ("example.com", "/c/attack") => resp("200 OK", SET_C_ATTACK, "<p>x"),
         _ => resp("200 OK", "", "<p>ok"),
     };
     let _ = s.write_all(out.as_bytes());
@@ -236,5 +263,77 @@ fn a_redirected_response_is_not_cached_under_the_url_that_redirected() {
     assert!(
         body.contains("A-OWN"),
         "svc.example/r was answered with another site's cached body: {body}"
+    );
+}
+
+/// A host-only cookie and a `Domain=` cookie of the same name are two cookies to a browser, but
+/// `cookie_store` 0.22.1 files both under one `(domain, path, name)` key. A sibling subdomain that sends
+/// `ovr_a=sub; Domain=example.com` must not replace the apex's host-only `ovr_a`.
+#[test]
+fn a_domain_cookie_from_a_subdomain_leaves_the_apex_host_only_cookie_alone() {
+    proxy();
+    meow_net::load_document("http://example.com/a/set").unwrap();
+    meow_net::load_document("http://x.example.com/a/attack").unwrap();
+    meow_net::load_document("http://example.com/a/me").unwrap();
+    let c = cookie_sent("example.com", "/a/me");
+    assert!(
+        c.contains("ovr_a=apex"),
+        "a subdomain's Domain= cookie replaced the apex's host-only one: {c}"
+    );
+}
+
+/// A `Set-Cookie` the `__Host-` prefix refuses is ignored, not an instruction to delete the valid cookie
+/// it replaced. `drop_prefixed_cookies` removed the entry the refused header had just overwritten, which
+/// logged the user out. `127.0.0.1` is a secure origin to `cookie_store` even over http, so the `Secure`
+/// cookie is sent and its survival is visible.
+#[test]
+fn a_refused_host_prefix_cookie_does_not_log_the_user_out() {
+    proxy();
+    meow_net::load_document("http://127.0.0.1/b1/set").unwrap();
+    meow_net::load_document("http://127.0.0.1/b1/attack").unwrap();
+    meow_net::load_document("http://127.0.0.1/b1/me").unwrap();
+    let c = cookie_sent("127.0.0.1", "/b1/me");
+    assert!(
+        c.contains("__Host-ovrb1=real"),
+        "a refused __Host- cookie deleted the valid one: {c}"
+    );
+    assert!(
+        !c.contains("__Host-ovrb1=evil"),
+        "the refused __Host- cookie was planted: {c}"
+    );
+}
+
+/// The same, with `Max-Age=0`: an expired refused cookie makes `cookie_store` expire the valid one
+/// instead of replacing it, and the prefix drop then deleted it — the same forced logout.
+#[test]
+fn a_refused_host_prefix_cookie_with_max_age_zero_does_not_log_the_user_out() {
+    proxy();
+    meow_net::load_document("http://127.0.0.1/b2/set").unwrap();
+    meow_net::load_document("http://127.0.0.1/b2/attack").unwrap();
+    meow_net::load_document("http://127.0.0.1/b2/me").unwrap();
+    let c = cookie_sent("127.0.0.1", "/b2/me");
+    assert!(
+        c.contains("__Host-ovrb2=real"),
+        "a refused Max-Age=0 __Host- cookie expired the valid one: {c}"
+    );
+    assert!(
+        !c.contains("__Host-ovrb2=evil"),
+        "the refused __Host- cookie was planted: {c}"
+    );
+}
+
+/// "Leave secure cookies alone" (6265bis 5.4): a response over http must not overwrite a `Secure` cookie.
+/// `cookie_store` has no such check. If the http response wins, its non-secure `ovr_c=evil` is the cookie
+/// sent over http; if the `Secure` one is kept, nothing is sent over http at all.
+#[test]
+fn an_http_response_cannot_overwrite_a_secure_cookie() {
+    proxy();
+    meow_net::load_document("http://example.com/c/set").unwrap();
+    meow_net::load_document("http://example.com/c/attack").unwrap();
+    meow_net::load_document("http://example.com/c/me").unwrap();
+    let c = cookie_sent("example.com", "/c/me");
+    assert!(
+        !c.contains("ovr_c=evil"),
+        "an http response overwrote a Secure cookie: {c}"
     );
 }
