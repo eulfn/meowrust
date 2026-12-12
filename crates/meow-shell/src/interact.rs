@@ -1,7 +1,7 @@
 //! M4/M5: link clicks, form submits and keyboard scrolling, window-free. `main.rs` drains
 //! `LinkNav::take` on the event loop and applies `scroll_for_key` to the document.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -32,6 +32,9 @@ thread_local! {
     /// submit, on the event loop's thread, and is consumed by the one navigation that follows it:
     /// `navigate_to` always takes it, so no submit can leak into a later navigation.
     static FORM_SNAPSHOT: RefCell<Option<FormData>> = const { RefCell::new(None) };
+    /// The `target=_blank` of that same submit. Blitz's `NavigationOptions` has no target, so the
+    /// shell reads it from the form before the event reaches Blitz and carries it on the request.
+    static FORM_NEW_TAB: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Snapshot the form that owns `node`, taken before the event reaches Blitz. A node outside a form
@@ -45,6 +48,26 @@ pub fn snapshot_form(doc: &BaseDocument, node: NodeId) {
     let submitter = label_control(doc, node).unwrap_or(node);
     let entries = form_entries(doc, submitter);
     FORM_SNAPSHOT.with(|slot| *slot.borrow_mut() = entries);
+    FORM_NEW_TAB.with(|slot| slot.set(form_targets_blank(doc, submitter)));
+}
+
+/// A submit's target: `formtarget` on the clicked control wins over the form's `target`, and only
+/// `_blank` (trimmed, case-insensitively, as a link's target is) asks for a background tab. A click
+/// on a link inside a form is not a submit, so it carries no target from that form.
+fn form_targets_blank(doc: &BaseDocument, submitter: NodeId) -> bool {
+    let control = std::iter::once(submitter)
+        .chain(AncestorTraverser::new(doc, submitter))
+        .find(|id| is_submit_control(doc, *id));
+    if control.is_none() && !is_text_field(doc, submitter) {
+        return false;
+    }
+    let Some(form) = form_owner(doc, submitter) else {
+        return false;
+    };
+    control
+        .and_then(|id| attr(doc, id, "formtarget"))
+        .or_else(|| attr(doc, form, "target"))
+        .is_some_and(|target| target.trim().eq_ignore_ascii_case("_blank"))
 }
 
 /// Whether `node` is a control whose click submits its form: a `<button>` of type submit (or none), an
@@ -138,10 +161,15 @@ pub fn queue_file_form(doc: &BaseDocument, node: NodeId, enter: bool) -> bool {
 /// An event that cannot submit must not leave an earlier snapshot for a later navigation.
 pub fn clear_form_snapshot() {
     FORM_SNAPSHOT.with(|slot| *slot.borrow_mut() = None);
+    FORM_NEW_TAB.with(|slot| slot.set(false));
 }
 
 fn take_form_snapshot() -> Option<FormData> {
     FORM_SNAPSHOT.with(|slot| slot.borrow_mut().take())
+}
+
+fn take_form_new_tab() -> bool {
+    FORM_NEW_TAB.with(|slot| slot.take())
 }
 
 /// An element's attribute, looked up the way the rest of this module does (no attribute macros).
@@ -388,6 +416,9 @@ pub struct NavRequest {
     /// request whose document has since been replaced (F2): a script that queued one just before its page
     /// was swapped out must not act on the page that replaced it.
     pub source: usize,
+    /// Whether the form that asked carries `target=_blank`: the shell opens such a submit behind the
+    /// active tab, as it does a `target=_blank` link. A link or a script navigation leaves it false.
+    pub new_tab: bool,
 }
 
 /// Blitz calls `navigate_to` from inside event dispatch, so a navigation only queues the request
@@ -447,6 +478,10 @@ impl NavigationProvider for LinkNav {
         // snapshot from the click replaces both; a navigation from a script has none, so its
         // entries from Blitz stand. Always take it: a link must not inherit an earlier form.
         let entries = take_form_snapshot();
+        // A form is the only navigation that brings a content type (D70); a link inside a form must
+        // not inherit its target, so only a form submit uses the mark. Take it first either way: the
+        // URL-cap check below must not leave it for the next navigation.
+        let new_tab = take_form_new_tab() && options.content_type.is_some();
         // F4: over the cap the request is dropped here, before it is queued or the loop is woken — after the
         // two marks are taken, so neither leaks into the next navigation.
         if options.url.as_str().len() > MAX_URL_BYTES {
@@ -467,6 +502,7 @@ impl NavigationProvider for LinkNav {
                 post: None,
                 download,
                 source: options.source_document,
+                new_tab,
             }
         } else if options.method == Method::POST {
             // A POST form arrives as the entry list, which this encodes into the body the form's
@@ -481,6 +517,7 @@ impl NavigationProvider for LinkNav {
                 post: Some((content_type, body)),
                 download,
                 source: options.source_document,
+                new_tab,
             }
         } else {
             // PUT, DELETE and the rest have no form to send (KNOWN_ISSUES).

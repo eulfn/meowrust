@@ -853,3 +853,27 @@ still shares the page cap — the review's separate suggestion of a higher bound
 `view.rs` is not taken here. The clip is on displayed text, not on the retry target.
 
 Review: 20261211T210550Z-staging-f0dc329-review.md items 1 and 2. Date: 2026-12-12.
+
+## D159: a form's `target=_blank` rides on its submit, not on the click that started it
+
+Why: M5's `target=_blank` form submitted in place, although a `target=_blank` link opened a background tab.
+Blitz's `NavigationOptions` has no target, so the shell never saw what the form asked for.
+
+How: `snapshot_form`, already taken before the event reaches Blitz for the D70 data set, also reads `formtarget`
+on the clicked submit control or the form's `target`, and stores a `_blank` flag (trimmed, case-insensitive as for
+links) beside the data set. `LinkNav::navigate_to` puts that flag on the queued `NavRequest`, only for a form
+submit — a link inside a form carries no content type and cannot inherit the form's target. `main.rs` routes such a
+request through `Navigator::open_form_next`, which uses a sibling navigator and the same GET/POST rules: the URL
+cap, scheme refusal, the encoded body and content type, the cross-site `doc_url` and the POST history mark are
+unchanged. The new tab's history starts at the result; the submitting tab keeps its document and URL.
+
+Ceiling: only `_blank` opens a tab. A named target, `_self`, `_parent` and `_top` still submit in place, and there is
+no `window.opener` (as for a `target=_blank` link, D146). `target=_blank` on a control with `formtarget=_self`
+submits in place: the control wins.
+
+Verify: `crates/meow-shell/tests/tabs_forms.rs::a_target_blank_form_opens_a_background_tab_and_leaves_this_one`
+is RED on the old code (`NavRequest` had no `new_tab`), and checks a blank GET and POST in new tabs with their own
+history, plus `_self` and target-less replaces. `a_form_target_is_consumed_by_the_navigation_that_follows_it` is RED
+with a short-circuiting `content_type.is_some() && take_form_new_tab()`: a script navigation left the mark for a
+later `form.submit()`, which then opened a tab. Number: D158 is already used twice on staging, so this is D159.
+Date: 2026-12-12.

@@ -1528,6 +1528,28 @@ impl ApplicationHandler for Shell {
                 self.note_abandoned_cap();
                 return self.inner.proxy_wake_up(event_loop);
             }
+            // A form whose target is `_blank` goes behind the active tab, the way a `target=_blank`
+            // link does. Its body, scheme rules and history mark are the in-place submit's; only the
+            // destination changes, so this tab's document, URL and history stay as they were.
+            if request.new_tab {
+                let post = request
+                    .post
+                    .as_ref()
+                    .map(|(content_type, body)| (content_type.as_str(), body.as_slice()));
+                let (nav, next) =
+                    self.tabs
+                        .tab()
+                        .nav
+                        .open_form_next(request.url.clone(), post, request.download);
+                match next {
+                    Next::Page(page) => {
+                        self.open_tab(window_id, nav, &page, None);
+                        self.refresh_title(window_id);
+                    }
+                    Next::Load(load) => self.start_load(window_id, load, Some(nav), false),
+                }
+                return self.inner.proxy_wake_up(event_loop);
+            }
             let showing = self.showing_certificate();
             if let Some(control) = certificate_click(&request.url, showing.as_ref()) {
                 self.remember_scroll(window_id);

@@ -6,9 +6,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use blitz_dom::{Document, NodeId};
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent, UiEventData};
+use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
 use meow_shell::build_document;
 use meow_shell::interact::{
-    Activation, LinkNav, activate, link_at, new_tab_link_at, page_wants_keys,
+    Activation, LinkNav, activate, link_at, new_tab_link_at, page_wants_keys, snapshot_form,
 };
 use meow_shell::nav::{Action, Navigator, Next, Tabs, key_action};
 use meow_shell::session::MAX_OPEN_TABS;
@@ -280,7 +281,11 @@ const FORM: &str = r#"<!doctype html><title>Form</title><body>
 </body>"#;
 
 fn page() -> (HtmlDocument, LinkNav, Arc<AtomicUsize>) {
-    let mut doc = build_document(FORM, BASE, None);
+    page_at(FORM, BASE)
+}
+
+fn page_at(html: &str, base: &str) -> (HtmlDocument, LinkNav, Arc<AtomicUsize>) {
+    let mut doc = build_document(html, base, None);
     let wakes = Arc::new(AtomicUsize::new(0));
     let links = LinkNav::new({
         let wakes = wakes.clone();
@@ -499,6 +504,140 @@ fn a_target_blank_link_opens_a_background_tab_and_leaves_this_one() {
     let blank = at(&doc, "#blank");
     assert!(doc.set_focus_to(blank));
     assert_eq!(activate(&mut doc, false), Activation::NewTab(url));
+}
+
+#[test]
+fn a_target_blank_form_opens_a_background_tab_and_leaves_this_one() {
+    // The model above is a link; a form has no `target` in blitz-dom's NavigationOptions, so the
+    // snapshot taken before the submit carries it. Everything else about the submit is unchanged.
+    let base = post_target();
+    let html = r#"<!doctype html><body>
+<form target="_blank" action="/search" method="get"><input name="q" value="x"><input id="bgo" type="submit"></form>
+<form target="_self" action="/inplace" method="get"><input id="sgo" type="submit"></form>
+<form action="/plain" method="get"><input id="pgo" type="submit"></form>
+<form target=" _BLANK " action="/post" method="post"><input name="a" value="1"><input id="postgo" type="submit"></form>
+</body>"#;
+    let (mut doc, links, _) = page_at(html, &base);
+    let mut nav = Navigator::new(std::env::current_dir().unwrap());
+    nav.start(&base);
+    let mut tabs: Tabs<()> = Tabs::new(nav, "Form".into());
+    let before = tabs.tab().nav.current().cloned();
+
+    // A `target=_blank` GET lands in a new tab whose history starts at the result.
+    let id = at(&doc, "#bgo");
+    snapshot_form(&doc, id);
+    click(&mut doc, "#bgo");
+    let request = links.take_last().expect("the blank GET is queued");
+    assert!(request.new_tab, "a form's _blank is not an in-place submit");
+    assert_eq!(request.url.as_str(), format!("{base}/search?q=x"));
+    let (mut nav, next) =
+        tabs.tab()
+            .nav
+            .open_form_next(request.url.clone(), None, request.download);
+    let Next::Load(load) = next else {
+        panic!("an http form submits")
+    };
+    let page = nav.land(load.run());
+    assert_eq!(page.url, request.url.as_str());
+    tabs.open(nav, (), "Result".into());
+    assert_eq!((tabs.len(), tabs.active()), (2, 0));
+    assert_eq!(
+        tabs.tab().nav.current().cloned(),
+        before,
+        "this tab is untouched"
+    );
+    tabs.switch(1, |d| d);
+    assert_eq!(tabs.tab().nav.current(), Some(&request.url));
+    assert!(tabs.tab_mut().nav.back_next().is_none(), "no earlier entry");
+    tabs.switch(0, |d| d);
+
+    // A POST keeps its encoded body and the same background routing; blank is case/space tolerant.
+    let id = at(&doc, "#postgo");
+    snapshot_form(&doc, id);
+    click(&mut doc, "#postgo");
+    let request = links.take_last().expect("the blank POST is queued");
+    assert!(
+        request.new_tab,
+        "a POST form can ask for a background tab too"
+    );
+    let (content_type, body) = request.post.as_ref().expect("a POST still carries a body");
+    assert_eq!(content_type, "application/x-www-form-urlencoded");
+    assert_eq!(body, b"a=1");
+    let post = request
+        .post
+        .as_ref()
+        .map(|(content_type, body)| (content_type.as_str(), body.as_slice()));
+    let (mut nav, next) =
+        tabs.tab()
+            .nav
+            .open_form_next(request.url.clone(), post, request.download);
+    let Next::Load(load) = next else {
+        panic!("an http POST submits")
+    };
+    let page = nav.land(load.run());
+    assert_eq!(page.url, request.url.as_str());
+    tabs.open(nav, (), "Posted".into());
+    assert_eq!((tabs.len(), tabs.active()), (3, 0));
+    tabs.switch(2, |d| d);
+    assert_eq!(tabs.tab().nav.current(), Some(&request.url));
+    assert!(
+        tabs.tab_mut().nav.back_next().is_none(),
+        "POST history starts here"
+    );
+    tabs.switch(0, |d| d);
+
+    // `_self` and a missing target still replace this document, in this tab.
+    for (selector, path) in [("#sgo", "/inplace"), ("#pgo", "/plain")] {
+        let id = at(&doc, selector);
+        snapshot_form(&doc, id);
+        click(&mut doc, selector);
+        let request = links.take_last().expect("the in-place submit is queued");
+        assert!(!request.new_tab, "{selector} stays in this tab");
+        assert_eq!(request.url.path(), path, "{selector} uses its own action");
+        let next = tabs
+            .tab_mut()
+            .nav
+            .go_next(request.url.clone(), request.download);
+        let Next::Load(load) = next else {
+            panic!("an http form submits")
+        };
+        let page = tabs.tab_mut().nav.land(load.run());
+        assert_eq!(page.url, request.url.as_str());
+        assert_eq!(tabs.len(), 3, "{selector} opened no tab");
+        assert_eq!(tabs.tab().nav.current(), Some(&request.url));
+    }
+}
+
+#[test]
+fn a_form_target_is_consumed_by_the_navigation_that_follows_it() {
+    // A snapshot taken for a `_blank` form must not mark a later submit that has no fresh target:
+    // a script navigation consumes it first, though only a form submit can carry it to a request.
+    let html = r#"<!doctype html><body>
+<form target="_blank" action="/blank" method="get"><input id="bgo" type="submit"></form>
+</body>"#;
+    let (doc, links, _) = page_at(html, BASE);
+    snapshot_form(&doc, at(&doc, "#bgo"));
+    let url: Url = "http://example.com/script".parse().unwrap();
+    links.navigate_to(NavigationOptions::new(url.clone(), None, doc.id()));
+    assert!(
+        !links
+            .take_last()
+            .expect("a script navigation is queued")
+            .new_tab,
+        "a script navigation is not a form submit"
+    );
+
+    // `form.submit()` from a script has a content type but takes no new snapshot: the mark is gone.
+    links.navigate_to(NavigationOptions::new(
+        url,
+        Some("application/x-www-form-urlencoded".to_owned()),
+        doc.id(),
+    ));
+    let request = links.take_last().expect("a submit is queued");
+    assert!(
+        !request.new_tab,
+        "a form target must not leak into a later submit"
+    );
 }
 
 #[test]
