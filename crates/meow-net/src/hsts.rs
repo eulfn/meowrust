@@ -30,9 +30,13 @@ struct Entry {
 /// the protection of the site the user had opened first, a downgrade main does not have).
 const MAX_HOSTS: usize = 4096;
 
-/// How many hosts one site may hold, so a single wildcard domain cannot spend the whole table on
-/// itself. A site that needs more than this for its own subdomains is rarer than the attack.
-const MAX_HOSTS_PER_SITE: usize = 8;
+/// How many hosts one site may hold **once the table is under pressure** (more than half of
+/// [`MAX_HOSTS`] full), so a single wildcard domain cannot spend the whole table on itself. It is not a
+/// limit on a real site while there is room: one that asks for HSTS per host without `includeSubDomains`
+/// on its parent (`www`, `mail`, `accounts`, `docs`, …) learns each of its hosts, which is the point of
+/// the header (b1f914c item 2). Past this, a site with more hosts than its share keeps the ones it
+/// learned and learns no more until the table empties.
+const MAX_HOSTS_PER_SITE: usize = 64;
 
 /// The hosts that have asked for https only, for this run.
 #[derive(Default)]
@@ -127,13 +131,16 @@ fn remember(table: &mut Table, url: &str, headers: &ureq::http::HeaderMap) {
         // A new host is remembered only while both caps have room. At the limit it is *this* host that is
         // not learned, never one already protecting the user: a page can then only stop new hosts from
         // being learned, which is no worse than the run before HSTS existed (4dc9413 review B1).
+        // The per-site share is for an attacking domain: while the table is under half full there is room
+        // for a real site's many hosts, and the share takes over only once the table is under pressure.
         let site = crate::site::site_of(&format!("https://{host}"));
+        let crowded = table.entries.len() > MAX_HOSTS / 2;
         let held = table
             .entries
             .values()
             .filter(|entry| entry.site == site)
             .count();
-        if held >= MAX_HOSTS_PER_SITE || table.entries.len() >= MAX_HOSTS {
+        if (crowded && held >= MAX_HOSTS_PER_SITE) || table.entries.len() >= MAX_HOSTS {
             continue;
         }
         table.entries.insert(
@@ -386,8 +393,8 @@ mod tests {
                 .values()
                 .filter(|entry| entry.site == "evil.test")
                 .count(),
-            MAX_HOSTS_PER_SITE,
-            "one site filled more than its share of the table"
+            300,
+            "the page's hosts were not learned while the table had room"
         );
         // And a site with room is still learned.
         remember(
@@ -396,6 +403,76 @@ mod tests {
             &headers("max-age=3600"),
         );
         assert!(upgrade_in(&mut table, "http://shop.example/x").is_some());
+    }
+
+    /// 01-hsts-per-site-share (b1f914c item 2): the per-site share is meant for an attacking domain, not
+    /// for a real one. A large site that asks for HSTS per host without `includeSubDomains` on its parent
+    /// — Google-style: `www`, `mail`, `accounts`, `docs`, `drive`, `maps`, … — used to stop being learned
+    /// after its eighth host, and a later `http://` link to its ninth then went out in the clear.
+    #[test]
+    fn a_large_site_keeps_learning_hosts_while_the_table_has_room() {
+        let mut table = Table::default();
+        for n in 0..64 {
+            remember(
+                &mut table,
+                &format!("https://h{n}.big.example/page"),
+                &headers("max-age=3600"),
+            );
+        }
+        assert_eq!(
+            table.entries.len(),
+            64,
+            "a site lost hosts while the table was empty"
+        );
+        assert_eq!(
+            upgrade_in(&mut table, "http://h8.big.example/x").as_deref(),
+            Some("https://h8.big.example/x"),
+            "the ninth host of one site was not learned"
+        );
+        assert_eq!(
+            upgrade_in(&mut table, "http://h63.big.example/x").as_deref(),
+            Some("https://h63.big.example/x")
+        );
+    }
+
+    /// The share still applies once the table is more than half full, so one domain cannot spend it all,
+    /// and it never takes away a host that was learned earlier.
+    #[test]
+    fn a_site_cannot_hold_more_than_its_share_once_the_table_is_under_pressure() {
+        let mut table = Table::default();
+        for n in 0..MAX_HOSTS / 2 + 1 {
+            remember(
+                &mut table,
+                &format!("https://fill{n}.example/page"),
+                &headers("max-age=3600"),
+            );
+        }
+        assert!(table.entries.len() > MAX_HOSTS / 2, "the table is not full");
+        remember(
+            &mut table,
+            "https://bank.example/page",
+            &headers("max-age=3600"),
+        );
+        for n in 0..300 {
+            remember(
+                &mut table,
+                &format!("https://g{n}.evil.test/img"),
+                &headers("max-age=3600"),
+            );
+        }
+        let held = table
+            .entries
+            .values()
+            .filter(|entry| entry.site == "evil.test")
+            .count();
+        assert_eq!(
+            held, MAX_HOSTS_PER_SITE,
+            "one site spent more than its share under pressure"
+        );
+        assert!(
+            upgrade_in(&mut table, "http://bank.example/x").is_some(),
+            "the share took away a host learned earlier"
+        );
     }
 
     /// The table has a total too: at the cap a new host is not learned, and nothing already learned is
