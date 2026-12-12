@@ -1055,3 +1055,22 @@ Ceiling: `accept_certificate` itself still accepts a known HSTS host when a call
 only the shell's page and Continue are gated. The HSTS table is still run-only.
 
 Review: audit of the HSTS/certificate path (hermes/audit-hsts-cert-recourse). Date: 2026-12-12.
+
+## D168: DOM names are capped at 1 KiB and charged to the text budget
+
+Why: audit of `audit-js-dom-budget-names`. J3's text budget counted only what `setAttr`/`setStyle`
+copied as values and `create` added as nodes; the *names* went uncounted. Blitz keeps each attribute
+and tag name as an atom and stylo keeps custom property names, outside the 64 MiB JS heap, so
+`el.setAttribute("a".repeat(1<<20)+i, "")` in a loop, or `style.setProperty("--"+big+i, "x")`, added
+about 1 MiB of uncharged native memory per call — gigabytes inside the script budget and its refills.
+
+How: `capped_name` refuses a name over `MAX_NAME_BYTES` (1 KiB) with a `RangeError` ("name is longer
+than 1 KiB") in `setAttr`, `setStyle`, `create` and `delAttr`; `setAttr`, `setStyle` and `create` also
+charge `name.len()` to the document's text budget. `getAttr` is a read and stays uncharged, and
+`delAttr` charges nothing (it frees). 1 KiB is far past any real tag, attribute or property name.
+
+Verify: `crates/meow-js/tests/dom.rs` adds four tests (over-long `setAttribute`, `setProperty`,
+`createElement` and `removeAttribute` names are a `RangeError`) and
+`dom_names_are_charged_to_the_text_budget`, which spends the budget with 1 MiB values and then lets
+1 KiB names tip it. All were RED first (no throw; the name loop finished with no DOM budget error) and
+GREEN after. Date: 2026-12-12.
