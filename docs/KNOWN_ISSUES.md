@@ -274,3 +274,10 @@
   enforcing half. Nothing else — sub-resources other than scripts, styles, frames — is held to the policy, so
   CSP here is not a security boundary yet. | minor | hermes/followups-6079b2b (S13 review 3) | open, one line
   each until a task closes them
+- The cookie-overwrite fix (D159) restores the cookie a `Domain=` header replaced only when it can name
+  that cookie's key: a host-only cookie filed under a request URL's default path that no other cookie
+  names is not in the snapshot. A `Domain=` cookie that replaces a host-only one of the same name over the
+  site's own host also leaves the host-only one in place, because `cookie_store` cannot hold both. ureq's
+  own store drops `HttpOnly` and `SameSite` when it files a response cookie; only `Secure` is re-filed,
+  since nothing enforces the other two. | minor | hermes/audit-cookie-overwrite (D159) | open, one line
+  until `cookie_store` keys on the host-only flag
