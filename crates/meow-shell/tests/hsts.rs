@@ -12,7 +12,8 @@ use std::thread;
 type Log = Arc<Mutex<Vec<String>>>;
 
 /// Serves over TLS on `ip` with the self-signed fixture certificate, recording each request's path.
-/// `/first` answers with the HSTS header; every other path answers with its own name.
+/// `/first` answers with a long-lived HSTS header, `/expire` with `max-age=0`, every other path with
+/// neither.
 fn serve(ip: &'static str, log: Log) -> String {
     let cert = rustls::pki_types::CertificateDer::from(&include_bytes!("fixtures/cert.der")[..]);
     let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
@@ -44,10 +45,10 @@ fn serve(ip: &'static str, log: Log) -> String {
             let head = String::from_utf8_lossy(&request).into_owned();
             let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
             log.lock().unwrap().push(path.clone());
-            let (hsts, body) = if path == "/first" {
-                ("Strict-Transport-Security: max-age=3600\r\n", "first")
-            } else {
-                ("", "second")
+            let (hsts, body) = match path.as_str() {
+                "/first" => ("Strict-Transport-Security: max-age=3600\r\n", "first"),
+                "/expire" => ("Strict-Transport-Security: max-age=0\r\n", "expire"),
+                _ => ("", "second"),
             };
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{hsts}Content-Length: {}\r\n\
@@ -99,5 +100,32 @@ fn an_hsts_header_from_an_accepted_certificate_does_not_pin_the_host() {
     assert!(
         !seen.iter().any(|path| path == "/second"),
         "the http address was upgraded to TLS: {seen:?}"
+    );
+}
+
+/// RFC 6797 8.1 / D157: a header received on a certificate the user accepted is ignored, so a
+/// `max-age=0` from that server must not delete a live entry — otherwise a MITM the user clicked
+/// through could turn HSTS off and later `http://` links would go out in the clear.
+#[test]
+fn a_max_age_zero_from_an_accepted_certificate_leaves_the_entry_in_place() {
+    let log: Log = Arc::default();
+    let base = serve("127.0.0.7", log);
+    let port = port_of(&base);
+    // A verified https load would have taught this host; the seeding helper stands in for one here.
+    meow_net::hsts_seed("127.0.0.7", 3600);
+    assert!(meow_net::hsts_known("127.0.0.7"));
+    // The user clicks through this server's self-signed certificate (D81).
+    meow_net::accept_certificate("127.0.0.7", port);
+
+    let page =
+        meow_net::load_document(&format!("{base}/expire")).expect("the accepted server loads");
+    assert!(
+        String::from_utf8_lossy(&page.loaded.bytes).contains("expire"),
+        "{}",
+        String::from_utf8_lossy(&page.loaded.bytes)
+    );
+    assert!(
+        meow_net::hsts_known("127.0.0.7"),
+        "an accepted certificate's max-age=0 deleted the HSTS entry"
     );
 }

@@ -169,12 +169,20 @@ pub fn error_page_html(error: &LoadError) -> String {
             None,
             None,
         ),
-        // D81: the one failure the user may overrule, so it is the one page with its own controls.
-        LoadError::Certificate { host, reason, .. } => (
+        // D81: the one failure the user may overrule — except for an HSTS host, where RFC 6797 12.1
+        // withholds the recourse; the page then carries only "Go back".
+        LoadError::Certificate {
+            host,
+            reason,
+            overridable,
+            ..
+        } => (
             "The certificate for this site could not be verified.".to_owned(),
             host,
             Some(reason),
-            None,
+            (!*overridable).then_some(
+                "This site asked to be reached over https only, so its certificate cannot be overridden.",
+            ),
             None,
         ),
     };
@@ -193,15 +201,20 @@ pub fn error_page_html(error: &LoadError) -> String {
     if let Some(retry) = retry {
         body.push_str(&format!("<p><a href=\"{}\">Try again</a></p>", esc(&retry)));
     }
-    if matches!(error, LoadError::Certificate { .. }) {
-        // The two controls the shell acts on (D81). A plain link each, so a keyboard Enter works, and
-        // no form or script: the exception is granted by a click on this page and by nothing else.
-        body.push_str(&format!(
-            "<p><a href=\"{CERT_CONTINUE}\">Continue anyway</a> · \
-             <a href=\"{CERT_BACK}\">Go back</a></p>\
-             <p><small>Continuing stops meowrust checking this site's certificate until it exits. \
-             Nothing is remembered after that.</small></p>"
-        ));
+    if let LoadError::Certificate { overridable, .. } = error {
+        // The controls the shell acts on (D81), each a plain link so a keyboard Enter works, and no form
+        // or script: the exception is granted by a click on this page and by nothing else. An HSTS host
+        // gets only "Go back" — RFC 6797 12.1 gives the user no way to override its certificate error.
+        if *overridable {
+            body.push_str(&format!(
+                "<p><a href=\"{CERT_CONTINUE}\">Continue anyway</a> · \
+                 <a href=\"{CERT_BACK}\">Go back</a></p>\
+                 <p><small>Continuing stops meowrust checking this site's certificate until it exits. \
+                 Nothing is remembered after that.</small></p>"
+            ));
+        } else {
+            body.push_str(&format!("<p><a href=\"{CERT_BACK}\">Go back</a></p>"));
+        }
     }
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>Cannot load page</title>{BUILT_IN_STYLE}</head>\
