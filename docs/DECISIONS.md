@@ -680,3 +680,22 @@ Ceiling: the workspace comment in `Cargo.toml` and this entry record why the two
 meow-js rather than reached through ureq/rustls, which do not re-export them.
 
 Review: 20261212T013530Z-staging-30150b4-review.md item 4. Date: 2026-12-12.
+
+## D155: a page's inline-handler gate lives on its engine, not on the window thread
+
+Why: b1f914c review item 1. The prelude's `inlineHandlersAllowed` native read a thread-local that
+`set_script_policy` set while building a page. In a window with several live engines, building a page
+without a policy set it back to `true`, so a CSP-strict page's `on…=` attributes started running; building
+a strict page last took the handlers away from plain pages. That is a silent lapse of S13, not a cosmetic
+difference.
+
+How: `Js` owns an `Rc<Cell<bool>>`, initialised to `true`, that `set_script_policy` sets from
+`allows_inline(None)`. `install` creates the cell, gives the native a clone to read on each dispatch and
+returns the cell to `Js::new`, the same way P2-11's node handles are captured. A new test builds a strict
+page and then a plain one and dispatches a click to each: the strict handler stays unrun and the plain one
+still runs. No policy rule changed; only where the answer is kept.
+
+Ceiling: this fixes the two-live-pages case only. A policy still cannot grant inline handlers by nonce
+(a handler cannot carry one), and a policy is still set before any script runs in the engine.
+
+Review: 20261212T051218Z-staging-b1f914c-review.md item 1. Date: 2026-12-12.

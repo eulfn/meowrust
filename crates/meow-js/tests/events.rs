@@ -300,3 +300,32 @@ fn an_inline_handler_is_refused_unless_the_policy_allows_inline_scripts() {
         "a policy with 'unsafe-inline' took the handler away"
     );
 }
+
+/// b1f914c review item 1: the gate is the page's, not the window thread's. A strict page built before
+/// a plain one keeps refusing handlers, and the plain one keeps allowing them, with both engines live.
+#[test]
+fn inline_handlers_are_gated_per_page_not_per_thread() {
+    let html = "<button id=b onclick=\"document.getElementById('o').textContent='attr'\">b</button>\
+                <p id=o>0</p>";
+    let none = meow_net::ScriptPolicy::parse("script-src 'none'");
+    let (mut strict, strict_js) = start_under(&none, html);
+    let (mut plain, plain_js) = start(html);
+
+    let click = |doc: &mut BaseDocument, js: &Js| {
+        let b = doc.get_element_by_id("b").unwrap();
+        let chain = doc.node_chain(b);
+        js.enter(doc, |_| js.dispatch("click", true, &chain, &[]));
+    };
+    click(&mut strict, &strict_js);
+    assert_eq!(
+        text(&strict, "o"),
+        "0",
+        "a plain page's policy let a strict page's handler run"
+    );
+    click(&mut plain, &plain_js);
+    assert_eq!(
+        text(&plain, "o"),
+        "attr",
+        "a strict page's policy took a plain page's handler away"
+    );
+}
