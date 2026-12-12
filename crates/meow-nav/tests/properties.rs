@@ -117,11 +117,21 @@ fn typed_http_url() -> impl Strategy<Value = String> {
     (url, "\\s{0,3}").prop_map(|(url, pad)| format!("{pad}{url}{pad}"))
 }
 
-/// A file name that can be created in the `cwd` — no separator, no NUL, and already trimmed, because
-/// `parse_entry` trims its input.
+/// A file name that can be created in the `cwd` — no separator, no NUL, already trimmed, and not one
+/// that reads as a host (D159), because such an entry is a host even when the file exists; `history.rs`
+/// covers that case. `parse_entry` trims its input.
 fn file_name() -> impl Strategy<Value = String> {
-    "[a-zA-Z0-9_.:@+! -]{1,24}".prop_filter("a creatable, already-trimmed name", |s| {
-        s.trim() == s && s != "." && s != ".." && !s.eq_ignore_ascii_case("about:blank")
+    "[a-zA-Z0-9_.:@+! -]{1,24}".prop_filter("a creatable, already-trimmed non-host name", |s| {
+        s.trim() == s
+            && s != "."
+            && s != ".."
+            && !s.eq_ignore_ascii_case("about:blank")
+            && !(s.contains('.')
+                && !s.chars().any(char::is_whitespace)
+                && !s.contains('/')
+                && !s.contains('\\')
+                && !s.starts_with('.')
+                && !s.starts_with('~'))
     })
 }
 
@@ -173,7 +183,8 @@ proptest! {
         prop_assert_eq!(parsed, typed);
     }
 
-    /// A name that is a file in `cwd` wins over the scheme, host and search readings of the same text.
+    /// A cwd file whose name does not read as a host beats the scheme and search readings of the same
+    /// text; a host-like name is a host even when the file exists (D159), covered in `history.rs`.
     #[test]
     fn an_existing_file_in_cwd_becomes_a_file_url(name in file_name()) {
         let cwd = Cwd::new("path");

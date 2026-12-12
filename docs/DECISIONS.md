@@ -835,7 +835,7 @@ after it. The `hsts.rs` unit tests still cover observe, upgrade, expiry and both
 Number: D154 is on `hermes/url-userinfo-secret` and D155 is now on staging, so this is D156.
 Date: 2026-12-12.
 
-## D158: the text cap measures text layout will see, and an error page clips what it quotes
+## D160: the text cap measures text layout will see, and an error page clips what it quotes
 
 Why: f0dc329 review items 1 and 2. The 2 MiB cap exists to bound the layout pass, but it summed every
 text node, so a page whose inline JSON state, CSS or template contents were large was refused although
@@ -886,3 +886,22 @@ path that no other cookie names is not snapshotted. `HttpOnly` and `SameSite` ar
 same ureq path, but nothing enforces them here, so only `Secure` is re-filed.
 
 Review: audit of the cookie jar (hermes/audit-cookie-overwrite). Date: 2026-12-12.
+## D161: a cwd file whose name reads as a host does not shadow it
+
+Why: `parse_entry` let "a path that exists" win before the host reading. A download's name comes from
+`Content-Disposition`, and an extracted archive or a clone can hold anything, so a file named
+`paypal.com` in the working directory made typing `paypal.com` open `file:///<cwd>/paypal.com` —
+attacker HTML in a file origin, with file sub-resources allowed, and only the page-chosen title on
+screen. Firefox and Chrome take only explicit paths as files.
+
+How: a cwd file still beats a search reading ("notes", "my notes.txt": no dot, or whitespace) but not
+a host reading — a dot, no whitespace, no `/` or `\`, and not starting with `.` or `~`. Such an entry
+is a host, so `example.com` loads `https://example.com/` even when a file of that name is present; the
+file needs `./example.com` or an absolute path. `reads_as_host` holds the predicate; item 3 of
+`parse_entry`'s contract is updated.
+
+Verify: `crates/meow-nav/tests/history.rs` adds
+`a_cwd_file_named_like_a_host_does_not_shadow_the_host`, which was RED first (`example.com` with a
+file of that name opened the file) and GREEN after, for both `example.com` (host) and `./example.com`
+(file); `entry_local_paths` now uses `./page.html` for the relative-file case, and
+`an_existing_path_beats_a_search` ("notes", "my notes.txt") still passes. Date: 2026-12-12.

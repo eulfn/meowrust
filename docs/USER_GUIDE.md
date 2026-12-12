@@ -162,7 +162,9 @@ Middle-click or Ctrl+click a link to open it in a tab behind the current one (se
 What happens to what you type, in this order:
 
 - `http://…`, `https://…` and `file:///…` are used as they are. `about:blank` gives a blank page.
-- A path that exists on your disk — `notes.html`, `/home/you/page.html` — opens that file.
+- A path that exists on your disk opens that file. A name that reads as a host (`example.com`: a dot,
+  no space or slash) is still a host, so a file of that name needs an explicit `./` or absolute path
+  (`./example.com`, `/home/you/page.html`).
 - If what you typed has a space in it, an `@` in it, or a colon before a scheme-like word (`mailto:…`), it
   becomes a **web search**: `https://html.duckduckgo.com/html/?q=<your text>`.
 - Otherwise it is treated as a host: `example.com` becomes `https://example.com/`, `localhost` and IP

@@ -94,12 +94,27 @@ fn scheme_and_rest(s: &str) -> Option<(&str, &str)> {
     (valid && !is_port_then_path(rest)).then_some((scheme, rest))
 }
 
+/// Whether `s` reads as a host: a dot, no whitespace, no `/` or `\`, and not starting with `.` or `~`.
+/// Such an entry is a host even when a file of that name is in `cwd` — an extracted archive or a
+/// download can be named like a domain — so the file needs `./` or an absolute path (D159).
+fn reads_as_host(s: &str) -> bool {
+    s.contains('.')
+        && !s.chars().any(char::is_whitespace)
+        && !s.contains('/')
+        && !s.contains('\\')
+        && !s.starts_with('.')
+        && !s.starts_with('~')
+}
+
 /// Turns what the user typed into a URL, in this order:
 ///
 /// 1. `http://`, `https://` and `file://` entries are taken as written; one that does not parse, or an
 ///    `http(s)` one without a host, is a `BadUrl`.
 /// 2. `about:blank` is itself (the shell shows its blank page).
-/// 3. A path that exists (relative to `cwd`) is a `file://` URL, even if it has a space or no dot.
+/// 3. A path that exists (relative to `cwd`) is a `file://` URL, even with a space or no dot ("notes",
+///    "my notes.txt"), unless the entry reads as a host: a dot, no space or separator, and not starting
+///    with `.` or `~` (`example.com`). Such an entry is a host even when a file of that name exists
+///    (D159), so the file needs `./` or an absolute path.
 /// 4. Anything else that reads as `scheme:rest` (`mailto:a@b.com`, `javascript:...`, `about:config`) is a
 ///    search, except `scheme://...` of an unknown scheme, which is a `BadUrl` (nothing would load it).
 /// 5. Text with whitespace or an `@` is a search.
@@ -131,12 +146,16 @@ pub fn parse_entry(input: &str, cwd: &Path) -> Result<Url, EntryError> {
     if lower == "about:blank" {
         return Ok(Url::parse("about:blank").expect("about:blank is a valid URL"));
     }
-    // A path that exists wins over a host or search reading ("notes.txt" is a file, not a site).
-    let path = cwd.join(s); // an absolute `s` replaces cwd
-    if path.exists()
-        && let Ok(url) = Url::from_file_path(&path)
-    {
-        return Ok(url);
+    // A path that exists wins over a search reading ("notes", "my notes.txt"), but not over a host
+    // reading: an entry with a dot and no space or separator is a host even if a file of that name is
+    // here (D159), so the file needs `./` or an absolute path.
+    if !reads_as_host(s) {
+        let path = cwd.join(s); // an absolute `s` replaces cwd
+        if path.exists()
+            && let Ok(url) = Url::from_file_path(&path)
+        {
+            return Ok(url);
+        }
     }
     if let Some((_, rest)) = scheme_and_rest(s) {
         return if rest.starts_with("//") {
