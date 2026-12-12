@@ -103,8 +103,10 @@
       this.cancelable = cancelable === undefined ? false : !!cancelable;
     }
   }
-  // An inline `onclick="..."` becomes a function once per (element, source).
+  // An inline `onclick="..."` becomes a function once per (element, source). It is inline script: a
+  // policy without 'unsafe-inline' (and a handler can carry no nonce) refuses it, so nothing compiles.
   const attrHandler = (el, type) => {
+    if (!n.inlineHandlersAllowed()) return null;
     const src = n.getAttr(el._id, "on" + type);
     if (src == null) return null;
     const c = (el._ah ??= {})[type];

@@ -20,6 +20,21 @@ fn start(html: &str) -> (BaseDocument, Js) {
     (doc, js.expect("engine"))
 }
 
+/// [`start`], with the document's `Content-Security-Policy`.
+fn start_under(policy: &meow_net::ScriptPolicy, html: &str) -> (BaseDocument, Js) {
+    let mut doc = HtmlDocument::from_html(
+        html,
+        DocumentConfig {
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let (js, errs) = meow_js::start_with_policy(&mut doc, None, Some(policy));
+    assert!(errs.is_empty(), "{errs:?}");
+    (doc, js.expect("engine"))
+}
+
 fn text(doc: &BaseDocument, id: &str) -> String {
     let n = doc.get_element_by_id(id).expect("element");
     doc.get_node(n).unwrap().text_content()
@@ -253,4 +268,35 @@ fn a_timer_firing_long_after_load_still_runs() {
     assert_eq!(tick(&mut doc, &js, 200), 1);
     assert_eq!(text(&doc, "o"), "ran");
     assert!(js.take_errors().is_empty());
+}
+
+/// S13 (6079b2b review 2): an inline `on…=` handler is inline script, and a policy that does not allow
+/// inline scripts refuses it — the attribute is the classic place an injected script lands, and the one
+/// CSP exists to stop. `'unsafe-inline'` leaves the page exactly as it was.
+#[test]
+fn an_inline_handler_is_refused_unless_the_policy_allows_inline_scripts() {
+    let html = "<button id=b onclick=\"document.getElementById('o').textContent='attr'\">b</button>\
+                <p id=o>0</p>";
+    let none = meow_net::ScriptPolicy::parse("script-src 'none'");
+    let (mut doc, js) = start_under(&none, html);
+    let b = doc.get_element_by_id("b").unwrap();
+    let chain = doc.node_chain(b);
+    js.enter(&mut doc, |_| js.dispatch("click", true, &chain, &[]));
+    assert_eq!(
+        text(&doc, "o"),
+        "0",
+        "an inline handler ran under script-src 'none'"
+    );
+    assert!(js.take_errors().is_empty());
+
+    let inline = meow_net::ScriptPolicy::parse("script-src 'unsafe-inline'");
+    let (mut doc, js) = start_under(&inline, html);
+    let b = doc.get_element_by_id("b").unwrap();
+    let chain = doc.node_chain(b);
+    js.enter(&mut doc, |_| js.dispatch("click", true, &chain, &[]));
+    assert_eq!(
+        text(&doc, "o"),
+        "attr",
+        "a policy with 'unsafe-inline' took the handler away"
+    );
 }

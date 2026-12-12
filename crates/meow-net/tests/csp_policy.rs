@@ -65,6 +65,20 @@ fn unsafe_inline_allows_inline_scripts_only() {
     ));
 }
 
+/// 6079b2b review 1: a nonce is base64 and almost always mixed-case. The parser lowercased the whole
+/// token, so the stored nonce never matched the element's attribute and every nonced script on the page
+/// was refused. The `'nonce-` prefix itself stays case-insensitive.
+#[test]
+fn a_nonce_keeps_the_case_it_is_written_in() {
+    assert!(inline("script-src 'nonce-AbC+/123'", Some("AbC+/123")));
+    assert!(
+        !inline("script-src 'nonce-AbC+/123'", Some("abc+/123")),
+        "the policy's nonce was lowercased"
+    );
+    assert!(inline("script-src 'NONCE-AbC'", Some("AbC")));
+    assert!(!inline("script-src 'nonce-'", None));
+}
+
 #[test]
 fn a_nonce_allows_the_inline_script_that_carries_it() {
     assert!(inline("script-src 'nonce-abc123'", Some("abc123")));

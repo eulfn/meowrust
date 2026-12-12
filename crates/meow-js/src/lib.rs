@@ -653,6 +653,7 @@ impl Js {
     /// Give the engine the document's `Content-Security-Policy` (S13). Called once, right after the
     /// engine is built and before any script runs.
     pub fn set_script_policy(&mut self, policy: meow_net::ScriptPolicy) {
+        INLINE_HANDLERS.with(|allowed| allowed.set(policy.allows_inline(None)));
         self.policy = policy;
     }
 
@@ -1886,6 +1887,11 @@ fn install<'js>(
     // The one string every request sends is the one `navigator.userAgent` reports (D52), read from
     // the same constant so the page and the wire cannot disagree (F011 failure 4, D77).
     native!("userAgent", |_c, _d| Ok::<_, Error>(meow_net::USER_AGENT));
+    // S13: the prelude asks before it compiles an `on…=` attribute, so a policy without
+    // `'unsafe-inline'` leaves the handler unrun (6079b2b review 2).
+    native!("inlineHandlersAllowed", |_c, _d| Ok::<_, Error>(
+        INLINE_HANDLERS.with(Cell::get)
+    ));
     // F011 failure 5: `document.currentScript` is the `<script>` whose code is running; `start`
     // sets it around each eval, and it is empty for an inline handler or a timer, as a browser reports.
     native!("currentScript", |_c, _d| {
@@ -2498,6 +2504,14 @@ thread_local! {
     /// The `<script>` whose code is running, for `document.currentScript` (D78); `None` in an inline
     /// handler or a timer, which is what a browser reports.
     static CURRENT_SCRIPT: Cell<Option<NodeId>> = const { Cell::new(None) };
+}
+
+thread_local! {
+    /// S13: whether an inline `on…=` handler may run for the page being built — `'unsafe-inline'` and
+    /// nothing else, because a handler cannot carry a nonce. Set with the page's policy ([`Js`]'s
+    /// `set_script_policy`) and read by the prelude at each dispatch: the attribute is inline script and
+    /// the classic place an injected one lands (6079b2b review 2).
+    static INLINE_HANDLERS: Cell<bool> = const { Cell::new(true) };
 }
 
 /// Takes the "a script asked for this navigation" mark: `true` once, for the navigation a page's
