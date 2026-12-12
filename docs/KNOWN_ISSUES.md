@@ -96,10 +96,12 @@
   (`a_stalled_load_runs_on_a_worker_and_stopping_it_lands_nothing`,
   `a_stopped_history_move_leaves_the_position_where_it_was`). Still open: no drawn progress or cancel control.
   | minor | M3 A2 | fixed by D94; progress UI open
-- **Links: `target` is the shell's, and only `_blank` on a link.** Blitz ignores `target`, so a press on a
+- **Links and forms: only `target=_blank` opens a background tab.** Blitz ignores `target`, so a press on a
   `target=_blank` link (or Enter on it) is caught before Blitz sees it and opens the link in a background tab, the
   Ctrl-click path; the page's click listeners on that link do not run, and a named target is in place. A form with
-  `target=_blank` still submits in place: Blitz's `navigate_to` does not say which element asked. Keyboard scrolling
+  `target=_blank` on the form (or `formtarget` on its submit control) takes the same path (D159): the shell carries
+  the target on the queued submit, and the result's history starts in the new tab while this tab keeps its document.
+  A named target still submits in place. Keyboard scrolling
   yields only to a focused text field; wheel scrolling is blitz-shell's. A link click now goes through the same
   worker-backed navigation as the address bar (D94), so it no longer blocks the window. | minor | M4 | open
 - **M5 (tabs, forms): form submits need http(s), and a few form rules are missing.** A form is sent only when its action

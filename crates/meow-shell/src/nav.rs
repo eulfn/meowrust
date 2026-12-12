@@ -574,6 +574,26 @@ impl Navigator {
         (nav, next)
     }
 
+    /// A form with `target=_blank`: the same submit as [`submit_next`](Self::submit_next) or
+    /// [`go_next`](Self::go_next), but on a sibling navigator so the submitting tab and its history
+    /// are untouched. `post` is the body the shell already encoded; everything else — the URL cap,
+    /// the scheme rules, the cross-site decision and the POST history mark — is the in-place rule.
+    pub fn open_form_next(
+        &self,
+        url: Url,
+        post: Option<(&str, &[u8])>,
+        download: Download,
+    ) -> (Navigator, Next) {
+        let from_file = self.current().is_some_and(|u| u.scheme() == "file");
+        let doc_url = self.current().map(ToString::to_string).unwrap_or_default();
+        let nav = self.sibling();
+        let next = match post {
+            Some((content_type, body)) => nav.submit_next(&doc_url, url, content_type, body),
+            None => nav.go_from_next(from_file, url, download),
+        };
+        (nav, next)
+    }
+
     /// "Continue anyway" on a certificate page (D81): accept that host's certificate for the rest of
     /// the run and load the address again as an ordinary navigation — the user's own, clicked on that
     /// page, so it may download like any other (D74). The certificate page itself is not a history
