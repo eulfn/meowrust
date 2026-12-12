@@ -9,6 +9,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 /// An HTTP/1.1 response with a body and `Content-Type: text/plain`.
@@ -95,4 +96,129 @@ fn a_subresource_redirect_does_not_carry_the_victims_cookie() {
         body.contains("[cookie: ]"),
         "the hop to the victim must be made, without a cookie: {body}"
     );
+}
+
+/// What the loopback server saw on one connection: the request line, its Content-Type and its body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Recorded {
+    line: String,
+    content_type: String,
+    body: String,
+}
+
+/// Like [`serve`], but records each request line and body for the redirect-method tests.
+fn serve_recording(
+    ip: &str,
+    respond: impl Fn(&Recorded) -> String + Send + 'static,
+) -> (String, Arc<Mutex<Vec<Recorded>>>) {
+    let listener = TcpListener::bind(format!("{ip}:0")).unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&log);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            // Read the head and every byte the declared Content-Length promises, even if ureq splits
+            // them over writes; the small bodies here fit in one chunk, but the loop keeps the proof
+            // honest if they do not.
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                let n = stream.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&buf[..at]);
+                let expected = head
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
+                    .and_then(|l| l[15..].trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if buf.len() >= at + 4 + expected {
+                    break;
+                }
+            }
+            let raw = String::from_utf8_lossy(&buf);
+            let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+            let header = |name: &str| {
+                head.lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with(name))
+                    .map(|l| l[name.len()..].trim().to_owned())
+                    .unwrap_or_default()
+            };
+            let record = Recorded {
+                line: head.lines().next().unwrap_or("").to_owned(),
+                content_type: header("content-type:"),
+                body: body.to_owned(),
+            };
+            let answer = respond(&record);
+            seen.lock().unwrap().push(record);
+            let _ = stream.write_all(answer.as_bytes());
+        }
+    });
+    (base, log)
+}
+
+/// A form POST answered by `status` with a redirect: check what method, content type and body the
+/// second hop actually carries, as recorded by the server on the wire.
+fn check_post_redirect(status: &str, keeps_post: bool) {
+    let status = status.to_owned();
+    let (base, seen) = serve_recording("127.0.0.1", move |record| {
+        match record.line.split_whitespace().nth(1).unwrap_or("/") {
+            "/first" => resp(&status, "Location: /final\r\n", ""),
+            _ => resp("200 OK", "", "arrived"),
+        }
+    });
+    let (loaded, final_url) = meow_net::post(
+        &format!("{base}/first"),
+        "application/x-www-form-urlencoded",
+        b"order=42",
+    )
+    .expect("the redirect chain ends at a 200");
+    assert_eq!(final_url, format!("{base}/final"));
+    assert_eq!(String::from_utf8_lossy(&loaded.bytes), "arrived");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2, "one request per hop: {seen:?}");
+    assert_eq!(seen[0].line, "POST /first HTTP/1.1");
+    assert_eq!(seen[0].body, "order=42");
+    assert_eq!(seen[0].content_type, "application/x-www-form-urlencoded");
+    let (line, content_type, body) = if keeps_post {
+        (
+            "POST /final HTTP/1.1",
+            "application/x-www-form-urlencoded",
+            "order=42",
+        )
+    } else {
+        ("GET /final HTTP/1.1", "", "")
+    };
+    assert_eq!(seen[1].line, line, "the second hop's method: {seen:?}");
+    assert_eq!(
+        seen[1].content_type, content_type,
+        "the second hop's Content-Type: {seen:?}"
+    );
+    assert_eq!(seen[1].body, body, "the second hop's body: {seen:?}");
+}
+
+#[test]
+fn a_302_after_a_post_is_followed_by_a_get_with_no_body() {
+    check_post_redirect("302 Found", false);
+}
+
+#[test]
+fn a_303_after_a_post_is_followed_by_a_get_with_no_body() {
+    check_post_redirect("303 See Other", false);
+}
+
+#[test]
+fn a_307_after_a_post_re_sends_the_body_and_content_type() {
+    check_post_redirect("307 Temporary Redirect", true);
+}
+
+#[test]
+fn a_308_after_a_post_re_sends_the_body_and_content_type() {
+    check_post_redirect("308 Permanent Redirect", true);
 }
