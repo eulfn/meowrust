@@ -42,7 +42,31 @@
 //! lookup and a comparison, and cannot make the scan walk the stack (R2, T1: 1 MiB of end tags ignored
 //! behind an open table cost 52 s before, and 1 MiB of unmatched ones 53 s).
 
-use blitz_dom::BaseDocument;
+use blitz_dom::{BaseDocument, NodeId};
+
+/// f0dc329 review 1: the text cap bounds what layout costs. Text under these elements is never laid
+/// out — inline script or JSON state, CSS, template contents, the fallback copy — so counting it
+/// refuses a page whose rendered text is small.
+fn is_non_rendered_text(doc: &BaseDocument, id: NodeId) -> bool {
+    let Some(parent) = doc.get_node(id).and_then(|node| node.parent) else {
+        return false;
+    };
+    let Some(parent) = doc.get_node(parent) else {
+        return false;
+    };
+    parent
+        .data
+        .is_element_with_tag_name(&blitz_dom::local_name!("script"))
+        || parent
+            .data
+            .is_element_with_tag_name(&blitz_dom::local_name!("style"))
+        || parent
+            .data
+            .is_element_with_tag_name(&blitz_dom::local_name!("template"))
+        || parent
+            .data
+            .is_element_with_tag_name(&blitz_dom::local_name!("noscript"))
+}
 
 /// The deepest markup nesting the shell parses. Between the two measurements above with room on both
 /// sides, and far above anything a page has a reason to build (browsers stop nested markup at 512).
@@ -561,7 +585,9 @@ pub fn measure(doc: &BaseDocument) -> Built {
         }
         if let Some(node) = doc.get_node(id) {
             // J3: what the text costs is what layout costs, and layout runs after the scripts.
-            if let Some(text) = node.text_data() {
+            if let Some(text) = node.text_data()
+                && !is_non_rendered_text(doc, id)
+            {
                 built.text += text.content.len();
                 if built.text > MAX_TEXT_BYTES {
                     built.text = MAX_TEXT_BYTES + 1;

@@ -120,3 +120,28 @@ fn the_refusal_names_the_limit_and_keeps_the_page_out_of_the_document() {
         "the message names the limit: {text:?}"
     );
 }
+
+/// f0dc329 review item 1: script, style, template and noscript hold text but the layout pass never
+/// lays it out. A page whose JSON state or inline CSS is over the cap should still render.
+#[test]
+fn text_in_elements_that_are_never_laid_out_is_not_counted() {
+    let payload = format!("/*{}*/", "x".repeat(800 << 10));
+    let html = format!(
+        "<!doctype html><title>small</title><script>{payload}</script><style>{payload}</style>\
+         <template>{payload}</template><noscript>{payload}</noscript><p id=p>visible</p>"
+    );
+    let page = meow_shell::build_page(&html, "http://127.0.0.1/inert", None);
+    let title = page
+        .find_title_node()
+        .map(|node| node.text_content())
+        .unwrap_or_default();
+    assert_eq!(title, "small", "inert text is not the page's visible text");
+    let shown = page
+        .query_selector("#p")
+        .ok()
+        .flatten()
+        .and_then(|id| page.get_node(id))
+        .map(|node| node.text_content())
+        .unwrap_or_default();
+    assert_eq!(shown, "visible", "the small visible text is still there");
+}
