@@ -22,7 +22,7 @@ fn url(name: &str) -> String {
 
 fn nav() -> Navigator {
     let mut nav = Navigator::new(dir());
-    nav.start("nav_a.html");
+    nav.start("./nav_a.html");
     nav
 }
 
@@ -43,7 +43,7 @@ fn entry_loads_and_pushes_history() {
 #[test]
 fn a_relative_entry_resolves_against_cwd() {
     let mut nav = nav();
-    assert!(nav.enter("nav_b.html").html.contains("page b"));
+    assert!(nav.enter("./nav_b.html").html.contains("page b"));
 }
 
 #[test]

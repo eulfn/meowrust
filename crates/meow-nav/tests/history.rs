@@ -219,12 +219,31 @@ fn an_existing_path_beats_a_search() {
 }
 
 #[test]
+fn a_cwd_file_named_like_a_host_does_not_shadow_the_host() {
+    let dir = std::env::temp_dir().join(format!("meow-nav-shadow-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("example.com");
+    std::fs::write(&f, "<p>shadow</p>").unwrap();
+    // A file whose name reads as a host does not win: an extracted archive or a download can be named
+    // like a domain, so the entry is the host and the file needs an explicit path (D159).
+    assert_eq!(
+        parse_entry("example.com", &dir).unwrap(),
+        u("https://example.com/")
+    );
+    assert_eq!(
+        parse_entry("./example.com", &dir).unwrap(),
+        Url::from_file_path(&f).unwrap()
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn entry_local_paths() {
     let dir = std::env::temp_dir().join(format!("meow-nav-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let f = dir.join("page.html");
     std::fs::write(&f, "x").unwrap();
-    let rel = parse_entry("page.html", &dir).unwrap();
+    let rel = parse_entry("./page.html", &dir).unwrap();
     assert_eq!(rel, Url::from_file_path(&f).unwrap());
     let abs = parse_entry(f.to_str().unwrap(), Path::new("/")).unwrap();
     assert_eq!(abs.scheme(), "file");

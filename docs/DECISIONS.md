@@ -830,3 +830,23 @@ still shares the page cap — the review's separate suggestion of a higher bound
 `view.rs` is not taken here. The clip is on displayed text, not on the retry target.
 
 Review: 20261211T210550Z-staging-f0dc329-review.md items 1 and 2. Date: 2026-12-12.
+
+## D159: a cwd file whose name reads as a host does not shadow it
+
+Why: `parse_entry` let "a path that exists" win before the host reading. A download's name comes from
+`Content-Disposition`, and an extracted archive or a clone can hold anything, so a file named
+`paypal.com` in the working directory made typing `paypal.com` open `file:///<cwd>/paypal.com` —
+attacker HTML in a file origin, with file sub-resources allowed, and only the page-chosen title on
+screen. Firefox and Chrome take only explicit paths as files.
+
+How: a cwd file still beats a search reading ("notes", "my notes.txt": no dot, or whitespace) but not
+a host reading — a dot, no whitespace, no `/` or `\`, and not starting with `.` or `~`. Such an entry
+is a host, so `example.com` loads `https://example.com/` even when a file of that name is present; the
+file needs `./example.com` or an absolute path. `reads_as_host` holds the predicate; item 3 of
+`parse_entry`'s contract is updated.
+
+Verify: `crates/meow-nav/tests/history.rs` adds
+`a_cwd_file_named_like_a_host_does_not_shadow_the_host`, which was RED first (`example.com` with a
+file of that name opened the file) and GREEN after, for both `example.com` (host) and `./example.com`
+(file); `entry_local_paths` now uses `./page.html` for the relative-file case, and
+`an_existing_path_beats_a_search` ("notes", "my notes.txt") still passes. Date: 2026-12-12.
