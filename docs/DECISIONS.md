@@ -750,23 +750,46 @@ running; the stub used by the test `exec`s `sleep`, so killing it reaps the proc
 process-wide env mutation unsafe; a static mutex serialises every stub in that binary and a drop guard
 restores both variables. Test: a hanging stub was watched failing at 5 s before the change, then green at
 0.3 s; the fallback, the timely answer and the page resolve are covered in the same file.
-## D154: the URL a document records has no userinfo, because the credentials buy nothing
+## D154: userinfo stays on the request, never in a recorded or shown URL
 
-Why: `parse_entry` accepts `https://user:pass@host/p` and nothing in this browser turns userinfo into an
-`Authorization` header, so the credentials were inert but were written verbatim into `history.tsv`, the
-session file, bookmarks, the crash report and the window title — a plaintext password in the profile.
-Refusing the entry instead would be a new error path for an address that still works once the useless
-userinfo is gone; stripping is the smaller honest change.
+Why: `parse_entry` accepts `https://user:pass@host/p`. The earlier reading of this decision said the
+credentials were inert because meowrust builds no `Authorization` header — but ureq 3.6.0 does: its
+`sendreq` turns the request URI's userinfo into `Authorization: Basic` when the caller gave none
+(checked in `ureq-proto-0.7.2/src/client/sendreq.rs:144-149` and ureq's own `username_password_from_uri`
+test). With no Basic-auth prompt anywhere in the browser, stripping userinfo from the request made every
+HTTP Basic site unreachable. The credentials must reach the server; they must not reach the profile.
 
-How: `meow_nav::without_userinfo` removes only the authority's userinfo (an `@` in a path, query or
-fragment is data). `History::push_reached` strips on record, which covers the session, bookmarks, the
-crash tab list and any title that falls back to the recorded URL. A load strips the URL before the
-request (`meow_shell::nav::load`, `fetch_page`, `post_http`) and strips the response's final URL too, so
-a redirect that carries userinfo — and an error page's title — cannot put it on disk or on screen.
+How (corrected by D158): `meow_nav::without_userinfo` removes only the authority's userinfo (an `@` in
+a path, query or fragment is data). `History::push_reached` strips on record, which covers the session,
+bookmarks, the crash tab list and any title that falls back to the recorded URL. The response's final
+URL is stripped too (`clean_final_url`), as are error-page URLs and their retry links. The *request*
+keeps the typed URL in `load`, `post_http` and `fetch_page`, so ureq can send Basic auth.
 `parse_entry` still parses a userinfo URL as before; no test was edited to pass.
 
 Verify: `crates/meow-nav/tests/history.rs` checks that a pushed URL loses `user:pass@`, that the same
 address without credentials is unchanged, and that a credential-looking query value survives.
 `crates/meow-shell/tests/session.rs` loads a userinfo URL and a redirect to one, then checks
 `history.tsv`, `bookmarks.tsv`, the session file, a crash report and `Tabs::title()` for `pass@`.
+`crates/meow-shell/tests/userinfo_auth.rs` checks the other half: a loopback server sees
+`Authorization: Basic ...`, while `history.tsv`, the page URL and a failed load's error page hold no
+password.
+Date: 2026-12-12.
+
+## D158: keep Basic-auth credentials on the wire, clean them from every error page
+
+Why: the fbe57fd review blocker showed D154's premise was false: ureq, not meowrust, makes
+`Authorization: Basic` from a request URL's userinfo, so stripping it before the request removed the
+browser's only way to reach an HTTP Basic site. Privacy still holds if only the *recorded or shown*
+URL is stripped.
+
+How: `Navigator::load`, `post_http` and `fetch_page` pass the typed URL through to meow-net. A
+separate `shown` URL (or `clean_final_url`) feeds the document, history, title and error target;
+`clean_error` maps every URL-carrying `LoadError` through the same strip before it reaches an error
+page, so a failed Basic-auth load does not print the password in the page or its "Try again" link.
+Redirects remain safe: meow-net builds each hop from the `Location` URL, which carries no credentials
+from the original. No new dependency; no test was edited to pass.
+
+Verify: `crates/meow-shell/tests/userinfo_auth.rs` was RED on a loopback server with no
+`Authorization` header, then GREEN after the change, for both a 200 page and a 404 error page; it
+also checks `history.tsv` and the error HTML have no `pass@`.
 Date: 2026-12-12.

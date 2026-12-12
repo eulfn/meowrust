@@ -16,10 +16,10 @@ pub use error_page::{CERT_BACK, CERT_CONTINUE, CertControl, cert_control, error_
 pub use page_meta::{REFRESH_MAX_SECS, Refresh, TITLE_MAX, display_title, parse_refresh};
 pub use url::Url;
 
-/// The URL without its userinfo. Nothing in this browser turns userinfo into an `Authorization` header,
-/// so `user:pass@` in an address is inert; keeping it would only write a password into the profile and
-/// the title bar. Only the authority's userinfo is dropped: an `@` in the path, query or fragment is
-/// data and stays.
+/// The URL without its userinfo. ureq, not meowrust, turns a request URL's userinfo into an
+/// `Authorization: Basic` header, so the request keeps it (D158) — this only strips URLs that are
+/// recorded or shown, where the credentials would be a plaintext password in the profile. Only the
+/// authority's userinfo is dropped: an `@` in the path, query or fragment is data and stays.
 pub fn without_userinfo(url: Url) -> Url {
     let mut url = url;
     if !url.username().is_empty() || url.password().is_some() {
