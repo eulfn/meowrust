@@ -423,16 +423,19 @@ fn a_wrong_integrity_digest_does_not_run_and_fires_error() {
     assert!(errors.iter().any(|e| e.contains("integrity")), "{errors:?}");
 }
 
-/// S-sri: the attribute is a list. One token that matches the bytes is enough, whatever order the
-/// tokens are in and whether or not another one names an algorithm this build cannot compute.
+/// S-sri: the attribute is a list. Within the algorithm that counts — the strongest one named — one
+/// token that matches the bytes is enough, whatever order the tokens are in, and another algorithm's
+/// tokens or an unknown algorithm do not change that.
 #[test]
 fn a_multi_token_attribute_with_one_matching_token_runs() {
     let (base, _seen) = serve(Duration::ZERO);
     let page = format!("{base}/page.html");
+    // A well-formed SHA-256 token that is not this file's digest (the SHA-384 body is 48 bytes, so it
+    // cannot match a SHA-256 digest) next to the right one.
     let mut doc = document(
         &format!(
             "<p id=log></p><script>{LOG}</script>\
-             <script src=\"/1.js\" integrity=\"sha384-{SHA384_OF_2} sha256-{SHA256_OF_1}\"></script>"
+             <script src=\"/1.js\" integrity=\"sha256-{SHA384_OF_2} sha256-{SHA256_OF_1}\"></script>"
         ),
         &page,
     );
@@ -445,7 +448,7 @@ fn a_multi_token_attribute_with_one_matching_token_runs() {
     let mut doc = document(
         &format!(
             "<p id=log></p><script>{LOG}</script>\
-             <script src=\"/2.js\" integrity=\"sha999-abc sha384-{SHA384_OF_2}\"></script>"
+             <script src=\"/1.js\" integrity=\"sha999-abc sha384-{SHA384_OF_1}\"></script>"
         ),
         &page,
     );
@@ -453,7 +456,7 @@ fn a_multi_token_attribute_with_one_matching_token_runs() {
     let text = log(&doc);
     assert!(errors.is_empty(), "{errors:?}");
     assert!(
-        text.contains("2;"),
+        text.contains("1;"),
         "the unknown token stopped the match: {text}"
     );
 }
@@ -480,5 +483,89 @@ fn no_attribute_an_empty_one_and_only_unknown_algorithms_all_keep_running() {
         log(&doc),
         "1;2;3;",
         "a script without usable metadata was refused"
+    );
+}
+
+/// S-sri, the spec's rule the first cut of this check missed (30150b4 review 1): when the attribute
+/// names more than one algorithm, only the strongest one is compared. A SHA-256 that matches must not
+/// stand in for a SHA-512 that does not — otherwise a page pinning two digests is held only to the
+/// weakest one an attacker can forge.
+#[test]
+fn the_strongest_algorithm_named_is_the_one_that_counts() {
+    let (base, _seen) = serve(Duration::ZERO);
+    let page = format!("{base}/page.html");
+    let mut doc = document(
+        &format!(
+            "<p id=log></p><script>{LOG}</script>\
+             <script src=\"/1.js\" integrity=\"sha256-{SHA256_OF_1} sha512-{SHA384_OF_2}\" \
+                     onerror=\"log('error')\"></script>\n             <script>log('after')</script>"
+        ),
+        &page,
+    );
+    let (_, errors) = start(&mut doc, Some(&page));
+    let text = log(&doc);
+    assert!(
+        !text.contains("1;"),
+        "the weaker algorithm let it run: {text}"
+    );
+    assert!(
+        text.contains("error;"),
+        "the element did not fire error: {text}"
+    );
+    assert!(
+        text.contains("after;"),
+        "the rest of the page did not load: {text}"
+    );
+    assert!(errors.iter().any(|e| e.contains("integrity")), "{errors:?}");
+}
+
+/// S-sri (30150b4 review 2): the integrity grammar allows a token's options after `?`, and a browser
+/// ignores them. Feeding them to the decoder refused a script whose digest was right.
+#[test]
+fn a_token_with_options_is_cut_at_the_question_mark() {
+    let (base, _seen) = serve(Duration::ZERO);
+    let page = format!("{base}/page.html");
+    let mut doc = document(
+        &format!(
+            "<p id=log></p><script>{LOG}</script>\
+             <script src=\"/1.js\" integrity=\"sha384-{SHA384_OF_1}?ct=text/javascript\"></script>"
+        ),
+        &page,
+    );
+    let (_, errors) = start(&mut doc, Some(&page));
+    let text = log(&doc);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(
+        text.contains("1;"),
+        "a right digest with options was refused: {text}"
+    );
+}
+
+/// S-sri (30150b4 review 3): browsers also read base64url and unpadded digests, and some generators
+/// emit them. Only the standard padded form used to decode, so those scripts were refused.
+#[test]
+fn base64url_and_unpadded_digests_are_accepted() {
+    let (base, _seen) = serve(Duration::ZERO);
+    let page = format!("{base}/page.html");
+    let url = |text: &str| {
+        text.replace('+', "-")
+            .replace('/', "_")
+            .trim_end_matches('=')
+            .to_owned()
+    };
+    let mut doc = document(
+        &format!(
+            "<p id=log></p><script>{LOG}</script>\
+             <script src=\"/1.js\" integrity=\"sha384-{}\" onerror=\"log('error')\"></script>",
+            url(SHA384_OF_1)
+        ),
+        &page,
+    );
+    let (_, errors) = start(&mut doc, Some(&page));
+    let text = log(&doc);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(
+        text.contains("1;"),
+        "a base64url digest was refused: {text}"
     );
 }

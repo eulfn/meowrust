@@ -2425,34 +2425,54 @@ fn fetch(base: Option<&url::Url>, src: &str, integrity: Option<&str>) -> Result<
 /// The digest is the SHA-2 the TLS stack already carries (rustls' provider); no second hash is brought in.
 fn integrity_refusal(bytes: &[u8], integrity: Option<&str>) -> Option<String> {
     use aws_lc_rs::digest::{SHA256, SHA384, SHA512, digest};
-    use base64::Engine as _;
 
-    let mut usable = 0usize;
+    // Only the strongest algorithm the attribute names is compared (SRI 3.3.3): a SHA-256 that matches
+    // must not stand in for a SHA-512 that does not, or a page pinning both digests is held to the one
+    // an attacker can forge. A token may carry options after `?` and its digest may be base64url or
+    // unpadded — both spellings are read, so a right digest is never refused for how it was written.
+    let mut strongest = 0u16;
+    let mut tokens: Vec<(u16, &str)> = Vec::new();
     for token in integrity.unwrap_or("").split_ascii_whitespace() {
         let Some((algorithm, given)) = token.split_once('-') else {
             continue;
         };
-        let algorithm = match algorithm.to_ascii_lowercase().as_str() {
-            "sha256" => &SHA256,
-            "sha384" => &SHA384,
-            "sha512" => &SHA512,
+        let size = match algorithm.to_ascii_lowercase().as_str() {
+            "sha256" => 256,
+            "sha384" => 384,
+            "sha512" => 512,
             _ => continue,
         };
-        usable += 1;
-        let Ok(expected) = base64::engine::general_purpose::STANDARD.decode(given) else {
-            continue;
-        };
-        if expected == digest(algorithm, bytes).as_ref() {
+        let given = given.split('?').next().unwrap_or("");
+        tokens.push((size, given));
+        strongest = strongest.max(size);
+    }
+    let algorithm = match strongest {
+        0 => return None,
+        256 => &SHA256,
+        384 => &SHA384,
+        _ => &SHA512,
+    };
+    let actual = digest(algorithm, bytes);
+    for (size, given) in &tokens {
+        if *size == strongest && decode_digest(given).is_some_and(|given| given == actual.as_ref())
+        {
             return None;
         }
-    }
-    if usable == 0 {
-        return None;
     }
     Some(format!(
         "the script's bytes do not match its integrity attribute ({})",
         integrity.unwrap_or("").trim()
     ))
+}
+
+/// The bytes a token's digest spells, in any of the spellings a generator emits: standard or URL-safe
+/// base64, padded or not.
+fn decode_digest(given: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+    [STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD]
+        .into_iter()
+        .find_map(|engine| engine.decode(given).ok())
 }
 
 /// True when an element carries an inline `on...=` handler, so a page without `<script>` still gets an engine.

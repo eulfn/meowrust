@@ -3,7 +3,7 @@
 //! header exists to prevent is the *next* plain `http://` request for that host — a link, a typed
 //! address, a redirect target — which would be sent in the clear before the site could redirect it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -20,15 +20,40 @@ struct Entry {
     include_subdomains: bool,
 }
 
-/// The hosts that have asked for https only, for this run.
-fn table() -> &'static Mutex<HashMap<String, Entry>> {
-    static TABLE: OnceLock<Mutex<HashMap<String, Entry>>> = OnceLock::new();
-    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+/// How many hosts one run remembers. RFC 6797 lets a user agent cap what it keeps, and a page can walk
+/// through as many hosts as it likes (a redirect chain, a mirror, images from a thousand domains), so
+/// an uncapped table is memory a page chooses to spend. 256 is far more than a session visits, and the
+/// host remembered longest ago is the one dropped.
+const MAX_HOSTS: usize = 256;
+
+/// The hosts that have asked for https only, for this run: their entries, and their names in the order
+/// they were first seen, so the cap can drop the oldest.
+#[derive(Default)]
+struct Table {
+    entries: HashMap<String, Entry>,
+    order: VecDeque<String>,
+}
+
+/// The table, for this run.
+fn table() -> &'static Mutex<Table> {
+    static TABLE: OnceLock<Mutex<Table>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(Table::default()))
 }
 
 /// The host `url` names, lowercased, and its scheme: `None` when the URL is not one this module can
 /// read. Only `http` and `https` are of any interest.
 fn host_and_scheme(url: &str) -> Option<(String, String)> {
+    // The scheme is case-insensitive (RFC 3986 3.1), and `HTTP://host/x` is the same address as
+    // `http://host/x`: a page naming it that way must not slip past the upgrade. `http::Uri` reads a
+    // lower-case scheme only, so the scheme is lowered before it is parsed.
+    let lowered;
+    let url = match url.split_once("://") {
+        Some((scheme, rest)) if scheme.bytes().any(|byte| byte.is_ascii_uppercase()) => {
+            lowered = format!("{}://{rest}", scheme.to_ascii_lowercase());
+            lowered.as_str()
+        }
+        _ => url,
+    };
     let uri = ureq::http::Uri::try_from(url).ok()?;
     let host = uri.host()?.to_ascii_lowercase();
     let scheme = uri.scheme_str()?.to_ascii_lowercase();
@@ -63,6 +88,12 @@ fn parse(value: &str) -> Option<(u64, bool)> {
 /// and never loses `includeSubDomains` — so a later, weaker header cannot take back what a stronger
 /// one asked for.
 pub(crate) fn observe(url: &str, headers: &ureq::http::HeaderMap) {
+    remember(&mut table().lock().unwrap(), url, headers);
+}
+
+/// `observe`, against a table the caller holds: the cap's test needs one of its own, so the headers
+/// never touch the table the rest of the run shares.
+fn remember(table: &mut Table, url: &str, headers: &ureq::http::HeaderMap) {
     let Some((host, scheme)) = host_and_scheme(url) else {
         return;
     };
@@ -77,18 +108,31 @@ pub(crate) fn observe(url: &str, headers: &ureq::http::HeaderMap) {
         let Some((seconds, include_subdomains)) = parse(value) else {
             continue;
         };
-        let mut table = table().lock().unwrap();
         if seconds == 0 {
-            table.remove(&host);
+            table.entries.remove(&host);
+            table.order.retain(|seen| seen != &host);
             continue;
         }
         let expires = Instant::now() + Duration::from_secs(seconds).min(MAX_AGE);
-        let entry = table.entry(host.clone()).or_insert(Entry {
-            expires,
-            include_subdomains,
-        });
-        entry.expires = entry.expires.max(expires);
-        entry.include_subdomains |= include_subdomains;
+        if let Some(entry) = table.entries.get_mut(&host) {
+            entry.expires = entry.expires.max(expires);
+            entry.include_subdomains |= include_subdomains;
+            continue;
+        }
+        table.entries.insert(
+            host.clone(),
+            Entry {
+                expires,
+                include_subdomains,
+            },
+        );
+        table.order.push_back(host.clone());
+        while table.entries.len() > MAX_HOSTS {
+            let Some(oldest) = table.order.pop_front() else {
+                break;
+            };
+            table.entries.remove(&oldest);
+        }
     }
 }
 
@@ -101,23 +145,40 @@ pub(crate) fn observe(url: &str, headers: &ureq::http::HeaderMap) {
 /// that ends one. There is no fallback to the original `http://` URL anywhere: a request that cannot
 /// be made over https fails as a request, it is not quietly sent in the clear.
 pub(crate) fn upgrade(url: &str) -> Option<String> {
+    upgrade_in(&mut table().lock().unwrap(), url)
+}
+
+/// `upgrade`, against a table the caller holds.
+fn upgrade_in(table: &mut Table, url: &str) -> Option<String> {
     let (host, scheme) = host_and_scheme(url)?;
     if scheme != "http" {
         return None;
     }
-    let mut table = table().lock().unwrap();
     let now = Instant::now();
-    table.retain(|_, entry| entry.expires > now);
-    let live = table.contains_key(&host)
+    table.entries.retain(|_, entry| entry.expires > now);
+    table.order.retain(|host| table.entries.contains_key(host));
+    let live = table.entries.contains_key(&host)
         || (!is_numeric(&host)
-            && parents(&host)
-                .any(|parent| table.get(parent).is_some_and(|e| e.include_subdomains)));
+            && parents(&host).any(|parent| {
+                table
+                    .entries
+                    .get(parent)
+                    .is_some_and(|e| e.include_subdomains)
+            }));
     if !live {
         return None;
     }
-    // Only the scheme: everything after `http://` is carried over untouched.
-    url.strip_prefix("http://")
-        .map(|rest| format!("https://{rest}"))
+    // Only the scheme changes, and the URL is taken apart at its `://` rather than at a lower-case
+    // `http://` prefix — the scheme was matched case-insensitively, so `HTTP://` must be rewritten too.
+    // A host the address reached on http's default port keeps the default: `http://host:80/` asks for
+    // https on 443, not for TLS on the port a cleartext client was using. Any other port stays.
+    let rest = url.split_once("://")?.1;
+    let (authority, tail) = match rest.find(['/', '?', '#']) {
+        Some(at) => (&rest[..at], &rest[at..]),
+        None => (rest, ""),
+    };
+    let authority = authority.strip_suffix(":80").unwrap_or(authority);
+    Some(format!("https://{authority}{tail}"))
 }
 
 /// Whether `host` is a numeric address. RFC 6797 6.1 ignores `includeSubDomains` for one, and it has
@@ -251,6 +312,73 @@ mod tests {
             Some("https://sub.hsts-nine.example/x"),
             "the second header dropped includeSubDomains"
         );
+    }
+
+    #[test]
+    fn an_explicit_port_80_becomes_the_default_https_port() {
+        // 30150b4 review 5: `http://host:80/` upgraded to `https://host:80/` reached a TLS client at port
+        // 80 and failed, where the browser asks for `https://host/` and lands on 443.
+        observe("https://hsts-eleven.example/page", &headers("max-age=3600"));
+        assert_eq!(
+            upgrade("http://hsts-eleven.example:80/a?b=1#c").as_deref(),
+            Some("https://hsts-eleven.example/a?b=1#c")
+        );
+        assert_eq!(
+            upgrade("http://hsts-eleven.example:80").as_deref(),
+            Some("https://hsts-eleven.example")
+        );
+        // Any other port stays.
+        assert_eq!(
+            upgrade("http://hsts-eleven.example:8080/x").as_deref(),
+            Some("https://hsts-eleven.example:8080/x")
+        );
+    }
+
+    #[test]
+    fn an_upper_case_scheme_is_upgraded_too() {
+        // 30150b4 review 5: the scheme matched case-insensitively but the rewrite did not, so `HTTP://`
+        // went out in the clear — a downgrade a page could choose on purpose.
+        observe("https://hsts-twelve.example/page", &headers("max-age=3600"));
+        assert_eq!(
+            upgrade("HTTP://hsts-twelve.example/x").as_deref(),
+            Some("https://hsts-twelve.example/x")
+        );
+        assert_eq!(
+            upgrade("HtTp://hsts-twelve.example:80/x").as_deref(),
+            Some("https://hsts-twelve.example/x")
+        );
+    }
+
+    #[test]
+    fn the_table_forgets_the_host_it_remembered_longest_ago() {
+        // 30150b4 review 5: the table had no cap, so a page that walked through hosts — or a mirror of
+        // many — grew it without bound for the whole run.
+        let mut table = Table::default();
+        for n in 0..MAX_HOSTS + 50 {
+            let url = format!("https://cap-{n}.example/page");
+            remember(&mut table, &url, &headers("max-age=3600"));
+        }
+        assert_eq!(table.entries.len(), MAX_HOSTS, "the table outgrew its cap");
+        assert_eq!(
+            upgrade_in(&mut table, "http://cap-0.example/x"),
+            None,
+            "the oldest entry survived the cap"
+        );
+        assert_eq!(
+            upgrade_in(
+                &mut table,
+                &format!("http://cap-{}.example/x", MAX_HOSTS + 49)
+            )
+            .as_deref(),
+            Some(format!("https://cap-{}.example/x", MAX_HOSTS + 49).as_str())
+        );
+        // A host that asks again refreshes its entry instead of adding a second one.
+        remember(
+            &mut table,
+            &format!("https://cap-{}.example/page", MAX_HOSTS + 49),
+            &headers("max-age=7200"),
+        );
+        assert_eq!(table.entries.len(), MAX_HOSTS, "a refresh grew the table");
     }
 
     #[test]

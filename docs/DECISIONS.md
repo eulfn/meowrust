@@ -660,3 +660,23 @@ Rebase: staging had meanwhile added the restore-cap test and its `tab_nav`/`open
 end of `tests/session.rs`, so the rebase conflicted there. Both sides stand: the restore-cap helpers and test
 first, then the profile-directory helper and its four tests, with both import sets. No test was edited to pass.
 Number: D148 is the highest across all refs, so this is D149. Date: 2026-12-12.
+
+## D150: the script integrity check's two direct dependencies are the ones the TLS stack already carries
+
+Why: `integrity_refusal` (S-sri) needs a SHA-2 digest of a script's bytes and the base64 its attribute is
+written in. Hand-rolling either would be a security primitive written for one call site; the tree already
+builds both, through rustls 0.23.48 (`aws-lc-rs` for its TLS hashing) and ureq 3.6.0 (`base64` for HTTP
+header decoding).
+
+How: `Cargo.toml` pins `aws-lc-rs = "=1.19.0"` (licence `ISC AND (Apache-2.0 OR ISC)`, the version rustls
+already resolved) with `default-features = false, features = ["aws-lc-sys"]`, and `base64 = "=0.23.1"`
+(licence `MIT OR Apache-2.0`), each with `Cargo.toml`'s comment beside it. meow-js takes both through
+`.workspace = true`. `Cargo.lock` gains only the two edges from meow-js to packages already in the graph, so
+no new package is downloaded, built, or audited for the first time — the versions and licences above are the
+ones already recorded for the TLS stack. The check uses `digest(SHA256/SHA384/SHA512, bytes)` and the four
+`base64::engine::general_purpose` engines (standard and URL-safe, padded and not), never a hash written here.
+
+Ceiling: the workspace comment in `Cargo.toml` and this entry record why the two are direct dependencies of
+meow-js rather than reached through ureq/rustls, which do not re-export them.
+
+Review: 20261212T013530Z-staging-30150b4-review.md item 4. Date: 2026-12-12.
