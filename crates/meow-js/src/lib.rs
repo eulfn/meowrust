@@ -265,14 +265,18 @@ fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .mode(0o600)
-            .open(path)?
-            .write_all(contents.as_bytes())
+            .open(path)?;
+        // `mode` is spent on creation: a temp file an older build or a crash left 0644 keeps that mode
+        // through `truncate`, and the rename would hand it to the store (2b1e974 review 5). Setting it
+        // here costs the mode, never the save.
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+        file.write_all(contents.as_bytes())
     }
     #[cfg(not(unix))]
     {
