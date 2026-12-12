@@ -260,3 +260,80 @@ fn a_corrupt_bookmarks_line_is_dropped_not_copied() {
     let tmp = home.file("bookmarks.tsv.tmp");
     assert!(!tmp.exists(), "the temporary file was renamed");
 }
+
+/// A bookmarks file holding one byte that is not UTF-8 (a hand edit, a sync tool, a disk error) read as
+/// empty, and the next bookmark then rewrote the file with only that record: one Ctrl+D destroyed every
+/// saved bookmark. The bytes are decoded lossily now, so the readable records survive, and a file that
+/// cannot be read at all is left alone instead of being replaced.
+#[test]
+fn one_unreadable_byte_does_not_cost_every_saved_bookmark() {
+    let home = Home::new();
+    let path = home.file("bookmarks.tsv");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"https://one.test/\tOne\t1700000000\t0\n");
+    bytes.extend_from_slice(b"https://two.test/\tTwo\t1700000001\t0\n");
+    bytes.extend_from_slice(b"https://bad.test/\tBad\xff\t1700000002\t0\n");
+    fs::write(&path, bytes).unwrap();
+
+    home.store().bookmark("https://three.test/", "Three");
+
+    let saved = fs::read_to_string(&path).expect("the rewritten file is valid UTF-8");
+    assert!(
+        saved.contains("https://one.test/"),
+        "a saved bookmark was lost: {saved}"
+    );
+    assert!(
+        saved.contains("https://two.test/"),
+        "a saved bookmark was lost: {saved}"
+    );
+    assert!(
+        saved.contains("https://three.test/"),
+        "the new bookmark is missing: {saved}"
+    );
+
+    // A bookmarks path that exists but cannot be read at all (here: a directory) is not an empty file.
+    let blocked = Home::new();
+    let blocked_path = blocked.file("bookmarks.tsv");
+    fs::create_dir_all(&blocked_path).unwrap();
+    blocked.store().bookmark("https://four.test/", "Four");
+    assert!(
+        fs::metadata(&blocked_path).unwrap().is_dir(),
+        "an unreadable bookmarks path was replaced by a rewrite"
+    );
+}
+
+/// The same byte in the history file used to stop the trim — the lossy read is what makes it possible —
+/// so a file over the cap stayed over it and grew without bound.
+#[test]
+fn an_unreadable_byte_does_not_stop_the_history_trim() {
+    let home = Home::new();
+    let path = home.file("history.tsv");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut bytes = Vec::new();
+    for n in 0..14_000 {
+        bytes.extend_from_slice(
+            format!("https://h{n}.test/\tA title {n}\t1700000000\t0\n").as_bytes(),
+        );
+    }
+    bytes.extend_from_slice(b"https://bad.test/\tBad\xff\t1700000000\t0\n");
+    fs::write(&path, &bytes).unwrap();
+    assert!(
+        bytes.len() as u64 > 512 * 1024,
+        "the fixture must be over HISTORY_MAX_BYTES: {} bytes",
+        bytes.len()
+    );
+
+    home.store().record_visit("https://new.test/", "New");
+
+    let saved = fs::read_to_string(&path).expect("the trimmed file is valid UTF-8");
+    assert!(
+        saved.lines().count() <= meow_shell::store::HISTORY_LIMIT,
+        "the history file was not trimmed: {} lines",
+        saved.lines().count()
+    );
+    assert!(
+        saved.contains("https://new.test/"),
+        "the newest record was trimmed away"
+    );
+}
