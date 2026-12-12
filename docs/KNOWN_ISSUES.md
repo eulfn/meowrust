@@ -5,6 +5,9 @@
 - The plan asks for 2 Developers in parallel in M0, but `crates/meow-cli` path-depends on `crates/meow-net`,
   so T3 and T4 run in sequence. Parallel batching only pays off for tasks with no build edge between them.
   | minor | Orchestrator, Phase 0 | to confirm during M0, then fold into the WORKFLOW_LOG changes
+- File inputs are inert: blitz-dom's `file-input` feature is off (D162), so `<input type=file>` opens no
+  picker and never exposes a local path in its value; a POST that includes one sends no file part.
+  | minor | audit-file-input-crash | open (by design)
 - The 10% perf tolerance in R10 is untested against the noise of this laptop. The first real regression check
   happens at M1; if it flaps, the fix is more repetitions, not a looser threshold. | minor | Orchestrator,
   Phase 0 | open

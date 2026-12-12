@@ -961,3 +961,26 @@ Hashes are never verified, so a hash-only policy still fails open, and `has_hash
 `'unsafe-inline'`. KNOWN_ISSUES keeps the rest.
 
 Review: audit of the script-src parse (hermes/audit-csp-parse). Date: 2026-12-12.
+
+## D164: blitz-dom's `file-input` feature stays off
+
+Why: D18 left blitz-dom's `default` on, and `default` includes `file-input`. Blitz builds that input's
+button and label children only when an `<input type=file>` is inserted; a script that retypes an
+existing input with `setAttribute('type','file')` never builds them. The click default action still
+indexes those children, so one pointer click panicked in `events/pointer.rs:785` and the window's panic
+hook (D17) exited 1: a hostile page plus one click closed the browser. A picked file was also written
+as a full local path into the page-readable `value` attribute. The feature buys nothing here:
+`interact.rs` leaves file inputs out of the form data set (D70) and no file part is sent.
+
+How: the workspace dependency is now `default-features = false` with the features named explicitly —
+`svg`, `woff`, `accessibility`, `system-fonts`, `custom-widget`, `text-transform-icu`, and D18's
+`floats` and `complex-scripts`. That is D18's set with `file-input` removed; this workspace line is
+what enables the feature (blitz-shell, blitz-html and blitz-paint already take blitz-dom with defaults
+off). Enter on a focused file input reaches no default action either way; the click path is the crash.
+
+Verify: `crates/meow-shell/tests/js_events.rs` adds
+`a_file_input_added_by_a_script_is_inert_when_activated`: `build_page` runs the retyping script,
+focus plus Enter and a pointer click then leave the document and the link queue alone. It was RED on
+the old feature set (`index out of bounds: the len is 0 but the index is 1` at `pointer.rs:785:69`)
+and GREEN after this change. Review: audit of a script-retyped file input (hermes/audit-file-input-crash).
+Date: 2026-12-12.

@@ -35,9 +35,12 @@ markup5ever_rcdom = "0.40.1"
 encoding_rs = "0.8.44"
 # The Blitz window path for `meow-shell` (M2). Versions are F008; the missing `wgpu` line is R27:
 # anyrender_vello pulls the wgpu pin and re-exports it as `anyrender_vello::wgpu`, so none is named here.
-# Features are D18: `default` omits `floats` (taffy/float_layout, stylo_taffy/floats) and `complex-scripts`
-# (parley/complex-scripts); switching them on is a browser's ordinary float CSS and complex-script shaping.
-blitz-dom = { version = "=0.3.0-beta.7", features = ["floats", "complex-scripts"] }
+# Features are D18 and D162: `default` includes `file-input` alongside the features a browser wants,
+# but a script can retype an input to file and Blitz's click handler then indexes shadow children it
+# never built, panicking the window. The feature buys nothing here — interact.rs leaves file inputs
+# out of the data set (D70). `default` omits `floats` (taffy/float_layout, stylo_taffy/floats) and
+# `complex-scripts` (parley/complex-scripts); those are ordinary browser CSS and shaping.
+blitz-dom = { version = "=0.3.0-beta.7", default-features = false, features = ["svg", "woff", "accessibility", "system-fonts", "custom-widget", "text-transform-icu", "floats", "complex-scripts"] }
 blitz-html = "=0.3.0-beta.7"
 blitz-traits = "=0.3.0-beta.7"
 blitz-shell = "=0.3.0-beta.7"

@@ -279,3 +279,16 @@ fn enter_on_a_focused_link_follows_it_unless_the_page_prevents_the_click() {
         "preventDefault did not stop the link"
     );
 }
+
+#[test]
+fn a_file_input_added_by_a_script_is_inert_when_activated() {
+    // `setAttribute` retypes an input Blitz parsed as text: no file-input shadow children exist for
+    // the click default action to index. Neither Enter nor a pointer click may panic or navigate.
+    let (mut doc, links) = page(
+        "<input id=x><script>document.getElementById('x').setAttribute('type','file')</script>",
+    );
+    focus(&mut doc, "#x");
+    assert_eq!(doc.activate(false), Activation::None);
+    click(&mut doc, "#x");
+    assert!(links.take().is_empty(), "a file input submits nothing");
+}
