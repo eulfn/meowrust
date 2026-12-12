@@ -96,6 +96,31 @@ fn entry_hosts_and_schemes() {
     );
 }
 
+/// A typed address with userinfo is not recorded with it. Nothing in this browser turns userinfo into
+/// an `Authorization` header, so keeping it would only put a password into history, a session, a
+/// bookmark, a crash report and the title bar. The same address without credentials is unchanged.
+#[test]
+fn a_recorded_url_never_keeps_userinfo() {
+    let mut h = History::new();
+    h.push(u("https://user:pass@host.test/p?q=1#f"));
+    assert_eq!(
+        h.current().unwrap().as_str(),
+        "https://host.test/p?q=1#f",
+        "the recorded URL must not carry the password"
+    );
+
+    h.push(u("https://host.test/p?q=1#f"));
+    assert_eq!(h.current().unwrap().as_str(), "https://host.test/p?q=1#f");
+    // Only the authority's userinfo goes; a credential-looking string in the path or query is data.
+    h.push(u(
+        "https://host.test/next?to=https://user:pass@elsewhere.test/p",
+    ));
+    assert_eq!(
+        h.current().unwrap().as_str(),
+        "https://host.test/next?to=https://user:pass@elsewhere.test/p"
+    );
+}
+
 #[test]
 fn entry_errors() {
     assert_eq!(entry(""), Err(EntryError::Empty));
