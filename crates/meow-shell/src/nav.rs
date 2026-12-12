@@ -986,6 +986,8 @@ pub enum Action {
     /// Ctrl+0: page zoom back to 100%.
     ZoomReset,
     NewTab,
+    /// Ctrl+Shift+T: reopen the most recently closed tab's URL in a new active tab.
+    ReopenTab,
     CloseTab,
     NextTab,
     PrevTab,
@@ -1042,6 +1044,7 @@ pub fn key_action(
         KeyCode::Equal if ctrl => ZoomIn,
         KeyCode::Minus if ctrl => ZoomOut,
         KeyCode::Digit0 if ctrl && !alt => ZoomReset,
+        KeyCode::KeyT if ctrl && shift && !alt => ReopenTab,
         KeyCode::KeyT if ctrl && !alt => NewTab,
         KeyCode::KeyW if ctrl && !alt => CloseTab,
         KeyCode::Tab if ctrl && !alt && shift => PrevTab,
@@ -1179,6 +1182,14 @@ pub fn bindings() -> Vec<Binding> {
         ),
         row("F1", "Show this help", false, KeyCode::F1, 0, ShowHelp),
         row("Ctrl+T", "New tab", false, KeyCode::KeyT, CTRL, NewTab),
+        row(
+            "Ctrl+Shift+T",
+            "Reopen the last closed tab",
+            false,
+            KeyCode::KeyT,
+            CTRL | SHIFT,
+            ReopenTab,
+        ),
         row(
             "Ctrl+W",
             "Close the tab",
@@ -1555,10 +1566,16 @@ fn zoom_after(zoom: f32, steps: i32) -> f32 {
 /// Told when a document's tab becomes active or inactive; `None` in tests using stand-in documents.
 type VisibilityHook<D> = Option<Box<dyn FnMut(&mut D, bool)>>;
 
+/// How many closed tabs Ctrl+Shift+T can bring back.
+const CLOSED_TABS: usize = 10;
+
 /// The tabs of the window (D24). Moving documents in and out of the view is the caller's `swap`.
 pub struct Tabs<D> {
     tabs: Vec<Tab<D>>,
     active: usize,
+    /// The last 10 closed tabs whose pages can be reopened by a cold GET, newest last. A form POST's
+    /// result and a local file are never kept — see [`Navigator::restore_url`].
+    closed: Vec<String>,
     /// The zoom a new tab opens at and Ctrl+0 returns to (1.0, or the settings file's `zoom`).
     base_zoom: f32,
     /// Told when a document's tab becomes active or inactive; the shell uses it to switch the
@@ -1577,6 +1594,7 @@ impl<D> Tabs<D> {
                 zoom: 1.0,
             }],
             active: 0,
+            closed: Vec::new(),
             base_zoom: 1.0,
             on_visibility: None,
         }
@@ -1672,11 +1690,21 @@ impl<D> Tabs<D> {
     }
 
     /// Close the active tab; the neighbour that takes its place goes through `swap` (its result,
-    /// the closed tab's document, is dropped). False when it was the last tab: nothing is done and
-    /// the caller quits.
+    /// the closed tab's document, is dropped). Its URL is kept for Ctrl+Shift+T when a cold GET can
+    /// reopen it. False when it was the last tab: nothing is done and the caller quits.
     pub fn close(&mut self, swap: impl FnOnce(D) -> D) -> bool {
         if self.tabs.len() < 2 {
             return false;
+        }
+        if let Some(url) = self.tabs[self.active]
+            .nav
+            .restore_url()
+            .map(ToString::to_string)
+        {
+            self.closed.push(url);
+            if self.closed.len() > CLOSED_TABS {
+                self.closed.remove(0);
+            }
         }
         self.tabs.remove(self.active);
         self.active = self.active.min(self.tabs.len() - 1);
@@ -1685,6 +1713,13 @@ impl<D> Tabs<D> {
             drop(swap(new));
         }
         true
+    }
+
+    /// Ctrl+Shift+T: the newest restorable URL of a closed tab, or `None` when there is none. The
+    /// caller opens a new active tab and loads the URL; only a tab that was actually closed goes back
+    /// on the stack, so an empty stack is a no-op.
+    pub fn reopen_tab(&mut self) -> Option<String> {
+        self.closed.pop()
     }
 
     /// `[2/3] <label> - meow | next: <label>, <label>` — the next two tabs after the active one,
