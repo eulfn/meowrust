@@ -51,6 +51,10 @@ pub const MAX_HTML_BYTES: usize = 16 << 10;
 pub const DOM_TEXT_BYTES: usize = 64 << 20;
 /// Nodes a document's scripts may create in total (J3).
 pub const DOM_NODES: usize = 200_000;
+/// Largest DOM name a script may use — a tag, an attribute or a CSS property (J3). Blitz keeps each
+/// name as an atom and stylo keeps custom property names, outside the JS heap the text budget covers,
+/// so an uncharged name is native memory a script could grow without limit. Far past any real name.
+const MAX_NAME_BYTES: usize = 1 << 10;
 
 /// Largest buffer one random-source native call fills: the Web Crypto `getRandomValues` quota, so a
 /// page cannot ask for an unbounded read. A bigger request is refused with a `QuotaExceededError`.
@@ -1322,6 +1326,15 @@ fn throw_range<T>(ctx: &Ctx<'_>, msg: &str) -> rquickjs::Result<T> {
     Err(rquickjs::Exception::throw_range(ctx, msg))
 }
 
+/// Refuse a DOM name past [`MAX_NAME_BYTES`] with a `RangeError` (J3). Blitz and stylo store the name
+/// outside the JS heap, so the caller charges its bytes to the text budget before the copy.
+fn capped_name(ctx: &Ctx<'_>, name: &str) -> rquickjs::Result<()> {
+    if name.len() > MAX_NAME_BYTES {
+        return throw_range(ctx, "name is longer than 1 KiB");
+    }
+    Ok(())
+}
+
 /// Fill `buf` from the OS random source: Linux's `/dev/urandom`, opened and read through std (no
 /// dependency). One `crypto.getRandomValues`/`crypto.randomUUID` call is the only caller, and the
 /// buffer is already bounded to [`RANDOM_MAX`] there.
@@ -1559,6 +1572,8 @@ fn install<'js>(
     );
     let made = added.clone();
     native_write!("create", |c, d, b, tag: String| {
+        // J3: a tag name is an atom in Blitz, outside the JS heap, so charge it and refuse an absurd one.
+        capped_name(&c, &tag)?;
         // D90: the name rule is the DOM's (the XML `Name` production), not "letters and a dash".
         // Modernizr feature-tests with `document.createElement("_")`, and every browser builds that
         // element; rejecting it aborted mozilla.org's lib.js before it defined `Mozilla.Utils`.
@@ -1566,6 +1581,7 @@ fn install<'js>(
             return throw(&c, "invalid tag name");
         }
         let tag = tag.to_ascii_lowercase();
+        b.text(&c, tag.len())?;
         b.nodes(&c, 1)?;
         let name = QualName::new(None, ns!(html), LocalName::from(tag.as_str()));
         let id = d.mutate().create_element(name, vec![]);
@@ -1676,14 +1692,18 @@ fn install<'js>(
         )
     });
     native_write!("setAttr", |c, d, b, id: f64, name: String, v: String| {
+        capped_name(&c, &name)?;
         b.capped_text(&c, v.len())?;
+        b.text(&c, name.len())?;
         let id = element(&c, d, id)?;
         d.mutate()
             .set_attribute(id, qn(&name.to_ascii_lowercase()), &v);
         Ok(())
     });
     native_write!("setStyle", |c, d, b, id: f64, prop: String, v: String| {
+        capped_name(&c, &prop)?;
         b.capped_text(&c, v.len())?;
+        b.text(&c, prop.len())?;
         let id = element(&c, d, id)?;
         d.mutate().set_style_property(id, &prop, &v);
         Ok(())
@@ -1917,6 +1937,7 @@ fn install<'js>(
         Ok(())
     });
     native_write!("delAttr", |c, d, _b, id: f64, name: String| {
+        capped_name(&c, &name)?;
         let id = element(&c, d, id)?;
         d.mutate()
             .clear_attribute(id, qn(&name.to_ascii_lowercase()));

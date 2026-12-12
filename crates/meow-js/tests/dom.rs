@@ -188,3 +188,105 @@ fn a_page_can_detach_its_root_and_the_engine_survives_it() {
             .unwrap_or(true)
     );
 }
+
+/// J3: an attribute name becomes an atom in Blitz, outside the JS heap the text budget covers, so an
+/// over-long name is refused rather than grown uncharged. 1 KiB is far past any real name.
+#[test]
+fn an_over_long_attribute_name_is_a_range_error() {
+    let (doc, errs) = run(r#"<p id=p>x</p><script>
+        try { document.getElementById('p').setAttribute('a'.repeat(2048), 'v'); }
+        catch (e) { document.title = e.name + ': ' + e.message; }
+    </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    let title = doc
+        .find_title_node()
+        .map(|n| n.text_content())
+        .unwrap_or_default();
+    assert!(title.contains("RangeError"), "{title:?}");
+    assert!(title.contains("name is longer than 1 KiB"), "{title:?}");
+}
+
+/// J3: a custom property name is kept by stylo, outside the JS heap too.
+#[test]
+fn an_over_long_style_property_name_is_a_range_error() {
+    let (doc, errs) = run(r#"<p id=p>x</p><script>
+        try { document.getElementById('p').style.setProperty('--' + 'a'.repeat(2046), 'x'); }
+        catch (e) { document.title = e.name + ': ' + e.message; }
+    </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    let title = doc
+        .find_title_node()
+        .map(|n| n.text_content())
+        .unwrap_or_default();
+    assert!(title.contains("RangeError"), "{title:?}");
+    assert!(title.contains("name is longer than 1 KiB"), "{title:?}");
+}
+
+/// J3: the tag name is an atom too, and `create` validated its characters but not its length.
+#[test]
+fn an_over_long_tag_name_is_a_range_error() {
+    let (doc, errs) = run(r#"<p id=p>x</p><script>
+        try { document.createElement('a'.repeat(2048)); }
+        catch (e) { document.title = e.name + ': ' + e.message; }
+    </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    let title = doc
+        .find_title_node()
+        .map(|n| n.text_content())
+        .unwrap_or_default();
+    assert!(title.contains("RangeError"), "{title:?}");
+    assert!(title.contains("name is longer than 1 KiB"), "{title:?}");
+}
+
+/// J3: `removeAttribute` takes a name as well; an over-long one is refused like the setters, but it
+/// charges nothing (it frees rather than copies).
+#[test]
+fn an_over_long_attribute_name_is_a_range_error_on_remove_too() {
+    let (doc, errs) = run(r#"<p id=p>x</p><script>
+        try { document.getElementById('p').removeAttribute('a'.repeat(2048)); }
+        catch (e) { document.title = e.name + ': ' + e.message; }
+    </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    let title = doc
+        .find_title_node()
+        .map(|n| n.text_content())
+        .unwrap_or_default();
+    assert!(title.contains("RangeError"), "{title:?}");
+    assert!(title.contains("name is longer than 1 KiB"), "{title:?}");
+}
+
+/// J3: a name's bytes are charged to the same text budget the values are, so a loop of 1 KiB names
+/// cannot grow native memory past the cap. The budget is spent with values first (1 MiB a call, so a
+/// few dozen calls, not DOM_TEXT_BYTES/1000) and 1 KiB names then tip it. The catch re-throws: once
+/// the budget is gone even `document.title = ...` is charged and would throw instead.
+#[test]
+fn dom_names_are_charged_to_the_text_budget() {
+    let chunk = 1usize << 20;
+    let chunks = meow_js::DOM_TEXT_BYTES / chunk - 1;
+    let (_doc, errs) = run(&format!(
+        r#"<p id=p>x</p><script>
+          var el = document.getElementById('p');
+          var big = 'x'.repeat({chunk});
+          for (var i = 0; i < {chunks}; i++) el.setAttribute('data-big', big);
+          var made = 0;
+          try {{
+            for (var j = 0; j < 5000; j++) {{ el.setAttribute('a'.repeat(1000), ''); made++; }}
+          }} catch (e) {{ throw new Error('made=' + made + ' ' + e.name + ': ' + e.message); }}
+        </script>"#
+    ));
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    let made: usize = errs[0]
+        .split("made=")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    assert!(
+        made >= 100,
+        "100 one-KiB names succeed before the cap: {errs:?}"
+    );
+    assert!(
+        errs[0].contains("DOM budget exceeded"),
+        "the names are charged: {errs:?}"
+    );
+}
