@@ -680,3 +680,22 @@ Ceiling: the workspace comment in `Cargo.toml` and this entry record why the two
 meow-js rather than reached through ureq/rustls, which do not re-export them.
 
 Review: 20261212T013530Z-staging-30150b4-review.md item 4. Date: 2026-12-12.
+
+## D152: the portal read has a process-level deadline
+Why: D84's `--timeout=1` bounds `gdbus`'s D-Bus call but not the process: a portal (or a `gdbus` stub) that
+accepts the connection and never answers kept `scheme::detect()` waiting indefinitely before the window
+opens, with no window yet to show the user. ALPHA.md recorded this as D67's uncovered gap.
+
+How: `scheme::portal_setting()` spawns `gdbus` with stdout piped and stderr discarded, then polls
+`try_wait()` every 5 ms against a 300 ms deadline. On expiry it kills and reaps the child and returns
+`None`, exactly the "no portal" result, so `detect()` falls through to `GTK_THEME` and then light. A child
+that exits successfully has its stdout read as before; a failed one is `None`. The 5 ms poll keeps the
+overrun small without a busy loop, and no new dependency is involved.
+
+Limits: a child that ignores SIGKILL cannot exist, but a subclass that forks a grandchild could leave it
+running; the stub used by the test `exec`s `sleep`, so killing it reaps the process. The env stubs in
+`tests/dark_mode.rs` use `unsafe` `set_var`, as `tests/session.rs` already does, because Rust 2024 makes
+process-wide env mutation unsafe; a static mutex serialises every stub in that binary and a drop guard
+restores both variables. Test: a hanging stub was watched failing at 5 s before the change, then green at
+0.3 s; the fallback, the timely answer and the page resolve are covered in the same file.
+Date: 2026-12-12.

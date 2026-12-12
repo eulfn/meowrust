@@ -3,6 +3,9 @@
 //! toggle the shell keeps at run time. Window-free so the parsing and the toggle are testable.
 
 use blitz_traits::shell::ColorScheme;
+use std::io::Read as _;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// `scheme` flipped: what Ctrl+Shift+D does.
 pub fn toggle(scheme: ColorScheme) -> ColorScheme {
@@ -28,18 +31,45 @@ pub fn detect() -> ColorScheme {
     ColorScheme::Light
 }
 
+/// The wall-clock bound on the portal read (D152). `--timeout=1` only bounds `gdbus`'s D-Bus call:
+/// a stub that accepts the connection and never answers, or a portal whose backend hangs without
+/// answering the method, is not bounded by it. This probe runs before the window opens, so kill the
+/// child at a few hundred milliseconds and let the caller fall back.
+const PORTAL_DEADLINE: Duration = Duration::from_millis(300);
+
 /// `org.freedesktop.appearance`'s `color-scheme` value, read over the session bus with `gdbus` (a
 /// portal read is D-Bus only; this keeps the crate dependency-free). `None` when there is no session
 /// bus, no portal, or no `gdbus`. Best effort: a failure is a light default, never a startup error.
 fn portal_setting() -> Option<String> {
-    let output = std::process::Command::new("gdbus")
+    let mut child = Command::new("gdbus")
         .args(PORTAL_ARGS)
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    let deadline = Instant::now() + PORTAL_DEADLINE;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                break;
+            }
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(None) | Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut stdout = child.stdout.take()?;
+    let mut output = Vec::new();
+    stdout.read_to_end(&mut output).ok()?;
+    Some(String::from_utf8_lossy(&output).into_owned())
 }
 
 /// The portal read's argv (R6). `--timeout=1` bounds the call: `gdbus` waits its default 25 s when
