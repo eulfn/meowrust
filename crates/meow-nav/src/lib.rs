@@ -16,6 +16,21 @@ pub use error_page::{CERT_BACK, CERT_CONTINUE, CertControl, cert_control, error_
 pub use page_meta::{REFRESH_MAX_SECS, Refresh, TITLE_MAX, display_title, parse_refresh};
 pub use url::Url;
 
+/// The URL without its userinfo. Nothing in this browser turns userinfo into an `Authorization` header,
+/// so `user:pass@` in an address is inert; keeping it would only write a password into the profile and
+/// the title bar. Only the authority's userinfo is dropped: an `@` in the path, query or fragment is
+/// data and stays.
+pub fn without_userinfo(url: Url) -> Url {
+    let mut url = url;
+    if !url.username().is_empty() || url.password().is_some() {
+        // Both setters are no-ops for URLs without a host, and the URL is special (http(s)) or has one
+        // wherever userinfo could have been parsed in the first place.
+        let _ = url.set_username("");
+        let _ = url.set_password(None);
+    }
+    url
+}
+
 /// Why an address-bar entry could not become a URL.
 #[derive(Debug, PartialEq, Eq)]
 pub enum EntryError {
@@ -199,6 +214,9 @@ impl History {
     }
 
     fn push_reached(&mut self, url: Url, reached: Reached) {
+        // A record outlives the navigation; userinfo buys no Authorization header here, so it must not
+        // survive into the session, the crash report, a bookmark or the title bar.
+        let url = without_userinfo(url);
         if !self.entries.is_empty() {
             self.entries.truncate(self.pos + 1);
             // the same URL reached the same way replaces the entry, as browsers do

@@ -782,3 +782,67 @@ fn starting_up_tightens_a_profile_written_before_the_private_modes() {
     assert_eq!(mode(&foreign), 0o644, "a file the profile does not own");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Credentials in an address buy nothing here — no `Authorization` header is ever made from them — so
+/// they must never reach a file or a title: the URL a document records is the URL without userinfo.
+/// The same address without credentials is recorded just as before, and a redirect that carries
+/// userinfo is cleaned at the same point.
+#[test]
+fn credentials_in_a_url_are_never_recorded_or_shown() {
+    let _serial = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root = home("userinfo");
+    let data = root.join("home");
+    let cwd = root.join("cwd");
+    with_environment(
+        &cwd,
+        Some(data.join(".local/share").as_os_str()),
+        Some(data.join(".local/state").as_os_str()),
+        Some(data.as_os_str()),
+        || {
+            let store = Store::new();
+            let session = Session::new();
+            let state = data.join(".local/state/meowrust");
+
+            // The startup target, recorded the way the shell records its first page.
+            let mut nav = tab_nav();
+            nav.start("https://user:pass@host.test/p");
+            let clean = nav.current().unwrap().as_str().to_owned();
+            let tabs: Tabs<()> = Tabs::new(nav, clean.clone());
+            store.record_visit(&clean, "a page");
+            store.bookmark(&clean, "a page");
+            session.save(&tabs.restore_urls());
+            meow_shell::crash::remember(&tabs.urls());
+            let report = meow_shell::crash::record("a test panic", None).expect("a report");
+            assert!(report.starts_with(state.join("crashes")));
+
+            // A redirect whose Location carries userinfo: what lands is what gets recorded.
+            let landed = serve("text/html", "200 OK", "<title>ok</title><p>hi</p>");
+            let asked = redirect(landed.replacen("http://", "http://user:pass@", 1));
+            let mut nav = tab_nav();
+            let page = nav.enter(&asked);
+            assert!(!page.failed, "{}", page.html);
+            assert!(!page.url.contains("pass@"), "{}", page.url);
+            store.record_visit(&page.url, "redirected");
+
+            // The same address without credentials is recorded exactly as today.
+            let mut plain = tab_nav();
+            plain.start("https://host.test/p");
+            store.record_visit(plain.current().unwrap().as_str(), "plain");
+            assert_eq!(store.history()[0].url, "https://host.test/p");
+
+            let share = data.join(".local/share/meowrust");
+            for path in [
+                share.join("history.tsv"),
+                share.join("bookmarks.tsv"),
+                share.join("session"),
+                report,
+            ] {
+                let text = std::fs::read_to_string(&path).unwrap();
+                assert!(!text.contains("pass@"), "{}: {text}", path.display());
+            }
+            assert!(!tabs.title().contains("pass@"), "{}", tabs.title());
+            assert_eq!(session.load(), vec!["https://host.test/p".to_owned()]);
+        },
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use meow_nav::download;
 use meow_nav::view::{self, BUILT_IN_STYLE, Kind};
-use meow_nav::{History, LoadError, Reached, Url, parse_entry};
+use meow_nav::{History, LoadError, Reached, Url, parse_entry, without_userinfo};
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
@@ -22,6 +22,14 @@ use crate::store::{Known, Store, Suggestion, prefix_match};
 /// Every navigation funnels through [`Navigator::go_from_next`], so the cap is enforced there;
 /// `LinkNav` also drops an over-long request before it is queued at all.
 pub const MAX_URL_BYTES: usize = 2 * 1024 * 1024;
+
+/// The URL a response names, with any userinfo its `Location` carried removed. A redirect can put a
+/// password on disk even when the address the user typed had none; a non-URL string is left alone.
+fn clean_final_url(s: &str) -> String {
+    Url::parse(s)
+        .map(|url| without_userinfo(url).to_string())
+        .unwrap_or_else(|_| s.to_owned())
+}
 
 /// GET the top-level URL through meow-net and return its final URL and the HTML to show: the body
 /// for a page, the page this browser generates for an image or a text file, or — when the response is
@@ -38,7 +46,7 @@ fn load_http(
     let response = meow_net::load_document(url.as_str())?;
     let loaded = &response.loaded;
     let policy = loaded.script_policy();
-    let final_url = response.final_url;
+    let final_url = clean_final_url(&response.final_url);
     let final_parsed = Url::parse(&final_url).unwrap_or_else(|_| url.clone());
     // F011/3: a 4xx/5xx server answered with something, so show its HTML body as the page and
     // keep the status in the title. A transport failure already returned above; a body that is
@@ -143,9 +151,15 @@ pub struct Fetched {
 /// in-window navigation makes. A file read from disk has no `Content-Type`, so its name decides, as
 /// for a `file://` page. The error is a message: startup names it, and the restore skips that tab.
 pub fn fetch_page(target: &str) -> Result<Fetched, String> {
-    let response = meow_net::load_document(target).map_err(|error| error.to_string())?;
+    // A restored tab (or the startup target) may itself carry userinfo. Drop it before the request so
+    // neither the document nor anything it records ever sees the credentials.
+    let target = Url::parse(target)
+        .map(|url| without_userinfo(url).to_string())
+        .unwrap_or_else(|_| target.to_owned());
+    let response = meow_net::load_document(&target).map_err(|error| error.to_string())?;
     let loaded = &response.loaded;
-    let url = view_url(target, &response.final_url);
+    let final_url = clean_final_url(&response.final_url);
+    let url = view_url(&target, &final_url);
     let html = match &url {
         Some(url) => page_html(url, loaded),
         // No URL, so no name and no `Content-Type`: there is nothing that says the body is text or an
@@ -159,7 +173,7 @@ pub fn fetch_page(target: &str) -> Result<Fetched, String> {
         status: response.status,
         html,
         page,
-        final_url: response.final_url,
+        final_url,
         script_policy: response.loaded.script_policy(),
     })
 }
@@ -785,6 +799,7 @@ impl Navigator {
 }
 
 fn load(url: &Url, downloads: Option<&Path>, download: Download, stop: &AtomicBool) -> Page {
+    let url = without_userinfo(url.clone());
     if url.as_str() == "about:blank" {
         return Page {
             target: String::new(),
@@ -806,7 +821,7 @@ fn load(url: &Url, downloads: Option<&Path>, download: Download, stop: &AtomicBo
         };
         return match meow_net::load(&target) {
             Ok(loaded) => Page {
-                html: page_html(url, &loaded),
+                html: page_html(&url, &loaded),
                 url: url.to_string(),
                 target,
                 failed: false,
@@ -817,7 +832,7 @@ fn load(url: &Url, downloads: Option<&Path>, download: Download, stop: &AtomicBo
             Err(e) => error_page(url.as_str(), &e.into()),
         };
     }
-    match load_http(url, downloads, download, stop) {
+    match load_http(&url, downloads, download, stop) {
         Ok((final_url, html, downloaded, script_policy)) => Page {
             target: final_url.clone(),
             url: final_url,
@@ -866,16 +881,20 @@ fn downloaded_html(path: &Path) -> String {
 /// in `Origin` (S4). Returns the response as the page; `url` and `target` are the final URL after
 /// redirects, so history and the title bar name the page that answered rather than the form's action.
 fn post_http(doc_url: &str, url: &Url, content_type: &str, body: &[u8]) -> Page {
+    let url = without_userinfo(url.clone());
     match meow_net::post_for(doc_url, url.as_str(), content_type, body) {
-        Ok((loaded, final_url)) => Page {
-            html: meow_net::decode(&loaded.bytes, loaded.charset.as_deref()).0,
-            target: final_url.clone(),
-            url: final_url,
-            failed: false,
-            downloaded: false,
-            certificate: None,
-            script_policy: loaded.script_policy(),
-        },
+        Ok((loaded, final_url)) => {
+            let final_url = clean_final_url(&final_url);
+            Page {
+                html: meow_net::decode(&loaded.bytes, loaded.charset.as_deref()).0,
+                target: final_url.clone(),
+                url: final_url,
+                failed: false,
+                downloaded: false,
+                certificate: None,
+                script_policy: loaded.script_policy(),
+            }
+        }
         Err(e) => error_page(url.as_str(), &e.into()),
     }
 }

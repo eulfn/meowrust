@@ -680,3 +680,24 @@ Ceiling: the workspace comment in `Cargo.toml` and this entry record why the two
 meow-js rather than reached through ureq/rustls, which do not re-export them.
 
 Review: 20261212T013530Z-staging-30150b4-review.md item 4. Date: 2026-12-12.
+
+## D154: the URL a document records has no userinfo, because the credentials buy nothing
+
+Why: `parse_entry` accepts `https://user:pass@host/p` and nothing in this browser turns userinfo into an
+`Authorization` header, so the credentials were inert but were written verbatim into `history.tsv`, the
+session file, bookmarks, the crash report and the window title — a plaintext password in the profile.
+Refusing the entry instead would be a new error path for an address that still works once the useless
+userinfo is gone; stripping is the smaller honest change.
+
+How: `meow_nav::without_userinfo` removes only the authority's userinfo (an `@` in a path, query or
+fragment is data). `History::push_reached` strips on record, which covers the session, bookmarks, the
+crash tab list and any title that falls back to the recorded URL. A load strips the URL before the
+request (`meow_shell::nav::load`, `fetch_page`, `post_http`) and strips the response's final URL too, so
+a redirect that carries userinfo — and an error page's title — cannot put it on disk or on screen.
+`parse_entry` still parses a userinfo URL as before; no test was edited to pass.
+
+Verify: `crates/meow-nav/tests/history.rs` checks that a pushed URL loses `user:pass@`, that the same
+address without credentials is unchanged, and that a credential-looking query value survives.
+`crates/meow-shell/tests/session.rs` loads a userinfo URL and a redirect to one, then checks
+`history.tsv`, `bookmarks.tsv`, the session file, a crash report and `Tabs::title()` for `pass@`.
+Date: 2026-12-12.
