@@ -30,12 +30,19 @@ struct Entry {
 /// the protection of the site the user had opened first, a downgrade main does not have).
 const MAX_HOSTS: usize = 4096;
 
+/// How many hosts one site may hold while the table still has room. The share below is suspended until
+/// the table is more than half full so a real site can list its hosts; a wildcard-certificate site can
+/// list thousands, and giving it the whole free half left only about 33 sites able to exhaust a 4096
+/// table (b5a5556 review 1). A quarter of the table is still far more than a site's `www`, `mail`,
+/// `accounts` and `docs` put together, and the cap never forgets a host already learned.
+const MAX_HOSTS_PER_SITE_EARLY: usize = MAX_HOSTS / 4;
+
 /// How many hosts one site may hold **once the table is under pressure** (more than half of
-/// [`MAX_HOSTS`] full), so a single wildcard domain cannot spend the whole table on itself. It is not a
-/// limit on a real site while there is room: one that asks for HSTS per host without `includeSubDomains`
-/// on its parent (`www`, `mail`, `accounts`, `docs`, …) learns each of its hosts, which is the point of
-/// the header (b1f914c item 2). Past this, a site with more hosts than its share keeps the ones it
-/// learned and learns no more until the table empties.
+/// [`MAX_HOSTS`] full), so a single wildcard domain cannot spend the whole table on itself. A site with
+/// more hosts than this keeps the ones it learned and learns no more until the table empties. While the
+/// table has room the looser [`MAX_HOSTS_PER_SITE_EARLY`] applies instead, so a real site listing its
+/// hosts without `includeSubDomains` (`www`, `mail`, `accounts`, `docs`, …) still learns each of them
+/// (b1f914c item 2).
 const MAX_HOSTS_PER_SITE: usize = 64;
 
 /// The hosts that have asked for https only, for this run.
@@ -110,6 +117,7 @@ fn remember(table: &mut Table, url: &str, headers: &ureq::http::HeaderMap) {
     if scheme != "https" {
         return;
     }
+    let now = Instant::now();
     for value in headers
         .get_all(ureq::http::header::STRICT_TRANSPORT_SECURITY)
         .iter()
@@ -122,11 +130,17 @@ fn remember(table: &mut Table, url: &str, headers: &ureq::http::HeaderMap) {
             table.entries.remove(&host);
             continue;
         }
-        let expires = Instant::now() + Duration::from_secs(seconds).min(MAX_AGE);
+        let expires = now + Duration::from_secs(seconds).min(MAX_AGE);
         if let Some(entry) = table.entries.get_mut(&host) {
             entry.expires = entry.expires.max(expires);
             entry.include_subdomains |= include_subdomains;
             continue;
+        }
+        // Once the table is under pressure, a short `max-age` from a host nobody looked up again would
+        // otherwise hold its slot for the rest of the run. `upgrade_in` drops expired entries on a
+        // lookup; this is the same sweep for a new host, before any cap is applied (b5a5556 review 2).
+        if table.entries.len() >= MAX_HOSTS / 2 {
+            table.entries.retain(|_, entry| entry.expires > now);
         }
         // A new host is remembered only while both caps have room. At the limit it is *this* host that is
         // not learned, never one already protecting the user: a page can then only stop new hosts from
@@ -140,7 +154,10 @@ fn remember(table: &mut Table, url: &str, headers: &ureq::http::HeaderMap) {
             .values()
             .filter(|entry| entry.site == site)
             .count();
-        if (crowded && held >= MAX_HOSTS_PER_SITE) || table.entries.len() >= MAX_HOSTS {
+        if held >= MAX_HOSTS_PER_SITE_EARLY
+            || (crowded && held >= MAX_HOSTS_PER_SITE)
+            || table.entries.len() >= MAX_HOSTS
+        {
             continue;
         }
         table.entries.insert(
@@ -516,6 +533,59 @@ mod tests {
             upgrade("http://hsts-ten.example/x"),
             None,
             "still live past its max-age"
+        );
+    }
+
+    /// b5a5556 review 2: `upgrade_in` drops an expired entry only when that exact host is looked up, so
+    /// a run that never asks for the `max-age=1` hosts again keeps their slots until the table fills and
+    /// then refuses every new host. A sweep on insert frees them; the test ages a full table without
+    /// sleeping through a real expiry.
+    #[test]
+    fn expired_entries_give_their_slots_back_to_new_hosts() {
+        let mut table = Table::default();
+        for n in 0..MAX_HOSTS {
+            remember(
+                &mut table,
+                &format!("https://junk-{n}.example/page"),
+                &headers("max-age=3600"),
+            );
+        }
+        assert_eq!(table.entries.len(), MAX_HOSTS, "the table was not filled");
+        for entry in table.entries.values_mut() {
+            entry.expires = Instant::now() - Duration::from_secs(1);
+        }
+        remember(
+            &mut table,
+            "https://late.example/page",
+            &headers("max-age=3600"),
+        );
+        assert!(
+            upgrade_in(&mut table, "http://late.example/x").is_some(),
+            "a host visited after the junk expired was not learned"
+        );
+    }
+
+    /// b5a5556 review 1: while the table is under half full the per-site share is suspended, so one
+    /// wildcard-certificate site can take 2049 of 4096 slots and about 33 sites exhaust the table. The
+    /// free half still has to be shared, or no host visited later in the run is learned.
+    #[test]
+    fn one_site_cannot_take_the_free_half_of_the_table() {
+        let mut table = Table::default();
+        for n in 0..MAX_HOSTS / 2 + 1 {
+            remember(
+                &mut table,
+                &format!("https://wild-{n}.big.example/page"),
+                &headers("max-age=3600"),
+            );
+        }
+        let held = table
+            .entries
+            .values()
+            .filter(|entry| entry.site == "big.example")
+            .count();
+        assert!(
+            held <= MAX_HOSTS / 4,
+            "one site took {held} hosts while the table had room"
         );
     }
 }
