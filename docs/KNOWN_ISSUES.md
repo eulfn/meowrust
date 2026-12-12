@@ -8,6 +8,9 @@
 - File inputs are inert: blitz-dom's `file-input` feature is off (D162), so `<input type=file>` opens no
   picker and never exposes a local path in its value; a POST that includes one sends no file part.
   | minor | audit-file-input-crash | open (by design)
+- Decoded images now share a per-document pixel budget (D163): 128 Mpx / 512 MiB RGBA, charged from
+  the declared header size. An image whose header gives no size keeps the old path, bounded by the
+  body cap and the decoder's own limits. | minor | audit-image-budget | recorded
 - The 10% perf tolerance in R10 is untested against the noise of this laptop. The first real regression check
   happens at M1; if it flaps, the fix is more repetitions, not a looser threshold. | minor | Orchestrator,
   Phase 0 | open

@@ -1003,3 +1003,25 @@ does not refuse a page whose visible text is small) still holds.
 Verify: `crates/meow-shell/tests/deep_pages.rs` adds `an_author_rule_cannot_lay_out_text_the_cap_skips`.
 It was RED first — under `script,style,template,noscript{display:block}` the script's computed display
 was not `none`, and resolving the 2 MiB page took 10 s — and GREEN after. Date: 2026-12-12.
+
+## D166: one document's decoded images share a 512 MiB pixel budget
+
+Why: D105 refused a single image over 4096 x 4096, but Blitz decodes every smaller image to RGBA and
+holds it in the document's image cache for the document's life, keyed by URL. A hundred `<img>` tags
+with distinct query strings on one 50 KB one-colour 4096 x 4096 PNG kept about 6.4 GiB, killed every
+tab and left the next launch with an unclean session. The per-image cap checked only one image at a
+time, and the body cap checked compressed bytes, not the decoded buffer.
+
+How: `MeowNetProvider` gets an `AtomicU64` of pixels admitted and a budget of
+`MAX_IMAGE_PIXELS_PER_DOCUMENT` = 128 * 1024 * 1024 pixels (512 MiB of RGBA). A document gets one
+provider (`meow-shell/src/lib.rs`), so the counter is per document. `image_size` now returns the
+declared size for any image whose header carries one, rather than only for an oversized image;
+the provider keeps the old per-image refusal, then charges the declared pixels with a compare-exchange
+loop. An image that would pass the budget is refused with an error naming the budget; a failed image
+is never charged. Headers with no readable size keep the old path. Smallest choice: `oversized_image`
+keeps its D105 contract and wrapper, so the format tests and the shell-side cap test stay as they are.
+
+Verify: `crates/meow-net/tests/provider.rs::a_document_image_budget_refuses_the_image_that_would_exceed_it`
+was RED with no `with_image_budget` constructor, then GREEN: a test-only 9-pixel budget admits two
+2 x 2 PNGs served under distinct query strings and refuses the third with `over the document's 9 pixel
+budget`. Date: 2026-12-13.

@@ -3,6 +3,7 @@
 //! [`crate::read_file_limited`].
 
 use blitz_traits::net::{Bytes, Method, NetHandler, NetProvider, Request};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -16,6 +17,11 @@ const MAX_CONCURRENT: usize = 8;
 /// The most pixels an image may declare (F4): 4096 x 4096. A few KB of PNG can declare 11 000 x 11 000, which
 /// decodes to about 480 MB; the header says so before any decoder runs.
 pub const MAX_IMAGE_PIXELS: u64 = 4096 * 4096;
+
+/// All the images one document may hold at once (D163): 128 Mpx of RGBA is 512 MiB. Blitz keeps
+/// every decoded image for the document's life, keyed by URL, so distinct query strings on one small
+/// PNG would otherwise add up to gigabytes.
+pub const MAX_IMAGE_PIXELS_PER_DOCUMENT: u64 = 128 * 1024 * 1024;
 
 /// A counting semaphore: [`Slots::acquire`] blocks while [`MAX_CONCURRENT`] permits are out.
 #[derive(Default)]
@@ -51,6 +57,10 @@ impl Drop for Permit {
 /// on the network.
 pub struct MeowNetProvider {
     limit: usize,
+    /// Pixels of images already admitted for this document, never released: Blitz holds each one
+    /// in the document's image cache until the document goes away (D163).
+    image_pixels: Arc<AtomicU64>,
+    image_budget: u64,
     /// `file://` sub-resources are served only for a document that is itself a local file, so a
     /// remote page cannot name `file:///etc/...`.
     allow_file: bool,
@@ -66,6 +76,8 @@ impl MeowNetProvider {
     pub fn new_for(doc_url: &str) -> Self {
         Self {
             limit: MAX_BODY_BYTES,
+            image_pixels: Arc::default(),
+            image_budget: MAX_IMAGE_PIXELS_PER_DOCUMENT,
             allow_file: has_scheme(doc_url, "file"),
             doc_url: Some(doc_url.to_owned()),
             slots: Arc::default(),
@@ -77,6 +89,8 @@ impl MeowNetProvider {
     pub fn new() -> Self {
         Self {
             limit: MAX_BODY_BYTES,
+            image_pixels: Arc::default(),
+            image_budget: MAX_IMAGE_PIXELS_PER_DOCUMENT,
             allow_file: false,
             doc_url: None,
             slots: Arc::default(),
@@ -88,6 +102,16 @@ impl MeowNetProvider {
     pub fn with_limit(doc_url: &str, limit: usize) -> Self {
         Self {
             limit,
+            ..Self::new_for(doc_url)
+        }
+    }
+
+    /// Like [`new_for`](Self::new_for) with the document's image budget set to `budget` pixels, so a
+    /// test can prove the cap without loading 128 Mpx of images. Production always uses
+    /// [`MAX_IMAGE_PIXELS_PER_DOCUMENT`].
+    pub fn with_image_budget(doc_url: &str, budget: u64) -> Self {
+        Self {
+            image_budget: budget,
             ..Self::new_for(doc_url)
         }
     }
@@ -110,6 +134,8 @@ impl NetProvider for MeowNetProvider {
         let doc_url = self.doc_url.clone();
         let url = request.url.to_string();
         let slots = Arc::clone(&self.slots);
+        let image_pixels = Arc::clone(&self.image_pixels);
+        let image_budget = self.image_budget;
         // The thread is created first and gets the handler over a channel, so a failed spawn still
         // leaves the handler in hand: Blitz waits on `bytes`/`error` for critical resources.
         let (tx, rx) = channel::<Box<dyn NetHandler>>();
@@ -123,14 +149,29 @@ impl NetProvider for MeowNetProvider {
                 // Held until the handler has the bytes, so the cap covers the body in memory too.
                 let _slot = Slots::acquire(&slots);
                 match fetch_one(&request, limit, allow_file, doc_url.as_deref()) {
-                    Ok((final_url, bytes)) => match oversized_image(&bytes) {
-                        Some((w, h)) => fail(
-                            handler,
-                            final_url,
-                            format!(
-                                "image is {w} x {h} pixels, over the {MAX_IMAGE_PIXELS} pixel limit"
-                            ),
-                        ),
+                    Ok((final_url, bytes)) => match image_size(&bytes) {
+                        Some((w, h)) => {
+                            let pixels = u64::from(w) * u64::from(h);
+                            if pixels > MAX_IMAGE_PIXELS {
+                                fail(
+                                    handler,
+                                    final_url,
+                                    format!(
+                                        "image is {w} x {h} pixels, over the {MAX_IMAGE_PIXELS} pixel limit"
+                                    ),
+                                );
+                            } else if admit_image(&image_pixels, image_budget, pixels) {
+                                handler.bytes(final_url, Bytes::from(bytes));
+                            } else {
+                                fail(
+                                    handler,
+                                    final_url,
+                                    format!(
+                                        "image is {w} x {h} pixels, over the document's {image_budget} pixel budget"
+                                    ),
+                                );
+                            }
+                        }
                         None => handler.bytes(final_url, Bytes::from(bytes)),
                     },
                     Err(err) => fail(handler, request.url.to_string(), err.to_string()),
@@ -147,19 +188,40 @@ impl NetProvider for MeowNetProvider {
     }
 }
 
-/// The declared size of a PNG, GIF, JPEG or WebP (VP8X, VP8L or VP8) when it is over
-/// [`MAX_IMAGE_PIXELS`], read from the header alone, before any decoder allocates for it. `None` for
-/// anything else, including an image whose header is too short to hold a size.
-pub fn oversized_image(bytes: &[u8]) -> Option<(u32, u32)> {
-    let (w, h) = image_size(bytes)?;
-    (u64::from(w) * u64::from(h) > MAX_IMAGE_PIXELS).then_some((w, h))
+/// Charges one admitted image to the document. Fails without charging when the sum would pass the
+/// budget; the compare-exchange keeps concurrent requests from both spending the same pixels.
+fn admit_image(used: &AtomicU64, budget: u64, pixels: u64) -> bool {
+    let mut current = used.load(Ordering::Relaxed);
+    loop {
+        if current.saturating_add(pixels) > budget {
+            return false;
+        }
+        match used.compare_exchange_weak(
+            current,
+            current + pixels,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return true,
+            Err(seen) => current = seen,
+        }
+    }
 }
 
 fn be32(b: &[u8]) -> u32 {
     u32::from_be_bytes([b[0], b[1], b[2], b[3]])
 }
 
-fn image_size(b: &[u8]) -> Option<(u32, u32)> {
+/// The declared size only when one image is over [`MAX_IMAGE_PIXELS`] (D105); kept for the format
+/// tests. The provider uses [`image_size`] directly so it can also charge the document budget.
+pub fn oversized_image(bytes: &[u8]) -> Option<(u32, u32)> {
+    let (w, h) = image_size(bytes)?;
+    (u64::from(w) * u64::from(h) > MAX_IMAGE_PIXELS).then_some((w, h))
+}
+
+/// The declared size of a PNG, GIF, JPEG or WebP from its header alone, before any decoder
+/// allocates for it. `None` for anything else, including a header too short to hold a size.
+pub fn image_size(b: &[u8]) -> Option<(u32, u32)> {
     if b.len() >= 24 && b.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Some((be32(&b[16..20]), be32(&b[20..24])));
     }
