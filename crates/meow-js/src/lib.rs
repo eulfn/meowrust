@@ -966,10 +966,10 @@ impl Js {
             return;
         };
         let label = match &source {
-            ScriptSource::External(src) => src.clone(),
+            ScriptSource::External { src, .. } => src.clone(),
             ScriptSource::Inline(_) => format!("added #{number}"),
         };
-        let external = matches!(source, ScriptSource::External(_));
+        let external = matches!(source, ScriptSource::External { .. });
         if number > MAX_ADDED_SCRIPTS {
             let why = format!("too many scripts added (over {MAX_ADDED_SCRIPTS})");
             self.run_added_script(id, &label, Err(why), external);
@@ -980,7 +980,7 @@ impl Js {
                 self.run_added_script(id, &label, Ok(text), false);
             }
             ScriptSource::Inline(_) => {}
-            ScriptSource::External(src) => {
+            ScriptSource::External { src, integrity } => {
                 // F4: each added `src` is a thread of its own that a server can hold open to its timeout, so
                 // they are held to the same limit `fetch()` has; past it the script gets `error` instead of
                 // another blocked thread (a page adding hundreds, then reloading, would pile them up).
@@ -995,7 +995,8 @@ impl Js {
                 let spawned = thread::Builder::new()
                     .name("meow-js".into())
                     .spawn(move || {
-                        tx.send(fetch(base.as_ref(), &src)).ok();
+                        tx.send(fetch(base.as_ref(), &src, integrity.as_deref()))
+                            .ok();
                     });
                 match spawned {
                     Ok(_) => {
@@ -2203,10 +2204,13 @@ struct Script {
 }
 
 /// A script the page has, before its text is known: inline text is ready, an external one is a `src` to
-/// fetch.
+/// fetch, with whatever `integrity` the element asked for (S-sri).
 enum ScriptSource {
     Inline(String),
-    External(String),
+    External {
+        src: String,
+        integrity: Option<String>,
+    },
 }
 
 /// A `<script>`'s source when it is a classic script: its `src` to fetch, else its text. shortcut: classic
@@ -2225,7 +2229,10 @@ fn classic_source(node: &blitz_dom::Node) -> Option<ScriptSource> {
     }
     Some(match node.attr(LocalName::from("src")) {
         None => ScriptSource::Inline(node.text_content()),
-        Some(src) => ScriptSource::External(src.to_owned()),
+        Some(src) => ScriptSource::External {
+            src: src.to_owned(),
+            integrity: node.attr(LocalName::from("integrity")).map(str::to_owned),
+        },
     })
 }
 
@@ -2241,7 +2248,7 @@ fn collect(doc: &BaseDocument, base: Option<&str>) -> Vec<Script> {
         };
         let label = match &source {
             ScriptSource::Inline(_) => format!("inline #{}", i + 1),
-            ScriptSource::External(src) => src.clone(),
+            ScriptSource::External { src, .. } => src.clone(),
         };
         planned.push((id, label, source));
     }
@@ -2254,11 +2261,13 @@ fn collect(doc: &BaseDocument, base: Option<&str>) -> Vec<Script> {
     // host throttle the whole set (bbc's CDN stalled a 50-way burst past 40 s in one run of six).
     const SCRIPT_THREADS: usize = 6;
     let mut fetched: Vec<Option<Result<String, String>>> = planned.iter().map(|_| None).collect();
-    let external: Vec<(usize, &str)> = planned
+    let external: Vec<(usize, &str, Option<&str>)> = planned
         .iter()
         .enumerate()
         .filter_map(|(index, (_, _, source))| match source {
-            ScriptSource::External(src) => Some((index, src.as_str())),
+            ScriptSource::External { src, integrity } => {
+                Some((index, src.as_str(), integrity.as_deref()))
+            }
             ScriptSource::Inline(_) => None,
         })
         .collect();
@@ -2269,10 +2278,10 @@ fn collect(doc: &BaseDocument, base: Option<&str>) -> Vec<Script> {
             for _ in 0..SCRIPT_THREADS.min(external.len()) {
                 let worker = || loop {
                     let at = cursor.fetch_add(1, Ordering::Relaxed);
-                    let Some((index, src)) = external.get(at) else {
+                    let Some((index, src, integrity)) = external.get(at) else {
                         break;
                     };
-                    let result = fetch(base.as_ref(), src);
+                    let result = fetch(base.as_ref(), src, *integrity);
                     let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
                     slots[*index] = Some(result);
                 };
@@ -2286,9 +2295,9 @@ fn collect(doc: &BaseDocument, base: Option<&str>) -> Vec<Script> {
                 }
             }
         });
-        for (index, src) in &external {
+        for (index, src, integrity) in &external {
             if fetched[*index].is_none() {
-                fetched[*index] = Some(fetch(base.as_ref(), src));
+                fetched[*index] = Some(fetch(base.as_ref(), src, *integrity));
             }
         }
     }
@@ -2300,7 +2309,7 @@ fn collect(doc: &BaseDocument, base: Option<&str>) -> Vec<Script> {
             label,
             source: match source {
                 ScriptSource::Inline(text) => Ok(text),
-                ScriptSource::External(_) => fetched[index]
+                ScriptSource::External { .. } => fetched[index]
                     .take()
                     .unwrap_or_else(|| Err("script was not fetched".into())),
             },
@@ -2309,7 +2318,9 @@ fn collect(doc: &BaseDocument, base: Option<&str>) -> Vec<Script> {
 }
 
 /// A script's text through meow-net (same body cap). A local file is only readable from a local page.
-fn fetch(base: Option<&url::Url>, src: &str) -> Result<String, String> {
+/// The `integrity` the element asked for is judged on the bytes the fetch returned, before they are
+/// decoded (S-sri).
+fn fetch(base: Option<&url::Url>, src: &str, integrity: Option<&str>) -> Result<String, String> {
     let base = base.ok_or("no base url")?;
     let url = base.join(src).map_err(|e| e.to_string())?;
     let bytes = match url.scheme() {
@@ -2323,7 +2334,53 @@ fn fetch(base: Option<&url::Url>, src: &str) -> Result<String, String> {
         s => return Err(format!("{s} scripts are not loaded from this page")),
     }
     .map_err(|e| e.to_string())?;
+    if let Some(why) = integrity_refusal(&bytes, integrity) {
+        return Err(why);
+    }
     Ok(meow_net::decode(&bytes, None).0)
+}
+
+/// Subresource integrity (S-sri): `None` when the script may run, `Some(why)` when it may not.
+///
+/// The attribute is a list of `<algorithm>-<base64 digest>` tokens. A token whose algorithm this build
+/// cannot compute is skipped, not matched; a token whose digest is not base64 is the same. The script
+/// runs when one of the tokens that *can* be computed matches the bytes — any one of them, in any
+/// order, and an unknown algorithm beside a usable one changes nothing (the spec's rule) — and is
+/// refused when the attribute names at least one algorithm this build can compute and none matched.
+/// An attribute with no usable token at all (absent, empty, all unknown) is not metadata, and the
+/// script runs as it did before: this check only ever refuses, it never invents a requirement.
+///
+/// The digest is the SHA-2 the TLS stack already carries (rustls' provider); no second hash is brought in.
+fn integrity_refusal(bytes: &[u8], integrity: Option<&str>) -> Option<String> {
+    use aws_lc_rs::digest::{SHA256, SHA384, SHA512, digest};
+    use base64::Engine as _;
+
+    let mut usable = 0usize;
+    for token in integrity.unwrap_or("").split_ascii_whitespace() {
+        let Some((algorithm, given)) = token.split_once('-') else {
+            continue;
+        };
+        let algorithm = match algorithm.to_ascii_lowercase().as_str() {
+            "sha256" => &SHA256,
+            "sha384" => &SHA384,
+            "sha512" => &SHA512,
+            _ => continue,
+        };
+        usable += 1;
+        let Ok(expected) = base64::engine::general_purpose::STANDARD.decode(given) else {
+            continue;
+        };
+        if expected == digest(algorithm, bytes).as_ref() {
+            return None;
+        }
+    }
+    if usable == 0 {
+        return None;
+    }
+    Some(format!(
+        "the script's bytes do not match its integrity attribute ({})",
+        integrity.unwrap_or("").trim()
+    ))
 }
 
 /// True when an element carries an inline `on...=` handler, so a page without `<script>` still gets an engine.
@@ -2377,10 +2434,16 @@ pub fn start(doc: &mut BaseDocument, base: Option<&str>) -> (Option<Js>, Vec<Str
             js.enter(doc, |_| {
                 for s in scripts {
                     CURRENT_SCRIPT.with(|c| c.set(Some(s.id)));
-                    let r = s
-                        .source
-                        .map_err(|e| format!("meow-js: {}:0: {e}", s.label))
-                        .and_then(|src| js.eval(&s.label, &src));
+                    let (r, refused) = match s.source {
+                        Ok(src) => (js.eval(&s.label, &src), false),
+                        Err(e) => (Err(format!("meow-js: {}:0: {e}", s.label)), true),
+                    };
+                    // S-sri: a script the loader would not run — a digest that does not match, a fetch
+                    // that failed — fires `error` on its element, as the added-script path already does.
+                    // The page goes on: the next script runs either way.
+                    if refused {
+                        js.fire("error", false, &[s.id], &[]);
+                    }
                     CURRENT_SCRIPT.with(|c| c.set(None));
                     errors.extend(r.err());
                     js.run_added();

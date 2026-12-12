@@ -9,6 +9,8 @@ blitz-dom.workspace = true
 blitz-traits.workspace = true
 meow-net = { path = "../meow-net" }
 url.workspace = true
+aws-lc-rs.workspace = true
+base64.workspace = true
 
 [dev-dependencies]
 blitz-html.workspace = true
