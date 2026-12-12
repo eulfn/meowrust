@@ -27,15 +27,17 @@ pub const MAX_URL_BYTES: usize = 2 * 1024 * 1024;
 /// for a page, the page this browser generates for an image or a text file, or — when the response is
 /// meant to be downloaded — a small status page naming the file it was saved as. meow-net reports
 /// the final URL after redirects, so the document base, history and title bar name the real page.
-/// The third value says the response was saved rather than rendered.
+/// The third value says the response was saved rather than rendered; the fourth is the response's
+/// `Content-Security-Policy`, when it carried one (S13), which the document's scripts are held to.
 fn load_http(
     url: &Url,
     downloads: Option<&Path>,
     download: Download,
     stop: &AtomicBool,
-) -> Result<(String, String, bool), LoadError> {
+) -> Result<(String, String, bool, Option<meow_net::ScriptPolicy>), LoadError> {
     let response = meow_net::load_document(url.as_str())?;
     let loaded = &response.loaded;
+    let policy = loaded.script_policy();
     let final_url = response.final_url;
     let final_parsed = Url::parse(&final_url).unwrap_or_else(|_| url.clone());
     // F011/3: a 4xx/5xx server answered with something, so show its HTML body as the page and
@@ -46,7 +48,7 @@ fn load_http(
             && !download::should_download(loaded)
         {
             let html = status_title(&page_html(&final_parsed, loaded), response.status);
-            return Ok((final_url, html, false));
+            return Ok((final_url, html, false, policy));
         }
         return Err(LoadError::Status {
             url: url.to_string(),
@@ -64,6 +66,7 @@ fn load_http(
                 final_url.clone(),
                 script_download_page(&final_url, &name),
                 true,
+                policy,
             ));
         }
         // S1: with no downloads directory (no `HOME`, or one that is not absolute) there is nowhere the
@@ -89,9 +92,14 @@ fn load_http(
                 path: dir.to_string_lossy().into_owned(),
                 detail: err.to_string(),
             })?;
-        return Ok((final_url, downloaded_html(&path), true));
+        return Ok((final_url, downloaded_html(&path), true, policy));
     }
-    Ok((final_url.clone(), page_html(&final_parsed, loaded), false))
+    Ok((
+        final_url.clone(),
+        page_html(&final_parsed, loaded),
+        false,
+        policy,
+    ))
 }
 
 /// Whether a top-level response that is not a page may be saved (S11). Only the user's own
@@ -116,8 +124,9 @@ fn page_html(url: &Url, loaded: &meow_net::Loaded) -> String {
     }
 }
 
-/// What [`fetch_page`] produced: the response status, the HTML to show, and whether that body is a
-/// page — the only kind of 4xx/5xx body that is ever shown (F011/3).
+/// What [`fetch_page`] produced: the response status, the HTML to show, whether that body is a page
+/// — the only kind of 4xx/5xx body that is ever shown (F011/3) — and the response's
+/// `Content-Security-Policy`, when it had one (S13).
 pub struct Fetched {
     pub status: u16,
     pub html: String,
@@ -125,6 +134,7 @@ pub struct Fetched {
     /// The URL the body came from after redirects (the target itself for a file). The page's base URL and
     /// origin are this, never the address that was asked for (F3).
     pub final_url: String,
+    pub script_policy: Option<meow_net::ScriptPolicy>,
 }
 
 /// Fetch `target` as a top-level page (batch-6 T3). The startup target and every restored tab go
@@ -150,6 +160,7 @@ pub fn fetch_page(target: &str) -> Result<Fetched, String> {
         html,
         page,
         final_url: response.final_url,
+        script_policy: response.loaded.script_policy(),
     })
 }
 
@@ -235,6 +246,10 @@ pub struct Page {
     /// Set only on a certificate-error page (D81): the host whose certificate "Continue anyway" may
     /// accept, and the address to load again. The shell keeps it only while that page is on screen.
     pub certificate: Option<CertPage>,
+    /// The `Content-Security-Policy` the response carried, when it carried one (S13). The document
+    /// built from this page's HTML runs its scripts under it; every page this browser generates
+    /// itself (an error page, the help page, the start page) has none.
+    pub script_policy: Option<meow_net::ScriptPolicy>,
 }
 
 /// The certificate page the window is showing (D81). A click on its "Continue anyway" accepts
@@ -778,6 +793,7 @@ fn load(url: &Url, downloads: Option<&Path>, download: Download, stop: &AtomicBo
             failed: false,
             downloaded: false,
             certificate: None,
+            script_policy: None,
         };
     }
     if url.scheme() == "file" {
@@ -796,18 +812,20 @@ fn load(url: &Url, downloads: Option<&Path>, download: Download, stop: &AtomicBo
                 failed: false,
                 downloaded: false,
                 certificate: None,
+                script_policy: None,
             },
             Err(e) => error_page(url.as_str(), &e.into()),
         };
     }
     match load_http(url, downloads, download, stop) {
-        Ok((final_url, html, downloaded)) => Page {
+        Ok((final_url, html, downloaded, script_policy)) => Page {
             target: final_url.clone(),
             url: final_url,
             html,
             failed: false,
             downloaded,
             certificate: None,
+            script_policy,
         },
         Err(e) => error_page(url.as_str(), &e),
     }
@@ -856,6 +874,7 @@ fn post_http(doc_url: &str, url: &Url, content_type: &str, body: &[u8]) -> Page 
             failed: false,
             downloaded: false,
             certificate: None,
+            script_policy: loaded.script_policy(),
         },
         Err(e) => error_page(url.as_str(), &e.into()),
     }
@@ -881,6 +900,7 @@ fn resubmit_page(url: &str) -> Page {
         failed: true,
         downloaded: false,
         certificate: None,
+        script_policy: None,
     }
 }
 
@@ -908,6 +928,7 @@ pub fn error_page(target: &str, error: &LoadError) -> Page {
         failed: true,
         downloaded: false,
         certificate,
+        script_policy: None,
     }
 }
 
@@ -1903,6 +1924,7 @@ mod tests {
             failed: false,
             downloaded: false,
             certificate: None,
+            script_policy: None,
         };
         nav.push_posted(Url::parse("https://a.example/form").unwrap(), &page);
         assert!(nav.restore_url().is_none());

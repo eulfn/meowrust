@@ -241,6 +241,7 @@ mod tests {
             charset: None,
             content_type: content_type.map(str::to_owned),
             content_disposition: disposition.map(str::to_owned),
+            csp: None,
         }
     }
 

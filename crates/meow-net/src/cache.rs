@@ -60,6 +60,9 @@ pub(crate) struct Hit {
     /// instead of downloading (D40, D45, D46).
     pub content_type: Option<String>,
     pub content_disposition: Option<String>,
+    /// The stored `Content-Security-Policy`, for the same reason: a page served from this copy must
+    /// run under the policy its response carried, or a reload would be the way around it.
+    pub csp: Option<String>,
 }
 
 #[derive(Debug)]
@@ -85,6 +88,7 @@ impl Entry {
             + self.hit.charset.as_deref().map_or(0, str::len)
             + string(&self.hit.content_type)
             + string(&self.hit.content_disposition)
+            + string(&self.hit.csp)
             + string(&self.etag)
             + string(&self.last_modified)
             + 256
@@ -409,6 +413,7 @@ mod tests {
             final_url: String::new(),
             content_type: None,
             content_disposition: None,
+            csp: None,
         }
     }
 
