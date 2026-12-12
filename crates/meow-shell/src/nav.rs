@@ -31,6 +31,42 @@ fn clean_final_url(s: &str) -> String {
         .unwrap_or_else(|_| s.to_owned())
 }
 
+/// The request keeps its userinfo (ureq turns it into `Authorization: Basic`; that is the only way to
+/// reach a Basic-auth site here), but an error page and its "Try again" link are on screen and must
+/// not carry the password. Errors meow-net builds name the request URL, so clean them at the boundary.
+fn clean_error(error: LoadError) -> LoadError {
+    match error {
+        LoadError::Dns { url } => LoadError::Dns {
+            url: clean_final_url(&url),
+        },
+        LoadError::Connect { url, detail } => LoadError::Connect {
+            url: clean_final_url(&url),
+            detail,
+        },
+        LoadError::Timeout { url } => LoadError::Timeout {
+            url: clean_final_url(&url),
+        },
+        LoadError::Status { url, code } => LoadError::Status {
+            url: clean_final_url(&url),
+            code,
+        },
+        LoadError::TooLarge { url, limit } => LoadError::TooLarge {
+            url: clean_final_url(&url),
+            limit,
+        },
+        LoadError::Refused { url, reason } => LoadError::Refused {
+            url: clean_final_url(&url),
+            reason,
+        },
+        LoadError::Certificate { url, host, reason } => LoadError::Certificate {
+            url: clean_final_url(&url),
+            host,
+            reason,
+        },
+        other => other,
+    }
+}
+
 /// GET the top-level URL through meow-net and return its final URL and the HTML to show: the body
 /// for a page, the page this browser generates for an image or a text file, or — when the response is
 /// meant to be downloaded — a small status page naming the file it was saved as. meow-net reports
@@ -43,11 +79,13 @@ fn load_http(
     download: Download,
     stop: &AtomicBool,
 ) -> Result<(String, String, bool, Option<meow_net::ScriptPolicy>), LoadError> {
-    let response = meow_net::load_document(url.as_str())?;
+    // The full URL goes to meow-net: ureq reads its userinfo and sends `Authorization: Basic`, which
+    // is the only way to reach a Basic-auth site in this browser (fbe57fd review blocker 1).
+    let response = meow_net::load_document(url.as_str()).map_err(|e| clean_error(e.into()))?;
     let loaded = &response.loaded;
     let policy = loaded.script_policy();
     let final_url = clean_final_url(&response.final_url);
-    let final_parsed = Url::parse(&final_url).unwrap_or_else(|_| url.clone());
+    let final_parsed = Url::parse(&final_url).unwrap_or_else(|_| without_userinfo(url.clone()));
     // F011/3: a 4xx/5xx server answered with something, so show its HTML body as the page and
     // keep the status in the title. A transport failure already returned above; a body that is
     // not a page (or is an attachment) keeps today's error instead.
@@ -59,7 +97,7 @@ fn load_http(
             return Ok((final_url, html, false, policy));
         }
         return Err(LoadError::Status {
-            url: url.to_string(),
+            url: clean_final_url(url.as_str()),
             code: response.status,
         });
     }
@@ -151,15 +189,13 @@ pub struct Fetched {
 /// in-window navigation makes. A file read from disk has no `Content-Type`, so its name decides, as
 /// for a `file://` page. The error is a message: startup names it, and the restore skips that tab.
 pub fn fetch_page(target: &str) -> Result<Fetched, String> {
-    // A restored tab (or the startup target) may itself carry userinfo. Drop it before the request so
-    // neither the document nor anything it records ever sees the credentials.
-    let target = Url::parse(target)
-        .map(|url| without_userinfo(url).to_string())
-        .unwrap_or_else(|_| target.to_owned());
-    let response = meow_net::load_document(&target).map_err(|error| error.to_string())?;
+    // The startup target and a restored tab may carry userinfo: keep it on the request, because ureq
+    // turns it into `Authorization: Basic`. The page and the error string name the cleaned URL.
+    let response =
+        meow_net::load_document(target).map_err(|e| clean_error(e.into()).to_string())?;
     let loaded = &response.loaded;
     let final_url = clean_final_url(&response.final_url);
-    let url = view_url(&target, &final_url);
+    let url = view_url(&clean_final_url(target), &final_url);
     let html = match &url {
         Some(url) => page_html(url, loaded),
         // No URL, so no name and no `Content-Type`: there is nothing that says the body is text or an
@@ -799,11 +835,13 @@ impl Navigator {
 }
 
 fn load(url: &Url, downloads: Option<&Path>, download: Download, stop: &AtomicBool) -> Page {
-    let url = without_userinfo(url.clone());
-    if url.as_str() == "about:blank" {
+    // `url` keeps its userinfo all the way to meow-net: ureq reads it and sends Basic credentials.
+    // `shown` is what the document, its title and any error page name, so it never carries them.
+    let shown = without_userinfo(url.clone());
+    if shown.as_str() == "about:blank" {
         return Page {
             target: String::new(),
-            url: url.to_string(),
+            url: shown.to_string(),
             html: crate::BLANK_PAGE.to_owned(),
             failed: false,
             downloaded: false,
@@ -811,28 +849,28 @@ fn load(url: &Url, downloads: Option<&Path>, download: Download, stop: &AtomicBo
             script_policy: None,
         };
     }
-    if url.scheme() == "file" {
-        let target = match url.to_file_path() {
+    if shown.scheme() == "file" {
+        let target = match shown.to_file_path() {
             Ok(path) => path.to_string_lossy().into_owned(),
             Err(()) => {
-                let input = url.to_string();
-                return error_page(url.as_str(), &LoadError::BadUrl { input });
+                let input = shown.to_string();
+                return error_page(shown.as_str(), &LoadError::BadUrl { input });
             }
         };
         return match meow_net::load(&target) {
             Ok(loaded) => Page {
-                html: page_html(&url, &loaded),
-                url: url.to_string(),
+                html: page_html(&shown, &loaded),
+                url: shown.to_string(),
                 target,
                 failed: false,
                 downloaded: false,
                 certificate: None,
                 script_policy: None,
             },
-            Err(e) => error_page(url.as_str(), &e.into()),
+            Err(e) => error_page(shown.as_str(), &clean_error(e.into())),
         };
     }
-    match load_http(&url, downloads, download, stop) {
+    match load_http(url, downloads, download, stop) {
         Ok((final_url, html, downloaded, script_policy)) => Page {
             target: final_url.clone(),
             url: final_url,
@@ -842,7 +880,7 @@ fn load(url: &Url, downloads: Option<&Path>, download: Download, stop: &AtomicBo
             certificate: None,
             script_policy,
         },
-        Err(e) => error_page(url.as_str(), &e),
+        Err(e) => error_page(shown.as_str(), &e),
     }
 }
 
@@ -881,7 +919,7 @@ fn downloaded_html(path: &Path) -> String {
 /// in `Origin` (S4). Returns the response as the page; `url` and `target` are the final URL after
 /// redirects, so history and the title bar name the page that answered rather than the form's action.
 fn post_http(doc_url: &str, url: &Url, content_type: &str, body: &[u8]) -> Page {
-    let url = without_userinfo(url.clone());
+    // The action URL keeps its userinfo for ureq's Basic header; the error page names the clean one.
     match meow_net::post_for(doc_url, url.as_str(), content_type, body) {
         Ok((loaded, final_url)) => {
             let final_url = clean_final_url(&final_url);
@@ -895,7 +933,10 @@ fn post_http(doc_url: &str, url: &Url, content_type: &str, body: &[u8]) -> Page 
                 script_policy: loaded.script_policy(),
             }
         }
-        Err(e) => error_page(url.as_str(), &e.into()),
+        Err(e) => error_page(
+            clean_final_url(url.as_str()).as_str(),
+            &clean_error(e.into()),
+        ),
     }
 }
 

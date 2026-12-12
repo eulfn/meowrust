@@ -783,7 +783,7 @@ fn starting_up_tightens_a_profile_written_before_the_private_modes() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// Credentials in an address buy nothing here — no `Authorization` header is ever made from them — so
+/// The credentials in an address reach the server as ureq's `Authorization: Basic` header (D158), so
 /// they must never reach a file or a title: the URL a document records is the URL without userinfo.
 /// The same address without credentials is recorded just as before, and a redirect that carries
 /// userinfo is cleaned at the same point.
