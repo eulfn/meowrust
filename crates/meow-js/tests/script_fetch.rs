@@ -368,3 +368,117 @@ fn scripts_adding_scripts_stop_at_the_cap() {
     );
     assert!(started.elapsed() < Duration::from_secs(5), "it looped");
 }
+
+/// The digests of the body this file's server answers for `/1.js` — `document.getElementById("log")`
+/// `.textContent += "1;";` (51 bytes) — (the test server's script appends
+/// `1;` to `#log`), computed with `openssl dgst -sha256 -binary | base64` so the test's expectation is
+/// not the implementation's own arithmetic. `SHA384_OF_2` is the same digest for `/2.js`: a value that
+/// is well-formed and simply does not match `/1.js`.
+const SHA256_OF_1: &str = "UheP/4sJXeXCM7Np00YmwGzDWxKhrSXvO0ICH4SxdoU=";
+const SHA384_OF_1: &str = "yhsywIKWEYdBCx2WRBHfeoqgP5RgMEWMvZojYHh/piAjQxnzHUEm3Fot6ls3YdQE";
+const SHA384_OF_2: &str = "wY7zAa2oLMiB7016kDWWwzLnQawO+M0F4SwFmdd+85gS7B/UjRJLCOKUMqAzabxz";
+
+/// S-sri: a script whose `integrity` digest is right runs like any other.
+#[test]
+fn a_correct_integrity_digest_runs_the_script() {
+    let (base, _seen) = serve(Duration::ZERO);
+    let page = format!("{base}/page.html");
+    let mut doc = document(
+        &format!(
+            "<p id=log></p><script>{LOG}</script>\
+             <script src=\"/1.js\" integrity=\"sha384-{SHA384_OF_1}\"></script>"
+        ),
+        &page,
+    );
+    let (_, errors) = start(&mut doc, Some(&page));
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(log(&doc), "1;", "the pinned script did not run");
+}
+
+/// S-sri: a digest that does not match is the one thing subresource integrity exists for — the script
+/// must not run, the element must fire `error` as a failed load does, and the page must go on.
+#[test]
+fn a_wrong_integrity_digest_does_not_run_and_fires_error() {
+    let (base, _seen) = serve(Duration::ZERO);
+    let page = format!("{base}/page.html");
+    let mut doc = document(
+        &format!(
+            "<p id=log></p><script>{LOG}</script>\
+             <script src=\"/1.js\" integrity=\"sha384-{SHA384_OF_2}\" onerror=\"log('error')\"></script>\
+             <script>log('after')</script>"
+        ),
+        &page,
+    );
+    let (_, errors) = start(&mut doc, Some(&page));
+    let text = log(&doc);
+    assert!(!text.contains("1;"), "the refused script ran: {text}");
+    assert!(
+        text.contains("error;"),
+        "the element did not fire error: {text}"
+    );
+    assert!(
+        text.contains("after;"),
+        "the rest of the page did not load: {text}"
+    );
+    assert!(errors.iter().any(|e| e.contains("integrity")), "{errors:?}");
+}
+
+/// S-sri: the attribute is a list. One token that matches the bytes is enough, whatever order the
+/// tokens are in and whether or not another one names an algorithm this build cannot compute.
+#[test]
+fn a_multi_token_attribute_with_one_matching_token_runs() {
+    let (base, _seen) = serve(Duration::ZERO);
+    let page = format!("{base}/page.html");
+    let mut doc = document(
+        &format!(
+            "<p id=log></p><script>{LOG}</script>\
+             <script src=\"/1.js\" integrity=\"sha384-{SHA384_OF_2} sha256-{SHA256_OF_1}\"></script>"
+        ),
+        &page,
+    );
+    let (_, errors) = start(&mut doc, Some(&page));
+    let text = log(&doc);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(text.contains("1;"), "no token matched: {text}");
+
+    // An unknown algorithm next to a usable one does not stop the usable one (the spec's rule).
+    let mut doc = document(
+        &format!(
+            "<p id=log></p><script>{LOG}</script>\
+             <script src=\"/2.js\" integrity=\"sha999-abc sha384-{SHA384_OF_2}\"></script>"
+        ),
+        &page,
+    );
+    let (_, errors) = start(&mut doc, Some(&page));
+    let text = log(&doc);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(
+        text.contains("2;"),
+        "the unknown token stopped the match: {text}"
+    );
+}
+
+/// S-sri: an attribute with nothing usable in it is not a reason to refuse anything — no `integrity` at
+/// all, an empty one, or one whose only tokens name algorithms this build cannot compute keep the
+/// behaviour they had before.
+#[test]
+fn no_attribute_an_empty_one_and_only_unknown_algorithms_all_keep_running() {
+    let (base, _seen) = serve(Duration::ZERO);
+    let page = format!("{base}/page.html");
+    let mut doc = document(
+        &format!(
+            "<p id=log></p><script>{LOG}</script>\
+             <script src=\"/1.js\"></script>\
+             <script src=\"/2.js\" integrity=\"\"></script>\
+             <script src=\"/3.js\" integrity=\"sha999-abc\"></script>"
+        ),
+        &page,
+    );
+    let (_, errors) = start(&mut doc, Some(&page));
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        log(&doc),
+        "1;2;3;",
+        "a script without usable metadata was refused"
+    );
+}

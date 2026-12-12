@@ -15,6 +15,11 @@ cookie = "=0.18.3"
 # a plain "could not connect". Not a new package: ureq 3.6.0 already depends on this exact version.
 rustls = "=0.23.48"
 url = "2.5.9"
+# S-sri: subresource integrity needs SHA-256/384/512, which the TLS stack already carries, and the
+# base64 its digests are written in. Neither is a new package: rustls 0.23.48 and ureq 3.6.0 already
+# depend on these exact versions, and `aws-lc-sys` (the backend behind `digest`) is already built.
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys"] }
+base64 = "=0.23.1"
 # S3: Mozilla's public suffix list, compiled into the crate, for the cookie Domain check.
 psl = "=2.1.276"
 # D25: the JavaScript engine (D13).
