@@ -110,10 +110,18 @@ fn tighten_roots(data: &Path, state: Option<&Path>, failed: &mut usize) {
     for file in [HISTORY_FILE, BOOKMARKS_FILE, crate::session::SESSION_FILE] {
         tighten_file(&data.join(file), failed);
     }
-    // The session's kept copies (`session.unclean`, `session.unclean-1`, …) and the localStorage stores
-    // are the only other names the profile owns; anything else in those directories is left alone.
-    tighten_files_in(data, failed, |name| name.starts_with("session.unclean"));
-    tighten_files_in(&storage, failed, |name| name.ends_with(".json"));
+    // The session's kept copies (`session.unclean`, `session.unclean-1`, …), the temp files the atomic
+    // writers rename from (`history.tsv.tmp`, …) and the localStorage stores with their own derivatives
+    // are the only other names the profile owns; anything else in those directories is left alone. A
+    // store's kept copies (`.json.aside`, `.json.aside-N`, for a store that failed to parse) and its
+    // temp (`.json.tmp`) hold the same page data as the store itself — an older build left them 0644
+    // while the store beside them was tightened (5c1b04f review 1).
+    tighten_files_in(data, failed, |name| {
+        name.starts_with("session.unclean") || name.ends_with(".tmp")
+    });
+    tighten_files_in(&storage, failed, |name| {
+        name.ends_with(".json") || name.contains(".json.aside") || name.ends_with(".tmp")
+    });
     if let Some(state) = state {
         tighten_files_in(&state.join("crashes"), failed, |name| {
             name.ends_with(".txt")
@@ -874,6 +882,49 @@ mod tests {
         );
         assert_eq!(mode(&foreign), 0o644, "a file the profile does not own");
         assert_eq!(mode(&other), 0o644, "a storage file that is not a store");
+        assert_eq!(failed, 0, "a healthy profile reported failures");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The stores keep derivatives beside themselves that hold the same page data: the kept copies of a
+    /// store that failed to parse (`.json.aside`, `.json.aside-N`) and the temp file `write_atomic`
+    /// renames from (`.json.tmp`) — and the shell's own `*.tmp` in the data directory. The first pass
+    /// looked only at names ending in `.json`, so a profile written before the private rule kept those
+    /// world-readable (5c1b04f review 1).
+    #[cfg(unix)]
+    #[test]
+    fn a_tighten_pass_reaches_the_stores_kept_copies_and_temps() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home =
+            std::env::temp_dir().join(format!("meow-store-tighten-copies-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let data = home.join(".local/share/meowrust");
+        let storage = data.join("storage");
+        std::fs::create_dir_all(&storage).unwrap();
+        std::fs::set_permissions(&storage, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let loose = |path: &Path| {
+            std::fs::write(path, "x").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        };
+        let store = storage.join("https%3A%2F%2Fa.example.json");
+        let aside = storage.join("https%3A%2F%2Fa.example.json.aside");
+        let older = storage.join("https%3A%2F%2Fa.example.json.aside-2");
+        let store_tmp = storage.join("https%3A%2F%2Fa.example.json.tmp");
+        let shell_tmp = data.join(format!("{HISTORY_FILE}.tmp"));
+        let foreign = storage.join("readme.txt");
+        for file in [&store, &aside, &older, &store_tmp, &shell_tmp, &foreign] {
+            loose(file);
+        }
+
+        let mut failed = 0;
+        tighten_roots(&data, None, &mut failed);
+
+        assert_eq!(mode(&store), 0o600, "a localStorage store");
+        assert_eq!(mode(&aside), 0o600, "the store's kept copy stayed readable");
+        assert_eq!(mode(&older), 0o600, "an older kept copy stayed readable");
+        assert_eq!(mode(&store_tmp), 0o600, "the store's temp stayed readable");
+        assert_eq!(mode(&shell_tmp), 0o600, "the shell's temp stayed readable");
+        assert_eq!(mode(&foreign), 0o644, "a file the profile does not own");
         assert_eq!(failed, 0, "a healthy profile reported failures");
         let _ = std::fs::remove_dir_all(&home);
     }
