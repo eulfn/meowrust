@@ -920,6 +920,38 @@ impl Shell {
         true
     }
 
+    /// The new active tab used by Ctrl+T and Ctrl+Shift+T: the start page in a sibling navigator. A
+    /// reopened URL is loaded at once through the same address-bar path a typed URL takes; a plain new
+    /// tab leaves the address bar open instead.
+    fn new_tab(&mut self, window_id: WindowId, url: Option<String>) {
+        let nav = self.tabs.tab().nav.sibling();
+        let start = Page {
+            target: START_URL.into(),
+            url: START_URL.into(),
+            html: self.store.start_page(),
+            failed: false,
+            downloaded: false,
+            certificate: None,
+            script_policy: None,
+        };
+        let doc = self.make_doc(&start);
+        let i = self.tabs.open(nav, Box::new(doc), "New tab".into());
+        self.switch_tab(window_id, i);
+        self.finding = None;
+        self.find_status = None;
+        match url {
+            Some(url) => {
+                let next = self.tabs.tab_mut().nav.enter_next(&url);
+                self.apply_next(window_id, next);
+            }
+            None => {
+                let entry = UrlEntry::seed(String::new());
+                self.set_title(window_id, &entry.title());
+                self.editing = Some(entry);
+            }
+        }
+    }
+
     /// Every URL a restart should reopen (batch-6 T3): the tabs' own, then the saved ones still queued —
     /// the window opens before they load, so until their page lands they are not tabs.
     fn session_urls(&self) -> Vec<String> {
@@ -1094,24 +1126,19 @@ impl Shell {
                     self.set_title(window_id, &Self::tab_limit_message());
                     return true;
                 }
-                let nav = self.tabs.tab().nav.sibling();
-                let start = Page {
-                    target: START_URL.into(),
-                    url: START_URL.into(),
-                    html: self.store.start_page(),
-                    failed: false,
-                    downloaded: false,
-                    certificate: None,
-                    script_policy: None,
+                self.new_tab(window_id, None);
+                return true;
+            }
+            Action::ReopenTab => {
+                // Keep staging's cap: a refused reopen must not consume the URL in the stack.
+                if self.tabs.is_full() {
+                    self.set_title(window_id, &Self::tab_limit_message());
+                    return true;
+                }
+                let Some(url) = self.tabs.reopen_tab() else {
+                    return true;
                 };
-                let doc = self.make_doc(&start);
-                let i = self.tabs.open(nav, Box::new(doc), "New tab".into());
-                self.switch_tab(window_id, i);
-                self.finding = None;
-                self.find_status = None;
-                let entry = UrlEntry::seed(String::new());
-                self.set_title(window_id, &entry.title());
-                self.editing = Some(entry);
+                self.new_tab(window_id, Some(url));
                 return true;
             }
             Action::CloseTab => {

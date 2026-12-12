@@ -12,6 +12,7 @@ use meow_shell::interact::{
 };
 use meow_shell::nav::{Action, Navigator, Next, Tabs, key_action};
 use meow_shell::session::MAX_OPEN_TABS;
+use url::Url;
 use winit::keyboard::KeyCode;
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
@@ -76,6 +77,129 @@ fn tabs_open_switch_and_close() {
     assert_eq!((view.as_str(), tabs.len(), tabs.active()), ("doc-a", 1, 0));
 }
 
+/// A navigator at a GET web URL, so its page is one a reopen can offer.
+fn http_nav(path: &str) -> Navigator {
+    let mut nav = Navigator::new(std::env::current_dir().unwrap());
+    nav.start(&format!("http://example.com/{path}"));
+    nav
+}
+
+/// A loopback page for one form POST. The whole request (head and body) is read before answering so
+/// the kernel does not reset the connection before the response lands.
+fn post_target() -> String {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut socket) = stream else { continue };
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let head_end = loop {
+                if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break at + 4;
+                }
+                match socket.read(&mut buf) {
+                    Ok(0) | Err(_) => break raw.len(),
+                    Ok(n) => raw.extend_from_slice(&buf[..n]),
+                }
+            };
+            let wanted = String::from_utf8_lossy(&raw[..head_end])
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("content-length:")
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                })
+                .unwrap_or(0);
+            while raw.len() < head_end + wanted {
+                match socket.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => raw.extend_from_slice(&buf[..n]),
+                }
+            }
+            let body = "<!doctype html><title>Posted</title>";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes());
+        }
+    });
+    base
+}
+
+#[test]
+fn closed_tabs_are_reopened_newest_first() {
+    let mut tabs: Tabs<()> = Tabs::new(http_nav("one"), "A".into());
+    tabs.open(http_nav("two"), (), "B".into());
+    tabs.open(http_nav("three"), (), "C".into());
+    tabs.switch(2, |d| d);
+    assert!(tabs.close(|d| d));
+    tabs.switch(1, |d| d);
+    assert!(tabs.close(|d| d));
+
+    assert_eq!(tabs.reopen_tab().as_deref(), Some("http://example.com/two"));
+    assert_eq!(
+        tabs.reopen_tab().as_deref(),
+        Some("http://example.com/three")
+    );
+    assert_eq!(tabs.reopen_tab(), None, "an empty stack does nothing");
+}
+
+#[test]
+fn only_the_last_ten_closed_tabs_are_kept() {
+    let mut tabs: Tabs<()> = Tabs::new(http_nav("0"), "0".into());
+    tabs.open(http_nav("1"), (), "1".into());
+    for n in 0..11 {
+        tabs.switch(1, |d| d);
+        let mut nav = http_nav(&format!("closed-{n}"));
+        tabs.tab_mut().nav = std::mem::replace(&mut nav, http_nav("spare"));
+        assert!(tabs.close(|d| d));
+        tabs.open(nav, (), "next".into());
+    }
+    assert_eq!(
+        tabs.reopen_tab().as_deref(),
+        Some("http://example.com/closed-10")
+    );
+    for n in (1..10).rev() {
+        assert_eq!(
+            tabs.reopen_tab().as_deref(),
+            Some(format!("http://example.com/closed-{n}").as_str())
+        );
+    }
+    assert_eq!(tabs.reopen_tab(), None, "the oldest closed tab was dropped");
+}
+
+#[test]
+fn a_closed_post_result_is_not_offered_for_reopen() {
+    let base = post_target();
+    let mut posted = Navigator::new(std::env::current_dir().unwrap());
+    posted.start(&base);
+    posted.submit(
+        &base,
+        Url::parse(&format!("{base}/submit")).unwrap(),
+        "application/x-www-form-urlencoded",
+        b"a=1",
+    );
+    assert!(posted.restore_url().is_none(), "a POST result is not a GET");
+
+    let mut tabs: Tabs<()> = Tabs::new(posted, "Posted".into());
+    tabs.open(http_nav("other"), (), "Other".into());
+    tabs.open(http_nav("third"), (), "Third".into());
+    tabs.switch(1, |d| d);
+    tabs.close(|d| d); // Other
+    tabs.switch(0, |d| d);
+    assert!(tabs.close(|d| d)); // the POST result is the only one not offered
+    assert_eq!(
+        tabs.reopen_tab().as_deref(),
+        Some("http://example.com/other")
+    );
+    assert_eq!(tabs.reopen_tab(), None, "the POST result was not kept");
+}
+
 #[test]
 fn tabs_are_capped_and_a_closed_tab_frees_a_slot() {
     let mut tabs: Tabs<()> = Tabs::new(nav_at("nav_a.html"), "A".into());
@@ -127,6 +251,7 @@ fn each_tab_has_its_own_history() {
 fn tab_keys() {
     let k = |ctrl, shift, key| key_action(false, ctrl, false, shift, key, None);
     assert_eq!(k(true, false, KeyCode::KeyT), Action::NewTab);
+    assert_eq!(k(true, true, KeyCode::KeyT), Action::ReopenTab);
     assert_eq!(k(true, false, KeyCode::KeyW), Action::CloseTab);
     assert_eq!(k(true, false, KeyCode::Tab), Action::NextTab);
     assert_eq!(k(true, true, KeyCode::Tab), Action::PrevTab);

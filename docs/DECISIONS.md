@@ -680,3 +680,21 @@ Ceiling: the workspace comment in `Cargo.toml` and this entry record why the two
 meow-js rather than reached through ureq/rustls, which do not re-export them.
 
 Review: 20261212T013530Z-staging-30150b4-review.md item 4. Date: 2026-12-12.
+
+## D153: reopening a closed tab keeps staging's open-tab cap
+
+Why: a `Ctrl+Shift+T` reopen creates a new tab, so it is subject to the same `MAX_OPEN_TABS` limit as
+`Ctrl+T`. Staging enforced that limit in the `Action::NewTab` arm; the reopen branch had moved tab
+creation into one `new_tab` helper before staging added the cap, and its arm popped the closed URL before
+opening anything. Dropping either check would break one side: either a reopen could exceed the cap, or a
+refused reopen would consume the URL and lose the tab forever.
+
+How: both the `NewTab` and `ReopenTab` arms check `Tabs::is_full()` and show the ordinary tab-limit title
+before calling the shared helper; the reopen check comes first so a refusal never pops the stack. The helper
+keeps staging's `script_policy: None` field on its start page, and the tab list and generated help keep the
+branch's `Ctrl+Shift+T` binding and closed-URL stack.
+
+Rebase: staging had edited the same `Action::NewTab` arm and the same import block of `tests/tabs_forms.rs`.
+Both sides stand: staging's cap and its test imports/helpers, and the reopen arm, stack tests and `url::Url`
+import. No test was edited to pass. Number: D152 is taken by `hermes/portal-read-deadline`, so this is
+D153. Date: 2026-12-12.
