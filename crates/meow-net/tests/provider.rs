@@ -208,3 +208,42 @@ fn data_urls_decode() {
             .contains("larger than")
     );
 }
+
+const PNG_2X2: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x02";
+
+/// Answers every path with the same 2 x 2 PNG header, so the query string is what makes each URL
+/// a distinct image to Blitz's URL-keyed image cache.
+fn serve_image(body: &'static [u8]) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut buf = [0u8; 1024];
+            let _n = stream.read(&mut buf).unwrap_or(0);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).ok();
+            stream.write_all(body).ok();
+        }
+    });
+    base
+}
+
+#[test]
+fn a_document_image_budget_refuses_the_image_that_would_exceed_it() {
+    let base = serve_image(PNG_2X2);
+    let provider = MeowNetProvider::with_image_budget(FILE_DOC, 9);
+    for n in 1..=2 {
+        let (_, bytes) = run(&provider, &format!("{base}/image?n={n}")).unwrap();
+        assert_eq!(&bytes[..], PNG_2X2, "image {n} fits the budget");
+    }
+    let (_, msg) = run(&provider, &format!("{base}/image?n=3")).unwrap_err();
+    assert!(msg.contains("budget"), "{msg}");
+    assert!(
+        msg.contains('9'),
+        "the error names the 9-pixel budget: {msg}"
+    );
+}
