@@ -17,7 +17,7 @@ pub const MAX_TABS: usize = 16;
 /// Ctrl+T key repeat or a page that opens link targets must not grow it without limit.
 pub const MAX_OPEN_TABS: usize = 64;
 
-const SESSION_FILE: &str = "session";
+pub(crate) const SESSION_FILE: &str = "session";
 
 /// Held (flock) for as long as a run lives, so a second instance knows it is not the session's owner (F6).
 const LOCK_FILE: &str = "lock";
