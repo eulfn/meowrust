@@ -82,6 +82,25 @@ fn an_attribute_change_is_only_reported_when_attributes_is_requested() {
 }
 
 #[test]
+fn a_removed_attribute_is_one_attributes_record_and_is_gone() {
+    let (doc, errs) = run(r#"
+        var host = document.getElementById('host');
+        host.setAttribute('title', 'old');
+        var obs = new MutationObserver(function (rs) {
+            var r = rs[0];
+            document.getElementById('out').textContent = [
+                rs.length, r.type, r.attributeName, r.target === host,
+                String(host.getAttribute('title')),
+            ].join(',');
+        });
+        obs.observe(host, { attributes: true });
+        host.removeAttribute('title');
+    "#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "out"), "1,attributes,title,true,null");
+}
+
+#[test]
 fn the_intersection_and_resize_stubs_construct_and_observe_without_throwing() {
     let (doc, errs) = run(r#"
         var ok = [], host = document.getElementById('host');
