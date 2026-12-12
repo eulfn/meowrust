@@ -348,6 +348,20 @@ impl Store {
         if self.dir.is_none() {
             return;
         }
+        // A bookmarks file that exists but cannot be read at all — a directory in its place, a permission
+        // or disk error — is not an empty one, and the rewrite below would replace it with the one new
+        // record. Say so and keep what is there. (A byte that is not UTF-8 no longer reaches this: the
+        // read decodes lossily.)
+        if let Some(dir) = &self.dir {
+            match fs::read(dir.join(BOOKMARKS_FILE)) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    eprintln!("meow-shell: cannot read {BOOKMARKS_FILE}: {e}");
+                    return;
+                }
+            }
+        }
         let url = cell(url);
         let mut records: Vec<Entry> = self
             .bookmarks()
@@ -420,9 +434,12 @@ impl Store {
         if len <= HISTORY_MAX_BYTES {
             return;
         }
-        let Ok(text) = fs::read_to_string(&path) else {
+        // The same lossy read as `read_flagged`: one byte that is not UTF-8 used to stop the trim
+        // altogether, so a history file over the cap stayed over it and grew without bound.
+        let Ok(bytes) = fs::read(&path) else {
             return;
         };
+        let text = String::from_utf8_lossy(&bytes);
         let lines: Vec<&str> = text.lines().collect();
         let keep = lines.len().saturating_sub(HISTORY_LIMIT);
         let mut body = String::with_capacity(text.len().min(HISTORY_MAX_BYTES as usize));
@@ -438,9 +455,14 @@ impl Store {
         let Some(dir) = &self.dir else {
             return vec![];
         };
-        let Ok(text) = fs::read_to_string(dir.join(file)) else {
+        // Read the bytes and decode them lossily: one byte that is not UTF-8 — a hand edit, a sync tool, a
+        // disk error — used to make the whole file read as empty, and `bookmark` then rewrote it with only
+        // the new record, so one Ctrl+D destroyed every saved bookmark. A line whose cells are missing is
+        // still skipped below; a replacement character costs the cell it sits in, not the file.
+        let Ok(bytes) = fs::read(dir.join(file)) else {
             return vec![];
         };
+        let text = String::from_utf8_lossy(&bytes);
         text.lines()
             .filter_map(|line| {
                 let mut cells = line.splitn(4, '\t');
