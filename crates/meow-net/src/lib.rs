@@ -7,8 +7,21 @@ mod error;
 mod hsts;
 
 use std::collections::VecDeque;
+use std::io::{Read, Write};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+
+use rustls::client::WebPkiServerVerifier;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{
+    ClientConfig, ClientConnection, DigitallySignedStruct, RootCertStore, SignatureScheme,
+    StreamOwned,
+};
+use ureq::unversioned::transport::{
+    Buffers, ConnectProxyConnector, ConnectionDetails, Connector, Either, LazyBuffers, NextTimeout,
+    TcpConnector, Transport, TransportAdapter,
+};
 
 pub use encoding::decode;
 pub use hsts::{hsts_known, hsts_seed};
@@ -140,7 +153,7 @@ pub(crate) fn refused(url: &str, why: String) -> NetError {
 fn agent() -> &'static ureq::Agent {
     AGENT.get_or_init(|| {
         let (connect, total) = shared_timeouts();
-        build_agent(connect, total, true)
+        build_agent(connect, total)
     })
 }
 
@@ -157,9 +170,9 @@ fn shared_timeouts() -> (Duration, Duration) {
 // pool them in a second, jar-clearing agent if third-party subresources turn out to be many.
 fn agent_for(doc_url: Option<&str>, url: &str) -> (ureq::Agent, bool) {
     let first_party = site::same_site(doc_url, url);
-    // D81: an accepted host is fetched by the one agent that does not verify certificates — but only
-    // a first-party request may use that agent's jar. A third-party request keeps its own empty jar
-    // (D30) and only loses the certificate check, so a page at another site still sends nothing.
+    // D81: an accepted server is fetched by the agent with its own jar — but only a first-party
+    // request may use that jar. A third-party request keeps its own empty jar (D30); the certificate
+    // exception is the connector's business, for every agent (D169).
     let accepted = accepted_host(url);
     if first_party {
         let agent = if accepted {
@@ -169,28 +182,63 @@ fn agent_for(doc_url: Option<&str>, url: &str) -> (ureq::Agent, bool) {
         };
         (agent, true)
     } else {
-        (
-            build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT, !accepted),
-            false,
-        )
+        (build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT), false)
     }
 }
 
-/// Servers whose certificate the user accepted from the certificate page, for this run only (T5): in
-/// memory, never written down. Keyed by host *and port*: the exception is for the server the user was
-/// shown, not for every service on that machine, so accepting `https://dev.test:8443` says nothing about
+/// A certificate the user accepted from the certificate page (D81), for this run only (T5): in memory,
+/// never written down. It names the server *and* the end-entity certificate that failure showed, as a
+/// SHA-256: the exception is for the certificate the user looked at, not for whatever that server
+/// presents next (D169). Keyed by host *and port*: the exception is for the server the user was shown,
+/// not for every service on that machine, so accepting `https://dev.test:8443` says nothing about
 /// `https://dev.test` (a different server, with its own certificate). What another origin does not get
 /// from it is this browser's *cookies*: the accepted host's agent has its own jar, so a third-party
 /// request to it carries none of the first-party session, and the request is a sub-resource of the
-/// including page either way. It does get the connection unverified, which is what "Continue anyway"
-/// said; a script from the accepted server then runs in the including page's origin (T5), as it does in
-/// Firefox. Only the shell adds an entry, and only from a click on the interstitial's own "Continue
-/// anyway": a page cannot reach this.
-static ACCEPTED_CERTIFICATES: Mutex<Vec<(String, u16)>> = Mutex::new(Vec::new());
+/// including page either way. It does get the connection unverified for that one certificate, which is
+/// what "Continue anyway" said; a script from the accepted server then runs in the including page's
+/// origin (T5), as it does in Firefox. Only the shell adds an entry, and only from a click on the
+/// interstitial's own "Continue anyway": a page cannot reach this.
+static ACCEPTED_CERTIFICATES: Mutex<Vec<Accepted>> = Mutex::new(Vec::new());
 
-/// Accept whatever certificate the server at `host`:`port` presents until this process exits. What
-/// "Continue anyway" on a certificate page asks for, and nothing else calls it.
-pub fn accept_certificate(host: &str, port: u16) {
+#[derive(Clone, PartialEq, Eq)]
+struct Accepted {
+    host: String,
+    port: u16,
+    /// The SHA-256 of the end-entity certificate the certificate page showed.
+    fingerprint: [u8; 32],
+}
+
+/// What this connection's verifier refused, once it has: the end-entity certificate the certificate
+/// page is about, which belongs to one handshake and not to the server (D169).
+type Refused = Arc<Mutex<Option<[u8; 32]>>>;
+
+/// A refused handshake, with the certificate this crate's verifier refused folded in beside rustls's
+/// own failure: the certificate page names that certificate, and "Continue anyway" binds to it
+/// (D169). It sits where rustls's error sits, so what the page reads is unchanged.
+#[derive(Debug)]
+struct HandshakeRefusal {
+    fingerprint: [u8; 32],
+    /// The failed handshake as the connector received it; rustls's error is inside.
+    inner: std::io::Error,
+}
+
+impl std::fmt::Display for HandshakeRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.inner)
+    }
+}
+
+impl std::error::Error for HandshakeRefusal {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.inner)
+    }
+}
+
+/// Accept the certificate `fingerprint` for the server at `host`:`port`, until this process exits: the
+/// one the certificate page showed. What "Continue anyway" on that page asks for, and nothing else
+/// calls it. The fingerprint travels with the page, from the failure that filled it, so no other
+/// request can change which certificate an acceptance is for (D169).
+pub fn accept_certificate(host: &str, port: u16, fingerprint: &[u8; 32]) {
     let host = host.trim().to_ascii_lowercase();
     if host.is_empty() {
         return;
@@ -198,19 +246,45 @@ pub fn accept_certificate(host: &str, port: u16) {
     let mut accepted = ACCEPTED_CERTIFICATES
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let entry = (host, port);
+    let entry = Accepted {
+        host,
+        port,
+        fingerprint: *fingerprint,
+    };
     if !accepted.contains(&entry) {
         accepted.push(entry);
     }
 }
 
-/// Whether the certificate of `host`:`port` is already accepted for this run.
+/// Whether the certificate error of `host`:`port` is accepted for this run. What that accepts is the
+/// certificate the failure showed, and only it: [`pinned`] is the check the handshake itself makes.
 pub fn certificate_accepted(host: &str, port: u16) -> bool {
-    let entry = (host.trim().to_ascii_lowercase(), port);
+    let host = host.trim().to_ascii_lowercase();
     ACCEPTED_CERTIFICATES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .contains(&entry)
+        .iter()
+        .any(|accepted| accepted.host == host && accepted.port == port)
+}
+
+/// Whether the user accepted this exact end-entity certificate for this server: the one thing an
+/// exception widens, which is why it holds a fingerprint and not the server alone (D169).
+fn pinned(host: &str, port: u16, fingerprint: &[u8; 32]) -> bool {
+    ACCEPTED_CERTIFICATES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|accepted| {
+            accepted.host == host && accepted.port == port && accepted.fingerprint == *fingerprint
+        })
+}
+
+/// The SHA-256 of a certificate's DER bytes: how an exception names the certificate it is for.
+fn fingerprint(der: &[u8]) -> [u8; 32] {
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, der);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(digest.as_ref());
+    out
 }
 
 /// Whether `url` names an accepted server, in the form the accepted set is keyed by.
@@ -222,6 +296,12 @@ fn accepted_host(url: &str) -> bool {
 /// certificate rustls verifies.
 fn server_of(url: &str) -> Option<(String, u16)> {
     let uri: ureq::http::Uri = url.parse().ok()?;
+    server_of_uri(&uri)
+}
+
+/// The server of a request's own URI, derived as [`server_of`] derives it from a URL, so the key the
+/// handshake checks an exception against is the key an acceptance wrote.
+fn server_of_uri(uri: &ureq::http::Uri) -> Option<(String, u16)> {
     let host = uri.host()?.to_ascii_lowercase();
     let port = uri.port_u16().or_else(|| match uri.scheme_str() {
         Some("https") => Some(443),
@@ -237,13 +317,13 @@ fn host_of(url: &str) -> Option<String> {
     uri.host().map(str::to_ascii_lowercase)
 }
 
-/// The one agent accepted hosts are fetched with. It does not verify certificates, so nothing but
-/// [`accepted_host`] may choose it; it keeps its own jar, which is the price of not splitting the
-/// shared agent (D81).
+/// The one agent an accepted host is fetched with. It verifies certificates like every other agent —
+/// the exception is the accepted certificate's fingerprint, which the connector checks for any agent
+/// (D169) — so what it is really for is its own jar (D81).
 static ACCEPTED_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
 fn accepted_agent() -> &'static ureq::Agent {
-    ACCEPTED_AGENT.get_or_init(|| build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT, false))
+    ACCEPTED_AGENT.get_or_init(|| build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT))
 }
 
 /// What a certificate failure says: which host, the address that failed, and rustls's own words for
@@ -253,6 +333,10 @@ pub struct CertificateFailure {
     pub host: String,
     pub url: String,
     pub reason: String,
+    /// The SHA-256 of the end-entity certificate the server presented: the certificate this page is
+    /// about, and the one "Continue anyway" accepts (D169). `None` when the chain did not come through
+    /// this crate's own connector, which is only a test's agent.
+    pub fingerprint: Option<[u8; 32]>,
 }
 
 /// The certificate failure inside `err`, when that is what it is (D81). Only rustls's
@@ -265,15 +349,24 @@ pub fn certificate_failure(err: &NetError) -> Option<CertificateFailure> {
     let ureq::Error::Io(io) = source else {
         return None;
     };
-    let rustls::Error::InvalidCertificate(problem) =
-        io.get_ref()?.downcast_ref::<rustls::Error>()?
-    else {
+    let inner = io.get_ref()?;
+    // A refusal this crate's connector produced carries the certificate it refused (D169); a rustls
+    // failure from anywhere else has none to name.
+    let (tls_error, fingerprint) = match inner.downcast_ref::<HandshakeRefusal>() {
+        Some(refusal) => (
+            refusal.inner.get_ref()?.downcast_ref::<rustls::Error>()?,
+            Some(refusal.fingerprint),
+        ),
+        None => (inner.downcast_ref::<rustls::Error>()?, None),
+    };
+    let rustls::Error::InvalidCertificate(problem) = tls_error else {
         return None;
     };
     Some(CertificateFailure {
         host: host_of(url)?,
         url: url.clone(),
         reason: problem.to_string(),
+        fingerprint,
     })
 }
 
@@ -352,7 +445,7 @@ pub fn fetch_for(doc_url: &str, url: &str) -> Result<Vec<u8>, NetError> {
 
 /// The one place an agent is configured, so the test-only [`fetch_with_timeout`] agent cannot drift
 /// from the shared one in anything but its timeouts.
-fn build_agent(connect: Duration, total: Duration, verify: bool) -> ureq::Agent {
+fn build_agent(connect: Duration, total: Duration) -> ureq::Agent {
     // Building ureq's client also builds its TLS configuration, which is where the crypto provider is
     // first set up (F011 1): count it, so an exit cannot tear the process down inside it.
     let _inflight = inflight::InFlight::enter();
@@ -368,17 +461,244 @@ fn build_agent(connect: Duration, total: Duration, verify: bool) -> ureq::Agent 
             // headers and body with it.
             .http_status_as_error(false)
             .user_agent(USER_AGENT)
-            // D81: only the agent that serves an accepted host turns chain and host-name checking off.
-            // Every other agent keeps rustls's own verification.
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .disable_verification(!verify)
-                    .build(),
-            )
             .build(),
-        ureq::unversioned::transport::DefaultConnector::default(),
+        // D169: ureq's `TlsConfig` cannot take a certificate verifier of its own, but its connector
+        // chain can: the same chain it builds by default (an HTTP `CONNECT` proxy when the
+        // environment names one, then TCP, then rustls), with a verifier that also knows the
+        // certificate the user accepted. SOCKS is not part of it: that connector is behind a feature
+        // this workspace does not enable, as it is in ureq's own default. The TLS configuration is
+        // ureq's default one.
+        ().chain(ConnectProxyConnector::default())
+            .chain(TcpConnector::default())
+            .chain(PinnedTlsConnector),
         DnsResolver::default(),
     )
+}
+
+/// TLS as ureq's own rustls connector does it, with one difference: a chain is also accepted when its
+/// end-entity certificate is the one the user accepted for this server (D169). Nothing else about the
+/// handshake is relaxed — the signature, the protocol and the rest of the chain are checked as usual,
+/// so an accepted certificate still proves possession of its own key.
+#[derive(Debug)]
+struct PinnedTlsConnector;
+
+impl<In: Transport> Connector<In> for PinnedTlsConnector {
+    type Out = Either<In, PinnedTransport>;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails,
+        chained: Option<In>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        let Some(transport) = chained else {
+            return Ok(None);
+        };
+        // Only https, and only once: a chain that is already TLS stays as it is.
+        if !details.needs_tls() || transport.is_tls() {
+            return Ok(Some(Either::A(transport)));
+        }
+        // Never send an https request unwrapped: with no server to verify, there is no connection.
+        let Some((host, port)) = server_of_uri(details.uri) else {
+            return Err(ureq::Error::Tls("no host to verify"));
+        };
+        let (config, refused) = client_config(&host, port, details.config.tls_config())?;
+        // rustls wants the name bare: an IPv6 literal is written `[::1]` in a URI.
+        let bare = host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+            .unwrap_or(&host);
+        let name = ServerName::try_from(bare.to_owned())
+            .map_err(|_| ureq::Error::Tls("rustls invalid dns name"))?;
+
+        let mut conn = ClientConnection::new(config, name).map_err(tls_error)?;
+        let mut sock = TransportAdapter::new(transport.boxed(), details.current_time.clone());
+        // ureq's own connector measures this timeout from the start of the connection (`details.now`);
+        // only the crate-private setter takes that origin, so this one starts a moment later.
+        sock.set_timeout(details.timeout);
+        if let Err(err) = conn.complete_io(&mut sock) {
+            return Err(handshake_error(err, &refused));
+        }
+
+        Ok(Some(Either::B(PinnedTransport {
+            buffers: LazyBuffers::new(
+                details.config.input_buffer_size(),
+                details.config.output_buffer_size(),
+            ),
+            stream: StreamOwned { conn, sock },
+        })))
+    }
+}
+
+/// The rustls client configuration for one server: ureq's own (Mozilla's roots, no client
+/// certificate), with [`PinnedVerifier`] in place of the stock verifier. The second value is where
+/// that verifier records the certificate it refused, for the connector to fold into the error.
+// shortcut: built per connection, where ureq's connector builds one per agent. The cost is a root
+// store copy; cache it per server if TLS setup ever shows up in a profile.
+fn client_config(
+    host: &str,
+    port: u16,
+    tls: &ureq::tls::TlsConfig,
+) -> Result<(Arc<ClientConfig>, Refused), ureq::Error> {
+    let provider = tls
+        .unversioned_rustls_crypto_provider()
+        .clone()
+        .or_else(|| rustls::crypto::CryptoProvider::get_default().cloned())
+        .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+    let roots = root_store(tls);
+    let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+        .build()
+        .map_err(|err| ureq::Error::Io(std::io::Error::other(err)))?;
+    let refused: Refused = Arc::default();
+    let mut config = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(rustls::ALL_VERSIONS)
+        .expect("all TLS versions")
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(PinnedVerifier {
+            inner: verifier,
+            host: host.to_owned(),
+            port,
+            refused: refused.clone(),
+        }))
+        .with_no_client_auth();
+    config.enable_sni = tls.use_sni();
+    Ok((Arc::new(config), refused))
+}
+
+/// A failed handshake as the request carries it: rustls's own failure, and the certificate this
+/// connection's verifier refused when it left one (D169).
+fn handshake_error(err: std::io::Error, refused: &Refused) -> ureq::Error {
+    let fingerprint = refused.lock().unwrap_or_else(|e| e.into_inner()).take();
+    match fingerprint {
+        Some(fingerprint) => ureq::Error::Io(std::io::Error::other(HandshakeRefusal {
+            fingerprint,
+            inner: err,
+        })),
+        None => ureq::Error::Io(err),
+    }
+}
+
+/// The trust anchors a chain is checked against: Mozilla's roots, which is the configuration ureq
+/// builds unless told otherwise. Nothing in this workspace names another set, so another one is a
+/// configuration mistake rather than a run-time condition; `PlatformVerifier` is not a feature of
+/// this build, and ureq panics on it in the same way.
+fn root_store(tls: &ureq::tls::TlsConfig) -> RootCertStore {
+    match tls.root_certs() {
+        ureq::tls::RootCerts::WebPki => RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        },
+        other => panic!("unsupported root certificates for the pinning verifier: {other:?}"),
+    }
+}
+
+/// A rustls failure as the io error ureq's own connector produces, so [`certificate_failure`] still
+/// recognises it.
+fn tls_error(err: rustls::Error) -> ureq::Error {
+    ureq::Error::Io(std::io::Error::other(err))
+}
+
+/// rustls's own verifier, plus the one exception the user may grant: a chain whose end-entity
+/// certificate is the certificate that server's failure showed is accepted, and every other one is
+/// refused exactly as before (D169).
+#[derive(Debug)]
+struct PinnedVerifier {
+    inner: Arc<WebPkiServerVerifier>,
+    host: String,
+    port: u16,
+    /// Where the certificate this connection was refused for is left for the error (D169).
+    refused: Refused,
+}
+
+impl ServerCertVerifier for PinnedVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let leaf = fingerprint(end_entity);
+        if let Err(refusal) = self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        ) {
+            if pinned(&self.host, self.port, &leaf) {
+                return Ok(ServerCertVerified::assertion());
+            }
+            // The certificate page has to name this certificate, and the acceptance binds to it: the
+            // connector puts it into the error this handshake already returns (D169).
+            *self.refused.lock().unwrap_or_else(|e| e.into_inner()) = Some(leaf);
+            return Err(refusal);
+        }
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+/// The TLS transport: the same shape ureq's rustls connector hands back, so pooling, timeouts and EOF
+/// behave as they do for a verified connection.
+struct PinnedTransport {
+    buffers: LazyBuffers,
+    stream: StreamOwned<ClientConnection, TransportAdapter>,
+}
+
+impl Transport for PinnedTransport {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        &mut self.buffers
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        self.stream.get_mut().set_timeout(timeout);
+        let output = &self.buffers.output()[..amount];
+        self.stream.write_all(output)?;
+        Ok(())
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        self.stream.get_mut().set_timeout(timeout);
+        let input = self.buffers.input_append_buf();
+        let amount = self.stream.read(input)?;
+        self.buffers.input_appended(amount);
+        Ok(amount > 0)
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.stream.get_mut().get_mut().is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for PinnedTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PinnedTransport").finish()
+    }
 }
 
 /// ureq's own resolver, with a failed lookup reported as [`ureq::Error::HostNotFound`]. ureq only
@@ -522,7 +842,7 @@ pub fn fetch(url: &str) -> Result<Vec<u8>, NetError> {
 /// prove the timeout without waiting out [`TOTAL_TIMEOUT`]. Builds a fresh agent each call.
 pub fn fetch_with_timeout(url: &str, timeout: Duration) -> Result<Vec<u8>, NetError> {
     get(
-        &build_agent(timeout, timeout, true),
+        &build_agent(timeout, timeout),
         url,
         MAX_BODY_BYTES,
         Accept::Document.value(),
@@ -1604,12 +1924,9 @@ fn send_once(
                 });
                 (hop, order)
             }
-            // A fresh, cookie-less agent for this hop; still unverified for an accepted host, since
-            // that is the host the user granted, not the jar.
-            Jar::Isolated => (
-                build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT, !accepted_host(&current)),
-                None,
-            ),
+            // A fresh, cookie-less agent for this hop; the certificate exception the user granted is
+            // the connector's business, so it still applies (D169).
+            Jar::Isolated => (build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT), None),
         };
         // Snapshot before `call()` overwrites any cookie: a refused prefix, a non-https overwrite of a
         // Secure one, or a `Domain=` cookie replacing a host-only one must leave the old value alone,
@@ -2261,6 +2578,34 @@ mod tests {
                 "Mozilla/5.0 (X11; Linux x86_64) meowrust/{}",
                 env!("CARGO_PKG_VERSION")
             )
+        );
+    }
+
+    /// D169: an acceptance is for one certificate, so only that end-entity fingerprint is let through:
+    /// a different certificate for the same server, or the same one on another port, is still refused.
+    #[test]
+    fn an_acceptance_covers_only_the_certificate_it_names() {
+        let accepted = [0x11; 32];
+        let other = [0x22; 32];
+        accept_certificate("one-certificate.invalid", 8443, &accepted);
+        assert!(certificate_accepted("one-certificate.invalid", 8443));
+        assert!(pinned("one-certificate.invalid", 8443, &accepted));
+        assert!(!pinned("one-certificate.invalid", 8443, &other));
+        assert!(!pinned("one-certificate.invalid", 8444, &accepted));
+    }
+
+    /// The fingerprint an exception carries is the SHA-256 of the certificate's DER bytes, so the
+    /// same certificate is recognised however the chain was written.
+    #[test]
+    fn a_fingerprint_is_the_sha256_of_the_der_bytes() {
+        // SHA-256 of the empty input: a value no certificate has, so a wrong one is visible here.
+        assert_eq!(
+            fingerprint(&[]),
+            [
+                0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f,
+                0xb9, 0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b,
+                0x78, 0x52, 0xb8, 0x55,
+            ]
         );
     }
 }

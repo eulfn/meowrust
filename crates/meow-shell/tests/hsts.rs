@@ -76,10 +76,17 @@ fn an_hsts_header_from_an_accepted_certificate_does_not_pin_the_host() {
     let base = serve("127.0.0.1", log.clone());
     let port = port_of(&base);
     // The fixture certificate is self-signed, so this host and port are accepted for the rest of the
-    // run (D81). RFC 6797 8.1 says a header received with a certificate error is ignored: a certificate
-    // the user accepted must not let that server pin this host — or, with includeSubDomains, its
-    // subdomains — for the rest of the run.
-    meow_net::accept_certificate("127.0.0.1", port);
+    // run (D81) once a failure has shown it: the acceptance is for that certificate. RFC 6797 8.1 says
+    // a header received with a certificate error is ignored: a certificate the user accepted must not
+    // let that server pin this host — or, with includeSubDomains, its subdomains — for the rest of the
+    // run.
+    let refused =
+        meow_net::load_document(&format!("{base}/probe")).expect_err("a self-signed cert");
+    let fingerprint = meow_net::certificate_failure(&refused)
+        .expect("a certificate failure")
+        .fingerprint
+        .expect("the certificate the failure showed");
+    meow_net::accept_certificate("127.0.0.1", port, &fingerprint);
 
     // The first load is https, and its response carries an HSTS header we must ignore.
     let first = meow_net::load_document(&format!("{base}/first")).expect("the https load");
@@ -114,8 +121,15 @@ fn a_max_age_zero_from_an_accepted_certificate_leaves_the_entry_in_place() {
     // A verified https load would have taught this host; the seeding helper stands in for one here.
     meow_net::hsts_seed("127.0.0.7", 3600);
     assert!(meow_net::hsts_known("127.0.0.7"));
-    // The user clicks through this server's self-signed certificate (D81).
-    meow_net::accept_certificate("127.0.0.7", port);
+    // The user clicks through this server's self-signed certificate (D81); the acceptance is for the
+    // certificate that failure showed (D169), so the failure has to be seen first.
+    let refused =
+        meow_net::load_document(&format!("{base}/probe")).expect_err("a self-signed cert");
+    let fingerprint = meow_net::certificate_failure(&refused)
+        .expect("a certificate failure")
+        .fingerprint
+        .expect("the certificate the failure showed");
+    meow_net::accept_certificate("127.0.0.7", port, &fingerprint);
 
     let page =
         meow_net::load_document(&format!("{base}/expire")).expect("the accepted server loads");

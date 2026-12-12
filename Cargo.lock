@@ -1832,12 +1832,14 @@ dependencies = [
 name = "meow-net"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "blitz-traits",
  "cookie",
  "encoding_rs",
  "psl",
  "rustls",
  "ureq",
+ "webpki-roots",
 ]
 
 [[package]]

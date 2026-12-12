@@ -3,11 +3,101 @@
 //! real one: rustls refusing the chain, not a stub.
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use meow_shell::nav::Navigator;
+
+/// A TLS server on one address, answering every path with `body` under the certificate in `cert` and
+/// `key` (DER). Unlike [`serve`] it can be stopped, so a test can put a *different* certificate on
+/// the same host:port next.
+struct TlsServer {
+    base: String,
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    serving: Option<thread::JoinHandle<()>>,
+}
+
+impl TlsServer {
+    /// Serves on `ip`:`port`, or a free port when `port` is 0.
+    fn start(
+        ip: &'static str,
+        port: u16,
+        cert: &'static [u8],
+        key: &'static [u8],
+        body: &'static [u8],
+    ) -> TlsServer {
+        let cert = rustls::pki_types::CertificateDer::from(cert);
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(key),
+        );
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .expect("the fixture certificate and key");
+        let config = Arc::new(config);
+
+        let listener = TcpListener::bind(format!("{ip}:{port}")).expect("bind loopback");
+        let addr = listener.local_addr().expect("a bound address");
+        let stop = Arc::new(AtomicBool::new(false));
+        let serving = {
+            let stop = stop.clone();
+            thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    let Ok((socket, _)) = listener.accept() else {
+                        continue;
+                    };
+                    let Ok(conn) = rustls::ServerConnection::new(config.clone()) else {
+                        continue;
+                    };
+                    let mut tls = rustls::StreamOwned::new(conn, socket);
+                    let mut request = [0u8; 4096];
+                    if tls.read(&mut request).is_err() {
+                        // The client refused the certificate and dropped the connection.
+                        continue;
+                    }
+                    let mut out = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                         Connection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .into_bytes();
+                    out.extend_from_slice(body);
+                    let _ = tls.write_all(&out);
+                    let _ = tls.flush();
+                }
+            })
+        };
+        TlsServer {
+            base: format!("https://{addr}"),
+            addr,
+            stop,
+            serving: Some(serving),
+        }
+    }
+
+    fn port(&self) -> u16 {
+        self.addr.port()
+    }
+}
+
+impl Drop for TlsServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Wakes the accept loop so it sees the flag and returns, which drops the listener and frees
+        // the port for the server that takes it next.
+        let _ = TcpStream::connect(self.addr);
+        if let Some(serving) = self.serving.take() {
+            let _ = serving.join();
+        }
+    }
+}
 
 /// Serves over TLS on `ip` with the self-signed certificate in `fixtures/` (CN=meowrust test, SAN
 /// 127.0.0.1 and localhost), answering each request with `respond(path, cookie_header)`. Every
@@ -149,7 +239,11 @@ fn continue_anyway_loads_that_host_for_the_rest_of_the_run() {
 fn an_accepted_host_does_not_cover_another_origin() {
     let accepted = serve("127.0.0.2", b"<title>a</title><p>hello</p>");
     let other = serve("127.0.0.3", b"<title>b</title><p>other</p>");
-    meow_net::accept_certificate("127.0.0.2", port_of(&accepted));
+    meow_net::accept_certificate(
+        "127.0.0.2",
+        port_of(&accepted),
+        &shown_certificate(&format!("{accepted}/page")),
+    );
 
     let mut nav = Navigator::with_downloads(".".into(), std::env::temp_dir());
     let page = nav.enter(&format!("{other}/page"));
@@ -190,6 +284,7 @@ fn only_a_click_on_the_certificate_page_reaches_its_controls() {
         url: "https://127.0.0.1/page".into(),
         reason: "certificate expired".into(),
         overridable: true,
+        fingerprint: None,
     };
     let continue_url = meow_nav::Url::parse(CERT_CONTINUE).expect("a URL");
     let back_url = meow_nav::Url::parse(CERT_BACK).expect("a URL");
@@ -237,12 +332,14 @@ fn a_click_on_continue_anyway_reaches_the_shell() {
         url: "https://127.0.0.1/page".into(),
         reason: "certificate expired".into(),
         overridable: true,
+        fingerprint: None,
     };
     let html = meow_nav::error_page_html(&LoadError::Certificate {
         url: pending.url.clone(),
         host: pending.host.clone(),
         reason: "certificate expired".into(),
         overridable: true,
+        fingerprint: pending.fingerprint,
     });
     let mut doc = meow_shell::build_page(&html, &pending.url, None);
     doc.set_certificate_page(Some(pending.clone()));
@@ -295,7 +392,11 @@ fn a_cross_site_request_to_an_accepted_host_carries_no_cookie() {
         .into_bytes()
     }
     let base = serve_paths("127.0.0.4", Box::leak(Box::new(respond)));
-    meow_net::accept_certificate("127.0.0.4", port_of(&base));
+    meow_net::accept_certificate(
+        "127.0.0.4",
+        port_of(&base),
+        &shown_certificate(&format!("{base}/page")),
+    );
 
     // The accepted site's own visit stores its cookie in that agent's jar.
     meow_net::load_document(&format!("{base}/login")).expect("the accepted host loads");
@@ -324,6 +425,66 @@ fn port_of(base: &str) -> u16 {
         .expect("a loopback port")
 }
 
+/// The certificate `url`'s failure showed, which is what "Continue anyway" binds to (D169): the
+/// acceptance is for a certificate, so a test that accepts one has to load the failure first.
+fn shown_certificate(url: &str) -> [u8; 32] {
+    let refused = meow_net::load_document(url).expect_err("a self-signed certificate");
+    meow_net::certificate_failure(&refused)
+        .expect("a certificate failure")
+        .fingerprint
+        .expect("the certificate the failure showed")
+}
+
+/// D81/D169: the click accepts the certificate the page showed, and nothing that happens between
+/// showing it and clicking it may change that. A failed request from anywhere else to the same
+/// server must not decide which certificate "Continue anyway" binds to.
+#[test]
+fn a_failed_request_cannot_choose_which_certificate_continue_accepts() {
+    let first = TlsServer::start(
+        "127.0.0.10",
+        0,
+        include_bytes!("fixtures/cert.der"),
+        include_bytes!("fixtures/key.der"),
+        b"<title>first page</title><p>hello</p>",
+    );
+    let port = first.port();
+    let url = format!("{}/page", first.base);
+    let mut nav = Navigator::with_downloads(".".into(), std::env::temp_dir());
+    let pending = nav
+        .enter(&url)
+        .certificate
+        .clone()
+        .expect("a certificate failure says what it is about");
+
+    // The server is swapped for one with a different certificate, and another page's request reaches
+    // it and is refused while this certificate page is still on screen.
+    drop(first);
+    let second = TlsServer::start(
+        "127.0.0.10",
+        port,
+        include_bytes!("fixtures/cert2.der"),
+        include_bytes!("fixtures/key2.der"),
+        b"<title>second page</title><p>other</p>",
+    );
+    assert_eq!(second.port(), port);
+    assert!(
+        meow_net::load_document(&url).is_err(),
+        "the second certificate was not refused"
+    );
+
+    // The click is for the certificate the page showed, so the second one stays refused.
+    let page = nav.certificate_continue(&pending);
+    assert!(
+        page.failed,
+        "the click accepted a certificate the page never showed: {}",
+        page.html
+    );
+    assert!(
+        meow_net::load_document(&url).is_err(),
+        "the second certificate rode the first page's exception"
+    );
+}
+
 /// T5: the exception is for one server, not for every service on its host. Two servers on the same address
 /// differ only by port; accepting one must leave the other refused.
 #[test]
@@ -331,7 +492,11 @@ fn an_accepted_certificate_does_not_cover_another_port_of_the_host() {
     let accepted = serve("127.0.0.5", b"<title>a</title><p>hello</p>");
     let other = serve("127.0.0.5", b"<title>b</title><p>other</p>");
     assert_ne!(port_of(&accepted), port_of(&other));
-    meow_net::accept_certificate("127.0.0.5", port_of(&accepted));
+    meow_net::accept_certificate(
+        "127.0.0.5",
+        port_of(&accepted),
+        &shown_certificate(&format!("{accepted}/page")),
+    );
     assert!(meow_net::certificate_accepted(
         "127.0.0.5",
         port_of(&accepted)
@@ -388,5 +553,79 @@ fn a_known_hsts_host_offers_no_certificate_continue() {
     assert!(
         !meow_net::certificate_accepted("127.0.0.6", port_of(&base)),
         "Continue anyway accepted the certificate of an HSTS host"
+    );
+}
+
+/// D81, tighter: the exception is for the certificate the page showed, not for whatever the server
+/// presents later. The same host:port serves a different self-signed certificate — another network,
+/// another MITM — and that one must be refused, not accepted silently under the first one's exception.
+#[test]
+fn an_accepted_certificate_does_not_cover_a_different_certificate_for_that_server() {
+    let first = TlsServer::start(
+        "127.0.0.7",
+        0,
+        include_bytes!("fixtures/cert.der"),
+        include_bytes!("fixtures/key.der"),
+        b"<title>first page</title><p>hello</p>",
+    );
+    let port = first.port();
+    let url = format!("{}/page", first.base);
+    // The failure the page is built from names the certificate the server presented: the fixture's
+    // own SHA-256. That is what "Continue anyway" binds to.
+    let refused = meow_net::load_document(&url).expect_err("a self-signed certificate");
+    let failure =
+        meow_net::certificate_failure(&refused).expect("a certificate failure, not another error");
+    assert_eq!(failure.host, "127.0.0.7");
+    assert_eq!(
+        failure.fingerprint,
+        Some([
+            0x69, 0xd6, 0x2a, 0x44, 0xff, 0x17, 0xb3, 0x54, 0xa1, 0xfc, 0x6b, 0xcd, 0xa3, 0x06,
+            0x65, 0xf7, 0x19, 0x6f, 0x89, 0xb5, 0x4f, 0x0a, 0x97, 0x0d, 0xd0, 0xa4, 0x0e, 0x6e,
+            0xb0, 0xd5, 0x0c, 0x3e,
+        ]),
+        "the certificate page must name the certificate it is about"
+    );
+
+    let mut nav = Navigator::with_downloads(".".into(), std::env::temp_dir());
+    let pending = nav
+        .enter(&url)
+        .certificate
+        .clone()
+        .expect("a certificate failure says what it is about");
+    assert_eq!(pending.host, "127.0.0.7");
+    let loaded = nav.certificate_continue(&pending);
+    assert!(
+        !loaded.failed,
+        "the accepted host still failed: {}",
+        loaded.html
+    );
+    assert!(loaded.html.contains("hello"), "{}", loaded.html);
+    assert!(meow_net::certificate_accepted("127.0.0.7", port));
+
+    // A different certificate, from a different key, on the same host and port.
+    drop(first);
+    let second = TlsServer::start(
+        "127.0.0.7",
+        port,
+        include_bytes!("fixtures/cert2.der"),
+        include_bytes!("fixtures/key2.der"),
+        b"<title>second page</title><p>other</p>",
+    );
+    assert_eq!(second.port(), port);
+
+    let page = nav.enter(&url);
+    assert!(
+        page.failed,
+        "a different certificate for the accepted server loaded silently: {}",
+        page.html
+    );
+    assert!(
+        page.html.contains("Continue anyway"),
+        "the second certificate got no page of its own: {}",
+        page.html
+    );
+    assert!(
+        meow_net::load_document(&url).is_err(),
+        "the second certificate rode the first one's exception"
     );
 }

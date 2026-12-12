@@ -63,11 +63,13 @@ fn clean_error(error: LoadError) -> LoadError {
             host,
             reason,
             overridable,
+            fingerprint,
         } => LoadError::Certificate {
             url: clean_final_url(&url),
             host,
             reason,
             overridable,
+            fingerprint,
         },
         other => other,
     }
@@ -308,9 +310,9 @@ pub struct Page {
     pub script_policy: Option<meow_net::ScriptPolicy>,
 }
 
-/// The certificate page the window is showing (D81). A click on its "Continue anyway" accepts
-/// [`host`](Self::host) for the rest of the run and loads [`url`](Self::url) again; "Go back" is an
-/// ordinary history step.
+/// The certificate page the window is showing (D81). A click on its "Continue anyway" accepts the
+/// certificate the page showed — the one [`fingerprint`](Self::fingerprint) names — for the rest of
+/// the run, and loads [`url`](Self::url) again; "Go back" is an ordinary history step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CertPage {
     pub host: String,
@@ -320,6 +322,10 @@ pub struct CertPage {
     /// False for a host with a live HSTS entry: RFC 6797 12.1 leaves no way to override, so
     /// "Continue anyway" is neither shown nor acted on.
     pub overridable: bool,
+    /// The SHA-256 of the end-entity certificate this page is about (D169): what "Continue anyway"
+    /// accepts, so a certificate the server presents later is not covered by this page's click. `None`
+    /// only when the failure did not name one, and then there is nothing to accept.
+    pub fingerprint: Option<[u8; 32]>,
 }
 
 /// What the shell must do for the next page (D94): show one that needed no network, or run a GET or
@@ -605,10 +611,11 @@ impl Navigator {
         (nav, next)
     }
 
-    /// "Continue anyway" on a certificate page (D81): accept that host's certificate for the rest of
-    /// the run and load the address again as an ordinary navigation — the user's own, clicked on that
-    /// page, so it may download like any other (D74). The certificate page itself is not a history
-    /// entry (`failed`), so this is what puts the site in history — once, now that it loads.
+    /// "Continue anyway" on a certificate page (D81): accept the certificate that page showed — its
+    /// fingerprint, not whatever the server presents next (D169) — for the rest of the run, and load
+    /// the address again as an ordinary navigation — the user's own, clicked on that page, so it may
+    /// download like any other (D74). The certificate page itself is not a history entry (`failed`),
+    /// so this is what puts the site in history — once, now that it loads.
     pub fn certificate_continue_next(&mut self, page: &CertPage) -> Next {
         // RFC 6797 12.1: a host that asked for https only gets no recourse to a certificate error. Its
         // page carries no "Continue anyway"; a forced one is a no-op that leaves the same page up.
@@ -620,13 +627,19 @@ impl Navigator {
                     host: page.host.clone(),
                     reason: page.reason.clone(),
                     overridable: false,
+                    fingerprint: page.fingerprint,
                 },
             ));
         }
         let parsed = Url::parse(&page.url);
-        // The exception is for the server the page named: its port too (T5), the scheme's default when none.
-        if let Some(port) = parsed.as_ref().ok().and_then(Url::port_or_known_default) {
-            meow_net::accept_certificate(&page.host, port);
+        // The exception is for the server the page named: its port too (T5), the scheme's default when
+        // none — and for the one certificate it showed. With no fingerprint there is nothing to
+        // accept, and the load simply fails again.
+        if let (Some(port), Some(fingerprint)) = (
+            parsed.as_ref().ok().and_then(Url::port_or_known_default),
+            page.fingerprint,
+        ) {
+            meow_net::accept_certificate(&page.host, port, &fingerprint);
         }
         match parsed {
             Ok(url) => self.go_next(url, Download::Allow),
@@ -1024,11 +1037,13 @@ pub fn error_page(target: &str, error: &LoadError) -> Page {
             host,
             reason,
             overridable,
+            fingerprint,
         } => Some(CertPage {
             host: host.clone(),
             url: url.clone(),
             reason: reason.clone(),
             overridable: *overridable,
+            fingerprint: *fingerprint,
         }),
         _ => None,
     };

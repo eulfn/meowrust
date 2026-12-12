@@ -14,6 +14,10 @@ cookie = "=0.18.3"
 # D81: naming the TLS error a certificate failure, so the shell can show its interstitial instead of
 # a plain "could not connect". Not a new package: ureq 3.6.0 already depends on this exact version.
 rustls = "=0.23.48"
+# D159: the certificate exception is verified by this crate's own rustls connector, which needs the
+# same trust anchors ureq's connector verifies against (Mozilla's). Not a new package: ureq 3.6.0
+# already depends on it, and 1.0.12 is the version in the lock file.
+webpki-roots = "=1.0.12"
 url = "2.5.9"
 # S-sri: subresource integrity needs SHA-256/384/512, which the TLS stack already carries, and the
 # base64 its digests are written in. Neither is a new package: rustls 0.23.48 and ureq 3.6.0 already
