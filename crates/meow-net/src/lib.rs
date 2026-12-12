@@ -172,7 +172,7 @@ fn agent_for(doc_url: Option<&str>, url: &str) -> (ureq::Agent, bool) {
     let first_party = site::same_site(doc_url, url);
     // D81: an accepted server is fetched by the agent with its own jar — but only a first-party
     // request may use that jar. A third-party request keeps its own empty jar (D30); the certificate
-    // exception is the connector's business, for every agent (D169).
+    // exception is the connector's business, for every agent (D170).
     let accepted = accepted_host(url);
     if first_party {
         let agent = if accepted {
@@ -189,7 +189,7 @@ fn agent_for(doc_url: Option<&str>, url: &str) -> (ureq::Agent, bool) {
 /// A certificate the user accepted from the certificate page (D81), for this run only (T5): in memory,
 /// never written down. It names the server *and* the end-entity certificate that failure showed, as a
 /// SHA-256: the exception is for the certificate the user looked at, not for whatever that server
-/// presents next (D169). Keyed by host *and port*: the exception is for the server the user was shown,
+/// presents next (D170). Keyed by host *and port*: the exception is for the server the user was shown,
 /// not for every service on that machine, so accepting `https://dev.test:8443` says nothing about
 /// `https://dev.test` (a different server, with its own certificate). What another origin does not get
 /// from it is this browser's *cookies*: the accepted host's agent has its own jar, so a third-party
@@ -209,12 +209,12 @@ struct Accepted {
 }
 
 /// What this connection's verifier refused, once it has: the end-entity certificate the certificate
-/// page is about, which belongs to one handshake and not to the server (D169).
+/// page is about, which belongs to one handshake and not to the server (D170).
 type Refused = Arc<Mutex<Option<[u8; 32]>>>;
 
 /// A refused handshake, with the certificate this crate's verifier refused folded in beside rustls's
 /// own failure: the certificate page names that certificate, and "Continue anyway" binds to it
-/// (D169). It sits where rustls's error sits, so what the page reads is unchanged.
+/// (D170). It sits where rustls's error sits, so what the page reads is unchanged.
 #[derive(Debug)]
 struct HandshakeRefusal {
     fingerprint: [u8; 32],
@@ -237,7 +237,7 @@ impl std::error::Error for HandshakeRefusal {
 /// Accept the certificate `fingerprint` for the server at `host`:`port`, until this process exits: the
 /// one the certificate page showed. What "Continue anyway" on that page asks for, and nothing else
 /// calls it. The fingerprint travels with the page, from the failure that filled it, so no other
-/// request can change which certificate an acceptance is for (D169).
+/// request can change which certificate an acceptance is for (D170).
 pub fn accept_certificate(host: &str, port: u16, fingerprint: &[u8; 32]) {
     let host = host.trim().to_ascii_lowercase();
     if host.is_empty() {
@@ -268,7 +268,7 @@ pub fn certificate_accepted(host: &str, port: u16) -> bool {
 }
 
 /// Whether the user accepted this exact end-entity certificate for this server: the one thing an
-/// exception widens, which is why it holds a fingerprint and not the server alone (D169).
+/// exception widens, which is why it holds a fingerprint and not the server alone (D170).
 fn pinned(host: &str, port: u16, fingerprint: &[u8; 32]) -> bool {
     ACCEPTED_CERTIFICATES
         .lock()
@@ -319,7 +319,7 @@ fn host_of(url: &str) -> Option<String> {
 
 /// The one agent an accepted host is fetched with. It verifies certificates like every other agent —
 /// the exception is the accepted certificate's fingerprint, which the connector checks for any agent
-/// (D169) — so what it is really for is its own jar (D81).
+/// (D170) — so what it is really for is its own jar (D81).
 static ACCEPTED_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
 fn accepted_agent() -> &'static ureq::Agent {
@@ -334,7 +334,7 @@ pub struct CertificateFailure {
     pub url: String,
     pub reason: String,
     /// The SHA-256 of the end-entity certificate the server presented: the certificate this page is
-    /// about, and the one "Continue anyway" accepts (D169). `None` when the chain did not come through
+    /// about, and the one "Continue anyway" accepts (D170). `None` when the chain did not come through
     /// this crate's own connector, which is only a test's agent.
     pub fingerprint: Option<[u8; 32]>,
 }
@@ -350,7 +350,7 @@ pub fn certificate_failure(err: &NetError) -> Option<CertificateFailure> {
         return None;
     };
     let inner = io.get_ref()?;
-    // A refusal this crate's connector produced carries the certificate it refused (D169); a rustls
+    // A refusal this crate's connector produced carries the certificate it refused (D170); a rustls
     // failure from anywhere else has none to name.
     let (tls_error, fingerprint) = match inner.downcast_ref::<HandshakeRefusal>() {
         Some(refusal) => (
@@ -462,7 +462,7 @@ fn build_agent(connect: Duration, total: Duration) -> ureq::Agent {
             .http_status_as_error(false)
             .user_agent(USER_AGENT)
             .build(),
-        // D169: ureq's `TlsConfig` cannot take a certificate verifier of its own, but its connector
+        // D170: ureq's `TlsConfig` cannot take a certificate verifier of its own, but its connector
         // chain can: the same chain it builds by default (an HTTP `CONNECT` proxy when the
         // environment names one, then TCP, then rustls), with a verifier that also knows the
         // certificate the user accepted. SOCKS is not part of it: that connector is behind a feature
@@ -476,7 +476,7 @@ fn build_agent(connect: Duration, total: Duration) -> ureq::Agent {
 }
 
 /// TLS as ureq's own rustls connector does it, with one difference: a chain is also accepted when its
-/// end-entity certificate is the one the user accepted for this server (D169). Nothing else about the
+/// end-entity certificate is the one the user accepted for this server (D170). Nothing else about the
 /// handshake is relaxed — the signature, the protocol and the rest of the chain are checked as usual,
 /// so an accepted certificate still proves possession of its own key.
 #[derive(Debug)]
@@ -565,7 +565,7 @@ fn client_config(
 }
 
 /// A failed handshake as the request carries it: rustls's own failure, and the certificate this
-/// connection's verifier refused when it left one (D169).
+/// connection's verifier refused when it left one (D170).
 fn handshake_error(err: std::io::Error, refused: &Refused) -> ureq::Error {
     let fingerprint = refused.lock().unwrap_or_else(|e| e.into_inner()).take();
     match fingerprint {
@@ -598,13 +598,13 @@ fn tls_error(err: rustls::Error) -> ureq::Error {
 
 /// rustls's own verifier, plus the one exception the user may grant: a chain whose end-entity
 /// certificate is the certificate that server's failure showed is accepted, and every other one is
-/// refused exactly as before (D169).
+/// refused exactly as before (D170).
 #[derive(Debug)]
 struct PinnedVerifier {
     inner: Arc<WebPkiServerVerifier>,
     host: String,
     port: u16,
-    /// Where the certificate this connection was refused for is left for the error (D169).
+    /// Where the certificate this connection was refused for is left for the error (D170).
     refused: Refused,
 }
 
@@ -629,7 +629,7 @@ impl ServerCertVerifier for PinnedVerifier {
                 return Ok(ServerCertVerified::assertion());
             }
             // The certificate page has to name this certificate, and the acceptance binds to it: the
-            // connector puts it into the error this handshake already returns (D169).
+            // connector puts it into the error this handshake already returns (D170).
             *self.refused.lock().unwrap_or_else(|e| e.into_inner()) = Some(leaf);
             return Err(refusal);
         }
@@ -1925,7 +1925,7 @@ fn send_once(
                 (hop, order)
             }
             // A fresh, cookie-less agent for this hop; the certificate exception the user granted is
-            // the connector's business, so it still applies (D169).
+            // the connector's business, so it still applies (D170).
             Jar::Isolated => (build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT), None),
         };
         // Snapshot before `call()` overwrites any cookie: a refused prefix, a non-https overwrite of a
@@ -2581,7 +2581,7 @@ mod tests {
         );
     }
 
-    /// D169: an acceptance is for one certificate, so only that end-entity fingerprint is let through:
+    /// D170: an acceptance is for one certificate, so only that end-entity fingerprint is let through:
     /// a different certificate for the same server, or the same one on another port, is still refused.
     #[test]
     fn an_acceptance_covers_only_the_certificate_it_names() {
