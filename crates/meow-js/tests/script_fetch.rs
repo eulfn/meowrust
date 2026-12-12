@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use blitz_dom::{BaseDocument, DocumentConfig};
 use blitz_html::HtmlDocument;
-use meow_js::start;
+use meow_js::{start, start_with_policy};
 
 /// What the fake server saw.
 #[derive(Default)]
@@ -568,4 +568,23 @@ fn base64url_and_unpadded_digests_are_accepted() {
         text.contains("1;"),
         "a base64url digest was refused: {text}"
     );
+}
+
+/// S13/CSP3: an external `<script src>` that carries the nonce the policy names runs, even when the
+/// policy has no host source. `allows_external` had no nonce, so `script-src 'nonce-R'` refused every
+/// nonced script the parser collected.
+#[test]
+fn a_nonced_external_script_runs_under_a_nonce_policy() {
+    let (base, seen) = serve(Duration::ZERO);
+    let page = format!("{base}/page.html");
+    let mut doc = document(
+        "<p id=log></p><script nonce=R src=\"/1.js\"></script>",
+        &page,
+    );
+    let policy = meow_net::ScriptPolicy::parse("script-src 'nonce-R'");
+    let (js, errors) = start_with_policy(&mut doc, Some(&page), Some(&policy));
+    drop(js);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(log(&doc), "1;", "the nonced external script did not run");
+    assert_eq!(seen.requests.load(Ordering::SeqCst), 1);
 }

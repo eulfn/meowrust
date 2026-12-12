@@ -1040,7 +1040,9 @@ impl Js {
                     base.as_ref().and_then(|base| base.join(src).ok()),
                 ) {
                     (Some(base), Some(url)) => {
-                        !self.policy.allows_external(base.as_str(), url.as_str())
+                        !self
+                            .policy
+                            .allows_external(base.as_str(), url.as_str(), nonce.as_deref())
                     }
                     _ => false,
                 };
@@ -2432,7 +2434,11 @@ fn allowed_by_policy(
         ScriptSource::Inline(_) => policy.allows_inline(node.attr(LocalName::from("nonce"))),
         ScriptSource::External { src, .. } => {
             match (base, base.and_then(|base| base.join(src).ok())) {
-                (Some(base), Some(url)) => policy.allows_external(base.as_str(), url.as_str()),
+                (Some(base), Some(url)) => policy.allows_external(
+                    base.as_str(),
+                    url.as_str(),
+                    node.attr(LocalName::from("nonce")),
+                ),
                 _ => true,
             }
         }

@@ -853,3 +853,37 @@ still shares the page cap — the review's separate suggestion of a higher bound
 `view.rs` is not taken here. The clip is on displayed text, not on the retry target.
 
 Review: 20261211T210550Z-staging-f0dc329-review.md items 1 and 2. Date: 2026-12-12.
+
+## D159: CSP3's parse quirks — first directive wins, `'unsafe-inline'` yields to a nonce or hash, and `'strict-dynamic'` is read
+
+Why: an audit of `crates/meow-net/src/lib.rs`. `Policy::parse` kept the *last* `script-src`, so
+`script-src 'none'; script-src *` allowed everything; a future policy could reopen what the first half
+closed. `allows_inline` returned true whenever `'unsafe-inline'` was listed, even next to a nonce, so the
+common strict policy `'nonce-R' 'unsafe-inline' 'strict-dynamic' https:` ran every inline script, injected
+ones included. `'strict-dynamic'` was not read at all, so `https:` also admitted any https script, and
+`allows_external` had no nonce argument, so `script-src 'nonce-R'` refused every `<script src>` that
+carried the nonce (the two callers are `crates/meow-js/src/lib.rs`).
+
+How: `Policy::parse` keeps the first `script-src` and the first `default-src` (`script-src` still wins
+over `default-src`). A `'sha256-…'`/`'sha384-…'`/`'sha512-…'` token — recognised by `is_hash_source`,
+never matched, only remembered as `has_hash` — and a `'nonce-…'` source both make `allows_inline` ignore
+`'unsafe-inline'`; a nonce still admits its own script. `'strict-dynamic'` parses to a new
+`Source::StrictDynamic` that matches no URL, and when present `allows_inline` ignores `'unsafe-inline'`
+and `allows_external` ignores host, scheme, `'self'` and `*` (only a nonce admits an external script
+then). `allows_external` now takes the element's `nonce`; both `meow-js` call sites — `allowed_by_policy`
+for parsed scripts and the added-script path — pass it. The fail-open rule is unchanged: a list whose
+every token this build cannot judge still parses to `sources: None`.
+
+Tests first: three cases in `crates/meow-net/tests/csp_policy.rs` (a repeated `script-src`, and
+`'unsafe-inline'` beside a nonce for inline and for external under `'strict-dynamic'`) failed on the old
+tree with "a second script-src reopened the first", "an inline script without the nonce ran" and "https:
+still admitted an https script"; a fourth pins that a nonced external script is authorised, and
+`crates/meow-js/tests/script_fetch.rs` (a nonced `<script src>` runs under `script-src 'nonce-R'`) was red
+because the fetch never happened. All pass now.
+
+Ceiling: `'strict-dynamic'` here only ignores the four expressions the audit named; it does not implement
+the hash/nonce propagation it exists for, so a script a trusted script adds still needs its own nonce.
+Hashes are never verified, so a hash-only policy still fails open, and `has_hash` only suppresses
+`'unsafe-inline'`. KNOWN_ISSUES keeps the rest.
+
+Review: audit of the script-src parse (hermes/audit-csp-parse). Date: 2026-12-12.

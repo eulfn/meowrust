@@ -7,9 +7,13 @@ use meow_net::ScriptPolicy;
 const DOC: &str = "https://site.example/dir/page.html";
 
 fn allows(policy: &str, src: &str) -> bool {
+    allows_nonce(policy, src, None)
+}
+
+fn allows_nonce(policy: &str, src: &str, nonce: Option<&str>) -> bool {
     let parsed = ScriptPolicy::parse(policy);
     assert!(parsed.restricts(), "this policy should restrict: {policy}");
-    parsed.allows_external(DOC, src)
+    parsed.allows_external(DOC, src, nonce)
 }
 
 fn inline(policy: &str, nonce: Option<&str>) -> bool {
@@ -29,7 +33,7 @@ fn no_header_and_unjudgeable_directives_restrict_nothing() {
         assert!(!parsed.restricts(), "{policy:?} should restrict nothing");
         assert!(parsed.allows_inline(None), "{policy:?}: inline");
         assert!(
-            parsed.allows_external(DOC, "https://anywhere.test/a.js"),
+            parsed.allows_external(DOC, "https://anywhere.test/a.js", None),
             "{policy:?}: external"
         );
     }
@@ -147,4 +151,95 @@ fn an_empty_source_list_matches_nothing() {
     // `script-src;` (or `script-src` alone) is a directive with no source: nothing is allowed.
     assert!(!allows("script-src", "https://site.example/a.js"));
     assert!(!inline("script-src", None));
+}
+
+/// CSP3: a directive that appears more than once uses the first occurrence. A policy that closed
+/// scripts with `script-src 'none'` used to be reopened by a later `script-src *`.
+#[test]
+fn a_repeated_directive_keeps_the_first_one() {
+    assert!(
+        !allows(
+            "script-src 'none'; script-src *",
+            "https://anywhere.test/a.js"
+        ),
+        "a second script-src reopened the first"
+    );
+    assert!(
+        !inline("script-src 'none'; script-src 'unsafe-inline'", None),
+        "a second script-src reopened inline scripts"
+    );
+    assert!(!allows(
+        "default-src 'none'; default-src *",
+        "https://anywhere.test/a.js"
+    ));
+    // The first script-src still wins over default-src, wherever the duplicate sits.
+    assert!(!allows(
+        "script-src 'none'; default-src *; script-src *",
+        "https://anywhere.test/a.js"
+    ));
+}
+
+/// CSP3 ignores `'unsafe-inline'` when a nonce or hash source is listed. The common strict policy
+/// `'nonce-R' 'unsafe-inline' 'strict-dynamic' https:` therefore must not run a plain inline script.
+#[test]
+fn unsafe_inline_is_ignored_when_a_nonce_is_listed() {
+    let strict = "script-src 'nonce-R' 'unsafe-inline' 'strict-dynamic' https:";
+    assert!(
+        !inline(strict, None),
+        "an inline script without the nonce ran"
+    );
+    assert!(!inline(strict, Some("other")), "a wrong nonce ran inline");
+    // A bare nonce suppresses unsafe-inline too.
+    assert!(!inline("script-src 'nonce-R' 'unsafe-inline'", None));
+    // A hash source suppresses it as well.
+    assert!(!inline(
+        "script-src 'sha256-abc' 'unsafe-inline' https:",
+        None
+    ));
+}
+
+/// CSP3 with `'strict-dynamic'` ignores host, scheme, `'self'` and `'unsafe-inline'`, so a policy
+/// naming `https:` no longer admits any https script.
+#[test]
+fn strict_dynamic_ignores_hosts_schemes_and_self() {
+    let strict = "script-src 'nonce-R' 'unsafe-inline' 'strict-dynamic' https:";
+    assert!(
+        !allows(strict, "https://anywhere.test/a.js"),
+        "https: still admitted an https script under strict-dynamic"
+    );
+    assert!(!allows(
+        "script-src 'self' 'strict-dynamic' 'nonce-R'",
+        "https://site.example/a.js"
+    ));
+    assert!(!allows(
+        "script-src https://cdn.example 'strict-dynamic' 'nonce-R'",
+        "https://cdn.example/a.js"
+    ));
+    // The nonce is the one thing strict-dynamic still honours.
+    assert!(
+        allows_nonce(strict, "https://anywhere.test/a.js", Some("R")),
+        "the nonce did not admit the external script"
+    );
+}
+
+/// An external script that carries the nonce the policy names runs even when no host source matches:
+/// the nonce is the authorisation (CSP3). `allows_external` took no nonce, so `script-src 'nonce-R'`
+/// refused every nonced `<script src>`.
+#[test]
+fn a_nonce_authorises_an_external_script() {
+    assert!(allows_nonce(
+        "script-src 'nonce-R'",
+        "https://site.example/a.js",
+        Some("R")
+    ));
+    assert!(!allows_nonce(
+        "script-src 'nonce-R'",
+        "https://site.example/a.js",
+        Some("other")
+    ));
+    assert!(!allows_nonce(
+        "script-src 'nonce-R'",
+        "https://site.example/a.js",
+        None
+    ));
 }

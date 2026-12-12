@@ -267,10 +267,13 @@
   decision on what Space does to each control kind
 - Content-Security-Policy (`script-src`, falling back to `default-src`) is enforced for `<script>` elements
   only, and fails open in ways chosen for compatibility: a list naming only hashes or other tokens this build
-  cannot judge (including `'strict-dynamic'`) restricts nothing, a host source ignores its port and path,
+  cannot judge restricts nothing, a host source ignores its port and path,
   `*.example.com` also matches `example.com`, `<meta http-equiv="Content-Security-Policy">` is never read, and a
   handler assigned from script (`el.onclick = fn`) is not treated as inline script while an `on…=` attribute is
-  (it needs `'unsafe-inline'`). `Content-Security-Policy-Report-Only` is ignored, as browsers ignore its
+  (it needs `'unsafe-inline'`). `'strict-dynamic'` is read only to ignore host, scheme, `'self'` and
+  `'unsafe-inline'` (D159): the hash/nonce propagation it is really for — a script a trusted script adds runs
+  without its own nonce — is not implemented, so such a script needs a nonce too. `Content-Security-Policy-Report-Only`
+  is ignored, as browsers ignore its
   enforcing half. Nothing else — sub-resources other than scripts, styles, frames — is held to the policy, so
-  CSP here is not a security boundary yet. | minor | hermes/followups-6079b2b (S13 review 3) | open, one line
+  CSP here is not a security boundary yet. | minor | hermes/followups-6079b2b (S13 review 3), hermes/audit-csp-parse (D159) | open, one line
   each until a task closes them

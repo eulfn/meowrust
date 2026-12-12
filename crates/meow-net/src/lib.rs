@@ -730,6 +730,10 @@ struct Policy {
     /// `None` when this policy names neither `script-src` nor `default-src`, or names only sources
     /// this build cannot judge: either way it says nothing about scripts.
     sources: Option<Vec<Source>>,
+    /// A `'sha256-…'`/`'sha384-…'`/`'sha512-…'` hash source is listed. Hashes are not matching sources
+    /// here (base64 is available but the digests are not computed), but CSP3 makes a hash source suppress
+    /// `'unsafe-inline'`, so it is remembered apart from `sources`.
+    has_hash: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -742,6 +746,10 @@ enum Source {
     Inline,
     /// `*`: any `http:`/`https:` URL (a `data:` or `blob:` script still needs its own source).
     AnyHttp,
+    /// `'strict-dynamic'`: a modifier, not a source. When listed, CSP3 ignores the host, scheme,
+    /// `'self'` and `'unsafe-inline'` expressions, so only a nonce (or a hash) admits a script and a
+    /// parser-inserted script without one is refused.
+    StrictDynamic,
     /// `'nonce-…'`: the base64 value a `<script nonce>` must equal exactly.
     Nonce(String),
     /// `https:` and the like: any URL with that scheme.
@@ -781,12 +789,14 @@ impl ScriptPolicy {
     }
 
     /// Whether a script at `url` may be fetched and run by the document at `document`, under every
-    /// policy. Both are URLs as strings: this crate reads them with the same `ureq::http::Uri` the
-    /// request path does, so a policy compares what the request will.
-    pub fn allows_external(&self, document: &str, url: &str) -> bool {
+    /// policy. `nonce` is the element's `nonce` attribute, when it has one: a nonce the policy names
+    /// authorises the script on its own, whatever its URL (CSP3), and under `'strict-dynamic'` it is the
+    /// only thing that does. Both URLs are strings: this crate reads them with the same
+    /// `ureq::http::Uri` the request path does, so a policy compares what the request will.
+    pub fn allows_external(&self, document: &str, url: &str, nonce: Option<&str>) -> bool {
         self.policies
             .iter()
-            .all(|policy| policy.allows_external(document, url))
+            .all(|policy| policy.allows_external(document, url, nonce))
     }
 }
 
@@ -801,29 +811,45 @@ impl Policy {
             };
             let rest: Vec<&str> = parts.collect();
             match name.to_ascii_lowercase().as_str() {
-                // `script-src` wins over `default-src`, and an empty one is a directive with no
-                // source at all: nothing matches, rather than "not mentioned".
-                "script-src" => list = Some(rest),
-                "default-src" => fallback = Some(rest),
+                // CSP3: a directive that appears more than once uses the first occurrence, so a later
+                // `script-src *` cannot reopen what `script-src 'none'` closed. `script-src` wins over
+                // `default-src`, and an empty one is a directive with no source at all: nothing matches,
+                // rather than "not mentioned".
+                "script-src" if list.is_none() => list = Some(rest),
+                "default-src" if fallback.is_none() => fallback = Some(rest),
                 _ => {}
             }
         }
         let Some(raw) = list.or(fallback) else {
-            return Self { sources: None };
+            return Self {
+                sources: None,
+                has_hash: false,
+            };
         };
         if raw.is_empty() {
             return Self {
                 sources: Some(Vec::new()),
+                has_hash: false,
             };
         }
-        let recognised: Vec<Source> = raw
-            .iter()
-            .filter_map(|token| Source::parse(token))
-            .collect();
+        let mut has_hash = false;
+        let mut recognised: Vec<Source> = Vec::new();
+        for token in &raw {
+            // A hash is not a source this build can match, but CSP3 still makes it suppress
+            // `'unsafe-inline'`; remembering it apart keeps a hash-only list unjudgeable below.
+            if is_hash_source(token) {
+                has_hash = true;
+                continue;
+            }
+            if let Some(source) = Source::parse(token) {
+                recognised.push(source);
+            }
+        }
         // Nothing in the list this build can judge: read it as no restriction, so an unjudgeable
         // policy is not a page that loses every script.
         Self {
             sources: (!recognised.is_empty()).then_some(recognised),
+            has_hash,
         }
     }
 
@@ -831,23 +857,70 @@ impl Policy {
         let Some(sources) = &self.sources else {
             return true;
         };
-        let inline = sources.contains(&Source::Inline);
-        let nonce_ok = nonce.is_some_and(|nonce| {
-            sources
+        if nonce_matches(sources, nonce) {
+            return true;
+        }
+        // CSP3: a nonce or hash source, and `'strict-dynamic'`, make the browser ignore `'unsafe-inline'`
+        // — the strict policy `'nonce-R' 'unsafe-inline' 'strict-dynamic' https:` runs only its nonced
+        // scripts, not every inline one a response happened to carry.
+        let ignored = self.has_hash
+            || self.strict_dynamic()
+            || sources
                 .iter()
-                .any(|source| matches!(source, Source::Nonce(listed) if listed == nonce))
-        });
-        inline || nonce_ok
+                .any(|source| matches!(source, Source::Nonce(_)));
+        !ignored && sources.contains(&Source::Inline)
     }
 
-    fn allows_external(&self, document: &str, url: &str) -> bool {
+    fn allows_external(&self, document: &str, url: &str, nonce: Option<&str>) -> bool {
         let Some(sources) = &self.sources else {
             return true;
         };
+        // A nonce authorises the script on its own (CSP3), whatever its URL.
+        if nonce_matches(sources, nonce) {
+            return true;
+        }
+        // With `'strict-dynamic'`, host, scheme, `'self'` and `'unsafe-inline'` are ignored: a script
+        // without the nonce is refused, which is what a parser-inserted one without the nonce is.
+        if self.strict_dynamic() {
+            return false;
+        }
         let document = Parts::of(document);
         let url = Parts::of(url);
         sources.iter().any(|source| source.matches(&document, &url))
     }
+
+    fn strict_dynamic(&self) -> bool {
+        self.sources
+            .as_ref()
+            .is_some_and(|sources| sources.contains(&Source::StrictDynamic))
+    }
+}
+
+/// Whether `nonce` equals a `'nonce-…'` source in `sources`. The comparison is exact: a nonce is base64
+/// and almost always mixed-case.
+fn nonce_matches(sources: &[Source], nonce: Option<&str>) -> bool {
+    nonce.is_some_and(|nonce| {
+        sources
+            .iter()
+            .any(|source| matches!(source, Source::Nonce(listed) if listed == nonce))
+    })
+}
+
+/// Whether `token` is a `'sha256-…'`, `'sha384-…'` or `'sha512-…'` hash source. The algorithm keyword is
+/// case-insensitive; the base64 value after it is not, and is never compared (the digests are not
+/// computed here), only remembered so it suppresses `'unsafe-inline'`.
+fn is_hash_source(token: &str) -> bool {
+    let token = token.trim();
+    let Some(body) = token
+        .strip_prefix('\'')
+        .and_then(|token| token.strip_suffix('\''))
+    else {
+        return false;
+    };
+    let lower = body.to_ascii_lowercase();
+    ["sha256-", "sha384-", "sha512-"]
+        .iter()
+        .any(|algorithm| lower.starts_with(algorithm) && lower.len() > algorithm.len())
 }
 
 impl Source {
@@ -857,6 +930,7 @@ impl Source {
             "'none'" => return Some(Self::Nothing),
             "'self'" => return Some(Self::SameOrigin),
             "'unsafe-inline'" => return Some(Self::Inline),
+            "'strict-dynamic'" => return Some(Self::StrictDynamic),
             "*" => return Some(Self::AnyHttp),
             _ => {}
         }
@@ -900,8 +974,9 @@ impl Source {
 
     fn matches(&self, document: &Parts, url: &Parts) -> bool {
         match self {
-            // A nonce and `'unsafe-inline'` are about inline scripts, not URLs.
-            Self::Nothing | Self::Inline | Self::Nonce(_) => false,
+            // A nonce and `'unsafe-inline'` are about inline scripts, not URLs, and `'strict-dynamic'`
+            // is a modifier the caller reads: none of them matches a URL by itself.
+            Self::Nothing | Self::Inline | Self::StrictDynamic | Self::Nonce(_) => false,
             Self::AnyHttp => matches!(url.scheme.as_deref(), Some("http" | "https")),
             Self::Scheme(scheme) => url.scheme.as_deref() == Some(scheme.as_str()),
             Self::SameOrigin => same_origin(document, url),
