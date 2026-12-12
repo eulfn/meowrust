@@ -26,6 +26,36 @@ fn frame(w: u16, h: u16) -> Vec<u8> {
 /// A graphic control extension, the block real GIFs put before the first frame.
 const EXTENSION: [u8; 8] = [0x21, 0xF9, 0x04, 0, 0, 0, 0, 0];
 
+/// An image descriptor followed by real LZW data: minimum code size, one data byte, end of blocks.
+fn frame_with_data(w: u16, h: u16) -> Vec<u8> {
+    let mut d = frame(w, h);
+    d.extend_from_slice(&[0x02, 0x01, 0x01, 0x00]);
+    d
+}
+
+#[test]
+fn a_huge_later_frame_after_a_full_first_frame_is_refused() {
+    // ab37a88 reads every frame's declared size, but its two-frame test gives the first frame no
+    // image data. A real first frame has LZW sub-blocks (and often an extension before it) that the
+    // walk must skip before it can reach the next descriptor; the huge frame also has a local table.
+    let mut blocks = EXTENSION.to_vec();
+    blocks.extend(frame_with_data(2, 2));
+    blocks.extend(EXTENSION.to_vec());
+    let mut huge = frame(60_000, 60_000);
+    huge[9] = 0x80; // local colour table of two colours
+    huge.extend_from_slice(&[0, 0, 0, 255, 255, 255]);
+    blocks.extend(huge);
+    assert_eq!(
+        oversized_image(&gif((1, 1), &blocks)),
+        Some((60_000, 60_000))
+    );
+
+    // A complete two-frame animation under the limit is still left to the decoder.
+    let mut small = frame_with_data(2, 2);
+    small.extend(frame_with_data(3, 3));
+    assert_eq!(oversized_image(&gif((4, 4), &small)), None);
+}
+
 #[test]
 fn a_tiny_screen_with_a_huge_frame_is_refused() {
     let plain = gif((1, 1), &frame(60_000, 60_000));
