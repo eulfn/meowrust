@@ -1397,7 +1397,12 @@ fn send_once(
     // S-hsts: the response this load ended on is the one that can set or refresh its host's entry — an
     // intermediate hop's header is not the answer the site gave for the URL that was asked for. The
     // entry is for this run only (see `hsts`); a restart re-learns it.
-    hsts::observe(&current, resp.headers());
+    // e1afed9 review 1: RFC 6797 8.1 says a header received with a certificate error is ignored. The
+    // accepted-certificate agent serves hosts whose error the user overrode, so a server that got a
+    // certificate accepted must not use this response to pin itself (or its subdomains) for the run.
+    if !accepted_host(&current) {
+        hsts::observe(&current, resp.headers());
+    }
     // The response headers, copied before the body is consumed: the cache reads some of them, and a
     // page's `fetch()` reports all of them.
     let headers: Vec<(String, String)> = resp

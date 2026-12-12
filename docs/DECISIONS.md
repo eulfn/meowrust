@@ -791,3 +791,23 @@ Tests first: `expired_entries_give_their_slots_back_to_new_hosts` ages a full ta
 second with “one site took 2049 hosts while the table had room”. Number: D155 is taken by
 `hermes/followups-b1f914c`, so this is D156. Date: 2026-12-12.
 
+
+## D157: an HSTS header from an accepted certificate is ignored
+
+Why: e1afed9 review 1. The accepted-certificate agent serves hosts whose certificate error the user
+overrode (D81), but `send_once` still fed that response's `Strict-Transport-Security` to `hsts::observe`.
+RFC 6797 8.1 says a header received with a certificate error is ignored; otherwise a server whose bad
+certificate was accepted could pin itself — and, with `includeSubDomains`, its subdomains — to https for
+the rest of the run. Skipping the header at the one place the accepted agent is chosen is the smallest
+honest fix: verified responses keep exactly the same path.
+
+How: after the redirect loop, `send_once` calls `hsts::observe` only when `accepted_host(&current)` is
+false. Nothing else changes: `upgrade` still rewrites only http URLs of hosts learned from verified
+responses, and a host that was never learned is never upgraded.
+
+Verify: `crates/meow-shell/tests/hsts.rs` now checks that a header served over an accepted certificate
+does not make a later `http://` address reach the TLS server; the test failed before the fix and passes
+after it. The `hsts.rs` unit tests still cover observe, upgrade, expiry and both caps.
+
+Number: D154 is on `hermes/url-userinfo-secret` and D155 is now on staging, so this is D156.
+Date: 2026-12-12.

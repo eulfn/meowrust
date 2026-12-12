@@ -70,15 +70,17 @@ fn port_of(base: &str) -> u16 {
 }
 
 #[test]
-fn an_http_address_for_a_host_that_asked_for_https_reaches_the_tls_server() {
+fn an_hsts_header_from_an_accepted_certificate_does_not_pin_the_host() {
     let log: Log = Arc::default();
     let base = serve("127.0.0.1", log.clone());
     let port = port_of(&base);
     // The fixture certificate is self-signed, so this host and port are accepted for the rest of the
-    // run (D81) — the test is about the upgrade, not about the certificate page.
+    // run (D81). RFC 6797 8.1 says a header received with a certificate error is ignored: a certificate
+    // the user accepted must not let that server pin this host — or, with includeSubDomains, its
+    // subdomains — for the rest of the run.
     meow_net::accept_certificate("127.0.0.1", port);
 
-    // The first load is https, and its response asks for https only from then on.
+    // The first load is https, and its response carries an HSTS header we must ignore.
     let first = meow_net::load_document(&format!("{base}/first")).expect("the https load");
     assert!(
         String::from_utf8_lossy(&first.loaded.bytes).contains("first"),
@@ -86,20 +88,16 @@ fn an_http_address_for_a_host_that_asked_for_https_reaches_the_tls_server() {
         String::from_utf8_lossy(&first.loaded.bytes)
     );
 
-    // The same host's plain `http://` address is exactly the downgrade the header exists to prevent:
-    // it must reach this TLS server (a cleartext request to a TLS port fails its handshake and is never
-    // logged) rather than be sent in the clear.
-    let second = meow_net::load_document(&format!("http://127.0.0.1:{port}/second")).expect(
-        "an http address for an HSTS host must be fetched over https, not sent in the clear",
-    );
+    // Without a usable entry, the same host's plain `http://` address goes out in the clear. This
+    // server speaks only TLS, so the cleartext request fails and never reaches the request log.
+    let second = meow_net::load_document(&format!("http://127.0.0.1:{port}/second"));
     assert!(
-        String::from_utf8_lossy(&second.loaded.bytes).contains("second"),
-        "{}",
-        String::from_utf8_lossy(&second.loaded.bytes)
+        second.is_err(),
+        "a header from an accepted certificate upgraded the http address"
     );
     let seen = log.lock().unwrap().clone();
     assert!(
-        seen.iter().any(|path| path == "/second"),
-        "the http address never reached the TLS server: {seen:?}"
+        !seen.iter().any(|path| path == "/second"),
+        "the http address was upgraded to TLS: {seen:?}"
     );
 }
