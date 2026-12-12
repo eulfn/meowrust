@@ -157,8 +157,9 @@
   2 s each, but the UI thread is blocked until then (everything runs synchronously on the event loop).
   Storage (D34) is `localStorage` (one JSON file per origin under the data directory, 5 MiB per origin, read
   when the document first touches it and written on every change) and `sessionStorage` (that document alone,
-  never on disk); two live tabs of one origin are last-writer-wins, an opaque-origin page (the default document
-  URL) shares one `null` store, and a file that does not parse is treated as empty. Since D118 a `file://` page
+  never on disk); two live tabs of one origin are last-writer-wins, a document with an opaque origin (`about:`,
+  `blob:`, or one built with no address of its own) keeps a store of its own in memory — never shared with
+  another document and never written — and a file that does not parse is treated as empty. Since D118 a `file://` page
   owns `file://<path>` as its own origin instead of sharing one `file` store, and an escaped origin over 200
   bytes gets a hashed file name (`crates/meow-js/tests/storage_disk.rs`).
   | minor | M6 | open

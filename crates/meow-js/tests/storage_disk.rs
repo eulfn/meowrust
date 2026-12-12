@@ -239,17 +239,15 @@ fn the_same_data_url_keeps_its_keys() {
     );
 }
 
-/// A document with no URL of its own still has a working store. Blitz gives such a document its own
-/// default document URL, so every one of them shares that single store (the `null` store's role for
-/// the documents that carry no address).
+/// A document with no URL of its own still has a working `localStorage`: it lives in that document's
+/// memory for as long as the document does, and leaves nothing on disk (01-opaque-document-store).
 #[test]
 fn a_document_with_no_url_still_has_a_store() {
     let dir = storage("no-url");
-    let (_, errs) = run("", "<script>localStorage.setItem('k','v');</script>");
-    assert!(errs.is_empty(), "{errs:?}");
     let (doc, errs) = run(
         "",
-        "<p id=o></p><script>document.getElementById('o').textContent = localStorage.getItem('k');</script>",
+        "<p id=o></p><script>localStorage.setItem('k','v');\
+         document.getElementById('o').textContent = localStorage.getItem('k');</script>",
     );
     assert!(errs.is_empty(), "{errs:?}");
     let names = names(&dir);
@@ -257,7 +255,56 @@ fn a_document_with_no_url_still_has_a_store() {
     assert_eq!(
         text(&doc, "o"),
         "v",
-        "a document with no URL lost its store: {names:?}"
+        "a document with no URL lost its store"
+    );
+    assert!(
+        names.is_empty(),
+        "a document with no URL wrote a store: {names:?}"
+    );
+}
+
+/// A document with an opaque origin is an origin of its own: `about:` and `blob:` pages, and a page
+/// with no address at all, each keep a store that lives and dies with the document — one cannot read or
+/// overwrite another's keys, and nothing reaches the disk (01-opaque-document-store; a `data:` page is
+/// the documented exception, keyed by its URL, and `storage_disk.rs`'s `two_data_documents_do_not_share_one_store`
+/// pins that).
+#[test]
+fn two_documents_with_an_opaque_origin_do_not_share_one_store() {
+    let dir = storage("opaque");
+    let (_, errs) = run(
+        "about:blank",
+        "<script>localStorage.setItem('k','v');</script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let (doc, errs) = run(
+        "about:blank",
+        "<p id=o></p><script>document.getElementById('o').textContent = String(localStorage.getItem('k'));</script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "o"),
+        "null",
+        "one about:blank page read another's localStorage"
+    );
+
+    // A document with no address of its own: the same rule, and nothing on disk either.
+    let (_, errs) = run("", "<script>localStorage.setItem('k','v');</script>");
+    assert!(errs.is_empty(), "{errs:?}");
+    let (doc, errs) = run(
+        "",
+        "<p id=o></p><script>document.getElementById('o').textContent = String(localStorage.getItem('k'));</script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "o"),
+        "null",
+        "one address-less page read another's localStorage"
+    );
+    let names = names(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        names.is_empty(),
+        "an opaque-origin document wrote a store: {names:?}"
     );
 }
 

@@ -176,6 +176,24 @@ fn prune_asides(path: &Path) {
 /// different origin. The file's first line is the origin it belongs to (S13): the file name is the
 /// escaped origin (or, for a very long one, a prefix and a hash of it), so this is what makes a
 /// collision, a renamed file or a planted one unreadable rather than another origin's data.
+/// The store file this document may write — its origin and path — or `None` when it must not have one:
+/// no data directory, an opaque origin (`about:`, `blob:`; [`OPAQUE_ORIGIN`]), or a document the caller
+/// built with no address of its own (`persistent` false). A document with no store keeps its
+/// `localStorage` in the prelude's map for as long as it lives, which is what a browser does for an
+/// opaque origin: it starts empty, cannot read another document's keys, and nothing reaches the disk
+/// (01-opaque-document-store). A `data:` document is the documented exception — it is keyed by its whole
+/// URL, so it keeps its keys across runs (S13).
+fn store_file(url: &url::Url, persistent: bool) -> Option<(String, PathBuf)> {
+    if !persistent {
+        return None;
+    }
+    let origin = storage_origin(url);
+    if origin == OPAQUE_ORIGIN {
+        return None;
+    }
+    storage_path(&origin).map(|path| (origin, path))
+}
+
 fn read_storage(path: &Path, origin: &str) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     let (stored, items) = text.split_once('\n')?;
@@ -293,10 +311,15 @@ fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
 /// is therefore keyed by its whole URL, hashed so the key — which is also the store file's first line —
 /// stays short even when the URL carries a page's worth of bytes. The same URL gives the same key on the
 /// next run, so a `data:` page keeps its keys when it is opened again.
-/// shortcut: every other opaque origin (`about:`, `blob:`) still shares the one `null` store, and so do
-/// documents that carry no URL of their own (Blitz gives them its default document URL, which is a
-/// `data:` URL, so they share that one store). A `null` store file written before this change stays on
-/// disk and is read by nobody.
+/// Every other opaque origin (`about:`, `blob:`), and a document the caller built with no address of its
+/// own, has no store file at all: [`store_file`] refuses it, so its `localStorage` lives in the prelude's
+/// map for as long as the document does (01-opaque-document-store). A `null` store file written before
+/// that change stays on disk and is read by nobody.
+/// The origin [`url::Url::origin`] serializes for every opaque origin: an `about:` or `blob:`
+/// document, and a document with no address of its own. Such a document has no persistent storage —
+/// each one keeps its own `localStorage` for as long as it lives (01-opaque-document-store).
+const OPAQUE_ORIGIN: &str = "null";
+
 fn storage_origin(url: &url::Url) -> String {
     match url.scheme() {
         "file" => format!("file://{}", url.path()),
@@ -603,7 +626,10 @@ fn valid_header(name: &str, value: &str) -> bool {
 }
 
 impl Js {
-    pub fn new(doc: Doc) -> Result<Js, String> {
+    /// `persistent` is false for a document with no address of its own: its `localStorage` lives in the
+    /// prelude's map for as long as the document does and never touches the disk
+    /// ([`store_file`]). An opaque origin is refused from the URL itself.
+    pub fn new(doc: Doc, persistent: bool) -> Result<Js, String> {
         let rt = Runtime::new().map_err(|e| e.to_string())?;
         rt.set_memory_limit(MEMORY_LIMIT);
         let deadline = Rc::new(Cell::new(Instant::now() + SCRIPT_BUDGET));
@@ -626,6 +652,7 @@ impl Js {
                     fetches.clone(),
                     t0,
                     page_deadline.clone(),
+                    persistent,
                 )
             })
             .map_err(|e| e.to_string())?;
@@ -1444,6 +1471,9 @@ pub fn unfid(handle: f64) -> NodeId {
 /// document (P2-8) and the queue of scripts the page added (M6).
 type Installed = (Rc<Cell<u64>>, Rc<RefCell<Added>>);
 
+// The natives are installed once per engine and need every piece of that engine's state; a struct for
+// them would be ceremony around one call.
+#[allow(clippy::too_many_arguments)]
 fn install<'js>(
     ctx: &Ctx<'js>,
     doc: Doc,
@@ -1452,6 +1482,7 @@ fn install<'js>(
     fetches: Rc<RefCell<Vec<InFlight>>>,
     t0: Instant,
     page_deadline: Rc<Cell<Instant>>,
+    persistent: bool,
 ) -> rquickjs::Result<Installed> {
     let n = Object::new(ctx.clone())?;
     let budget: Rc<RefCell<DomBudget>> = Rc::default();
@@ -2000,8 +2031,9 @@ fn install<'js>(
     // Storage (M6): the object surface and the JSON are the prelude's; the origin, the file and the
     // byte count are here. `storeLoad`/`storeSave` are no-ops with no data directory to write to.
     native!("storeLoad", |_c, d| {
-        let origin = storage_origin(d.url());
-        Ok::<_, Error>(storage_path(&origin).and_then(|p| read_storage(&p, &origin)))
+        Ok::<_, Error>(
+            store_file(d.url(), persistent).and_then(|(origin, path)| read_storage(&path, &origin)),
+        )
     });
     // A file that is this origin's but not JSON is renamed aside once, so the page's next write cannot
     // destroy bytes a hand edit, a half-written file or another program left. The sibling keeps the
@@ -2009,13 +2041,14 @@ fn install<'js>(
     // destroy the first), so it is not a `*.json` this module reads or counts. Best effort: the page
     // must keep working even when the rename cannot happen.
     native!("storeAside", |_c, d, unparseable: String| {
-        let origin = storage_origin(d.url());
+        let Some((origin, path)) = store_file(d.url(), persistent) else {
+            return Ok::<_, Error>(());
+        };
         // 65be427 after-promotion 2: another tab of this origin may have saved a good file between this page's
         // read and this call. Only the file that was read — same origin line, same bytes — is kept; one that
         // has since changed is left where it is. The keep is bounded (39c12b1 review): only the newest two
         // aside copies survive, so a store that keeps going corrupt cannot grow the profile without limit.
-        if let Some(path) = storage_path(&origin)
-            && store_read_unchanged(&path, &origin, &unparseable)
+        if store_read_unchanged(&path, &origin, &unparseable)
             && std::fs::rename(&path, aside_path(&path)).is_ok()
         {
             prune_asides(&path);
@@ -2026,8 +2059,7 @@ fn install<'js>(
         if text.len() > STORAGE_QUOTA {
             return throw(&c, "storage quota exceeded");
         }
-        let origin = storage_origin(d.url());
-        let Some(path) = storage_path(&origin) else {
+        let Some((origin, path)) = store_file(d.url(), persistent) else {
             return Ok(());
         };
         // S13: the total across every origin is capped too. A write that grows this origin's file
@@ -2046,8 +2078,7 @@ fn install<'js>(
     // The page asks before saving whether a value keeps the total under the cap, so `setItem` can
     // throw its own `QuotaExceededError` instead of surfacing the native's generic error (S13).
     native!("storeFits", |_c, d, items: f64| {
-        let origin = storage_origin(d.url());
-        let Some(path) = storage_path(&origin) else {
+        let Some((origin, path)) = store_file(d.url(), persistent) else {
             return Ok::<_, Error>(true);
         };
         Ok::<_, Error>(storage_fits(&path, &origin, items.max(0.0) as usize))
@@ -2547,7 +2578,9 @@ pub fn start_with_policy(
     // not once per page: BaseDocument::new scans the system fonts.
     let shared = PLACEHOLDER.with(Rc::clone);
     let mut errors = vec![];
-    let js = match Js::new(shared) {
+    // A page built with no usable address of its own has no store to persist to (01-opaque-document-store).
+    let persistent = base.is_some_and(|base| url::Url::parse(base).is_ok());
+    let js = match Js::new(shared, persistent) {
         Err(e) => {
             errors.push(format!("meow-js: cannot start: {e}"));
             None
@@ -2733,7 +2766,7 @@ mod tests {
 
     #[test]
     fn a_callback_budget_never_passes_what_is_left_of_the_page_budget() {
-        let js = Js::new(PLACEHOLDER.with(|d| d.clone())).expect("engine");
+        let js = Js::new(PLACEHOLDER.with(|d| d.clone()), true).expect("engine");
         js.spent.set(PAGE_BUDGET);
         js.reset_budget();
         assert_eq!(js.deadline.get(), js.page_deadline.get());
@@ -2743,7 +2776,7 @@ mod tests {
     #[test]
     fn idle_time_gives_a_spent_page_budget_back() {
         // FR4: a page that used its whole budget answers again after sitting idle, instead of never.
-        let js = Js::new(PLACEHOLDER.with(|d| d.clone())).expect("engine");
+        let js = Js::new(PLACEHOLDER.with(|d| d.clone()), true).expect("engine");
         js.spent.set(PAGE_BUDGET);
         js.reset_budget();
         assert!(
