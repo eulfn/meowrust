@@ -1057,6 +1057,56 @@ fn default_path(url: &str) -> String {
     }
 }
 
+/// Whether a `Set-Cookie` value satisfies the rules for the prefix its name carries (RFC 6265bis
+/// 4.1.3), `true` for a name with no prefix. A `__Host-` cookie must carry `Secure`, must not carry a
+/// `Domain` attribute, and must carry `Path=/`; a `__Secure-` cookie must carry `Secure`. The prefix
+/// itself is case-sensitive, as the spec spells it, and the attributes are read with the jar's own
+/// parser so this cannot disagree with what ureq files.
+fn prefixed_cookie_is_allowed(set_cookie: &str) -> bool {
+    let Ok(parsed) = cookie::Cookie::parse(set_cookie) else {
+        // A value the jar's own parser cannot read: if it names a prefix, it cannot be shown to satisfy
+        // the rule and is refused; anything else is left to ureq.
+        let name = set_cookie.split('=').next().unwrap_or("").trim();
+        return !(name.starts_with("__Host-") || name.starts_with("__Secure-"));
+    };
+    let name = parsed.name();
+    let secure = parsed.secure().unwrap_or(false);
+    if let Some(rest) = name.strip_prefix("__Host-") {
+        return !rest.is_empty()
+            && secure
+            && parsed.domain().is_none()
+            && parsed.path() == Some("/");
+    }
+    if let Some(rest) = name.strip_prefix("__Secure-") {
+        return !rest.is_empty() && secure;
+    }
+    true
+}
+
+/// The cookie-prefix rules: a `Set-Cookie` that its own prefix does not allow is removed from the jar,
+/// so it is neither stored nor sent. A site that names its session cookie `__Host-session` relies on the
+/// browser refusing everything else under that name, and the rule exists precisely so a host which can
+/// set a cookie for a *shared parent domain* — a sibling subdomain, or any host the domain serves —
+/// cannot plant or overwrite it. ureq stores every `Set-Cookie` inside `call()`, so the refused one is
+/// taken out here, before the next hop or request can send it: the same shape as the public-suffix check
+/// below. A cookie with no prefix, or one that satisfies its prefix, is left exactly as it is.
+fn drop_prefixed_cookies(agent: &ureq::Agent, headers: &ureq::http::HeaderMap, url: &str) {
+    let mut jar = agent.cookie_jar_lock();
+    for value in headers
+        .get_all(ureq::http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+    {
+        if prefixed_cookie_is_allowed(value) {
+            continue;
+        }
+        let Some((name, domain, path)) = cap_key(value, url) else {
+            continue;
+        };
+        jar.remove(&domain, &path, &name);
+    }
+}
+
 /// ureq copies every `Set-Cookie` into the agent's jar inside `call()`, before `send` sees the
 /// response, and its jar has no public-suffix check. Remove what it just stored when the
 /// cookie's `Domain` names a public suffix (S3): otherwise a cookie set by `evil.co.uk` for
@@ -1304,6 +1354,9 @@ fn send_once(
         // inside its caps (S4). The two agents whose jars outlive a request remember their own
         // acceptance order, which this hop's choice above already picked.
         drop_public_suffix_cookies(&hop, resp.headers(), &current);
+        // The prefix rules run before the cap: a `__Host-`/`__Secure-` cookie that its prefix does not
+        // allow is gone before any later hop or request can send it, and the cap never counts it.
+        drop_prefixed_cookies(&hop, resp.headers(), &current);
         cap_cookies(&hop, resp.headers(), &current, order);
         let Some(location) = redirect_target(&resp) else {
             break resp;

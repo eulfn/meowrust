@@ -287,3 +287,43 @@ fn a_pages_own_fetches_cannot_grow_the_jar_past_the_cap() {
         "the newest cookie was dropped"
     );
 }
+
+/// The cookie-prefix rules (RFC 6265bis 4.1.3): a cookie named `__Host-…` must carry `Secure`, must not
+/// carry `Domain`, and must carry `Path=/`; one named `__Secure-…` must carry `Secure`. A site that names
+/// its session cookie `__Host-session` relies on the browser refusing anything else under that name — the
+/// rule exists so a host that can set a cookie for a shared parent domain (a sibling subdomain, say)
+/// cannot plant or overwrite it.
+#[test]
+fn a_prefixed_cookie_must_carry_the_attributes_its_prefix_requires() {
+    let set = "Set-Cookie: __Host-ok=1; Secure; Path=/\r\n\
+               Set-Cookie: __Secure-ok=5; Secure\r\n\
+               Set-Cookie: __Hostish=7\r\n\
+               Set-Cookie: __Host-nosecure=2; Path=/\r\n\
+               Set-Cookie: __Host-badpath=3; Secure; Path=/app\r\n\
+               Set-Cookie: __Host-withdomain=4; Secure; Domain=127.0.0.1; Path=/\r\n\
+               Set-Cookie: __Secure-nosecure=6\r\n";
+    let (base, seen) = serve(move |path| match path {
+        "/set" => ok(set),
+        _ => ok(""),
+    });
+    meow_net::fetch(&format!("{base}/set")).unwrap();
+    meow_net::fetch(&format!("{base}/app/check")).unwrap();
+    let sent = cookies_sent(&seen, "/app/check");
+    for kept in ["__Host-ok=1", "__Secure-ok=5", "__Hostish=7"] {
+        assert!(
+            sent.iter().any(|c| c == kept),
+            "{kept} was refused: {sent:?}"
+        );
+    }
+    for refused in [
+        "__Host-nosecure=",
+        "__Host-badpath=",
+        "__Host-withdomain=",
+        "__Secure-nosecure=",
+    ] {
+        assert!(
+            !sent.iter().any(|c| c.starts_with(refused)),
+            "{refused} was stored and sent: {sent:?}"
+        );
+    }
+}
