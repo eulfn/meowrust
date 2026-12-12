@@ -860,10 +860,12 @@ impl Source {
             "*" => return Some(Self::AnyHttp),
             _ => {}
         }
-        if let Some(nonce) = token
-            .to_ascii_lowercase()
-            .strip_prefix("'nonce-")
-            .and_then(|rest| rest.strip_suffix('\''))
+        // `'nonce-…'`: the prefix is case-insensitive, the value is not — a nonce is base64 and almost
+        // always mixed-case, and lowercasing the policy's copy refused every nonced script on a page
+        // that names its nonce (6079b2b review 1).
+        if let Some(prefix) = token.get(..7)
+            && prefix.eq_ignore_ascii_case("'nonce-")
+            && let Some(nonce) = token.get(7..).and_then(|rest| rest.strip_suffix('\''))
         {
             return Some(Self::Nonce(nonce.to_owned()));
         }

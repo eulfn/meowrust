@@ -196,3 +196,23 @@ fn a_script_the_page_adds_is_held_to_the_same_rule() {
         "the same-host added script was never fetched"
     );
 }
+
+/// 6079b2b review 1, end to end: a nonce is mixed-case base64 in practice, and a policy naming it must
+/// let the parser's script through — the parser lowercased the policy's copy, so the page lost its own
+/// script while the policy looked right.
+#[test]
+fn a_mixed_case_nonce_runs_the_script_it_marks() {
+    let (base, _log) = serve(
+        "Content-Security-Policy: script-src 'nonce-AbC+/123'\r\n",
+        "<p id=log></p><script nonce=\"AbC+/123\">\
+         document.getElementById('log').textContent += 'nonce;';</script>"
+            .to_owned(),
+        String::new(),
+    );
+    let doc = page(&format!("{base}/page"));
+    assert_eq!(
+        text(&doc, "log"),
+        "nonce;",
+        "a mixed-case nonce was refused"
+    );
+}
