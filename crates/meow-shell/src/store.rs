@@ -66,9 +66,105 @@ pub fn dir_from_env(var: &str, suffix: &str) -> Option<PathBuf> {
 /// Point `localStorage` at this profile's storage directory (S1): the data home's `meowrust/storage`,
 /// or `None` when there is no absolute data home, which makes storage a no-op instead of a write under
 /// the working directory. Called on the window thread at startup, before any document is built — a
-/// page's scripts write `localStorage` while it is parsed.
+/// page's scripts write `localStorage` while it is parsed. The same call tightens a profile written
+/// before the 0600/0700 rule existed (see [`tighten_profile`]).
 pub fn use_profile_storage() {
     meow_js::set_storage_dir(data_home().map(|home| home.join("meowrust/storage")));
+    tighten_profile();
+}
+
+/// Tighten what an older profile already owns (167ec67 review, after promotion 2): the 0600/0700 rule
+/// only reaches files written after it landed, and history is append-only — never rewritten — so a
+/// profile made before it keeps a 0644 `history.tsv` and 0755 directories, and every URL and page title
+/// it already recorded stays readable by every local user. One best-effort pass at startup, over the
+/// names this profile owns and nothing else: a file that is already private is not touched at all (so a
+/// second run does nothing, and no mtime moves), a symlink is never chmodded through, and a path that
+/// cannot be changed costs one line on stderr, never startup.
+pub fn tighten_profile() {
+    #[cfg(unix)]
+    {
+        let mut failed = 0usize;
+        if let Some(data) = data_home().map(|home| home.join("meowrust")) {
+            let state =
+                dir_from_env("XDG_STATE_HOME", ".local/state").map(|dir| dir.join("meowrust"));
+            tighten_roots(&data, state.as_deref(), &mut failed);
+        }
+        if failed > 0 {
+            eprintln!("meow-shell: could not tighten {failed} profile path(s)");
+        }
+    }
+}
+
+/// [`tighten_profile`]'s work, on the two roots as arguments so a test can plant a profile of its own.
+#[cfg(unix)]
+fn tighten_roots(data: &Path, state: Option<&Path>, failed: &mut usize) {
+    let storage = data.join("storage");
+    let mut dirs = vec![data.to_path_buf(), storage.clone()];
+    if let Some(state) = state {
+        dirs.push(state.to_path_buf());
+        dirs.push(state.join("crashes"));
+    }
+    for dir in &dirs {
+        tighten_dir(dir, failed);
+    }
+    for file in [HISTORY_FILE, BOOKMARKS_FILE, crate::session::SESSION_FILE] {
+        tighten_file(&data.join(file), failed);
+    }
+    // The session's kept copies (`session.unclean`, `session.unclean-1`, …) and the localStorage stores
+    // are the only other names the profile owns; anything else in those directories is left alone.
+    tighten_files_in(data, failed, |name| name.starts_with("session.unclean"));
+    tighten_files_in(&storage, failed, |name| name.ends_with(".json"));
+    if let Some(state) = state {
+        tighten_files_in(&state.join("crashes"), failed, |name| {
+            name.ends_with(".txt")
+        });
+    }
+}
+
+/// Give `path` the profile's directory mode when it is one of our directories and its group or other
+/// bits are set. `symlink_metadata` reports a link as a link, never as the directory it points at, so the
+/// pass cannot be made to chmod something outside the profile; an error costs the mode, not startup.
+#[cfg(unix)]
+fn tighten_dir(path: &Path, failed: &mut usize) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if !meta.is_dir() || meta.permissions().mode() & 0o077 == 0 {
+        return;
+    }
+    if fs::set_permissions(path, fs::Permissions::from_mode(DIR_MODE)).is_err() {
+        *failed += 1;
+    }
+}
+
+/// [`tighten_dir`] for a file: the profile's 0600, and the same skips.
+#[cfg(unix)]
+fn tighten_file(path: &Path, failed: &mut usize) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if !meta.is_file() || meta.permissions().mode() & 0o077 == 0 {
+        return;
+    }
+    if fs::set_permissions(path, fs::Permissions::from_mode(FILE_MODE)).is_err() {
+        *failed += 1;
+    }
+}
+
+/// [`tighten_file`] for the entries of `dir` whose name `accept` takes. A directory that cannot be read
+/// is skipped: a profile that is not there costs nothing.
+#[cfg(unix)]
+fn tighten_files_in(dir: &Path, failed: &mut usize, accept: impl Fn(&str) -> bool) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if accept(&entry.file_name().to_string_lossy()) {
+            tighten_file(&entry.path(), failed);
+        }
+    }
 }
 
 /// The data home from the values of `XDG_DATA_HOME` and `HOME`, so the rule is testable without the
@@ -97,7 +193,8 @@ pub(crate) const FILE_MODE: u32 = 0o600;
 
 /// Create `dir` and any parent it needs, with the profile's 0700 on every directory this call creates
 /// (unix; elsewhere the plain `create_dir_all`, since the platform has no mode to set). A directory that
-/// is already there keeps its mode: this is not a migration, and an old profile is left as it is.
+/// is already there keeps its mode here; [`tighten_profile`] is the one pass that changes an older
+/// profile's modes, at startup.
 pub(crate) fn ensure_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -712,5 +809,101 @@ mod tests {
         let store = Store::with_dir(Some(PathBuf::from("/nonexistent-meow-shell/profile")));
         store.record_visit("https://a.example/", "a");
         store.bookmark("https://a.example/", "b");
+    }
+
+    /// 167ec67's after-promotion 2: the 0600/0700 rule only reaches what is written after it landed, and
+    /// history is append-only, so a profile made before it keeps a world-readable history.tsv and 0755
+    /// directories. One pass at startup takes the group and other bits off the names this profile owns —
+    /// and off nothing else in those directories.
+    #[cfg(unix)]
+    #[test]
+    fn a_tighten_pass_privates_what_an_older_profile_owns_and_nothing_else() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = std::env::temp_dir().join(format!("meow-store-tighten-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let data = home.join(".local/share/meowrust");
+        let storage = data.join("storage");
+        let state = home.join(".local/state/meowrust");
+        let crashes = state.join("crashes");
+        for dir in [&data, &storage, &state, &crashes] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for dir in [&data, &storage, &crashes] {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let loose = |path: &Path| {
+            std::fs::write(path, "x").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        };
+        let history = data.join(HISTORY_FILE);
+        let session = data.join("session");
+        let copy = data.join("session.unclean-1");
+        let foreign = data.join("notes.txt");
+        let store = storage.join("https%3A%2F%2Fa.example.json");
+        let other = storage.join("readme.txt");
+        let report = crashes.join("2026-12-12T00-00-00Z.txt");
+        for file in [&history, &session, &copy, &foreign, &store, &other, &report] {
+            loose(file);
+        }
+        // A file already private is left exactly as it is, mtime included: the pass rewrites nothing.
+        let private = data.join(BOOKMARKS_FILE);
+        loose(&private);
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let stamp = std::fs::metadata(&private).unwrap().modified().unwrap();
+
+        let mut failed = 0;
+        tighten_roots(&data, Some(&state), &mut failed);
+
+        assert_eq!(
+            mode(&history),
+            0o600,
+            "the append-only history stayed readable"
+        );
+        assert_eq!(mode(&session), 0o600, "the session");
+        assert_eq!(mode(&copy), 0o600, "a kept session copy");
+        assert_eq!(mode(&store), 0o600, "a localStorage store");
+        assert_eq!(mode(&report), 0o600, "a crash report");
+        assert_eq!(mode(&data), 0o700, "the data directory");
+        assert_eq!(mode(&storage), 0o700, "the storage directory");
+        assert_eq!(mode(&crashes), 0o700, "the crash directory");
+        assert_eq!(mode(&private), 0o600);
+        assert_eq!(
+            std::fs::metadata(&private).unwrap().modified().unwrap(),
+            stamp,
+            "a private file was rewritten"
+        );
+        assert_eq!(mode(&foreign), 0o644, "a file the profile does not own");
+        assert_eq!(mode(&other), 0o644, "a storage file that is not a store");
+        assert_eq!(failed, 0, "a healthy profile reported failures");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A symlink is never chmodded through: the file it points at keeps its mode, and the link itself is
+    /// not a file this pass touches.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_in_the_profile_is_not_chmodded_through() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = std::env::temp_dir().join(format!("meow-store-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let data = home.join(".local/share/meowrust");
+        let storage = data.join("storage");
+        std::fs::create_dir_all(&storage).unwrap();
+        std::fs::set_permissions(&storage, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let outside = home.join("outside.json");
+        std::fs::write(&outside, "x").unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&outside, storage.join("linked.json")).unwrap();
+
+        let mut failed = 0;
+        tighten_roots(&data, None, &mut failed);
+
+        assert_eq!(
+            mode(&outside),
+            0o644,
+            "the pass followed a symlink out of the profile"
+        );
+        assert_eq!(failed, 0, "a symlink counted as a failure");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

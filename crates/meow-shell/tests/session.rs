@@ -687,3 +687,61 @@ fn the_profile_files_and_directories_are_private() {
     });
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// 167ec67's after-promotion 2, through the entry point the shell calls at startup: a profile written
+/// before the 0600/0700 rule is tightened — history is append-only, so nothing else would ever fix it —
+/// and a file in the same directory that the profile does not own is left alone.
+#[cfg(unix)]
+#[test]
+fn starting_up_tightens_a_profile_written_before_the_private_modes() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let root = std::env::temp_dir().join(format!("meow-tighten-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let data = root.join("data");
+    let state = root.join("state");
+    let profile = data.join("meowrust");
+    let storage = profile.join("storage");
+    let crashes = state.join("meowrust/crashes");
+    let mode = |path: &Path| {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    };
+    for dir in [&profile, &storage, &crashes] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let history = profile.join("history.tsv");
+    let store = storage.join("https%3A%2F%2Fa.example.json");
+    let report = crashes.join("2026-12-12T00-00-00Z.txt");
+    let foreign = profile.join("notes.txt");
+    for file in [&history, &store, &report, &foreign] {
+        std::fs::write(file, "x").unwrap();
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    with_environment(
+        &root,
+        Some(data.as_os_str()),
+        Some(state.as_os_str()),
+        Some(root.as_os_str()),
+        meow_shell::store::use_profile_storage,
+    );
+
+    assert_eq!(mode(&history), 0o600, "the history stayed readable");
+    assert_eq!(
+        mode(&store),
+        0o600,
+        "the localStorage store stayed readable"
+    );
+    assert_eq!(mode(&report), 0o600, "the crash report stayed readable");
+    assert_eq!(mode(&profile), 0o700, "the data directory stayed listable");
+    assert_eq!(
+        mode(&storage),
+        0o700,
+        "the storage directory stayed listable"
+    );
+    assert_eq!(mode(&crashes), 0o700, "the crash directory stayed listable");
+    assert_eq!(mode(&foreign), 0o644, "a file the profile does not own");
+    let _ = std::fs::remove_dir_all(&root);
+}
