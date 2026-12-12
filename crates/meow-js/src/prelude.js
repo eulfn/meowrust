@@ -1166,13 +1166,8 @@
     moRecord("childList", el._id, { removedNodes: [a[0]] }));
   moPatch(Element.prototype, "setAttribute", (el, a) =>
     moRecord("attributes", el._id, { attributeName: String(a[0]) }));
-  if (!Element.prototype.removeAttribute) {
-    Element.prototype.removeAttribute = function (name) {
-      // shortcut: no native removes an attribute, so clearing its value is the closest we can do.
-      n.setAttr(this._id, String(name), "");
-      moRecord("attributes", this._id, { attributeName: String(name) });
-    };
-  }
+  moPatch(Element.prototype, "removeAttribute", (el, a) =>
+    moRecord("attributes", el._id, { attributeName: String(a[0]) }));
   const moText = Object.getOwnPropertyDescriptor(Node.prototype, "textContent");
   Object.defineProperty(Node.prototype, "textContent", {
     configurable: true,

@@ -244,10 +244,10 @@
   the same budget still cannot interrupt a native call. | minor | J2 review, js-budgets Developer | mitigated, blitz-dom's parser
 - The observer constructors are present now (pages that constructed one at load used to abort the rest of their script),
   but they are deliberately partial. `MutationObserver` sees only changes made through the prelude's native-backed
-  `appendChild`, `removeChild`, `insertBefore`, `setAttribute`, `textContent` and `innerHTML` methods; parser, layout and
-  direct-native changes are invisible, and `attributeFilter`, `attributeOldValue` and `characterDataOldValue` are
-  ignored. There is no native that removes an attribute, so
-  `removeAttribute` clears its value to `""` instead of removing it. `IntersectionObserver` reads no layout and
+  `appendChild`, `removeChild`, `insertBefore`, `setAttribute`, `removeAttribute`, `textContent` and `innerHTML`
+  methods; parser, layout and direct-native changes are invisible, and `attributeFilter`,
+  `attributeOldValue` and `characterDataOldValue` are ignored. `removeAttribute` calls the `delAttr`
+  native and reports the removal as an `attributes` record. `IntersectionObserver` reads no layout and
   delivers one synthetic visible record per observed element (`isIntersecting: true`, `intersectionRatio: 1`);
   `ResizeObserver` never calls back on its own. Neither tracks real geometry, so a script cannot use them to react to
   an actual resize or scroll into view. | minor | js-observers | open, intentional stubs pinned by
