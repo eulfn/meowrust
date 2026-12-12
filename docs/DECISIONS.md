@@ -680,3 +680,21 @@ Ceiling: the workspace comment in `Cargo.toml` and this entry record why the two
 meow-js rather than reached through ureq/rustls, which do not re-export them.
 
 Review: 20261212T013530Z-staging-30150b4-review.md item 4. Date: 2026-12-12.
+
+## D151: `CustomEvent` and `window.postMessage` (alpha item 8)
+Why: scripts that build their own events or talk to the frame with `postMessage` threw "not defined", so their
+handlers were never installed.
+
+How: both classes live in one block at the end of `prelude.js`, on top of the prelude's `Ev` and `ET`. `CustomEvent`
+inherits `Ev`, keeps every field from its init (`bubbles`, `cancelable`, `detail`) and defaults `detail` to `null`.
+`MessageEvent` adds `data`, `origin` and `source`. `window.postMessage(data, targetOrigin)` reads the page's own
+origin from the existing `locationParts()[8]`, drops the message when `targetOrigin` is neither `*` nor that origin,
+and otherwise queues `new MessageEvent("message", { data, origin, source: window })` through `addTimer(fn, 0, false, [])`,
+so delivery happens on the next tick and reaches `onmessage` and `addEventListener("message", ...)` on the window.
+No native, no new dependency.
+
+Limits: `targetOrigin === "/"` is not special-cased, and there is no cross-frame routing, `MessagePort`s or structured
+clone: `data` goes through as given. The event is not composed and does not bubble. Tests in
+`crates/meow-js/tests/messaging.rs`, written before the implementation: detail and bubbling first, then the
+asynchronous delivery and the foreign-origin drop.
+Date: 2026-12-11.

@@ -1486,4 +1486,34 @@
         hex.slice(16, 20) + "-" + hex.slice(20);
     },
   };
+
+  // Alpha item 8: CustomEvent and window.postMessage.
+  class CustomEvent extends Ev {
+    constructor(type, init = {}) {
+      super(type, init);
+      if (init.detail === undefined) this.detail = null;
+    }
+  }
+  g.CustomEvent = CustomEvent;
+
+  class MessageEvent extends Ev {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.data = init.data === undefined ? null : init.data;
+      this.origin = init.origin === undefined ? "" : init.origin;
+      this.source = init.source === undefined ? null : init.source;
+    }
+  }
+  g.MessageEvent = MessageEvent;
+  g.postMessage = (data, targetOrigin = "/") => {
+    const origin = locationParts()[8];
+    if (targetOrigin !== "*" && targetOrigin !== origin) return;
+    const ev = new MessageEvent("message", {
+      data,
+      origin,
+      source: g,
+      cancelable: false,
+    });
+    addTimer(() => g.dispatchEvent(ev), 0, false, []);
+  };
 })

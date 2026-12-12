@@ -130,8 +130,10 @@
   `matches`/`closest`, `customElements` and stable node handles covered by `crates/meow-js/tests/dom_members.rs`,
   `crates/meow-js/tests/custom_elements.rs` and `crates/meow-js/tests/node_handles.rs`. Still absent:
   `removeAttribute`/`dataset`/`getComputedStyle` and `select`.
-  Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`;
-  no capture phase (`capture` is treated as bubble), no `mousemove`/`mouseover`/`scroll`/`resize`/`wheel`, no touch,
+  Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`,
+  `message`; `CustomEvent` carries `detail`, and `window.postMessage(data, targetOrigin)` delivers a `MessageEvent`
+  (`data`, the page's own `origin`, the window as `source`) on a zero-delay timer, dropping a foreign `targetOrigin`
+  silently. There is no capture phase (`capture` is treated as bubble), no `mousemove`/`mouseover`/`scroll`/`resize`/`wheel`, no touch,
   `change` only for text fields (on blur), `submit` is synthesized from a click on a submit button or Enter in a text
   field (nearest `<form>` ancestor; the `form=` attribute and implicit-submission blocking are ignored). Timers: a
   repeating timer is clamped to >= 4 ms and runs once per tick; a tick runs at most 100 callbacks; `requestAnimationFrame`
