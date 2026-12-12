@@ -250,3 +250,40 @@ fn a_cookie_bigger_than_the_whole_budget_is_dropped_alone() {
         "the small cookies were dropped with the oversized one"
     );
 }
+
+/// 2b1e974 review 1: the cap only counted the jar of a top-level request. A first-party sub-resource and
+/// a page's own `fetch()` use the same long-lived jar, so a page that fetches itself in a loop grew it
+/// without bound — 32 KiB per answer, exactly as before the cap existed.
+#[test]
+fn a_pages_own_fetches_cannot_grow_the_jar_past_the_cap() {
+    use std::sync::atomic::AtomicUsize;
+    let served = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&served);
+    let (base, seen) = serve_on("127.0.0.5", move |path| match path {
+        p if p.starts_with("/cap/sub/") => {
+            let k = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ok(&(k * 100..k * 100 + 100)
+                .map(|n| format!("Set-Cookie: capsite{n}=v{n}; Path=/\r\n"))
+                .collect::<String>())
+        }
+        _ => ok(""),
+    });
+    let page = format!("{base}/page.html");
+    for _ in 0..10 {
+        meow_net::fetch_for(&page, &format!("{base}/cap/sub/new")).unwrap();
+    }
+    meow_net::fetch_for(&page, &format!("{base}/cap/sub/me")).unwrap();
+    let mine: Vec<String> = cookies_sent(&seen, "/cap/sub/me")
+        .into_iter()
+        .filter(|c| c.starts_with("capsite"))
+        .collect();
+    assert!(
+        mine.len() <= 180,
+        "a page's own fetches grew the jar to {} cookies",
+        mine.len()
+    );
+    assert!(
+        mine.iter().any(|c| c == "capsite999=v999"),
+        "the newest cookie was dropped"
+    );
+}

@@ -1103,9 +1103,14 @@ fn cap_cookies(
         }
         None => &mut fresh,
     };
-    let Some(site) = host_of(url) else {
+    // One site, not one host (2b1e974 review 2): `a.evil.test` and `b.evil.test` can both set cookies
+    // for `evil.test`, so counting them apart let a page with wildcard DNS grow the one jar for its site
+    // by 180 cookies per subdomain. `site_of` is the registrable domain — an IP or a single-label host is
+    // its own site — so every host under it shares the cap.
+    let site = site::site_of(url);
+    if site.is_empty() {
         return;
-    };
+    }
     for value in headers
         .get_all(ureq::http::header::SET_COOKIE)
         .iter()
@@ -1254,36 +1259,49 @@ fn send_once(
     let mut shape = shape;
     let mut redirects = 0usize;
     let resp = loop {
-        // The agent for this hop: a top-level request keeps the one it was given (the shared jar), a
-        // document-scoped one re-picks against that document for the hop's own site, and an isolated
-        // one is a fresh, cookie-less agent every time (D73).
-        let hop = match route.jar {
+        // The agent for this hop — a top-level request keeps the one it was given (the shared jar), a
+        // document-scoped one re-picks against that document for the hop's own site, and an isolated one
+        // is a fresh, cookie-less agent every time (D73) — and, with it, the acceptance order that jar
+        // keeps. The order belongs to the *agent*, not to the route (2b1e974 review 1): a first-party
+        // sub-resource and a page's own `fetch()` reach the same long-lived jar as a top-level load, so
+        // keying the order by route left every cookie they set uncounted and a page that fetched itself
+        // in a loop grew the jar without bound. Only an agent whose jar outlives the request has an
+        // order; a fresh agent's jar dies with this response, so its own header order is the whole story.
+        let (hop, order) = match route.jar {
             // D81: the user accepted this host's certificate, so the one agent that does not verify
             // certificates serves it — and every other host keeps the agent it was given.
-            Jar::TopLevel if accepted_host(&current) => accepted_agent().clone(),
-            Jar::TopLevel => agent.clone(),
+            Jar::TopLevel if accepted_host(&current) => {
+                (accepted_agent().clone(), Some(&ACCEPTED_COOKIE_ORDER))
+            }
+            Jar::TopLevel => (agent.clone(), Some(&SHARED_COOKIE_ORDER)),
             Jar::ForDocument(doc) => {
                 if let Some(why) = mixed_content_refusal(Some(doc), &current) {
                     return Err(refused(&current, why));
                 }
-                agent_for(Some(doc), &current).0
+                let (hop, first_party) = agent_for(Some(doc), &current);
+                let order = first_party.then(|| {
+                    if accepted_host(&current) {
+                        &ACCEPTED_COOKIE_ORDER
+                    } else {
+                        &SHARED_COOKIE_ORDER
+                    }
+                });
+                (hop, order)
             }
             // A fresh, cookie-less agent for this hop; still unverified for an accepted host, since
             // that is the host the user granted, not the jar.
-            Jar::Isolated => build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT, !accepted_host(&current)),
+            Jar::Isolated => (
+                build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT, !accepted_host(&current)),
+                None,
+            ),
         };
         let resp = request(&hop, &current, &shape, accept, validators.as_ref())
             .map_err(|err| transport_error(&current, err))?;
         // ureq stored this hop's Set-Cookie in its jar inside `call()`; drop a public-suffix one now,
         // before this hop's redirect — or the next request — can send it (S3/B1), and keep the jar
         // inside its caps (S4). The two agents whose jars outlive a request remember their own
-        // acceptance order; a fresh agent's jar dies with this response.
+        // acceptance order, which this hop's choice above already picked.
         drop_public_suffix_cookies(&hop, resp.headers(), &current);
-        let order = match route.jar {
-            Jar::TopLevel if accepted_host(&current) => Some(&ACCEPTED_COOKIE_ORDER),
-            Jar::TopLevel => Some(&SHARED_COOKIE_ORDER),
-            _ => None,
-        };
         cap_cookies(&hop, resp.headers(), &current, order);
         let Some(location) = redirect_target(&resp) else {
             break resp;

@@ -407,3 +407,28 @@ fn a_store_file_and_the_directories_it_makes_are_private() {
         shown.2
     );
 }
+
+/// 2b1e974 review 5: `create + truncate` keeps a `.tmp` file's existing mode, and the rename passes it on,
+/// so a temp an older build or a crash left 0644 gave the store 0644 as well. The private rule has to
+/// reach the temp file itself, not only the one it creates.
+#[cfg(unix)]
+#[test]
+fn a_stale_temp_file_does_not_keep_its_old_mode() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = storage("stale-tmp");
+    let tmp = dir.join("https%3A%2F%2Fstale.example.json.tmp");
+    std::fs::write(&tmp, "leftover").unwrap();
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let (_, errs) = run(
+        "https://stale.example/",
+        "<script>localStorage.setItem('k','v');</script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let mode = std::fs::metadata(dir.join("https%3A%2F%2Fstale.example.json"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(mode, 0o600, "the store kept the stale temp's mode");
+}
