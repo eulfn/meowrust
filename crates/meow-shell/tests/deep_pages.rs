@@ -145,3 +145,48 @@ fn text_in_elements_that_are_never_laid_out_is_not_counted() {
         .unwrap_or_default();
     assert_eq!(shown, "visible", "the small visible text is still there");
 }
+
+/// efc3ebc review 1: the cap skips script/style/template/noscript text because layout never lays it
+/// out — but blitz's UA `display: none` for them is not `!important`, so an author rule
+/// (`script{display:block}`) could force a big inert body to lay out while the cap skipped it. A 30 MiB
+/// `<script type=text/plain>` (under the body cap, no JS) would then freeze the window for minutes. The
+/// shell's own UA sheet `!important`s them, so the exemption is true whatever the page asks.
+#[test]
+fn an_author_rule_cannot_lay_out_text_the_cap_skips() {
+    let payload = "x".repeat((2 << 20) + 1);
+    let html = format!(
+        "<!doctype html><title>t</title><body><p id=p>visible</p>\
+         <style>script,style,template,noscript{{display:block}}</style>\
+         <script type=\"text/plain\">{payload}</script>\
+         <template>t</template><noscript>n</noscript></body>"
+    );
+    let mut page = meow_shell::build_page(&html, "http://127.0.0.1/inert", None);
+    let mut viewport = page.viewport().clone();
+    viewport.window_size = (800, 600);
+    page.set_viewport(viewport);
+    page.resolve_at_time_origin();
+    let title = page
+        .find_title_node()
+        .map(|node| node.text_content())
+        .unwrap_or_default();
+    assert_eq!(
+        title, "t",
+        "the page is not refused: its visible text is small"
+    );
+    for selector in ["script", "style", "template", "noscript"] {
+        let id = page
+            .query_selector(selector)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| panic!("{selector} is in the page"));
+        let shown = page
+            .get_node(id)
+            .and_then(|node| node.display_style())
+            .map(|display| !display.is_none());
+        assert_eq!(
+            shown,
+            Some(false),
+            "{selector} is display:none whatever the page's CSS says"
+        );
+    }
+}
