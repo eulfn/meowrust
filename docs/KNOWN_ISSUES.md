@@ -259,12 +259,15 @@
   `set_inner_html` itself is superlinear in the elements it creates and a native call cannot be interrupted
   (QuickJS's handler only fires between JS instructions): `<b></b>` repeated 1k/2k/4k/8k/16k times took
   0.16/0.31/1.0/4.1/12.7 s in a debug build, so a 1 MiB input (~150 000 minimal elements) admits minutes of work in
-  one call that the 2 s budget cannot cut. This also makes the node half of D32's DOM budget untestable end to end
-  (creating 200 000 nodes needs either >2 s of JS-to-native calls or an `innerHTML` that parses for minutes), so it
-  is unit-tested instead. A real bound needs a faster or parse-time-bounded parser in blitz-dom, or a refuse-by-estimate
-  check before parsing oversized markup. **Since D66:** one `innerHTML` input is capped at 16 KiB (about 2 300
-  minimal elements, 1-2 s in a debug build), so the minutes-long case is closed; `setText`/`setAttr` keep the 1 MiB cap and
-  the same budget still cannot interrupt a native call. | minor | J2 review, js-budgets Developer | mitigated, blitz-dom's parser
+  one call that the 2 s budget cannot cut. A real bound needs a faster or parse-time-bounded parser in blitz-dom, or a
+  refuse-by-estimate check before parsing oversized markup. **Since D66:** one `innerHTML` input is capped at 16 KiB
+  (about 2 300 minimal elements, 1-2 s in a debug build), so the minutes-long case is closed for minimal markup;
+  active-formatting reconstruction still turns that 16 KiB into several hundred thousand elements — about 600 000 at
+  the size that motivated D200 — and one such call is seconds past the 2 s budget. **Since D200:** a spent node
+  budget refuses `innerHTML` before the parse and a call that goes over removes its own nodes, so the repeated-parse
+  case is closed, but one reconstruction call itself still cannot be interrupted. `setText`/`setAttr` keep the 1 MiB
+  cap and the same budget still cannot interrupt a native call. | minor | J2 review, js-budgets Developer | mitigated,
+  blitz-dom's parser
 - The observer constructors are present now (pages that constructed one at load used to abort the rest of their script),
   but they are deliberately partial. `MutationObserver` sees only changes made through the prelude's native-backed
   `appendChild`, `removeChild`, `insertBefore`, `setAttribute`, `removeAttribute`, `textContent` and `innerHTML`
