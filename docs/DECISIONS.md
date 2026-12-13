@@ -1718,3 +1718,26 @@ Verify: `crates/meow-shell/tests/tab_focus.rs::space_toggles_a_focused_checkbox`
 `input;` with no `change`). `activate.rs`'s `enter_on_a_checkbox_does_nothing`, which pinned the old
 rule, is now `enter_toggles_a_focused_checkbox` asserting the new one. Space-on-a-link and
 Enter-on-submit stay green. Date: 2026-12-13. Review: the D61 KNOWN_ISSUES gap.
+
+## D194: one rule decides what a top-level response becomes
+
+Why: the 4xx rule ("show the body only if it is a page, with HTTP nnn in the title") was written in
+three places, and the copies had already drifted: the session restore never called `status_title`, so a
+restored 404 tab lost the status in its title, and `fetch_page` never called `download::should_download`,
+so a `Content-Disposition: attachment` response was rendered as a page in that site's origin at startup
+or on restore while the same URL in a tab was refused or saved (S11; N1 of the 20261212T142747Z structure
+review).
+
+How: `TopLevel` and `top_level_view(url, loaded, status)` in nav.rs are that one rule: a 4xx/5xx page
+that is not an attachment is `Page` with `status_title`, any other 4xx/5xx body is `StatusPage` (the
+built-in error page, never the server's bytes), an attachment is `Attachment` and every other non-page
+is `NotAPage`. `load_http` matches on it and returns the Refresh work's `LoadedHttp` (the response's
+`refresh` kept; `None` for the generated download pages), and `fetch_page` uses it for
+`Fetched.html`/`page`. main.rs's two 4xx branches are gone. A startup target or restored tab that
+answers 4xx with a non-page body now lands on the built-in status error page instead of failing the
+startup, and a restored 4xx page keeps its status title.
+
+Verify: `crates/meow-shell/tests/top_level.rs` (an attachment is an `Err`, a 4xx HTML body comes back
+titled `HTTP 404`), the unchanged `session.rs` and `http_error_body.rs` cases, and the gate. Rebased on
+940871c, where the Refresh work added `Page`/`LoadedHttp.refresh`: the merged rule keeps that field.
+Date: 2026-12-14.

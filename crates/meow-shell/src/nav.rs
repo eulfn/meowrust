@@ -75,14 +75,58 @@ fn clean_error(error: LoadError) -> LoadError {
     }
 }
 
-/// GET the top-level URL through meow-net and return what the page shows: the final URL and the HTML
-/// — the body for a page, the page this browser generates for an image or a text file, or, when the
-/// response is meant to be downloaded, a small status page naming the file it was saved as. meow-net
-/// reports the final URL after redirects, so the document base, history and title bar name the real
-/// page. `downloaded` says the response was saved rather than rendered; `script_policy` is the
-/// response's `Content-Security-Policy`, when it carried one (S13), which the document's scripts are
-/// held to; `refresh` is its `Refresh` header, parsed (B2), which the window queues like a meta
-/// refresh.
+/// What a top-level response becomes (N1): the one rule the window's own navigation ([`load_http`]) and
+/// the fetch a startup target or restored tab goes through ([`fetch_page`]) must share. Written once so
+/// the copies stop disagreeing: a restored 4xx tab keeps its status in the title, and an attachment is
+/// never rendered as a page in that site's origin (S11).
+enum TopLevel {
+    /// Shown as the document: the response body, or the page drawn for an image or text file. A
+    /// 4xx/5xx page carries its status in the title (F011/3).
+    Page(String),
+    /// A 4xx/5xx body that is not a page (or is an attachment): the built-in error page naming the
+    /// status, never the body. The window's own navigation reports it as `LoadError::Status`, which
+    /// renders this same page as a failed document.
+    StatusPage(String),
+    /// A 2xx body that is not a page: an image or a text document, which [`page_html`] draws.
+    NotAPage,
+    /// An attachment: only the user's own navigation may save it (S11), and nothing renders it.
+    Attachment,
+}
+
+/// The rule: a 4xx/5xx body is shown only when it is a page and not an attachment, with the status
+/// added to its title; an attachment is a download; anything else that is not a page is drawn by
+/// [`page_html`].
+fn top_level_view(url: &Url, loaded: &meow_net::Loaded, status: u16) -> TopLevel {
+    let page = view::kind(url, loaded.content_type.as_deref()) == Kind::Page;
+    let attachment = download::should_download(loaded);
+    if (400..=599).contains(&status) {
+        if page && !attachment {
+            return TopLevel::Page(status_title(&page_html(url, loaded), status));
+        }
+        let error = LoadError::Status {
+            url: url.to_string(),
+            code: status,
+        };
+        return TopLevel::StatusPage(meow_nav::error_page_html(&error));
+    }
+    if attachment {
+        return TopLevel::Attachment;
+    }
+    if page {
+        TopLevel::Page(page_html(url, loaded))
+    } else {
+        TopLevel::NotAPage
+    }
+}
+
+/// GET the top-level URL through meow-net and return what the page shows ([`LoadedHttp`]): the final
+/// URL and the HTML — the body for a page, the page this browser generates for an image or a text
+/// file, or, when the response is meant to be downloaded, a small status page naming the file it was
+/// saved as; [`top_level_view`] is the one rule for that choice (N1). meow-net reports the final URL
+/// after redirects, so the document base, history and title bar name the real page. `downloaded` says
+/// the response was saved rather than rendered; `script_policy` is the response's
+/// `Content-Security-Policy`, when it carried one (S13), which the document's scripts are held to;
+/// `refresh` is its `Refresh` header, parsed (B2), which the window queues like a meta refresh.
 struct LoadedHttp {
     final_url: String,
     html: String,
@@ -90,7 +134,6 @@ struct LoadedHttp {
     script_policy: Option<meow_net::ScriptPolicy>,
     refresh: Option<meow_nav::Refresh>,
 }
-
 fn load_http(
     url: &Url,
     downloads: Option<&Path>,
@@ -112,80 +155,73 @@ fn load_http(
         .refresh
         .as_deref()
         .and_then(|header| meow_nav::parse_refresh(header, &final_parsed));
-    // F011/3: a 4xx/5xx server answered with something, so show its HTML body as the page and
-    // keep the status in the title. A transport failure already returned above; a body that is
-    // not a page (or is an attachment) keeps today's error instead.
-    if (400..=599).contains(&response.status) {
-        if view::kind(&final_parsed, loaded.content_type.as_deref()) == Kind::Page
-            && !download::should_download(loaded)
-        {
-            let html = status_title(&page_html(&final_parsed, loaded), response.status);
-            return Ok(LoadedHttp {
-                final_url,
-                html,
-                downloaded: false,
-                script_policy: policy,
-                refresh,
-            });
-        }
-        return Err(LoadError::Status {
+    match top_level_view(&final_parsed, loaded, response.status) {
+        TopLevel::Page(html) => Ok(LoadedHttp {
+            final_url,
+            html,
+            downloaded: false,
+            script_policy: policy,
+            refresh,
+        }),
+        // An image or a text file: `page_html` draws it on a page of this browser's own.
+        TopLevel::NotAPage => Ok(LoadedHttp {
+            final_url: final_url.clone(),
+            html: page_html(&final_parsed, loaded),
+            downloaded: false,
+            script_policy: policy,
+            refresh,
+        }),
+        TopLevel::StatusPage(_) => Err(LoadError::Status {
             url: clean_final_url(url.as_str()),
             code: response.status,
-        });
-    }
-    if download::should_download(loaded) {
-        let name = download::file_name(loaded.content_disposition.as_deref(), &final_parsed);
-        // S11: a navigation the user did not start does not write a file. The page names what the
-        // response is and offers the link, and a click on that link is the user's own navigation.
-        // It is not a history entry either (B2): recorded under the attachment's URL, Back,
-        // Forward and Reload would fetch the attachment again with `Download::Allow` and save it.
-        if download == Download::Refuse {
-            return Ok(LoadedHttp {
-                final_url: final_url.clone(),
-                html: script_download_page(&final_url, &name),
+        }),
+        TopLevel::Attachment => {
+            let name = download::file_name(loaded.content_disposition.as_deref(), &final_parsed);
+            // S11: a navigation the user did not start does not write a file. The page names what the
+            // response is and offers the link, and a click on that link is the user's own navigation.
+            // It is not a history entry either (B2): recorded under the attachment's URL, Back,
+            // Forward and Reload would fetch the attachment again with `Download::Allow` and save it.
+            if download == Download::Refuse {
+                return Ok(LoadedHttp {
+                    final_url: final_url.clone(),
+                    html: script_download_page(&final_url, &name),
+                    downloaded: true,
+                    script_policy: policy,
+                    refresh: None,
+                });
+            }
+            // S1: with no downloads directory (no `HOME`, or one that is not absolute) there is nowhere the
+            // user chose to put this file, and the working directory is not a substitute. A named error page
+            // says so; nothing is written anywhere.
+            let Some(dir) = downloads else {
+                return Err(LoadError::Download {
+                    path: "~/Downloads".to_owned(),
+                    detail: "HOME is not set or is not an absolute path, so there is no directory to save into"
+                        .to_owned(),
+                });
+            };
+            // FR5: a download the user stopped with Esc is not written. The result is dropped either way; this
+            // is what keeps the file out of `~/Downloads`.
+            if stop.load(Ordering::Relaxed) {
+                return Err(LoadError::Download {
+                    path: dir.to_string_lossy().into_owned(),
+                    detail: "stopped before it was saved".to_owned(),
+                });
+            }
+            let path =
+                download::save(dir, &name, &loaded.bytes).map_err(|err| LoadError::Download {
+                    path: dir.to_string_lossy().into_owned(),
+                    detail: err.to_string(),
+                })?;
+            Ok(LoadedHttp {
+                final_url,
+                html: downloaded_html(&path),
                 downloaded: true,
                 script_policy: policy,
                 refresh: None,
-            });
+            })
         }
-        // S1: with no downloads directory (no `HOME`, or one that is not absolute) there is nowhere the
-        // user chose to put this file, and the working directory is not a substitute. A named error page
-        // says so; nothing is written anywhere.
-        let Some(dir) = downloads else {
-            return Err(LoadError::Download {
-                path: "~/Downloads".to_owned(),
-                detail: "HOME is not set or is not an absolute path, so there is no directory to save into"
-                    .to_owned(),
-            });
-        };
-        // FR5: a download the user stopped with Esc is not written. The result is dropped either way; this
-        // is what keeps the file out of `~/Downloads`.
-        if stop.load(Ordering::Relaxed) {
-            return Err(LoadError::Download {
-                path: dir.to_string_lossy().into_owned(),
-                detail: "stopped before it was saved".to_owned(),
-            });
-        }
-        let path =
-            download::save(dir, &name, &loaded.bytes).map_err(|err| LoadError::Download {
-                path: dir.to_string_lossy().into_owned(),
-                detail: err.to_string(),
-            })?;
-        return Ok(LoadedHttp {
-            final_url,
-            html: downloaded_html(&path),
-            downloaded: true,
-            script_policy: policy,
-            refresh: None,
-        });
     }
-    Ok(LoadedHttp {
-        final_url: final_url.clone(),
-        html: page_html(&final_parsed, loaded),
-        downloaded: false,
-        script_policy: policy,
-        refresh,
-    })
 }
 
 /// Whether a top-level response that is not a page may be saved (S11). Only the user's own
@@ -216,6 +252,8 @@ fn page_html(url: &Url, loaded: &meow_net::Loaded) -> String {
 pub struct Fetched {
     pub status: u16,
     pub html: String,
+    /// Whether the html is the body as a page. A 4xx/5xx body that is not a page is shown as the
+    /// built-in status error instead, and says `false`.
     pub page: bool,
     /// The URL the body came from after redirects (the target itself for a file). The page's base URL and
     /// origin are this, never the address that was asked for (F3).
@@ -238,15 +276,38 @@ pub fn fetch_page(target: &str) -> Result<Fetched, String> {
     let loaded = &response.loaded;
     let final_url = clean_final_url(&response.final_url);
     let url = view_url(&clean_final_url(target), &final_url);
-    let html = match &url {
-        Some(url) => page_html(url, loaded),
+    let (html, page) = match &url {
+        Some(url) => match top_level_view(url, loaded, response.status) {
+            TopLevel::Page(html) => {
+                if (400..=599).contains(&response.status) {
+                    // F011/3: the startup run and a restored tab are the paths with no window yet to
+                    // say it, so the status stays visible on stderr as well as in the title.
+                    eprintln!(
+                        "meow-shell: HTTP status {} for {target}, showing the response body",
+                        response.status
+                    );
+                }
+                (html, true)
+            }
+            TopLevel::NotAPage => (page_html(url, loaded), false),
+            // Not the body: the status error page, so a 4xx tab lands on a page naming the status
+            // rather than on the server's bytes (F011/3).
+            TopLevel::StatusPage(html) => (html, false),
+            // No `Download::Allow` caller: startup and restore have nowhere to save it, and the tab
+            // that does is the one that will (S11).
+            TopLevel::Attachment => {
+                return Err(format!(
+                    "{final_url} is a download; open it in a tab to save it"
+                ));
+            }
+        },
         // No URL, so no name and no `Content-Type`: there is nothing that says the body is text or an
         // image, and a body with nothing to say otherwise is a page (`view::kind`'s own default).
-        None => meow_net::decode(&loaded.bytes, loaded.charset.as_deref()).0,
+        None => (
+            meow_net::decode(&loaded.bytes, loaded.charset.as_deref()).0,
+            true,
+        ),
     };
-    let page = url
-        .as_ref()
-        .is_none_or(|url| view::kind(url, loaded.content_type.as_deref()) == Kind::Page);
     let refresh = Url::parse(&final_url).ok().and_then(|base| {
         loaded
             .refresh
