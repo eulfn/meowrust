@@ -293,11 +293,20 @@
   that cookie's key: a host-only cookie filed under a request URL's default path that no other cookie
   names is not in the snapshot. A `Domain=` cookie that replaces a host-only one of the same name over the
   site's own host also leaves the host-only one in place, because `cookie_store` cannot hold both. ureq's
-  own store drops `HttpOnly` and `SameSite` when it files a response cookie; only `Secure` is re-filed,
-  since nothing enforces the other two. | minor | hermes/audit-cookie-overwrite (D159) | open, one line
+  own store drops `HttpOnly` and `SameSite` when it files a response cookie; `Secure` and `SameSite` are
+  re-filed (D159, D167) so the Secure rule and the cross-site Strict withholding have the flag to read, and
+  `HttpOnly` is not, since nothing reads it. | minor | hermes/audit-cookie-overwrite (D159) | open, one line
   until `cookie_store` keys on the host-only flag
 - No certificate revocation is checked: rustls-webpki verifies the chain against the bundled roots and stops
   there, so no OCSP or CRL is consulted for a server or its chain, and a certificate revoked after it was
   issued keeps being accepted until the root list moves (D166). Local CAs are refused for the same reason —
   the certificate interstitial (D81) is the only way past a failure. | minor | audit-root-store | open,
   recorded in D166; `rustls-platform-verifier` and any revocation check are separate decisions
+- The cross-site `SameSite=Strict` withholding (D167) can only name a cookie the pre-request snapshot
+  sees, so a Strict host-only cookie filed under a directory no other cookie names is not withheld (the
+  D159 limit). The jar lock cannot be held across `call()`, so the hop removes the Strict cookies, sends,
+  and puts them back; a same-site request that overlaps that window on another thread could miss the Strict
+  cookie. `SameSite=Lax` and `SameSite=None` are sent on every top-level navigation, as a browser sends
+  `Lax` for a top-level GET. A move (Back/Forward) lands with no initiator, so a reload of that entry
+  sends the Strict cookies even when the entry was first reached cross-site. | minor |
+  hermes/audit-samesite-strict (D167) | open, one line until the jar scopes cookies to a request

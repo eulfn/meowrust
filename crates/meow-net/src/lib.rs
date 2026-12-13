@@ -390,14 +390,24 @@ enum Jar<'a> {
 struct Route<'a> {
     jar: Jar<'a>,
     same_origin: bool,
+    /// The page that started the navigation, if one did. A hop cross-site to it withholds that hop's
+    /// `SameSite=Strict` cookies (S-samesite); `None` for a typed URL, a bookmark or a history move.
+    initiator: Option<&'a str>,
 }
 
 impl<'a> Route<'a> {
     /// A top-level request: the shared jar, and redirects may go anywhere.
     fn top() -> Route<'static> {
+        Route::top_from(None)
+    }
+
+    /// A top-level navigation another page started: the shared jar, and a hop cross-site to the
+    /// initiator withholds the hop site's `SameSite=Strict` cookies.
+    fn top_from(initiator: Option<&'a str>) -> Route<'a> {
         Route {
             jar: Jar::TopLevel,
             same_origin: false,
+            initiator,
         }
     }
 
@@ -406,6 +416,7 @@ impl<'a> Route<'a> {
         Route {
             jar: Jar::ForDocument(doc),
             same_origin: false,
+            initiator: None,
         }
     }
 
@@ -414,6 +425,7 @@ impl<'a> Route<'a> {
         Route {
             jar: Jar::ForDocument(doc),
             same_origin: true,
+            initiator: None,
         }
     }
 
@@ -422,6 +434,7 @@ impl<'a> Route<'a> {
         Route {
             jar: Jar::Isolated,
             same_origin: false,
+            initiator: None,
         }
     }
 }
@@ -809,6 +822,17 @@ pub struct DocumentResponse {
 /// has no status and is reported as 200, like [`load`]. First-party, like [`load`]: the shared
 /// agent's cookie jar and HTTP cache both apply (D30, D40).
 pub fn load_document(target: &str) -> Result<DocumentResponse, NetError> {
+    load_document_from(None, target)
+}
+
+/// [`load_document`], told which page started the navigation. A navigation another site started (a
+/// link, `location=`, a GET form or a redirect chain) must not carry this site's `SameSite=Strict`
+/// cookies (RFC 6265bis 5.2); a typed URL, a bookmark or a history move has no initiator and the
+/// site's own page names itself, so both send every cookie.
+pub fn load_document_from(
+    initiator: Option<&str>,
+    target: &str,
+) -> Result<DocumentResponse, NetError> {
     if is_url(target) {
         send(
             agent(),
@@ -817,7 +841,7 @@ pub fn load_document(target: &str) -> Result<DocumentResponse, NetError> {
             Shape::get(),
             Some(true),
             Accept::Document.value(),
-            Route::top(),
+            Route::top_from(initiator),
         )
         .map(|raw| DocumentResponse {
             loaded: raw.body,
@@ -1567,6 +1591,64 @@ fn restore_uri(domain: &str, path: &str) -> Option<ureq::http::Uri> {
     format!("http://{domain}{path}").parse().ok()
 }
 
+/// Remove this hop's `SameSite=Strict` cookies before a cross-site navigation sends it — the one cookie
+/// rule `cookie_store` 0.22.1 does not apply itself (S-samesite) — and hand them back so the hop that
+/// follows can put them back. `snapshot` is the pre-request jar ([`hop_cookie_snapshot`]), whose text
+/// still names each cookie's setting because [`keep_cookie_attributes`] filed it again.
+fn withhold_strict_cookies(
+    agent: &ureq::Agent,
+    snapshot: &[((String, String, String), String)],
+) -> Vec<((String, String, String), String)> {
+    let mut jar = agent.cookie_jar_lock();
+    let mut withheld = Vec::new();
+    for (key, raw) in snapshot {
+        let strict = cookie::Cookie::parse(raw.as_str())
+            .is_ok_and(|cookie| cookie.same_site() == Some(cookie::SameSite::Strict));
+        if strict && jar.get(&key.1, &key.2, &key.0).is_some() {
+            jar.remove(&key.1, &key.2, &key.0);
+            withheld.push((key.clone(), raw.clone()));
+        }
+    }
+    withheld
+}
+
+/// Put the withheld cookies back once this hop's response has been filed, except a key the response
+/// itself set (`named`): the newer value from this response stands, and the ordinary prefix, suffix and
+/// cap rules have already had their say on it. The error path calls this with no names, so a hop that
+/// never answered still puts every withheld cookie back.
+fn restore_withheld_cookies(
+    agent: &ureq::Agent,
+    withheld: &[((String, String, String), String)],
+    named: &[(String, String, String)],
+) {
+    if withheld.is_empty() {
+        return;
+    }
+    let mut jar = agent.cookie_jar_lock();
+    for (key, raw) in withheld {
+        if named.contains(key) {
+            continue;
+        }
+        let Some(target) = restore_uri(&key.1, &key.2) else {
+            continue;
+        };
+        if let Ok(cookie) = ureq::Cookie::parse(raw.clone(), &target) {
+            let _ = jar.insert(cookie, &target);
+        }
+    }
+}
+
+/// The `(name, domain, path)` keys this response's `Set-Cookie` headers file, read the way [`cap_key`]
+/// keys the header that [`restore_withheld_cookies`] must not put back over.
+fn set_cookie_keys(headers: &ureq::http::HeaderMap, url: &str) -> Vec<(String, String, String)> {
+    headers
+        .get_all(ureq::http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .filter_map(|value| cap_key(value, url))
+        .collect()
+}
+
 /// Put back the cookie a `Set-Cookie` replaced when it must not have. A value the prefix or public-suffix
 /// rule refuses is ignored, not an instruction to delete the cookie it replaced; a response over http
 /// leaves a `Secure` cookie alone ("leave secure cookies alone", 6265bis 5.4); and a `Domain=` cookie
@@ -1630,14 +1712,15 @@ fn restore_clobbered_cookies(
     }
 }
 
-/// File this response's `Secure` cookies again. ureq hands a response's cookies to `cookie_store` through
-/// its `From<Cookie> for RawCookie`, which keeps only the name, value, domain, path and expiry: the
-/// `Secure` flag is dropped on the way into the jar, so the jar sends a `Secure` cookie over http and a
-/// non-https response replaces it with no rule to stop it (S-c). The jar's own `Cookie::parse` — the path
-/// [`restore_clobbered_cookies`] files with — keeps the flag, so a kept `Secure` value is filed through it
-/// here: the next hop's snapshot can then see the flag, and "leave secure cookies alone" has something to
-/// protect. A value the prefix or public-suffix rule refused is not filed again, which would undo the drop.
-fn keep_secure_cookies(agent: &ureq::Agent, headers: &ureq::http::HeaderMap, url: &str) {
+/// File this response's `Secure` and `SameSite` cookies again. ureq hands a response's cookies to
+/// `cookie_store` through its `From<Cookie> for RawCookie`, which keeps only the name, value, domain,
+/// path and expiry: `Secure` and `SameSite` are dropped on the way into the jar, so the jar sends a
+/// `Secure` cookie over http (S-c) and cannot tell a `SameSite=Strict` cookie from any other for the
+/// cross-site withholding in `send_once` (S-samesite). The jar's own `Cookie::parse` — the path
+/// [`restore_clobbered_cookies`] files with — keeps both, so a kept value is filed through it here: the
+/// next hop's snapshot can then see the flag and the setting, and both rules have something to act on.
+/// A value the prefix or public-suffix rule refused is not filed again, which would undo the drop.
+fn keep_cookie_attributes(agent: &ureq::Agent, headers: &ureq::http::HeaderMap, url: &str) {
     let Ok(uri) = ureq::http::Uri::try_from(url) else {
         return;
     };
@@ -1647,7 +1730,10 @@ fn keep_secure_cookies(agent: &ureq::Agent, headers: &ureq::http::HeaderMap, url
         .iter()
         .filter_map(|value| value.to_str().ok())
     {
-        if cookie::Cookie::parse(value).map(|cookie| cookie.secure()) != Ok(Some(true)) {
+        let Ok(parsed) = cookie::Cookie::parse(value) else {
+            continue;
+        };
+        if parsed.secure() != Some(true) && parsed.same_site().is_none() {
             continue;
         }
         let refused_suffix =
@@ -1952,8 +2038,23 @@ fn send_once(
         // Secure one, or a `Domain=` cookie replacing a host-only one must leave the old value alone,
         // and by this point the jar still holds it.
         let saved = hop_cookie_snapshot(&hop, &current);
-        let resp = request(&hop, &current, &shape, accept, validators.as_ref())
-            .map_err(|err| transport_error(&current, err))?;
+        // S-samesite: a navigation another site started does not carry this site's `SameSite=Strict`
+        // cookies (RFC 6265bis 5.2), the one cookie rule the jar does not apply itself. They leave the
+        // jar for this hop only, and go back once the response has been filed below.
+        let cross_site = route
+            .initiator
+            .is_some_and(|initiator| !site::same_site(Some(initiator), &current));
+        let withheld = if cross_site {
+            withhold_strict_cookies(&hop, &saved)
+        } else {
+            Vec::new()
+        };
+        let resp = request(&hop, &current, &shape, accept, validators.as_ref()).map_err(|err| {
+            // A hop that never got an answer must still give the withheld cookies back.
+            restore_withheld_cookies(&hop, &withheld, &[]);
+            transport_error(&current, err)
+        })?;
+        restore_withheld_cookies(&hop, &withheld, &set_cookie_keys(resp.headers(), &current));
         // ureq stored this hop's Set-Cookie in its jar inside `call()`; drop a public-suffix one now,
         // before this hop's redirect — or the next request — can send it (S3/B1), and keep the jar
         // inside its caps (S4). The two agents whose jars outlive a request remember their own
@@ -1962,9 +2063,10 @@ fn send_once(
         // The prefix rules run before the cap: a `__Host-`/`__Secure-` cookie that its prefix does not
         // allow is gone before any later hop or request can send it, and the cap never counts it.
         drop_prefixed_cookies(&hop, resp.headers(), &current);
-        // ureq's own store dropped the `Secure` flag on the way into the jar; file those values again
-        // through the jar's `Cookie::parse`, before the restore and the cap look at them.
-        keep_secure_cookies(&hop, resp.headers(), &current);
+        // ureq's own store dropped the `Secure` and `SameSite` attributes on the way into the jar; file
+        // those values again through the jar's `Cookie::parse`, before the restore, the cap and the next
+        // hop's cross-site check look at them.
+        keep_cookie_attributes(&hop, resp.headers(), &current);
         // Put back whatever those drops, or an overwrite the rules forbid, removed from the jar, so a
         // refused or non-secure header cannot log the user out or replace another host's cookie.
         restore_clobbered_cookies(&hop, resp.headers(), &current, &saved);

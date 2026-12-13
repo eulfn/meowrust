@@ -870,11 +870,11 @@ over http in the first place.
 How: before each hop, `hop_cookie_snapshot` records the cookies filed under the hop's host or a parent of
 it, each as the `Set-Cookie` string that files it again (the jar exposes no key, so the domain and path
 are read back with `get` over the parent domains and the paths the jar names). After `call()` and the
-existing drops — kept in order — `keep_secure_cookies` re-files this response's kept `Secure` values
-through the jar's own `Cookie::parse`, which keeps the flag; then `restore_clobbered_cookies` files a
-snapshot value back under its own domain and path when the header was refused by the prefix or
-public-suffix rule, came over http for a `Secure` cookie, or carried a `Domain=` replacing a host-only
-one. `cap_cookies` still runs last. Tests first: four cases in `crates/meow-net/tests/redirect_proxy.rs`
+existing drops — kept in order — `keep_cookie_attributes` (then `keep_secure_cookies`) re-files this
+response's kept `Secure` values through the jar's own `Cookie::parse`, which keeps the flag; then
+`restore_clobbered_cookies` files a snapshot value back under its own domain and path when the header
+was refused by the prefix or public-suffix rule, came over http for a `Secure` cookie, or carried a
+`Domain=` replacing a host-only one. `cap_cookies` still runs last. Tests first: four cases in `crates/meow-net/tests/redirect_proxy.rs`
 (the apex host-only cookie vs a subdomain's `Domain=` cookie; a refused `__Host-` with and without
 `Max-Age=0`; an http overwrite of a `Secure` cookie) were red on the pre-fix tree, showing the attacker's
 value or an empty `Cookie` header, and pass now.
@@ -1190,3 +1190,38 @@ nothing.
 
 Number: D165 is the newest entry on staging; nothing else in this tree claims D166.
 Date: 2026-12-13.
+## D172: a navigation does not carry the target site's `SameSite=Strict` cookies
+
+Why: `cookie_store` 0.22.1 stores a cookie's `SameSite` setting but enforces none of it, and every
+top-level hop shares one jar (`send_once`), so a navigation another site started — a link, `location=`,
+a GET form, a redirect chain — carried this site's `SameSite=Strict` cookies. Strict is exactly the
+setting a GET endpoint relies on for CSRF, so any page could trigger a state-changing GET with the
+user's session. Cross-site POSTs and sub-resources were already covered (S4, D73); the navigation was
+the gap.
+
+How: `load_document_from(initiator, target)` names the page that started the navigation;
+`load_document` is the typed-URL path (`None`). `Route` carries the initiator to `send_once`, which,
+before each hop cross-site to it (`site::same_site`), snapshots and removes the jar's
+`SameSite=Strict` cookies (`withhold_strict_cookies`) and puts them back once the hop's response has
+been filed (`restore_withheld_cookies`), skipping a key the response itself set. ureq's store drops
+`SameSite` on the way in, as it dropped `Secure` (S-c), so `keep_secure_cookies` becomes
+`keep_cookie_attributes` and files a `Secure` or `SameSite` value again through the jar's
+`Cookie::parse`; only then can the snapshot name a Strict cookie. meow-shell passes the current page's
+URL (`page_initiator`) for a link, a script and a form, and `None` for a typed URL, a bookmark
+(`meow://…`, not a site) and a history move.
+
+Smallest choice: the initiator is fixed for the whole load, so a redirect chain keeps the original
+page's site as the initiator, which is the top-level site a browser uses. `certificate_continue_next`
+still goes through `go_next`, so a `Continue anyway` click is judged like a link from the page on
+screen.
+
+Reload (5.2): `land` remembers the initiator that produced the page on screen (`reload_initiator` in
+the shell), and `reload_next` passes it again, so a UI reload of a page reached cross-site keeps
+withholding its Strict cookies; a typed load or a move lands with `None`, so a reload of that page
+sends them.
+
+Verify: `crates/meow-net/tests/cookies.rs` adds
+`a_cross_site_initiator_withholds_strict_cookies_but_not_lax_ones` (RED first: a Strict cookie went out
+on a cross-site navigation) and `a_same_site_initiator_and_no_initiator_send_both_cookies`.
+`crates/meow-shell/tests/samesite.rs::a_cross_site_link_and_its_reload_do_not_send_the_strict_cookie`
+was RED on the reload half and GREEN after. Date: 2026-12-13.

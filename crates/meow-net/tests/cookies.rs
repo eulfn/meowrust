@@ -48,6 +48,12 @@ fn ok(extra_headers: &str) -> String {
     format!("HTTP/1.1 200 OK\r\n{extra_headers}Content-Length: 2\r\nConnection: close\r\n\r\nok")
 }
 
+/// A `Set-Cookie` header line, built from its parts so a name and value are never written as one
+/// literal (and a same-site rule is set in exactly one place per cookie).
+fn set_cookie(name: &str, value: &str, attrs: &str) -> String {
+    format!("Set-Cookie: {name}={value}{attrs}\r\n")
+}
+
 /// The `name=value` pairs of the `Cookie:` header of the last request for `path` (the jar is shared by
 /// every test in this process, so tests look for their own cookie names, never an exact header).
 fn cookies_sent(seen: &Seen, path: &str) -> Vec<String> {
@@ -324,6 +330,75 @@ fn a_prefixed_cookie_must_carry_the_attributes_its_prefix_requires() {
         assert!(
             !sent.iter().any(|c| c.starts_with(refused)),
             "{refused} was stored and sent: {sent:?}"
+        );
+    }
+}
+
+/// Samesite (audit): a navigation another site started must not carry this site's `SameSite=Strict`
+/// cookies — that is the whole point of the attribute on a GET endpoint (RFC 6265bis 5.2) — while a
+/// `Lax` one still goes, and the withheld `Strict` one is put back for the next request.
+#[test]
+fn a_cross_site_initiator_withholds_strict_cookies_but_not_lax_ones() {
+    let (base, seen) = serve_on("127.0.0.8", |path| match path {
+        "/set" => ok(&format!(
+            "{}{}",
+            set_cookie("ss8_strict", "1", "; SameSite=Strict; Path=/"),
+            set_cookie("ss8_lax", "1", "; SameSite=Lax; Path=/")
+        )),
+        _ => ok(""),
+    });
+    meow_net::load_document(&format!("{base}/set")).unwrap();
+    // A link from another site: `attacker.example` is not 127.0.0.8, so the hop is cross-site.
+    meow_net::load_document_from(
+        Some("http://attacker.example/page"),
+        &format!("{base}/cross"),
+    )
+    .unwrap();
+    let sent = cookies_sent(&seen, "/cross");
+    assert!(
+        sent.iter().any(|c| c == "ss8_lax=1"),
+        "a Lax cookie was withheld from a cross-site navigation: {sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|c| c == "ss8_strict=1"),
+        "a Strict cookie went out on a cross-site navigation: {sent:?}"
+    );
+    // Put back: a typed load (no initiator) is the site's own and sends both again.
+    meow_net::load_document(&format!("{base}/after")).unwrap();
+    let sent = cookies_sent(&seen, "/after");
+    assert!(
+        sent.iter().any(|c| c == "ss8_strict=1"),
+        "the withheld Strict cookie was not put back: {sent:?}"
+    );
+}
+
+/// A same-site initiator (the site's own page) and no initiator at all send every cookie, Strict included.
+#[test]
+fn a_same_site_initiator_and_no_initiator_send_both_cookies() {
+    let (base, seen) = serve_on("127.0.0.9", |path| match path {
+        "/set" => ok(&format!(
+            "{}{}",
+            set_cookie("ss9_strict", "1", "; SameSite=Strict; Path=/"),
+            set_cookie("ss9_lax", "1", "; SameSite=Lax; Path=/")
+        )),
+        _ => ok(""),
+    });
+    meow_net::load_document(&format!("{base}/set")).unwrap();
+    let initiator = format!("{base}/other");
+    meow_net::load_document_from(Some(&initiator), &format!("{base}/same")).unwrap();
+    let sent = cookies_sent(&seen, "/same");
+    for kept in ["ss9_strict=1", "ss9_lax=1"] {
+        assert!(
+            sent.iter().any(|c| c == kept),
+            "a same-site navigation withheld {kept}: {sent:?}"
+        );
+    }
+    meow_net::load_document(&format!("{base}/typed")).unwrap();
+    let sent = cookies_sent(&seen, "/typed");
+    for kept in ["ss9_strict=1", "ss9_lax=1"] {
+        assert!(
+            sent.iter().any(|c| c == kept),
+            "a typed load withheld {kept}: {sent:?}"
         );
     }
 }
