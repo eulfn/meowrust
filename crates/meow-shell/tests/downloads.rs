@@ -73,6 +73,73 @@ fn a_repeat_download_gets_a_numbered_name_and_never_overwrites() {
     std::fs::remove_dir_all(&home).unwrap();
 }
 
+/// Serves one response whose body is `len` bytes of `x`, written in 4 KiB chunks so the client reads
+/// a stream rather than one write.
+fn serve_streaming(extra: &'static str, len: usize) -> String {
+    use std::io::{Read, Write};
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let url = format!("http://{}/blob.bin", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut request = [0u8; 2048];
+        let _ = stream.read(&mut request);
+        let head =
+            format!("HTTP/1.1 200 OK\r\n{extra}Content-Length: {len}\r\nConnection: close\r\n\r\n");
+        let _ = stream.write_all(head.as_bytes());
+        let chunk = [b'x'; 4096];
+        let mut left = len;
+        while left > 0 {
+            let n = left.min(chunk.len());
+            let _ = stream.write_all(&chunk[..n]);
+            left -= n;
+        }
+    });
+    url
+}
+
+/// A body past the page cap — here a 16 KiB test limit against 64 KiB — still saves whole: the body
+/// streams to the file instead of being refused as an oversized document.
+#[test]
+fn a_download_larger_than_the_limit_saves_whole() {
+    let home = temp_home();
+    let limit = 16 * 1024;
+    let body = 64 * 1024;
+    let url = serve_streaming(
+        "Content-Type: application/octet-stream\r\n\
+         Content-Disposition: attachment; filename=\"blob.bin\"\r\n",
+        body,
+    );
+    let mut nav = Navigator::with_downloads_and_limit(".".into(), home.join("Downloads"), limit);
+
+    let page = nav.enter(&url);
+
+    assert!(!page.failed, "the download failed: {}", page.html);
+    let saved = home.join("Downloads").join("blob.bin");
+    let bytes = std::fs::read(&saved).expect("the saved file");
+    assert_eq!(bytes.len(), body, "saved {} of {body} bytes", bytes.len());
+    assert!(bytes.iter().all(|byte| *byte == b'x'));
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+/// A write that fails part-way leaves no file: neither under the target's name nor under the
+/// temporary one written beside it.
+#[test]
+fn a_short_write_leaves_no_target_file() {
+    let home = temp_home();
+    let dir = home.join("Downloads");
+    let result = meow_nav::download::save_stream(&dir, "part.bin", |file| {
+        use std::io::Write;
+        file.write_all(b"half")?;
+        // What a full disk's write_all gives back, after a partial write.
+        Err(std::io::Error::from_raw_os_error(28))
+    });
+    assert!(result.is_err(), "a failed write reported success");
+    assert!(files_in(&dir).is_empty(), "a file was left behind");
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
 #[test]
 fn html_is_still_rendered_and_attachment_wins_over_the_type() {
     let home = temp_home();

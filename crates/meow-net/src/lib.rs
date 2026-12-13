@@ -84,6 +84,11 @@ const MAX_REDIRECTS: usize = 20;
 /// limit but not the URL, so this crate sets both.
 pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 
+/// How many body bytes a download may be when it streams to a file ([`document_from`]). The page cap
+/// above is for a body held in memory; a streamed one is not, so the window R23 fixes does not
+/// apply — this cap only stops a server filling the disk a page chose to save into.
+pub const MAX_DOWNLOAD_BYTES: usize = 256 * 1024 * 1024;
+
 // R23 fixes the cap in a 16-64 MiB window; assert it at compile time so an out-of-range edit fails
 // the build rather than only a test.
 const _: () = assert!(MAX_BODY_BYTES >= 16 << 20 && MAX_BODY_BYTES <= 64 << 20);
@@ -904,6 +909,261 @@ pub fn load_document_from(
             status: 200,
         })
     }
+}
+
+/// A top-level GET after its headers, before its body: what a caller decides with, the body still on
+/// the wire. [`document_from`] runs it through the same agent, redirect, HSTS, cookie and certificate
+/// rules as [`load_document_from`]; [`read`](Self::read) is what that function does with the body, and
+/// [`stream`](Self::stream) copies it to a writer in chunks, so a download is never held in memory.
+pub struct FetchedDocument {
+    pub status: u16,
+    pub final_url: String,
+    pub content_type: Option<String>,
+    pub content_disposition: Option<String>,
+    pub csp: Option<String>,
+    pub refresh: Option<String>,
+    charset: Option<String>,
+    /// The URL that was asked for, which every error names (not the hop a redirect ended on).
+    url: String,
+    limit: usize,
+    body: FetchedBody,
+}
+
+enum FetchedBody {
+    /// The cached copy: the HTTP cache keeps neither status nor headers, so a hit is a `200` with none.
+    Cached(Arc<Vec<u8>>),
+    /// The response body, not yet read.
+    Live(ureq::Body),
+}
+
+impl FetchedDocument {
+    /// The policy this document's scripts must satisfy, exactly as [`Loaded::script_policy`].
+    pub fn script_policy(&self) -> Option<ScriptPolicy> {
+        self.csp
+            .as_deref()
+            .map(ScriptPolicy::parse)
+            .filter(|policy| policy.restricts())
+    }
+
+    /// The charset label the response's `Content-Type` named, if any: what [`decode`] needs when the
+    /// body is rendered.
+    pub fn charset(&self) -> Option<&str> {
+        self.charset.as_deref()
+    }
+
+    /// The same response with its body cap replaced, for a caller that streams a download (a large
+    /// cap) and reads a page (the page cap) from the one response. The cap applies to the read or the
+    /// stream that follows, never to the request itself.
+    pub fn with_limit(mut self, limit: usize) -> Self {
+        self.limit = limit;
+        self
+    }
+
+    /// The body, whole, at most the limit — what [`load_document_from`] reads. A body past the limit
+    /// is refused with [`NetError::BodyTooLarge`].
+    pub fn read(self) -> Result<Loaded, NetError> {
+        let mut loaded = Loaded {
+            bytes: Vec::new(),
+            charset: self.charset,
+            content_type: self.content_type,
+            content_disposition: self.content_disposition,
+            csp: self.csp,
+            refresh: self.refresh,
+        };
+        match self.body {
+            FetchedBody::Cached(bytes) => {
+                if bytes.len() > self.limit {
+                    return Err(NetError::BodyTooLarge {
+                        url: self.url,
+                        limit: self.limit,
+                    });
+                }
+                loaded.bytes = bytes.as_ref().clone();
+            }
+            FetchedBody::Live(mut body) => {
+                loaded.bytes = body
+                    .with_config()
+                    .limit(self.limit as u64)
+                    .read_to_vec()
+                    .map_err(|err| match err {
+                        ureq::Error::BodyExceedsLimit(_) => NetError::BodyTooLarge {
+                            url: self.url.clone(),
+                            limit: self.limit,
+                        },
+                        other => transport_error(&self.url, other),
+                    })?;
+            }
+        }
+        Ok(loaded)
+    }
+
+    /// The body into `out`, chunk by chunk, at most the limit, returning the bytes written. A body
+    /// past the limit stops with [`NetError::BodyTooLarge`]; the chunks already written stay written.
+    pub fn stream(self, out: &mut dyn Write) -> Result<u64, StreamError> {
+        let (url, limit) = (self.url, self.limit);
+        match self.body {
+            FetchedBody::Cached(bytes) => {
+                if bytes.len() > limit {
+                    return Err(StreamError::Net(NetError::BodyTooLarge { url, limit }));
+                }
+                out.write_all(&bytes).map_err(StreamError::Write)?;
+                Ok(bytes.len() as u64)
+            }
+            FetchedBody::Live(body) => {
+                let mut reader = body.into_with_config().limit(limit as u64).reader();
+                copy_body(&url, limit, &mut reader, out)
+            }
+        }
+    }
+}
+
+/// Why [`FetchedDocument::stream`] stopped: the fetch or the cap (the errors
+/// [`FetchedDocument::read`] gives), or the caller's own writer.
+#[derive(Debug)]
+pub enum StreamError {
+    Net(NetError),
+    Write(std::io::Error),
+}
+
+impl std::fmt::Display for StreamError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StreamError::Net(err) => write!(f, "{err}"),
+            StreamError::Write(err) => write!(f, "failed to write the download: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for StreamError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            StreamError::Net(err) => Some(err),
+            StreamError::Write(err) => Some(err),
+        }
+    }
+}
+
+/// Copies a streamed body to `out`, holding one chunk at a time. A body past `limit` is refused with
+/// the same [`NetError::BodyTooLarge`] the buffered read gives, rather than ureq's own error, which
+/// names no URL.
+fn copy_body(
+    url: &str,
+    limit: usize,
+    reader: &mut dyn Read,
+    out: &mut dyn Write,
+) -> Result<u64, StreamError> {
+    const CHUNK: usize = 16 * 1024;
+    let mut buf = [0u8; CHUNK];
+    let mut total = 0u64;
+    loop {
+        let read = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(err) => {
+                return Err(StreamError::Net(match ureq::Error::from(err) {
+                    ureq::Error::BodyExceedsLimit(_) => NetError::BodyTooLarge {
+                        url: url.to_owned(),
+                        limit,
+                    },
+                    other => transport_error(url, other),
+                }));
+            }
+        };
+        out.write_all(&buf[..read]).map_err(StreamError::Write)?;
+        total += read as u64;
+    }
+    Ok(total)
+}
+
+/// GET a top-level document and stop after its headers: the same request, redirects, cookies, HSTS
+/// and certificate rules as [`load_document_from`], with the body unread. `target` is an `http://` or
+/// `https://` URL; a local file is [`load_document`]'s business. A page's body is [`read`](FetchedDocument::read)
+/// with [`MAX_BODY_BYTES`]; a saved one streams with [`MAX_DOWNLOAD_BYTES`].
+pub fn document_from(initiator: Option<&str>, target: &str) -> Result<FetchedDocument, NetError> {
+    document_from_with_limit(initiator, target, MAX_BODY_BYTES)
+}
+
+/// [`document_from`] with the body cap set to `limit` bytes, so a caller saving a download can allow
+/// more than a page holds and a test can prove a smaller cap.
+pub fn document_from_with_limit(
+    initiator: Option<&str>,
+    target: &str,
+    limit: usize,
+) -> Result<FetchedDocument, NetError> {
+    document_start(initiator, target, limit, Some(true), true)
+}
+
+/// [`document_from_with_limit`], where `retry` says whether a revalidated entry that has since gone
+/// may be asked for again (P2-13, the same rule [`send_once`] follows).
+fn document_start(
+    initiator: Option<&str>,
+    target: &str,
+    limit: usize,
+    cache: Option<bool>,
+    retry: bool,
+) -> Result<FetchedDocument, NetError> {
+    let started = match send_start(
+        agent(),
+        target,
+        Shape::get(),
+        cache,
+        Accept::Document.value(),
+        Route::top_from(initiator),
+    )? {
+        Start::Cached(hit) => return fetched_from_hit(hit, target, limit),
+        Start::Live(started) => started,
+    };
+    if let Some(key) = &started.key
+        && started.validators.is_some()
+        && started.status == 304
+    {
+        if let Some(hit) = cache::revalidated(key, &cache_meta(started.resp.headers())) {
+            return fetched_from_hit(hit, target, limit);
+        }
+        if retry {
+            return document_start(initiator, target, limit, cache, false);
+        }
+    }
+    let body = started.resp.into_body();
+    // ureq keeps any quotes around the label (`charset="utf-8"`); encoding_rs would reject them.
+    let charset = body
+        .charset()
+        .map(|label| label.trim_matches(['"', '\'']).to_owned());
+    Ok(FetchedDocument {
+        status: started.status,
+        final_url: started.final_url,
+        content_type: started.content_type,
+        content_disposition: started.content_disposition,
+        csp: started.csp,
+        refresh: started.refresh,
+        charset,
+        url: target.to_owned(),
+        limit,
+        body: FetchedBody::Live(body),
+    })
+}
+
+/// A cached response as a [`FetchedDocument`], held to `limit` as [`cached_response`] holds it.
+fn fetched_from_hit(hit: cache::Hit, url: &str, limit: usize) -> Result<FetchedDocument, NetError> {
+    if hit.bytes.len() > limit {
+        return Err(NetError::BodyTooLarge {
+            url: url.to_owned(),
+            limit,
+        });
+    }
+    Ok(FetchedDocument {
+        status: 200,
+        final_url: hit.final_url,
+        content_type: hit.content_type,
+        content_disposition: hit.content_disposition,
+        csp: hit.csp,
+        // The cache keeps no status and no headers: a hit carries no `Refresh`.
+        refresh: None,
+        charset: hit.charset,
+        url: url.to_owned(),
+        limit,
+        body: FetchedBody::Cached(hit.bytes),
+    })
 }
 
 /// The file a `file:///…` target names, `None` for a plain path.
@@ -2223,18 +2483,43 @@ fn send(
     send_once(agent, url, limit, shape, cache, accept, route, true)
 }
 
-/// [`send`], where `retry` says whether a 304 that has lost its stored entry may be asked again.
+/// The cached answer a request may be served without, or the final hop's answer before its body is
+/// read: what [`send_once`] and [`document_from_with_limit`] both start from. Not boxed: clippy's
+/// variant-size lint would trade the stack value of one call for a heap allocation on every request.
+#[allow(clippy::large_enum_variant)]
+enum Start {
+    Cached(cache::Hit),
+    Live(Started),
+}
+
+/// A request that reached its final hop, with the status and the headers both callers need already
+/// read. The body is still on the wire; the cache bookkeeping stays for [`send_once`]'s tail.
+struct Started {
+    resp: ureq::http::Response<ureq::Body>,
+    status: u16,
+    headers: Vec<(String, String)>,
+    content_type: Option<String>,
+    content_disposition: Option<String>,
+    refresh: Option<String>,
+    csp: Option<String>,
+    final_url: String,
+    key: Option<cache::Key>,
+    validators: Option<(Option<String>, Option<String>)>,
+    redirects: usize,
+    was_post: bool,
+}
+
+/// The request [`send_once`] makes before it reads the body: HSTS, cookies, redirects and the
+/// certificate rules all run here, so the buffered document path and the streaming one cannot drift.
 #[allow(clippy::too_many_arguments)]
-fn send_once(
+fn send_start(
     agent: &ureq::Agent,
     url: &str,
-    limit: usize,
     shape: Shape<'_>,
     cache: Option<bool>,
     accept: &str,
     route: Route<'_>,
-    retry: bool,
-) -> Result<Raw, NetError> {
+) -> Result<Start, NetError> {
     // F011 (1): everything below runs inside the network — DNS, the TLS handshake, the body — and a
     // process that tears down here aborts in aws-lc-rs, so the exit path counts on this guard.
     let _inflight = inflight::InFlight::enter();
@@ -2300,7 +2585,7 @@ fn send_once(
                 if let Some(why) = mixed(&hit.final_url) {
                     return Err(refused(&hit.final_url, why));
                 }
-                return cached_response(hit, url, limit);
+                return Ok(Start::Cached(hit));
             }
             cache::Lookup::Stale {
                 etag,
@@ -2492,23 +2777,6 @@ fn send_once(
             )
         })
         .collect();
-    if let Some(key) = &key
-        && validators.is_some()
-        && status == 304
-    {
-        if let Some(hit) = cache::revalidated(key, &cache_meta(resp.headers())) {
-            return cached_response(hit, url, limit);
-        }
-        // P2-13: the entry went (evicted, or replaced by a `no-store` answer) between the lookup and this
-        // 304, so there is no body to serve. Ask once more; the lookup now misses, so the request is
-        // unconditional. If another thread stored an entry in between and the answer is 304 again, the
-        // flag is spent and the response goes on as it came, instead of asking for ever.
-        if retry {
-            return send_once(agent, url, limit, shape, cache, accept, route, false);
-        }
-    }
-
-    let meta = key.as_ref().map(|_| cache_meta(resp.headers()));
     let final_url = current;
     let header = |name: &str| {
         resp.headers()
@@ -2533,7 +2801,59 @@ fn send_once(
             .join(", ");
         (!joined.trim().is_empty()).then_some(joined)
     };
-    let mut body = resp.into_body();
+    Ok(Start::Live(Started {
+        resp,
+        status,
+        headers,
+        content_type,
+        content_disposition,
+        refresh,
+        csp,
+        final_url,
+        key,
+        validators,
+        redirects,
+        was_post,
+    }))
+}
+
+/// [`send`], where `retry` says whether a 304 that has lost its stored entry may be asked again.
+#[allow(clippy::too_many_arguments)]
+fn send_once(
+    agent: &ureq::Agent,
+    url: &str,
+    limit: usize,
+    shape: Shape<'_>,
+    cache: Option<bool>,
+    accept: &str,
+    route: Route<'_>,
+    retry: bool,
+) -> Result<Raw, NetError> {
+    let started = match send_start(agent, url, shape, cache, accept, route)? {
+        Start::Cached(hit) => return cached_response(hit, url, limit),
+        Start::Live(started) => started,
+    };
+    if let Some(key) = &started.key
+        && started.validators.is_some()
+        && started.status == 304
+    {
+        if let Some(hit) = cache::revalidated(key, &cache_meta(started.resp.headers())) {
+            return cached_response(hit, url, limit);
+        }
+        // P2-13: the entry went (evicted, or replaced by a `no-store` answer) between the lookup and this
+        // 304, so there is no body to serve. Ask once more; the lookup now misses, so the request is
+        // unconditional. If another thread stored an entry in between and the answer is 304 again, the
+        // flag is spent and the response goes on as it came, instead of asking for ever.
+        if retry {
+            return send_once(agent, url, limit, shape, cache, accept, route, false);
+        }
+    }
+
+    let meta = started
+        .key
+        .as_ref()
+        .map(|_| cache_meta(started.resp.headers()));
+    let mut body = started.resp.into_body();
     // ureq keeps any quotes around the label (`charset="utf-8"`); encoding_rs would reject them.
     let charset = body
         .charset()
@@ -2550,44 +2870,44 @@ fn send_once(
             other => transport_error(url, other),
         })?;
     // RFC 9111: a cacheable 200 replaces the stored copy, and anything else drops it.
-    if let Some(key) = &key {
+    if let Some(key) = &started.key {
         // R5: a stored response belongs to the URL it was fetched from, and this one came from a
         // later hop — another site's body, fetched with that site's cookies and validators — while
         // `key` is the URL that redirected here. Filed there, a second load of that URL is answered
         // from the other site without asking this origin at all (fresh) or revalidated against the
         // other site's `ETag` (stale). So a redirected response is never stored, and a direct entry
         // this URL used to have is dropped: it no longer answers for itself.
-        match (&meta, status) {
-            (Some(meta), 200) if redirects == 0 && cache::storable(meta, bytes.len()) => {
+        match (&meta, started.status) {
+            (Some(meta), 200) if started.redirects == 0 && cache::storable(meta, bytes.len()) => {
                 let hit = cache::Hit {
                     bytes: Arc::new(bytes.clone()),
                     charset: charset.clone(),
-                    final_url: final_url.clone(),
-                    content_type: content_type.clone(),
-                    content_disposition: content_disposition.clone(),
-                    csp: csp.clone(),
+                    final_url: started.final_url.clone(),
+                    content_type: started.content_type.clone(),
+                    content_disposition: started.content_disposition.clone(),
+                    csp: started.csp.clone(),
                 };
                 cache::store(key.clone(), hit, meta);
             }
             _ => cache::remove(key),
         }
     }
-    if was_post {
+    if started.was_post {
         // An unsafe method makes the cached copies of its URL untrustworthy (RFC 9111 4.4).
         cache::invalidate(url);
     }
     Ok(Raw {
-        status,
-        headers,
+        status: started.status,
+        headers: started.headers,
         body: Loaded {
             bytes,
             charset,
-            content_type,
-            content_disposition,
-            csp,
-            refresh,
+            content_type: started.content_type,
+            content_disposition: started.content_disposition,
+            csp: started.csp,
+            refresh: started.refresh,
         },
-        final_url,
+        final_url: started.final_url,
     })
 }
 

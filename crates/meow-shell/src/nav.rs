@@ -78,15 +78,16 @@ fn clean_error(error: LoadError) -> LoadError {
 /// What a top-level response becomes (N1): the one rule the window's own navigation ([`load_http`]) and
 /// the fetch a startup target or restored tab goes through ([`fetch_page`]) must share. Written once so
 /// the copies stop disagreeing: a restored 4xx tab keeps its status in the title, and an attachment is
-/// never rendered as a page in that site's origin (S11).
+/// never rendered as a page in that site's origin (S11). The kind only — the body is read by the caller,
+/// so the rule can run while it is still on the wire (`meow_net::document_from`).
 enum TopLevel {
     /// Shown as the document: the response body, or the page drawn for an image or text file. A
     /// 4xx/5xx page carries its status in the title (F011/3).
-    Page(String),
+    Page,
     /// A 4xx/5xx body that is not a page (or is an attachment): the built-in error page naming the
     /// status, never the body. The window's own navigation reports it as `LoadError::Status`, which
     /// renders this same page as a failed document.
-    StatusPage(String),
+    StatusPage,
     /// A 2xx body that is not a page: an image or a text document, which [`page_html`] draws.
     NotAPage,
     /// An attachment: only the user's own navigation may save it (S11), and nothing renders it.
@@ -96,24 +97,24 @@ enum TopLevel {
 /// The rule: a 4xx/5xx body is shown only when it is a page and not an attachment, with the status
 /// added to its title; an attachment is a download; anything else that is not a page is drawn by
 /// [`page_html`].
-fn top_level_view(url: &Url, loaded: &meow_net::Loaded, status: u16) -> TopLevel {
-    let page = view::kind(url, loaded.content_type.as_deref()) == Kind::Page;
-    let attachment = download::should_download(loaded);
+fn top_level_view(
+    url: &Url,
+    content_type: Option<&str>,
+    attachment: bool,
+    status: u16,
+) -> TopLevel {
+    let page = view::kind(url, content_type) == Kind::Page;
     if (400..=599).contains(&status) {
-        if page && !attachment {
-            return TopLevel::Page(status_title(&page_html(url, loaded), status));
-        }
-        let error = LoadError::Status {
-            url: url.to_string(),
-            code: status,
+        return if page && !attachment {
+            TopLevel::Page
+        } else {
+            TopLevel::StatusPage
         };
-        return TopLevel::StatusPage(meow_nav::error_page_html(&error));
     }
     if attachment {
-        return TopLevel::Attachment;
-    }
-    if page {
-        TopLevel::Page(page_html(url, loaded))
+        TopLevel::Attachment
+    } else if page {
+        TopLevel::Page
     } else {
         TopLevel::NotAPage
     }
@@ -140,43 +141,78 @@ fn load_http(
     download: Download,
     stop: &AtomicBool,
     initiator: Option<&str>,
+    limit: usize,
 ) -> Result<LoadedHttp, LoadError> {
     // The full URL goes to meow-net: ureq reads its userinfo and sends `Authorization: Basic`, which
-    // is the only way to reach a Basic-auth site in this browser (fbe57fd review blocker 1).
-    let response =
-        meow_net::load_document_from(initiator, url.as_str()).map_err(|e| clean_error(e.into()))?;
-    let loaded = &response.loaded;
-    let policy = loaded.script_policy();
-    let final_url = clean_final_url(&response.final_url);
+    // is the only way to reach a Basic-auth site in this browser (fbe57fd review blocker 1). The
+    // response is fetched under the download cap, because whether it is a page (read with the page
+    // cap) or a file (streamed) is the decision below.
+    let pending =
+        meow_net::document_from_with_limit(initiator, url.as_str(), meow_net::MAX_DOWNLOAD_BYTES)
+            .map_err(|e| clean_error(e.into()))?;
+    let policy = pending.script_policy();
+    let status = pending.status;
+    let final_url = clean_final_url(&pending.final_url);
     let final_parsed = Url::parse(&final_url).unwrap_or_else(|_| without_userinfo(url.clone()));
     // B2/refresh: an HTTP `Refresh` header is the meta-refresh instruction, parsed against the URL
     // the body came from.
-    let refresh = loaded
+    let refresh = pending
         .refresh
         .as_deref()
         .and_then(|header| meow_nav::parse_refresh(header, &final_parsed));
-    match top_level_view(&final_parsed, loaded, response.status) {
-        TopLevel::Page(html) => Ok(LoadedHttp {
-            final_url,
-            html,
-            downloaded: false,
-            script_policy: policy,
-            refresh,
-        }),
+    // N1: the rule reads only headers, so it runs before the body is read. An attachment then streams
+    // into its file and a page is read whole, with the same `document_from` response either way.
+    let attachment = download::should_download(
+        pending.content_type.as_deref(),
+        pending.content_disposition.as_deref(),
+    );
+    match top_level_view(
+        &final_parsed,
+        pending.content_type.as_deref(),
+        attachment,
+        status,
+    ) {
+        TopLevel::Page => {
+            let loaded = pending
+                .with_limit(limit)
+                .read()
+                .map_err(|e| clean_error(e.into()))?;
+            let page = page_html(&final_parsed, &loaded);
+            // A 4xx/5xx body that is a page keeps its status in the title (F011/3).
+            let html = if (400..=599).contains(&status) {
+                status_title(&page, status)
+            } else {
+                page
+            };
+            Ok(LoadedHttp {
+                final_url,
+                html,
+                downloaded: false,
+                script_policy: policy,
+                refresh,
+            })
+        }
         // An image or a text file: `page_html` draws it on a page of this browser's own.
-        TopLevel::NotAPage => Ok(LoadedHttp {
-            final_url: final_url.clone(),
-            html: page_html(&final_parsed, loaded),
-            downloaded: false,
-            script_policy: policy,
-            refresh,
-        }),
-        TopLevel::StatusPage(_) => Err(LoadError::Status {
+        TopLevel::NotAPage => {
+            let loaded = pending
+                .with_limit(limit)
+                .read()
+                .map_err(|e| clean_error(e.into()))?;
+            let html = page_html(&final_parsed, &loaded);
+            Ok(LoadedHttp {
+                final_url,
+                html,
+                downloaded: false,
+                script_policy: policy,
+                refresh,
+            })
+        }
+        TopLevel::StatusPage => Err(LoadError::Status {
             url: clean_final_url(url.as_str()),
-            code: response.status,
+            code: status,
         }),
         TopLevel::Attachment => {
-            let name = download::file_name(loaded.content_disposition.as_deref(), &final_parsed);
+            let name = download::file_name(pending.content_disposition.as_deref(), &final_parsed);
             // S11: a navigation the user did not start does not write a file. The page names what the
             // response is and offers the link, and a click on that link is the user's own navigation.
             // It is not a history entry either (B2): recorded under the attachment's URL, Back,
@@ -208,11 +244,13 @@ fn load_http(
                     detail: "stopped before it was saved".to_owned(),
                 });
             }
-            let path =
-                download::save(dir, &name, &loaded.bytes).map_err(|err| LoadError::Download {
-                    path: dir.to_string_lossy().into_owned(),
-                    detail: err.to_string(),
-                })?;
+            // The body is written into a temporary file beside the target as it arrives, so a file
+            // larger than the page cap saves without ever being held in memory whole.
+            let path = download::save_stream(dir, &name, |file| pending.stream(file).map(|_| ()))
+                .map_err(|err| LoadError::Download {
+                path: dir.to_string_lossy().into_owned(),
+                detail: err.to_string(),
+            })?;
             Ok(LoadedHttp {
                 final_url,
                 html: downloaded_html(&path),
@@ -276,31 +314,52 @@ pub fn fetch_page(target: &str) -> Result<Fetched, String> {
     let loaded = &response.loaded;
     let final_url = clean_final_url(&response.final_url);
     let url = view_url(&clean_final_url(target), &final_url);
+    let attachment = download::should_download(
+        loaded.content_type.as_deref(),
+        loaded.content_disposition.as_deref(),
+    );
     let (html, page) = match &url {
-        Some(url) => match top_level_view(url, loaded, response.status) {
-            TopLevel::Page(html) => {
-                if (400..=599).contains(&response.status) {
-                    // F011/3: the startup run and a restored tab are the paths with no window yet to
-                    // say it, so the status stays visible on stderr as well as in the title.
-                    eprintln!(
-                        "meow-shell: HTTP status {} for {target}, showing the response body",
-                        response.status
-                    );
+        Some(url) => {
+            match top_level_view(
+                url,
+                loaded.content_type.as_deref(),
+                attachment,
+                response.status,
+            ) {
+                TopLevel::Page => {
+                    let page = page_html(url, loaded);
+                    let html = if (400..=599).contains(&response.status) {
+                        // F011/3: the startup run and a restored tab are the paths with no window yet to
+                        // say it, so the status stays visible on stderr as well as in the title.
+                        eprintln!(
+                            "meow-shell: HTTP status {} for {target}, showing the response body",
+                            response.status
+                        );
+                        status_title(&page, response.status)
+                    } else {
+                        page
+                    };
+                    (html, true)
                 }
-                (html, true)
+                TopLevel::NotAPage => (page_html(url, loaded), false),
+                // Not the body: the status error page, so a 4xx tab lands on a page naming the status
+                // rather than on the server's bytes (F011/3).
+                TopLevel::StatusPage => {
+                    let error = LoadError::Status {
+                        url: final_url.clone(),
+                        code: response.status,
+                    };
+                    (meow_nav::error_page_html(&error), false)
+                }
+                // No `Download::Allow` caller: startup and restore have nowhere to save it, and the tab
+                // that does is the one that will (S11).
+                TopLevel::Attachment => {
+                    return Err(format!(
+                        "{final_url} is a download; open it in a tab to save it"
+                    ));
+                }
             }
-            TopLevel::NotAPage => (page_html(url, loaded), false),
-            // Not the body: the status error page, so a 4xx tab lands on a page naming the status
-            // rather than on the server's bytes (F011/3).
-            TopLevel::StatusPage(html) => (html, false),
-            // No `Download::Allow` caller: startup and restore have nowhere to save it, and the tab
-            // that does is the one that will (S11).
-            TopLevel::Attachment => {
-                return Err(format!(
-                    "{final_url} is a download; open it in a tab to save it"
-                ));
-            }
-        },
+        }
         // No URL, so no name and no `Content-Type`: there is nothing that says the body is text or an
         // image, and a body with nothing to say otherwise is a page (`view::kind`'s own default).
         None => (
@@ -498,6 +557,10 @@ enum Job {
         /// Where a saved response goes; `None` when there is no usable home, and then a download is a
         /// named error page instead of a file (S1).
         downloads: Option<PathBuf>,
+        /// The page body cap for this load: [`meow_net::MAX_BODY_BYTES`], unless a test asked for a
+        /// smaller one ([`Navigator::with_downloads_and_limit`]). A download streams under
+        /// [`meow_net::MAX_DOWNLOAD_BYTES`] instead, since its body is never held in memory.
+        limit: usize,
         download: Download,
         /// Set by `Loading::stop` (Esc); checked before a download is saved (FR5).
         stop: Arc<AtomicBool>,
@@ -546,6 +609,7 @@ impl Load {
             Job::Get {
                 url,
                 downloads,
+                limit,
                 download,
                 stop,
                 initiator,
@@ -556,6 +620,7 @@ impl Load {
                     download,
                     &stop,
                     initiator.as_deref(),
+                    limit,
                 );
                 (url, page, initiator)
             }
@@ -587,6 +652,10 @@ pub struct Navigator {
     /// Where a top-level response that is not a page is saved (D45, D62); `None` when there is no usable
     /// home, so a download is then a named error page rather than a file in the working directory (S1).
     downloads: Option<PathBuf>,
+    /// The body cap a top-level page is read with: [`meow_net::MAX_BODY_BYTES`], or the smaller one a
+    /// test asked for ([`Navigator::with_downloads_and_limit`]), so a body past it can be proven
+    /// cheaply. A download streams under [`meow_net::MAX_DOWNLOAD_BYTES`] instead.
+    limit: usize,
     /// Where the history move still loading is heading, in entries from the current position (U7); 0 when
     /// none is. A second Back or Forward steps from there, so two quick presses move two entries, and any
     /// other navigation or a landed page puts it back to 0, so Back then steps from the entry on screen.
@@ -611,6 +680,16 @@ impl Navigator {
         Self::with_downloads_dir(cwd, Some(downloads))
     }
 
+    /// [`with_downloads`](Self::with_downloads) with the page body cap, so a test can prove a size
+    /// limit without a server sending [`meow_net::MAX_BODY_BYTES`]. A download is not held to it: its
+    /// body streams straight to its file under [`meow_net::MAX_DOWNLOAD_BYTES`].
+    pub fn with_downloads_and_limit(cwd: PathBuf, downloads: PathBuf, limit: usize) -> Self {
+        Self {
+            limit,
+            ..Self::with_downloads_dir(cwd, Some(downloads))
+        }
+    }
+
     /// The same navigator with no downloads directory at all: a response that would be saved is a named
     /// error page instead (S1, and the test for it).
     pub fn without_downloads(cwd: PathBuf) -> Self {
@@ -623,6 +702,7 @@ impl Navigator {
             cwd,
             home: None,
             downloads,
+            limit: meow_net::MAX_DOWNLOAD_BYTES,
             heading: Cell::new(0),
             restore: Cell::new(None),
             reload_initiator: RefCell::new(None),
@@ -644,6 +724,7 @@ impl Navigator {
     pub fn sibling(&self) -> Self {
         Self {
             home: self.home.clone(),
+            limit: self.limit,
             ..Self::with_downloads_dir(self.cwd.clone(), self.downloads.clone())
         }
     }
@@ -990,6 +1071,7 @@ impl Navigator {
             job: Job::Get {
                 url,
                 downloads: self.downloads.clone(),
+                limit: self.limit,
                 download,
                 stop: Arc::default(),
                 initiator,
@@ -1107,6 +1189,7 @@ fn load(
     download: Download,
     stop: &AtomicBool,
     initiator: Option<&str>,
+    limit: usize,
 ) -> Page {
     // `url` keeps its userinfo all the way to meow-net: ureq reads it and sends Basic credentials.
     // `shown` is what the document, its title and any error page name, so it never carries them.
@@ -1145,7 +1228,7 @@ fn load(
             Err(e) => error_page(shown.as_str(), &clean_error(e.into())),
         };
     }
-    match load_http(url, downloads, download, stop, initiator) {
+    match load_http(url, downloads, download, stop, initiator, limit) {
         Ok(page) => Page {
             target: page.final_url.clone(),
             url: page.final_url,
