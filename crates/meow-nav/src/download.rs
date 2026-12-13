@@ -1,5 +1,5 @@
 //! Download decisions, file naming and writes for top-level responses. The bytes and headers
-//! come from `meow_net::load_with_final_url`, so the existing body cap and timeouts apply here
+//! come from `meow_net::load_document`, so the existing body cap and timeouts apply here
 //! unchanged; this module only decides *whether* to save and *where*.
 
 use std::ffi::OsString;

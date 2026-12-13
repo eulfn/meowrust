@@ -832,25 +832,6 @@ pub fn load(target: &str) -> Result<Loaded, NetError> {
     }
 }
 
-/// Like [`load`], also returning the URL the body came from after redirects: the top-level
-/// navigation needs both that URL (for the document base, the title bar and history) and the
-/// response headers, to choose between rendering and downloading, without fetching the target twice.
-/// First-party, like [`load`]: the shared agent's cookie jar and HTTP cache both apply (D30, D40).
-pub fn load_with_final_url(target: &str) -> Result<(Loaded, String), NetError> {
-    if is_url(target) {
-        get_final(
-            agent(),
-            target,
-            MAX_BODY_BYTES,
-            Some(true),
-            Accept::Document.value(),
-            Route::top(),
-        )
-    } else {
-        load(target).map(|loaded| (loaded, target.to_owned()))
-    }
-}
-
 /// A top-level document response as the wire gave it: the body, the final URL after redirects and
 /// the status, including a 4xx/5xx status. The caller decides whether an error status's body is
 /// shown (a browser renders the server's own error page); [`load`] and [`fetch`] keep R4 and still
