@@ -289,3 +289,8 @@
   own store drops `HttpOnly` and `SameSite` when it files a response cookie; only `Secure` is re-filed,
   since nothing enforces the other two. | minor | hermes/audit-cookie-overwrite (D159) | open, one line
   until `cookie_store` keys on the host-only flag
+- No certificate revocation is checked: rustls-webpki verifies the chain against the bundled roots and stops
+  there, so no OCSP or CRL is consulted for a server or its chain, and a certificate revoked after it was
+  issued keeps being accepted until the root list moves (D166). Local CAs are refused for the same reason —
+  the certificate interstitial (D81) is the only way past a failure. | minor | audit-root-store | open,
+  recorded in D166; `rustls-platform-verifier` and any revocation check are separate decisions

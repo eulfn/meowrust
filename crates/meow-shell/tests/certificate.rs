@@ -1,6 +1,8 @@
 //! D81 (finding 011, failure 2): a certificate error must be a page with a way through, not a dead
 //! end. These serve a page over TLS with a self-signed certificate of their own, so the failure is a
-//! real one: rustls refusing the chain, not a stub.
+//! real one: rustls refusing the chain, not a stub. It is refused because the only trust anchors this
+//! build has are the bundled ones — Mozilla's root list, compiled in from `webpki-roots` (D166) — and
+//! a self-signed certificate chains to no root there.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
