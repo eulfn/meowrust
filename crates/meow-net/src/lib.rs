@@ -1485,24 +1485,26 @@ fn default_path(url: &str) -> String {
     }
 }
 
+/// How many directory prefixes [`path_candidates`] probes for one request. A page names the path, and
+/// `"/".repeat(60_000)` used to get one owned string per directory — about 1.8 GiB in one call, plus
+/// tens of thousands of jar lookups under the shared lock (ffb41b2 review B1).
+const MAX_PATH_PROBES: usize = 32;
+
 /// Every path a cookie sent to `url` can have been filed under without a `Path` attribute: the
-/// request's own path and each directory above it (`/a/b/c`, `/a/b`, `/a`, `/`). RFC 6265 5.1.4 gives
-/// a cookie the *setting* URL's default path, so a request to `/a/b/c` can carry one filed at `/a`,
-/// which the request's own default path (`/a/b`) does not name (Samesite c).
+/// request's own path, then the directories above it from the root down (`/`, `/a`, `/a/b`). RFC 6265
+/// 5.1.4 gives a cookie the *setting* URL's default path, so a request to `/a/b/c` can carry one
+/// filed at `/a`, which the request's own default path (`/a/b`) does not name (Samesite c).
 fn path_candidates(url: &str) -> Vec<String> {
     let path = ureq::http::Uri::try_from(url)
         .map(|uri| uri.path().to_owned())
         .unwrap_or_default();
-    let mut paths = Vec::new();
-    let mut rest = path.as_str();
-    loop {
-        paths.push(rest.to_owned());
-        match rest.rfind('/') {
-            Some(slash) if slash > 0 => rest = &rest[..slash],
-            _ => break,
-        }
+    let mut paths = vec![path.clone(), "/".to_owned()];
+    // shortcut: a cookie filed more than MAX_PATH_PROBES directories deep with no `Path` attribute is
+    // not probed. That is the same kind of miss as the (c) gap, not a hole: a site nesting that deep
+    // names its `Path`, and a prefix is a slice of the one path string, never a copy per level.
+    for (at, _) in path.match_indices('/').skip(1).take(MAX_PATH_PROBES) {
+        paths.push(path[..at].to_owned());
     }
-    paths.push("/".to_owned());
     paths
 }
 
@@ -2906,6 +2908,32 @@ mod tests {
                 0xb9, 0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b,
                 0x78, 0x52, 0xb8, 0x55,
             ]
+        );
+    }
+
+    /// ffb41b2 review B1: the page picks the request path, and a path of sixty thousand slashes used to
+    /// give `path_candidates` sixty thousand owned prefixes — about 1.8 GiB — before the jar was asked.
+    /// The list is capped now, and a prefix is a slice of the one path string.
+    #[test]
+    fn path_candidates_is_bounded_for_a_hostile_path() {
+        for url in [
+            format!("http://x.test/{}", "/".repeat(60_000)),
+            format!("http://x.test/{}", "a/".repeat(30_000)),
+        ] {
+            let paths = path_candidates(&url);
+            assert!(
+                paths.len() <= MAX_PATH_PROBES + 2,
+                "{} prefixes for a {} byte path",
+                paths.len(),
+                url.len()
+            );
+            let bytes: usize = paths.iter().map(String::len).sum();
+            assert!(bytes <= 64 * 1024, "{bytes} bytes of prefixes");
+        }
+        // A shallow path still names every directory above it, root first.
+        assert_eq!(
+            path_candidates("http://x.test/a/b/c"),
+            vec!["/a/b/c", "/", "/a", "/a/b"]
         );
     }
 }
