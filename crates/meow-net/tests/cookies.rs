@@ -492,6 +492,82 @@ fn a_cross_site_post_propagates_a_max_age_zero_deletion() {
     );
 }
 
+/// A cross-site form POST that answers with a deletion is the other half of the D173 rule: an OIDC or
+/// SAML logout posts from the identity provider's site to the app, the app answers a `Max-Age=0` (or
+/// an `Expires` in the past), and the app's next page must not have the old session cookie. The hop's
+/// fresh jar dies with it, so the deletion has to reach the jar that outlives the hop.
+#[test]
+fn a_cross_site_form_post_deletes_the_cookie_its_response_expires() {
+    let (idp, _) = serve_on("127.0.0.19", |_| ok(""));
+    let (app, seen) = serve_on("127.0.0.18", |path| match path {
+        "/login" => ok(&format!(
+            "{}{}",
+            set_cookie("sid_b", "1", "; Path=/"),
+            set_cookie("sid_b_exp", "1", "; Path=/")
+        )),
+        "/logout" => ok(&format!(
+            "{}{}",
+            set_cookie("sid_b", "", "; Max-Age=0; Path=/"),
+            set_cookie(
+                "sid_b_exp",
+                "",
+                "; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/"
+            )
+        )),
+        _ => ok(""),
+    });
+
+    meow_net::load_document(&format!("{app}/login")).expect("the app's own login");
+    meow_net::load_document(&format!("{app}/home")).expect("the app's own page");
+    let sent = cookies_sent(&seen, "/home");
+    assert!(
+        sent.iter().any(|c| c == "sid_b=1") && sent.iter().any(|c| c == "sid_b_exp=1"),
+        "the same-site login left no session cookie: {sent:?}"
+    );
+    meow_net::post_for(
+        &format!("{idp}/form"),
+        &format!("{app}/logout"),
+        "application/x-www-form-urlencoded",
+        b"action=logout",
+    )
+    .expect("the cross-site POST");
+
+    meow_net::load_document(&format!("{app}/home")).expect("the app's next page");
+    let sent = cookies_sent(&seen, "/home");
+    assert!(
+        !sent.iter().any(|c| c == "sid_b=1"),
+        "a cross-site POST's Max-Age=0 left the session cookie in the jar: {sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|c| c == "sid_b_exp=1"),
+        "a cross-site POST's past Expires left the session cookie in the jar: {sent:?}"
+    );
+}
+
+/// The jar that outlives the request applies a same-site form POST's deletion itself; only the
+/// throwaway cross-site hop needed the copy above, and this path must keep working.
+#[test]
+fn a_same_site_form_post_deletes_the_cookie_its_response_expires() {
+    let (base, seen) = serve_on("127.0.0.20", |path| match path {
+        "/login" => ok(&set_cookie("sid_post_del", "1", "; Path=/")),
+        "/logout" => ok(&set_cookie("sid_post_del", "", "; Max-Age=0; Path=/")),
+        _ => ok(""),
+    });
+    meow_net::load_document(&format!("{base}/login")).unwrap();
+    meow_net::post_for(
+        &format!("{base}/form"),
+        &format!("{base}/logout"),
+        "application/x-www-form-urlencoded",
+        b"action=logout",
+    )
+    .unwrap();
+    meow_net::load_document(&format!("{base}/me")).unwrap();
+    assert!(
+        !sent(&seen, "/me", "sid_post_del=1"),
+        "a same-site POST's Max-Age=0 left the cookie in the jar"
+    );
+}
+
 /// RFC 6265bis 5.2 judges the navigation as a whole: a link on A through a cross-site redirector and
 /// back to A must not carry A's `SameSite=Strict` cookie on the way back, even though that last hop is
 /// same-site with the initiator.

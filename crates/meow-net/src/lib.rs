@@ -1746,11 +1746,35 @@ fn restore_withheld_cookies(
     }
 }
 
+/// Whether a `Set-Cookie` deletes the cookie it names: `Max-Age` zero (the parser folds a negative
+/// value into it) or, when the header names no `Max-Age` — which the jar prefers when both are — an
+/// `Expires` already past. Mirrors the jar's own expiry rule, so this can never call a replacement a
+/// deletion.
+fn deletes_cookie(set_cookie: &str) -> bool {
+    let Ok(parsed) = cookie::Cookie::parse(set_cookie) else {
+        return false;
+    };
+    match parsed.max_age() {
+        Some(age) => age.is_zero(),
+        None => parsed
+            .expires_datetime()
+            .is_some_and(|at| at <= cookie::time::OffsetDateTime::now_utc()),
+    }
+}
+
 /// Copies what a throwaway hop agent filed into the jar that outlives it: a top-level navigation's
 /// response may set cookies for its own site (RFC 6265bis 4.1.2.7), and the hop's jar dies with the
 /// hop (D173). `into` is the shared jar, or an accepted host's own (D81, D177). Its rules — public
-/// suffix, prefix, cap — run on what lands there after this. A `Max-Age=0` in `headers` is a logout:
-/// the hop jar has already dropped the cookie, so it must be removed from `into` too.
+/// suffix, prefix, cap — run on what lands there after this.
+///
+/// The same navigation may also *delete* a cookie for its site — `Max-Age=0`, or an `Expires` in the
+/// past — which is how a site it does not host ends the user's session there (an OIDC or SAML logout
+/// posts back from the identity provider's site). The hop's jar cannot carry that out: the deletion
+/// expires the entry in whichever jar holds it, and that is not this throwaway hop's. So the response's
+/// deletions are read here and their keys removed from `into` before the copy; a deletion of a key
+/// this jar does not hold is a no-op. A refused header a deletion would be — a `__Host-` one without
+/// its prefix's attributes, a public suffix, a `Secure` cookie over http — is put back by the restore
+/// that follows, exactly as it is for a same-site response.
 fn file_hop_cookies(
     hop: &ureq::Agent,
     into: &ureq::Agent,
@@ -1765,18 +1789,22 @@ fn file_hop_cookies(
         .iter()
         .map(|cookie| cookie.to_string())
         .collect();
+    // `Domain=` may only name the hop's own host or a parent of it, or the jar's insert would refuse
+    // the header: without that, any cross-site hop could name another site's cookie and end it.
+    let writable = host_of(url)
+        .map(|host| parent_domains(&host))
+        .unwrap_or_default();
     let mut jar = into.cookie_jar_lock();
     for value in headers
         .get_all(ureq::http::header::SET_COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
+        .filter(|value| deletes_cookie(value))
     {
-        let deleted = cookie::Cookie::parse(value)
-            .is_ok_and(|cookie| cookie.max_age() == Some(cookie::time::Duration::ZERO));
         let Some((name, domain, path, _)) = cap_key(value, url) else {
             continue;
         };
-        if deleted {
+        if writable.contains(&domain) {
             jar.remove(&domain, &path, &name);
         }
     }
@@ -2300,8 +2328,8 @@ fn send_once(
             transport_error(&current, err)
         })?;
         restore_withheld_cookies(&hop, &withheld, &set_cookie_keys(resp.headers(), &current));
-        // A navigation's hop ran on a fresh agent whose jar dies with it; what its response filed is
-        // copied into the jar that outlives it before the rules below run there (D173).
+        // A navigation's hop ran on a fresh agent whose jar dies with it; what its response filed —
+        // or deleted — is applied to the jar that outlives it before the rules below run there (D173).
         if navigation_hop {
             file_hop_cookies(&hop, filing, &current, resp.headers());
         }

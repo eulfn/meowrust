@@ -1858,3 +1858,26 @@ Verify: `crates/meow-shell/tests/top_level.rs` (an attachment is an `Err`, a 4xx
 titled `HTTP 404`), the unchanged `session.rs` and `http_error_body.rs` cases, and the gate. Rebased on
 940871c, where the Refresh work added `Page`/`LoadedHttp.refresh`: the merged rule keeps that field.
 Date: 2026-12-14.
+
+## D200: a cross-site navigation's deletion also follows a past `Expires`, for the hop's own domain only
+
+Why: D193 made a cross-site navigation's `Max-Age=0` remove the destination jar's cookie, but a logout
+can also arrive as an `Expires` in the past, which `cookie_store` honours the same way — that half still
+left the session in the shared jar. And a deletion is the hop's to make only for a host it could write:
+a `Domain=` naming another site must not end that site's cookie.
+
+How: `deletes_cookie` mirrors the jar's expiry rule — `Max-Age` zero (the parser folds a negative value
+into it), or, when the header names no `Max-Age` (which the jar prefers when both are present), an
+`Expires` already past. `file_hop_cookies` removes each such key from the destination jar only when the
+key's domain is the hop's host or a parent of it (`parent_domains` is what `cap_key`'s domain must
+match), then copies the surviving cookies as before; a refused deletion — a `__Host-` value without its
+prefix's attributes, a public suffix, a `Secure` cookie over http — is still put back by
+`restore_clobbered_cookies`, exactly as for a same-site response.
+
+Verify: `crates/meow-net/tests/cookies.rs::a_cross_site_form_post_deletes_the_cookie_its_response_expires`
+was RED first (`a cross-site POST's Max-Age=0 left the session cookie in the jar: ["sid_b=1",
+"sid_b_exp=1"]`) and GREEN after; `a_same_site_form_post_deletes_the_cookie_its_response_expires` pins
+the path that already worked, and D193's `a_cross_site_post_propagates_a_max_age_zero_deletion`, D177's
+`a_cross_site_form_post_keeps_the_cookie_its_response_sets` and
+`redirect_proxy.rs::a_refused_host_prefix_cookie_with_max_age_zero_does_not_log_the_user_out` stay
+green. Date: 2026-12-14.
