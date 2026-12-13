@@ -3139,16 +3139,16 @@ fn collect(
     // left over fails with the budget named, like a failed fetch.
     const SCRIPT_THREADS: usize = 6;
     let mut fetched: Vec<Option<Result<String, String>>> = planned.iter().map(|_| None).collect();
-    let external: Vec<(usize, &str, Option<&str>)> = planned
-        .iter()
-        .enumerate()
-        .filter_map(|(index, (_, _, source, _))| match source {
-            ScriptSource::External { src, integrity, .. } => {
-                Some((index, src.as_str(), integrity.as_deref()))
-            }
-            ScriptSource::Inline(_) => None,
-        })
-        .collect();
+    // (place in `planned`, place among the external scripts, src, integrity). The two places differ
+    // whenever the page has inline scripts, and only the second is what the count cap counts (review:
+    // the "too many external scripts" message used to name scripts the body budget or the deadline
+    // stopped, because it compared this place in all scripts against an external-script cap).
+    let mut external: Vec<(usize, usize, &str, Option<&str>)> = Vec::new();
+    for (index, (_, _, source, _)) in planned.iter().enumerate() {
+        if let ScriptSource::External { src, integrity, .. } = source {
+            external.push((index, external.len(), src.as_str(), integrity.as_deref()));
+        }
+    }
     let completed = Mutex::new(Vec::<usize>::new());
     if !external.is_empty() {
         let cursor = AtomicUsize::new(0);
@@ -3158,7 +3158,7 @@ fn collect(
             for _ in 0..SCRIPT_THREADS.min(external.len()) {
                 let worker = || loop {
                     let at = cursor.fetch_add(1, Ordering::Relaxed);
-                    let Some((index, src, integrity)) = external.get(at) else {
+                    let Some(&(index, _, src, integrity)) = external.get(at) else {
                         break;
                     };
                     // No new fetch past the page budget or the batch deadline: the fill-in below
@@ -3169,17 +3169,17 @@ fn collect(
                     {
                         break;
                     }
-                    let result = fetch(base.as_ref(), src, *integrity);
+                    let result = fetch(base.as_ref(), src, integrity);
                     if let Ok((_, size)) = &result {
                         bytes.fetch_add(*size, Ordering::Relaxed);
                     }
                     let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
-                    slots[*index] = Some(result.map(|(text, _)| text));
+                    slots[index] = Some(result.map(|(text, _)| text));
                     drop(slots);
                     completed
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .push(*index);
+                        .push(index);
                 };
                 // No thread to be had: the loop below finishes whatever is left, one at a time.
                 if thread::Builder::new()
@@ -3191,11 +3191,11 @@ fn collect(
                 }
             }
         });
-        for (index, src, integrity) in &external {
-            if fetched[*index].is_some() {
+        for &(index, at, src, integrity) in &external {
+            if fetched[index].is_some() {
                 continue;
             }
-            let why = if *index >= MAX_EXTERNAL_SCRIPTS {
+            let why = if at >= MAX_EXTERNAL_SCRIPTS {
                 Some(format!(
                     "too many external scripts (over {MAX_EXTERNAL_SCRIPTS})"
                 ))
@@ -3211,10 +3211,10 @@ fn collect(
             } else {
                 None
             };
-            fetched[*index] = Some(match why {
+            fetched[index] = Some(match why {
                 Some(why) => Err(why),
                 None => {
-                    let result = fetch(base.as_ref(), src, *integrity);
+                    let result = fetch(base.as_ref(), src, integrity);
                     if let Ok((_, size)) = &result {
                         bytes.fetch_add(*size, Ordering::Relaxed);
                     }
