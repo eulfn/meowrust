@@ -6,6 +6,8 @@ edition.workspace = true
 [dependencies]
 ureq.workspace = true
 rustls.workspace = true
+webpki-roots.workspace = true
+aws-lc-rs.workspace = true
 cookie.workspace = true
 encoding_rs.workspace = true
 blitz-traits.workspace = true

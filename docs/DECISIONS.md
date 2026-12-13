@@ -1093,3 +1093,66 @@ Verify: `crates/meow-js/tests/events.rs` adds `a_throwing_interval_cannot_keep_u
 (one line `<= 4096` bytes through `write_line`). Both were RED before the change (`kept 200 errors`;
 `the line kept 1048598 bytes`) and GREEN after. Review: audit of unbounded JS error logging
 (hermes/audit-js-error-log). Date: 2026-12-13.
+## D170: a certificate exception is for the certificate it showed, not for whatever that server sends next
+
+Why: D81 keys the exception by host:port for the whole run, and the agent that serves an accepted
+host was built with `disable_verification`, so after one accepted bad certificate *any* certificate
+that host:port presents is accepted silently — a different MITM certificate on another network, or
+another site's page loading that server as a sub-resource. Firefox binds the exception to the
+certificate it showed, and a certificate is what the user actually judged.
+
+First checked, before writing any of this: ureq 3.6.0's `TlsConfig` cannot take a verifier of its
+own (`disable_verification` and `root_certs` are the whole surface), and `RustlsConnector` keeps its
+`ClientConfig` private. But `ureq::unversioned::transport::Connector` is public and chainable, and
+`Agent::with_parts` takes a connector, so a crate can supply its own rustls wrapper without a fork
+and without a patched dependency. That is the smallest hook that exists, and it is the one taken.
+
+How: `crates/meow-net/src/lib.rs` now builds every agent on `()
+.chain(ConnectProxyConnector).chain(TcpConnector).chain(PinnedTlsConnector)` — the chain ureq builds
+by default — which does exactly what ureq's own rustls connector does (Mozilla's roots via
+`webpki-roots`, no client certificate, same buffers, same transport shape, same error wrapping) with
+`PinnedVerifier` in place of the stock verifier. `PinnedVerifier` runs `WebPkiServerVerifier`
+unchanged; only when that refuses a chain does it check whether the end-entity certificate's SHA-256
+is the one the user accepted for this host:port. Signature verification is still rustls's own, so an
+accepted certificate still has to prove possession of its key; a chain that verifies normally is
+accepted as before, so a server that fixes its certificate needs no second exception.
+`disable_verification` is gone from this crate: nothing turns verification off any more.
+
+The fingerprint then travels with the failure, not with the server. The verifier leaves the leaf on a
+per-connection slot; when `complete_io` fails, the connector wraps rustls's own error in
+`HandshakeRefusal { fingerprint, inner }` (its `Display` is the inner error's, so the page's words do
+not change) and `CertificateFailure::fingerprint` reads it from that error. `LoadError::Certificate`
+and the shell's `CertPage` carry it through, and `accept_certificate(host, port, fingerprint)` takes
+it from the page that was clicked. It was built the other way first — the acceptance reading a
+"last refused certificate" map per server — and that is a hole: any page can drive a failing request
+to the same server and overwrite the entry between the certificate page appearing and the click, so
+the click would accept a certificate the page never showed.
+`a_failed_request_cannot_choose_which_certificate_continue_accepts` reproduces it and fails on that
+version.
+
+Ceiling: one certificate per server, so a server that legitimately rotates its certificate asks
+again; the exception names the leaf, not the chain; a failure whose certificate did not come through
+this crate's connector carries `fingerprint: None`, and then a click accepts nothing (only a test's
+own agent can produce such an error); the rustls configuration is built per connection rather than per
+agent (`// shortcut:` in the code), which costs a root-store copy and nothing measurable in a
+handshake; `RootCerts` is read for Mozilla's roots only, so a configuration naming its own roots (or
+`PlatformVerifier`, not a feature of this build) panics as ureq does, and nothing in this workspace
+sets either; and the chain has no SOCKS connector — that feature is not enabled in this workspace, so
+ureq's own default chain does not have one either, while an `http_proxy` `CONNECT` proxy still works
+(`tests/redirect_proxy.rs`, which failed first when this chain went in without it).
+
+Verify: `crates/meow-shell/tests/certificate.rs`,
+`an_accepted_certificate_does_not_cover_a_different_certificate_for_that_server`, serves one
+host:port with `fixtures/cert.der`, accepts it from the certificate page, then puts
+`fixtures/cert2.der` (a different self-signed certificate, added here) on the same host:port and
+requires the second to be refused with a page of its own — it failed before the fix, when the body of
+the second server loaded. `a_failed_request_cannot_choose_which_certificate_continue_accepts` swaps
+the server and drives a refused request to it while the first certificate page is on screen, then
+requires the click to still be refused — it failed on the map version. The same file asserts the
+fingerprint a failure carries is the fixture's SHA-256, meow-net's own tests cover that an acceptance
+covers exactly the certificate it names and the digest itself, and `https://example.com` still
+verifies, while `self-signed.badssl.com` and `wrong.host.badssl.com` still fail with rustls's own
+words (checked by hand with `meow dump`).
+
+Number: D168 is the newest entry on staging, so this is D169.
+Date: 2026-12-12.
