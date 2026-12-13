@@ -614,3 +614,31 @@ fn a_disabled_buttons_click_neither_runs_its_handler_nor_submits() {
         "a disabled button does not submit its form"
     );
 }
+
+#[test]
+fn a_click_chain_that_never_ends_stops_after_a_second_of_clicks() {
+    // Two handlers that click() each other kept the window busy forever: `drain_clicks` plays one
+    // batch per tick and each play queues the next click. Script-made clicks are bounded per second,
+    // so the chain stops; the single click() the page made at load still runs its handler.
+    let (mut doc, _) = page(
+        "<!doctype html><body><p id=\"log\"></p><button id=\"a\">a</button><button id=\"b\">b</button><script>\
+           let n = 0;\
+           const log = () => { document.getElementById('log').textContent = String(n); };\
+           const a = document.getElementById('a'), b = document.getElementById('b');\
+           a.addEventListener('click', () => { n += 1; log(); b.click(); });\
+           b.addEventListener('click', () => { n += 1; log(); a.click(); });\
+           a.click();\
+         </script></body>",
+    );
+    let mut now = Instant::now();
+    doc.tick(now);
+    assert_eq!(text(&doc, "log"), "1", "a single click() runs its handler");
+
+    // The old loop played one more click every tick, so two hundred ticks meant two hundred runs.
+    for _ in 0..200 {
+        now += Duration::from_millis(10);
+        doc.tick(now);
+    }
+    let n: u32 = text(&doc, "log").parse().expect("a count");
+    assert!(n <= 64 + 16, "{n} clicks: the ping-pong chain was not cut");
+}

@@ -27,6 +27,12 @@ use crate::nav::CertPage;
 /// is pending (D47).
 const FETCH_POLL: Duration = Duration::from_millis(5);
 
+/// How many script-made clicks [`PageDoc::drain_clicks`] plays in one second. Two handlers that
+/// `click()` each other queue the next click when the previous one plays, so without a bound the window
+/// plays one more click every tick, forever (review of 618fa1e). A browser stops an endless chain by
+/// ending the task; this loop runs across ticks, so it counts instead. One `click()` is never cut.
+const MAX_SCRIPT_CLICKS_PER_SECOND: usize = 64;
+
 thread_local! {
     /// Set while `PageDoc::activate` sends the click that flips a focused checkbox or radio: the
     /// `input` Blitz queues for the toggle is then followed by the `change` a browser fires for an
@@ -45,6 +51,9 @@ pub struct PageDoc {
     /// joins the loop instead of recursing (a page that clicks itself could grow the stack without
     /// bound).
     clicking: bool,
+    /// Script clicks played in the second that began at the instant, and that instant: the budget
+    /// [`MAX_SCRIPT_CLICKS_PER_SECOND`] spends and refills.
+    click_window: (Option<Instant>, usize),
     /// Set when this document is a certificate-error page (D81): what its "Continue anyway" would
     /// accept. It travels with the document, so the shell never has a second copy to keep in step
     /// with the tab, the history stack or a document swap.
@@ -64,6 +73,7 @@ impl PageDoc {
             js,
             pending_navigation: Vec::new(),
             clicking: false,
+            click_window: (None, 0),
             certificate: None,
             config: None,
             measured: None,
@@ -124,11 +134,24 @@ impl PageDoc {
             return;
         }
         self.clicking = true;
+        // One window of one second, so a page that cannot stop clicking itself stops here: the queue
+        // is taken as a batch and what is past the budget is dropped (the engine keeps no copy).
+        let now = Instant::now();
+        if self
+            .click_window
+            .0
+            .is_none_or(|start| now.duration_since(start) >= Duration::from_secs(1))
+        {
+            self.click_window = (Some(now), 0);
+        }
         let (queued, flag) = match &self.js {
             Some(js) => (js.take_clicks(), Some(js.click_flag())),
             None => (Vec::new(), None),
         };
         for id in queued {
+            if self.click_window.1 >= MAX_SCRIPT_CLICKS_PER_SECOND {
+                break;
+            }
             let event = {
                 let doc = self.inner();
                 doc.get_node(id)
@@ -148,6 +171,7 @@ impl PageDoc {
             // A click that navigated has had the mark taken by `LinkNav::navigate_to`; one that
             // did not must not mark the next, unrelated navigation as a script's.
             let _ = meow_js::take_script_navigation();
+            self.click_window.1 += 1;
         }
         self.clicking = false;
     }
