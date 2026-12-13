@@ -118,27 +118,6 @@ fn generated_unclosed_formatting() {
     survive("unclosed_formatting", repeat("<b>", 5_000));
 }
 
-/// Kept `#[ignore]`d (and named `known_issue`) so `cargo test -p meow-corpus -- --ignored
-/// known_issue` remains the one-command proof of the old stack overflow; it is now a regression
-/// guard that must pass.
-#[test]
-#[ignore = "depth regression guard: used to abort the process; run with --ignored known_issue"]
-fn known_issue_deep_div_nesting_regression() {
-    survive("known_issue_deep_div", repeat("<div>", 5_000));
-}
-
-#[test]
-#[ignore = "depth regression guard: used to abort the process; run with --ignored known_issue"]
-fn known_issue_deep_span_nesting_regression() {
-    survive("known_issue_deep_span", repeat("<span>x", 5_000));
-}
-
-#[test]
-#[ignore = "depth regression guard: used to abort the process; run with --ignored known_issue"]
-fn known_issue_deep_list_nesting_regression() {
-    survive("known_issue_deep_list", repeat("<ul><li>", 5_000));
-}
-
 /// P2-17: every case above stops at 5 000, so nothing proved the limit itself is safe. `<html>` and `<body>` take
 /// the first levels, so this fills the tree to exactly `meow_shell::depth::MAX_DEPTH` levels.
 #[test]

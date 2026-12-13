@@ -97,20 +97,22 @@ impl Json {
 /// A strict, dependency-free reader for the subset of JSON the corpus uses. It exists because the
 /// corpus is the only JSON this crate ever reads and a parser dependency for one file format is a
 /// dependency the project would have to justify and pin (AGENTS.md).
+///
+/// It holds the document as a `&str`, so a multi-byte character is one `chars().next()` from `at`.
+/// The bytes it scans come from `text.as_bytes()`: validating `&bytes[at..]` as UTF-8 for every raw
+/// non-ASCII character re-read the whole tail each time, which is quadratic on a corpus string that
+/// is mostly non-ASCII.
 struct Reader<'a> {
-    bytes: &'a [u8],
+    text: &'a str,
     at: usize,
 }
 
 impl<'a> Reader<'a> {
     fn parse(text: &'a str) -> Result<Json, String> {
-        let mut reader = Reader {
-            bytes: text.as_bytes(),
-            at: 0,
-        };
+        let mut reader = Reader { text, at: 0 };
         let value = reader.value()?;
         reader.space();
-        if reader.at != reader.bytes.len() {
+        if reader.at != reader.text.len() {
             return Err(format!("trailing text at byte {}", reader.at));
         }
         Ok(value)
@@ -122,7 +124,8 @@ impl<'a> Reader<'a> {
 
     fn space(&mut self) {
         while self
-            .bytes
+            .text
+            .as_bytes()
             .get(self.at)
             .is_some_and(|b| b.is_ascii_whitespace())
         {
@@ -132,7 +135,7 @@ impl<'a> Reader<'a> {
 
     fn value(&mut self) -> Result<Json, String> {
         self.space();
-        match self.bytes.get(self.at) {
+        match self.text.as_bytes().get(self.at) {
             Some(b'{') => self.object(),
             Some(b'[') => self.array(),
             Some(b'"') => self.string().map(Json::String),
@@ -146,7 +149,7 @@ impl<'a> Reader<'a> {
     }
 
     fn literal(&mut self, word: &str, value: Json) -> Result<Json, String> {
-        if self.bytes[self.at..].starts_with(word.as_bytes()) {
+        if self.text.as_bytes()[self.at..].starts_with(word.as_bytes()) {
             self.at += word.len();
             Ok(value)
         } else {
@@ -159,19 +162,19 @@ impl<'a> Reader<'a> {
         let mut members = Vec::new();
         loop {
             self.space();
-            if self.bytes.get(self.at) == Some(&b'}') {
+            if self.text.as_bytes().get(self.at) == Some(&b'}') {
                 self.at += 1;
                 return Ok(Json::Object(members));
             }
             let key = self.string()?;
             self.space();
-            if self.bytes.get(self.at) != Some(&b':') {
+            if self.text.as_bytes().get(self.at) != Some(&b':') {
                 return Err(format!("expected `:` at {}", self.here()));
             }
             self.at += 1;
             members.push((key, self.value()?));
             self.space();
-            match self.bytes.get(self.at) {
+            match self.text.as_bytes().get(self.at) {
                 Some(b',') => self.at += 1,
                 Some(b'}') => {
                     self.at += 1;
@@ -187,13 +190,13 @@ impl<'a> Reader<'a> {
         let mut items = Vec::new();
         loop {
             self.space();
-            if self.bytes.get(self.at) == Some(&b']') {
+            if self.text.as_bytes().get(self.at) == Some(&b']') {
                 self.at += 1;
                 return Ok(Json::Array(items));
             }
             items.push(self.value()?);
             self.space();
-            match self.bytes.get(self.at) {
+            match self.text.as_bytes().get(self.at) {
                 Some(b',') => self.at += 1,
                 Some(b']') => {
                     self.at += 1;
@@ -207,14 +210,15 @@ impl<'a> Reader<'a> {
     /// A JSON string, with `\uXXXX` surrogate pairs combined. A lone surrogate becomes U+FFFD, the
     /// only character a Rust `String` can hold for it.
     fn string(&mut self) -> Result<String, String> {
-        if self.bytes.get(self.at) != Some(&b'"') {
+        if self.text.as_bytes().get(self.at) != Some(&b'"') {
             return Err(format!("expected a string at {}", self.here()));
         }
         self.at += 1;
         let mut out = String::new();
         loop {
             let byte = *self
-                .bytes
+                .text
+                .as_bytes()
                 .get(self.at)
                 .ok_or_else(|| "unterminated string".to_owned())?;
             match byte {
@@ -225,7 +229,8 @@ impl<'a> Reader<'a> {
                 b'\\' => {
                     self.at += 1;
                     let escape = *self
-                        .bytes
+                        .text
+                        .as_bytes()
                         .get(self.at)
                         .ok_or_else(|| "unterminated escape".to_owned())?;
                     self.at += 1;
@@ -262,10 +267,8 @@ impl<'a> Reader<'a> {
                     self.at += 1;
                 }
                 _ => {
-                    // Multi-byte UTF-8: copy the whole character.
-                    let rest = std::str::from_utf8(&self.bytes[self.at..])
-                        .map_err(|_| format!("invalid UTF-8 at {}", self.here()))?;
-                    let ch = rest
+                    // Multi-byte UTF-8: one character, taken from the `&str` itself.
+                    let ch = self.text[self.at..]
                         .chars()
                         .next()
                         .ok_or_else(|| format!("invalid UTF-8 at {}", self.here()))?;
@@ -279,19 +282,18 @@ impl<'a> Reader<'a> {
     fn hex4(&mut self) -> Result<u32, String> {
         let end = self.at + 4;
         let digits = self
-            .bytes
+            .text
             .get(self.at..end)
             .ok_or_else(|| format!("truncated \\u escape at {}", self.here()))?;
-        let text = std::str::from_utf8(digits).map_err(|_| "bad \\u escape".to_owned())?;
         let value =
-            u32::from_str_radix(text, 16).map_err(|_| format!("bad \\u escape {text:?}"))?;
+            u32::from_str_radix(digits, 16).map_err(|_| format!("bad \\u escape {digits:?}"))?;
         self.at = end;
         Ok(value)
     }
 
     /// The `\uXXXX` that must follow a high surrogate, if it is there.
     fn low_surrogate(&mut self) -> Result<Option<u32>, String> {
-        if self.bytes.get(self.at..self.at + 2) == Some(b"\\u") {
+        if self.text.as_bytes().get(self.at..self.at + 2) == Some(b"\\u") {
             let save = self.at;
             self.at += 2;
             let low = self.hex4()?;
@@ -306,17 +308,18 @@ impl<'a> Reader<'a> {
     fn number(&mut self) -> Result<Json, String> {
         let start = self.at;
         while self
-            .bytes
+            .text
+            .as_bytes()
             .get(self.at)
             .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.' | b'e' | b'E'))
         {
             self.at += 1;
         }
-        let text = std::str::from_utf8(&self.bytes[start..self.at])
-            .map_err(|_| "bad number".to_owned())?;
-        text.parse::<f64>()
+        let number = &self.text[start..self.at];
+        number
+            .parse::<f64>()
             .map(Json::Number)
-            .map_err(|_| format!("bad number {text:?}"))
+            .map_err(|_| format!("bad number {number:?}"))
     }
 }
 
