@@ -26,7 +26,7 @@ use meow_shell::interact::{
 use meow_shell::loading::{self, Loading};
 use meow_shell::nav::{
     Action, CertPage, Download, Fetched, Navigator, Next, Page, Tabs, UrlEntry, certificate_click,
-    fetch_page, key_action, mouse_action, status_title,
+    fetch_page, key_action, mouse_action,
 };
 use meow_shell::page::PageDoc;
 use meow_shell::scheme;
@@ -166,26 +166,10 @@ fn run() -> ExitCode {
                     eprintln!("meow-shell: {error}");
                     return ExitCode::from(1);
                 }
-                // F011/3: this is the survey's repro. A 4xx/5xx HTML body is a page like any other,
-                // with the status in its title and still on stderr. A body that is not a page keeps
-                // today's error and no window opens.
-                Ok(fetched) if (400..=599).contains(&fetched.status) => {
-                    if fetched.page {
-                        eprintln!(
-                            "meow-shell: HTTP status {} for {target}, showing the response body",
-                            fetched.status
-                        );
-                        (
-                            status_title(&fetched.html, fetched.status),
-                            fetched.final_url,
-                            fetched.script_policy,
-                            fetched.refresh,
-                        )
-                    } else {
-                        eprintln!("meow-shell: HTTP status {} for {target}", fetched.status);
-                        return ExitCode::from(1);
-                    }
-                }
+                // The 4xx/5xx rule (the body is shown only when it is a page, with the status in its
+                // title), the status line on stderr and the attachment refusal are `fetch_page`'s
+                // now (N1), so this only has to pass them on; `refresh` is the response's header
+                // (B2), which the window queues like a meta refresh.
                 Ok(fetched) => (
                     fetched.html,
                     fetched.final_url,
@@ -920,15 +904,15 @@ impl Shell {
             return;
         };
         let (html, final_url, script_policy, refresh) = match page {
-            Ok(fetched) if fetched.page || !(400..=599).contains(&fetched.status) => (
+            // `fetch_page` has already decided what a 4xx/5xx body is and put the status in its
+            // title (N1, F011/3); a body that is not a page is an error and the tab is kept. The
+            // `refresh` the response carried comes along too (B2).
+            Ok(fetched) => (
                 fetched.html,
                 fetched.final_url,
                 fetched.script_policy,
                 fetched.refresh,
             ),
-            // F011/3: a 4xx/5xx body is only shown when it is a page. Anything else did not load, and
-            // a saved tab that no longer loads is kept for the next launch rather than dropped.
-            Ok(_) => return,
             Err(error) => {
                 eprintln!("meow-shell: cannot restore {url}: {error}");
                 return;
