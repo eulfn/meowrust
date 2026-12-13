@@ -66,6 +66,9 @@ thread_local! {
     /// the tail, so a response naming thousands of cookies paid a quadratic shift under the jar lock;
     /// the cap must build the order in one pass instead (review carried-over item).
     static ORDER_REMOVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many jar entries one [`hop_cookie_snapshot`] visited on this thread (b98910f review: it
+    /// walked every site's cookie on every hop). A count, not a wall clock.
+    static JAR_ENTRIES_VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How long a fetch may spend establishing a connection. This is fetch policy, not a tunable.
@@ -1884,23 +1887,80 @@ fn parent_domains(host: &str) -> Vec<String> {
 /// ureq stores every `Set-Cookie` inside `call()`, so the value being replaced is available only before
 /// the request: this captures each cookie filed under `host` or a parent of it, as the `Set-Cookie`
 /// string that files it again, keyed the way [`cap_key`] keys the header that would replace it.
-///
-/// `ureq::CookieJar::iter` yields the stored cookie but not its key, so each key is read back with a
-/// `get(domain, path, name)` probe, and the probes are bounded (033ffbc review 2 — it used to be one
-/// per path in the jar): a cookie whose `Domain=` names another site is passed over, the cookie's own
-/// `Path` names the key's path, and one that names none is probed only under this request's default
-/// paths. A pathless cookie filed under a directory this request cannot carry is not seen; a response
-/// could only replace it by naming that path itself.
-fn hop_cookie_snapshot(agent: &ureq::Agent, url: &str) -> Vec<((String, String, String), String)> {
+/// `order` is the accepting agent's own key list ([`SHARED_COOKIE_ORDER`] or [`ACCEPTED_COOKIE_ORDER`]):
+/// a jar that outlives a request records every accepted cookie there as `(site, name, domain, path)`,
+/// so the walk visits only the keys filed under this host's domains instead of every site's cookie
+/// (b98910f review). A fresh agent's jar dies with the response and has no order; it holds only what
+/// that hop carried, so the whole-jar walk is the whole story there.
+fn hop_cookie_snapshot(
+    agent: &ureq::Agent,
+    url: &str,
+    order: Option<&Mutex<VecDeque<CookieKey>>>,
+) -> Vec<((String, String, String), String)> {
     let Some(host) = host_of(url) else {
         return Vec::new();
     };
     let domains = parent_domains(&host);
+    // The order is taken before the jar, as `cap_cookies` does: a snapshot and a cap running on two
+    // threads must not wait for each other's locks in opposite orders.
+    let Some(order) = order else {
+        let jar = agent.cookie_jar_lock();
+        return whole_jar_snapshot(&jar, url, &domains);
+    };
+    let order = order.lock().unwrap_or_else(|e| e.into_inner());
     let jar = agent.cookie_jar_lock();
+    // A cookie with no `Path` attribute is filed under its setting URL's default path, which its string
+    // no longer names; the walk only sees one filed under a default this request can carry
+    // (KNOWN_ISSUES). The order knows the stored path, so the same rule is applied here.
+    let paths = path_candidates(url);
+    let mut snapshot = Vec::new();
+    // One entry per jar key: after another site re-files a cookie, the order can still hold the
+    // previous site's key beside the new one.
+    let mut seen: HashSet<(&str, &str, &str)> = HashSet::new();
+    // The order's key is the jar's own: (site, name, domain, path). Only a key this host or a parent
+    // of it owns can be replaced by its response; every other site's is not this hop's business.
+    for key in order.iter() {
+        if !domains.contains(&key.2) {
+            continue;
+        }
+        if !seen.insert((key.1.as_str(), key.2.as_str(), key.3.as_str())) {
+            continue;
+        }
+        #[cfg(test)]
+        JAR_ENTRIES_VISITED.with(|visited| visited.set(visited.get() + 1));
+        let Some(hit) = jar.get(&key.2, &key.3, &key.1) else {
+            continue;
+        };
+        let raw = hit.to_string();
+        let Ok(parsed) = cookie::Cookie::parse(raw.as_str()) else {
+            continue;
+        };
+        let named_path = parsed.path().is_some_and(|path| path.starts_with('/'));
+        if !named_path && !paths.contains(&key.3) {
+            continue;
+        }
+        snapshot.push(((key.1.clone(), key.2.clone(), key.3.clone()), raw));
+    }
+    snapshot
+}
+
+/// Every stored cookie, probed against the domains and paths this request can carry: the snapshot for
+/// an agent with no acceptance order, whose jar holds only what that response's hop carried. `iter`
+/// yields the stored cookie but not its key, so each key is read back with a bounded `get` probe
+/// (033ffbc review 2): a cookie whose `Domain=` names another site is passed over, the cookie's own
+/// `Path` names the key's path, and one that names none is probed only under this request's default
+/// paths.
+fn whole_jar_snapshot(
+    jar: &ureq::CookieJar<'_>,
+    url: &str,
+    domains: &[String],
+) -> Vec<((String, String, String), String)> {
     // (Set-Cookie string, name, its own Path attribute if any, its own Domain attribute if any): the
-    // cookie as the jar re-reads it — one pass over the jar, whatever its size.
+    // cookie as the jar re-reads it.
     let mut stored: Vec<(String, String, Option<String>, Option<String>)> = Vec::new();
     for cookie in jar.iter() {
+        #[cfg(test)]
+        JAR_ENTRIES_VISITED.with(|visited| visited.set(visited.get() + 1));
         let raw = cookie.to_string();
         let Ok(parsed) = cookie::Cookie::parse(raw.as_str()) else {
             continue;
@@ -1946,8 +2006,7 @@ fn hop_cookie_snapshot(agent: &ureq::Agent, url: &str) -> Vec<((String, String, 
     paths.dedup();
     let mut snapshot = Vec::new();
     for (raw, name, own, named_domain) in &stored {
-        // A cookie whose `Domain=` names another site cannot be replaced by this response: probing the
-        // whole jar for it was the cost this pass exists to avoid.
+        // A cookie whose `Domain=` names another site cannot be replaced by this response.
         let probe_domains: Vec<&String> = match named_domain {
             Some(domain) if domains.contains(domain) => vec![domain],
             Some(_) => continue,
@@ -2669,7 +2728,7 @@ fn send_start(
         // Snapshot before `call()` overwrites any cookie: a refused prefix, a non-https overwrite of a
         // Secure one, or a `Domain=` cookie replacing a host-only one must leave the old value alone,
         // and by this point the jar still holds it.
-        let saved = hop_cookie_snapshot(filing, &current);
+        let saved = hop_cookie_snapshot(filing, &current, order);
         // S-samesite: a navigation another site started does not carry this site's `SameSite=Strict`
         // cookies (RFC 6265bis 5.2), the one cookie rule the jar does not apply itself. The check covers
         // the navigation as a whole: a chain that went cross-site stays cross-site for its later hops,
@@ -3174,6 +3233,7 @@ fn is_url(target: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
@@ -3390,11 +3450,18 @@ mod tests {
 
         let brute = snapshot_by_probing(&agent, "https://a.b.example.com/shop/cart");
         COOKIE_PROBES.with(|probes| probes.set(0));
-        let base = hop_cookie_snapshot(&agent, "https://a.b.example.com/shop/cart");
+        let base = hop_cookie_snapshot(&agent, "https://a.b.example.com/shop/cart", None);
         let base_probes = COOKIE_PROBES.with(std::cell::Cell::get);
         assert_eq!(
             base, brute,
             "the snapshot returned different cookies or a different order"
+        );
+        // This site's own explicit paths are probed (fd56c7b), so the ceiling is per site cookie, not
+        // six; the 100 other-site paths above would take a whole-jar scan far past it.
+        assert!(
+            base_probes <= 200 * base.len(),
+            "{base_probes} jar lookups for {} cookies",
+            base.len()
         );
 
         // A host-only cookie of another site hides its domain in its string (ureq's `Cookie` exposes
@@ -3410,7 +3477,7 @@ mod tests {
             }
         }
         COOKIE_PROBES.with(|probes| probes.set(0));
-        let snapshot = hop_cookie_snapshot(&agent, "https://a.b.example.com/shop/cart");
+        let snapshot = hop_cookie_snapshot(&agent, "https://a.b.example.com/shop/cart", None);
         let probes = COOKIE_PROBES.with(std::cell::Cell::get);
         assert_eq!(
             snapshot, brute,
@@ -3423,6 +3490,79 @@ mod tests {
             probes - base_probes <= 2 * parent_domains("a.b.example.com").len() * 100,
             "{probes} jar lookups after adding 100 other-site host-only cookies ({base_probes} before)"
         );
+    }
+
+    /// b98910f review: the pre-request snapshot walked every cookie in the jar on every hop. It must
+    /// visit only the entries this host's response could replace — the keys filed under the host or
+    /// one of its parent domains — not the other sites' cookies beside them.
+    #[test]
+    fn a_hop_snapshot_visits_only_this_hosts_cookies() {
+        let agent = build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT);
+        let page: ureq::http::Uri = "https://a.b.example.com/shop/cart".parse().expect("a uri");
+        {
+            let mut jar = agent.cookie_jar_lock();
+            let elsewhere: ureq::http::Uri = "https://other.test/x".parse().expect("a uri");
+            for i in 0..200 {
+                let raw = format!("o{i}=v; Path=/other/{i}");
+                let cookie = ureq::Cookie::parse(raw, &elsewhere).expect("a cookie");
+                jar.insert(cookie, &elsewhere).expect("the jar takes it");
+            }
+            jar.insert(
+                ureq::Cookie::parse("mine=1; Path=/", &page).expect("a cookie"),
+                &page,
+            )
+            .expect("the jar takes it");
+            jar.insert(
+                ureq::Cookie::parse("theirs=2; Path=/x; Domain=example.com", &page)
+                    .expect("a cookie"),
+                &page,
+            )
+            .expect("the jar takes it");
+        }
+        // The acceptance order a persistent jar keeps beside it, as `cap_cookies` records it: all 202
+        // keys, of which only the two under this host's domains are reachable from its response.
+        let order = Mutex::new(VecDeque::new());
+        {
+            let mut order = order.lock().unwrap();
+            for i in 0..200 {
+                order.push_back((
+                    "other.test".to_owned(),
+                    format!("o{i}"),
+                    "other.test".to_owned(),
+                    format!("/other/{i}"),
+                ));
+            }
+            order.push_back((
+                "example.com".to_owned(),
+                "mine".to_owned(),
+                "a.b.example.com".to_owned(),
+                "/".to_owned(),
+            ));
+            order.push_back((
+                "example.com".to_owned(),
+                "theirs".to_owned(),
+                "example.com".to_owned(),
+                "/x".to_owned(),
+            ));
+        }
+        JAR_ENTRIES_VISITED.with(|visited| visited.set(0));
+        let mut got =
+            hop_cookie_snapshot(&agent, "https://a.b.example.com/shop/cart", Some(&order));
+        let visited = JAR_ENTRIES_VISITED.with(std::cell::Cell::get);
+        assert_eq!(
+            got.len(),
+            2,
+            "the snapshot missed this host's cookies: {got:?}"
+        );
+        assert!(
+            visited <= 4,
+            "{visited} jar entries visited for {} cookies",
+            got.len()
+        );
+        let mut want = snapshot_by_probing(&agent, "https://a.b.example.com/shop/cart");
+        got.sort();
+        want.sort();
+        assert_eq!(got, want, "the order walk returned different cookies");
     }
 
     /// The scanning algorithm this test replaced, kept as the oracle for what the snapshot returns.
@@ -3561,7 +3701,7 @@ mod tests {
                 ureq::Cookie::parse("sid=1; SameSite=None; Secure", &uri).expect("a cookie");
             jar.insert(cookie, &uri).expect("the jar takes it");
         }
-        let snapshot = hop_cookie_snapshot(&shared, url);
+        let snapshot = hop_cookie_snapshot(&shared, url, None);
         assert!(
             snapshot
                 .iter()
@@ -3699,7 +3839,7 @@ mod tests {
                 .unwrap();
         }
 
-        let snapshot = hop_cookie_snapshot(&agent, "http://snapshot.example/other");
+        let snapshot = hop_cookie_snapshot(&agent, "http://snapshot.example/other", None);
 
         assert!(
             snapshot.iter().any(|((name, domain, path), _)| name == "a"

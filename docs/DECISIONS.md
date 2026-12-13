@@ -2094,3 +2094,32 @@ Verify: `crates/meow-js/tests/compat_interfaces.rs::navigator_permissions_answer
 was RED first (`threw:TypeError`) and GREEN after: an `async` script awaits the query, reads `state` and
 `name`, adds a `change` listener that is never called, sees `TypeError` from `query({})`, and runs the rest
 of its script after the await. Date: 2026-12-14.
+## D211: the hop snapshot walks only this host's keys, not every site's cookie
+
+Why: `hop_cookie_snapshot` cloned and parsed every cookie in the jar on every hop — every site's —
+under the shared jar lock, then probed each one (b98910f review). A hop's response can only replace a
+cookie filed under its host or a parent domain, so the other sites' cookies have no business in the
+walk.
+
+How: the jar that outlives a request already keeps its accepted keys in `SHARED_COOKIE_ORDER` /
+`ACCEPTED_COOKIE_ORDER` — `(site, name, domain, path)`, maintained by `cap_cookies` — and `send_once`
+already picks the order of the agent it files into. The snapshot now walks that order and visits the
+jar only for the keys whose domain is this host's or a parent of it (`jar.get(domain, path, name)`)
+instead of iterating the whole jar and reconstructing keys by probing; the order lock is taken before
+the jar lock, as `cap_cookies` does, so a snapshot and a cap on two threads cannot deadlock. The path
+rule is unchanged (a pathless cookie is seen only under a default path this request can carry), so the
+result for this host is the same set. A fresh agent's jar dies with its response and has no order; it
+holds only what that hop carried, and `whole_jar_snapshot` keeps the old walk for it (D60/D193).
+
+Ceiling: the shared acceptance order is still scanned — its tuples are cheap, not cloned cookie
+strings — and a cookie another thread files into the shared jar between that order and the jar read is
+not seen (KNOWN_ISSUES, the snapshot entry).
+
+Verify: `crates/meow-net/src/lib.rs::a_hop_snapshot_visits_only_this_hosts_cookies` was RED first
+(`202 jar entries visited for 2 cookies` — the whole-jar walk) and GREEN after: with 200 other-site
+cookies and 2 of this host's in the jar and order, the snapshot visits at most 4 entries and returns
+the same two cookies as the whole-jar walk (sorted). The existing cost test
+(`a_hop_snapshot_does_not_probe_every_path_in_the_jar`, through the fallback) and the Strict-withholding
+tests in `crates/meow-net/tests/cookies.rs` stay green. Rebased on 5d5d2be, where D209 is the citation
+fix, so this is D210; the `lib.rs` conflict kept staging's two-part cost test and passed `None` for the
+freshest agent's walk. Date: 2026-12-14.
