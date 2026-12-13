@@ -1623,10 +1623,11 @@ fn restore_withheld_cookies(
     }
 }
 
-/// Copies what a throwaway hop agent filed into the shared jar: a top-level navigation's response may
-/// set cookies for its own site (RFC 6265bis 4.1.2.7), and the hop's jar dies with the hop (D173). The
-/// shared jar's own rules — public suffix, prefix, cap — run on it after this.
-fn file_hop_cookies(hop: &ureq::Agent, url: &str) {
+/// Copies what a throwaway hop agent filed into the jar that outlives it: a top-level navigation's
+/// response may set cookies for its own site (RFC 6265bis 4.1.2.7), and the hop's jar dies with the
+/// hop (D173). `into` is the shared jar, or an accepted host's own (D81, D177). Its rules — public
+/// suffix, prefix, cap — run on what lands there after this.
+fn file_hop_cookies(hop: &ureq::Agent, into: &ureq::Agent, url: &str) {
     let Ok(uri) = url.parse::<ureq::http::Uri>() else {
         return;
     };
@@ -1635,10 +1636,10 @@ fn file_hop_cookies(hop: &ureq::Agent, url: &str) {
         .iter()
         .map(|cookie| cookie.to_string())
         .collect();
-    let mut shared = agent().cookie_jar_lock();
+    let mut jar = into.cookie_jar_lock();
     for raw in filed {
         if let Ok(cookie) = ureq::Cookie::parse(raw, &uri) {
-            let _ = shared.insert(cookie, &uri);
+            let _ = jar.insert(cookie, &uri);
         }
     }
 }
@@ -2092,14 +2093,30 @@ fn send_once(
         };
         // A form POST is a top-level navigation, so a cross-site hop's response may still set cookies
         // for its site (RFC 6265bis 4.1.2.7) even though the hop itself carried none (D60). The hop's
-        // fresh jar dies with it, so what it filed is copied into the shared jar, and the rules below
-        // run there under the shared order (D173). A sub-resource's or a `fetch()`'s third-party
-        // response keeps D30's rule: `navigation` is only set by the form POST's route.
+        // fresh jar dies with it, so what it filed is copied into the jar that outlives it — the shared
+        // jar, or an accepted host's own (D81) — and the rules below run there under that jar's order
+        // (D173). A sub-resource's or a `fetch()`'s third-party response keeps D30's rule: `navigation`
+        // is only set by the form POST's route.
         let navigation_hop = route.navigation && order.is_none();
-        // The module's shared agent — the `agent` in scope here is this request's own.
-        let filing = if navigation_hop { crate::agent() } else { &hop };
+        // What a navigation's hop files outlives the hop: the shared jar, or — when the hop is a host
+        // whose certificate the user accepted — that host's own jar (D81), so the unverified server
+        // cannot plant a cookie in the jar verified connections use (D177).
+        let accepted_navigation = navigation_hop && accepted_host(&current);
+        let filing = if navigation_hop {
+            if accepted_navigation {
+                accepted_agent()
+            } else {
+                crate::agent()
+            }
+        } else {
+            &hop
+        };
         let order = if navigation_hop {
-            Some(&SHARED_COOKIE_ORDER)
+            Some(if accepted_navigation {
+                &ACCEPTED_COOKIE_ORDER
+            } else {
+                &SHARED_COOKIE_ORDER
+            })
         } else {
             order
         };
@@ -2125,9 +2142,9 @@ fn send_once(
         })?;
         restore_withheld_cookies(&hop, &withheld, &set_cookie_keys(resp.headers(), &current));
         // A navigation's hop ran on a fresh agent whose jar dies with it; what its response filed is
-        // copied into the shared jar before the rules below run there (D173).
+        // copied into the jar that outlives it before the rules below run there (D173).
         if navigation_hop {
-            file_hop_cookies(&hop, &current);
+            file_hop_cookies(&hop, filing, &current);
         }
         // ureq stored this hop's Set-Cookie in its jar inside `call()`; drop a public-suffix one now,
         // before this hop's redirect — or the next request — can send it (S3/B1), and keep the jar
