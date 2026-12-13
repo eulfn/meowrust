@@ -23,8 +23,8 @@ pub fn tree(bytes: &[u8]) -> (String, Option<String>) {
 }
 
 /// [`tree`], streamed into `out`, with `charset` the label from the HTTP `Content-Type` header (it
-/// outranks a `<meta>`; `None` for a file). The printed tree grows with the square of the nesting depth (two
-/// spaces per level per line), so a small but deeply nested page must not be buffered whole.
+/// outranks a `<meta>`; `None` for a file). The output is linear in the node count — the indent stops at
+/// 100 levels and a deeper line carries `[depth N]` — so a hostile page cannot fill the disk.
 pub fn dump(
     bytes: &[u8],
     charset: Option<&str>,
@@ -39,14 +39,18 @@ pub fn dump(
 
 /// `s` with its control characters escaped (`\u{1b}`, `\n`), for page text printed unquoted. Raw, an
 /// ESC from the page would reach the terminal as an escape sequence, and a newline would break the
-/// one-node-per-line layout.
+/// one-node-per-line layout. The bidi embeddings, overrides and isolates (U+202A-202E, U+2066-2069) are
+/// escaped too: they are not `is_control`, yet they reorder what the terminal shows after them — the
+/// class `meow_js::sanitize` already escapes.
 pub fn escape_controls(s: &str) -> Cow<'_, str> {
-    if !s.contains(char::is_control) {
+    let needs_escape =
+        |c: char| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    if !s.contains(needs_escape) {
         return Cow::Borrowed(s);
     }
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        if c.is_control() {
+        if needs_escape(c) {
             out.extend(c.escape_default());
         } else {
             out.push(c);
@@ -98,13 +102,21 @@ fn render(document: &Handle, out: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
+/// The most levels a line is indented for. Two spaces per level is quadratic in the node count — a
+/// 100 000-level page would print about 10 GB — so a deeper line stops here and then carries
+/// `[depth N]`, which keeps the output linear and the depth readable.
+const MAX_INDENT: usize = 100;
+
 fn pad(out: &mut impl Write, depth: usize) -> io::Result<()> {
     const SPACES: [u8; 256] = [b' '; 256];
-    let mut left = depth * 2;
+    let mut left = depth.min(MAX_INDENT) * 2;
     while left > 0 {
         let n = left.min(SPACES.len());
         out.write_all(&SPACES[..n])?;
         left -= n;
+    }
+    if depth > MAX_INDENT {
+        write!(out, "[depth {depth}] ")?;
     }
     Ok(())
 }
@@ -234,5 +246,51 @@ mod tests {
     fn broken_utf8_printing_a_tree_instead_of_failing() {
         let (out, _) = tree(b"<html><body>hi \xff</body></html>");
         assert!(out.contains("\"hi \u{fffd}\"\n"));
+    }
+
+    /// (1) The indent is 2 spaces per level, which makes the dump quadratic: 10 000 nested spans print
+    /// about 100 MB (100 000 print about 10 GB). The indent stops at `MAX_INDENT` levels and a deeper
+    /// line carries its depth, so the output is linear in the node count.
+    #[test]
+    fn a_deeply_nested_page_prints_linearly_and_names_the_depth() {
+        // <span> for the same reason as the overflow test: nested <div>s make html5ever quadratic.
+        let page = "<span>".repeat(10_000);
+        let (out, _) = tree(page.as_bytes());
+        assert!(
+            out.len() < 4 << 20,
+            "10 000 nested spans printed {} bytes",
+            out.len()
+        );
+        let last = out.lines().last().expect("at least one line");
+        assert!(
+            last.contains("[depth ") && last.contains("<span>"),
+            "the deepest line names its depth: {last:?}"
+        );
+    }
+
+    /// (2) `escape_controls` escaped only Cc, so a bidi override in the title reached the terminal
+    /// through `main.rs`'s `title: {…}` line and reordered the text after it.
+    #[test]
+    fn a_bidi_override_in_the_title_is_escaped_in_the_title_line() {
+        let (_, title) = tree("<title>a\u{202e}b</title>".as_bytes());
+        let line = format!(
+            "title: {}",
+            super::escape_controls(title.as_deref().unwrap())
+        );
+        assert!(!line.contains('\u{202e}'), "raw override in {line:?}");
+        assert!(line.contains("\\u{202e}"), "{line:?}");
+    }
+
+    /// The same class in a tag, an attribute or a doctype name: `escape_controls` prints those too, and
+    /// a raw isolate there reorders the line in the terminal.
+    #[test]
+    fn bidi_overrides_in_names_are_escaped() {
+        let (out, _) = tree("<!doctype h\u{202e}tml><p\u{202e} q\u{2066}r=\"v\">x</p>".as_bytes());
+        assert!(
+            !out.contains(['\u{202a}', '\u{202e}', '\u{2066}']),
+            "raw bidi control in:\n{out:?}"
+        );
+        assert!(out.contains("\\u{202e}"), "{out:?}");
+        assert!(out.contains("\\u{2066}"), "{out:?}");
     }
 }
