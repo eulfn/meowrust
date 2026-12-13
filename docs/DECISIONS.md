@@ -1542,3 +1542,32 @@ ancestors, so the snapshot now names all of them; the withhold/restore key and t
 Verify: `crates/meow-net/tests/cookies.rs::a_strict_cookie_filed_under_an_unmentioned_directory_is_still_withheld`
 was RED first (`["ssa_strict=1"]` went out on the cross-site hop) and GREEN after. Date: 2026-12-13.
 Review: 20261213T032421Z staging 9113478 (carried-over item, SameSite c).
+
+## D187: SameSite covers the whole navigation chain, and an iframe is held to the page limits
+
+Why: the ede5347 review's non-blocking items. RFC 6265bis 5.2 judges a navigation as a whole: a link on
+A through a cross-site redirector and back to A sent A's `SameSite=Strict` cookies on the return hop,
+because the check was per hop against the initiator. And a hop that withheld a Strict cookie put its
+older value back after the response, undoing a rotation another request had made while the hop was in
+flight. The review's other two items — a Path-less Strict cookie filed under a parent directory, and
+`<iframe>` sub-documents skipping `build_page`'s caps and the inert-text sheet — reached staging
+separately while this branch was in review (D184's `path_candidates`, D183's `GuardedHtmlProvider`);
+this branch keeps those implementations and their tests and carries only the two behaviours above.
+
+How: `send_once` remembers that a hop was cross-site to the initiator and keeps withholding Strict
+cookies for the rest of the chain, so the return hop no longer sends them. `restore_withheld_cookies`
+leaves the jar's value alone when it differs from the withheld text, so a request that rotated the
+cookie while the hop was in flight wins. The snapshot's ancestor probing is staging's `path_candidates`
+and `page_config` keeps `GuardedHtmlProvider`; the parent-path and iframe tests below run against them.
+
+Verify: `crates/meow-net/tests/cookies.rs`
+`a_chain_that_went_cross_site_keeps_withholding_strict_cookies_on_the_way_back` (RED: `["ss_chain=1"]`),
+`a_strict_cookie_under_a_parent_path_is_still_withheld` (RED: `["ss_deep=1"]`),
+`a_slow_hop_does_not_put_a_withheld_cookie_back_over_a_newer_one` (RED: `["ss_rot=1"]`); and
+`crates/meow-shell/tests/deep_pages.rs` `an_iframe_srcdoc_cannot_skip_the_page_limits` (RED: "the
+iframe sub-document was built at depth 8196, past MAX_DEPTH"). All four pass on the rebased tree; the
+parent-path and iframe ones exercise D184's `path_candidates` and D183's `GuardedHtmlProvider`; the rest
+of both files is green.
+
+Number: D187 (the next free at commit time).
+Date: 2026-12-13.

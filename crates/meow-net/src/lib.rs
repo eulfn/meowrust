@@ -1636,6 +1636,14 @@ fn restore_withheld_cookies(
         let Some(target) = restore_uri(&key.1, &key.2) else {
             continue;
         };
+        // A request that ran while this hop was in flight may have rotated the cookie. The jar's newer
+        // value stands; putting this hop's older one back would undo the rotation (ede5347 item 1).
+        if jar
+            .get(&key.1, &key.2, &key.0)
+            .is_some_and(|cookie| cookie.to_string() != *raw)
+        {
+            continue;
+        }
         if let Ok(cookie) = ureq::Cookie::parse(raw.clone(), &target) {
             let _ = jar.insert(cookie, &target);
         }
@@ -2076,6 +2084,9 @@ fn send_once(
     let mut current = url.to_owned();
     let mut shape = shape;
     let mut redirects = 0usize;
+    // S-samesite: once any hop was cross-site to the initiator, the navigation stays cross-site for
+    // the rest of its chain (RFC 6265bis 5.2 judges it as a whole).
+    let mut cross_site_chain = false;
     let resp = loop {
         // The agent for this hop — a top-level request keeps the one it was given (the shared jar), a
         // document-scoped one re-picks against that document for the hop's own site, and an isolated one
@@ -2144,12 +2155,14 @@ fn send_once(
         // and by this point the jar still holds it.
         let saved = hop_cookie_snapshot(filing, &current);
         // S-samesite: a navigation another site started does not carry this site's `SameSite=Strict`
-        // cookies (RFC 6265bis 5.2), the one cookie rule the jar does not apply itself. They leave the
-        // jar for this hop only, and go back once the response has been filed below.
-        let cross_site = route
+        // cookies (RFC 6265bis 5.2), the one cookie rule the jar does not apply itself. The check covers
+        // the navigation as a whole: a chain that went cross-site stays cross-site for its later hops,
+        // even when one comes back to the initiator's own site. They leave the jar for this hop only,
+        // and go back once the response has been filed below.
+        cross_site_chain |= route
             .initiator
             .is_some_and(|initiator| !site::same_site(Some(initiator), &current));
-        let withheld = if cross_site {
+        let withheld = if cross_site_chain {
             withhold_strict_cookies(&hop, &saved)
         } else {
             Vec::new()
