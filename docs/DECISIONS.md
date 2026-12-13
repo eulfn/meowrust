@@ -1003,3 +1003,23 @@ does not refuse a page whose visible text is small) still holds.
 Verify: `crates/meow-shell/tests/deep_pages.rs` adds `an_author_rule_cannot_lay_out_text_the_cap_skips`.
 It was RED first — under `script,style,template,noscript{display:block}` the script's computed display
 was not `none`, and resolving the 2 MiB page took 10 s — and GREEN after. Date: 2026-12-12.
+
+## D166: JS error and console lines are capped at their source
+
+Why: `Js::errors` took a whole page-controlled string per handler, timer and microtask error. A page
+could throw a 16 MiB string on a zero-delay interval and grow the list (and stderr) by hundreds of MiB
+per second; production never drains the list the way `meow-shell`'s unused `PageDoc::take_js_errors`
+would. `console.log` of any size was likewise written whole to stderr.
+
+How: `meow-js` caps at the two ingest points, not at `start`. `push_error` keeps only the newest 64
+entries and `cut_log` reduces each to `MAX_LOG_BYTES` (4 KiB) with `LOG_CUT` (`...(cut)`) in place of
+the tail. `write_line` — the seam every stderr line goes through, including `to_stderr` — applies the
+same cut after `sanitize`. A line at or below the cap is borrowed unchanged and a line already cut is
+short enough to pass through again, so `start` re-logging retained errors cannot add a second marker.
+The first `MAX_LOG_BYTES - LOG_CUT.len()` bytes keep their exact format, which the error tests match.
+
+Verify: `crates/meow-js/tests/events.rs` adds `a_throwing_interval_cannot_keep_unbounded_error_strings`
+(200 ticks, `<= 64` entries, each `<= 4096` bytes) and `a_huge_console_line_is_cut_before_it_reaches_stderr`
+(one line `<= 4096` bytes through `write_line`). Both were RED before the change (`kept 200 errors`;
+`the line kept 1048598 bytes`) and GREEN after. Review: audit of unbounded JS error logging
+(hermes/audit-js-error-log). Date: 2026-12-13.

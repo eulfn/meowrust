@@ -42,6 +42,13 @@ pub const PAGE_REFILL_HIDDEN: f64 = 0.0;
 /// input throws a `RangeError` before the copy: a native call runs outside the JS interrupt, so it
 /// could otherwise outrun the whole budget.
 pub const MAX_STRING_BYTES: usize = 1 << 20;
+/// Longest page-controlled log line kept in `Js::errors` or written to stderr (D166). The cut marker
+/// is inside this bound, so an error already cut here is not cut again when `start` logs it.
+pub const MAX_LOG_BYTES: usize = 4096;
+/// Appended in place of the tail of a line over [`MAX_LOG_BYTES`].
+const LOG_CUT: &str = "...(cut)";
+/// How many of the newest errors one document keeps; the shell never drains them in production.
+const MAX_ERRORS: usize = 64;
 /// Largest string one `setHtml` (`innerHTML`) call may hand to Blitz (S7). Blitz's parse is
 /// superlinear in the elements and a native call cannot be interrupted: `<i></i>` x n took 5.3 s at
 /// 28 KB and 22.9 s at 56 KB (debug), so this is far below [`MAX_STRING_BYTES`].
@@ -755,7 +762,7 @@ impl Js {
 
     fn log_error(&self, e: String) {
         to_stderr(&e);
-        self.errors.borrow_mut().push(e);
+        push_error(&mut self.errors.borrow_mut(), e);
     }
 
     /// Call `__meow.<name>` (the prelude's host object) under the interrupt budget, then drain microtasks.
@@ -1168,9 +1175,37 @@ pub fn sanitize(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// One line of output, with the page-controlled text escaped ([`sanitize`]).
-fn write_line(out: &mut impl std::io::Write, line: &str) -> std::io::Result<()> {
-    writeln!(out, "{}", sanitize(line))
+/// `s` cut to [`MAX_LOG_BYTES`] with [`LOG_CUT`] in place of the tail. A shorter line is borrowed
+/// unchanged, and a line already cut is short enough to come back unchanged: `start` logs its errors
+/// again after they were retained, and must not append a second marker.
+fn cut_log(s: &str) -> Cow<'_, str> {
+    if s.len() <= MAX_LOG_BYTES {
+        return Cow::Borrowed(s);
+    }
+    let mut end = MAX_LOG_BYTES - LOG_CUT.len();
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    Cow::Owned(format!("{}{LOG_CUT}", &s[..end]))
+}
+
+/// Keep the newest [`MAX_ERRORS`] errors, each cut to [`MAX_LOG_BYTES`]. Both error paths (the
+/// native `__meow.err` and `Js::log_error`) share this so neither can grow the list without bound.
+fn push_error(errors: &mut Vec<String>, e: String) {
+    let e = cut_log(&sanitize(&e)).into_owned();
+    if errors.len() == MAX_ERRORS {
+        errors.remove(0);
+    }
+    errors.push(e);
+}
+
+/// One line of output, with the page-controlled text escaped ([`sanitize`]) and cut to
+/// [`MAX_LOG_BYTES`] ([`cut_log`]).
+///
+/// Public as the test seam for the stderr cap: a page's `console.log` reaches stderr through here.
+pub fn write_line(out: &mut impl std::io::Write, line: &str) -> std::io::Result<()> {
+    let clean = sanitize(line);
+    writeln!(out, "{}", cut_log(&clean))
 }
 
 /// The components of `url`, in the order the prelude's `URL` and `location` read them (D90): the
@@ -2132,7 +2167,7 @@ fn install<'js>(
         Function::new(ctx.clone(), move |what: String, msg: String| {
             let e = format!("meow-js: {what}: {msg}");
             to_stderr(&e);
-            errors.borrow_mut().push(e);
+            push_error(&mut errors.borrow_mut(), e);
         })?,
     )?;
     n.set(
@@ -2610,7 +2645,9 @@ pub fn start_with_policy(
                         js.fire("error", false, &[s.id], &[]);
                     }
                     CURRENT_SCRIPT.with(|c| c.set(None));
-                    errors.extend(r.err());
+                    if let Some(e) = r.err() {
+                        push_error(&mut errors, e);
+                    }
                     js.run_added();
                 }
                 js.lifecycle("DOMContentLoaded");
@@ -2618,7 +2655,9 @@ pub fn start_with_policy(
                 js.lifecycle("load");
                 js.run_added();
             });
-            errors.extend(js.take_errors());
+            for e in js.take_errors() {
+                push_error(&mut errors, e);
+            }
             Some(js)
         }
     };

@@ -329,3 +329,33 @@ fn inline_handlers_are_gated_per_page_not_per_thread() {
         "a strict page's policy took a plain page's handler away"
     );
 }
+
+#[test]
+fn a_throwing_interval_cannot_keep_unbounded_error_strings() {
+    let (mut doc, js) =
+        start("<script>setInterval(function () { throw 'x'.repeat(1 << 20); }, 0);</script>");
+    for _ in 0..200 {
+        tick(&mut doc, &js, 1);
+    }
+    let errs = js.take_errors();
+    assert!(!errs.is_empty(), "the interval threw");
+    assert!(errs.len() <= 64, "kept {} errors", errs.len());
+    for e in &errs {
+        assert!(e.len() <= 4096, "an error kept {} bytes", e.len());
+        assert!(e.ends_with("...(cut)"), "{e:?}");
+        assert!(e.starts_with("meow-js: timer callback:"), "{e:?}");
+    }
+}
+
+#[test]
+fn a_huge_console_line_is_cut_before_it_reaches_stderr() {
+    let line = format!("meow-js console: log: {}", "x".repeat(1 << 20));
+    let mut out = Vec::new();
+    meow_js::write_line(&mut out, &line).unwrap();
+    let printed = String::from_utf8(out).unwrap();
+    assert_eq!(printed.lines().count(), 1, "one line");
+    let line = printed.trim_end_matches('\n');
+    assert!(line.len() <= 4096, "the line kept {} bytes", line.len());
+    assert!(line.ends_with("...(cut)"), "{line:?}");
+    assert!(line.starts_with("meow-js console: log: "), "{line:?}");
+}
