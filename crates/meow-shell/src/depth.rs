@@ -711,8 +711,8 @@ pub fn refusal_text(bytes: usize) -> String {
     )
 }
 
-/// The page shown instead of one that builds more than [`MAX_NODES`] elements (T2). Same shape and the same
-/// title, because the reason the user cares about is the same — the page was refused, not loaded.
+/// The page shown instead of one that builds more than [`MAX_NODES`] elements (T2). Same shape as
+/// [`refusal`], titled for the limit it met: the page was refused for its size, not its nesting.
 pub fn refusal_nodes(nodes: usize) -> String {
     let many = if nodes > MAX_NODES {
         format!("more than {MAX_NODES}")
@@ -720,9 +720,9 @@ pub fn refusal_nodes(nodes: usize) -> String {
         nodes.to_string()
     };
     format!(
-        "<!doctype html><html><head><title>Page nests too deeply (limit {MAX_DEPTH})</title></head>\
+        "<!doctype html><html><head><title>Page has too many nodes (limit {MAX_NODES})</title></head>\
          <body style=\"font-family:sans-serif;margin:48px;max-width:640px\">\
-         <h1>Page nests too deeply</h1>\
+         <h1>Page has too many nodes</h1>\
          <p id=\"nodes\">This page builds {many} elements. The limit is {MAX_NODES}: styling and laying out \
          a tree that size would exhaust the browser's memory, so it is refused.</p>\
          <p>Alt+Left goes back.</p></body></html>"
@@ -888,5 +888,18 @@ mod tests {
         assert!(page.contains(&MAX_DEPTH.to_string()), "{page}");
         assert!(page.contains("more than 8192"), "{page}");
         assert!(nesting_depth(&page) <= 4, "the refusal itself is shallow");
+    }
+
+    /// The node-count refusal names the node limit, not the nesting one: the page it replaces was
+    /// refused for its size, and the title must say which limit it met.
+    #[test]
+    fn the_node_refusal_names_the_node_limit() {
+        let page = refusal_nodes(MAX_NODES + 1);
+        assert!(
+            page.contains(&format!("too many nodes (limit {MAX_NODES})")),
+            "{page}"
+        );
+        assert!(!page.contains("nests too deeply"), "{page}");
+        assert!(page.contains(&format!("more than {MAX_NODES}")), "{page}");
     }
 }

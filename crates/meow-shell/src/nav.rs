@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use meow_nav::download;
-use meow_nav::view::{self, BUILT_IN_STYLE, Kind};
+use meow_nav::view::{self, BUILT_IN_STYLE, Kind, escape};
 use meow_nav::{History, LoadError, Reached, Url, parse_entry, without_userinfo};
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
@@ -1069,13 +1069,6 @@ fn resubmit_page(url: &str) -> Page {
         certificate: None,
         script_policy: None,
     }
-}
-
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// The built-in page for a failed load (rendered by `meow_nav::error_page_html`). A certificate

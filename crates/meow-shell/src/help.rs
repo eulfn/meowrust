@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 
-use meow_nav::view::BUILT_IN_STYLE;
+use meow_nav::view::{BUILT_IN_STYLE, escape};
 
 use crate::nav::bindings;
 
@@ -36,13 +36,6 @@ pub const FEATURES: &[(&str, &str)] = &[
     ),
 ];
 
-fn text(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
 /// The page's HTML.
 pub fn help_page() -> String {
     let mut html = format!(
@@ -61,14 +54,14 @@ pub fn help_page() -> String {
             let _ = write!(
                 html,
                 "<tr><td><b>{}</b></td><td>{}</td></tr>",
-                text(b.keys),
-                text(b.what)
+                escape(b.keys),
+                escape(b.what)
             );
         }
     }
     html.push_str("</table><h2>Features</h2><ul>");
     for (name, what) in FEATURES {
-        let _ = write!(html, "<li><b>{}</b>: {}</li>", text(name), text(what));
+        let _ = write!(html, "<li><b>{}</b>: {}</li>", escape(name), escape(what));
     }
     html.push_str("</ul></body></html>");
     html

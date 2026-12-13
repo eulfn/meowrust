@@ -25,15 +25,11 @@ use blitz_traits::shell::ShellProvider;
 use meow_net::MeowNetProvider;
 
 /// R32: the URL relative references in the page resolve against. http(s) targets are their own
-/// base; anything else is a local path, made absolute.
+/// base; a target with any other scheme (the internal `meow://…` pages) is not a document to fetch
+/// and has none; anything else is a local path, made absolute.
 pub fn base_url(target: &str) -> Option<String> {
-    let is_http = ["http://", "https://"].iter().any(|scheme| {
-        target
-            .get(..scheme.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
-    });
-    if is_http {
-        return Some(target.to_owned());
+    if let Ok(url) = url::Url::parse(target) {
+        return matches!(url.scheme(), "http" | "https").then(|| target.to_owned());
     }
     let path = std::path::absolute(target).ok()?;
     url::Url::from_file_path(&path).ok().map(String::from)
@@ -231,5 +227,23 @@ mod tests {
     fn base_url_percent_encodes_path_specials() {
         let b = super::base_url("/tmp/a#b?c%d.html").unwrap();
         assert_eq!(b, "file:///tmp/a%23b%3Fc%25d.html");
+    }
+
+    /// The internal targets are not documents to fetch: `meow://start` and its siblings must get no
+    /// base, or the page is built with a file origin under the working directory. A plain path still
+    /// becomes a file URL.
+    #[test]
+    fn base_url_takes_only_http_https_or_a_plain_path() {
+        for target in [
+            "meow://start",
+            "meow://history",
+            "meow://bookmarks",
+            "meow://help",
+        ] {
+            assert_eq!(super::base_url(target), None, "{target}");
+        }
+        let local = super::base_url("bench/pages/small.html").expect("a file URL");
+        assert!(local.starts_with("file://"), "{local}");
+        assert!(local.ends_with("/bench/pages/small.html"), "{local}");
     }
 }

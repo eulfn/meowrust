@@ -1391,3 +1391,24 @@ part) is malformed too. The result still goes through `sanitize` and `truncate`.
 Verify: `crates/meow-nav/src/download.rs::filename_star_wins_over_filename_in_either_order` was RED
 first (the `filename`-first order saved `a.pdf`) and GREEN after, for both orders plus the malformed
 fallback. Date: 2026-12-13.
+
+## D179: only http(s) and plain paths get a base URL, and the shell's pages share one escaper
+
+Why: `base_url` treated every non-http target as a local path, so the internal `meow://start`,
+`meow://history`, `meow://bookmarks` and `meow://help` documents were built with a
+`file:///<cwd>/meow:/…` base and a `MeowNetProvider` that serves `file://`. Nothing hostile reached
+them (the store escapes titles and URLs), but an internal page should carry no file origin at all. The
+shell also had four copies of the same HTML escaper, the node-count refusal page reused the nesting
+page's title, and the D129 comment described a refill rate the code no longer applies.
+
+How: `base_url` parses the target; only `http`/`https` keep it as their own base, any other scheme gets
+`None` (the internal pages, and `file:` — a local file is named by its path, which still becomes a
+`file:` URL), and a target that does not parse as a URL is a path, made absolute.
+`meow_nav::view::escape` is public and is the one escaper `nav`, `store` and `help` use; it already
+escapes both quotes, so `store`'s attribute-only `'` escape is covered. `refusal_nodes` now titles its
+page for `MAX_NODES`, and the main-window comment says a background tab is never ticked.
+
+Verify: `crates/meow-shell/src/lib.rs::base_url_takes_only_http_https_or_a_plain_path` was RED first
+(`meow://start` produced a file URL) and GREEN after;
+`crates/meow-shell/src/depth.rs::the_node_refusal_names_the_node_limit` was RED on the old title and
+GREEN after. Date: 2026-12-13.

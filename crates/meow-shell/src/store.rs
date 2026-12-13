@@ -8,7 +8,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use meow_nav::view::BUILT_IN_STYLE;
+use meow_nav::view::{BUILT_IN_STYLE, escape};
 
 /// The internal URL shown in the title bar for the generated bookmarks page.
 pub const BOOKMARKS_URL: &str = "meow://bookmarks";
@@ -555,9 +555,9 @@ impl Store {
             let _ = write!(
                 html,
                 "<li><a href=\"{}\">{}</a> <small>{}</small></li>",
-                attr(&entry.url),
-                text(&entry.title),
-                text(&entry.time)
+                escape(&entry.url),
+                escape(&entry.title),
+                escape(&entry.time)
             );
         }
         html.push_str("</ul></body></html>");
@@ -583,8 +583,8 @@ impl Store {
             let _ = write!(
                 hidden,
                 "<input type=\"hidden\" name=\"{}\" value=\"{}\">",
-                attr(&name),
-                attr(&value)
+                escape(&name),
+                escape(&value)
             );
         }
         engine.set_query(None);
@@ -593,7 +593,7 @@ impl Store {
              <body><h1>meow</h1><form method=\"get\" action=\"{}\">{hidden}\
              <input type=\"search\" name=\"q\" placeholder=\"Search the web\" autofocus>\
              <button type=\"submit\">Search</button></form>",
-            attr(engine.as_str())
+            escape(engine.as_str())
         );
         let all = self.bookmarks();
         let start = all.len().saturating_sub(START_BOOKMARKS);
@@ -604,8 +604,8 @@ impl Store {
                 let _ = write!(
                     html,
                     "<li><a href=\"{}\">{}</a></li>",
-                    attr(&entry.url),
-                    text(&entry.title)
+                    escape(&entry.url),
+                    escape(&entry.title)
                 );
             }
             html.push_str("</ul>");
@@ -682,17 +682,6 @@ fn cell(s: &str) -> String {
             }
         })
         .collect()
-}
-
-fn text(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
-fn attr(s: &str) -> String {
-    text(s).replace('\'', "&#39;")
 }
 
 #[cfg(test)]

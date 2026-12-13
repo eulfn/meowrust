@@ -114,7 +114,7 @@ fn extension(url: &Url) -> String {
 
 /// `&`, `<`, `>`, `"` and `'` as entities, so a URL or a body cannot leave the attribute or the text
 /// it was put in.
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {

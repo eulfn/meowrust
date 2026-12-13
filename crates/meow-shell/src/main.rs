@@ -269,8 +269,9 @@ fn run() -> ExitCode {
         .filter(|r| r.url.as_str() != target)
         .map(|r| (std::time::Instant::now() + r.delay, r.url));
     let mut tabs: Tabs<Box<dyn Document>> = Tabs::new(navigator, label);
-    // D129: a tab that stops being active drops its page's idle refill to a tenth, so a busy loop in
-    // the background no longer burns a quarter of a core. The doc in the view is handled by `swap`.
+    // D129: a tab that stops being active is never ticked — the refill loop below runs only the
+    // document swapped into the view — so a busy loop in a background tab does not run at all. The
+    // callback still tells the engine its page is hidden (the doc in the view is handled by `swap`).
     tabs.set_visibility_callback(|doc, visible| {
         let page = (&mut **doc as &mut dyn std::any::Any).downcast_mut::<PageDoc>();
         if let Some(page) = page {
