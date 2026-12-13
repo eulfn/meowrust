@@ -1190,3 +1190,38 @@ nothing.
 
 Number: D165 is the newest entry on staging; nothing else in this tree claims D166.
 Date: 2026-12-13.
+
+## D172: the cookie cap is two walks of the acceptance order, not one per cookie
+
+Why: `cap_cookies` ran once per response while holding both the shared acceptance order and the shared
+jar lock. It ran `order.retain` once per `Set-Cookie` line, and its trim loop rescanned the whole order
+— every site's entries — for each cookie it removed. ureq's 64 KiB header cap fits ~3,000 small
+`Set-Cookie` lines, which made ~10^7 compares and jar lookups on that one response, and every
+first-party request waited behind the lock while it ran. A page could ask for that on every redirect
+hop; nothing about the page was malformed.
+
+How: the incoming keys are collected in one walk of the headers into a map, so a cookie the response
+names twice keeps its later value in the later place, and one `retain` takes them out of the order
+before they are appended. Then one walk of the order rebuilds it without the site's dead cookies and
+records the site's live ones with their place and size, so the cap is arithmetic over that list: a
+cookie bigger than the whole byte budget is dropped on its own, then the oldest, until both
+`MAX_COOKIES` and `MAX_COOKIE_BYTES` hold, and the removals are applied from the back. Other sites'
+entries are left where they are. The two walks are counted by a thread-local test instrument,
+`ORDER_PASSES`, which is compiled only for tests.
+
+Ceiling: the cap is still per response and per site, so a page that answers with 3,000 cookies every
+hop pays the two walks (and the parse of 3,000 lines) per hop, and the jar still holds every site's
+cookies under one lock — what is gone is the quadratic factor, not the lock. The order still has to be
+remembered here because ureq's jar exposes no creation time and iterates in hash order; that is
+unchanged. The oversized-cookie rule is untouched: such a cookie is dropped alone, not the jar around
+it.
+
+Verify: `crates/meow-net/src/lib.rs`,
+`tests::three_thousand_set_cookies_are_capped_in_two_passes`, seeds one agent's jar with 3,000 cookies,
+feeds `cap_cookies` one `HeaderMap` of the same 3,000 `Set-Cookie` values on a fresh order, and holds
+two things: the jar ends at `MAX_COOKIES` and the order is walked at most twice. It failed first at
+5,822 walks (6.45 s in a debug build, for one response) and passes at 2 (0.13 s). Every test in
+`crates/meow-net/tests/cookies.rs` and the crate's unit tests are unchanged and green.
+
+Number: D171 is the newest entry on staging; nothing else in this tree claims D172.
+Date: 2026-12-13.
