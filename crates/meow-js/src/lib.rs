@@ -241,6 +241,9 @@ struct Storage {
     touched: Vec<String>,
     /// A `clear()` empties the file whatever another tab wrote; it wins over the merge.
     cleared: bool,
+    /// A batched write the merge refused for the quota, worded for the page's console; the next tick
+    /// or drop logs it once.
+    dropped: Option<String>,
     /// Key and value bytes, what [`STORAGE_QUOTA`] counts.
     bytes: usize,
 }
@@ -397,10 +400,9 @@ impl Storage {
             return Ok(false);
         }
         self.last_flush = Some(now);
-        if self.cleared {
-            self.entries.clear();
-            self.bytes = 0;
-        } else {
+        // clear() already emptied the map; what follows it is exactly what must be written, and
+        // clearing the map again here would throw those new values away (D181 review blocker 2).
+        if !self.cleared {
             self.entries = self.merge_with_file(&path);
             self.bytes = self.entries.iter().map(|(k, v)| k.len() + v.len()).sum();
         }
@@ -414,21 +416,42 @@ impl Storage {
 
     /// The map to write: another tab may have saved keys since this one loaded, and its keys are kept.
     /// Only this tab's touched keys are laid over that file, so a batched write cannot erase them (P2-3).
-    /// A file this origin cannot read or parse leaves the local map as it is.
-    fn merge_with_file(&self, path: &Path) -> Vec<(String, String)> {
+    /// A key that would push the merged file past [`STORAGE_QUOTA`] or the all-origin total keeps the
+    /// file's entry and is recorded in [`Storage::dropped`]; removals always apply. A file this origin
+    /// cannot read or parse leaves the local map as it is.
+    fn merge_with_file(&mut self, path: &Path) -> Vec<(String, String)> {
         let mut merged = read_storage(path, &self.origin)
             .as_deref()
             .and_then(json_entries)
             .unwrap_or_else(|| self.entries.clone());
-        for key in &self.touched {
-            if let Some(i) = merged.iter().position(|(k, _)| k == key) {
-                merged.remove(i);
+        for key in self.touched.clone() {
+            let Some(value) = self.get(&key) else {
+                if let Some(i) = merged.iter().position(|(k, _)| k == &key) {
+                    merged.remove(i);
+                }
+                continue;
+            };
+            let mut candidate = merged.clone();
+            if let Some(i) = candidate.iter().position(|(k, _)| k == &key) {
+                candidate.remove(i);
             }
-            if let Some(value) = self.get(key) {
-                merged.push((key.clone(), value));
+            candidate.push((key.clone(), value));
+            let bytes: usize = candidate.iter().map(|(k, v)| k.len() + v.len()).sum();
+            if bytes > STORAGE_QUOTA
+                || !storage_fits(path, &self.origin, json_object(&candidate).len())
+            {
+                self.dropped =
+                    Some("meow-js: storage: a batched write over the quota was dropped".to_owned());
+                continue;
             }
+            merged = candidate;
         }
         merged
+    }
+
+    /// Take the refused-write message, if any, so a tick or a drop logs it once.
+    fn take_dropped(&mut self) -> Option<String> {
+        self.dropped.take()
     }
 
     /// Bytes [`json_object`] would produce, for the total cap (JSON syntax included, escapes not).
@@ -890,8 +913,15 @@ pub struct Js {
 
 impl Drop for Js {
     fn drop(&mut self) {
-        if let Err(e) = self.storage.borrow_mut().flush(true, Instant::now()) {
+        let (result, dropped) = {
+            let mut storage = self.storage.borrow_mut();
+            (storage.flush(true, Instant::now()), storage.take_dropped())
+        };
+        if let Err(e) = result {
             self.log_error(format!("meow-js: storage: {e}"));
+        }
+        if let Some(message) = dropped {
+            self.log_error(message);
         }
     }
 }
@@ -1250,9 +1280,17 @@ impl Js {
         let ran = self.run_timers(now);
         self.run_added();
         // After the callbacks: a timer's `setItem` is part of this tick, and the file is written at most
-        // once a second. A failed write keeps the map dirty and the next tick retries it.
-        if let Err(e) = self.storage.borrow_mut().flush(false, now) {
+        // once a second. A failed write keeps the map dirty and the next tick retries it; a batched
+        // write the merge dropped for the quota is reported once.
+        let (result, dropped) = {
+            let mut storage = self.storage.borrow_mut();
+            (storage.flush(false, now), storage.take_dropped())
+        };
+        if let Err(e) = result {
             self.log_error(format!("meow-js: storage: {e}"));
+        }
+        if let Some(message) = dropped {
+            self.log_error(message);
         }
         ran
     }

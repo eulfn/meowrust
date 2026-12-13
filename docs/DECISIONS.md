@@ -1472,3 +1472,11 @@ Verify: `crates/meow-js/tests/localstorage.rs::a_thousand_set_items_write_the_fi
 seam: at most two writes, and the last key is on disk. It was RED before (the calls exhausted the script
 budget rewriting the growing file) and GREEN after. Date: 2026-12-13. Review: audit of per-change
 storage writes (hermes/audit-js-storage-writes).
+
+Review 80052db blockers: `flush` no longer clears the map when `cleared` is set — after `clear()` the map
+already holds exactly the keys set since then — and `merge_with_file` checks each touched key's candidate
+merged map against `STORAGE_QUOTA` and `storage_fits` before accepting it; a refused key keeps the file's
+entry and is logged once by `tick`/`Drop`, while removals always apply. Tests:
+`two_tabs_cannot_merge_past_the_origin_quota` was RED at 6,291,480 bytes against the 5,242,880 byte quota
+and GREEN after; `clear_then_set_in_one_batch_keeps_the_new_value` was RED with `{}` and GREEN after.
+Date: 2026-12-13. Review: 20261213T074630Z staging 80052db.
