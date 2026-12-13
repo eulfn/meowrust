@@ -1156,3 +1156,37 @@ words (checked by hand with `meow dump`).
 
 Number: D168 is the newest entry on staging, so this is D169.
 Date: 2026-12-12.
+## D171: the trust anchors are Mozilla's root list bundled into the binary, and a release names it
+
+Why: the TLS trust decision was recorded nowhere. ureq 3.6.0's default `rustls` feature resolves to
+`rustls-webpki-roots`, so verification runs against Mozilla's root list as the `webpki-roots` crate
+froze it — 1.0.12 in this Cargo.lock — compiled into the binary; `rustls-platform-verifier` is not a
+dependency of this tree, and no OCSP or CRL check exists in the path. That is a real choice with real
+consequences, and none of it was written down: a CA Mozilla distrusts later stays trusted until the
+crate is bumped, locally added CAs are refused (the certificate interstitial, D81, is the only way
+through), and nothing says when the list is refreshed.
+
+How: the decision is recorded and made visible, with no runtime change. This entry names the anchors
+and the update rule: **`cargo update -p webpki-roots` before each release** — the crate is not a
+direct dependency, it arrives through ureq's `rustls` feature, so that update is what refreshes the
+root list and nothing else moves it. `docs/KNOWN_ISSUES.md` records that revocation is not checked at
+all. `scripts/release.sh` prints `release: webpki-roots <version>`, read out of `Cargo.lock` with
+`sed`, so every release log names the root list its tarball carries.
+
+Ceiling: the list is only as fresh as the crate, so the gap between a CA being distrusted and this
+browser stopping trusting it is a release cycle plus a dependency bump, and no revocation status is
+consulted in between. There is no API to add a CA (a test or a corporate proxy cannot install one; the
+interstitial is the recourse). Reading the OS store via `rustls-platform-verifier`, or adding a
+revocation check, are separate decisions and are out of scope here — and taking either would change
+what the guard below proves.
+
+Verify: no runtime code changed, so the guard is the existing
+`crates/meow-shell/tests/certificate.rs`: a self-signed server must still be refused with a page that
+offers a way through, and its module comment now names the bundled store as the reason. The release
+line was checked by running `scripts/release.sh` with a stub `cargo` in a copied tree (throwaway, not
+committed): without the new lines the log had no `webpki-roots` line, with them it prints
+`release: webpki-roots 1.0.12`, and an empty `Cargo.lock` entry makes it fail rather than print
+nothing.
+
+Number: D165 is the newest entry on staging; nothing else in this tree claims D166.
+Date: 2026-12-13.

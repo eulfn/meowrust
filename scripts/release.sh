@@ -21,6 +21,12 @@ describe=$(git describe --always --dirty 2>/dev/null || echo unknown)
 describe=$(printf '%s' "$describe" | tr -c 'A-Za-z0-9._-' '_')
 name="meowrust-$describe-linux-x86_64"
 
+# The TLS trust decision this binary carries (D166): Mozilla's root list as the `webpki-roots` crate
+# froze it, compiled in, moved only by a Cargo.lock bump. A release says which one it ships.
+roots=$(sed -n '/^name = "webpki-roots"$/,/^$/ { s/^version = "\(.*\)"$/\1/p }' Cargo.lock | head -1)
+[ -n "$roots" ] || fail "no webpki-roots entry in Cargo.lock"
+say "webpki-roots $roots"
+
 started=$(date +%s)
 cargo build --release -p meow-shell || fail "cargo build --release -p meow-shell"
 built=$(date +%s)
