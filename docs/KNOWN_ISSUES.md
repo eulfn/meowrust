@@ -23,9 +23,6 @@
 - `meow dump` matches `<title>` by local name only, so an `<svg><title>` that appears earlier in the document
   would be reported as the page title. Nothing in `bench/pages/` does this. | minor | T4 | open, revisit when
   the DOM gets its own type in M2
-- `scripts/bench.sh:3` says "minimum of 5 runs minus the warm-up" while the code takes the minimum of the four
-  runs after the warm-up (`walls[1:]`). The docs state it correctly. | minor | Reviewer (T6) | open, comment
-  only
 - `docs/LICENSE` (since 74f1ac2) dual-licenses the project MIT OR Apache-2.0, but no `Cargo.toml` carries a
   `license` field, so `cargo metadata` and crates.io still see no licence; filling that in is
   02-audit-scripts-hygiene's job. | minor | T17 Researcher | open, `Cargo.toml` license field pending
@@ -163,20 +160,21 @@
   therefore stops. `location.href = x`
   navigates through the same queue as a link, including from a script that runs while the page loads: the
   request waits with the page until the window's queue is installed (D201). `location.replace`, `location.reload`
-  and `document.location` navigate through the same queue (D109, `crates/meow-shell/tests/js_events.rs`), and a
+  and `document.location` take the same queue (D109, `crates/meow-shell/tests/js_events.rs`), and a
   `location.replace` takes the current history entry's place instead of adding one — it is also what a load-time
   script uses to redirect without leaving its own page in history. `history` keeps this document's
   `pushState`/`replaceState` entries in the page with no navigation (a cross-origin URL is a `SecurityError`), and
   `back`/`forward`/`go` fire `popstate` within them but never leave the document; only `location` sees a pushed URL
   (`document.URL`, relative fetches and links keep the loaded address) and `go(0)` does nothing
-  (`meow-js/tests/history_api.rs`); there is no `window.open`. Scripts added by script are not run.
+  (`meow-js/tests/history_api.rs`); there is no `window.open`.
   A `<script>` the page makes with `createElement` runs once it is in the document
   (inline at once, a `src` fetched on a thread through the parsed scripts' loader, then `load` or `error` on the
   element), at most `MAX_ADDED_SCRIPTS` (256) per page; one parsed by `innerHTML` never runs, as in a browser, and
   an inline one inserted with no text is dropped rather than run when text arrives later.
-  `document.title = x` is ignored when the page has no `<title>`. A page with scripts costs one throwaway
-  `BaseDocument::new` (system font scan) per load. A script, handler or timer callback that never returns is cut at
-  2 s each, but the UI thread is blocked until then (everything runs synchronously on the event loop).
+  `document.title = x` writes the document's `<title>`, creating one in `<head>` when the page has none. A page
+  with scripts costs one throwaway `BaseDocument::new` (system font scan) per load. A script, handler or timer
+  callback that never returns is cut at 2 s each, but the UI thread is blocked until then (everything runs
+  synchronously on the event loop).
   Storage (D34) is `localStorage` (one JSON file per origin under the data directory, 5 MiB per origin, read
   when the document first touches it; writes are batched per second from a Rust-owned map, D181; a
   batched merge that would pass the origin or all-origin cap drops that key and logs it) and
@@ -234,15 +232,6 @@
   B2, S10, B3, N2, R2, R3 | markup: fixed 2026-12-10 with `tests/deep_pages.rs`, `tests/depth_scan.rs`,
   `tests/depth_html5lib.rs`; script-built DOM: fixed in D102 (`meow-shell/tests/script_depth.rs`) and D107
   (`meow-js/tests/tree_depth.rs`)
-  case, and over-counting implied end tags and foreign content is the safe direction); a page whose *script*
-  builds a deep DOM is now measured again after scripts, timers and events and refused at the same limit (D102),
-  proved by `crates/meow-shell/tests/script_depth.rs` (`a_script_built_tree_is_held_to_the_markup_depth_limit`,
-  `a_timer_built_tree_is_refused_before_the_next_style_pass`). `j5_2000_deep_js_nesting_does_not_crash`
-  (`crates/meow-corpus/tests/js_corpus.rs`) is a stack probe, not the cap; the markup cases are unchanged and
-  still pass, since the cap is above their 5 000 levels (`cargo test -p meow-corpus -- --ignored known_issue`).
-  | major |
-  B2, S10, B3, N2, R2, R3 | markup: fixed 2026-12-10 with `tests/deep_pages.rs`, `tests/depth_scan.rs`,
-  `tests/depth_html5lib.rs`; script-built DOM: fixed by D102, guarded by `crates/meow-shell/tests/script_depth.rs`
 - The M7 conformance runner (D28) measures the **tree**, not parse errors or quirks mode. Blitz ignores doctypes
   (`append_doctype_to_document` is a no-op), maps processing instructions to empty comments, parses with
   `scripting_enabled: false`, and does not expose quirks mode in the DOM, so all 694 doctype cases, 84 PI cases, the
@@ -333,7 +322,7 @@
   open, parked
 - A cross-site form POST sends no cookie at all (D60), the plain equivalent of the Lax default browsers
   apply, so a login flow that needs one *on that POST* — an OIDC `state` or correlation cookie filed
-  `SameSite=None`, a SAML relay state — was not served: the response's `Set-Cookie` is kept (D173), and
+  `SameSite=None`, a SAML relay state — was not served: the response's `Set-Cookie` is kept (D177), and
   the POST now carries the destination's `SameSite=None` cookies and only those (D193), so `Lax` and
   `Strict` still stay behind and a site that files `None` without a CSRF token is exposed to login CSRF
   as in any browser. | minor | hermes/cross-site-post-cookies | fixed 2026-12-14 in D193
