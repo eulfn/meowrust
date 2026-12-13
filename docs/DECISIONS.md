@@ -1375,3 +1375,19 @@ one, are unchanged and green, as is the rest of the crate's suite.
 
 Number: D172 is the newest entry on staging; nothing else in this tree claims D173.
 Date: 2026-12-13.
+## D178: `filename*` wins over `filename` wherever it appears, and a malformed one is ignored
+
+Why: `header_filename` returned the first `filename`/`filename*` parameter it met, so a server that
+sent `attachment; filename="a.pdf"; filename*=UTF-8''b%20c.pdf` saved `a.pdf`. RFC 6266 4.3 says
+`filename*` names the file whenever both are present, whatever the order.
+
+How: the scan remembers the first non-empty `filename` and keeps looking; a `filename*` is used as soon
+as one parses as an RFC 5987 ext-value (the `charset''` prefix before an all-ASCII, percent-encoded
+payload whose every `%` carries two hex digits), and only when none does the remembered `filename` win.
+A malformed ext-value is ignored rather than decoded leniently, so `filename*=UTF-8''b%2` falls back to
+`filename`, and a value without the `charset''` shape (`filename*=plain.pdf`, or a non-empty language
+part) is malformed too. The result still goes through `sanitize` and `truncate`.
+
+Verify: `crates/meow-nav/src/download.rs::filename_star_wins_over_filename_in_either_order` was RED
+first (the `filename`-first order saved `a.pdf`) and GREEN after, for both orders plus the malformed
+fallback. Date: 2026-12-13.

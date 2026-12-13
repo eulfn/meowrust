@@ -105,43 +105,58 @@ fn truncate(name: String) -> String {
     out
 }
 
+/// `filename*` when it is a usable RFC 5987 ext-value, else the first non-empty `filename`. RFC 6266
+/// 4.3: when both are present `filename*` names the file, whatever order the server wrote them in; a
+/// malformed `filename*` is ignored and `filename` is used.
 fn header_filename(value: &str) -> Option<String> {
+    let mut plain = None;
     for part in value.split(';').skip(1) {
         let part = part.trim();
         if let Some(rest) = part
             .strip_prefix("filename*=")
             .or_else(|| part.strip_prefix("filename* ="))
+            && let Some(name) = ext_value(rest.trim().trim_matches('"'))
+        {
+            return Some(name);
+        }
+        if plain.is_none()
+            && let Some(rest) = part.strip_prefix("filename=")
         {
             let rest = rest.trim().trim_matches('"');
-            let rest = match rest.split_once("''") {
-                Some((_charset, encoded)) => encoded,
-                None => rest,
-            };
-            let decoded = percent_decode(rest);
-            if !decoded.is_empty() {
-                return Some(decoded);
-            }
-        }
-        if let Some(rest) = part.strip_prefix("filename=") {
-            let rest = rest.trim().trim_matches('"');
             if !rest.is_empty() {
-                return Some(rest.to_owned());
+                plain = Some(rest.to_owned());
             }
         }
     }
-    None
+    plain
 }
 
-fn percent_decode(s: &str) -> String {
+/// An RFC 5987 ext-value's decoded payload: the `charset''` prefix (an empty language) followed by
+/// percent-encoded UTF-8. `None` when the shape is wrong or the encoding is not valid, so a malformed
+/// `filename*` falls back to `filename` instead of naming the file from garbage.
+fn ext_value(value: &str) -> Option<String> {
+    let (charset, encoded) = value.split_once("''")?;
+    if charset.is_empty() || !encoded.is_ascii() {
+        return None;
+    }
+    let decoded = percent_decode(encoded)?;
+    (!decoded.is_empty()).then_some(decoded)
+}
+
+/// The bytes an all-ASCII ext-value payload spells; `None` when a `%` is not followed by two hex digits.
+fn percent_decode(s: &str) -> Option<String> {
     let bytes = s.as_bytes();
     let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%'
-            && let (Some(&high), Some(&low)) = (bytes.get(i + 1), bytes.get(i + 2))
-            && let (Some(high), Some(low)) = (hex(high), hex(low))
-        {
+        if bytes[i] == b'%' {
+            let (Some(&high), Some(&low)) = (bytes.get(i + 1), bytes.get(i + 2)) else {
+                return None;
+            };
+            let (Some(high), Some(low)) = (hex(high), hex(low)) else {
+                return None;
+            };
             out.push(high << 4 | low);
             i += 3;
         } else {
@@ -149,7 +164,7 @@ fn percent_decode(s: &str) -> String {
             i += 1;
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    Some(String::from_utf8_lossy(&out).into_owned())
 }
 
 fn sanitize(raw: &str) -> String {
@@ -291,6 +306,35 @@ mod tests {
         assert_eq!(
             file_name(None, &Url::parse("http://host/").unwrap()),
             "download"
+        );
+    }
+
+    /// RFC 6266 4.3: when both `filename` and `filename*` are present, `filename*` names the file
+    /// wherever it appears — not whichever the server wrote first. A malformed ext-value is ignored and
+    /// `filename` is used.
+    #[test]
+    fn filename_star_wins_over_filename_in_either_order() {
+        let url = Url::parse("http://host/dir/report.pdf").unwrap();
+        assert_eq!(
+            file_name(
+                Some("attachment; filename=\"a.pdf\"; filename*=UTF-8''b%20c.pdf"),
+                &url
+            ),
+            "b c.pdf"
+        );
+        assert_eq!(
+            file_name(
+                Some("attachment; filename*=UTF-8''b%20c.pdf; filename=\"a.pdf\""),
+                &url
+            ),
+            "b c.pdf"
+        );
+        assert_eq!(
+            file_name(
+                Some("attachment; filename=\"a.pdf\"; filename*=UTF-8''b%2"),
+                &url
+            ),
+            "a.pdf"
         );
     }
 
