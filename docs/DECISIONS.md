@@ -1494,3 +1494,25 @@ Verify: `crates/meow-shell/tests/activate.rs::enter_on_a_scriptless_pages_link_q
 was RED (`Activation::Link` instead of `Clicked`) and
 `crates/meow-shell/tests/interaction.rs::a_loop_of_navigations_from_one_document_leaves_one_request` was
 RED (`the queue kept 10000 requests`); both are green. Date: 2026-12-13.
+## D183: the after-promotion review's security and crash fixes
+
+Why: three findings from the 08c4a5f review. (1) An HSTS entry learned (or widened with
+`includeSubDomains`) after the user accepted a certificate exception left that exception in force,
+although RFC 6797 12.1 gives no recourse on a host that asked for https only. (2) `<iframe srcdoc>` and
+fetched frames are parsed by blitz through the HTML provider, a path that never saw the shell's depth,
+node and text caps, so an iframe could build the tree the top-level page is refused for. (3) A
+`target=_blank` form started its POST even when the tab strip was full, and `poll_load` then discarded
+the result.
+
+How: `hsts::remember` calls `forget_certificates_under` whenever it inserts an entry or widens one to
+cover subdomains. `meow-shell`'s `page_config` installs `GuardedHtmlProvider`: it adds the inert-text
+UA sheet, refuses a sub-document over `MAX_DEPTH`/`MAX_NODES` before parsing it, and replaces one over
+`MAX_TEXT_BYTES` after parsing with an empty document. The `target=_blank` branch checks the strip
+before `open_form_next`, exactly as `open_background` does.
+
+Verify: `crates/meow-net/src/hsts.rs::learning_hsts_drops_a_certificate_exception_it_covers` was RED
+first (the exception stayed in force) and GREEN after;
+`crates/meow-shell/tests/deep_pages.rs::an_iframe_cannot_bypass_the_depth_cap` was RED first (it built
+an 8196-level sub-tree past the 8192 cap) and GREEN after; the main-window unit test
+`a_full_tab_strip_refuses_a_background_tab` covers the form guard. Date: 2026-12-13. Review:
+20261213T010827Z staging 08c4a5f (items 3, 5 and pre-review item 1).

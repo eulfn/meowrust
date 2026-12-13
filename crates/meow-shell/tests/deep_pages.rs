@@ -72,6 +72,35 @@ fn a_page_with_more_text_than_the_layout_cap_is_refused() {
     );
 }
 
+/// An `<iframe srcdoc>` is parsed by blitz itself as a sub-document, through the same provider this
+/// crate installs. Before that provider guarded sub-documents, the iframe path skipped the depth,
+/// node and text caps entirely: this markup is refused on the top-level path and built inside an
+/// iframe. The sub-document must be refused (empty) instead.
+#[test]
+fn an_iframe_cannot_bypass_the_depth_cap() {
+    use meow_shell::depth::{MAX_DEPTH, measure};
+    let deep = format!(
+        "{}x{}",
+        "<span>".repeat(MAX_DEPTH + 2),
+        "</span>".repeat(MAX_DEPTH + 2)
+    );
+    let html = format!("<!doctype html><body><iframe srcdoc='{deep}'></iframe>");
+    let doc = meow_shell::build_document(&html, "http://127.0.0.1/iframe", None);
+    let ids = doc.sub_document_node_ids();
+    let id = ids.first().copied().expect("the iframe has a sub-document");
+    let sub = doc
+        .get_node(id)
+        .expect("the iframe node")
+        .subdoc()
+        .expect("the iframe sub-document");
+    let scored = measure(&sub.inner());
+    assert!(
+        scored.depth <= MAX_DEPTH,
+        "an iframe built a {}-level tree past the {MAX_DEPTH}-level cap",
+        scored.depth
+    );
+}
+
 #[test]
 fn a_page_under_the_text_cap_still_lays_its_text_out() {
     let text = "y".repeat(256 << 10);

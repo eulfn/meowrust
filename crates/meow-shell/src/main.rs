@@ -670,6 +670,13 @@ impl Shell {
         any.downcast_ref::<PageDoc>()?.certificate_page().cloned()
     }
 
+    /// Whether a background tab — a `target=_blank` link or a form — may open: the strip must have room.
+    /// A form checked only after its POST started would send it and then throw the result away, so the
+    /// guard runs before `open_form_next` (033ffbc review item 3).
+    fn background_tab_fits(tabs_full: bool) -> bool {
+        !tabs_full
+    }
+
     /// The one line put in the window title when an open is refused at the cap.
     fn tab_limit_message() -> String {
         format!("tab limit ({}) reached", meow_shell::session::MAX_OPEN_TABS)
@@ -1028,7 +1035,7 @@ impl Shell {
     /// Load `url` into a new tab behind the active one (D94: the fetch runs off the UI thread, and the
     /// tab is added when its page lands).
     fn open_background(&mut self, window_id: WindowId, url: Url) {
-        if self.tabs.is_full() {
+        if !Self::background_tab_fits(self.tabs.is_full()) {
             self.set_title(window_id, &Self::tab_limit_message());
             return;
         }
@@ -1535,6 +1542,10 @@ impl ApplicationHandler for Shell {
             // link does. Its body, scheme rules and history mark are the in-place submit's; only the
             // destination changes, so this tab's document, URL and history stay as they were.
             if request.new_tab {
+                if !Self::background_tab_fits(self.tabs.is_full()) {
+                    self.set_title(window_id, &Self::tab_limit_message());
+                    return self.inner.proxy_wake_up(event_loop);
+                }
                 let post = request
                     .post
                     .as_ref()
@@ -1840,7 +1851,13 @@ fn request_clipboard(event_loop: &dyn ActiveEventLoop) -> Option<AsyncRequestSer
 
 #[cfg(test)]
 mod tests {
-    use super::{check_adapter, frames_shortfall, page_may_navigate, parse_args};
+    use super::{Shell, check_adapter, frames_shortfall, page_may_navigate, parse_args};
+
+    #[test]
+    fn a_full_tab_strip_refuses_a_background_tab() {
+        assert!(!Shell::background_tab_fits(true));
+        assert!(Shell::background_tab_fits(false));
+    }
 
     #[test]
     fn a_page_navigation_waits_while_a_typed_load_is_pending() {

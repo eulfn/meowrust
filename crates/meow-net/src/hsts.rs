@@ -138,6 +138,7 @@ fn remember(table: &mut Table, url: &str, headers: &ureq::http::HeaderMap) {
         if let Some(entry) = table.entries.get_mut(&host) {
             entry.expires = entry.expires.max(expires);
             entry.include_subdomains |= include_subdomains;
+            crate::forget_certificates_under(&host, entry.include_subdomains);
             continue;
         }
         // Once the table is under pressure, a short `max-age` from a host nobody looked up again would
@@ -172,6 +173,7 @@ fn remember(table: &mut Table, url: &str, headers: &ureq::http::HeaderMap) {
                 site,
             },
         );
+        crate::forget_certificates_under(&host, include_subdomains);
     }
 }
 
@@ -318,6 +320,32 @@ mod tests {
         assert_eq!(
             upgrade("http://hsts-two.example:8443/a?b=1#c").as_deref(),
             Some("https://hsts-two.example:8443/a?b=1#c")
+        );
+    }
+
+    #[test]
+    fn learning_hsts_drops_a_certificate_exception_it_covers() {
+        let host = "hsts-drop.example";
+        crate::accept_certificate(host, 443, &[7u8; 32]);
+        assert!(crate::certificate_accepted(host, 443));
+        observe(
+            "https://hsts-drop.example/page",
+            &headers("max-age=3600; includeSubDomains"),
+        );
+        assert!(
+            !crate::certificate_accepted(host, 443),
+            "an exception accepted before the HSTS entry stayed in force"
+        );
+
+        let sub = "deep.hsts-drop.example";
+        crate::accept_certificate(sub, 443, &[8u8; 32]);
+        observe(
+            "https://hsts-drop.example/page",
+            &headers("max-age=3600; includeSubDomains"),
+        );
+        assert!(
+            !crate::certificate_accepted(sub, 443),
+            "an exception covered by an existing includeSubDomains entry stayed in force"
         );
     }
 
