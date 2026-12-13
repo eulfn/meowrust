@@ -466,6 +466,32 @@ fn a_cross_site_form_post_keeps_the_cookie_its_response_sets() {
     );
 }
 
+/// A cross-site form POST that answers with `Max-Age=0` must delete the shared cookie. The hop runs
+/// on a throwaway jar, so copying only its unexpired cookies would leave the old session in the jar.
+#[test]
+fn a_cross_site_post_propagates_a_max_age_zero_deletion() {
+    let (idp, _) = serve_on("127.0.0.20", |_| ok(""));
+    let (app, seen) = serve_on("127.0.0.21", |path| match path {
+        "/set" => ok(&set_cookie("sid_logout_b989", "1", "; Path=/")),
+        "/logout" => ok(&set_cookie("sid_logout_b989", "", "; Max-Age=0; Path=/")),
+        _ => ok(""),
+    });
+    meow_net::load_document(&format!("{app}/set")).expect("the session cookie");
+    meow_net::post_for(
+        &format!("{idp}/form"),
+        &format!("{app}/logout"),
+        "application/x-www-form-urlencoded",
+        b"x=1",
+    )
+    .expect("the cross-site POST");
+    meow_net::load_document(&format!("{app}/after")).expect("the next page");
+    assert!(
+        !sent(&seen, "/after", "sid_logout_b989=1"),
+        "a Max-Age=0 response left the session cookie in the shared jar: {:?}",
+        cookies_sent(&seen, "/after")
+    );
+}
+
 /// RFC 6265bis 5.2 judges the navigation as a whole: a link on A through a cross-site redirector and
 /// back to A must not carry A's `SameSite=Strict` cookie on the way back, even though that last hop is
 /// same-site with the initiator.

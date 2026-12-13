@@ -1661,8 +1661,14 @@ fn restore_withheld_cookies(
 /// Copies what a throwaway hop agent filed into the jar that outlives it: a top-level navigation's
 /// response may set cookies for its own site (RFC 6265bis 4.1.2.7), and the hop's jar dies with the
 /// hop (D173). `into` is the shared jar, or an accepted host's own (D81, D177). Its rules — public
-/// suffix, prefix, cap — run on what lands there after this.
-fn file_hop_cookies(hop: &ureq::Agent, into: &ureq::Agent, url: &str) {
+/// suffix, prefix, cap — run on what lands there after this. A `Max-Age=0` in `headers` is a logout:
+/// the hop jar has already dropped the cookie, so it must be removed from `into` too.
+fn file_hop_cookies(
+    hop: &ureq::Agent,
+    into: &ureq::Agent,
+    url: &str,
+    headers: &ureq::http::HeaderMap,
+) {
     let Ok(uri) = url.parse::<ureq::http::Uri>() else {
         return;
     };
@@ -1672,6 +1678,20 @@ fn file_hop_cookies(hop: &ureq::Agent, into: &ureq::Agent, url: &str) {
         .map(|cookie| cookie.to_string())
         .collect();
     let mut jar = into.cookie_jar_lock();
+    for value in headers
+        .get_all(ureq::http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+    {
+        let deleted = cookie::Cookie::parse(value)
+            .is_ok_and(|cookie| cookie.max_age() == Some(cookie::time::Duration::ZERO));
+        let Some((name, domain, path, _)) = cap_key(value, url) else {
+            continue;
+        };
+        if deleted {
+            jar.remove(&domain, &path, &name);
+        }
+    }
     for raw in filed {
         if let Ok(cookie) = ureq::Cookie::parse(raw, &uri) {
             let _ = jar.insert(cookie, &uri);
@@ -2189,7 +2209,7 @@ fn send_once(
         // A navigation's hop ran on a fresh agent whose jar dies with it; what its response filed is
         // copied into the jar that outlives it before the rules below run there (D173).
         if navigation_hop {
-            file_hop_cookies(&hop, filing, &current);
+            file_hop_cookies(&hop, filing, &current, resp.headers());
         }
         // ureq stored this hop's Set-Cookie in its jar inside `call()`; drop a public-suffix one now,
         // before this hop's redirect — or the next request — can send it (S3/B1), and keep the jar

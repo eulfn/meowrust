@@ -496,9 +496,14 @@ pub fn scan(html: &str) -> Scan {
         let end = past_gt(bytes, at);
         at = end;
         if named(&VOID, name) {
+            // A void element is still a node the parser creates: `<br>` must count toward the upper
+            // bound, or a page of them slips past the scan (the measured tree still catches it, but
+            // the pre-parse iframe reservation relied on this bound).
+            nodes = nodes.saturating_add(1);
             // A `<col>` in a table makes the parser insert a `<colgroup>` around it: the col itself is void
             // and opens nothing, but the section it lands in is a level (R3).
             if named(&["col"], name) && !open.tables.is_empty() && !open.top_is(&["colgroup"]) {
+                nodes = nodes.saturating_add(1);
                 open.push(b"colgroup");
             }
         } else {
@@ -732,6 +737,13 @@ pub fn refusal_nodes(nodes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn void_start_tags_are_counted_as_nodes() {
+        // The scan is an upper bound on what the parser builds; a page of `<br>` used to scan as one
+        // node while the tree built one per tag.
+        assert_eq!(scan("<br><br><img src=x>").nodes, 4);
+    }
 
     #[test]
     fn end_tags_that_make_elements_are_charged_and_stray_ones_keep_the_list() {
