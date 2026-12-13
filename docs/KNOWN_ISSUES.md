@@ -320,10 +320,12 @@
   reached cross-site. | minor |
   hermes/audit-samesite-strict (D167) | open, one line until the jar scopes cookies to a request
 - A cookie filed under a directory this request's path does not name is not in the pre-request snapshot, so a host-only `SameSite=Strict` cookie there is not withheld on a cross-site hop, and a `Domain=` cookie from this host would not have it restored. The old scan had the same hole for a cookie no other cookie named; the snapshot now probes only the request's default paths and a cookie's own `Path`, so the hole is explicit and the scan is bounded (033ffbc review 2). | minor | hermes/cookie-snapshot-cost | open, by design
-- A download over 32 MiB cannot be saved, and a download of any size is held in memory whole: `download.rs`
-  takes its bytes from `meow_net::load_document`, whose body cap is `MAX_BODY_BYTES` (32 MiB, counted after gzip
-  decoding), and `download::save` writes the one in-memory `bytes` slice. Saving a larger file needs a streaming
-  fetch-to-file path. | minor | audit-download | open, needs streaming fetch-to-file
+- A download over 32 MiB was refused like a page, and any download was held in memory whole: `download.rs`
+  took its bytes from `meow_net::load_document`, whose body cap is `MAX_BODY_BYTES` (32 MiB, counted after gzip
+  decoding), and `download::save` wrote the one in-memory `bytes` slice. A download now streams from
+  `meow_net::document_from_with_limit` into the temporary file `download::save_stream` writes beside the target
+  and renames into place, so its cap is `MAX_DOWNLOAD_BYTES` (256 MiB) and no body is held in memory.
+  | minor | audit-download | fixed 2026-12-14
 - `document.cookie` is a stub: the prelude's getter always returns `""` and its setter drops the write, so a
   page's cookie-based login (double-submit CSRF), consent banner or session check reads an empty jar and can
   never set one. A parked task covers it (`held/lith-03-document-cookie`). | minor | audit-document-cookie |

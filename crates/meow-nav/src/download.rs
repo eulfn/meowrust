@@ -7,14 +7,15 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use meow_net::Loaded;
 use url::Url;
 
 /// A top-level response is saved rather than rendered when it declares `attachment`, or when
 /// its media type is neither HTML nor a `text/*` or `image/*` type. A missing `Content-Type`
 /// stays renderable: treating it as a download would turn header-less loopback pages into files.
-pub fn should_download(loaded: &Loaded) -> bool {
-    let attachment = loaded.content_disposition.as_deref().is_some_and(|value| {
+/// Takes the two headers it reads, so the decision is the same before the body is fetched as after
+/// it: `meow_net::document_from` hands them over with the body still on the wire.
+pub fn should_download(content_type: Option<&str>, content_disposition: Option<&str>) -> bool {
+    let attachment = content_disposition.is_some_and(|value| {
         value
             .split(';')
             .any(|part| part.trim().eq_ignore_ascii_case("attachment"))
@@ -22,7 +23,7 @@ pub fn should_download(loaded: &Loaded) -> bool {
     if attachment {
         return true;
     }
-    let Some(value) = loaded.content_type.as_deref() else {
+    let Some(value) = content_type else {
         return false;
     };
     let essence = value
@@ -186,10 +187,50 @@ fn sanitize(raw: &str) -> String {
     out.trim().to_owned()
 }
 
+/// Why a download wrote no file: the directory or the temporary file beside the target could not be
+/// made, renamed or removed, or the `fill` that wrote the body failed (a fetch, a body cap, a write).
+#[derive(Debug)]
+pub enum SaveError<E> {
+    Io(io::Error),
+    Fill(E),
+}
+
+impl<E: std::fmt::Display> std::fmt::Display for SaveError<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SaveError::Io(err) => write!(f, "{err}"),
+            SaveError::Fill(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for SaveError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            SaveError::Io(err) => Some(err),
+            SaveError::Fill(err) => Some(err),
+        }
+    }
+}
+
 /// Writes `bytes` into `dir`, never replacing an existing file: later writes get
 /// `name (1).ext`, `name (2).ext`, and so on. `create_new` makes the check race-free.
 pub fn save(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
+    save_stream(dir, name, |file| file.write_all(bytes)).map_err(|err| match err {
+        SaveError::Io(err) | SaveError::Fill(err) => err,
+    })
+}
+
+/// Writes a download into `dir` from `fill`, which is handed a temporary file beside the target and
+/// writes the body into it as it arrives — so a body is never held in memory whole. The final name is
+/// taken the old way (`name (n).ext`, never replacing a file) and the temporary renamed onto it only
+/// once `fill` succeeded; a failed or short write leaves neither the target nor the temporary.
+pub fn save_stream<E>(
+    dir: &Path,
+    name: &str,
+    fill: impl FnOnce(&mut std::fs::File) -> Result<(), E>,
+) -> Result<PathBuf, SaveError<E>> {
+    std::fs::create_dir_all(dir).map_err(SaveError::Io)?;
     // FR9: the bytes are written under a temporary name first, so a failed write (a full disk) leaves no
     // partial file under the final one; the final name is then taken the old way and the temporary file
     // renamed onto it.
@@ -199,15 +240,20 @@ pub fn save(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
         std::process::id(),
         TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
-    let written = std::fs::OpenOptions::new()
+    let mut file = match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&temp)
-        .and_then(|mut file| file.write_all(bytes));
-    if let Err(err) = written {
+    {
+        Ok(file) => file,
+        Err(err) => return Err(SaveError::Io(err)),
+    };
+    if let Err(err) = fill(&mut file) {
+        drop(file);
         let _ = std::fs::remove_file(&temp);
-        return Err(err);
+        return Err(SaveError::Fill(err));
     }
+    drop(file);
     for n in 0.. {
         let path = dir.join(if n == 0 {
             name.to_owned()
@@ -225,14 +271,14 @@ pub fn save(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
                     Err(err) => {
                         let _ = std::fs::remove_file(&path);
                         let _ = std::fs::remove_file(&temp);
-                        Err(err)
+                        Err(SaveError::Io(err))
                     }
                 };
             }
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(err) => {
                 let _ = std::fs::remove_file(&temp);
-                return Err(err);
+                return Err(SaveError::Io(err));
             }
         }
     }
@@ -250,46 +296,26 @@ fn numbered(name: &str, n: usize) -> String {
 mod tests {
     use super::*;
 
-    fn loaded(content_type: Option<&str>, disposition: Option<&str>) -> Loaded {
-        Loaded {
-            bytes: Vec::new(),
-            charset: None,
-            content_type: content_type.map(str::to_owned),
-            content_disposition: disposition.map(str::to_owned),
-            csp: None,
-            refresh: None,
-        }
-    }
-
     #[test]
     fn only_non_renderable_types_and_attachments_are_downloaded() {
-        assert!(should_download(&loaded(Some("application/pdf"), None)));
-        assert!(should_download(&loaded(
+        assert!(should_download(Some("application/pdf"), None));
+        assert!(should_download(
             Some("APPLICATION/ZIP; charset=binary"),
             None
-        )));
-        assert!(should_download(&loaded(
-            Some("application/octet-stream"),
-            None
-        )));
-        assert!(should_download(&loaded(
+        ));
+        assert!(should_download(Some("application/octet-stream"), None));
+        assert!(should_download(
             None,
             Some("attachment; filename=\"a.pdf\"")
-        )));
-        assert!(!should_download(&loaded(
-            Some("text/html; charset=utf-8"),
-            None
-        )));
-        assert!(!should_download(&loaded(Some("image/png"), None)));
-        assert!(!should_download(&loaded(
-            Some("application/xhtml+xml"),
-            None
-        )));
-        assert!(!should_download(&loaded(None, None)));
-        assert!(!should_download(&loaded(
+        ));
+        assert!(!should_download(Some("text/html; charset=utf-8"), None));
+        assert!(!should_download(Some("image/png"), None));
+        assert!(!should_download(Some("application/xhtml+xml"), None));
+        assert!(!should_download(None, None));
+        assert!(!should_download(
             Some("text/html"),
             Some("inline; filename=a.html")
-        )));
+        ));
     }
 
     #[test]
