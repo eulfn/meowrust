@@ -88,14 +88,14 @@ const MAX_PENDING_CLICKS: usize = 16;
 pub const MAX_ADDED_SCRIPTS: usize = 256;
 
 /// How many external `<script src>` one parsed page may fetch, and how many body bytes together
-/// (D169): a page can name as many script tags as it has nodes and each body may be meow-net's 32 MiB,
+/// (D175): a page can name as many script tags as it has nodes and each body may be meow-net's 32 MiB,
 /// so 300 of them would hold ~10 GiB at once — every body is kept until the scripts have run — and the
 /// OOM abort kills the tab. Past either budget a script fails like a failed fetch, with the budget
 /// named in the error, and the page goes on.
 pub const MAX_EXTERNAL_SCRIPTS: usize = MAX_ADDED_SCRIPTS;
 pub const MAX_EXTERNAL_BYTES: usize = 32 << 20;
 
-/// One deadline for a page's whole external-script batch (D169): the fetches run inside `build_page`,
+/// One deadline for a page's whole external-script batch (D175): the fetches run inside `build_page`,
 /// on the window thread, so without it N stalled scripts hold the window for ceil(N/6) x one fetch
 /// timeout and Esc cannot reach it. Past the deadline the workers take no new script; one already in
 /// flight still finishes, and the rest fail with the deadline named.
@@ -3134,7 +3134,7 @@ fn collect(
     // host throttle the whole set (bbc's CDN stalled a 50-way burst past 40 s in one run of six).
     //
     // The batch is also bounded in total, because this runs on the window thread before the page
-    // exists: at most MAX_EXTERNAL_SCRIPTS fetches and MAX_EXTERNAL_BYTES of bodies (D169), and one
+    // exists: at most MAX_EXTERNAL_SCRIPTS fetches and MAX_EXTERNAL_BYTES of bodies (D175), and one
     // deadline for the whole set. A worker takes no new script once either is reached, and what is
     // left over fails with the budget named, like a failed fetch.
     const SCRIPT_THREADS: usize = 6;
@@ -3303,7 +3303,7 @@ fn allowed_by_policy(
 }
 
 /// A script's text through meow-net (same body cap), and the size of the body it came from: the page's
-/// budget counts the bytes fetched, not the characters they decoded to (D169). A local file is only
+/// budget counts the bytes fetched, not the characters they decoded to (D175). A local file is only
 /// readable from a local page. The `integrity` the element asked for is judged on the bytes the fetch
 /// returned, before they are decoded (S-sri).
 fn fetch(

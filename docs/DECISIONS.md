@@ -2060,3 +2060,19 @@ was RED first ("the page's click listener did not run"); the listener, the point
 when the click was not prevented), and the existing `target=_blank` link and form tests stay green unedited.
 Rebased onto e9e2ac8, where the one-batch click loop (D201) is in place: the `page.rs` conflict was the
 import list, and both sides' names are kept. Date: 2026-12-14.
+
+## D209: comment citations name the decision entries they mean
+
+Why: four comments cited the wrong entries: the external-script budget said D169 (D175), the cookie
+cap's two walks and its `ORDER_PASSES` guard said D172 (D176), and the cross-site form POST's kept
+cookies said D173 (D177). Readers following those citations landed on unrelated decisions.
+
+How: those comments now cite D175, D176 and D177 respectively. No code or behaviour changed. The
+localStorage citation the review listed was already D181 on staging. The two D169 cites in
+`crates/meow-shell/tests/certificate.rs` name the certificate exception (D170); they were outside this
+fix's list and are left for their own change.
+
+Verify: `scripts/gate.sh` on the rebased branch (comments only); the `file_hop_cookies` conflict was
+resolved by keeping staging's deletion paragraph and `carried` parameter beside the corrected
+citation. Rebased on 5d5d2be, where D200-D208 are taken, so this is D209. Date: 2026-12-13. Review:
+structure review N3, decision-number citations.
