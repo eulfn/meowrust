@@ -233,8 +233,7 @@ impl History {
     }
 
     fn push_reached(&mut self, url: Url, reached: Reached) {
-        // A record outlives the navigation; userinfo buys no Authorization header here, so it must not
-        // survive into the session, the crash report, a bookmark or the title bar.
+        // A record outlives the navigation; the request already sent the credentials, so the stored URL drops them (D158).
         let url = without_userinfo(url);
         if !self.entries.is_empty() {
             self.entries.truncate(self.pos + 1);

@@ -787,7 +787,7 @@ Not done (marked `shortcut:` in `cache.rs`): heuristic freshness from `Last-Modi
 `s-maxage`, `Pragma`, a copy per `Vary` variant, persistence, and a linear scan for the LRU victim. The shell's page navigations
 (`nav.rs` `load_http`) build `MeowNetProvider::new()`, which has no document and so counts as third-party: they use neither the
 cookie jar nor the first-party cache partition, only a cookie-less one. Giving them a document-aware provider fixes both.
-Status: fixed — `load_http` now goes through `meow_net::load_with_final_url`, so a page navigation uses the shared agent and both
+Status: fixed — `load_http` now goes through `meow_net::load_document`, so a page navigation uses the shared agent and both
 apply (the cookie jar and the first-party cache partition); the document-aware provider this note asked for was not needed (D45, D46).
 Tests: unit tests of dates, lifetimes, revalidation and LRU order in `cache.rs`; loopback tests in `tests/http_cache.rs`.
 
@@ -838,7 +838,7 @@ body, flex-centred, one `<img src>` pointing at the URL the body came from, titl
 escaped; `view::text_page` puts the decoded body, escaped, in a `<pre>` that wraps. Both are pure string work,
 so they live in `meow-nav` (unit-tested there), and `meow-shell/src/nav.rs` only picks between them in
 `page_html`. meow-net gained the plumbing the choice needs: `Loaded.content_type` (the response header, `None`
-for a file) and `load_with_final_url` (body, URL after redirects and header in one request). The top-level
+for a file) and `load_document` (body, URL after redirects and header in one request). The top-level
 fetch therefore goes through meow-net rather than Blitz's `NetProvider` plus a channel, which cannot see
 headers at all; that is the same shape the unmerged `hermes/downloads` branch adds, so the two converge
 instead of duplicating when they meet. Tests: five unit tests in `view` (classification by type and by name,
@@ -864,7 +864,7 @@ header cannot name a path or a dotfile. `downloads_dir` is `~/Downloads` (`HOME`
 `meow-shell/src/nav.rs` keeps the directory on the `Navigator` (`with_downloads` for tests; `sibling` carries it to a new tab) and
 `load_http` saves the body, then returns a small "downloaded to <path>" page as the document.
 
-meow-net carries the headers the decision needs: `Loaded.content_type`/`content_disposition`, and `load_with_final_url` (body, final
+meow-net carries the headers the decision needs: `Loaded.content_type`/`content_disposition`, and `load_document` (body, final
 URL and headers in one request, first-party so the shared agent's cookie jar and HTTP cache apply — the same request `load` makes).
 The HTTP cache stores both headers in its `Hit`, so a cache hit answers exactly like the response it replaces; without that, a cached
 PDF would render as a page.
@@ -876,7 +876,7 @@ downloaded still goes through `page_html` (D46), so an image or a text response 
 the download page only, for the path in it; D44 had removed the copy the error page used.
 The branch's original message cites D30, but D30 had meanwhile gone to cookies; this entry is that decision, numbered at merge time
 (main took D40 for the HTTP cache, D43 for the M8 measurement, D44 for the error page and D46 for the image/text pages; this branch
-keeps its `content_type` field and its own `load_with_final_url`, which D46 also added, so the two converge here rather than duplicating).
+keeps its `content_type` field and its own `load_document`, which D46 also added, so the two converge here rather than duplicating).
 
 Tests: three over loopback with a temp download directory — a PDF saved and replaced by the status page, HTML still rendered with an
 attachment winning over its type, and a repeat download numbered rather than overwritten; the `meow-nav` unit tests cover
@@ -951,7 +951,7 @@ there is no dialog here). The same URL reached once by a GET and once by a POST 
 
 A POST was the one top-level request that used the jar while page navigation did not, which made the flow
 useless: the next page load dropped the session cookie. In the merged code that is fixed where page navigation
-itself was fixed (D45, D46): `load_http` goes through `meow_net::load_with_final_url` on the shared agent, so a
+itself was fixed (D45, D46): `load_http` goes through `meow_net::load_document` on the shared agent, so a
 top-level load always uses the cookie jar and the first-party cache partition, and the cookie a POST set rides the
 next GET. The branch's own shape for this — handing the page a navigation started from to
 `MeowNetProvider::new_for`, so that only a same-site load was first-party — was dropped in the merge, because the
