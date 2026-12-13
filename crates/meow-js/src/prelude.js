@@ -501,14 +501,22 @@
   const makeStorage = (persistent) => {
     const data = new Map();
     let loaded = false;
+    const quota = () => {
+      const e = new Error("the storage quota has been exceeded");
+      e.name = "QuotaExceededError";
+      return e;
+    };
     const load = () => {
-      if (!persistent || loaded) return;
+      if (loaded) return;
       loaded = true;
+      if (!persistent) return;
       const text = n.storeLoad();
       if (!text) return;
       try {
         const o = JSON.parse(text);
-        for (const k of Object.keys(o)) data.set(k, String(o[k]));
+        // Seed the native map with the file's items, in insertion order. The caps are not re-checked:
+        // a store that was written under them must load even if another origin has grown since.
+        for (const k of Object.keys(o)) n.storeSet(k, String(o[k]), false, false);
       } catch (_) {
         // A file we cannot parse is set aside once (a hand edit, a half-written file, another
         // program's clobber), so the next write cannot destroy bytes that are still recoverable by
@@ -517,78 +525,67 @@
         n.storeAside(text);
       }
     };
-    // A write starts from the file, not from this document's copy: another tab of the origin may have
-    // written since `load`, and saving our stale map would erase its keys (P2-3). Reads stay on the
-    // loaded copy. shortcut: a read can be stale until this tab's next write, upgrade with a native
-    // storeSet/storeRemove that owns the map.
-    const refresh = () => {
-      if (!persistent) return;
-      data.clear();
-      loaded = false;
-      load();
-    };
     const bytes = () => {
       let total = 0;
       for (const [k, v] of data) total += n.storeBytes(k) + n.storeBytes(v);
       return total;
     };
-    const snapshot = () => {
-      // A null prototype keeps a key named `__proto__` as own data — it is stored instead of replacing the
-      // snapshot's prototype and being silently dropped on the next save (P2-15).
-      const o = Object.create(null);
-      for (const [k, v] of data) o[k] = v;
-      return JSON.stringify(o);
-    };
-    const save = () => {
-      if (persistent) n.storeSave(snapshot());
-    };
     return {
       getItem: (k) => {
         load();
         k = String(k);
-        return data.has(k) ? data.get(k) : null;
+        const v = persistent
+          ? n.storeGet(k)
+          : data.has(k)
+            ? data.get(k)
+            : null;
+        return v === undefined ? null : v;
       },
       setItem: (k, v) => {
-        refresh();
+        load();
         k = String(k);
         v = String(v);
+        if (persistent) {
+          // The native owns the map, the per-origin quota and the total cap; false is a refusal and
+          // nothing changed. Writes are batched: the first is attempted now (so an unwritable
+          // directory still throws here), the rest wait for the next tick or the engine's drop.
+          if (!n.storeSet(k, v, true, true)) throw quota();
+          return;
+        }
         const had = data.has(k);
         const old = data.get(k);
         data.set(k, v);
-        const text = persistent ? snapshot() : "";
-        const undo = () => { if (had) data.set(k, old); else data.delete(k); };
-        // The per-origin quota is the map's own bytes; the total across every origin is the native's,
-        // asked with the UTF-8 byte length the file takes (not JS UTF-16 length, which undercounts a
-        // non-ASCII value and let the save refuse it after the pre-check passed — S13/R4). A refusal
-        // is a QuotaExceededError like the per-origin one.
-        if (bytes() > QUOTA || (persistent && !n.storeFits(n.storeBytes(text)))) {
-          undo();
-          const e = new Error("the storage quota has been exceeded");
-          e.name = "QuotaExceededError";
-          throw e;
-        }
-        if (persistent) {
-          // A save that throws (an I/O error) must not leave the value in the map (S13/R4).
-          try { n.storeSave(text); } catch (e) { undo(); throw e; }
+        if (bytes() > QUOTA) {
+          if (had) data.set(k, old);
+          else data.delete(k);
+          throw quota();
         }
       },
       removeItem: (k) => {
-        refresh();
-        if (data.delete(String(k))) save();
+        load();
+        k = String(k);
+        if (persistent) {
+          n.storeRemove(k, true);
+          return;
+        }
+        data.delete(k);
       },
       clear: () => {
         load();
+        if (persistent) {
+          n.storeClear(true);
+          return;
+        }
         data.clear();
-        save();
       },
       key: (i) => {
         load();
-        const ks = Array.from(data.keys());
+        const ks = persistent ? n.storeKeys() : Array.from(data.keys());
         return i >= 0 && i < ks.length ? ks[i] : null;
       },
       get length() {
         load();
-        return data.size;
+        return persistent ? n.storeKeys().length : data.size;
       },
     };
   };
