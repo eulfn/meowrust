@@ -2145,3 +2145,28 @@ Verify: `crates/meow-net/src/lib.rs::a_response_cookie_with_a_carried_cookies_te
 was RED first (`the response's own cookie was dropped with the carried copy`) and GREEN after;
 `a_carried_cookie_keeps_its_own_domain_and_is_not_filed_at_the_destination` and the Strict-withholding
 tests in `crates/meow-net/tests/cookies.rs` stay green. Date: 2026-12-14.
+
+## D213: a top-level page runs the same cache tail as a subresource
+
+Why: `document_start`/`FetchedDocument::read` is the path a top-level page takes (the shell's page
+load), and it stopped after `send_start`: the tail `send_once` runs at its end — `cache::store` for a
+storable first-hop `200`, `cache::remove` for a redirected, non-storable or failed answer — never
+ran. A repeat visit of a page the server marked cacheable cost a full fetch, and a cached copy that a
+later `no-store` answer or a redirect replaced was never removed (review of 43634cb,
+"document_start skips send_once's cache tail").
+
+How: `FetchedDocument` carries the `Started` key, its `cache_meta(headers)` and the redirect count to
+the read. Once the body is read, `read` runs `send_once`'s rule unchanged: a `200` with no redirect
+whose meta `cache::storable` accepts is stored as a `Hit` (body, charset, final URL,
+`Content-Type`/`Content-Disposition`/`CSP`), and any other answer — non-`200`, redirected, `no-store`,
+past `MAX_ENTRY_BYTES` — calls `cache::remove` on the key. A read that fails does the same: a body
+that never arrived is no page, and the copy the URL had no longer answers for it. `stream` (a
+download) drops the entry instead of storing: the bytes go to a file, and a download is not the page
+a cached copy holds. A hit (`FetchedBody::Cached`) carries no key, so reading one files nothing.
+
+Verify: `crates/meow-net/tests/http_cache.rs::a_top_level_page_is_stored_and_served_from_the_cache`,
+`a_top_level_no_store_answer_removes_the_cached_copy`,
+`a_top_level_redirect_removes_the_entry_for_the_url_it_replaced` and
+`a_failed_top_level_read_removes_the_cached_copy` were RED first (two loads made two requests, and the
+second load carried no `If-None-Match`), and the existing subresource cache tests stay green, as does
+`scripts/gate.sh`. Date: 2026-12-14.
