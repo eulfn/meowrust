@@ -326,9 +326,9 @@
   page's cookie-based login (double-submit CSRF), consent banner or session check reads an empty jar and can
   never set one. A parked task covers it (`held/lith-03-document-cookie`). | minor | audit-document-cookie |
   open, parked
-- A cross-site form POST still sends no cookie at all (D60), the plain equivalent of the Lax default
-  browsers apply, so a login flow that needs one *on that POST* — an OIDC `state` or correlation cookie
-  filed `SameSite=None`, a SAML relay state — is not served: the response's `Set-Cookie` is kept now
-  (D173), but the request carries none, where a browser would send the `SameSite=None` ones. | minor |
-  hermes/audit-form-post-cookies | open, one line until a top-level POST can carry a cross-site
-  `SameSite=None` cookie without the CSRF that D60 refused
+- A cross-site form POST sends no cookie at all (D60), the plain equivalent of the Lax default browsers
+  apply, so a login flow that needs one *on that POST* — an OIDC `state` or correlation cookie filed
+  `SameSite=None`, a SAML relay state — was not served: the response's `Set-Cookie` is kept (D173), and
+  the POST now carries the destination's `SameSite=None` cookies and only those (D193), so `Lax` and
+  `Strict` still stay behind and a site that files `None` without a CSRF token is exposed to login CSRF
+  as in any browser. | minor | hermes/cross-site-post-cookies | fixed 2026-12-14 in D193
