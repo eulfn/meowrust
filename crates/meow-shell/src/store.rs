@@ -235,10 +235,17 @@ pub(crate) fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
     {
         use std::io::Write as _;
         use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        // A stale temp file is removed, never opened through: a symlink planted at this path would
+        // otherwise be followed and its target truncated and chmodded (fd56c7b review). `create_new`
+        // then refuses anything that appears between the remove and the open, closing the race too.
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         let mut file = std::fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .mode(FILE_MODE)
             .open(path)?;
         let _ = file.set_permissions(std::fs::Permissions::from_mode(FILE_MODE));
@@ -915,6 +922,34 @@ mod tests {
         write_private(&path, b"new").unwrap();
 
         assert_eq!(mode(&path), 0o600, "the old temp file stayed 0644");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// fd56c7b review: `write_private` opened the temp path with `truncate`, so a symlink planted
+    /// there was followed and its target truncated and chmodded. The write must not follow it: a stale
+    /// temp is removed and a new file created in its place, and the symlink's target is left alone.
+    #[cfg(unix)]
+    #[test]
+    fn write_private_does_not_follow_a_symlink_at_the_temp_path() {
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!("meow-store-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim");
+        std::fs::write(&victim, "keep").unwrap();
+        let path = dir.join("x.tmp");
+        let _ = std::fs::remove_file(&path);
+        symlink(&victim, &path).unwrap();
+
+        write_private(&path, b"new").unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&victim).unwrap(),
+            "keep",
+            "the write followed the symlink"
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
         let _ = std::fs::remove_dir_all(&dir);
     }

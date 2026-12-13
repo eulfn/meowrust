@@ -439,4 +439,19 @@ mod tests {
         assert!(local.starts_with("file://"), "{local}");
         assert!(local.ends_with("/bench/pages/small.html"), "{local}");
     }
+
+    /// fd56c7b review: a document may name more than one `<meta http-equiv=Content-Security-Policy>`;
+    /// every one of them is a policy the document is held to, not only the first. A page whose second
+    /// meta tightens the first must be restricted by both.
+    #[test]
+    fn every_meta_content_security_policy_restricts_the_document() {
+        let html = "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src *\">\
+                    <meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'\"><p>x";
+        let doc = super::build_page(html, "https://e.test/", None);
+        let policy = super::page_script_policy(&doc).expect("a policy");
+        assert!(
+            !policy.allows_external("https://e.test/", "https://cdn.test/x.js", None),
+            "the second meta's `script-src 'none'` was ignored"
+        );
+    }
 }

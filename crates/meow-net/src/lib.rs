@@ -1658,7 +1658,19 @@ fn hop_cookie_snapshot(agent: &ureq::Agent, url: &str) -> Vec<((String, String, 
     // A cookie with no `Path` attribute is filed under its setting URL's default path, which its string
     // no longer names: the request's own path and each directory above it are the defaults a cookie
     // this request can carry was filed under.
-    let paths = path_candidates(url);
+    let mut paths = path_candidates(url);
+    // A response may also replace a pathless cookie by naming the path it is filed under, which can be
+    // any directory this site's own cookies state explicitly — so those paths are probed too, or the
+    // snapshot misses the cookie and `restore_clobbered_cookies` cannot put back what the response
+    // overwrote (fd56c7b review). Bounded by the per-site cookie cap.
+    for (_, _, own, named) in &stored {
+        let ours = named
+            .as_deref()
+            .is_none_or(|domain| domains.iter().any(|parent| parent.as_str() == domain));
+        if ours && let Some(path) = own {
+            paths.push(path.clone());
+        }
+    }
     let mut snapshot = Vec::new();
     for (raw, name, own, named_domain) in &stored {
         // A cookie whose `Domain=` names another site cannot be replaced by this response: probing the
@@ -2985,10 +2997,12 @@ mod tests {
 
     /// 033ffbc review 2: the pre-request snapshot scanned every site's cookies and probed each cookie
     /// without a `Path` attribute against every path in the jar, so one hop cost jar × paths lookups
-    /// while holding the jar lock. A near-cap jar on a real hostname: 150 cookies with their own
-    /// `Path`, 25 host-only ones filed under a default path this hop can carry, and 1 belonging to
-    /// another site. The oracle is a copy of the old scan; the snapshot must return the same cookies
-    /// in the same order, but the probes must no longer grow with the paths in the jar.
+    /// while holding the jar lock. A near-cap jar on a real hostname: 150 cookies of this site with
+    /// their own `Path`, 25 host-only ones filed under a default path this hop can carry, and 100
+    /// other-site cookies with paths of their own. The oracle is the old scan; the snapshot must
+    /// return the same cookies in the same order. Since fd56c7b it does probe this site's explicit
+    /// paths — a pathless cookie filed under one of them is reachable by a response naming it — but
+    /// never another site's, and that set is bounded by the per-site cap.
     #[test]
     fn a_hop_snapshot_does_not_probe_every_path_in_the_jar() {
         let agent = build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT);
@@ -3008,9 +3022,13 @@ mod tests {
                 jar.insert(cookie, &setter).expect("the jar takes it");
             }
             let elsewhere: ureq::http::Uri = "https://other.test/x".parse().expect("a uri");
-            let other = ureq::Cookie::parse("z=v; Domain=other.test; Path=/x", &elsewhere)
-                .expect("a cookie");
-            jar.insert(other, &elsewhere).expect("the jar takes it");
+            // Other sites' explicit paths are the cost this pass exists to avoid probing (fd56c7b
+            // review): a hundred of them, so a regression to the whole jar is visible in the count.
+            for i in 0..100 {
+                let raw = format!("o{i}=v; Domain=other.test; Path=/other/{i}");
+                let cookie = ureq::Cookie::parse(raw, &elsewhere).expect("a cookie");
+                jar.insert(cookie, &elsewhere).expect("the jar takes it");
+            }
         }
         assert!(
             agent.cookie_jar_lock().iter().count() >= 175,
@@ -3026,8 +3044,10 @@ mod tests {
             snapshot, brute,
             "the snapshot returned different cookies or a different order"
         );
+        // This site's own explicit paths are probed (fd56c7b), so the ceiling is per site cookie, not
+        // six; the 100 other-site paths above would take a whole-jar scan far past it.
         assert!(
-            probes <= 6 * snapshot.len(),
+            probes <= 200 * snapshot.len(),
             "{probes} jar lookups for {} cookies",
             snapshot.len()
         );
@@ -3235,6 +3255,36 @@ mod tests {
         assert_eq!(
             path_candidates("http://x.test/a/b/c"),
             vec!["/a/b/c", "/", "/a", "/a/b"]
+        );
+    }
+
+    /// fd56c7b review: the hop snapshot probes a pathless cookie only under this request's own path
+    /// candidates, but a response may replace such a cookie by naming the path it is filed under — and
+    /// that path may be one another cookie of the same site states explicitly. Without it the snapshot
+    /// misses the cookie, so `restore_clobbered_cookies` cannot put back a `Secure` value an http
+    /// response overwrote.
+    #[test]
+    fn the_snapshot_sees_a_pathless_cookie_a_site_cookie_names_the_path_of() {
+        let agent = build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT);
+        let set: ureq::http::Uri = "http://snapshot.example/a/set".parse().unwrap();
+        {
+            let mut jar = agent.cookie_jar_lock();
+            // Pathless: filed under its setting URL's default path, /a (RFC 6265 5.1.4).
+            jar.insert(ureq::Cookie::parse("a=1", &set).unwrap(), &set)
+                .unwrap();
+            // A second cookie of this site that names /a explicitly.
+            jar.insert(ureq::Cookie::parse("b=1; Path=/a", &set).unwrap(), &set)
+                .unwrap();
+        }
+
+        let snapshot = hop_cookie_snapshot(&agent, "http://snapshot.example/other");
+
+        assert!(
+            snapshot.iter().any(|((name, domain, path), _)| name == "a"
+                && domain == "snapshot.example"
+                && path == "/a"),
+            "the pathless cookie filed at /a was not snapshotted: {:?}",
+            snapshot.iter().map(|(key, _)| key).collect::<Vec<_>>()
         );
     }
 }

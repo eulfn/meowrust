@@ -1925,6 +1925,7 @@ frames) leaves the second frame empty and the first rendering, and
 `crates/meow-shell/src/depth.rs::void_start_tags_are_counted_as_nodes` covers the scan undercount, and
 the existing depth/page-limit tests stay green. Date: 2026-12-13. Review: b98910f carried-over iframe
 item and the frame-node-budget task.
+
 ## D203: a load-time script's navigation is queued with its page and played when the window's queue is ready
 
 Why: `build_page` runs a page's scripts before the window installs its `LinkNav`, so a `location.href`
@@ -1976,3 +1977,29 @@ Verify: `crates/meow-net/src/lib.rs::three_thousand_set_cookies_are_capped_in_tw
 resets and reads a test-only `ORDER_REMOVES` counter: RED first (2,820 per-index removals), GREEN after
 (0), with the site still at `MAX_COOKIES` and inside `MAX_COOKIE_BYTES`; the other cap tests in
 `crates/meow-net/tests/cookies.rs` stay green. Date: 2026-12-14.
+
+## D205: the hop snapshot probes this site's cookie paths, and a temp file is never opened through a stale symlink
+
+Why: two fd56c7b review follow-ups were security or data-loss. `hop_cookie_snapshot` probed a cookie
+without a `Path` attribute only under the request's own path candidates, but a response may replace
+such a cookie by naming the path it is filed under — and that path can be one another cookie of the
+same site states explicitly. The snapshot then missed the cookie, so `restore_clobbered_cookies` could
+not put back a `Secure` value an http response had overwritten. Separately, `write_private` opened its
+temp path with `truncate`, so a symlink planted there was followed and its target truncated and
+chmodded.
+
+How: the snapshot's candidates now also carry this site's explicit cookie paths — never another site's,
+and bounded by the per-site cookie cap, which is what the cost test measures. `write_private` removes a
+stale temp and recreates it with `create_new`, so the write never follows a symlink and a path that
+reappears between the remove and the open fails instead. The review's third item, `page_script_policy`
+reading only the first `<meta http-equiv>`, already has its rule on staging (D202); this branch's
+duplicate implementation was dropped in the rebase and its
+`every_meta_content_security_policy_restricts_the_document` unit test kept.
+
+Verify: `crates/meow-net/src/lib.rs::the_snapshot_sees_a_pathless_cookie_a_site_cookie_names_the_path_of`
+was RED first (the cookie missing from the snapshot) and GREEN after;
+`a_hop_snapshot_does_not_probe_every_path_in_the_jar` keeps a hundred other-site paths out of the count
+with the ceiling now per site rather than six probes;
+`crates/meow-shell/src/store.rs::write_private_does_not_follow_a_symlink_at_the_temp_path` was RED first
+(the symlink's target overwritten) and GREEN after, alongside the kept meta-CSP unit test. That run:
+GATE ok tests=940/940. Date: 2026-12-14.
