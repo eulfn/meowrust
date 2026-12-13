@@ -2145,3 +2145,24 @@ Verify: `crates/meow-net/src/lib.rs::a_response_cookie_with_a_carried_cookies_te
 was RED first (`the response's own cookie was dropped with the carried copy`) and GREEN after;
 `a_carried_cookie_keeps_its_own_domain_and_is_not_filed_at_the_destination` and the Strict-withholding
 tests in `crates/meow-net/tests/cookies.rs` stay green. Date: 2026-12-14.
+## D213: an automatic-refresh chain that closes a short loop is dropped
+
+Why: two pages that refresh to each other (A to B to A, by `<meta http-equiv=refresh>` or an HTTP
+`Refresh` header) looped forever at the refresh delay: only a refresh to the page itself was filtered, so
+each landing armed the next fetch and nothing stopped the round. An ordinary timed redirect (A to B,
+which has no refresh) and a page the user navigates to again must keep working.
+
+How: `RefreshChain` holds the URLs the tab's automatic refreshes were followed to. `Shell::show` resets it
+for a navigation the user made and, when the landing came from a refresh (`refresh_landing`, set by the
+due-refresh path), refuses the next instruction if it targets a URL already in the chain at a wait of at
+most one second — the ping-pong — so the page stays, as with a self-refresh. A longer wait (the page's own
+rotation) is left alone, and the chain remembers at most 16 hops, so the check is finite. Ceiling: the
+`refresh_landing` flag is consumed by the next `show`, so a user navigation that lands between a refresh's
+start and its landing borrows the bit and skips one chain reset; the chain then only refuses sooner, never
+follows a loop.
+
+Verify: `crates/meow-shell/src/main.rs::a_short_refresh_ping_pong_is_dropped_but_a_timed_redirect_and_a_new_visit_run`
+was RED first (the unbounded chain followed A to B to A forever) and GREEN after: two 0 s hops run once and
+the third is dropped, a 5 s rotation keeps running, and a reset chain follows again. The full ping-pong
+lives in the window's event loop, which no headless test drives; the bound is the scheduling decision
+`show` now makes. Date: 2026-12-14.
