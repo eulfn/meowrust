@@ -1245,3 +1245,26 @@ Verify: `crates/meow-cli/src/lib.rs` tests first — 10 000 nested spans printed
 `\u{202e}` in the `title: …` line, and tag, attribute and doctype names with U+202E/U+2066 are escaped.
 10 000 (not 100 000) is used so the pre-fix run is observable: 100 000 would build about 10 GB.
 Date: 2026-12-12.
+
+## D174: a `<script>`'s type is the HTML type, and every dispatched event starts the handler engine
+
+Why: two compatibility gaps in `crates/meow-js`. `classic_source` accepted only the empty string,
+`text/javascript` and `application/javascript`, so an explicit `type` naming any of the other 13
+essence strings never ran, while a script with no `type` but `language="vbscript"` ran as JavaScript.
+And `has_inline_handlers` started an engine only for seven attributes, so a page whose only handler
+was `ondblclick`, `onmousedown`, `onmouseup`, `onfocus` or `onblur` got no engine and the handler
+silently never ran — although the shell dispatches exactly those types.
+
+How: `script_type` implements HTML "prepare the script element" steps 10-11: the `type` attribute when
+it is present (an empty one is JavaScript, and `language` is then ignored), else `text/` + a non-empty
+`language`, else JavaScript. The value is stripped of leading and trailing ASCII whitespace and matched
+ASCII case-insensitively, as a whole, against MIME Sniffing 4.6's 16 essence strings — so
+`text/javascript; charset=utf-8` is a data block, not a classic script (HTML 4.12.1.2). The attribute
+list now names every event the shell dispatches to an element: click, dblclick, mousedown, mouseup,
+keydown, keyup, input, change, submit, load, focus and blur.
+
+Verify: `crates/meow-js/tests/script_fetch.rs`'s
+`the_type_and_language_attributes_decide_which_scripts_are_classic` was RED first (the log ran
+`vbscript`), and `crates/meow-js/tests/events.rs`'s
+`a_page_whose_only_inline_handler_is_any_dispatched_event_starts_an_engine` was RED at `ondblclick`
+with "a page with only ondblclick got no engine". Date: 2026-12-13.
