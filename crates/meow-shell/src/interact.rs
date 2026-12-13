@@ -524,10 +524,13 @@ impl NavigationProvider for LinkNav {
             eprintln!("meow-shell: ignoring {} {}", options.method, options.url);
             return;
         };
-        self.queue
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(request);
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        // Only the newest request per document is ever used (`take_last_for`), so a script that sets
+        // `location` in a loop must not queue every URL it names until the next wake (B1): the newest
+        // from this document replaces the last one in place.
+        queue.retain(|queued| queued.source != request.source);
+        queue.push(request);
+        drop(queue);
         (self.wake)();
     }
 }

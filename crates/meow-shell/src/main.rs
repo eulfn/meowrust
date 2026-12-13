@@ -1414,10 +1414,12 @@ impl Shell {
             };
             match activation {
                 Activation::Link(url) => {
-                    // Enter on a focused link is the user's own navigation, so it may download.
+                    // Enter on a focused link is the user's own navigation, so it may download. It goes
+                    // through the navigator's `go_next` like a click, so the load runs off the window
+                    // thread instead of freezing the event loop for the server's whole timeout.
                     self.remember_scroll(window_id);
-                    let page = self.tabs.tab_mut().nav.go(url, Download::Allow);
-                    self.show(window_id, page, false);
+                    let next = self.tabs.tab_mut().nav.go_next(url, Download::Allow);
+                    self.apply_next(window_id, next);
                     return true;
                 }
                 Activation::NewTab(url) => {
