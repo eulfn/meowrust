@@ -442,6 +442,10 @@ pub struct NavRequest {
     /// request that mark belongs to (B2); a thread-local taken by the next navigation instead was
     /// how a meta refresh or an Enter-activated link could inherit a script's mark.
     pub download: Download,
+    /// Whether the page asked for this navigation as `location.replace`: it takes the current history
+    /// entry's place instead of adding one, so a load-time redirect does not leave the page it
+    /// replaced behind it. A link, a form and a typed address leave it false.
+    pub replace: bool,
     /// The id of the document that asked (`NavigationOptions::source_document`), so the shell can drop a
     /// request whose document has since been replaced (F2): a script that queued one just before its page
     /// was swapped out must not act on the page that replaced it.
@@ -524,6 +528,23 @@ impl LinkNav {
             .rev()
             .find(|request| request.source == source)
     }
+
+    /// Queue requests that were built elsewhere — the navigations a page's load-time scripts asked
+    /// for, held by its document until the window's own queue was installed — and wake the loop once,
+    /// as a call from Blitz does. Each already carries its script marks, so S11/B2 and
+    /// `location.replace` behave exactly as they do for a post-paint script navigation.
+    pub fn requeue(&self, requests: Vec<NavRequest>) {
+        if requests.is_empty() {
+            return;
+        }
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        for request in requests {
+            queue.retain(|queued| queued.source != request.source);
+            queue.push(request);
+        }
+        drop(queue);
+        (self.wake)();
+    }
 }
 
 /// Longest URL that may become a navigation request: [`MAX_URL_BYTES`], documented where the cap is
@@ -539,6 +560,8 @@ impl NavigationProvider for LinkNav {
         } else {
             Download::Allow
         };
+        // The same request's other mark: a `location.replace` takes the current entry's place.
+        let replace = meow_js::take_script_replace();
         // Blitz's GET query and POST entry list miss selects and submit inputs (D70). The form
         // snapshot from the click replaces both; a navigation from a script has none, so its
         // entries from Blitz stand. Always take it: a link must not inherit an earlier form.
@@ -566,6 +589,7 @@ impl NavigationProvider for LinkNav {
                 url,
                 post: None,
                 download,
+                replace,
                 source: options.source_document,
                 new_tab,
             }
@@ -581,6 +605,7 @@ impl NavigationProvider for LinkNav {
                 url: options.url,
                 post: Some((content_type, body)),
                 download,
+                replace,
                 source: options.source_document,
                 new_tab,
             }

@@ -161,15 +161,16 @@
   `fetch()`, an event — runs only while its page budget has time left, and once the 5 s is spent nothing in
   it runs until the tab is shown, when it earns the visible rate again; a `setInterval` in a hidden tab
   therefore stops. `location.href = x`
-  navigates through the same queue as a link, but not before the first paint (the provider is installed after
-  `build_page`); `location.replace`, `location.reload` and `document.location` navigate through the same queue (D109,
-  `crates/meow-shell/tests/js_events.rs`); `history` keeps this document's
+  navigates through the same queue as a link, including from a script that runs while the page loads: the
+  request waits with the page until the window's queue is installed (D201). `location.replace`, `location.reload`
+  and `document.location` navigate through the same queue (D109, `crates/meow-shell/tests/js_events.rs`), and a
+  `location.replace` takes the current history entry's place instead of adding one — it is also what a load-time
+  script uses to redirect without leaving its own page in history. `history` keeps this document's
   `pushState`/`replaceState` entries in the page with no navigation (a cross-origin URL is a `SecurityError`), and
   `back`/`forward`/`go` fire `popstate` within them but never leave the document; only `location` sees a pushed URL
   (`document.URL`, relative fetches and links keep the loaded address) and `go(0)` does nothing
   (`meow-js/tests/history_api.rs`); there is no `window.open`. Scripts added by script are not run.
-  `build_page`); `location.replace`, `location.reload` and `document.location` navigate too (D109); there is no
-  `history` or `window.open`. A `<script>` the page makes with `createElement` runs once it is in the document
+  A `<script>` the page makes with `createElement` runs once it is in the document
   (inline at once, a `src` fetched on a thread through the parsed scripts' loader, then `load` or `error` on the
   element), at most `MAX_ADDED_SCRIPTS` (256) per page; one parsed by `innerHTML` never runs, as in a browser, and
   an inline one inserted with no text is dropped rather than run when text arrives later.

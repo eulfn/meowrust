@@ -17,8 +17,8 @@ use meow_js::{Js, Val};
 
 use crate::depth;
 use crate::interact::{
-    Activation, Planned, clear_form_snapshot, plan_activation, queue_file_form, snapshot_form,
-    submit_image, toggles,
+    Activation, LinkNav, NavRequest, Planned, clear_form_snapshot, plan_activation,
+    queue_file_form, snapshot_form, submit_image, toggles,
 };
 use crate::nav::CertPage;
 
@@ -37,6 +37,10 @@ thread_local! {
 pub struct PageDoc {
     html: HtmlDocument,
     js: Option<Js>,
+    /// The navigations this page's own scripts asked for while it was built, before the window had a
+    /// `LinkNav` to queue them in (S11/B2, KNOWN_ISSUES). Each carries its script marks.
+    /// [`PageDoc::deliver_pending_navigation`] hands them to the window's queue once it is installed.
+    pending_navigation: Vec<NavRequest>,
     /// Set while [`PageDoc::drain_clicks`] is playing script clicks, so a click a listener asks for
     /// joins the loop instead of recursing (a page that clicks itself could grow the stack without
     /// bound).
@@ -58,6 +62,7 @@ impl PageDoc {
         Self {
             html,
             js,
+            pending_navigation: Vec::new(),
             clicking: false,
             certificate: None,
             config: None,
@@ -69,6 +74,20 @@ impl PageDoc {
     pub fn with_config(mut self, config: Box<dyn Fn() -> DocumentConfig>) -> Self {
         self.config = Some(config);
         self
+    }
+
+    /// The navigations the page's own scripts asked for while it was built (`build_page` ran them
+    /// before the window could install its `LinkNav`).
+    pub fn with_pending_navigation(mut self, requests: Vec<NavRequest>) -> Self {
+        self.pending_navigation = requests;
+        self
+    }
+
+    /// Hand the load-time script navigations this page queued to the window's own queue. Call once,
+    /// right after installing its `LinkNav`: the requests already carry the script marks, so S11/B2
+    /// and `location.replace` behave as they do for a post-paint script navigation.
+    pub fn deliver_pending_navigation(&mut self, links: &LinkNav) {
+        links.requeue(std::mem::take(&mut self.pending_navigation));
     }
 
     /// The certificate page this document is, when it is one (D81). The shell acts on that page's two

@@ -620,12 +620,13 @@
   };
   const loc = {
     get href() { return hrefNow(); },
-    set href(v) { n.navigate(String(v)); },
-    assign(v) { n.navigate(String(v)); },
-    // P2-5: `replace` and `reload` navigate too. shortcut: there is one history entry per navigation here, so
-    // `replace` does not avoid adding one, and `reload` is a plain GET of the current address.
-    replace(v) { n.navigate(String(v)); },
-    reload() { n.navigate(hrefNow()); },
+    set href(v) { n.navigate(String(v), false); },
+    assign(v) { n.navigate(String(v), false); },
+    // P2-5: `replace` and `reload` navigate too. `replace` takes the current history entry's place, so
+    // a script that redirects at load time does not leave the redirecting page behind it; `reload` is
+    // a plain GET of the current address.
+    replace(v) { n.navigate(String(v), true); },
+    reload() { n.navigate(hrefNow(), false); },
     get protocol() { return partsNow()[1]; },
     get hostname() { return partsNow()[2]; },
     get port() { return partsNow()[3]; },
@@ -640,7 +641,7 @@
   // and navigated nowhere; an accessor on the global keeps the object and makes the assignment a navigation.
   Object.defineProperty(g, "location", {
     get: () => loc,
-    set: (v) => { n.navigate(String(v)); },
+    set: (v) => { n.navigate(String(v), false); },
     enumerable: true,
     configurable: true,
   });

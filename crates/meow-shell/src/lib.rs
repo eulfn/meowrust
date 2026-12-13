@@ -281,12 +281,14 @@ fn build_page_with_policy_and_budget(
         (None, Some(meta)) => Some(meta.clone()),
         (None, None) => None,
     };
+    // S11/B2: a load-time script that asks to navigate runs before the window installs its own
+    // `LinkNav`, so the request has no queue to land in. Build against one of ours: it binds the
+    // script's marks to the request exactly as the window's does, and `PageDoc` hands the queue over
+    // once the window's is in place (KNOWN_ISSUES, M6).
+    let queue = crate::interact::LinkNav::new(|| {});
+    doc.set_navigation_provider(Arc::new(queue.clone()));
     let (js, _errors) = meow_js::start_with_policy(&mut doc, base.as_deref(), effective.as_ref());
-    // S11/B2: a load-time script that asks to navigate reaches this document before the window has
-    // installed its `LinkNav`, so that navigation goes nowhere. Its "the page asked for this" mark
-    // must not outlive the scripts, or the next navigation — the user's, once the provider is in —
-    // would inherit it and lose a download the user asked for.
-    let _ = meow_js::take_script_navigation();
+    let queued = queue.take();
     // F1: scripts build DOM through natives that do not check depth, so the tree is measured again now they
     // have run, before the first style pass. A page past a limit is replaced and its engine dropped.
     if let Some(page) = depth::over_limit(&depth::measure(&doc)) {
@@ -299,7 +301,7 @@ fn build_page_with_policy_and_budget(
     if main_budgeted {
         adjust_main_budget(&budget, main_reserved, &doc);
     }
-    keeps_config(page::PageDoc::new(doc, js))
+    keeps_config(page::PageDoc::new(doc, js).with_pending_navigation(queued))
 }
 
 /// Redraw requests for resources requested while the document is parsed, which is before any

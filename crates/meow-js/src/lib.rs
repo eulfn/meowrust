@@ -2689,7 +2689,7 @@ fn install<'js>(
         }
         Ok::<_, Error>(())
     });
-    native!("navigate", |c, d, href: String| {
+    native!("navigate", |c, d, href: String, replace: bool| {
         let Ok(url) = d.url().join(&href) else {
             return throw(&c, "invalid url");
         };
@@ -2697,6 +2697,9 @@ fn install<'js>(
         // The embedder takes this mark at the one navigation it makes per request
         // (`meow_shell::nav::Navigator::go`), so a script cannot start a download (S11).
         SCRIPT_NAVIGATION.with(|flag| flag.set(true));
+        // `location.replace` takes the current history entry's place; the embedder carries this to
+        // the one navigation it makes, like the mark above.
+        SCRIPT_REPLACE.with(|flag| flag.set(replace));
         d.navigation_provider.clone().navigate_to(opts);
         Ok(())
     });
@@ -3389,6 +3392,13 @@ thread_local! {
 }
 
 thread_local! {
+    /// Set with [`SCRIPT_NAVIGATION`] when the request is a `location.replace`: it takes the current
+    /// history entry's place instead of adding one. Taken by the same provider call, so it cannot be
+    /// inherited by the next navigation.
+    static SCRIPT_REPLACE: Cell<bool> = const { Cell::new(false) };
+}
+
+thread_local! {
     /// The `<script>` whose code is running, for `document.currentScript` (D78); `None` in an inline
     /// handler or a timer, which is what a browser reports.
     static CURRENT_SCRIPT: Cell<Option<NodeId>> = const { Cell::new(None) };
@@ -3399,6 +3409,13 @@ thread_local! {
 /// after that — or when the last navigation on this thread was not a script's.
 pub fn take_script_navigation() -> bool {
     SCRIPT_NAVIGATION.with(Cell::take)
+}
+
+/// Takes the "this navigation is a `location.replace`" mark: `true` once, for the same request
+/// [`take_script_navigation`] answers for, so the entry it loads in place is the one both marks
+/// describe. `false` after that, or when the last navigation was not a script's replace.
+pub fn take_script_replace() -> bool {
+    SCRIPT_REPLACE.with(Cell::take)
 }
 
 /// Marks the next navigation on this thread as the page's own (S11). The shell calls it before it
