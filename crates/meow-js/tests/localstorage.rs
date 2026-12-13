@@ -3,6 +3,7 @@
 //! sees another's files or the real data directory.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use blitz_dom::{BaseDocument, DocumentConfig};
 use blitz_html::HtmlDocument;
@@ -309,6 +310,31 @@ fn clear_then_set_in_one_batch_keeps_the_new_value() {
     let json = only_file(&dir);
     assert!(json.contains("\"k\":\"v\""), "{json}");
     assert!(!json.contains("\"a\""), "{json}");
+}
+
+/// The review's blocker: one flush lays the batch's last write per key over the file in one pass. It
+/// used to re-copy and re-serialise the whole store once per setItem, so 20 000 writes of one key
+/// next to a 1 MiB value froze the window for minutes when the drop flushed the batch.
+#[test]
+fn many_writes_of_one_key_merge_in_one_pass() {
+    let dir = storage("one-pass");
+    let t = Instant::now();
+    let (_, errs) = run(
+        "https://a.example/",
+        r#"<script>
+          localStorage.setItem('big','x'.repeat(1<<20));
+          localStorage.setItem('k','0');
+          for (let i = 0; i < 20000; i++) localStorage.setItem('k', String(i));
+        </script>"#,
+    );
+    let took = t.elapsed();
+    assert!(errs.is_empty(), "{errs:?}");
+    let saved = only_file(&dir);
+    assert!(
+        saved.contains("\"k\":\"19999\""),
+        "the last write of the key did not win"
+    );
+    assert!(took < Duration::from_secs(5), "the batch took {took:?}");
 }
 
 #[test]
