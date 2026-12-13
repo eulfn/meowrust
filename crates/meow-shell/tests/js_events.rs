@@ -391,6 +391,61 @@ fn a_scripts_click_runs_the_pages_listeners_with_the_element_as_target() {
     assert_eq!(text(&doc, "log"), "b,true,true");
 }
 
+/// The HTML standard's click-in-progress flag: a `click()` on the element whose own click is being
+/// dispatched is a no-op. Without it a handler's `click()` re-queues itself forever, and the window
+/// thread never returns to the event loop (review of ac8b4f6, blocker 2). The handler stops after a
+/// bounded number of clicks so a regression fails this assertion instead of hanging the suite.
+#[test]
+fn a_click_handler_that_clicks_itself_ends() {
+    let (mut doc, _links) = page(
+        "<!doctype html><title>click</title><body>\
+         <button id=\"b\">b</button><p id=\"log\">0</p>\
+         <script>\
+           var b = document.getElementById('b');\
+           var log = document.getElementById('log');\
+           b.addEventListener('click', function () {\
+             window.n = (window.n || 0) + 1;\
+             log.textContent = String(window.n);\
+             if (window.n < 20) { b.click(); b.click(); }\
+           });\
+           b.click();\
+         </script></body>",
+    );
+    for _ in 0..5 {
+        doc.tick(Instant::now());
+    }
+    let played: i32 = text(&doc, "log").parse().unwrap();
+    assert!(
+        played <= 5,
+        "one tick played {played} clicks: a self-clicking handler never ends"
+    );
+}
+
+/// [`PageDoc::drain_clicks`] plays one batch per tick, so a click a listener queues is a deadline of
+/// its own: without it the event loop sleeps with the cascade stranded (review of ac8b4f6).
+#[test]
+fn a_click_a_listener_queues_wakes_the_loop() {
+    let (mut doc, _links) = page(
+        "<!doctype html><title>click</title><body>\
+         <button id=\"a\">a</button><button id=\"c\">c</button><p id=\"log\">0</p>\
+         <script>\
+           var c = document.getElementById('c');\
+           document.getElementById('a').addEventListener('click', function () { c.click(); });\
+           c.addEventListener('click', function () {\
+             document.getElementById('log').textContent = '1'; });\
+           document.getElementById('a').click();\
+         </script></body>",
+    );
+    doc.tick(Instant::now());
+    assert_eq!(text(&doc, "log"), "0", "one batch per tick");
+    assert!(
+        doc.next_timer().is_some(),
+        "the queued click left the loop asleep"
+    );
+    doc.tick(Instant::now());
+    assert_eq!(text(&doc, "log"), "1");
+}
+
 /// A link's script click is the user's navigation through the `LinkNav` queue, but the script may
 /// not save a download (S11).
 #[test]
