@@ -80,3 +80,34 @@ fn create_element_accepts_the_names_a_browser_accepts() {
         "_|X-Y|DIV|H1|Error|Error"
     );
 }
+
+/// The Permissions API as a feature-detection target: a page that asks `navigator.permissions.query`
+/// (geolocation, notifications, camera) must get an answer, not a TypeError that takes the rest of its
+/// script with it. This browser grants no permission, so every answer is `denied` — which is true — and
+/// the page's own fallback runs. `name` echoes the descriptor, `change` never fires because no state
+/// ever changes, and a descriptor with no `name` rejects with a TypeError, as the spec's `query` does.
+#[test]
+fn navigator_permissions_answers_denied_and_never_calls_change() {
+    let (doc, errs) = run(r#"<title>t</title><script>
+        (async () => {
+          const out = [];
+          try {
+            const st = await navigator.permissions.query({ name: 'geolocation' });
+            out.push(st.state, st.name);
+            let changed = 'nochange';
+            st.addEventListener('change', () => { changed = 'fired'; });
+            out.push(changed);
+            try { await navigator.permissions.query({}); } catch (e) { out.push(e.name); }
+            out.push('after');
+            document.title = out.join('|');
+          } catch (e) {
+            document.title = 'threw:' + e.name;
+          }
+        })();
+      </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        doc.find_title_node().unwrap().text_content(),
+        "denied|geolocation|nochange|TypeError|after"
+    );
+}

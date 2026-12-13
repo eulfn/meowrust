@@ -2076,3 +2076,21 @@ Verify: `scripts/gate.sh` on the rebased branch (comments only); the `file_hop_c
 resolved by keeping staging's deletion paragraph and `carried` parameter beside the corrected
 citation. Rebased on 5d5d2be, where D200-D208 are taken, so this is D209. Date: 2026-12-13. Review:
 structure review N3, decision-number citations.
+
+## D210: `navigator.permissions` answers `denied` for every name
+
+Why: the Permissions API did not exist, so the common feature detection
+`navigator.permissions.query({name: 'geolocation'})` threw a TypeError and took the rest of a page's
+script with it — a page that would simply run its no-geolocation fallback never got there. This browser
+grants no permission (it has no geolocation, notifications or camera code), so the honest answer is
+`denied` for every name.
+
+How: the prelude adds `PermissionStatus` — a `name` echoing the descriptor, `state` always `"denied"`, and
+`addEventListener`/`removeEventListener` from the prelude's `ET` — plus `navigator.permissions.query`,
+which resolves one for any non-empty string `name` and rejects with a `TypeError` for a descriptor that
+has none, as the spec's `query` does. Nothing dispatches `change`, so it never fires.
+
+Verify: `crates/meow-js/tests/compat_interfaces.rs::navigator_permissions_answers_denied_and_never_calls_change`
+was RED first (`threw:TypeError`) and GREEN after: an `async` script awaits the query, reads `state` and
+`name`, adds a `change` listener that is never called, sees `TypeError` from `query({})`, and runs the rest
+of its script after the await. Date: 2026-12-14.

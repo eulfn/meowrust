@@ -674,6 +674,29 @@
       set: () => true, // read-only: a write is ignored, not thrown
     });
   };
+  // The Permissions API, as a feature-detection target. This browser can grant nothing — there is no
+  // geolocation, notifications or camera — so every query answers "denied", which is the truth; a page
+  // that checks `navigator.permissions.query({name: 'geolocation'})` before using the feature then runs
+  // its fallback instead of losing the rest of its script to a TypeError. `change` is accepted and never
+  // fires: no state this browser reports ever changes. A descriptor with no usable `name` is a
+  // TypeError, as the spec's `query` has it.
+  class PermissionStatus {
+    constructor(name) { this._n = name; }
+    get name() { return this._n; }
+    get state() { return "denied"; }
+    addEventListener(t, f, o) { ET.addEventListener.call(this, t, f, o); }
+    removeEventListener(t, f) { ET.removeEventListener.call(this, t, f); }
+  }
+  g.PermissionStatus = PermissionStatus;
+  const permissions = {
+    query(descriptor) {
+      const name = descriptor && descriptor.name;
+      if (typeof name !== "string" || name === "") {
+        return Promise.reject(new TypeError("the descriptor names no permission"));
+      }
+      return Promise.resolve(new PermissionStatus(name));
+    },
+  };
   // F011 failure 4 (D77): a browser's `navigator`, so a bundle that feature-detects it (or reads
   // `userAgent`) runs. `userAgent` is exactly the string every request sends (D52), from one native.
   const userAgent = n.userAgent();
@@ -687,6 +710,7 @@
     onLine: true,
     cookieEnabled: true,
     doNotTrack: null,
+    permissions,
   };
 
   // F013 (D90): `URL` and `URLSearchParams`, which mozilla.org's bundles build and did not find. The
