@@ -745,6 +745,42 @@ fn a_strict_cookie_under_a_parent_path_is_still_withheld() {
     );
 }
 
+/// A `SameSite=Strict` cookie's `Max-Age` counts from the response that set it, not from the
+/// cross-site navigation that puts it back: the withhold and the restore hand the cookie over as the
+/// object the jar holds. Parsing its `Set-Cookie` text again restarted the lifetime, so a cookie that
+/// expired while a slow hop was out came back with a full one.
+#[test]
+fn a_cross_site_navigation_does_not_restart_a_strict_cookies_max_age() {
+    let (base, seen) = serve_on("127.0.0.26", |path| match path {
+        "/set" => ok(&set_cookie(
+            "ss_max_age",
+            "1",
+            "; SameSite=Strict; Path=/; Max-Age=3",
+        )),
+        "/slow" => {
+            thread::sleep(Duration::from_millis(3000));
+            ok("")
+        }
+        _ => ok(""),
+    });
+    meow_net::load_document(&format!("{base}/set")).expect("the Strict cookie");
+    // One and a half seconds into its three-second lifetime.
+    thread::sleep(Duration::from_millis(1500));
+    meow_net::load_document_from(
+        Some("http://attacker.example/page"),
+        &format!("{base}/slow"),
+    )
+    .expect("the cross-site navigation");
+    // Past the cookie's own expiry (T+3), before a restarted one (T+1.5+3).
+    thread::sleep(Duration::from_millis(600));
+    meow_net::load_document(&format!("{base}/check")).expect("the next page");
+    assert!(
+        !sent(&seen, "/check", "ss_max_age=1"),
+        "a cross-site navigation restarted the Strict cookie's Max-Age: {:?}",
+        cookies_sent(&seen, "/check")
+    );
+}
+
 /// A hop that withheld a Strict cookie must not put its old value back over one another request
 /// rotated while the hop was in flight.
 #[test]
