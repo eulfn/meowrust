@@ -26,9 +26,9 @@
 - `scripts/bench.sh:3` says "minimum of 5 runs minus the warm-up" while the code takes the minimum of the four
   runs after the warm-up (`walls[1:]`). The docs state it correctly. | minor | Reviewer (T6) | open, comment
   only
-- The repository has no `LICENSE`/`COPYING` file and no `license` field in any `Cargo.toml`, so "meowrust is
-  MIT/Apache-2.0" is stated nowhere on disk; the licence comparisons in docs/findings/ rest on that unstated
-  assumption. | minor | T17 Researcher | open, decide the project licence at M2
+- `docs/LICENSE` (since 74f1ac2) dual-licenses the project MIT OR Apache-2.0, but no `Cargo.toml` carries a
+  `license` field, so `cargo metadata` and crates.io still see no licence; filling that in is
+  02-audit-scripts-hygiene's job. | minor | T17 Researcher | open, `Cargo.toml` license field pending
 - html5ever 0.40.1's tree builder is quadratic in nesting depth for `<div>`, `<ul><li>` and the like: each start
   tag scans the stack of open elements ("has a p element in button scope"). Upstream measured 64k nested `<div>`
   (704 KB) at 7.5 s; a page that size can stall `meow dump` for seconds to minutes. `<span>` does not trigger it,
@@ -128,19 +128,25 @@
   | minor | M5 lane A |
   open
 - JavaScript (M6, D25/D26) gaps: `XMLHttpRequest` is asynchronous and text-only (D125), no `IndexedDB`, no modules or `async`/`defer` ordering (every classic
-  script runs in document order, before first paint); the DOM is `getElementById`, `querySelector(All)` (document and
-  element), `createElement`, `createTextNode`, `title`, `body`/`head`/`documentElement`, and on nodes `parentNode`,
-  `firstChild`/`lastChild`/`childNodes`/`children`, `nextSibling`/`previousSibling`, `textContent`, `innerHTML`, `id`,
-  `className`, `classList`, `value` (text fields), `get/setAttribute`, `appendChild`, `removeChild`, `style.<prop> =`
-  (set only), `insertBefore` and the ParentNode/ChildNode members `before`/`after`/`replaceWith`/`remove()`/`prepend`/`append`
-  (D101, `meow-js/tests/dom_members.rs`), and `dataset` (D80, `compat_interfaces.rs`); no `removeAttribute`,
-  `getComputedStyle` or `checked`, and no `select`.
-  (set only), and `getComputedStyle` (D128: inline style, then the initial `display` and `visibility`, `""` for the rest, because no style pass has run while scripts do); no `insertBefore`/`removeAttribute`/`remove()`/`dataset`/`checked`, and no `select`.
-  (set only); no `getComputedStyle`; `checked`, `defaultChecked`, `disabled`, a select's `value`/`selectedIndex`/`options` and an option's `selected`/`value` work (`tests/form_state.rs`, a script's change fires no event; a radio's exclusivity is within its form), `hasAttribute`/`removeAttribute` exist.
-  (set only); `insertBefore` and `remove()` now exist, with `prepend`/`append`/`before`/`after`/`replaceWith`,
-  `matches`/`closest`, `customElements` and stable node handles covered by `crates/meow-js/tests/dom_members.rs`,
-  `crates/meow-js/tests/custom_elements.rs` and `crates/meow-js/tests/node_handles.rs`. Still absent:
-  `removeAttribute`/`dataset`/`getComputedStyle` and `select`.
+  script runs in document order, before first paint). The DOM matches `prelude.js` today: the document has
+  `getElementById`, `querySelector`/`querySelectorAll`, `getElementsByTagName`/`getElementsByClassName`,
+  `createElement`, `createTextNode`, `body`/`head`/`documentElement`, `title`, `scripts`/`currentScript`,
+  `readyState`, `hidden`, `fonts`, `hasFocus`, `createEvent` and `location` (`cookie` is the stub its own entry
+  describes); a node has `parentNode`/`parentElement`, `childNodes`/`children`, `firstChild`/`lastChild`,
+  `firstElementChild`/`lastElementChild`, `nextSibling`/`previousSibling`/`nextElementSibling`/
+  `previousElementSibling`, `nodeType`/`nodeName`/`tagName`, `textContent`/`innerText`/`innerHTML`, and
+  `data`/`nodeValue` on text nodes; an element has `id`, `className`, `classList`, `style` (property reads and
+  writes, `setProperty`, `removeProperty`, `getPropertyValue`, `cssText`), `dataset`, `getAttribute`/
+  `setAttribute`/`hasAttribute`/`removeAttribute`/`getAttributeNames`, `appendChild`/`insertBefore`/
+  `removeChild`, `prepend`/`append`/`before`/`after`/`replaceWith`/`remove()`, `matches`/`closest`,
+  `insertAdjacentHTML`, and URL-valued `href`/`src` on the tags that have them; form state is `value` (input,
+  textarea, select, option), `checked`/`defaultChecked`/`disabled`, and a select's `options`/`selectedOptions`/
+  `selectedIndex` with an option's `selected`/`value` (`form_state.rs`; a change by script fires no event and a
+  radio is exclusive within its form); globally there is `getComputedStyle` (D128: the inline style, then the
+  initial `display`/`visibility`, `""` for the rest, because no style pass has run while scripts do) and
+  `customElements` (D100; the class constructor never runs, only `connectedCallback`), and the `HTMLElement`/
+  `HTMLLinkElement`/`HTMLScriptElement` interfaces exist for `instanceof`. Absent: `createDocumentFragment`,
+  `document.write`, `getRootNode`, `cloneNode`, `scrollIntoView`, `outerHTML` and shadow DOM.
   Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`,
   `message`; `CustomEvent` carries `detail`, and `window.postMessage(data, targetOrigin)` delivers a `MessageEvent`
   (`data`, the page's own `origin`, the window as `source`) on a zero-delay timer, dropping a foreign `targetOrigin`
@@ -310,3 +316,11 @@
   `Lax` for a top-level GET. A move (Back/Forward) lands with no initiator, so a reload of that entry
   sends the Strict cookies even when the entry was first reached cross-site. | minor |
   hermes/audit-samesite-strict (D167) | open, one line until the jar scopes cookies to a request
+- A download over 32 MiB cannot be saved, and a download of any size is held in memory whole: `download.rs`
+  takes its bytes from `meow_net::load_document`, whose body cap is `MAX_BODY_BYTES` (32 MiB, counted after gzip
+  decoding), and `download::save` writes the one in-memory `bytes` slice. Saving a larger file needs a streaming
+  fetch-to-file path. | minor | audit-download | open, needs streaming fetch-to-file
+- `document.cookie` is a stub: the prelude's getter always returns `""` and its setter drops the write, so a
+  page's cookie-based login (double-submit CSRF), consent banner or session check reads an empty jar and can
+  never set one. A parked task covers it (`held/lith-03-document-cookie`). | minor | audit-document-cookie |
+  open, parked
