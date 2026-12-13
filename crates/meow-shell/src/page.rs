@@ -37,6 +37,10 @@ thread_local! {
 pub struct PageDoc {
     html: HtmlDocument,
     js: Option<Js>,
+    /// Set while [`PageDoc::drain_clicks`] is playing script clicks, so a click a listener asks for
+    /// joins the loop instead of recursing (a page that clicks itself could grow the stack without
+    /// bound).
+    clicking: bool,
     /// Set when this document is a certificate-error page (D81): what its "Continue anyway" would
     /// accept. It travels with the document, so the shell never has a second copy to keep in step
     /// with the tab, the history stack or a document swap.
@@ -54,6 +58,7 @@ impl PageDoc {
         Self {
             html,
             js,
+            clicking: false,
             certificate: None,
             config: None,
             measured: None,
@@ -81,6 +86,46 @@ impl PageDoc {
         self.html
     }
 
+    /// Play the clicks the page's scripts asked for (`HTMLElement.prototype.click`), in order. The
+    /// engine holds the document while a script runs, so `click()` only queues; here each request
+    /// becomes the pointer pair a user's click sends, through [`Document::handle_ui_event`]: the
+    /// page's listeners run (target, bubbling, cancelable), `preventDefault` stops the activation,
+    /// the form snapshot is read after them, and a link or a submit travels the `LinkNav` queue.
+    /// The navigation is the script's own, so S11 refuses a download. A click a listener asks for
+    /// joins this loop instead of recursing, so a page cannot grow the stack by clicking itself.
+    ///
+    /// It runs on the event loop ([`PageDoc::tick`]) and after any event, never inside a script: the
+    /// pointer pair is hit-tested, so the document needs a layout before a click can target the node
+    /// a load-time script asked for.
+    fn drain_clicks(&mut self) {
+        if self.clicking {
+            return;
+        }
+        self.clicking = true;
+        while let Some(js) = &self.js {
+            let queued = js.take_clicks();
+            if queued.is_empty() {
+                break;
+            }
+            for id in queued {
+                let event = {
+                    let doc = self.inner();
+                    doc.get_node(id)
+                        .map(|node| node.synthetic_click_event_data(Default::default()))
+                };
+                let Some(event) = event else { continue };
+                // S11: a navigation this click causes was started by the script.
+                meow_js::mark_script_navigation();
+                self.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
+                self.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
+                // A click that navigated has had the mark taken by `LinkNav::navigate_to`; one that
+                // did not must not mark the next, unrelated navigation as a script's.
+                let _ = meow_js::take_script_navigation();
+            }
+        }
+        self.clicking = false;
+    }
+
     /// D129: tell this page's engine whether it is the active tab, so a background tab's idle
     /// refill drops to a tenth of the visible rate. No engine (or a refused page) ignores it.
     pub fn set_visible(&mut self, visible: bool) {
@@ -95,6 +140,8 @@ impl PageDoc {
     pub fn tick(&mut self, now: Instant) -> bool {
         let Some(js) = &self.js else { return false };
         let (settled, ran) = js.enter(&mut self.html, |_| (js.poll_fetches(), js.tick(now)));
+        // A timer may have asked for a click; it is played here, on the event loop, as a user's is.
+        self.drain_clicks();
         let changed = settled > 0 || ran > 0;
         if changed {
             self.refuse_if_too_deep();
@@ -186,6 +233,9 @@ impl PageDoc {
             let mut driver = EventDriver::new(&mut doc, JsHandler { js });
             f(&mut driver);
         });
+        // A listener or an inline handler may have asked for a click of its own; play it before the
+        // tree is measured, so the tree it built is what the limits are checked against.
+        self.drain_clicks();
         self.refuse_if_too_deep();
     }
 }

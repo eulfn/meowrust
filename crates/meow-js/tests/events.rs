@@ -397,3 +397,26 @@ fn a_page_whose_only_inline_handler_is_any_dispatched_event_starts_an_engine() {
         assert_eq!(text(&doc, "o"), event, "{attr} did not run");
     }
 }
+
+/// `HTMLElement.click()`: a page that activates its own control from script asks the shell for the
+/// click. The engine cannot dispatch it itself — it holds the document while the script runs — so
+/// the request is queued. A disabled control and a file input ask for nothing: one is not activated
+/// at all, the other needs the user's own gesture for its dialog.
+#[test]
+fn a_scripts_click_asks_the_shell_and_a_barred_control_does_not() {
+    let (_doc, js) = start(
+        "<a id=\"link\" href=\"/next\">next</a>\
+         <button id=\"on\">on</button>\
+         <button id=\"off\" disabled>off</button>\
+         <input id=\"file\" type=\"file\">\
+         <script>['link', 'on', 'off', 'file'].forEach(function (id) {\
+           document.getElementById(id).click();\
+         });</script>",
+    );
+    let clicks = js.take_clicks();
+    assert_eq!(
+        clicks.len(),
+        2,
+        "the link and the enabled button ask for a click, the disabled one and the file input do not"
+    );
+}

@@ -370,3 +370,82 @@ fn a_file_input_added_by_a_script_is_inert_when_activated() {
     click(&mut doc, "#x");
     assert!(links.take().is_empty(), "a file input submits nothing");
 }
+
+/// `HTMLElement.click()`: the shell plays a script's click through the pointer path, so the page's
+/// listeners run with the element as target, bubbling and cancelable as a real click's are.
+#[test]
+fn a_scripts_click_runs_the_pages_listeners_with_the_element_as_target() {
+    let (mut doc, _links) = page(
+        "<!doctype html><title>click</title><body>\
+         <button id=\"b\">b</button><p id=\"log\"></p>\
+         <script>\
+           var b = document.getElementById('b');\
+           b.addEventListener('click', function (e) {\
+             document.getElementById('log').textContent = e.target.id + ',' + e.bubbles + ',' + e.cancelable;\
+           });\
+           b.click();\
+         </script></body>",
+    );
+    // The click is played on the event loop, as a user's would be, once the page has a layout.
+    doc.tick(Instant::now());
+    assert_eq!(text(&doc, "log"), "b,true,true");
+}
+
+/// A link's script click is the user's navigation through the `LinkNav` queue, but the script may
+/// not save a download (S11).
+#[test]
+fn a_scripts_click_on_a_link_queues_the_navigation_but_may_not_save_a_download() {
+    let (mut doc, links) = page(
+        "<!doctype html><title>click</title><body>\
+         <a id=\"go\" href=\"http://example.test/next\">next</a>\
+         <script>document.getElementById('go').click();</script></body>",
+    );
+    doc.tick(Instant::now());
+    let request = links.take_last().expect("the link's navigation is queued");
+    assert_eq!(request.url.as_str(), "http://example.test/next");
+    assert!(request.post.is_none(), "a link is a GET");
+    assert_eq!(
+        request.download,
+        meow_shell::nav::Download::Refuse,
+        "S11: a script may not start a download"
+    );
+}
+
+#[test]
+fn prevent_default_in_a_listener_stops_a_scripts_click_from_activating() {
+    let (mut doc, links) = page(
+        "<!doctype html><title>click</title><body>\
+         <a id=\"go\" href=\"http://example.test/next\">next</a>\
+         <script>\
+           var a = document.getElementById('go');\
+           a.addEventListener('click', function (e) { e.preventDefault(); });\
+           a.click();\
+         </script></body>",
+    );
+    doc.tick(Instant::now());
+    assert!(
+        links.take().is_empty(),
+        "preventDefault stopped the link's navigation"
+    );
+}
+
+#[test]
+fn a_disabled_buttons_click_neither_runs_its_handler_nor_submits() {
+    let (mut doc, links) = page(
+        "<!doctype html><title>click</title><body>\
+         <form action=\"http://example.test/one\" method=\"post\">\
+         <button id=\"b\" disabled>go</button></form><p id=\"log\"></p>\
+         <script>\
+           document.getElementById('b').addEventListener('click', function () {\
+             document.getElementById('log').textContent = 'ran';\
+           });\
+           document.getElementById('b').click();\
+         </script></body>",
+    );
+    doc.tick(Instant::now());
+    assert_eq!(text(&doc, "log"), "", "a disabled control fires nothing");
+    assert!(
+        links.take().is_empty(),
+        "a disabled button does not submit its form"
+    );
+}
