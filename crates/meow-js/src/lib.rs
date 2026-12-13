@@ -6,6 +6,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -415,36 +416,80 @@ impl Storage {
     }
 
     /// The map to write: another tab may have saved keys since this one loaded, and its keys are kept.
-    /// Only this tab's touched keys are laid over that file, so a batched write cannot erase them (P2-3).
-    /// A key that would push the merged file past [`STORAGE_QUOTA`] or the all-origin total keeps the
-    /// file's entry and is recorded in [`Storage::dropped`]; removals always apply. A file this origin
-    /// cannot read or parse leaves the local map as it is.
+    /// Only this tab's touched keys are laid over that file — the last write per key, in one pass —
+    /// so a batched write cannot erase them (P2-3) and 20 000 writes of one key stay one merge. A key
+    /// that would push the merged file past [`STORAGE_QUOTA`] or the all-origin total keeps the file's
+    /// entry and is recorded in [`Storage::dropped`]; removals always apply. A file this origin cannot
+    /// read or parse leaves the local map as it is.
     fn merge_with_file(&mut self, path: &Path) -> Vec<(String, String)> {
         let mut merged = read_storage(path, &self.origin)
             .as_deref()
             .and_then(json_entries)
             .unwrap_or_else(|| self.entries.clone());
-        for key in self.touched.clone() {
-            let Some(value) = self.get(&key) else {
-                if let Some(i) = merged.iter().position(|(k, _)| k == &key) {
-                    merged.remove(i);
+        // Keep one entry per key, at its last write in the batch: an earlier write to the same key is
+        // overwritten by that one anyway, and re-copying the store for each of them froze the window.
+        let mut seen = HashSet::new();
+        let mut keys: Vec<&str> = self
+            .touched
+            .iter()
+            .rev()
+            .filter(|key| seen.insert(key.as_str()))
+            .map(|key| key.as_str())
+            .collect();
+        keys.reverse();
+        let others = storage_total(path);
+        let mut bytes: usize = merged.iter().map(|(k, v)| k.len() + v.len()).sum();
+        let mut json = json_object_len(&merged);
+        let mut dropped = false;
+        for key in keys {
+            let value = self
+                .entries
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str());
+            let at = merged.iter().position(|(k, _)| k == key);
+            match (at, value) {
+                (None, None) => {}
+                (None, Some(value)) => {
+                    let entry = json_entry_len(key, value);
+                    let candidate_bytes = bytes + key.len() + value.len();
+                    let candidate_json = json + entry + usize::from(!merged.is_empty());
+                    if candidate_bytes > STORAGE_QUOTA
+                        || !fits_total(others, candidate_json, &self.origin)
+                    {
+                        dropped = true;
+                        continue;
+                    }
+                    bytes = candidate_bytes;
+                    json = candidate_json;
+                    merged.push((key.to_owned(), value.to_owned()));
                 }
-                continue;
-            };
-            let mut candidate = merged.clone();
-            if let Some(i) = candidate.iter().position(|(k, _)| k == &key) {
-                candidate.remove(i);
+                (Some(i), None) => {
+                    let (k, v) = merged.remove(i);
+                    bytes -= k.len() + v.len();
+                    json -= json_entry_len(&k, &v) + usize::from(!merged.is_empty());
+                }
+                (Some(i), Some(value)) => {
+                    let old = json_entry_len(&merged[i].0, &merged[i].1);
+                    let entry = json_entry_len(key, value);
+                    let candidate_bytes =
+                        bytes - merged[i].0.len() - merged[i].1.len() + key.len() + value.len();
+                    let candidate_json = json - old + entry;
+                    if candidate_bytes > STORAGE_QUOTA
+                        || !fits_total(others, candidate_json, &self.origin)
+                    {
+                        dropped = true;
+                        continue;
+                    }
+                    bytes = candidate_bytes;
+                    json = candidate_json;
+                    merged[i] = (key.to_owned(), value.to_owned());
+                }
             }
-            candidate.push((key.clone(), value));
-            let bytes: usize = candidate.iter().map(|(k, v)| k.len() + v.len()).sum();
-            if bytes > STORAGE_QUOTA
-                || !storage_fits(path, &self.origin, json_object(&candidate).len())
-            {
-                self.dropped =
-                    Some("meow-js: storage: a batched write over the quota was dropped".to_owned());
-                continue;
-            }
-            merged = candidate;
+        }
+        if dropped {
+            self.dropped =
+                Some("meow-js: storage: a batched write over the quota was dropped".to_owned());
         }
         merged
     }
@@ -501,6 +546,32 @@ fn push_json_string(out: &mut String, s: &str) {
         }
     }
     out.push('"');
+}
+
+/// Bytes [`push_json_string`] writes for `s`: its quotes and its escaped characters.
+fn json_string_len(s: &str) -> usize {
+    2 + s
+        .chars()
+        .map(|c| match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{08}' | '\u{0c}' => 2,
+            c if (c as u32) < 0x20 => 6,
+            c => c.len_utf8(),
+        })
+        .sum::<usize>()
+}
+
+/// Bytes [`json_object`] writes for one key and value: both strings and the colon between them.
+fn json_entry_len(key: &str, value: &str) -> usize {
+    json_string_len(key) + 1 + json_string_len(value)
+}
+
+/// Bytes [`json_object`] writes for `entries`: the braces, the entries and the commas between them.
+fn json_object_len(entries: &[(String, String)]) -> usize {
+    2 + entries
+        .iter()
+        .map(|(k, v)| json_entry_len(k, v))
+        .sum::<usize>()
+        + entries.len().saturating_sub(1)
 }
 
 /// The entries of a flat JSON object of strings, in file order — the format [`json_object`] writes. The
@@ -628,13 +699,19 @@ fn storage_total(keep: &Path) -> u64 {
 }
 
 /// Whether writing `items` (the JSON text, without the origin line) for `origin`'s file would keep
-/// the whole storage directory at or under [`STORAGE_TOTAL_QUOTA`]. `storage_total` already leaves
+/// the whole storage directory at or under [`STORAGE_TOTAL_QUOTA`]. [`storage_total`] already leaves
 /// out `path`, so only the new file's own size — origin line included — is added.
 fn storage_fits(path: &Path, origin: &str, items: usize) -> bool {
+    fits_total(storage_total(path), items, origin)
+}
+
+/// [`storage_fits`] with the other files' bytes already counted: the total cap check the merge runs
+/// once for each key it accepts.
+fn fits_total(others: u64, items: usize, origin: &str) -> bool {
     let own = (items as u64)
         .saturating_add(origin.len() as u64 + 1)
         .max(STORAGE_FILE_FLOOR);
-    storage_total(path).saturating_add(own) <= STORAGE_TOTAL_QUOTA as u64
+    others.saturating_add(own) <= STORAGE_TOTAL_QUOTA as u64
 }
 
 /// The temp file `write_atomic` uses for `path`: the name with `.tmp` appended. `with_extension` would

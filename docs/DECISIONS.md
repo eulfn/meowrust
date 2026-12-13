@@ -1524,3 +1524,25 @@ entry and is logged once by `tick`/`Drop`, while removals always apply. Tests:
 `two_tabs_cannot_merge_past_the_origin_quota` was RED at 6,291,480 bytes against the 5,242,880 byte quota
 and GREEN after; `clear_then_set_in_one_batch_keeps_the_new_value` was RED with `{}` and GREEN after.
 Date: 2026-12-13. Review: 20261213T074630Z staging 80052db.
+
+## D186: a storage flush lays the batch's last write per key over the file in one pass
+
+Why: the batched localStorage flush (D181) merged `touched` over the other tab's file by cloning the
+whole map and re-serialising it for every entry of the batch, and `touched` held one entry per
+setItem, duplicates included. The script budget bounds the setItems, not the flush that follows them:
+a page that kept a 1 MiB value and wrote one small key 20 000 times in one script froze the window in
+the drop flush for 369 s in the blocker's test, with Esc unreachable, and a legitimate page saving
+often with a large store paid the same cost.
+
+How: `merge_with_file` keeps only the last write of each key, computes `storage_total` once, and
+tracks the map's key+value bytes and the exact `json_object` length incrementally (`json_string_len`
+mirrors `push_json_string`, plus the colon and the commas), so no per-key clone or serialisation
+remains. A key is accepted only while both caps hold; a refused key keeps the file's entry and one
+dropped message is logged, as before. `storage_fits` is now `fits_total(storage_total(path), ..)`, so
+the `set` path and the merge share the total-cap arithmetic.
+
+Verify: `crates/meow-js/tests/localstorage.rs::many_writes_of_one_key_merge_in_one_pass` was RED first
+(the batch took 369.5 s against its 5 s bound) and GREEN after (the whole 10-test suite runs in
+1.35 s); the last write still wins in the file, and `two_tabs_cannot_merge_past_the_origin_quota` and
+`clear_then_set_in_one_batch_keeps_the_new_value` stay green. Date: 2026-12-13. Review:
+20261213T111723Z staging 15e36c8 (the blocker).
