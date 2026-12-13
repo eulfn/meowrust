@@ -1750,22 +1750,15 @@ staging b98910f, 20261213T173104Z staging ac8b4f6.
 Why: `GuardedHtmlProvider` checked `MAX_DEPTH`/`MAX_NODES`/`MAX_TEXT_BYTES` independently in every
 frame, so nested frames (up to Blitz's ten levels) could build ten full trees. The pre-parse scan also
 did not count void start tags, so a frame built from `<br>` passed reservation at one node.
-## D195: iframe caps are one budget for the whole page, not one per sub-document
-
-Why: `GuardedHtmlProvider` checked `MAX_DEPTH`/`MAX_NODES`/`MAX_TEXT_BYTES` independently in every
-frame, so nested frames (up to Blitz's ten levels) could build ten full trees, and the measured tree
-was only checked per frame. The pre-parse scan also did not count void start tags, so a frame built from
-`<br>` passed reservation at one node.
 
 How: `PageBudget` is one `Arc` of atomic node and text counts, held by the provider and inherited by
 Blitz's iframe configs. The main document reserves its scan's node upper bound before parsing and gives
 back the unused part after measuring; a frame reserves `scan.nodes + IMPLIED` before its own parse,
-refuses with an empty document when the page budget would pass `MAX_NODES`, measures its tree, returns
-the unused reservation, and adds its rendered text. `depth::scan` now counts void start tags, and a
-`<col>`'s implied `colgroup`, so its node count is the upper bound the reservation needs.
-the unused reservation, and adds its rendered text (refusing when the page's text budget would pass).
-`depth::scan` now counts void start tags, and a `<col>`'s implied `colgroup`, so its node count is the
-upper bound the reservation needs.
+refuses with an empty document when the page budget would pass its node limit, measures its tree,
+returns the unused reservation, and adds its rendered text. Depth stays per document. The production
+limit is `MAX_NODES`; `build_document_with_node_budget` is the doc-hidden seam that gives a test a small
+limit instead of a million-node fixture. `depth::scan` now counts void start tags, and a `<col>`'s
+implied `colgroup`, so its node count is the upper bound the reservation needs.
 
 Verify: `crates/meow-shell/tests/deep_pages.rs::iframe_node_budgets_are_shared_by_the_whole_page` was
 RED first (two frames built 1,002,008 nodes past the 1,000,000 page budget) and GREEN after;
@@ -1926,3 +1919,9 @@ Verify: `crates/meow-shell/tests/csp.rs::every_meta_policy_is_intersected` was R
 where the second meta's `script-src 'none'` should have refused it) and GREEN after; the existing
 meta-only, header-intersection and unusable-meta tests stay green. Date: 2026-12-14. Review:
 20261213T160706Z staging 6e67430 (after-promotion item).
+Verify: with a 1,000-node budget, `iframe_node_budgets_are_shared_by_the_whole_page` (two 600-node
+frames) leaves the second frame empty and the first rendering, and
+`a_frame_within_the_page_budget_still_renders` keeps one 600-node frame rendering;
+`crates/meow-shell/src/depth.rs::void_start_tags_are_counted_as_nodes` covers the scan undercount, and
+the existing depth/page-limit tests stay green. Date: 2026-12-13. Review: b98910f carried-over iframe
+item and the frame-node-budget task.

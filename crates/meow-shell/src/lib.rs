@@ -62,17 +62,27 @@ fn inert_text_ua_sheet() -> UserAgentStylesheet {
 /// One iframe budget for the whole page: every sub-document reserves its nodes and adds its rendered
 /// text here, so nested frames cannot each spend the full per-document cap. The main document keeps
 /// its own caps; a frame that would pass the page budget stays empty instead.
-#[derive(Default)]
 struct PageBudget {
+    /// The node cap this page's frames share. The production path uses [`depth::MAX_NODES`]; the
+    /// doc-hidden document builder can set a small one for a test.
+    node_limit: usize,
     nodes: AtomicUsize,
     text: AtomicUsize,
 }
 
 impl PageBudget {
-    /// Reserve `amount` nodes, or fail when the page would pass [`depth::MAX_NODES`].
+    fn with_node_limit(node_limit: usize) -> Self {
+        Self {
+            node_limit,
+            nodes: AtomicUsize::new(0),
+            text: AtomicUsize::new(0),
+        }
+    }
+
+    /// Reserve `amount` nodes, or fail when the page would pass its node budget.
     fn reserve_nodes(&self, amount: usize) -> bool {
         let previous = self.nodes.fetch_add(amount, Ordering::SeqCst);
-        if previous.saturating_add(amount) > depth::MAX_NODES {
+        if previous.saturating_add(amount) > self.node_limit {
             self.nodes.fetch_sub(amount, Ordering::SeqCst);
             false
         } else {
@@ -200,10 +210,32 @@ pub fn build_page_with_policy(
     shell: Option<Arc<dyn ShellProvider>>,
     policy: Option<&meow_net::ScriptPolicy>,
 ) -> page::PageDoc {
+    build_page_with_policy_and_budget(html, target, shell, policy, depth::MAX_NODES)
+}
+
+/// Build a document with a small iframe node budget. A test seam, not a browser path: production pages
+/// call [`build_page`]/[`build_page_with_policy`] with [`depth::MAX_NODES`].
+#[doc(hidden)]
+pub fn build_document_with_node_budget(
+    html: &str,
+    target: &str,
+    shell: Option<Arc<dyn ShellProvider>>,
+    node_limit: usize,
+) -> HtmlDocument {
+    build_page_with_policy_and_budget(html, target, shell, None, node_limit).into_html()
+}
+
+fn build_page_with_policy_and_budget(
+    html: &str,
+    target: &str,
+    shell: Option<Arc<dyn ShellProvider>>,
+    policy: Option<&meow_net::ScriptPolicy>,
+    node_limit: usize,
+) -> page::PageDoc {
     let base = base_url(target);
     // One budget for the page: the main tree reserves into it before parsing, and every frame shares the
     // rest through the provider the document config hands to Blitz.
-    let budget = Arc::new(PageBudget::default());
+    let budget = Arc::new(PageBudget::with_node_limit(node_limit));
     // The document config is built twice on the refusal path (the page, then the refusal page), so it is
     // made in one place: the same providers, the same base, the same shell.
     let config = || page_config(base.as_deref(), shell.clone(), budget.clone());

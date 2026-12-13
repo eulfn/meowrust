@@ -102,19 +102,20 @@ fn an_iframe_cannot_bypass_the_depth_cap() {
 }
 
 /// An iframe cap is one budget for the whole page, not one per sub-document: two frames just under the
-/// node cap together must not build twice it. The second frame is refused (empty), while the first
-/// keeps its tree.
+/// page budget together must not both build. The second frame is refused (empty), while the first
+/// keeps its tree. The small budget keeps this test from building a million nodes.
 #[test]
 fn iframe_node_budgets_are_shared_by_the_whole_page() {
-    use meow_shell::depth::{MAX_NODES, measure};
-    let body = "<br>".repeat(MAX_NODES / 2 + 1000);
+    use meow_shell::depth::measure;
+    let body = "<br>".repeat(600);
     let html = format!(
         "<!doctype html><body><iframe srcdoc='{body}'></iframe>\
          <iframe srcdoc='{body}'></iframe>"
     );
-    let doc = meow_shell::build_document(&html, "http://127.0.0.1/frames", None);
-    let total: usize = doc
-        .sub_document_node_ids()
+    let doc =
+        meow_shell::build_document_with_node_budget(&html, "http://127.0.0.1/frames", None, 1000);
+    let frames = doc.query_selector_all("iframe").expect("both iframes");
+    let nodes: Vec<usize> = frames
         .iter()
         .map(|id| {
             let sub = doc
@@ -124,11 +125,39 @@ fn iframe_node_budgets_are_shared_by_the_whole_page() {
                 .expect("the iframe sub-document");
             measure(&sub.inner()).nodes
         })
-        .sum();
+        .collect();
+    assert_eq!(nodes.len(), 2, "both iframes attached a sub-document");
     assert!(
-        total <= MAX_NODES,
-        "two iframes built {total} nodes between them, past the {MAX_NODES} page budget"
+        nodes[0] > 600,
+        "the first frame did not render: {} nodes",
+        nodes[0]
     );
+    assert!(
+        nodes[1] < 10,
+        "the second frame built {} nodes past the 1,000-node page budget",
+        nodes[1]
+    );
+}
+
+/// One frame of 600 nodes fits a 1,000-node page budget and keeps rendering.
+#[test]
+fn a_frame_within_the_page_budget_still_renders() {
+    use meow_shell::depth::measure;
+    let body = "<br>".repeat(600);
+    let html = format!("<!doctype html><body><iframe srcdoc='{body}'></iframe>");
+    let doc =
+        meow_shell::build_document_with_node_budget(&html, "http://127.0.0.1/frame", None, 1000);
+    let id = doc
+        .query_selector("iframe")
+        .expect("the iframe query")
+        .expect("the iframe");
+    let sub = doc
+        .get_node(id)
+        .expect("the iframe node")
+        .subdoc()
+        .expect("the iframe sub-document");
+    let nodes = measure(&sub.inner()).nodes;
+    assert!(nodes > 600, "the frame did not render: {nodes} nodes");
 }
 
 #[test]
