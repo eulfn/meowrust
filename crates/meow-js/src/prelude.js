@@ -1106,6 +1106,29 @@
   g.setInterval = (fn, d, ...a) => addTimer(fn, d, true, a);
   g.clearTimeout = g.clearInterval = g.cancelAnimationFrame = clear;
   g.requestAnimationFrame = (fn) => addTimer((...a) => fn(n.now()), 16, false, []);
+  // A `requestIdleCallback` runs on this same list, one tick after it is asked for — never inside the
+  // script that asked — and counts toward the same per-tick cap. Its deadline measures the tick's share
+  // of a frame, the 4 ms the interval clamp keeps for the loop, so `timeRemaining()` is what is left of
+  // it and never goes negative. `timeout` schedules nothing by itself in this engine (a tick always
+  // comes); it decides `didTimeout`, true when the tick that ran the callback was already past it, as a
+  // browser reports a callback its timeout forced in.
+  const IDLE_SHARE = 4;
+  g.requestIdleCallback = (fn, opts) => {
+    if (typeof fn !== "function") return 0;
+    const timeout = Number(opts && opts.timeout);
+    const t = {
+      id: ++seq,
+      fn,
+      args: [],
+      due: n.now() + 1,
+      every: 0,
+      idle: true,
+      timeoutAt: timeout > 0 ? n.now() + timeout : null,
+    };
+    timers.push(t);
+    return t.id;
+  };
+  g.cancelIdleCallback = clear;
   g.queueMicrotask = (fn) => {
     Promise.resolve().then(() => {
       try { fn(); } catch (e) { n.err("microtask", errText(e)); }
@@ -1303,6 +1326,7 @@
       },
       tick(now) {
         let ran = 0;
+        const began = n.now();
         const start = timers.filter((t) => t.due <= now).sort((a, b) => a.due - b.due || a.id - b.id);
         for (const t of start) {
           if (ran >= MAX) break;
@@ -1311,6 +1335,14 @@
           else clear(t.id);
           ran++;
           n.budget();
+          if (t.idle) {
+            const deadline = {
+              didTimeout: t.timeoutAt != null && now >= t.timeoutAt,
+              timeRemaining: () => Math.max(0, IDLE_SHARE - (n.now() - began)),
+            };
+            try { t.fn(deadline); } catch (e) { n.err("idle callback", errText(e)); }
+            continue;
+          }
           try { t.fn(...t.args); } catch (e) { n.err("timer callback", errText(e)); }
         }
         return ran;
