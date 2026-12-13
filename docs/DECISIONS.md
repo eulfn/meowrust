@@ -1351,20 +1351,21 @@ arrived without a session.
 How: `Route` gained a `navigation` flag, set only by the new `Route::for_form_post`, which only
 `post_for_with_limit` uses — a sub-resource's or a `fetch()`'s route never sets it, so D30's rule for
 third-party responses is unchanged. In the hop loop, a navigation's cross-site hop (a fresh agent and
-so no order) now: snapshots the shared jar for the hop URL, files what the hop's jar took from this
-response into the shared jar with `insert` at the hop URL, and runs the rest of the pipeline there
-instead of on the throwaway jar — public-suffix drop, prefix drop, attribute re-filing,
-`restore_clobbered_cookies` against that snapshot (so the response cannot illegally overwrite a shared
-cookie), and the cap under `SHARED_COOKIE_ORDER`. The POST itself still carries nothing, and a
-same-site hop is unchanged (it already used the shared jar).
+so no order) now: snapshots the destination jar for the hop URL, files what the hop's jar took from
+this response into the jar that outlives the hop — the shared jar, or an accepted host's own (D81) —
+with `insert` at the hop URL, and runs the rest of the pipeline there instead of on the throwaway jar
+— public-suffix drop, prefix drop, attribute re-filing, `restore_clobbered_cookies` against that
+snapshot (so the response cannot illegally overwrite a jarred cookie), and the cap under the
+destination jar's order. The POST itself still carries nothing, and a same-site hop is unchanged (it
+already used the shared jar).
 
 Ceiling: the hop's *request* still sends no cookies, so a flow that needs one on the cross-site POST
 itself — an OIDC `state` or correlation cookie filed `SameSite=None` — stays broken, which
 `docs/KNOWN_ISSUES.md` now records; a browser would send those. The redirect that answers the POST is
 the same navigation, so the page reached by that 303 is still served by a fresh agent and sees no
 cookie — it is the next top-level navigation that has it. A hop to a host whose certificate the user
-accepted files into the shared jar while later top-level loads of that host use the accepted agent's
-own jar, so that corner does not carry the cookie.
+accepted files into that host's own jar (D81), like its other loads, so the cookie never reaches the
+jar verified connections use.
 
 Verify: `crates/meow-net/tests/cookies.rs`,
 `a_cross_site_form_post_keeps_the_cookie_its_response_sets` — a page on one site posts to another, the

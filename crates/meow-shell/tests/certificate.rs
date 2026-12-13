@@ -631,3 +631,85 @@ fn an_accepted_certificate_does_not_cover_a_different_certificate_for_that_serve
         "the second certificate rode the first one's exception"
     );
 }
+
+/// D177: a cross-site form POST to a host whose certificate the user accepted files the response's
+/// cookie into that host's own jar (D81), never into the jar verified connections use. Otherwise the
+/// unverified server's cookie reaches the same host over plain http, where cookies ignore the port and
+/// the scheme.
+#[test]
+fn a_cross_site_form_post_files_an_accepted_hosts_cookie_into_its_own_jar() {
+    fn respond(path: &str, cookie: &str) -> Vec<u8> {
+        let sso = path == "/sso";
+        let headers = if sso { "Set-Cookie: planted=1\r\n" } else { "" };
+        let body = if sso {
+            "in".to_owned()
+        } else {
+            format!("check[cookie: {cookie}]")
+        };
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{headers}Content-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+    let base = serve_paths("127.0.0.21", Box::leak(Box::new(respond)));
+    meow_net::accept_certificate(
+        "127.0.0.21",
+        port_of(&base),
+        &shown_certificate(&format!("{base}/sso")),
+    );
+
+    // The same host over plain http: a cookie filed into the verified jar shows up here.
+    let plain = TcpListener::bind("127.0.0.21:0").expect("bind plain loopback");
+    let plain_port = plain.local_addr().expect("a bound address").port();
+    thread::spawn(move || {
+        for stream in plain.incoming() {
+            let Ok(mut socket) = stream else { continue };
+            let mut request = [0u8; 4096];
+            let Ok(read) = socket.read(&mut request) else {
+                continue;
+            };
+            let request = String::from_utf8_lossy(&request[..read]);
+            let cookie = request
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.trim()
+                        .eq_ignore_ascii_case("cookie")
+                        .then(|| value.trim())
+                })
+                .unwrap_or("");
+            let body = format!("check[cookie: {cookie}]");
+            let out = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(out.as_bytes());
+        }
+    });
+
+    // A hostile page on another site auto-submits its form to the accepted (unverified) host.
+    meow_net::post_for(
+        "http://127.0.0.1/form",
+        &format!("{base}/sso"),
+        "application/x-www-form-urlencoded",
+        b"x",
+    )
+    .expect("the certificate is accepted, so the POST runs");
+
+    let shared = meow_net::load_document(&format!("http://127.0.0.21:{plain_port}/check"))
+        .expect("the plain server answers");
+    assert!(
+        !String::from_utf8_lossy(&shared.loaded.bytes).contains("planted=1"),
+        "the accepted host's cookie reached the verified jar: {}",
+        String::from_utf8_lossy(&shared.loaded.bytes)
+    );
+    let own = meow_net::load_document(&format!("{base}/check")).expect("the accepted host loads");
+    assert!(
+        String::from_utf8_lossy(&own.loaded.bytes).contains("planted=1"),
+        "the accepted host's own jar lost the response's cookie: {}",
+        String::from_utf8_lossy(&own.loaded.bytes)
+    );
+}
