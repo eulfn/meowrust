@@ -66,7 +66,10 @@ fn refresh_forms() {
         parse_refresh("0;URL=next.html", &b),
         r(0, "https://example.org/a/next.html")
     );
-    assert_eq!(parse_refresh(" 3 , url = 'http://o.test/x' ", &b), None); // "url =" with a space is not the form
+    assert_eq!(
+        parse_refresh(" 3 , url = 'http://o.test/x' ", &b),
+        r(3, "http://o.test/x")
+    );
     assert_eq!(
         parse_refresh(" 3 , url='http://o.test/x' ", &b),
         r(3, "http://o.test/x")
@@ -95,6 +98,37 @@ fn refresh_delay_is_capped() {
 }
 
 #[test]
+fn a_refresh_without_the_url_name_still_names_a_target() {
+    let b = base();
+    assert_eq!(
+        parse_refresh("5; https://o.test/x", &b),
+        r(5, "https://o.test/x")
+    );
+    assert_eq!(parse_refresh("5; /x", &b), r(5, "https://example.org/x"));
+}
+
+#[test]
+fn spaces_around_the_url_equals_are_the_url_form() {
+    let b = base();
+    assert_eq!(
+        parse_refresh("3; url = 'http://o.test/x'", &b),
+        r(3, "http://o.test/x")
+    );
+}
+
+#[test]
+fn a_fractional_delay_is_kept() {
+    let b = base();
+    assert_eq!(
+        parse_refresh("0.5; url=/x", &b),
+        Some(Refresh {
+            delay: Duration::from_millis(500),
+            url: Url::parse("https://example.org/x").unwrap(),
+        })
+    );
+}
+
+#[test]
 fn refresh_rejects_bad_content() {
     let b = base();
     for bad in [
@@ -105,9 +139,7 @@ fn refresh_rejects_bad_content() {
         "5; url=''",
         "-1; url=/x",
         "x; url=/x",
-        "1.5; url=/x",
         "; url=/x",
-        "5; /x",
         "5; url=http://",
     ] {
         assert_eq!(parse_refresh(bad, &b), None, "{bad:?}");

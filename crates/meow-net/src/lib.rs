@@ -804,6 +804,9 @@ pub struct Loaded {
     pub content_type: Option<String>,
     pub content_disposition: Option<String>,
     pub csp: Option<String>,
+    /// The final response's `Refresh` header, as sent: the shell parses it with the meta-refresh
+    /// parser (an HTTP `Refresh` is the same instruction as `<meta http-equiv=refresh>`).
+    pub refresh: Option<String>,
 }
 
 impl Loaded {
@@ -828,6 +831,7 @@ pub fn load(target: &str) -> Result<Loaded, NetError> {
             content_type: None,
             content_disposition: None,
             csp: None,
+            refresh: None,
         })
     }
 }
@@ -1039,6 +1043,8 @@ fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<Raw, NetE
             content_type: hit.content_type,
             content_disposition: hit.content_disposition,
             csp: hit.csp,
+            // The cache keeps no status and no headers: a hit carries no `Refresh`.
+            refresh: None,
         },
         final_url: hit.final_url,
     })
@@ -2242,6 +2248,9 @@ fn send_once(
     };
     let (content_type, content_disposition) =
         (header("content-type"), header("content-disposition"));
+    // B2/refresh: an HTTP `Refresh` header is the meta-refresh instruction, carried as sent; the
+    // shell parses it with `meow_nav::parse_refresh` against the final URL.
+    let refresh = header("refresh");
     // Every `Content-Security-Policy` value, in the order the response gave them: a value may hold
     // several policies, and each applies (the shell holds the document to all of them).
     let csp = {
@@ -2306,6 +2315,7 @@ fn send_once(
             content_type,
             content_disposition,
             csp,
+            refresh,
         },
         final_url,
     })

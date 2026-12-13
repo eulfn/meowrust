@@ -53,34 +53,36 @@ pub struct Refresh {
     pub url: Url,
 }
 
-/// Parse the `content` of a refresh meta against the page's `base`: `N`, then `;` or `,`, then
-/// `url=TARGET` (case-insensitive, optional quotes). `N` is whole seconds, clamped to
+/// Parse the `content` of a refresh meta against the page's `base`: `N`, then `;` or `,`, then either
+/// `url=TARGET` (case-insensitive, spaces around the `=` allowed, optional quotes) or a bare `TARGET`
+/// — the form an HTTP `Refresh` header uses. `N` is seconds and may be fractional, clamped to
 /// [`REFRESH_MAX_SECS`]. `None` for a bare `N` (a reload loop is not offered), a missing or
 /// non-numeric `N`, or a target that does not resolve to a URL. The scheme rules are the
 /// navigator's, not checked here.
 pub fn parse_refresh(content: &str, base: &Url) -> Option<Refresh> {
     let (secs, rest) = content.split_once([';', ','])?;
     let secs = secs.trim();
-    if secs.is_empty() || !secs.bytes().all(|b| b.is_ascii_digit()) {
+    if secs.is_empty() {
         return None;
     }
-    // Digits only, so a failure is overflow: that is "huge", i.e. the cap.
-    let secs = secs
-        .parse::<u64>()
-        .unwrap_or(u64::MAX)
-        .min(REFRESH_MAX_SECS);
+    let secs: f64 = secs
+        .parse::<f64>()
+        .ok()
+        .filter(|secs| secs.is_finite() && *secs >= 0.0)?;
     let rest = rest.trim();
-    let target = rest
-        .get(..4)
-        .filter(|p| p.eq_ignore_ascii_case("url="))
-        .map(|_| rest[4..].trim())?;
+    // `url=TARGET` and a bare `TARGET` are both the meta form and the old header form; the name is
+    // case-insensitive and may have spaces around the `=` (audit 04 finding 3).
+    let target = match rest.split_once('=') {
+        Some((name, value)) if name.trim().eq_ignore_ascii_case("url") => value.trim(),
+        _ => rest,
+    };
     let target = target.trim_matches(['"', '\'']).trim();
     if target.is_empty() {
         return None;
     }
     let url = base.join(target).ok()?;
     Some(Refresh {
-        delay: Duration::from_secs(secs),
+        delay: Duration::from_secs_f64(secs.min(REFRESH_MAX_SECS as f64)),
         url,
     })
 }
