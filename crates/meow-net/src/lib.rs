@@ -8,6 +8,7 @@ mod hsts;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -840,9 +841,10 @@ pub fn load(target: &str) -> Result<Loaded, NetError> {
 }
 
 /// A top-level document response as the wire gave it: the body, the final URL after redirects and
-/// the status, including a 4xx/5xx status. The caller decides whether an error status's body is
-/// shown (a browser renders the server's own error page); [`load`] and [`fetch`] keep R4 and still
-/// refuse a non-2xx. Transport failures and an oversized body are errors here too.
+/// the status, including a 4xx/5xx status. A local file records its own `file:///…` URL as the final
+/// URL, so the address it is shown under names the file. The caller decides whether an error status's
+/// body is shown (a browser renders the server's own error page); [`load`] and [`fetch`] keep R4 and
+/// still refuse a non-2xx. Transport failures and an oversized body are errors here too.
 #[derive(Debug)]
 pub struct DocumentResponse {
     pub loaded: Loaded,
@@ -881,12 +883,47 @@ pub fn load_document_from(
             status: raw.status,
         })
     } else {
-        load(target).map(|loaded| DocumentResponse {
+        // A restored file tab arrives as the file URL the session saved (D191); anything else is
+        // already the path to read.
+        let path = file_target_path(target);
+        let read = match &path {
+            Some(path) => load(path.to_string_lossy().as_ref()),
+            None => load(target),
+        };
+        read.map(|loaded| DocumentResponse {
             loaded,
-            final_url: target.to_owned(),
+            final_url: path
+                .as_deref()
+                .or(Some(Path::new(target)))
+                .and_then(file_url)
+                .unwrap_or_else(|| target.to_owned()),
             status: 200,
         })
     }
+}
+
+/// The file a `file:///…` target names, `None` for a plain path.
+fn file_target_path(target: &str) -> Option<PathBuf> {
+    if !target
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"))
+    {
+        return None;
+    }
+    blitz_traits::net::Url::parse(target)
+        .ok()?
+        .to_file_path()
+        .ok()
+}
+
+/// The address a file read records: the canonical `file:///…` URL of the file itself, so a launch on
+/// a bare name (`meow-shell index.html`) records the file it opened instead of the host reading
+/// `parse_entry` gives that name. `None` when no URL can name the file.
+fn file_url(path: &Path) -> Option<String> {
+    let absolute = std::fs::canonicalize(path).ok()?;
+    blitz_traits::net::Url::from_file_path(absolute)
+        .ok()
+        .map(|url| url.to_string())
 }
 
 /// GETs `url` and returns the response body, erroring on any non-2xx status or an oversized body.

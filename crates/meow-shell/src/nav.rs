@@ -217,8 +217,8 @@ pub struct Fetched {
     pub status: u16,
     pub html: String,
     pub page: bool,
-    /// The URL the body came from after redirects (the target itself for a file). The page's base URL and
-    /// origin are this, never the address that was asked for (F3).
+    /// The URL the body came from after redirects, or the file's own `file:///…` URL for a file. The
+    /// page's base URL and origin are this, never the address that was asked for (F3).
     pub final_url: String,
     pub script_policy: Option<meow_net::ScriptPolicy>,
     /// The final response's `Refresh` header, parsed against `final_url` (B2).

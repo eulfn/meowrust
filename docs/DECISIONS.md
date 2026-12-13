@@ -1767,3 +1767,22 @@ RED first (two frames built 1,002,008 nodes past the 1,000,000 page budget) and 
 `crates/meow-shell/src/depth.rs::void_start_tags_are_counted_as_nodes` covers the scan undercount.
 Date: 2026-12-13. Review: 20261213T153257Z staging b98910f (carried-over iframe item).
 Date: 2026-12-13.
+
+## D196: a local file is recorded under its own file URL
+
+Why: `meow-shell index.html` read the file correctly — `load_document` treats a non-URL target as a
+path — but the page's recorded address came from passing that bare name through `parse_entry`, whose
+host reading beats a same-named file (D159). History, the session and the address bar therefore named
+`https://index.html/`, a site that was never contacted, and a saved session would reopen a host rather
+than the file.
+
+How: `load_document` (meow-net) now reports a file's canonical `file:///…` URL as its final URL (it
+echoed the target string before), and a `file:///…` target is read back as the path it names, so a
+restored tab whose session saved the file URL opens the file. `parse_entry` is untouched: a typed site
+name still beats a same-named file in the working directory, and the displayed URL is the one the read
+actually came from.
+
+Verify: `crates/meow-shell/tests/local_target.rs::a_file_start_target_is_recorded_as_the_file_it_opened`
+was RED first (`left: "https"`, `right: "file"` — the file was recorded as `https://index.html/`) and
+GREEN after; it also loads the recorded address again and gets the same bytes.
+`parse_entry`'s host rule tests stay green. Date: 2026-12-13.
