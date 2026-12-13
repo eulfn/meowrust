@@ -1137,10 +1137,15 @@ enum Source {
     Nonce(String),
     /// `https:` and the like: any URL with that scheme.
     Scheme(String),
-    /// `example.com`, `https://example.com:8443`, `*.example.com`.
+    /// `example.com`, `https://example.com:8443`, `*.example.com/lib/`.
     Host {
         scheme: Option<String>,
         host: String,
+        /// The port the source names, when it names one: `None` allows any.
+        port: Option<u16>,
+        /// The path the source names, from its `/` on: `None` allows any. A trailing `/` makes it a
+        /// prefix of the URL's path; without one the two must be equal (CSP3).
+        path: Option<String>,
         wildcard: bool,
     },
 }
@@ -1369,13 +1374,18 @@ impl Source {
             Some((scheme, rest)) => (Some(scheme.to_ascii_lowercase()), rest),
             None => (None, token),
         };
-        let host = authority
-            .split(['/', ':'])
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let (target, path) = match authority.split_once('/') {
+            Some((target, path)) => (target, Some(format!("/{path}"))),
+            None => (authority, None),
+        };
+        let (host, port) = match target.split_once(':') {
+            // A `*` or an empty port-part names no port: any port matches.
+            Some((host, "*" | "")) => (host, None),
+            Some((host, port)) => (host, Some(port.parse::<u16>().ok()?)),
+            None => (target, None),
+        };
         let wildcard = authority.starts_with("*.");
-        let host = host.trim_start_matches("*.");
+        let host = host.trim_start_matches("*.").to_ascii_lowercase();
         // A wildcard is judged on its own: `*.example` names a parent the dot after the `*` already
         // separated, so it does not need a second dot to be a host (and matches `example` itself, which
         // can only allow more than the spec's subdomain rule).
@@ -1385,6 +1395,8 @@ impl Source {
         Some(Self::Host {
             scheme,
             host: host.to_owned(),
+            port,
+            path,
             wildcard,
         })
     }
@@ -1400,6 +1412,8 @@ impl Source {
             Self::Host {
                 scheme,
                 host,
+                port,
+                path: source_path,
                 wildcard,
             } => {
                 let Some(url_host) = url.host.as_deref() else {
@@ -1416,19 +1430,34 @@ impl Source {
                     Some(scheme) => url.scheme.as_deref() == Some(scheme.as_str()),
                     None => url.scheme == document.scheme || url.scheme.as_deref() == Some("https"),
                 };
-                host_ok && scheme_ok
+                // A source that names no port allows any; one that names the scheme's default
+                // (`:443` for https) matches a URL that writes it and one that leaves it out.
+                let port_ok = port.is_none_or(|port| url.effective_port() == Some(port));
+                // CSP3: a source path ending in `/` is a prefix of the URL's path, anything else
+                // must equal it. A source that names no path allows any.
+                let path_ok = source_path.as_deref().is_none_or(|source_path| {
+                    url.path.as_deref().is_some_and(|url_path| {
+                        if source_path.ends_with('/') {
+                            url_path.starts_with(source_path)
+                        } else {
+                            url_path == source_path
+                        }
+                    })
+                });
+                host_ok && scheme_ok && port_ok && path_ok
             }
         }
     }
 }
 
-/// The parts of a URL a policy compares: its scheme, host and port. Read with `ureq::http::Uri`,
+/// The parts of a URL a policy compares: its scheme, host, port and path. Read with `ureq::http::Uri`,
 /// which is how this crate reads a URL everywhere else.
 #[derive(Default)]
 struct Parts {
     scheme: Option<String>,
     host: Option<String>,
     port: Option<u16>,
+    path: Option<String>,
 }
 
 impl Parts {
@@ -1441,6 +1470,7 @@ impl Parts {
                     .map(|host| host.trim_matches(['[', ']']).to_ascii_lowercase())
                     .filter(|host| !host.is_empty()),
                 port: uri.port_u16(),
+                path: Some(uri.path().to_owned()),
             };
         }
         // A `data:` or `blob:` URL is not an `http::Uri`; the URL parser names its scheme (and its host,
@@ -1452,6 +1482,7 @@ impl Parts {
             scheme: Some(parsed.scheme().to_owned()),
             host: parsed.host_str().map(str::to_ascii_lowercase),
             port: parsed.port(),
+            path: Some(parsed.path().to_owned()),
         }
     }
 

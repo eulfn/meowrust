@@ -120,6 +120,76 @@ fn hosts_schemes_and_wildcards() {
     assert!(allows("script-src data:", "data:text/javascript,alert(1)"));
 }
 
+/// A host source keeps its port: `https://cdn.example:8443` names one origin, not the whole host.
+#[test]
+fn a_host_source_port_must_match_the_url() {
+    assert!(allows(
+        "script-src https://cdn.example:8443",
+        "https://cdn.example:8443/a.js"
+    ));
+    assert!(
+        !allows(
+            "script-src https://cdn.example:8443",
+            "https://cdn.example:9999/a.js"
+        ),
+        "the policy's port was ignored"
+    );
+    // A port the URL does not write is the scheme's default, so a source naming 8443 leaks nowhere.
+    assert!(!allows(
+        "script-src https://cdn.example:8443",
+        "https://cdn.example/a.js"
+    ));
+    // `:443` is the default for https, so it names the same origin as no port at all.
+    assert!(allows(
+        "script-src https://cdn.example:443",
+        "https://cdn.example/a.js"
+    ));
+    assert!(allows(
+        "script-src https://cdn.example:443",
+        "https://cdn.example:443/a.js"
+    ));
+    // A source that names no port still allows any port.
+    assert!(allows(
+        "script-src https://cdn.example",
+        "https://cdn.example:9999/a.js"
+    ));
+}
+
+/// A host source keeps its path: a trailing `/` makes it a prefix, anything else must match exactly.
+#[test]
+fn a_host_source_path_must_match_the_url() {
+    assert!(allows(
+        "script-src https://cdn.example/lib/",
+        "https://cdn.example/lib/a.js"
+    ));
+    assert!(
+        !allows(
+            "script-src https://cdn.example/lib/",
+            "https://cdn.example/other/x.js"
+        ),
+        "the policy's path was ignored"
+    );
+    // Without the trailing `/` the path is exact: it names no children.
+    assert!(!allows(
+        "script-src https://cdn.example/lib",
+        "https://cdn.example/lib/a.js"
+    ));
+    assert!(allows(
+        "script-src https://cdn.example/lib",
+        "https://cdn.example/lib"
+    ));
+    // `https://cdn.example/` is the root prefix: every path on the host.
+    assert!(allows(
+        "script-src https://cdn.example/",
+        "https://cdn.example/other/x.js"
+    ));
+    // A source that names no path still allows any path.
+    assert!(allows(
+        "script-src https://cdn.example",
+        "https://cdn.example/other/x.js"
+    ));
+}
+
 #[test]
 fn every_policy_in_the_header_applies() {
     // A comma separates policies; a script must pass all of them, so a loose second one cannot
