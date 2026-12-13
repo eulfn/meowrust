@@ -702,7 +702,7 @@ impl Navigator {
             cwd,
             home: None,
             downloads,
-            limit: meow_net::MAX_DOWNLOAD_BYTES,
+            limit: meow_net::MAX_BODY_BYTES,
             heading: Cell::new(0),
             restore: Cell::new(None),
             reload_initiator: RefCell::new(None),
@@ -2382,5 +2382,40 @@ mod tests {
         let mut file = Navigator::new(PathBuf::from("/"));
         file.start("file:///tmp/x.html");
         assert!(file.restore_url().is_none());
+    }
+
+    /// A navigator reads a top-level page under the page cap, never the download cap (review of
+    /// 43634cb): a link must not make the worker hold 256 MiB for a page. The download path has its
+    /// own limit and keeps streaming under `MAX_DOWNLOAD_BYTES`.
+    #[test]
+    fn every_navigator_reads_a_page_under_the_page_cap_not_the_download_cap() {
+        let cwd = PathBuf::from("/");
+        let download = PathBuf::from("/tmp/meow-downloads");
+        for nav in [
+            Navigator::new(cwd.clone()),
+            Navigator::with_downloads(cwd.clone(), download),
+            Navigator::without_downloads(cwd),
+        ] {
+            assert_eq!(
+                nav.limit,
+                meow_net::MAX_BODY_BYTES,
+                "a page is read under the 32 MiB page cap"
+            );
+            assert_eq!(
+                nav.sibling().limit,
+                meow_net::MAX_BODY_BYTES,
+                "a sibling keeps the page cap"
+            );
+            let load = nav.get(
+                "http://example.test/".parse().unwrap(),
+                Download::Allow,
+                Step::Push,
+                None,
+            );
+            let Job::Get { limit, .. } = load.job else {
+                panic!("a plain go builds a GET")
+            };
+            assert_eq!(limit, meow_net::MAX_BODY_BYTES, "a go carries the page cap");
+        }
     }
 }
