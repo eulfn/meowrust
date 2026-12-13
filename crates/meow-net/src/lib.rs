@@ -62,6 +62,10 @@ thread_local! {
     /// How many `jar.get` probes one [`hop_cookie_snapshot`] made on this thread (033ffbc review 2:
     /// the snapshot must not cost one probe per path in the jar). A count, not a wall clock.
     static COOKIE_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many per-index `VecDeque::remove` calls [`cap_cookies`] made on this thread. Each one shifts
+    /// the tail, so a response naming thousands of cookies paid a quadratic shift under the jar lock;
+    /// the cap must build the order in one pass instead (review carried-over item).
+    static ORDER_REMOVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How long a fetch may spend establishing a connection. This is fetch policy, not a tunable.
@@ -2107,7 +2111,6 @@ fn cap_cookies(
         live.push((kept.len(), cookie.name().len() + cookie.value().len()));
         kept.push_back(key);
     }
-    *order = kept;
 
     // The cap: a cookie bigger than the whole byte budget can never fit and goes on its own, then the
     // oldest ones, until the site is inside both limits.
@@ -2141,13 +2144,21 @@ fn cap_cookies(
             .filter(|(_, dropped)| **dropped)
             .map(|((at, _), _)| *at),
     );
-    // From the back, so each index is still the one it was recorded at.
+    // One pass keeps the survivors where the walk put them and takes each dropped cookie out of the
+    // jar as its key goes by. Removing by index shifted the tail for every cookie dropped, under the
+    // jar lock, so a response naming thousands paid a quadratic shift (review carried-over item).
     remove_at.sort_unstable();
-    for at in remove_at.into_iter().rev() {
-        if let Some((_, name, domain, path)) = order.remove(at) {
-            jar.remove(&domain, &path, &name);
+    let mut dropped_at = remove_at.into_iter().peekable();
+    let mut at = 0;
+    kept.retain(|key| {
+        let dropped = dropped_at.next_if_eq(&at).is_some();
+        at += 1;
+        if dropped {
+            jar.remove(&key.2, &key.3, &key.1);
         }
-    }
+        !dropped
+    });
+    *order = kept;
 }
 
 /// One request: a GET, or a POST when `shape.post` is `(content type, body)`, with `shape.headers` set.
@@ -3075,6 +3086,8 @@ mod tests {
     /// lines fit in ureq's 64 KiB header cap, so one response can name that many; the old code ran a
     /// retain per line and a full rescan per cookie it dropped, all holding the shared jar lock, so
     /// every first-party request waited behind it. The guard is the number of walks, not a wall clock.
+    /// The same count rule covers the drop: building the order must not remove an entry by index,
+    /// which shifted the tail once per dropped cookie.
     #[test]
     fn three_thousand_set_cookies_are_capped_in_two_passes() {
         let agent = build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT);
@@ -3097,12 +3110,24 @@ mod tests {
         }
 
         ORDER_PASSES.with(|passes| passes.set(0));
+        ORDER_REMOVES.with(|removes| removes.set(0));
         cap_cookies(&agent, &headers, url, None);
         let passes = ORDER_PASSES.with(std::cell::Cell::get);
+        let removes = ORDER_REMOVES.with(std::cell::Cell::get);
 
-        let kept = agent.cookie_jar_lock().iter().count();
+        let jar = agent.cookie_jar_lock();
+        let kept = jar.iter().count();
+        let bytes: usize = jar.iter().map(|c| c.name().len() + c.value().len()).sum();
         assert_eq!(kept, MAX_COOKIES, "the jar kept {kept} cookies");
+        assert!(
+            bytes <= MAX_COOKIE_BYTES,
+            "the jar holds {bytes} bytes of cookies"
+        );
         assert!(passes <= 2, "the cap walked the order {passes} times");
+        assert_eq!(
+            removes, 0,
+            "the cap removed {removes} entries by index under the jar lock"
+        );
     }
 
     #[test]
