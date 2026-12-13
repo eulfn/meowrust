@@ -1858,3 +1858,21 @@ Verify: `crates/meow-shell/tests/top_level.rs` (an attachment is an `Err`, a 4xx
 titled `HTTP 404`), the unchanged `session.rs` and `http_error_body.rs` cases, and the gate. Rebased on
 940871c, where the Refresh work added `Page`/`LoadedHttp.refresh`: the merged rule keeps that field.
 Date: 2026-12-14.
+
+## D200: a spent node budget refuses `innerHTML` before the parse, and a refused call keeps nothing
+
+Why: `setHtml` parsed first and charged the node budget afterwards, so a page whose `DOM_NODES` was already
+spent still had every later `innerHTML` parsed. Active-formatting reconstruction turns one 16 KiB string into
+hundreds of thousands of elements (900 `<b>`s closed by one `</div>`, reopened by each repeated `<div>x</div>`;
+540 repeats build about 490 000, measured), so each call was seconds of native work the script budget cannot
+interrupt and hundreds of MB, and the nodes of the call that went over stayed in the tree.
+
+How: `DomBudget::spent` refuses a call whose budget is already over `DOM_NODES` before `set_inner_html` runs,
+and when the post-parse charge fails the call's nodes are removed with `remove_and_drop_all_children`, as the
+measured depth refusal already does. The charge is still recorded before it fails (S8), so the budget stays
+spent and the next call is refused at once.
+
+Verify: `crates/meow-js/tests/budgets.rs::a_spent_node_budget_refuses_inner_html_before_the_parse` was RED first
+(the tree held 271 514 nodes after the refused parses) and GREEN after: the tree stays under `DOM_NODES`, the
+fourth assignment throws `DOM budget exceeded` without growing the tree, and the target's existing child
+survives. Date: 2026-12-14.

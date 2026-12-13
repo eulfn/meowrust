@@ -10,7 +10,7 @@
 
 use std::time::{Duration, Instant};
 
-use blitz_dom::{BaseDocument, DocumentConfig};
+use blitz_dom::{BaseDocument, DocumentConfig, LocalName};
 use blitz_html::HtmlDocument;
 
 /// Run `html`'s inline scripts and report the document, the errors that escaped and how long it took.
@@ -34,6 +34,46 @@ fn caught(doc: &BaseDocument) -> String {
     doc.find_title_node()
         .map(|n| n.text_content())
         .unwrap_or_default()
+}
+
+/// A spent node budget must refuse an `innerHTML` before it is parsed, and a call that goes over must
+/// not leave the nodes it built: the charge is recorded before it fails (S8), so without a precheck
+/// every later call rebuilt the same formatting reconstruction, and without the removal the tree kept
+/// all of them. 900 `<b>`s closed by one `</div>` and reopened by each repeated `<div>x</div>` build
+/// ~270 000 elements from a 13 KiB string; a bigger construction does not fit the 16 KiB
+/// `MAX_HTML_BYTES` cap, and one that takes over the page budget would leave no script time for the
+/// refusal below.
+#[test]
+fn a_spent_node_budget_refuses_inner_html_before_the_parse() {
+    let (doc, errs, took) = run(
+        r#"<title>t</title><div id=d></div><div id=e><span id=keep></span></div><script>
+          const s = (()=>{let h='<div>';for(let i=0;i<900;i++)h+='<b id='+i+'>';return h+'</div>'+'<div>x</div>'.repeat(300)})();
+          for (let k=0;k<3;k++){ try{ document.getElementById('d').innerHTML = s; }catch(e){} }
+        </script><script>
+          const s2 = (()=>{let h='<div>';for(let i=0;i<900;i++)h+='<b id='+i+'>';return h+'</div>'+'<div>x</div>'.repeat(300)})();
+          const before = document.querySelectorAll('*').length;
+          let threw = false;
+          try { document.getElementById('e').innerHTML = s2; } catch (e) { threw = e.message === 'DOM budget exceeded'; }
+          const after = document.querySelectorAll('*').length;
+          const kept = document.getElementById('keep') ? 'kept' : 'lost';
+          document.getElementById('e').setAttribute('data-r', threw + ',' + (before === after) + ',' + kept);
+        </script>"#,
+    );
+    let nodes = doc.tree().len();
+    let out = doc
+        .get_element_by_id("e")
+        .and_then(|id| doc.get_node(id))
+        .and_then(|node| node.attr(LocalName::from("data-r")))
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        nodes < meow_js::DOM_NODES,
+        "the tree holds {nodes} nodes after the refused parses ({took:?}, result {out:?}, errors {errs:?})"
+    );
+    assert_eq!(
+        out, "true,true,kept",
+        "the fourth assignment (threw, same count, marker survived) took {took:?}, errors {errs:?}"
+    );
 }
 
 #[test]

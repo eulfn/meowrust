@@ -921,6 +921,16 @@ impl DomBudget {
         }
         self.text(ctx, n)
     }
+
+    /// Refuse a call that could still build nodes when the budget is already gone. The charge for a
+    /// parse that went over is kept (S8), so without this a later `setHtml` parsed its whole 16 KiB
+    /// input and built hundreds of thousands of nodes before failing.
+    fn spent(&self, ctx: &Ctx<'_>) -> rquickjs::Result<()> {
+        if self.nodes > DOM_NODES {
+            return throw(ctx, "DOM budget exceeded");
+        }
+        Ok(())
+    }
 }
 
 const PRELUDE: &str = include_str!("prelude.js");
@@ -2225,6 +2235,10 @@ fn install<'js>(
     native_write!("setHtml", |c, d, b, id: f64, s: String| {
         b.html_text(&c, s.len())?;
         let id = element(&c, d, id)?;
+        // A budget already spent refuses the call before the parse: the charge for the call that went
+        // over is kept (S8), so every later `innerHTML` would otherwise rebuild the whole
+        // reconstruction — 900 formatting elements reopened per `<div>` — before failing.
+        b.spent(&c)?;
         let before = d.tree().len();
         // P2-1: refuse before the parse. A tree too deep must never exist, not even briefly: dropping one
         // recurses per level and overflows the stack (found in tree_depth). Blitz parses straight into the
@@ -2264,7 +2278,12 @@ fn install<'js>(
             return throw_range(&c, "the tree would nest too deeply");
         }
         let added = d.tree().len().saturating_sub(before);
-        b.nodes(&c, added)?;
+        if let Err(err) = b.nodes(&c, added) {
+            // The charge is kept when it goes over (S8), so this call's nodes must not stay in the
+            // tree: a later call would build on top of them, and the page would never shrink.
+            d.mutate().remove_and_drop_all_children(id);
+            return Err(err);
+        }
         Ok(())
     });
     native!("getAttr", |c, d, id: f64, name: String| {
