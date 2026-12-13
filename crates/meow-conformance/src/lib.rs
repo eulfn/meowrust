@@ -392,43 +392,19 @@ fn baseline() -> BTreeMap<String, String> {
 
 /// Run every case, then compare the outcome with the checked-in baseline.
 pub fn check() -> Result<Report, String> {
-    let dir = dat_dir();
-    let mut files = std::fs::read_dir(&dir)
-        .map_err(|error| format!("cannot read {}: {error}", dir.display()))?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension() == Some(OsStr::new("dat")))
-        .collect::<Vec<_>>();
-    files.sort();
-
     let listed = baseline();
     let mut report = Report::default();
-    for path in files {
-        let name = path
-            .file_name()
-            .and_then(OsStr::to_str)
-            .ok_or_else(|| format!("non-UTF-8 file name: {}", path.display()))?;
-        let bytes = std::fs::read(&path)
-            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        let text = String::from_utf8_lossy(&bytes);
-        for case in parse_dat(name, &text) {
-            report.total += 1;
-            let result = serialized(&case);
-            let pass = result.as_deref() == Ok(case.expected.as_str());
-            if pass {
-                report.passed += 1;
-                if listed.contains_key(&case.id) {
-                    report.unexpected_passes.push(case.id.clone());
-                }
-            } else {
-                let reason = classify(
-                    &case,
-                    result.as_deref().map_err(std::string::String::as_str),
-                );
-                if !listed.contains_key(&case.id) {
-                    report.regressions.push(format!("{}: {}", case.id, reason));
-                }
+    for (case, outcome) in outcomes()? {
+        report.total += 1;
+        if outcome.as_deref() == Ok(case.expected.as_str()) {
+            report.passed += 1;
+            if listed.contains_key(&case.id) {
+                report.unexpected_passes.push(case.id.clone());
             }
+        } else if !listed.contains_key(&case.id) {
+            report
+                .regressions
+                .push(format!("{}: {}", case.id, reason(&case, &outcome)));
         }
     }
     if report.total != EXPECTED_CASES {
@@ -441,30 +417,37 @@ pub fn check() -> Result<Report, String> {
 
 /// Print the failing cases as `id|reason` lines, to regenerate `expected-failures.txt`.
 pub fn failures() -> Result<String, String> {
-    let dir = dat_dir();
-    let mut files = std::fs::read_dir(&dir)
-        .map_err(|error| format!("cannot read {}: {error}", dir.display()))?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension() == Some(OsStr::new("dat")))
-        .collect::<Vec<_>>();
-    files.sort();
     let mut out = String::new();
-    for path in files {
-        let name = path.file_name().and_then(OsStr::to_str).unwrap_or("?");
-        let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
-        for case in parse_dat(name, &String::from_utf8_lossy(&bytes)) {
-            let result = serialized(&case);
-            if result.as_deref() != Ok(case.expected.as_str()) {
-                let reason = classify(
-                    &case,
-                    result.as_deref().map_err(std::string::String::as_str),
-                );
-                let _ = writeln!(out, "{}|{}", case.id, reason.replace(['|', '\n'], " "));
-            }
+    for (case, outcome) in outcomes()? {
+        if outcome.as_deref() != Ok(case.expected.as_str()) {
+            let reason = reason(&case, &outcome).replace(['|', '\n'], " ");
+            let _ = writeln!(out, "{}|{}", case.id, reason);
         }
     }
     Ok(out)
+}
+
+/// What the browser's tree serializes to for one case: the text, or why it could not be built.
+type Outcome = Result<String, String>;
+
+/// Every case with its outcome, in file order: the walk [`check`] and [`failures`] both need, so
+/// neither reads the `.dat` files itself.
+fn outcomes() -> Result<Vec<(Case, Outcome)>, String> {
+    Ok(cases()?
+        .into_iter()
+        .map(|case| {
+            let outcome = serialized(&case);
+            (case, outcome)
+        })
+        .collect())
+}
+
+/// Why a case that does not match its expectation fails, as `expected-failures.txt` records it.
+fn reason(case: &Case, outcome: &Outcome) -> String {
+    classify(
+        case,
+        outcome.as_deref().map_err(std::string::String::as_str),
+    )
 }
 
 /// One case as text: its input, the html5lib expectation and what the browser's tree serializes to.
