@@ -74,6 +74,20 @@ pub const STORAGE_TOTAL_QUOTA: usize = 10 << 20;
 /// would otherwise run until the page's JS budget ran out, every pass.
 pub const MAX_ADDED_SCRIPTS: usize = 256;
 
+/// How many external `<script src>` one parsed page may fetch, and how many body bytes together
+/// (D169): a page can name as many script tags as it has nodes and each body may be meow-net's 32 MiB,
+/// so 300 of them would hold ~10 GiB at once — every body is kept until the scripts have run — and the
+/// OOM abort kills the tab. Past either budget a script fails like a failed fetch, with the budget
+/// named in the error, and the page goes on.
+pub const MAX_EXTERNAL_SCRIPTS: usize = MAX_ADDED_SCRIPTS;
+pub const MAX_EXTERNAL_BYTES: usize = 32 << 20;
+
+/// One deadline for a page's whole external-script batch (D169): the fetches run inside `build_page`,
+/// on the window thread, so without it N stalled scripts hold the window for ceil(N/6) x one fetch
+/// timeout and Esc cannot reach it. Past the deadline the workers take no new script; one already in
+/// flight still finishes, and the rest fail with the deadline named.
+pub const SCRIPT_BATCH_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Bytes a storage file is counted as, at least: one tiny file still takes a block and an inode, so
 /// counting only its logical size let a chain of origins fill the disk far past the cap (S13/R4).
 /// Every file counts as this floor or its real size, whichever is larger.
@@ -1078,8 +1092,10 @@ impl Js {
                 let spawned = thread::Builder::new()
                     .name("meow-js".into())
                     .spawn(move || {
-                        tx.send(fetch(base.as_ref(), &src, integrity.as_deref()))
-                            .ok();
+                        tx.send(
+                            fetch(base.as_ref(), &src, integrity.as_deref()).map(|(text, _)| text),
+                        )
+                        .ok();
                     });
                 match spawned {
                     Ok(_) => {
@@ -2353,6 +2369,7 @@ fn collect(
     base: Option<&str>,
     policy: Option<&meow_net::ScriptPolicy>,
 ) -> Vec<Script> {
+    let started = Instant::now();
     let Ok(ids) = doc.query_selector_all("script") else {
         return vec![];
     };
@@ -2383,6 +2400,11 @@ fn collect(
     // 3.0 MB — otherwise spends its whole load in 50 serial round-trips before the first frame
     // (F014). The cap is a burst limit, not a thread limit: one connection per script makes the
     // host throttle the whole set (bbc's CDN stalled a 50-way burst past 40 s in one run of six).
+    //
+    // The batch is also bounded in total, because this runs on the window thread before the page
+    // exists: at most MAX_EXTERNAL_SCRIPTS fetches and MAX_EXTERNAL_BYTES of bodies (D169), and one
+    // deadline for the whole set. A worker takes no new script once either is reached, and what is
+    // left over fails with the budget named, like a failed fetch.
     const SCRIPT_THREADS: usize = 6;
     let mut fetched: Vec<Option<Result<String, String>>> = planned.iter().map(|_| None).collect();
     let external: Vec<(usize, &str, Option<&str>)> = planned
@@ -2397,6 +2419,7 @@ fn collect(
         .collect();
     if !external.is_empty() {
         let cursor = AtomicUsize::new(0);
+        let bytes = AtomicUsize::new(0);
         let slots = Mutex::new(&mut fetched);
         thread::scope(|scope| {
             for _ in 0..SCRIPT_THREADS.min(external.len()) {
@@ -2405,9 +2428,20 @@ fn collect(
                     let Some((index, src, integrity)) = external.get(at) else {
                         break;
                     };
+                    // No new fetch past the page budget or the batch deadline: the fill-in below
+                    // names why a script was not fetched.
+                    if at >= MAX_EXTERNAL_SCRIPTS
+                        || bytes.load(Ordering::Relaxed) >= MAX_EXTERNAL_BYTES
+                        || started.elapsed() >= SCRIPT_BATCH_TIMEOUT
+                    {
+                        break;
+                    }
                     let result = fetch(base.as_ref(), src, *integrity);
+                    if let Ok((_, size)) = &result {
+                        bytes.fetch_add(*size, Ordering::Relaxed);
+                    }
                     let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
-                    slots[*index] = Some(result);
+                    slots[*index] = Some(result.map(|(text, _)| text));
                 };
                 // No thread to be had: the loop below finishes whatever is left, one at a time.
                 if thread::Builder::new()
@@ -2420,9 +2454,35 @@ fn collect(
             }
         });
         for (index, src, integrity) in &external {
-            if fetched[*index].is_none() {
-                fetched[*index] = Some(fetch(base.as_ref(), src, *integrity));
+            if fetched[*index].is_some() {
+                continue;
             }
+            let why = if *index >= MAX_EXTERNAL_SCRIPTS {
+                Some(format!(
+                    "too many external scripts (over {MAX_EXTERNAL_SCRIPTS})"
+                ))
+            } else if bytes.load(Ordering::Relaxed) >= MAX_EXTERNAL_BYTES {
+                Some(format!(
+                    "script bodies over {} MiB",
+                    MAX_EXTERNAL_BYTES >> 20
+                ))
+            } else if started.elapsed() >= SCRIPT_BATCH_TIMEOUT {
+                Some(format!(
+                    "script batch past its {SCRIPT_BATCH_TIMEOUT:?} deadline"
+                ))
+            } else {
+                None
+            };
+            fetched[*index] = Some(match why {
+                Some(why) => Err(why),
+                None => {
+                    let result = fetch(base.as_ref(), src, *integrity);
+                    if let Ok((_, size)) = &result {
+                        bytes.fetch_add(*size, Ordering::Relaxed);
+                    }
+                    result.map(|(text, _)| text)
+                }
+            });
         }
     }
     planned
@@ -2466,10 +2526,15 @@ fn allowed_by_policy(
     }
 }
 
-/// A script's text through meow-net (same body cap). A local file is only readable from a local page.
-/// The `integrity` the element asked for is judged on the bytes the fetch returned, before they are
-/// decoded (S-sri).
-fn fetch(base: Option<&url::Url>, src: &str, integrity: Option<&str>) -> Result<String, String> {
+/// A script's text through meow-net (same body cap), and the size of the body it came from: the page's
+/// budget counts the bytes fetched, not the characters they decoded to (D169). A local file is only
+/// readable from a local page. The `integrity` the element asked for is judged on the bytes the fetch
+/// returned, before they are decoded (S-sri).
+fn fetch(
+    base: Option<&url::Url>,
+    src: &str,
+    integrity: Option<&str>,
+) -> Result<(String, usize), String> {
     let base = base.ok_or("no base url")?;
     let url = base.join(src).map_err(|e| e.to_string())?;
     let bytes = match url.scheme() {
@@ -2486,7 +2551,7 @@ fn fetch(base: Option<&url::Url>, src: &str, integrity: Option<&str>) -> Result<
     if let Some(why) = integrity_refusal(&bytes, integrity) {
         return Err(why);
     }
-    Ok(meow_net::decode(&bytes, None).0)
+    Ok((meow_net::decode(&bytes, None).0, bytes.len()))
 }
 
 /// Subresource integrity (S-sri): `None` when the script may run, `Some(why)` when it may not.

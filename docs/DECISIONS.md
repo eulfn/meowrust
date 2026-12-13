@@ -1074,3 +1074,40 @@ Verify: `crates/meow-js/tests/dom.rs` adds four tests (over-long `setAttribute`,
 `dom_names_are_charged_to_the_text_budget`, which spends the budget with 1 MiB values and then lets
 1 KiB names tip it. All were RED first (no throw; the name loop finished with no DOM budget error) and
 GREEN after. Date: 2026-12-12.
+
+## D169: one page fetches at most 256 external scripts, 32 MiB of them together, within one 15 s deadline
+
+Why: `collect` fetched every parsed `<script src>` before running any and kept every body in `fetched`
+at the same time. The count was bounded only by `meow-shell`'s 1,000,000-node cap and each body by
+meow-net's 32 MiB, so 300 script tags hold ~10 GiB and the OOM abort kills the whole browser, every
+tab. The same fetch runs inside `build_page`, on the window thread, through six workers: with no
+deadline for the batch, N stalled scripts freeze the window for ceil(N/6) x 30 s, and Esc cannot
+reach it because the page does not exist yet.
+
+How: the budget lives in `collect` and nowhere else. `MAX_EXTERNAL_SCRIPTS` (256 — the same number a
+page may add by script) and `MAX_EXTERNAL_BYTES` (32 MiB) are checked before a worker takes a script,
+and `SCRIPT_BATCH_TIMEOUT` (15 s, from the start of `collect`) stops the batch taking new ones. What
+is left over fails with the reason named — `too many external scripts (over 256)`,
+`script bodies over 32 MiB`, `script batch past its 15s deadline` — which reaches the page as the
+existing per-script error (`meow-js: <src>:0: <why>`), fires `error` on the element, and the page goes
+on. `fetch` returns the body's byte size with its text, so the budget counts fetched bytes rather than
+the characters they decoded to; the added-script path maps the size away, since `MAX_ADDED_SCRIPTS`
+and `MAX_PENDING_FETCHES` already bound it separately.
+
+Ceiling: a body's size is unknown until it arrives, so the byte budget can be overshot by the fetches
+already in flight (at most five, each up to 32 MiB); the deadline likewise waits for those, so the
+real bound on a stalled batch is 15 s plus one fetch timeout (30 s), not 15 s. The budget is per page
+load: a reload starts a fresh one, and a page that genuinely needs more than 256 external scripts has
+the rest refused, named, rather than fetched. The count and the budget are per batch, so two frames do
+not share them.
+
+Verify: `crates/meow-js/tests/script_budget.rs` — 300 tags against a server with 64-byte bodies must
+fetch exactly 256 (it fetched 300 first), 300 tags of 1 MiB bodies must serve at most the 32 MiB budget
+plus the in-flight six (it served 300 MiB first), and 300 tags against a server that holds every
+request 20 s must return inside the deadline plus one fetch timeout with the workers having taken at
+most the six they already had (it was still fetching at 60 s first). The `meow-js` suite, the gate and
+the headless proof stay green.
+
+Number: D168 is the newest entry on staging (D167 is the HSTS one); nothing else in this tree claims
+D169.
+Date: 2026-12-13.
