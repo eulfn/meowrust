@@ -11,6 +11,9 @@
 - Decoded images now share a per-document pixel budget (D163): 128 Mpx / 512 MiB RGBA, charged from
   the declared header size. An image whose header gives no size keeps the old path, bounded by the
   body cap and the decoder's own limits. | minor | audit-image-budget | recorded
+- JS error and console lines are cut to 4 KiB and only the newest 64 errors are kept (D166), so a page
+  can still fill stderr with 64 bounded error lines from one burst; the old unbounded growth is gone.
+  | minor | audit-js-error-log | open (bounded by design)
 - The 10% perf tolerance in R10 is untested against the noise of this laptop. The first real regression check
   happens at M1; if it flaps, the fix is more repetitions, not a looser threshold. | minor | Orchestrator,
   Phase 0 | open
