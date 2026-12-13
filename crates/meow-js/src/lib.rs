@@ -2364,15 +2364,11 @@ enum ScriptSource {
 /// A `<script>`'s source when it is a classic script: its `src` to fetch, else its text. shortcut: classic
 /// scripts only; modules and data blocks (json, templates) are skipped.
 fn classic_source(node: &blitz_dom::Node) -> Option<ScriptSource> {
-    let ty = node
-        .attr(LocalName::from("type"))
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if !matches!(
-        ty.as_str(),
-        "" | "text/javascript" | "application/javascript"
-    ) {
+    let ty = script_type(node);
+    if !CLASSIC_SCRIPT_TYPES
+        .iter()
+        .any(|classic| ty.eq_ignore_ascii_case(classic))
+    {
         return None;
     }
     Some(match node.attr(LocalName::from("src")) {
@@ -2382,6 +2378,46 @@ fn classic_source(node: &blitz_dom::Node) -> Option<ScriptSource> {
             integrity: node.attr(LocalName::from("integrity")).map(str::to_owned),
         },
     })
+}
+
+/// The 16 JavaScript MIME type essence strings (MIME Sniffing 4.6). A classic script's type must match
+/// one of these whole: a parameter (`; charset=utf-8`) makes the element a data block, not JavaScript.
+const CLASSIC_SCRIPT_TYPES: [&str; 16] = [
+    "application/ecmascript",
+    "application/javascript",
+    "application/x-ecmascript",
+    "application/x-javascript",
+    "text/ecmascript",
+    "text/javascript",
+    "text/javascript1.0",
+    "text/javascript1.1",
+    "text/javascript1.2",
+    "text/javascript1.3",
+    "text/javascript1.4",
+    "text/javascript1.5",
+    "text/jscript",
+    "text/livescript",
+    "text/x-ecmascript",
+    "text/x-javascript",
+];
+
+/// The script's type after HTML "prepare the script element" steps 10-11: the `type` attribute when it
+/// is present (an empty one is JavaScript, and `language` is ignored), else `text/` + a non-empty
+/// `language`, else JavaScript. Leading and trailing ASCII whitespace is stripped; the match is ASCII
+/// case-insensitive, so the value keeps its case here.
+fn script_type(node: &blitz_dom::Node) -> String {
+    if let Some(ty) = node.attr(LocalName::from("type")) {
+        let ty = ty.trim_ascii();
+        return if ty.is_empty() {
+            "text/javascript".to_owned()
+        } else {
+            ty.to_owned()
+        };
+    }
+    match node.attr(LocalName::from("language")).map(str::trim_ascii) {
+        Some(language) if !language.is_empty() => format!("text/{language}"),
+        _ => "text/javascript".to_owned(),
+    }
 }
 
 fn collect(
@@ -2590,8 +2626,10 @@ fn decode_digest(given: &str) -> Option<Vec<u8>> {
 
 /// True when an element carries an inline `on...=` handler, so a page without `<script>` still gets an engine.
 fn has_inline_handlers(doc: &BaseDocument) -> bool {
-    doc.query_selector("[onclick],[oninput],[onchange],[onsubmit],[onkeydown],[onkeyup],[onload]")
-        .is_ok_and(|r| r.is_some())
+    doc.query_selector(
+        "[onclick],[ondblclick],[onmousedown],[onmouseup],[onkeydown],[onkeyup],[oninput],[onchange],[onsubmit],[onload],[onfocus],[onblur]",
+    )
+    .is_ok_and(|r| r.is_some())
 }
 
 thread_local! {

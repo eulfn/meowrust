@@ -359,3 +359,41 @@ fn a_huge_console_line_is_cut_before_it_reaches_stderr() {
     assert!(line.ends_with("...(cut)"), "{line:?}");
     assert!(line.starts_with("meow-js console: log: "), "{line:?}");
 }
+
+/// Every event type the shell dispatches to an element must start an engine when it is the page's only
+/// inline handler. `has_inline_handlers` named seven attributes, so a page whose only handler was
+/// `ondblclick`, `onmousedown`, `onmouseup`, `onfocus` or `onblur` silently never ran it.
+#[test]
+fn a_page_whose_only_inline_handler_is_any_dispatched_event_starts_an_engine() {
+    for (attr, event) in [
+        ("onclick", "click"),
+        ("ondblclick", "dblclick"),
+        ("onmousedown", "mousedown"),
+        ("onmouseup", "mouseup"),
+        ("onkeydown", "keydown"),
+        ("onkeyup", "keyup"),
+        ("oninput", "input"),
+        ("onchange", "change"),
+        ("onfocus", "focus"),
+        ("onblur", "blur"),
+    ] {
+        let html = format!(
+            "<div id=b {attr}=\"document.getElementById('o').textContent='{event}'\">b</div><p id=o></p>"
+        );
+        let mut doc = HtmlDocument::from_html(
+            &html,
+            DocumentConfig {
+                html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+                ..DocumentConfig::default()
+            },
+        )
+        .into_inner();
+        let (js, errs) = meow_js::start(&mut doc, None);
+        assert!(errs.is_empty(), "{attr}: {errs:?}");
+        let js = js.unwrap_or_else(|| panic!("a page with only {attr} got no engine"));
+        let b = doc.get_element_by_id("b").unwrap();
+        let chain = doc.node_chain(b);
+        js.enter(&mut doc, |_| js.dispatch(event, true, &chain, &[]));
+        assert_eq!(text(&doc, "o"), event, "{attr} did not run");
+    }
+}

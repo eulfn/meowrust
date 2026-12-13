@@ -629,3 +629,26 @@ fn a_strict_dynamic_page_may_add_its_own_script() {
     assert_eq!(log(&doc), "after;7;", "the added script did not run");
     assert_eq!(seen.requests.load(Ordering::SeqCst), 1);
 }
+
+/// HTML "prepare the script element" steps 10-11: an empty `type` is JavaScript, a non-empty `type` is
+/// used whole with `language` ignored, and `language` is the fallback only when `type` is absent. The
+/// type must be one of MIME Sniffing 4.6's 16 essence strings exactly, so a parameter makes the
+/// element a data block — `text/javascript; charset=utf-8` is not a classic script.
+#[test]
+fn the_type_and_language_attributes_decide_which_scripts_are_classic() {
+    let html = format!(
+        "<p id=log></p>\
+         <script>{LOG}</script>\
+         <script type=''>log('empty')</script>\
+         <script language='javascript'>log('language')</script>\
+         <script type=' TEXT/JavaScript '>log('spaced')</script>\
+         <script type='text/javascript; charset=utf-8'>log('parameter')</script>\
+         <script language='vbscript'>log('vbscript')</script>\
+         <script>log('none')</script>"
+    );
+    let mut doc = document(&html, "http://example.test/");
+    let (js, errors) = start(&mut doc, Some("http://example.test/"));
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(js.is_some(), "the allowed scripts did not start an engine");
+    assert_eq!(log(&doc), "empty;language;spaced;none;");
+}
