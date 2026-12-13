@@ -6,7 +6,7 @@ mod encoding;
 mod error;
 mod hsts;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -51,6 +51,14 @@ type CookieKey = (String, String, String, String);
 /// cookie went in first; each entry is dropped by the trim that removes its cookie.
 static SHARED_COOKIE_ORDER: Mutex<VecDeque<CookieKey>> = Mutex::new(VecDeque::new());
 static ACCEPTED_COOKIE_ORDER: Mutex<VecDeque<CookieKey>> = Mutex::new(VecDeque::new());
+
+// How many times [`cap_cookies`] walked the whole acceptance order on this thread — a test
+// instrument, not state the browser keeps: the cap should be two walks, and a test holds that count
+// instead of a wall clock (D172). Per thread, so tests running in parallel cannot see each other.
+#[cfg(test)]
+thread_local! {
+    static ORDER_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// How long a fetch may spend establishing a connection. This is fetch policy, not a tunable.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1825,7 +1833,9 @@ fn drop_public_suffix_cookies(agent: &ureq::Agent, headers: &ureq::http::HeaderM
 /// does — except a cookie that is itself over the whole byte budget, which can never fit and is
 /// dropped on its own rather than emptying the jar around it. Other hosts' cookies are left alone:
 /// the cap is per site, and the shared agent's jar holds many sites. The response itself is never
-/// failed for this.
+/// failed for this. Two walks of the acceptance order per response — the duplicate clean-up and the
+/// live-cookie pass — not one per cookie (D172); the order and the jar are both held under one lock
+/// while this runs, so its cost is every first-party request's wait.
 fn cap_cookies(
     agent: &ureq::Agent,
     headers: &ureq::http::HeaderMap,
@@ -1853,6 +1863,11 @@ fn cap_cookies(
     if site.is_empty() {
         return;
     }
+    // The response's own keys first, in one walk of the headers: a cookie this response names twice is
+    // its later value, and takes the newest place once — the earlier setting is dropped here rather
+    // than by a lookup in the order for every line (D172).
+    let mut placed: Vec<Option<CookieKey>> = Vec::new();
+    let mut at: HashMap<CookieKey, usize> = HashMap::new();
     for value in headers
         .get_all(ureq::http::header::SET_COOKIE)
         .iter()
@@ -1862,44 +1877,76 @@ fn cap_cookies(
             continue;
         };
         let key = (site.clone(), name, domain, path);
-        // A later `Set-Cookie` for the same name is the newer one.
-        order.retain(|seen| seen != &key);
-        order.push_back(key);
+        if let Some(earlier) = at.insert(key.clone(), placed.len()) {
+            placed[earlier] = None;
+        }
+        placed.push(Some(key));
     }
+    let incoming: Vec<CookieKey> = placed.into_iter().flatten().collect();
+    // One walk of the order takes those keys out of where they were, so the append below is the newest
+    // acceptance; the order holds other sites' cookies, which a page's own response cannot reorder.
+    let coming: HashSet<&CookieKey> = incoming.iter().collect();
+    #[cfg(test)]
+    ORDER_PASSES.with(|passes| passes.set(passes.get() + 1));
+    order.retain(|seen| !coming.contains(seen));
+    order.extend(incoming);
+
     let mut jar = agent.cookie_jar_lock();
-    // Forget what this site's jar no longer holds — expired, deleted, dropped as a public suffix — so the
-    // list stays the size of the site's real cookies.
-    order.retain(|(host, name, domain, path)| {
-        host != &site || jar.get(domain, path, name).is_some()
-    });
-    loop {
-        let mut count = 0usize;
-        let mut bytes = 0usize;
-        let mut oversized = None;
-        let mut oldest = None;
-        for (at, (host, name, domain, path)) in order.iter().enumerate() {
-            if host != &site {
-                continue;
-            }
-            let Some(cookie) = jar.get(domain, path, name) else {
-                continue;
-            };
-            let size = cookie.name().len() + cookie.value().len();
-            count += 1;
-            bytes += size;
-            if size > MAX_COOKIE_BYTES && oversized.is_none() {
-                oversized = Some(at);
-            }
-            if oldest.is_none() {
-                oldest = Some(at);
-            }
+    // One walk of the order rebuilds it without this site's dead cookies (expired, deleted, dropped as
+    // a public suffix) and records the site's live ones — their place and their size — so the cap below
+    // is arithmetic on that list rather than a rescan per cookie removed (D172).
+    #[cfg(test)]
+    ORDER_PASSES.with(|passes| passes.set(passes.get() + 1));
+    let mut kept: VecDeque<CookieKey> = VecDeque::with_capacity(order.len());
+    let mut live: Vec<(usize, usize)> = Vec::new();
+    for key in order.drain(..) {
+        if key.0 != site {
+            kept.push_back(key);
+            continue;
         }
-        if count <= MAX_COOKIES && bytes <= MAX_COOKIE_BYTES {
-            return;
-        }
-        let Some(at) = oversized.or(oldest) else {
-            return;
+        let Some(cookie) = jar.get(&key.2, &key.3, &key.1) else {
+            continue;
         };
+        live.push((kept.len(), cookie.name().len() + cookie.value().len()));
+        kept.push_back(key);
+    }
+    *order = kept;
+
+    // The cap: a cookie bigger than the whole byte budget can never fit and goes on its own, then the
+    // oldest ones, until the site is inside both limits.
+    let mut count = live.len();
+    let mut bytes: usize = live.iter().map(|(_, size)| size).sum();
+    let mut dropped = vec![false; live.len()];
+    for (i, (_, size)) in live.iter().enumerate() {
+        if count <= MAX_COOKIES && bytes <= MAX_COOKIE_BYTES {
+            break;
+        }
+        if *size > MAX_COOKIE_BYTES {
+            dropped[i] = true;
+            count -= 1;
+            bytes -= size;
+        }
+    }
+    let mut remove_at: Vec<usize> = Vec::new();
+    for (i, (at, size)) in live.iter().enumerate() {
+        if count <= MAX_COOKIES && bytes <= MAX_COOKIE_BYTES {
+            break;
+        }
+        if !dropped[i] {
+            remove_at.push(*at);
+            count -= 1;
+            bytes -= size;
+        }
+    }
+    remove_at.extend(
+        live.iter()
+            .zip(&dropped)
+            .filter(|(_, dropped)| **dropped)
+            .map(|((at, _), _)| *at),
+    );
+    // From the back, so each index is still the one it was recorded at.
+    remove_at.sort_unstable();
+    for at in remove_at.into_iter().rev() {
         if let Some((_, name, domain, path)) = order.remove(at) {
             jar.remove(&domain, &path, &name);
         }
@@ -2647,6 +2694,40 @@ mod tests {
         assert_eq!(path, "/");
         // A host-only cookie has no Domain attribute and cannot name a public suffix.
         assert!(cookie_key("sid=1", "http://x/set").is_none());
+    }
+
+    /// D172: the cap costs two walks over the acceptance order, not one per cookie. 3,000 `Set-Cookie`
+    /// lines fit in ureq's 64 KiB header cap, so one response can name that many; the old code ran a
+    /// retain per line and a full rescan per cookie it dropped, all holding the shared jar lock, so
+    /// every first-party request waited behind it. The guard is the number of walks, not a wall clock.
+    #[test]
+    fn three_thousand_set_cookies_are_capped_in_two_passes() {
+        let agent = build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT);
+        let url = "https://cap.test/page";
+        let uri: ureq::http::Uri = url.parse().expect("a uri");
+        {
+            let mut jar = agent.cookie_jar_lock();
+            for i in 0..3_000 {
+                let raw = format!("c{i}=v; Path=/");
+                let cookie = ureq::Cookie::parse(raw, &uri).expect("a cookie");
+                jar.insert(cookie, &uri).expect("the jar takes it");
+            }
+        }
+        let mut headers = ureq::http::HeaderMap::new();
+        for i in 0..3_000 {
+            headers.append(
+                ureq::http::header::SET_COOKIE,
+                format!("c{i}=v; Path=/").parse().expect("a header value"),
+            );
+        }
+
+        ORDER_PASSES.with(|passes| passes.set(0));
+        cap_cookies(&agent, &headers, url, None);
+        let passes = ORDER_PASSES.with(std::cell::Cell::get);
+
+        let kept = agent.cookie_jar_lock().iter().count();
+        assert_eq!(kept, MAX_COOKIES, "the jar kept {kept} cookies");
+        assert!(passes <= 2, "the cap walked the order {passes} times");
     }
 
     #[test]
