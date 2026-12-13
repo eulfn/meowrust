@@ -1535,9 +1535,11 @@ still matches `/a/b/c` by path, so a cross-site navigation sent it: the CSRF def
 promises was absent for any page served below the directory that set it.
 
 How: `path_candidates` returns the request's own path and every directory above it (`/a/b/c`, `/a/b`,
-`/a`, `/`), and the snapshot probes all of them (plus the paths the rest of the jar names). Every
-cookie the jar would send to the hop has a stored path that is the request path or one of its
-ancestors, so the snapshot now names all of them; the withhold/restore key and text are unchanged.
+`/a`, `/`), and the snapshot probes all of them. Every cookie the jar would send to the hop has a
+stored path that is the request path or one of its ancestors, so the snapshot now names all of them;
+the withhold/restore key and text are unchanged. The paths the rest of the jar names were dropped
+with the O(jar × paths) cost (033ffbc review 2): a pathless cookie filed under a directory this
+request cannot carry is not one the hop would send.
 
 Verify: `crates/meow-net/tests/cookies.rs::a_strict_cookie_filed_under_an_unmentioned_directory_is_still_withheld`
 was RED first (`["ssa_strict=1"]` went out on the cross-site hop) and GREEN after. Date: 2026-12-13.
