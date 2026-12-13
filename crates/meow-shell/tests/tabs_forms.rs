@@ -609,6 +609,73 @@ fn a_target_blank_form_opens_a_background_tab_and_leaves_this_one() {
 }
 
 #[test]
+fn a_named_form_target_opens_a_background_tab_and_self_and_top_stay() {
+    // A browser reuses the window a named target names; this one has no named windows, so every
+    // target that is not `_self` or `_top` takes the background-tab path `_blank` takes. `formtarget`
+    // on the clicked control wins over the form's own target, and the case and space do not matter.
+    let base = post_target();
+    let html = r#"<!doctype html><body>
+<form target="  Results " action="/named" method="get"><input name="q" value="x"><input id="ngo" type="submit"></form>
+<form target="_self" action="/self" method="get"><input id="sgo" type="submit"><input id="ftgo" type="submit" formtarget="results"></form>
+<form target="_top" action="/top" method="get"><input id="tgo" type="submit"></form>
+</body>"#;
+    let (mut doc, links, _) = page_at(html, &base);
+    let mut nav = Navigator::new(std::env::current_dir().unwrap());
+    nav.start(&base);
+    let mut tabs: Tabs<()> = Tabs::new(nav, "Form".into());
+    let before = tabs.tab().nav.current().cloned();
+
+    // A named target lands in a new tab whose history starts at the result.
+    let id = at(&doc, "#ngo");
+    snapshot_form(&doc, id, None);
+    click(&mut doc, "#ngo");
+    let request = links.take_last().expect("the named GET is queued");
+    assert!(request.new_tab, "a named target is not an in-place submit");
+    assert_eq!(request.url.as_str(), format!("{base}/named?q=x"));
+    let (mut nav, next) =
+        tabs.tab()
+            .nav
+            .open_form_next(request.url.clone(), None, request.download);
+    let Next::Load(load) = next else {
+        panic!("an http form submits")
+    };
+    let page = nav.land(load.run());
+    assert_eq!(page.url, request.url.as_str());
+    tabs.open(nav, (), "Result".into());
+    assert_eq!((tabs.len(), tabs.active()), (2, 0));
+    assert_eq!(
+        tabs.tab().nav.current().cloned(),
+        before,
+        "this tab is untouched"
+    );
+    tabs.switch(1, |d| d);
+    assert_eq!(tabs.tab().nav.current(), Some(&request.url));
+    assert!(tabs.tab_mut().nav.back_next().is_none(), "no earlier entry");
+    tabs.switch(0, |d| d);
+
+    // `formtarget` on the clicked control wins over the form's `_self`.
+    let id = at(&doc, "#ftgo");
+    snapshot_form(&doc, id, None);
+    click(&mut doc, "#ftgo");
+    let request = links.take_last().expect("the formtarget GET is queued");
+    assert!(
+        request.new_tab,
+        "formtarget did not win over the form's `_self`"
+    );
+    assert_eq!(request.url.path(), "/self");
+
+    // `_self` and `_top` replace this document, in this tab.
+    for (selector, path) in [("#sgo", "/self"), ("#tgo", "/top")] {
+        let id = at(&doc, selector);
+        snapshot_form(&doc, id, None);
+        click(&mut doc, selector);
+        let request = links.take_last().expect("the in-place submit is queued");
+        assert!(!request.new_tab, "{selector} stays in this tab");
+        assert_eq!(request.url.path(), path, "{selector} uses its own action");
+    }
+}
+
+#[test]
 fn a_form_target_is_consumed_by_the_navigation_that_follows_it() {
     // A snapshot taken for a `_blank` form must not mark a later submit that has no fresh target:
     // a script navigation consumes it first, though only a form submit can carry it to a request.
