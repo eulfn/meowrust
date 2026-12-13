@@ -1,6 +1,6 @@
 //! Tab / Shift+Tab walk the page's focusable elements in document order, showing the focus through
-//! Blitz's own state (what `:focus` and `:focus-within` match), and Enter — or Space, on a button —
-//! activates what has focus. Window-free: a fixture, no window and no network.
+//! Blitz's own state (what `:focus` and `:focus-within` match), and Enter or Space activates a focused
+//! link, button or toggle. Window-free: a fixture, no window and no network.
 
 use std::sync::Arc;
 
@@ -60,6 +60,80 @@ fn select(doc: &HtmlDocument, selector: &str) -> NodeId {
     doc.query_selector(selector)
         .unwrap()
         .unwrap_or_else(|| panic!("{selector} is not in the fixture"))
+}
+
+/// A page of this test's own, laid out like the fixture: the fixture's own Tab order is pinned by
+/// the tests above, so toggles do not go into it.
+fn form_page(html: &str) -> (HtmlDocument, LinkNav) {
+    let mut doc = build_document(html, URL, None);
+    let links = LinkNav::new(|| {});
+    doc.set_navigation_provider(Arc::new(links.clone()));
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
+    (doc, links)
+}
+
+/// A checkbox's or radio's checked state, as Blitz tracks it.
+fn checked(doc: &HtmlDocument, selector: &str) -> Option<bool> {
+    doc.get_node(select(doc, selector))
+        .and_then(|node| node.element_data())
+        .and_then(|el| el.checkbox_input_checked())
+}
+
+/// Space on a focused checkbox toggles it, and no other checkbox on the page.
+#[test]
+fn space_toggles_a_focused_checkbox() {
+    let (mut doc, _) = form_page(
+        "<!doctype html><body><p><input id=cb type=checkbox></p>\
+         <p><input id=other type=checkbox></p></body>",
+    );
+    let cb = select(&doc, "#cb");
+    doc.set_focus_to(cb);
+    assert_eq!(activate(&mut doc, true), Activation::Clicked);
+    assert_eq!(checked(&doc, "#cb"), Some(true));
+    assert_eq!(
+        checked(&doc, "#other"),
+        Some(false),
+        "a checkbox Space did not reach changed"
+    );
+}
+
+/// Enter on a focused checkbox toggles it too: the activation Space and Enter share for a button.
+#[test]
+fn enter_toggles_a_focused_checkbox() {
+    let (mut doc, _) = form_page("<!doctype html><body><input id=cb type=checkbox></body>");
+    let cb = select(&doc, "#cb");
+    doc.set_focus_to(cb);
+    assert_eq!(activate(&mut doc, false), Activation::Clicked);
+    assert_eq!(checked(&doc, "#cb"), Some(true));
+}
+
+/// Space on a focused radio checks it within its form and unchecks the one that had it.
+#[test]
+fn space_checks_a_radio_and_unchecks_its_sibling() {
+    let (mut doc, _) = form_page(
+        "<!doctype html><body><form><p><input id=one type=radio name=pick checked></p>\
+         <p><input id=two type=radio name=pick></p></form></body>",
+    );
+    let two = select(&doc, "#two");
+    doc.set_focus_to(two);
+    assert_eq!(activate(&mut doc, true), Activation::Clicked);
+    assert_eq!(checked(&doc, "#two"), Some(true));
+    assert_eq!(
+        checked(&doc, "#one"),
+        Some(false),
+        "the sibling radio stayed checked"
+    );
+}
+
+/// Enter leaves a radio alone: a radio answers Space, as in other browsers.
+#[test]
+fn enter_leaves_a_focused_radio_alone() {
+    let (mut doc, _) = form_page("<!doctype html><body><input id=rad type=radio name=pick></body>");
+    let rad = select(&doc, "#rad");
+    doc.set_focus_to(rad);
+    assert_eq!(activate(&mut doc, false), Activation::None);
+    assert_eq!(checked(&doc, "#rad"), Some(false));
 }
 
 #[test]

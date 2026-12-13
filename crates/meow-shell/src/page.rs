@@ -3,6 +3,7 @@
 //! `EventHandler` that feeds the page's listeners, gives the event loop a timer tick, and settles the
 //! page's `fetch()`es when their responses arrive.
 
+use std::cell::Cell;
 use std::ops::{Deref, DerefMut};
 use std::time::{Duration, Instant};
 
@@ -17,7 +18,7 @@ use meow_js::{Js, Val};
 use crate::depth;
 use crate::interact::{
     Activation, Planned, clear_form_snapshot, plan_activation, queue_file_form, snapshot_form,
-    submit_image,
+    submit_image, toggles,
 };
 use crate::nav::CertPage;
 
@@ -25,6 +26,13 @@ use crate::nav::CertPage;
 /// no way to wake the loop, so [`PageDoc::next_timer`] hands the loop a deadline this far out while one
 /// is pending (D47).
 const FETCH_POLL: Duration = Duration::from_millis(5);
+
+thread_local! {
+    /// Set while `PageDoc::activate` sends the click that flips a focused checkbox or radio: the
+    /// `input` Blitz queues for the toggle is then followed by the `change` a browser fires for an
+    /// activation. A pointer click leaves it unset and keeps the events it has today.
+    static ACTIVATION: Cell<bool> = const { Cell::new(false) };
+}
 
 pub struct PageDoc {
     html: HtmlDocument,
@@ -126,17 +134,29 @@ impl PageDoc {
     /// Enter, or Space, on the focused element (P2-7). The click goes through [`Document::handle_ui_event`] like
     /// a mouse click, so the page's listeners run first and may `preventDefault`, the form is read after
     /// they have, and a link's navigation arrives through the `LinkNav` queue as a mouse click's does —
-    /// script or no script, so the load never runs on the window thread.
+    /// script or no script, so the load never runs on the window thread. A toggle the activation flips
+    /// also fires `change`, as a browser's activation does; a pointer click keeps its own events.
     pub fn activate(&mut self, space: bool) -> Activation {
-        let event = match plan_activation(&self.inner(), space) {
+        let (event, toggle) = match plan_activation(&self.inner(), space) {
             // A `target=_blank` link opens a background tab the Ctrl-click way: the page sees neither
             // the press nor the click, so its listeners on the link do not run.
             Planned::NewTab(url) => return Activation::NewTab(url),
-            Planned::Link(_, event) | Planned::Click(_, event) => event,
+            Planned::Link(_, event) => (event, false),
+            Planned::Click(id, event) => {
+                let toggle = self.js.is_some() && toggles(&self.inner(), id, space);
+                (event, toggle)
+            }
             Planned::Nothing => return Activation::None,
         };
+        ACTIVATION.with(|on| on.set(toggle));
         self.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
         self.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
+        if toggle {
+            // Blitz queues `input` for the toggle but has no change event: deliver one still queued
+            // and let the handler's activation flag add `change` after it.
+            self.poll(None);
+        }
+        ACTIVATION.with(|on| on.set(false));
         Activation::Clicked
     }
 
@@ -346,6 +366,11 @@ impl EventHandler for JsHandler<'_> {
             return;
         };
         let out = self.js.dispatch(ty, event.bubbles, chain, &init);
+        if ty == "input" && ACTIVATION.with(Cell::get) && toggles(&doc.inner(), chain[0], true) {
+            // The activation flipped this control, and a browser fires `change` after the `input`
+            // Blitz queued for it; a pointer click leaves ACTIVATION unset and keeps its events.
+            self.js.dispatch("change", true, chain, &[]);
+        }
         if out.stopped {
             state.stop_propagation();
         }

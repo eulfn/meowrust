@@ -1694,3 +1694,27 @@ was RED first (`left: "inline;self;"`, `right: ""`) and GREEN after;
 `a_meta_unsafe_inline_cannot_reopen_a_header_script_src_none` keeps the intersection closed;
 `a_meta_policy_the_parser_cannot_use_leaves_the_page_unchanged` keeps an unusable meta fail-open.
 Date: 2026-12-13.
+## D192: Space and Enter on a focused checkbox or radio follow the browser's activation
+
+Why: `interact::activate` (D61) followed links and clicked buttons. Space on a checkbox or radio
+already reached a click, but Enter on a checkbox did nothing, neither activation fired the `change`
+browsers send after the `input`, and the KNOWN_ISSUES entry left the rule undecided. A settings or
+consent form built from checkboxes could be filled with Tab and clicked with the mouse, but not
+operated from the keyboard alone.
+
+How: `plan_activation` routes Space on a checkbox or radio and Enter on a checkbox through the same
+`Planned::Click` a pointer takes, so Blitz toggles the control and queues its `input`; a radio answers
+Space only, as in other browsers. `PageDoc::activate` sets a thread-local activation flag around that
+click and delivers any queued event; the JS handler fires `change` after an activation's `input` for
+the toggled control (Blitz has no change event of its own). A pointer click leaves the flag unset, so
+its events, the click path, the Tab order, disabled controls and the form data set are unchanged.
+Space on a link still falls through to scrolling, and Enter on a link or submit button keeps its
+navigation.
+
+Verify: `crates/meow-shell/tests/tab_focus.rs::space_toggles_a_focused_checkbox`,
+`enter_toggles_a_focused_checkbox` (RED first: Enter planned `Activation::None`),
+`space_checks_a_radio_and_unchecks_its_sibling`, `enter_leaves_a_focused_radio_alone`; and
+`crates/meow-shell/tests/js_events.rs::space_on_a_focused_checkbox_fires_input_then_change` (RED first:
+`input;` with no `change`). `activate.rs`'s `enter_on_a_checkbox_does_nothing`, which pinned the old
+rule, is now `enter_toggles_a_focused_checkbox` asserting the new one. Space-on-a-link and
+Enter-on-submit stay green. Date: 2026-12-13. Review: the D61 KNOWN_ISSUES gap.

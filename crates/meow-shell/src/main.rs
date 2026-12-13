@@ -1437,9 +1437,10 @@ impl Shell {
         true
     }
 
-    /// A key the shell has no action of its own for. Enter, or Space on a button, on the focused
-    /// element activates it — a link loads through `Navigator::go`, a clicked button's submit travels
-    /// the `LinkNav` queue — and everything else falls through to scrolling, then to the page.
+    /// A key the shell has no action of its own for. Enter or Space on the focused element activates
+    /// it — a link loads through `Navigator::go`, a clicked button's submit travels the `LinkNav`
+    /// queue, a checkbox or radio toggles (Space on either, Enter on a checkbox) — and everything
+    /// else falls through to scrolling, then to the page.
     fn activation_or_scroll(&mut self, window_id: WindowId, code: KeyCode) -> bool {
         if !self.mods.control_key()
             && !self.mods.alt_key()

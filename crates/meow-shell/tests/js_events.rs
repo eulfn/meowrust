@@ -50,6 +50,34 @@ fn a_click_listener_changes_the_page() {
     assert_eq!(text(&doc, "count"), "3");
 }
 
+/// Space on a focused checkbox toggles it and fires `input` then `change`, as a browser's activation
+/// does; the control reads back checked.
+#[test]
+fn space_on_a_focused_checkbox_fires_input_then_change() {
+    let (mut doc, _) = page(
+        "<!doctype html><title>Toggle</title><body><input id=cb type=checkbox>\
+         <p id=seen></p><script>\
+         const cb = document.getElementById('cb');\
+         cb.addEventListener('input', function () {\
+           document.getElementById('seen').textContent += 'input;'; });\
+         cb.addEventListener('change', function () {\
+           document.getElementById('seen').textContent += 'change;'; });\
+         </script></body>",
+    );
+    let cb = doc.query_selector("#cb").unwrap().unwrap();
+    doc.set_focus_to(cb);
+    assert_eq!(doc.activate(true), Activation::Clicked);
+    assert_eq!(text(&doc, "seen"), "input;change;");
+    assert_eq!(
+        doc.get_node(cb)
+            .unwrap()
+            .element_data()
+            .unwrap()
+            .checkbox_input_checked(),
+        Some(true)
+    );
+}
+
 /// M5: on a scripted page the click still submits the image button, with where it was clicked, after
 /// the page's own listeners have run.
 #[test]
