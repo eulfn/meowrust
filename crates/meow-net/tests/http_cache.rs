@@ -300,7 +300,7 @@ fn a_post_to_a_url_drops_its_cached_copy() {
     fetch(&url);
     fetch(&url);
     assert_eq!(requests(&heads), 1);
-    meow_net::post(&url, "text/plain", b"x").unwrap();
+    meow_net::post_for(&url, &url, "text/plain", b"x").unwrap();
     fetch(&url);
     assert_eq!(
         requests(&heads),

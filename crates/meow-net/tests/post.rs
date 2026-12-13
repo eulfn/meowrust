@@ -1,5 +1,6 @@
-//! `meow_net::post`: the server sees the method, content type and body; the response is capped,
-//! errors name the URL, redirects report the final URL. Loopback only.
+//! `meow_net::post_for`: the server sees the method, content type and body; the response is capped,
+//! errors name the URL, redirects report the final URL. Loopback only. (A form POST is a navigation,
+//! so a test names the document it is made from — the same server here.)
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -84,8 +85,13 @@ fn the_server_sees_method_content_type_and_body() {
     let (base, seen) = serve_once(ok("thanks"));
     let url = format!("{base}/submit?x=1");
 
-    let (loaded, final_url) =
-        meow_net::post(&url, "application/x-www-form-urlencoded", b"name=a%20b&q=1").unwrap();
+    let (loaded, final_url) = meow_net::post_for(
+        &base,
+        &url,
+        "application/x-www-form-urlencoded",
+        b"name=a%20b&q=1",
+    )
+    .unwrap();
 
     let seen = seen.recv().unwrap();
     assert_eq!(seen.request_line, "POST /submit?x=1 HTTP/1.1");
@@ -103,12 +109,12 @@ fn the_server_sees_method_content_type_and_body() {
 #[test]
 fn an_empty_body_and_a_binary_body_arrive_intact() {
     let (url, seen) = serve_once(ok(""));
-    meow_net::post(&url, "text/plain", b"").unwrap();
+    meow_net::post_for(&url, &url, "text/plain", b"").unwrap();
     assert!(seen.recv().unwrap().body.is_empty());
 
     let bytes: Vec<u8> = (0..=255).collect();
     let (url, seen) = serve_once(ok("x"));
-    meow_net::post(&url, "application/octet-stream", &bytes).unwrap();
+    meow_net::post_for(&url, &url, "application/octet-stream", &bytes).unwrap();
     assert_eq!(seen.recv().unwrap().body, bytes);
 }
 
@@ -120,8 +126,13 @@ fn a_303_redirect_reports_the_final_url_and_follows_with_get() {
         "HTTP/1.1 303 See Other\r\nLocation: {target}/done\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     ));
 
-    let (loaded, final_url) =
-        meow_net::post(&format!("{redirecting}/form"), "text/plain", b"a").unwrap();
+    let (loaded, final_url) = meow_net::post_for(
+        &redirecting,
+        &format!("{redirecting}/form"),
+        "text/plain",
+        b"a",
+    )
+    .unwrap();
 
     assert_eq!(loaded.bytes, b"done");
     assert_eq!(final_url, format!("{target}/done"));
@@ -133,7 +144,7 @@ fn a_404_is_a_status_error_naming_the_url() {
     let (url, _seen) = serve_once(
         "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
     );
-    let err = meow_net::post(&url, "text/plain", b"a").unwrap_err();
+    let err = meow_net::post_for(&url, &url, "text/plain", b"a").unwrap_err();
     assert!(
         matches!(err, meow_net::NetError::Status { status: 404, .. }),
         "{err:?}"
@@ -144,7 +155,7 @@ fn a_404_is_a_status_error_naming_the_url() {
 #[test]
 fn the_response_cap_and_the_request_cap_hold() {
     let (url, _seen) = serve_once(ok("0123456789"));
-    let err = meow_net::post_with_limit(&url, "text/plain", b"a", 4).unwrap_err();
+    let err = meow_net::post_for_with_limit(&url, &url, "text/plain", b"a", 4).unwrap_err();
     assert!(
         matches!(err, meow_net::NetError::BodyTooLarge { limit: 4, .. }),
         "{err:?}"
@@ -152,8 +163,14 @@ fn the_response_cap_and_the_request_cap_hold() {
     assert!(err.to_string().contains(&url));
 
     // A request body over the cap is refused before anything is sent (no server needed).
-    let err =
-        meow_net::post_with_limit("http://127.0.0.1:1/", "text/plain", b"12345", 4).unwrap_err();
+    let err = meow_net::post_for_with_limit(
+        "http://127.0.0.1:1/",
+        "http://127.0.0.1:1/",
+        "text/plain",
+        b"12345",
+        4,
+    )
+    .unwrap_err();
     assert!(
         matches!(err, meow_net::NetError::BodyTooLarge { limit: 4, .. }),
         "{err:?}"
@@ -162,7 +179,13 @@ fn the_response_cap_and_the_request_cap_hold() {
 
 #[test]
 fn an_unresolvable_host_is_a_dns_error() {
-    let err = meow_net::post("http://nonexistent.invalid/", "text/plain", b"a").unwrap_err();
+    let err = meow_net::post_for(
+        "http://nonexistent.invalid/",
+        "http://nonexistent.invalid/",
+        "text/plain",
+        b"a",
+    )
+    .unwrap_err();
     assert!(
         matches!(
             err,

@@ -121,7 +121,7 @@ fn a_document_is_asked_for_as_html() {
 #[test]
 fn a_form_post_is_a_document_request() {
     let (base, seen) = serve();
-    meow_net::post(&base, "application/x-www-form-urlencoded", b"a=b").unwrap();
+    meow_net::post_for(&base, &base, "application/x-www-form-urlencoded", b"a=b").unwrap();
     let head = seen.recv().unwrap();
     assert_common(&head);
     assert_eq!(
@@ -139,7 +139,11 @@ fn a_form_post_is_a_document_request() {
 #[test]
 fn an_image_is_asked_for_as_an_image() {
     let (base, seen) = serve();
-    provider_get(&MeowNetProvider::new(), &format!("{base}/logo.png"), None);
+    provider_get(
+        &MeowNetProvider::new_for(&base),
+        &format!("{base}/logo.png"),
+        None,
+    );
     let head = seen.recv().unwrap();
     assert_common(&head);
     assert_eq!(header(&head, "accept"), Some("image/*,*/*;q=0.8"), "{head}");
@@ -151,7 +155,7 @@ fn a_stylesheet_request_keeps_the_accept_blitz_set() {
     // the caller can parse, so it is forwarded rather than replaced by our own guess.
     let (base, seen) = serve();
     provider_get(
-        &MeowNetProvider::new(),
+        &MeowNetProvider::new_for(&base),
         &format!("{base}/site.css"),
         Some("text/css,*/*;q=0.1"),
     );
@@ -167,7 +171,11 @@ fn a_stylesheet_request_keeps_the_accept_blitz_set() {
 #[test]
 fn a_stylesheet_url_without_an_accept_still_asks_for_css() {
     let (base, seen) = serve();
-    provider_get(&MeowNetProvider::new(), &format!("{base}/site.css"), None);
+    provider_get(
+        &MeowNetProvider::new_for(&base),
+        &format!("{base}/site.css"),
+        None,
+    );
     let head = seen.recv().unwrap();
     assert_common(&head);
     assert_eq!(
@@ -180,7 +188,11 @@ fn a_stylesheet_url_without_an_accept_still_asks_for_css() {
 #[test]
 fn a_script_is_asked_for_as_anything() {
     let (base, seen) = serve();
-    provider_get(&MeowNetProvider::new(), &format!("{base}/app.js"), None);
+    provider_get(
+        &MeowNetProvider::new_for(&base),
+        &format!("{base}/app.js"),
+        None,
+    );
     let head = seen.recv().unwrap();
     assert_common(&head);
     assert_eq!(header(&head, "accept"), Some("*/*"), "{head}");

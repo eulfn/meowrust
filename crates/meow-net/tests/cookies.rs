@@ -133,7 +133,8 @@ fn a_form_post_carries_the_cookie() {
         _ => ok(""),
     });
     meow_net::fetch(&format!("{base}/login")).unwrap();
-    meow_net::post(
+    meow_net::post_for(
+        &base,
         &format!("{base}/submit"),
         "application/x-www-form-urlencoded",
         b"a=1",

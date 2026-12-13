@@ -898,40 +898,6 @@ fn get(agent: &ureq::Agent, url: &str, limit: usize, accept: &str) -> Result<Loa
     get_final(agent, url, limit, None, accept, Route::top()).map(|(loaded, _)| loaded)
 }
 
-/// POSTs `body` (declared as `content_type`) to `url` and returns the response with the URL it came
-/// from after redirects. Same agent, timeouts, status handling, response cap ([`MAX_BODY_BYTES`]) and
-/// error naming as [`load`]; a request body over the same cap is refused before anything is sent.
-/// Form submission (M5) uses this; sub-resources stay GET-only.
-pub fn post(url: &str, content_type: &str, body: &[u8]) -> Result<(Loaded, String), NetError> {
-    post_with_limit(url, content_type, body, MAX_BODY_BYTES)
-}
-
-/// Like [`post`] with the cap set to `limit` bytes for both bodies, so a test can prove it without
-/// 32 MiB. Production always uses [`post`].
-pub fn post_with_limit(
-    url: &str,
-    content_type: &str,
-    body: &[u8],
-    limit: usize,
-) -> Result<(Loaded, String), NetError> {
-    if body.len() > limit {
-        return Err(NetError::BodyTooLarge {
-            url: url.to_owned(),
-            limit,
-        });
-    }
-    send(
-        agent(),
-        url,
-        limit,
-        Shape::post(content_type, body),
-        None,
-        Accept::Document.value(),
-        Route::top(),
-    )
-    .and_then(|raw| raw.success(url))
-}
-
 /// POSTs `body` as a form submission made by the document at `doc_url` (S4). Same cap, timeouts,
 /// status handling and error naming as [`post`], plus the two rules a cross-site POST needs: the shared
 /// agent — and so the cookies the *target's* site stored — only when `url` is on the document's own
@@ -1441,22 +1407,30 @@ fn is_public_suffix(domain: &str) -> bool {
 }
 
 /// The strings cookie_store files a cookie under — name, domain, path — read from a `Set-Cookie`
-/// value and the request URL. `None` for a host-only cookie, which cannot be a public-suffix
-/// cookie: its domain is the request host, not an attribute naming a shared suffix.
+/// value and the request URL, and whether the value named a `Domain` attribute at all (`false` for a
+/// host-only cookie, which is filed under the request's own host).
 ///
 /// R1: the attributes are read with the parser the jar's setter uses (`cookie`, which
 /// `cookie_store` calls) and normalised the way it normalises them, because a hand-written scan is a
 /// second parser that can disagree. It did: `Domain =co.uk` (the attribute name with a space before
 /// the `=`) is stored as a suffix cookie, and the old scan read no `Domain` at all, so the drop
 /// removed nothing and the cookie went to another site.
-fn cookie_key(set_cookie: &str, url: &str) -> Option<(String, String, String)> {
+///
+/// `named_domain` matters to the public-suffix rule, which may only touch a cookie whose `Domain`
+/// attribute claims a shared suffix: a host-only cookie filed under a name that is itself a suffix is
+/// the site's own and must stay.
+fn cap_key(set_cookie: &str, url: &str) -> Option<(String, String, String, bool)> {
     let parsed = cookie::Cookie::parse(set_cookie).ok()?;
     // cookie_store stores `idna::domain_to_ascii(cookie.domain().trim())`: lowercased ASCII, no
-    // leading dot. Only a `Domain` attribute reaches this, which is the whole point.
-    let domain = parsed
-        .domain()?
-        .trim_start_matches('.')
-        .to_ascii_lowercase();
+    // leading dot. Without a `Domain` attribute it files the cookie under the request's host.
+    let named = parsed.domain();
+    let domain = match named {
+        Some(domain) => domain.trim_start_matches('.').to_ascii_lowercase(),
+        None => ureq::http::Uri::try_from(url)
+            .ok()?
+            .host()?
+            .to_ascii_lowercase(),
+    };
     if domain.is_empty() {
         return None;
     }
@@ -1467,31 +1441,13 @@ fn cookie_key(set_cookie: &str, url: &str) -> Option<(String, String, String)> {
         .filter(|path| path.starts_with('/'))
         .map(str::to_owned)
         .unwrap_or_else(|| default_path(url));
-    Some((parsed.name().to_owned(), domain, path))
+    Some((parsed.name().to_owned(), domain, path, named.is_some()))
 }
 
-/// The strings cookie_store files a cookie under — name, domain, path — for a cookie the cap may have to
-/// remove. Unlike [`cookie_key`] this keeps a host-only cookie (no `Domain` attribute) too: its domain is
-/// the request's own host, which is what the jar files it under, so a host-only cookie — the common case —
-/// can be found again by `jar.remove`.
-fn cap_key(set_cookie: &str, url: &str) -> Option<(String, String, String)> {
-    let parsed = cookie::Cookie::parse(set_cookie).ok()?;
-    let domain = match parsed.domain() {
-        Some(domain) => domain.trim_start_matches('.').to_ascii_lowercase(),
-        None => ureq::http::Uri::try_from(url)
-            .ok()?
-            .host()?
-            .to_ascii_lowercase(),
-    };
-    if domain.is_empty() {
-        return None;
-    }
-    let path = parsed
-        .path()
-        .filter(|path| path.starts_with('/'))
-        .map(str::to_owned)
-        .unwrap_or_else(|| default_path(url));
-    Some((parsed.name().to_owned(), domain, path))
+/// Whether this `Set-Cookie` claims a public suffix in its `Domain` attribute — a cookie no single
+/// site may set. A host-only cookie is not one, even when the request's own host is a suffix.
+fn claims_public_suffix(set_cookie: &str, url: &str) -> bool {
+    cap_key(set_cookie, url).is_some_and(|(_, domain, _, named)| named && is_public_suffix(&domain))
 }
 
 /// RFC 6265 5.1.4's default path when `Set-Cookie` has no `Path` attribute.
@@ -1653,7 +1609,7 @@ fn set_cookie_keys(headers: &ureq::http::HeaderMap, url: &str) -> Vec<(String, S
         .get_all(ureq::http::header::SET_COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
-        .filter_map(|value| cap_key(value, url))
+        .filter_map(|value| cap_key(value, url).map(|(name, domain, path, _)| (name, domain, path)))
         .collect()
 }
 
@@ -1684,9 +1640,10 @@ fn restore_clobbered_cookies(
         .iter()
         .filter_map(|value| value.to_str().ok())
     {
-        let Some(key) = cap_key(value, url) else {
+        let Some((name, domain, path, _)) = cap_key(value, url) else {
             continue;
         };
+        let key = (name, domain, path);
         match last.iter_mut().find(|(seen, _)| seen == &key) {
             Some(slot) => slot.1 = value,
             None => last.push((key, value)),
@@ -1704,8 +1661,7 @@ fn restore_clobbered_cookies(
             continue;
         };
         let refused_prefix = !prefixed_cookie_is_allowed(value);
-        let refused_suffix =
-            cookie_key(value, url).is_some_and(|(_, domain, _)| is_public_suffix(&domain));
+        let refused_suffix = claims_public_suffix(value, url);
         let secure_clobber = !https && old.secure().unwrap_or(false);
         let host_only_clobber = old.domain().is_none() && new.domain().is_some();
         if !(refused_prefix || refused_suffix || secure_clobber || host_only_clobber) {
@@ -1744,8 +1700,7 @@ fn keep_cookie_attributes(agent: &ureq::Agent, headers: &ureq::http::HeaderMap, 
         if parsed.secure() != Some(true) && parsed.same_site().is_none() {
             continue;
         }
-        let refused_suffix =
-            cookie_key(value, url).is_some_and(|(_, domain, _)| is_public_suffix(&domain));
+        let refused_suffix = claims_public_suffix(value, url);
         if refused_suffix || !prefixed_cookie_is_allowed(value) {
             continue;
         }
@@ -1798,7 +1753,7 @@ fn drop_prefixed_cookies(agent: &ureq::Agent, headers: &ureq::http::HeaderMap, u
         if prefixed_cookie_is_allowed(value) {
             continue;
         }
-        let Some((name, domain, path)) = cap_key(value, url) else {
+        let Some((name, domain, path, _)) = cap_key(value, url) else {
             continue;
         };
         jar.remove(&domain, &path, &name);
@@ -1817,10 +1772,10 @@ fn drop_public_suffix_cookies(agent: &ureq::Agent, headers: &ureq::http::HeaderM
         .iter()
         .filter_map(|value| value.to_str().ok())
     {
-        let Some((name, domain, path)) = cookie_key(value, url) else {
+        let Some((name, domain, path, named)) = cap_key(value, url) else {
             continue;
         };
-        if is_public_suffix(&domain) {
+        if named && is_public_suffix(&domain) {
             jar.remove(&domain, &path, &name);
         }
     }
@@ -1850,7 +1805,7 @@ fn cap_cookies(
     let mut held;
     let order: &mut VecDeque<CookieKey> = match order {
         Some(shared) => {
-            held = shared.lock().unwrap();
+            held = shared.lock().unwrap_or_else(|e| e.into_inner());
             &mut held
         }
         None => &mut fresh,
@@ -1873,7 +1828,7 @@ fn cap_cookies(
         .iter()
         .filter_map(|value| value.to_str().ok())
     {
-        let Some((name, domain, path)) = cap_key(value, url) else {
+        let Some((name, domain, path, _)) = cap_key(value, url) else {
             continue;
         };
         let key = (site.clone(), name, domain, path);
@@ -2019,6 +1974,24 @@ fn send_once(
     if let Some(why) = mixed(url) {
         return Err(refused(url, why));
     }
+    // The origin a `fetch()` must stay on, if it is one: the *document's*, not the request's, so a
+    // request that leaves it is refused here — before the cache is asked and before anything is sent —
+    // even when the caller forgot to compare (S1/B1). Every redirect hop is held to it below. A
+    // request with no origin of its own (`data:`, `blob:`) is not compared: it is no other site's.
+    let origin = match route.jar {
+        Jar::ForDocument(doc) if route.same_origin => site::origin(doc),
+        _ if route.same_origin => site::origin(url),
+        _ => None,
+    };
+    if let Some(origin) = &origin
+        && let Some(request) = site::origin(url)
+        && request != *origin
+    {
+        return Err(refused(
+            url,
+            "a fetch() may not leave the document's origin".to_owned(),
+        ));
+    }
     let mut validators = None;
     if let Some(key) = &key {
         match cache::lookup(key) {
@@ -2036,13 +2009,8 @@ fn send_once(
             cache::Lookup::Miss => {}
         }
     }
-    // The origin a `fetch()` must stay on, if it is one, and whether the original request was a POST
-    // (a 301/302/303 turns it into a GET, but the cached copies are still invalidated below).
-    let origin = if route.same_origin {
-        site::origin(url)
-    } else {
-        None
-    };
+    // Whether the original request was a POST (a 301/302/303 turns it into a GET, but the cached
+    // copies are still invalidated below).
     let was_post = shape.post.is_some();
     let mut current = url.to_owned();
     let mut shape = shape;
@@ -2680,20 +2648,31 @@ mod tests {
     }
 
     #[test]
-    fn cookie_key_uses_the_stored_domain_path_and_name() {
-        let (name, domain, path) =
-            cookie_key("sid=1; Domain=.Example.COM; Path=/app", "http://x/set").unwrap();
+    fn cap_key_reads_the_stored_domain_path_and_name() {
+        let (name, domain, path, named) =
+            cap_key("sid=1; Domain=.Example.COM; Path=/app", "http://x/set").unwrap();
         assert_eq!(
-            (name.as_str(), domain.as_str(), path.as_str()),
-            ("sid", "example.com", "/app")
+            (name.as_str(), domain.as_str(), path.as_str(), named),
+            ("sid", "example.com", "/app", true)
         );
         // No Path attribute: RFC 6265's default path from the request URL.
-        let (_, _, path) = cookie_key("sid=1; domain=example.com", "http://x/a/b/c").unwrap();
+        let (_, _, path, _) = cap_key("sid=1; domain=example.com", "http://x/a/b/c").unwrap();
         assert_eq!(path, "/a/b");
-        let (_, _, path) = cookie_key("sid=1; domain=example.com", "http://x/a").unwrap();
+        let (_, _, path, _) = cap_key("sid=1; domain=example.com", "http://x/a").unwrap();
         assert_eq!(path, "/");
-        // A host-only cookie has no Domain attribute and cannot name a public suffix.
-        assert!(cookie_key("sid=1", "http://x/set").is_none());
+        // A host-only cookie is filed under the request's own host, and says it named no domain.
+        let (name, domain, path, named) = cap_key("sid=1", "http://x/set").unwrap();
+        assert_eq!(
+            (name.as_str(), domain.as_str(), path.as_str(), named),
+            ("sid", "x", "/", false)
+        );
+        // The public-suffix rule may only touch a claimed `Domain`; a host-only cookie on a host that
+        // happens to be a suffix is the site's own.
+        assert!(claims_public_suffix(
+            "sid=1; Domain=co.uk",
+            "http://evil.co.uk/"
+        ));
+        assert!(!claims_public_suffix("sid=1", "http://co.uk/"));
     }
 
     /// D172: the cap costs two walks over the acceptance order, not one per cookie. 3,000 `Set-Cookie`

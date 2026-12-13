@@ -105,7 +105,11 @@ fn parse(value: &str) -> Option<(u64, bool)> {
 /// and never loses `includeSubDomains` — so a later, weaker header cannot take back what a stronger
 /// one asked for.
 pub(crate) fn observe(url: &str, headers: &ureq::http::HeaderMap) {
-    remember(&mut table().lock().unwrap(), url, headers);
+    remember(
+        &mut table().lock().unwrap_or_else(|e| e.into_inner()),
+        url,
+        headers,
+    );
 }
 
 /// `observe`, against a table the caller holds: the cap's test needs one of its own, so the headers
@@ -180,7 +184,7 @@ fn remember(table: &mut Table, url: &str, headers: &ureq::http::HeaderMap) {
 /// that ends one. There is no fallback to the original `http://` URL anywhere: a request that cannot
 /// be made over https fails as a request, it is not quietly sent in the clear.
 pub(crate) fn upgrade(url: &str) -> Option<String> {
-    upgrade_in(&mut table().lock().unwrap(), url)
+    upgrade_in(&mut table().lock().unwrap_or_else(|e| e.into_inner()), url)
 }
 
 /// `upgrade`, against a table the caller holds.
@@ -223,7 +227,7 @@ pub fn hsts_known(host: &str) -> bool {
     if host.is_empty() {
         return false;
     }
-    let mut table = table().lock().unwrap();
+    let mut table = table().lock().unwrap_or_else(|e| e.into_inner());
     let now = Instant::now();
     table.entries.retain(|_, entry| entry.expires > now);
     table.entries.contains_key(&host)
@@ -245,7 +249,7 @@ pub fn hsts_seed(host: &str, max_age_secs: u64) {
     if host.is_empty() {
         return;
     }
-    let mut table = table().lock().unwrap();
+    let mut table = table().lock().unwrap_or_else(|e| e.into_inner());
     table.entries.insert(
         host.clone(),
         Entry {

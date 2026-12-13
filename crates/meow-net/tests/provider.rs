@@ -118,10 +118,8 @@ fn file_sub_resources_are_refused_for_a_remote_document() {
         &MeowNetProvider::new_for("https://example.com/"),
         url.as_str(),
     );
-    let none = run(&MeowNetProvider::new(), url.as_str());
     std::fs::remove_file(&path).ok();
     assert!(remote.unwrap_err().1.contains("not a local file"));
-    assert!(none.is_err());
 }
 
 #[test]
@@ -161,7 +159,7 @@ fn non_get_requests_are_an_error_naming_the_method() {
     let (tx, rx) = channel();
     let mut req = Request::get(Url::parse(&format!("{base}/ok")).unwrap());
     req.method = blitz_traits::net::Method::POST;
-    MeowNetProvider::new().fetch(0, req, Box::new(Probe(tx)));
+    MeowNetProvider::new_for(&base).fetch(0, req, Box::new(Probe(tx)));
     let (_, msg) = rx
         .recv_timeout(Duration::from_secs(10))
         .unwrap()
@@ -186,14 +184,14 @@ fn the_handler_gets_the_final_url_after_a_redirect() {
             stream.write_all(resp.as_bytes()).ok();
         }
     });
-    let (url, bytes) = run(&MeowNetProvider::new(), &format!("{base}/redir")).unwrap();
+    let (url, bytes) = run(&MeowNetProvider::new_for(&base), &format!("{base}/redir")).unwrap();
     assert_eq!(url, format!("{base}/css/final.css"));
     assert_eq!(&bytes[..], b"hi");
 }
 
 #[test]
 fn data_urls_decode() {
-    let p = MeowNetProvider::new();
+    let p = MeowNetProvider::new_for("https://example.com/");
     let ok = |u: &str| run(&p, u).unwrap().1;
     assert_eq!(&ok("data:text/css,p%7Bmargin%3A0%7D")[..], b"p{margin:0}");
     assert_eq!(&ok("data:text/plain;base64,aGVsbG8=")[..], b"hello");

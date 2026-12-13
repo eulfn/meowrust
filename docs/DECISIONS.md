@@ -1339,3 +1339,40 @@ two things: the jar ends at `MAX_COOKIES` and the order is walked at most twice.
 
 Number: D171 is the newest entry on staging; nothing else in this tree claims D172.
 Date: 2026-12-13.
+
+## D177: a `fetch()` is checked against the document's origin, and meow-net has one way to ask for each thing
+
+Why: `fetch_page` is the one call a page's `fetch()` goes through, and it took the document's URL only
+for `Origin` and the cache partition. The origin a request had to stay on was read from the *request*
+URL, so the check held redirects to where they started and never asked whether the start was the
+document's origin at all: a caller that forgot to compare (meow-js does compare today) fetched another
+origin's bytes from the shared jar, cache and cookies. The public API also offered two ways to do what
+it should: `post`/`post_with_limit`, which send a cross-site POST on the shared jar — a navigation's
+job, and the shared jar is what a navigation must not use (D60/D173) — and `MeowNetProvider::new` with
+`Default`, a provider with no document, which every real caller has to replace with `new_for` anyway.
+`cookie_key` was `cap_key` with the `Domain` attribute required, a second copy of the same parser.
+
+How: the origin is now `site::origin` of the document for a `Jar::ForDocument` route, and the request
+is compared with it before the cache is asked and before anything is sent; redirect hops are held to
+the same origin as before. A caller that forgets is refused, not served. `post`/`post_with_limit`,
+`MeowNetProvider::new` and `impl Default for MeowNetProvider` are gone; the tests name a document and
+use `post_for`/`post_for_with_limit`/`new_for`. `cap_key` is the one parser and reports whether the
+value named a `Domain` attribute, so `claims_public_suffix` can keep the public-suffix rule off a
+host-only cookie. The `.lock().unwrap()` calls in `cap_cookies` and `hsts` take a poisoned mutex's
+contents instead of panicking, like the rest of the crate: one panic while holding the lock must not
+turn every later request into a panic.
+
+Ceiling: `post_for` still exists and still takes a document URL from its caller, so a caller can name
+the wrong document; the check catches a request on another origin, not a wrong document on the right
+one. A `file://` document has no origin to compare, so those requests are unchecked as before. The
+provider still has `with_limit`, which takes a document URL too.
+
+Verify: `crates/meow-net/tests/net.rs`,
+`fetch_page_refuses_a_cross_origin_request_before_it_is_sent`, binds a listener on a second loopback
+host, calls `fetch_page` with a document on the first, and asserts the error names the origin and the
+listener saw no connection. It failed first by sending the request and answering 200. `cargo test -p
+meow-net` is green, including every migrated test in `post.rs`, `headers.rs`, `http_cache.rs`,
+`redirects.rs`, `cookies.rs` and `provider.rs`.
+
+Number: D176 is the newest entry on staging; nothing else in this tree claims D177.
+Date: 2026-12-13.

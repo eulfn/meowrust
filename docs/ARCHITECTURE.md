@@ -124,8 +124,8 @@ What a page, a link or a server can make the browser do, and where each limit is
 
 | boundary | rule | enforced at |
 |---|---|---|
-| **Response body size** | 32 MiB per response; over it is `NetError::BodyTooLarge`, never a truncated page | const `meow-net/src/lib.rs:27` (R23 range checked at compile time `:31`); read with `.limit(..)` `:208`; applies to `load`, `fetch`, `post`, `fetch_for`, sub-resources, `<script src>` |
-| **Request body size** | a POST body over the same cap is refused before anything is sent | `post_with_limit`, `meow-net/src/lib.rs:165` |
+| **Response body size** | 32 MiB per response; over it is `NetError::BodyTooLarge`, never a truncated page | const `meow-net/src/lib.rs:27` (R23 range checked at compile time `:31`); read with `.limit(..)` `:208`; applies to `load`, `fetch`, `post_for`, `fetch_for`, sub-resources, `<script src>` |
+| **Request body size** | a POST body over the same cap is refused before anything is sent | `post_for_with_limit`, `meow-net/src/lib.rs:925` |
 | **Timeouts** | 10 s to connect, 30 s end to end including the body | `lib.rs:18`, `:21`, `build_agent` `:61` |
 | **Local files** | only regular files are read: `metadata().is_file()` before opening and again on the handle, then a read of at most `limit + 1` bytes, so `/dev/zero`, FIFOs and `/proc` entries cannot hang or exhaust memory | `read_file_limited`, `lib.rs:229-254` (shared by `read_file`) |
 | **`file://` sub-resources** | served only when the document itself is `file://`; a web page naming `file:///etc/passwd` gets an error | `MeowNetProvider::new_for`, `provider.rs:26-31`; check `provider.rs:131-141` |
@@ -150,7 +150,8 @@ What a page, a link or a server can make the browser do, and where each limit is
 These are facts about the code, listed so nobody assumes the opposite from the table.
 
 1. **Top-level navigations reach the cookie jar (fixed in D46).** `load_http` now goes through `meow_net::load_with_final_url`, whose
-   shared agent carries the jar (`nav.rs:14`); it used to build `MeowNetProvider::new()`, which has no document URL, and
+   shared agent carries the jar (`nav.rs:14`); it used to build a provider with no document URL
+   (`MeowNetProvider::new()`, since removed), and
    `agent_for(None, ..)` treated that as third-party (`meow-net/src/lib.rs:45`, `site.rs:34`), so a cookie set by a page reached by
    link click, back, forward or the address bar was not stored and none was sent. The old measurement: a loopback `/login` set a
    cookie and the next `Navigator::go` to `/me` sent none.
