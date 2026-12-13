@@ -119,8 +119,9 @@ pub fn build_page(
 }
 
 /// [`build_page`] with the document's `Content-Security-Policy` (S13): every script this build would run
-/// is held to it, and so is any script the page adds later. `None` is a page whose response carried no
-/// header, which behaves exactly as it did before there was a policy to ask.
+/// is held to it, and so is any script the page adds later. A policy the document declares in a
+/// `<meta http-equiv>` is intersected with this one before the first script. `None` is a page whose
+/// response carried no header, which behaves exactly as it did before there was a policy to ask.
 pub fn build_page_with_policy(
     html: &str,
     target: &str,
@@ -160,7 +161,16 @@ pub fn build_page_with_policy(
     }
     // M6/D25: the one place JavaScript runs: after parse, before the first paint, fresh per document
     // (every navigation and tab builds its document here). Errors are logged by meow-js, the page shows.
-    let (js, _errors) = meow_js::start_with_policy(&mut doc, base.as_deref(), policy);
+    // S13: a page may also declare its own policy in `<meta http-equiv>`; intersect it with the header
+    // before the first script, so the document can only tighten what the response already set.
+    let declared = page_script_policy(&doc);
+    let effective = match (policy, declared.as_ref()) {
+        (Some(header), Some(meta)) => Some(header.intersect(meta)),
+        (Some(header), None) => Some(header.clone()),
+        (None, Some(meta)) => Some(meta.clone()),
+        (None, None) => None,
+    };
+    let (js, _errors) = meow_js::start_with_policy(&mut doc, base.as_deref(), effective.as_ref());
     // S11/B2: a load-time script that asks to navigate reaches this document before the window has
     // installed its `LinkNav`, so that navigation goes nowhere. Its "the page asked for this" mark
     // must not outlive the scripts, or the next navigation — the user's, once the provider is in —
@@ -234,6 +244,24 @@ pub fn page_refresh(doc: &blitz_dom::BaseDocument, base: &str) -> Option<meow_na
                 .is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh"))
         })
         .find_map(|e| meow_nav::parse_refresh(e.attr(blitz_dom::local_name!("content"))?, &base))
+}
+
+/// The first `<meta http-equiv="Content-Security-Policy">` this document declares, parsed as the
+/// policy its scripts must also satisfy. A missing meta, a missing `content`, or one whose every
+/// source this crate cannot judge leaves today's behaviour: no policy from the document.
+fn page_script_policy(doc: &blitz_dom::BaseDocument) -> Option<meow_net::ScriptPolicy> {
+    let meta = doc
+        .query_selector_all("meta[http-equiv]")
+        .ok()?
+        .into_iter()
+        .filter_map(|id| doc.get_node(id)?.element_data())
+        .find(|e| {
+            e.attr(blitz_dom::local_name!("http-equiv"))
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("Content-Security-Policy"))
+        })?;
+    let content = meta.attr(blitz_dom::local_name!("content"))?;
+    let policy = meow_net::ScriptPolicy::parse(content);
+    policy.restricts().then_some(policy)
 }
 
 /// What a new tab shows until something is entered.

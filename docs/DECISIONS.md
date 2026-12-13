@@ -1674,4 +1674,23 @@ port and changes only the scheme.
 Verify: `crates/meow-net/tests/hsts_fetch.rs` — a same-origin GET and a same-origin `301` to the host's
 `http://` address, from an http document whose host is HSTS-known, were RED first ("a fetch() may not
 leave the document's origin") and GREEN after, answering `200` over the TLS-only fixture server.
+
+## D191: a document's `<meta http-equiv="Content-Security-Policy">` is applied before its first script
+
+Why: only a response header was read, so a static site that can declare its policy solely in its own
+markup got no script protection at all, although every browser applies the meta form. `KNOWN_ISSUES`
+named this among the deliberate fail-open choices.
+
+How: after the parse and depth guard, and before `meow_js::start_with_policy`,
+`build_page_with_policy` takes the first `meta[http-equiv]` whose value matches
+`Content-Security-Policy` case-insensitively, parses its `content` with `ScriptPolicy::parse`, and
+intersects it with the header through the new `ScriptPolicy::intersect` (the two policy lists
+concatenated, which is the same every-policy rule `allows_inline`/`allows_external` already apply). A
+document with no such meta, no `content`, or a policy that restricts nothing keeps exactly the header's
+behaviour; a meta policy can only tighten it.
+
+Verify: `crates/meow-shell/tests/csp.rs::a_meta_only_policy_refuses_inline_and_never_fetches_the_external_script`
+was RED first (`left: "inline;self;"`, `right: ""`) and GREEN after;
+`a_meta_unsafe_inline_cannot_reopen_a_header_script_src_none` keeps the intersection closed;
+`a_meta_policy_the_parser_cannot_use_leaves_the_page_unchanged` keeps an unusable meta fail-open.
 Date: 2026-12-13.

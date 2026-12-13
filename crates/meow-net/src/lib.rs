@@ -1117,6 +1117,20 @@ impl ScriptPolicy {
         Self { policies }
     }
 
+    /// The intersection of two policies: every script must satisfy both. Used where a response header
+    /// and a `<meta http-equiv="Content-Security-Policy">` both declare one; either side may be empty,
+    /// and an empty policy adds no restriction.
+    pub fn intersect(&self, other: &Self) -> Self {
+        Self {
+            policies: self
+                .policies
+                .iter()
+                .chain(&other.policies)
+                .cloned()
+                .collect(),
+        }
+    }
+
     /// Whether any script is restricted at all: false for an empty header and for one whose every
     /// directive uses sources this build does not recognise.
     pub fn restricts(&self) -> bool {
