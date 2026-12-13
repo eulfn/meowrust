@@ -2020,3 +2020,21 @@ Verify: `crates/meow-js/tests/budgets.rs::a_spent_node_budget_refuses_inner_html
 (the tree held 271 514 nodes after the refused parses) and GREEN after: the tree stays under `DOM_NODES`, the
 fourth assignment throws `DOM budget exceeded` without growing the tree, and the target's existing child
 survives. Date: 2026-12-14.
+
+## D207: `navigator.permissions` answers `denied` for every name
+
+Why: the Permissions API did not exist, so the common feature detection
+`navigator.permissions.query({name: 'geolocation'})` threw a TypeError and took the rest of a page's
+script with it — a page that would simply run its no-geolocation fallback never got there. This browser
+grants no permission (it has no geolocation, notifications or camera code), so the honest answer is
+`denied` for every name.
+
+How: the prelude adds `PermissionStatus` — a `name` echoing the descriptor, `state` always `"denied"`, and
+`addEventListener`/`removeEventListener` from the prelude's `ET` — plus `navigator.permissions.query`,
+which resolves one for any non-empty string `name` and rejects with a `TypeError` for a descriptor that
+has none, as the spec's `query` does. Nothing dispatches `change`, so it never fires.
+
+Verify: `crates/meow-js/tests/compat_interfaces.rs::navigator_permissions_answers_denied_and_never_calls_change`
+was RED first (`threw:TypeError`) and GREEN after: an `async` script awaits the query, reads `state` and
+`name`, adds a `change` listener that is never called, sees `TypeError` from `query({})`, and runs the rest
+of its script after the await. Date: 2026-12-14.
