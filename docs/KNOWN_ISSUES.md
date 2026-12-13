@@ -310,3 +310,9 @@
   `Lax` for a top-level GET. A move (Back/Forward) lands with no initiator, so a reload of that entry
   sends the Strict cookies even when the entry was first reached cross-site. | minor |
   hermes/audit-samesite-strict (D167) | open, one line until the jar scopes cookies to a request
+- A cross-site form POST still sends no cookie at all (D60), the plain equivalent of the Lax default
+  browsers apply, so a login flow that needs one *on that POST* — an OIDC `state` or correlation cookie
+  filed `SameSite=None`, a SAML relay state — is not served: the response's `Set-Cookie` is kept now
+  (D173), but the request carries none, where a browser would send the `SameSite=None` ones. | minor |
+  hermes/audit-form-post-cookies | open, one line until a top-level POST can carry a cross-site
+  `SameSite=None` cookie without the CSRF that D60 refused
