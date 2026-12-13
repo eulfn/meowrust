@@ -31,6 +31,16 @@ while read -r fn; do
   fi
 done < <(grep -oE '`[^`]+`' "$DOC" | tr -d '`' | grep -E '^[a-z][a-z0-9]*(_[a-z0-9]+)+$' | sort -u)
 
+# A long line may appear only once in KNOWN_ISSUES.md: a duplicated status line is what a hunk
+# applied twice leaves behind, and the prose around it repeats whole paragraphs.
+KNOWN=$ROOT/docs/KNOWN_ISSUES.md
+if [ -f "$KNOWN" ]; then
+  while read -r line; do
+    echo "docs_check: repeated line in docs/KNOWN_ISSUES.md: $line"
+    missing=1
+  done < <(awk 'length($0) > 60 && $0 ~ /[^[:space:]]/ { n[$0]++ } END { for (l in n) if (n[l] > 1) print l }' "$KNOWN")
+fi
+
 if [ "$missing" -ne 0 ]; then
   echo "docs_check: FAIL $DOC"
   exit 1
