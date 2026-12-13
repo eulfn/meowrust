@@ -106,9 +106,10 @@
   `a_stopped_history_move_leaves_the_position_where_it_was`). Still open: no drawn progress or cancel control.
   | minor | M3 A2 | fixed by D94; progress UI open
 - **Links and forms: `target=_blank` — and any form target that names a window — opens a background tab.** Blitz ignores `target`, so a press on a
-  `target=_blank` link (or Enter on it) is caught before Blitz sees it and opens the link in a background tab, the
-  Ctrl-click path; the page's click listeners on that link do not run, and a link's named target still navigates in place. A form with
-  `target="_blank"` on the form (or `formtarget` on its submit control) takes the same path (D159): the shell carries
+  `target=_blank` link (or Enter on it) sends the page's synthetic click first: its listeners run, and the
+  background tab, the Ctrl-click path, is the navigation that click queues, so a listener calling
+  `preventDefault` leaves the tab count alone. A link's named target still navigates in place. A form with
+  `target=_blank` on the form (or `formtarget` on its submit control) takes the same path (D159): the shell carries
   the target on the queued submit, and the result's history starts in the new tab while this tab keeps its document.
   A form target that is not `_self` or `_top` does the same, because this browser has no named windows to reuse;
   `_self`, `_top` and an empty target submit in place. Keyboard scrolling

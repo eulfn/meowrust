@@ -36,6 +36,25 @@ thread_local! {
     /// `NavigationOptions` has no target, so the shell reads it from the form before the event
     /// reaches Blitz and carries it on the request.
     static FORM_NEW_TAB: Cell<bool> = const { Cell::new(false) };
+    /// The `target=_blank` link whose synthetic click is being dispatched: the navigation Blitz
+    /// queues for that click opens behind the active tab (`NavRequest::new_tab`) instead of in
+    /// place. Set only for the dispatch, so a later navigation cannot inherit it.
+    static BLANK_LINK: RefCell<Option<Url>> = const { RefCell::new(None) };
+}
+
+/// Dispatch `click` with `url` marked as the `target=_blank` link it follows. The page's listeners
+/// run inside `click` (they may `preventDefault`, which skips Blitz's default action and opens no
+/// tab), and the navigation the click queues is the background-tab one.
+pub fn blank_click(url: Url, click: impl FnOnce()) {
+    BLANK_LINK.with(|slot| *slot.borrow_mut() = Some(url));
+    click();
+    BLANK_LINK.with(|slot| *slot.borrow_mut() = None);
+}
+
+/// Whether the click being dispatched is the one that follows `url` (see [`blank_click`]). Peeked,
+/// not taken: only [`blank_click`] decides when the mark ends.
+fn blank_link_is(url: &Url) -> bool {
+    BLANK_LINK.with(|slot| slot.borrow().as_ref().is_some_and(|blank| blank == url))
 }
 
 /// Snapshot the form that owns `node`, taken before the event reaches Blitz. A node outside a form
@@ -450,8 +469,9 @@ pub struct NavRequest {
     /// request whose document has since been replaced (F2): a script that queued one just before its page
     /// was swapped out must not act on the page that replaced it.
     pub source: usize,
-    /// Whether the form that asked carries `target=_blank`: the shell opens such a submit behind the
-    /// active tab, as it does a `target=_blank` link. A link or a script navigation leaves it false.
+    /// Whether this navigation opens behind the active tab: a form that carries `target=_blank`, or
+    /// the click on a `target=_blank` link that no listener prevented. A script navigation, and a
+    /// link whose click did not ask for a tab, leave it false.
     pub new_tab: bool,
 }
 
@@ -567,9 +587,13 @@ impl NavigationProvider for LinkNav {
         // entries from Blitz stand. Always take it: a link must not inherit an earlier form.
         let entries = take_form_snapshot();
         // A form is the only navigation that brings a content type (D70); a link inside a form must
-        // not inherit its target, so only a form submit uses the mark. Take it first either way: the
-        // URL-cap check below must not leave it for the next navigation.
-        let new_tab = take_form_new_tab() && options.content_type.is_some();
+        // not inherit its target, so only a form submit uses the form's mark. The blank-link mark is
+        // the click being dispatched and names that click's URL, so a listener's own script
+        // navigation cannot take it for another. Take the form mark first either way: the URL-cap
+        // check below must not leave it for the next navigation.
+        let form_new_tab = take_form_new_tab() && options.content_type.is_some();
+        let new_tab =
+            form_new_tab || (options.content_type.is_none() && blank_link_is(&options.url));
         // F4: over the cap the request is dropped here, before it is queued or the loop is woken — after the
         // two marks are taken, so neither leaks into the next navigation.
         if options.url.as_str().len() > MAX_URL_BYTES {
@@ -875,7 +899,9 @@ pub enum Activation {
 pub fn activate(doc: &mut BaseDocument, space: bool) -> Activation {
     match plan_activation(doc, space) {
         Planned::Link(url, _) => Activation::Link(url),
-        Planned::NewTab(url) => Activation::NewTab(url),
+        // A plain document has no page listeners to run, so the caller opens the tab itself; a
+        // `PageDoc` sends the click instead and the tab comes from the navigation it queues.
+        Planned::NewTab(url, _) => Activation::NewTab(url),
         Planned::Click(id, event) => {
             snapshot_form(doc, id, Some((event.coords.page_x, event.coords.page_y)));
             doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
@@ -893,9 +919,10 @@ pub fn activate(doc: &mut BaseDocument, space: bool) -> Activation {
 pub enum Planned {
     /// A focused link, with the click that follows it.
     Link(Url, BlitzPointerEvent),
-    /// A focused `target=_blank` link: open it in a background tab, the Ctrl-click way. The page sees
-    /// neither the press nor the click, so its listeners on the link do not run.
-    NewTab(Url),
+    /// A focused `target=_blank` link, with the click that follows it: the page's listeners run on
+    /// that click, and only a click none of them prevented opens the link in a background tab, the
+    /// Ctrl-click way.
+    NewTab(Url, BlitzPointerEvent),
     /// A focused button, and the click that presses it.
     Click(NodeId, BlitzPointerEvent),
     Nothing,
@@ -911,7 +938,10 @@ pub fn plan_activation(doc: &BaseDocument, space: bool) -> Planned {
             .map(|node| node.synthetic_click_event_data(Default::default()))
     };
     if !space && let Some(url) = new_tab_link_at(doc, id) {
-        return Planned::NewTab(url);
+        return match click() {
+            Some(event) => Planned::NewTab(url, event),
+            None => Planned::Nothing,
+        };
     }
     if !space && let Some(url) = link_at(doc, id) {
         return match click() {
