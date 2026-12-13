@@ -101,6 +101,36 @@ fn an_iframe_cannot_bypass_the_depth_cap() {
     );
 }
 
+/// An iframe cap is one budget for the whole page, not one per sub-document: two frames just under the
+/// node cap together must not build twice it. The second frame is refused (empty), while the first
+/// keeps its tree.
+#[test]
+fn iframe_node_budgets_are_shared_by_the_whole_page() {
+    use meow_shell::depth::{MAX_NODES, measure};
+    let body = "<br>".repeat(MAX_NODES / 2 + 1000);
+    let html = format!(
+        "<!doctype html><body><iframe srcdoc='{body}'></iframe>\
+         <iframe srcdoc='{body}'></iframe>"
+    );
+    let doc = meow_shell::build_document(&html, "http://127.0.0.1/frames", None);
+    let total: usize = doc
+        .sub_document_node_ids()
+        .iter()
+        .map(|id| {
+            let sub = doc
+                .get_node(*id)
+                .expect("the iframe node")
+                .subdoc()
+                .expect("the iframe sub-document");
+            measure(&sub.inner()).nodes
+        })
+        .sum();
+    assert!(
+        total <= MAX_NODES,
+        "two iframes built {total} nodes between them, past the {MAX_NODES} page budget"
+    );
+}
+
 #[test]
 fn a_page_under_the_text_cap_still_lays_its_text_out() {
     let text = "y".repeat(256 << 10);

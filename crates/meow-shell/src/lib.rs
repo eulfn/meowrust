@@ -59,12 +59,63 @@ fn inert_text_ua_sheet() -> UserAgentStylesheet {
     SHEET.clone()
 }
 
+/// One iframe budget for the whole page: every sub-document reserves its nodes and adds its rendered
+/// text here, so nested frames cannot each spend the full per-document cap. The main document keeps
+/// its own caps; a frame that would pass the page budget stays empty instead.
+#[derive(Default)]
+struct PageBudget {
+    nodes: AtomicUsize,
+    text: AtomicUsize,
+}
+
+impl PageBudget {
+    /// Reserve `amount` nodes, or fail when the page would pass [`depth::MAX_NODES`].
+    fn reserve_nodes(&self, amount: usize) -> bool {
+        let previous = self.nodes.fetch_add(amount, Ordering::SeqCst);
+        if previous.saturating_add(amount) > depth::MAX_NODES {
+            self.nodes.fetch_sub(amount, Ordering::SeqCst);
+            false
+        } else {
+            true
+        }
+    }
+
+    fn release_nodes(&self, amount: usize) {
+        self.nodes.fetch_sub(amount, Ordering::SeqCst);
+    }
+
+    /// Add `amount` rendered text bytes, or fail when the page would pass [`depth::MAX_TEXT_BYTES`].
+    fn take_text(&self, amount: usize) -> bool {
+        let previous = self.text.fetch_add(amount, Ordering::SeqCst);
+        if previous.saturating_add(amount) > depth::MAX_TEXT_BYTES {
+            self.text.fetch_sub(amount, Ordering::SeqCst);
+            false
+        } else {
+            true
+        }
+    }
+}
+
+/// Give the page budget back the difference between the main document's scan reservation and the tree it
+/// actually built. Frames were parsed while the reservation stood, so this can only free room, never take
+/// it from them.
+fn adjust_main_budget(budget: &PageBudget, reserved: usize, doc: &blitz_dom::BaseDocument) {
+    let actual = depth::measure(doc).nodes;
+    if actual < reserved {
+        budget.release_nodes(reserved - actual);
+    } else if actual > reserved {
+        let _ = budget.reserve_nodes(actual - reserved);
+    }
+}
+
 /// The HTML provider blitz uses for sub-documents: an `<iframe srcdoc>` or fetched frame is parsed
 /// through it, not through [`build_page`], so the page limits must be applied here too. It adds the
-/// inert-text sheet the iframe config lacks and refuses markup past the depth or node cap before it is
-/// parsed; a sub-document past the text cap after parsing is replaced by an empty one, before styling.
-#[derive(Default, Clone, Copy)]
-struct GuardedHtmlProvider;
+/// inert-text sheet the iframe config lacks, refuses markup past the depth or node cap before it is
+/// parsed, and shares one [`PageBudget`] through every frame depth.
+#[derive(Clone)]
+struct GuardedHtmlProvider {
+    budget: Arc<PageBudget>,
+}
 
 impl blitz_dom::HtmlParserProvider for GuardedHtmlProvider {
     fn parse_inner_html<'m, 'doc>(
@@ -86,23 +137,44 @@ impl blitz_dom::HtmlParserProvider for GuardedHtmlProvider {
         if scanned.depth > depth::MAX_DEPTH || scanned.nodes > depth::MAX_NODES {
             return Box::new(HtmlDocument::from_html("", config));
         }
+        // Reserve before parsing: nested frames are parsed inside this call, and they must see the
+        // nodes this subtree is about to spend. The scan is an upper bound, so a page that passes the
+        // reservation cannot pass MAX_NODES once the tree is measured.
+        let reserved = scanned.nodes.saturating_add(depth::IMPLIED);
+        if !self.budget.reserve_nodes(reserved) {
+            return Box::new(HtmlDocument::from_html("", config));
+        }
         let doc = HtmlDocument::from_html(html, config);
-        if depth::over_limit(&depth::measure(&doc)).is_some() {
+        let built = depth::measure(&doc);
+        if depth::over_limit(&built).is_some() || !self.budget.take_text(built.text) {
+            self.budget.release_nodes(reserved);
             return Box::new(HtmlDocument::from_html("", DocumentConfig::default()));
+        }
+        // The scan over-counts; give back what the real tree did not use.
+        if built.nodes < reserved {
+            self.budget.release_nodes(reserved - built.nodes);
+        } else if built.nodes > reserved {
+            // Cannot happen (the scan is an upper bound), but never let the budget under-count.
+            self.budget.reserve_nodes(built.nodes - reserved);
         }
         Box::new(doc)
     }
 }
 
 /// The one document config every page of a window is built with: the same providers, base and shell.
-fn page_config(base: Option<&str>, shell: Option<Arc<dyn ShellProvider>>) -> DocumentConfig {
+/// `budget` is this page's iframe budget; the main document reserves into it before parsing too.
+fn page_config(
+    base: Option<&str>,
+    shell: Option<Arc<dyn ShellProvider>>,
+    budget: Arc<PageBudget>,
+) -> DocumentConfig {
     DocumentConfig {
         // file:// sub-resources are served only when the document itself is a local file.
         net_provider: Some(Arc::new(MeowNetProvider::new_for(base.unwrap_or_default()))),
         base_url: base.map(str::to_owned),
         shell_provider: shell,
-        // Without it `innerHTML = ...` parses nothing; sub-documents get the page limits too.
-        html_parser_provider: Some(Arc::new(GuardedHtmlProvider)),
+        // Without it `innerHTML = ...` parses nothing; sub-documents share this page's iframe budget.
+        html_parser_provider: Some(Arc::new(GuardedHtmlProvider { budget })),
         // The default sheet plus the one that makes the text cap's exemption true (efc3ebc review 1).
         ua_stylesheets: vec![UserAgentStylesheet::default_sheet(), inert_text_ua_sheet()],
         ..DocumentConfig::default()
@@ -128,15 +200,18 @@ pub fn build_page_with_policy(
     policy: Option<&meow_net::ScriptPolicy>,
 ) -> page::PageDoc {
     let base = base_url(target);
+    // One budget for the page: the main tree reserves into it before parsing, and every frame shares the
+    // rest through the provider the document config hands to Blitz.
+    let budget = Arc::new(PageBudget::default());
     // The document config is built twice on the refusal path (the page, then the refusal page), so it is
     // made in one place: the same providers, the same base, the same shell.
-    let config = || page_config(base.as_deref(), shell.clone());
+    let config = || page_config(base.as_deref(), shell.clone(), budget.clone());
     // P2-12: the page keeps a way to make the same config again, for the refusal page a timer or an event
     // may later swap in; without it that page had no base, provider or shell.
     let keeps_config = |page: page::PageDoc| {
-        let (base, shell) = (base.clone(), shell.clone());
+        let (base, shell, budget) = (base.clone(), shell.clone(), budget.clone());
         page.with_config(Box::new(move || {
-            page_config(base.as_deref(), shell.clone())
+            page_config(base.as_deref(), shell.clone(), budget.clone())
         }))
     };
 
@@ -144,6 +219,10 @@ pub fn build_page_with_policy(
     // the element count it bounds is what stops an O(N²) reconstruction from allocating the machine to
     // death (T2). It is not the guard any more: what it says is checked against the tree afterwards.
     let scanned = depth::scan(html);
+    // The scan is an upper bound, so holding its count while the main tree parses leaves every frame the
+    // rest of the page budget. The real tree gives the unused part back below.
+    let main_reserved = scanned.nodes.saturating_add(depth::IMPLIED);
+    let main_budgeted = budget.reserve_nodes(main_reserved);
     let refused = (scanned.depth > depth::MAX_DEPTH).then(|| depth::refusal(scanned.depth));
     let refused = refused.or_else(|| {
         (scanned.nodes > depth::MAX_NODES).then(|| depth::refusal_nodes(scanned.nodes))
@@ -169,10 +248,14 @@ pub fn build_page_with_policy(
     // F1: scripts build DOM through natives that do not check depth, so the tree is measured again now they
     // have run, before the first style pass. A page past a limit is replaced and its engine dropped.
     if let Some(page) = depth::over_limit(&depth::measure(&doc)) {
-        return keeps_config(page::PageDoc::new(
-            HtmlDocument::from_html(&page, config()),
-            None,
-        ));
+        let refusal = HtmlDocument::from_html(&page, config());
+        if main_budgeted {
+            adjust_main_budget(&budget, main_reserved, &refusal);
+        }
+        return keeps_config(page::PageDoc::new(refusal, None));
+    }
+    if main_budgeted {
+        adjust_main_budget(&budget, main_reserved, &doc);
     }
     keeps_config(page::PageDoc::new(doc, js))
 }
