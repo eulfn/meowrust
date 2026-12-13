@@ -1479,6 +1479,27 @@ fn default_path(url: &str) -> String {
     }
 }
 
+/// Every path a cookie sent to `url` can have been filed under without a `Path` attribute: the
+/// request's own path and each directory above it (`/a/b/c`, `/a/b`, `/a`, `/`). RFC 6265 5.1.4 gives
+/// a cookie the *setting* URL's default path, so a request to `/a/b/c` can carry one filed at `/a`,
+/// which the request's own default path (`/a/b`) does not name (Samesite c).
+fn path_candidates(url: &str) -> Vec<String> {
+    let path = ureq::http::Uri::try_from(url)
+        .map(|uri| uri.path().to_owned())
+        .unwrap_or_default();
+    let mut paths = Vec::new();
+    let mut rest = path.as_str();
+    loop {
+        paths.push(rest.to_owned());
+        match rest.rfind('/') {
+            Some(slash) if slash > 0 => rest = &rest[..slash],
+            _ => break,
+        }
+    }
+    paths.push("/".to_owned());
+    paths
+}
+
 /// `host` and each parent domain above it (`x.example.com`, `example.com`, `com`); an IP address is its
 /// own only domain. Every jar entry a `Set-Cookie` from `host` can replace by its `Domain` attribute is
 /// filed under one of these — the domain key the jar uses is always `host` or a suffix of it.
@@ -1534,9 +1555,10 @@ fn hop_cookie_snapshot(agent: &ureq::Agent, url: &str) -> Vec<((String, String, 
         };
         stored.push((raw, name, path));
     }
-    // A cookie with no `Path` attribute is filed under the request URL's default path, which its string
-    // no longer names; try the paths the rest of the jar and this request use.
-    let mut paths: Vec<String> = vec!["/".to_owned(), default_path(url)];
+    // A cookie with no `Path` attribute is filed under its setting URL's default path, which its string
+    // no longer names: try the request's own path and each directory above it — every default path a
+    // cookie this request can carry was filed under — and the paths the rest of the jar explicitly names.
+    let mut paths: Vec<String> = path_candidates(url);
     for (_, _, own) in &stored {
         if let Some(path) = own {
             paths.push(path.clone());

@@ -297,9 +297,8 @@
   CSP here is not a security boundary yet. | minor | hermes/followups-6079b2b (S13 review 3), hermes/audit-csp-parse (D159) | open, one line
   each until a task closes them
 - The cookie-overwrite fix (D159) restores the cookie a `Domain=` header replaced only when it can name
-  that cookie's key: a host-only cookie filed under a request URL's default path that no other cookie
-  names is not in the snapshot. A `Domain=` cookie that replaces a host-only one of the same name over the
-  site's own host also leaves the host-only one in place, because `cookie_store` cannot hold both. ureq's
+  that cookie's key: a host-only cookie and a `Domain=` cookie of the same name over the site's own host
+  cannot both be held by `cookie_store`, so the host-only one cannot always be put back. ureq's
   own store drops `HttpOnly` and `SameSite` when it files a response cookie; `Secure` and `SameSite` are
   re-filed (D159, D167) so the Secure rule and the cross-site Strict withholding have the flag to read, and
   `HttpOnly` is not, since nothing reads it. | minor | hermes/audit-cookie-overwrite (D159) | open, one line
@@ -309,13 +308,13 @@
   issued keeps being accepted until the root list moves (D166). Local CAs are refused for the same reason —
   the certificate interstitial (D81) is the only way past a failure. | minor | audit-root-store | open,
   recorded in D166; `rustls-platform-verifier` and any revocation check are separate decisions
-- The cross-site `SameSite=Strict` withholding (D167) can only name a cookie the pre-request snapshot
-  sees, so a Strict host-only cookie filed under a directory no other cookie names is not withheld (the
-  D159 limit). The jar lock cannot be held across `call()`, so the hop removes the Strict cookies, sends,
-  and puts them back; a same-site request that overlaps that window on another thread could miss the Strict
-  cookie. `SameSite=Lax` and `SameSite=None` are sent on every top-level navigation, as a browser sends
-  `Lax` for a top-level GET. A move (Back/Forward) lands with no initiator, so a reload of that entry
-  sends the Strict cookies even when the entry was first reached cross-site. | minor |
+- The cross-site `SameSite=Strict` withholding (D167) names every cookie the jar would send (D184
+  probes each directory of the request path). The jar lock cannot be held across `call()`, so the hop
+  removes the Strict cookies, sends, and puts them back; a same-site request that overlaps that window
+  on another thread could miss the Strict cookie. `SameSite=Lax` and `SameSite=None` are sent on every
+  top-level navigation, as a browser sends `Lax` for a top-level GET. A move (Back/Forward) lands with
+  no initiator, so a reload of that entry sends the Strict cookies even when the entry was first
+  reached cross-site. | minor |
   hermes/audit-samesite-strict (D167) | open, one line until the jar scopes cookies to a request
 - A download over 32 MiB cannot be saved, and a download of any size is held in memory whole: `download.rs`
   takes its bytes from `meow_net::load_document`, whose body cap is `MAX_BODY_BYTES` (32 MiB, counted after gzip
