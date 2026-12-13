@@ -227,21 +227,22 @@ pub(crate) fn ensure_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Write `body` over `path`, 0600 on the file when this call creates it (unix). A file that is already
-/// there keeps its mode — a replace gets the new one because it writes a fresh temp and renames it — and
-/// a failed mode is not a failed write.
+/// Write `body` over `path` and make the opened file 0600 (unix). The mode is set on the file itself, so
+/// a temp left 0644 by an older build or a crash does not keep it through the truncate and the rename. A
+/// failed mode is not a failed write.
 pub(crate) fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::io::Write as _;
-        use std::os::unix::fs::OpenOptionsExt as _;
-        std::fs::OpenOptions::new()
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .mode(FILE_MODE)
-            .open(path)?
-            .write_all(body)
+            .open(path)?;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(FILE_MODE));
+        file.write_all(body)
     }
     #[cfg(not(unix))]
     {
@@ -895,6 +896,27 @@ mod tests {
         assert_eq!(mode(&other), 0o644, "a storage file that is not a store");
         assert_eq!(failed, 0, "a healthy profile reported failures");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// An old build or a crash can leave the temp file 0644; truncating it does not change its mode,
+    /// and the rename would hand that mode to the session/history file (2b1e974 review 5 fixed this in
+    /// meow-js; the shell copy kept it).
+    #[cfg(unix)]
+    #[test]
+    fn write_private_makes_an_old_temp_file_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("meow-store-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("x.tmp");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        write_private(&path, b"new").unwrap();
+
+        assert_eq!(mode(&path), 0o600, "the old temp file stayed 0644");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The stores keep derivatives beside themselves that hold the same page data: the kept copies of a
