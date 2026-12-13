@@ -219,3 +219,48 @@ fn an_author_rule_cannot_lay_out_text_the_cap_skips() {
         );
     }
 }
+
+/// 033ffbc review 5: an `<iframe srcdoc>` is a second document blitz parses itself, and the page limits
+/// never looked at it. The sub-document must be held to the same depth bound as the page; otherwise the
+/// iframe reaches styling and layout with the recursion the limits exist to stop.
+#[test]
+fn an_iframe_srcdoc_cannot_skip_the_page_limits() {
+    let deep = format!(
+        "{}DEEP{}",
+        "<div>".repeat(meow_shell::depth::MAX_DEPTH + 1),
+        "</div>".repeat(meow_shell::depth::MAX_DEPTH + 1)
+    );
+    let escaped = deep
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let html =
+        format!("<!doctype html><title>frames</title><iframe srcdoc=\"{escaped}\"></iframe>");
+    let (tx, rx) = channel();
+    thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(move || {
+            let doc = meow_shell::build_document(&html, "http://127.0.0.1/frames", None);
+            let depth = doc
+                .query_selector("iframe")
+                .ok()
+                .flatten()
+                .and_then(|id| doc.get_node(id))
+                .and_then(|node| node.element_data())
+                .and_then(|element| element.sub_doc_data())
+                .map(|sub| {
+                    let inner = sub.inner();
+                    meow_shell::depth::measure(&inner).depth
+                })
+                .unwrap_or(0);
+            let _ = tx.send(depth);
+        })
+        .expect("spawn the build thread");
+    let depth = rx
+        .recv_timeout(Duration::from_secs(300))
+        .expect("the build finished: a stack overflow would have aborted the process instead");
+    assert!(
+        depth <= meow_shell::depth::MAX_DEPTH,
+        "the iframe sub-document was built at depth {depth}, past MAX_DEPTH"
+    );
+}

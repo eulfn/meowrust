@@ -5,6 +5,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request, Url};
 use meow_net::MeowNetProvider;
@@ -462,5 +463,131 @@ fn a_cross_site_form_post_keeps_the_cookie_its_response_sets() {
         sent(&seen, "/app", "sid_sso=1"),
         "the app's next page had no session cookie: {:?}",
         cookies_sent(&seen, "/app")
+    );
+}
+
+/// RFC 6265bis 5.2 judges the navigation as a whole: a link on A through a cross-site redirector and
+/// back to A must not carry A's `SameSite=Strict` cookie on the way back, even though that last hop is
+/// same-site with the initiator.
+#[test]
+fn a_chain_that_went_cross_site_keeps_withholding_strict_cookies_on_the_way_back() {
+    let (base, seen) = serve_on("127.0.0.14", |path| match path {
+        "/set" => ok(&set_cookie("ss_chain", "1", "; SameSite=Strict; Path=/")),
+        _ => ok(""),
+    });
+    let back = format!("{base}/back");
+    let (evil, _) = serve_on("127.0.0.15", move |_| {
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: {back}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+    });
+    meow_net::load_document(&format!("{base}/set")).unwrap();
+    let initiator = format!("{base}/page");
+    meow_net::load_document_from(Some(&initiator), &format!("{evil}/go")).unwrap();
+    let sent = cookies_sent(&seen, "/back");
+    assert!(
+        !sent.iter().any(|cookie| cookie == "ss_chain=1"),
+        "a chain that went cross-site sent the Strict cookie on the way back: {sent:?}"
+    );
+    meow_net::load_document(&format!("{base}/after")).unwrap();
+    let sent = cookies_sent(&seen, "/after");
+    assert!(
+        sent.iter().any(|cookie| cookie == "ss_chain=1"),
+        "the withheld Strict cookie was not put back: {sent:?}"
+    );
+}
+
+/// A Strict cookie filed without a `Path` attribute under a parent directory of the request is still
+/// withheld: the snapshot must see every ancestor of the hop's path, not only its own directory.
+#[test]
+fn a_strict_cookie_under_a_parent_path_is_still_withheld() {
+    let (base, seen) = serve_on("127.0.0.16", |path| match path {
+        "/deep/x" => ok(&set_cookie("ss_deep", "1", "; SameSite=Strict")),
+        _ => ok(""),
+    });
+    meow_net::load_document(&format!("{base}/deep/x")).unwrap();
+    meow_net::load_document_from(
+        Some("http://attacker.example/page"),
+        &format!("{base}/deep/dir/page"),
+    )
+    .unwrap();
+    let sent = cookies_sent(&seen, "/deep/dir/page");
+    assert!(
+        !sent.iter().any(|cookie| cookie == "ss_deep=1"),
+        "the Strict cookie filed under /deep went out on a cross-site navigation: {sent:?}"
+    );
+}
+
+/// A hop that withheld a Strict cookie must not put its old value back over one another request
+/// rotated while the hop was in flight.
+#[test]
+fn a_slow_hop_does_not_put_a_withheld_cookie_back_over_a_newer_one() {
+    use std::sync::mpsc::channel;
+
+    let listener = TcpListener::bind("127.0.0.17:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen: Seen = Arc::default();
+    let log = seen.clone();
+    let (arrived_tx, arrived_rx) = channel::<()>();
+    let (release_tx, release_rx) = channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let log = log.clone();
+            let arrived = arrived_tx.clone();
+            let release = release_rx.clone();
+            thread::spawn(move || {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => raw.extend_from_slice(&buf[..read]),
+                    }
+                }
+                let head = String::from_utf8_lossy(&raw).into_owned();
+                let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                let response = match path.as_str() {
+                    "/set" => ok(&set_cookie("ss_rot", "1", "; SameSite=Strict; Path=/")),
+                    "/slow" => {
+                        let _ = arrived.send(());
+                        let _ = release.lock().unwrap().recv();
+                        ok("")
+                    }
+                    "/rotate" => ok(&set_cookie("ss_rot", "2", "; SameSite=Strict; Path=/")),
+                    _ => ok(""),
+                };
+                log.lock().unwrap().push(head);
+                stream.write_all(response.as_bytes()).ok();
+            });
+        }
+    });
+    meow_net::load_document(&format!("{base}/set")).unwrap();
+    let hop = {
+        let base = base.clone();
+        thread::spawn(move || {
+            meow_net::load_document_from(
+                Some("http://attacker.example/page"),
+                &format!("{base}/slow"),
+            )
+            .unwrap()
+        })
+    };
+    arrived_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the cross-site hop started");
+    meow_net::load_document(&format!("{base}/rotate")).unwrap();
+    let _ = release_tx.send(());
+    hop.join().unwrap();
+    meow_net::load_document(&format!("{base}/check")).unwrap();
+    let sent = cookies_sent(&seen, "/check");
+    assert!(
+        sent.iter().any(|cookie| cookie == "ss_rot=2"),
+        "the hop's restore overwrote the rotated cookie: {sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|cookie| cookie == "ss_rot=1"),
+        "the hop put its old cookie back: {sent:?}"
     );
 }
