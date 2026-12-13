@@ -986,6 +986,9 @@ pub struct Js {
     /// Whether this engine's inline `on…=` handlers may run (b1f914c review 1). The prelude's native
     /// reads this cell, not a thread-local, so two live pages keep their own policies.
     inline_handlers: Rc<Cell<bool>>,
+    /// The `el.click()`s the page's scripts asked for, waiting for the shell to play them: the engine
+    /// holds the document while a script runs, so the dispatch cannot happen inside the call.
+    clicks: Rc<RefCell<Vec<NodeId>>>,
 }
 
 impl Drop for Js {
@@ -1155,6 +1158,7 @@ impl Js {
         let handles = Handles::default();
         let active = Active::set(&handles);
         let storage: Rc<RefCell<Storage>> = Rc::default();
+        let clicks: Rc<RefCell<Vec<NodeId>>> = Rc::default();
         let (tree_changes, added, inline_handlers) = ctx
             .with(|ctx| {
                 install(
@@ -1167,6 +1171,7 @@ impl Js {
                     page_deadline.clone(),
                     persistent,
                     storage.clone(),
+                    clicks.clone(),
                 )
             })
             .map_err(|e| e.to_string())?;
@@ -1191,7 +1196,15 @@ impl Js {
             storage,
             policy: meow_net::ScriptPolicy::default(),
             inline_handlers,
+            clicks,
         })
+    }
+
+    /// The `el.click()`s the page's scripts asked for since the last call, oldest first. The shell
+    /// plays each one through the same pointer-event path a user's click takes; the dispatch cannot
+    /// run here, because the engine holds the document while a script is executing.
+    pub fn take_clicks(&self) -> Vec<NodeId> {
+        std::mem::take(&mut *self.clicks.borrow_mut())
     }
 
     /// Give the engine the document's `Content-Security-Policy` (S13). Called once, right after the
@@ -2056,6 +2069,7 @@ fn install<'js>(
     page_deadline: Rc<Cell<Instant>>,
     persistent: bool,
     storage: Rc<RefCell<Storage>>,
+    clicks: Rc<RefCell<Vec<NodeId>>>,
 ) -> rquickjs::Result<Installed> {
     let n = Object::new(ctx.clone())?;
     let budget: Rc<RefCell<DomBudget>> = Rc::default();
@@ -2621,6 +2635,14 @@ fn install<'js>(
     });
     native!("missing", |_c, _d, what: String| {
         to_stderr(&format!("meow-js: missing {what}"));
+        Ok::<_, Error>(())
+    });
+    // `HTMLElement.prototype.click`: the shell plays the click through the pointer-event path a
+    // user's click takes, once this script has returned — the engine holds the document while it
+    // runs, so the dispatch cannot happen inside the call.
+    let queued = clicks.clone();
+    native!("click", |_c, _d, id: f64| {
+        queued.borrow_mut().push(unfid(id));
         Ok::<_, Error>(())
     });
     native!("navigate", |c, d, href: String| {
@@ -3333,6 +3355,13 @@ thread_local! {
 /// after that — or when the last navigation on this thread was not a script's.
 pub fn take_script_navigation() -> bool {
     SCRIPT_NAVIGATION.with(Cell::take)
+}
+
+/// Marks the next navigation on this thread as the page's own (S11). The shell calls it before it
+/// plays a script's `el.click()`: a navigation that click causes was started by the script, so it
+/// may not save a download.
+pub fn mark_script_navigation() {
+    SCRIPT_NAVIGATION.with(|flag| flag.set(true));
 }
 
 /// Run every classic `<script>` of `doc` in document order against a fresh engine, then fire

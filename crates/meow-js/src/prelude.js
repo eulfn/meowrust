@@ -398,6 +398,16 @@
     set defaultChecked(v) { if (v) n.setAttr(this._id, "checked", ""); else n.delAttr(this._id, "checked"); }
     get disabled() { return n.getAttr(this._id, "disabled") != null; }
     set disabled(v) { if (v) n.setAttr(this._id, "disabled", ""); else n.delAttr(this._id, "disabled"); }
+    // A page that activates its own control from script. The engine holds the document while this
+    // script runs, so the click is the shell's to play: it sends the pointer pair a user's click
+    // sends, so listeners run (target, bubbling, cancelable), `preventDefault` stops the activation,
+    // and a link or submit travels the navigation queue. A disabled control is not activated and
+    // fires nothing; a file input needs the user's own gesture for its dialog.
+    click() {
+      if (this.disabled) return;
+      if (n.tag(this._id) === "input" && String(n.getAttr(this._id, "type") || "").toLowerCase() === "file") return;
+      n.click(this._id);
+    }
     get options() { return n.tag(this._id) === "select" ? this.querySelectorAll("option") : undefined; }
     get selectedOptions() { return n.tag(this._id) === "select" ? this._chosen() : undefined; }
     get selectedIndex() {
