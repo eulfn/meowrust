@@ -2020,3 +2020,22 @@ Verify: `crates/meow-js/tests/budgets.rs::a_spent_node_budget_refuses_inner_html
 (the tree held 271 514 nodes after the refused parses) and GREEN after: the tree stays under `DOM_NODES`, the
 fourth assignment throws `DOM budget exceeded` without growing the tree, and the target's existing child
 survives. Date: 2026-12-14.
+## D207: a carried `SameSite=None` cookie is filed under its own key, not the destination's
+
+Why: `carry_same_site_none` parsed each snapshot cookie against the destination's URL.
+`hop_cookie_snapshot` probes every parent domain of the destination, and a host-only cookie's raw text
+names no `Domain=` (cookie_store keeps it as it was set), so a host-only cookie of `example.com`
+became host-only for `a.example.com` in the hop's jar — sent to the subdomain — and `file_hop_cookies`
+then filed that widened copy in the shared jar, where it stayed. Any subdomain was enough to take a
+parent domain's `SameSite=None` session cookie (review of ae55e9c).
+
+How: the carry files each cookie with `restore_uri(&key.1, &key.2)`, as the restore paths already do,
+so the hop only ever holds the domain the cookie had, and it returns the strings it carried.
+`file_hop_cookies` skips a hop cookie whose string is still one of those — it is already in the
+destination jar where it belongs, and refiling it under the navigation's URL would widen it; a cookie
+the response replaced has a different string and is still filed.
+
+Verify: `crates/meow-net/src/lib.rs::a_carried_cookie_keeps_its_own_domain_and_is_not_filed_at_the_destination`
+was RED first (the shared jar took a host-only `a.example.com` copy) and GREEN after, with the
+parent-domain cookie still in the jar; `tests/cookies.rs::a_cross_site_form_post_carries_only_the_same_site_none_cookies`
+stays green. Date: 2026-12-14.
