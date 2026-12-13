@@ -378,7 +378,7 @@ pub enum LoadError {
     },
     /// The server's certificate could not be verified (D81): `host` is the name that was checked,
     /// `reason` is TLS's own account of it, and `fingerprint` is the certificate it was refused for —
-    /// the one the page is about, which an acceptance binds to (D169). The one failure the user may
+    /// the one the page is about, which an acceptance binds to (D170). The one failure the user may
     /// overrule; `overridable` is false for a host with a live HSTS entry: RFC 6797 12.1 gives the
     /// user no recourse there, so its page carries no "Continue anyway".
     Certificate {

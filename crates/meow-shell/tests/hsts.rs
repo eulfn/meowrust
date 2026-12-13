@@ -122,7 +122,7 @@ fn a_max_age_zero_from_an_accepted_certificate_leaves_the_entry_in_place() {
     meow_net::hsts_seed("127.0.0.7", 3600);
     assert!(meow_net::hsts_known("127.0.0.7"));
     // The user clicks through this server's self-signed certificate (D81); the acceptance is for the
-    // certificate that failure showed (D169), so the failure has to be seen first.
+    // certificate that failure showed (D170), so the failure has to be seen first.
     let refused =
         meow_net::load_document(&format!("{base}/probe")).expect_err("a self-signed cert");
     let fingerprint = meow_net::certificate_failure(&refused)

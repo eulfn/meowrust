@@ -322,7 +322,7 @@ pub struct CertPage {
     /// False for a host with a live HSTS entry: RFC 6797 12.1 leaves no way to override, so
     /// "Continue anyway" is neither shown nor acted on.
     pub overridable: bool,
-    /// The SHA-256 of the end-entity certificate this page is about (D169): what "Continue anyway"
+    /// The SHA-256 of the end-entity certificate this page is about (D170): what "Continue anyway"
     /// accepts, so a certificate the server presents later is not covered by this page's click. `None`
     /// only when the failure did not name one, and then there is nothing to accept.
     pub fingerprint: Option<[u8; 32]>,
@@ -612,7 +612,7 @@ impl Navigator {
     }
 
     /// "Continue anyway" on a certificate page (D81): accept the certificate that page showed — its
-    /// fingerprint, not whatever the server presents next (D169) — for the rest of the run, and load
+    /// fingerprint, not whatever the server presents next (D170) — for the rest of the run, and load
     /// the address again as an ordinary navigation — the user's own, clicked on that page, so it may
     /// download like any other (D74). The certificate page itself is not a history entry (`failed`),
     /// so this is what puts the site in history — once, now that it loads.
