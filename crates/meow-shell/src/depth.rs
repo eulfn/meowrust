@@ -606,13 +606,26 @@ pub fn measure(doc: &BaseDocument) -> Built {
     built
 }
 
-/// The index just past the `-->` that ends the comment starting at `at` (the end of the input when it
-/// never closes, which is what the tokenizer does with it too).
+/// The index just past the token that ends the comment starting at `at` (the end of the input when it
+/// never closes, which is what the tokenizer does with it too). `-->` is the ordinary ending; `<!-->`
+/// and `<!--->` close an empty comment at once (abrupt-closing-of-empty-comment and the comment start
+/// dash state), and `--!>` closes one from the comment end bang state.
 fn skip_comment(bytes: &[u8], at: usize) -> usize {
+    // Handling only `-->` let `<!-->` hide the whole rest of a page from the scan, and with it the
+    // node bound that refuses an active-formatting reconstruction before the parser (T2).
+    if bytes.get(at + 4) == Some(&b'>') {
+        return at + 5;
+    }
+    if bytes.get(at + 4) == Some(&b'-') && bytes.get(at + 5) == Some(&b'>') {
+        return at + 6;
+    }
     let mut probe = at + 4;
     while probe + 3 <= bytes.len() {
         if &bytes[probe..probe + 3] == b"-->" {
             return probe + 3;
+        }
+        if probe + 4 <= bytes.len() && &bytes[probe..probe + 4] == b"--!>" {
+            return probe + 4;
         }
         probe += 1;
     }
@@ -815,6 +828,27 @@ mod tests {
             "a closed raw-text element does not nest the next one"
         );
         assert_eq!(nesting_depth("<plaintext><div><div>"), 1);
+    }
+
+    /// A comment also closes abruptly — `<!-->` and `<!--->` (the tokenizer's empty-comment states)
+    /// and `--!>` (comment end bang) — so a page that opens one and never writes `-->` must not hide
+    /// the rest of the document from the scan. The node bound is what refuses an active-formatting
+    /// reconstruction before the parser spends the memory (T2), so the hidden tail here is the 4,000
+    /// distinct `<b>` that reopen each other.
+    #[test]
+    fn a_comment_that_closes_abruptly_does_not_hide_the_page() {
+        assert_eq!(nesting_depth("<!--><div><div><div>"), 3);
+        assert_eq!(nesting_depth("<!---><div><div><div>"), 3);
+        assert_eq!(nesting_depth("<!-- a --!><div><div><div>"), 3);
+        let mut hostile = String::from("<!-->");
+        hostile.extend((0..4000).map(|i| format!("<b id={i}>")));
+        hostile.push_str(&"<div>x</div>".repeat(4000));
+        let scanned = scan(&hostile);
+        assert!(
+            scanned.nodes > MAX_NODES,
+            "the scan counted {} nodes for the hidden tail",
+            scanned.nodes
+        );
     }
 
     #[test]
