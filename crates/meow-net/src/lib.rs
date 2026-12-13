@@ -1699,27 +1699,35 @@ fn restore_uri(domain: &str, path: &str) -> Option<ureq::http::Uri> {
 /// setting is the hop's to carry. Nothing else moves: a `Lax` or `Strict` cookie stays behind (the
 /// hop is cross-site), no other site's cookie comes along, and the copy lives in the hop's jar,
 /// which dies with the hop, so D60 keeps its rule for every request but the POST.
+///
+/// Each cookie is filed again under its own key's domain and path ([`restore_uri`]), never the
+/// destination's: the snapshot probes a parent domain's cookies too, and a host-only one carries no
+/// `Domain=` in its text, so parsing it against the destination's URL made it host-only for the
+/// *destination* — sent to a subdomain with no claim to it, and filed there for good by
+/// [`file_hop_cookies`] (review of ae55e9c). The strings that landed are returned, so the copy back
+/// into the jar that outlives the hop can skip them.
 fn carry_same_site_none(
     agent: &ureq::Agent,
     cookies: &[((String, String, String), String)],
-    url: &str,
-) {
-    let Ok(uri) = url.parse::<ureq::http::Uri>() else {
-        return;
-    };
+) -> Vec<String> {
     let mut jar = agent.cookie_jar_lock();
-    for (_, raw) in cookies {
+    let mut carried = Vec::new();
+    for (key, raw) in cookies {
         let is_none = cookie::Cookie::parse(raw.as_str())
             .is_ok_and(|cookie| cookie.same_site() == Some(cookie::SameSite::None));
         if !is_none {
             continue;
         }
-        // The hop's jar applies the cookie's own domain and path when it builds the header, so a copy
-        // of a cookie this URL would not carry is harmless; a `Secure` one still needs https.
-        if let Ok(cookie) = ureq::Cookie::parse(raw.clone(), &uri) {
-            let _ = jar.insert(cookie, &uri);
+        let Some(target) = restore_uri(&key.1, &key.2) else {
+            continue;
+        };
+        if let Ok(cookie) = ureq::Cookie::parse(raw.clone(), &target)
+            && jar.insert(cookie, &target).is_ok()
+        {
+            carried.push(raw.clone());
         }
     }
+    carried
 }
 
 /// Remove this hop's `SameSite=Strict` cookies before a cross-site navigation sends it — the one cookie
@@ -1807,11 +1815,17 @@ fn deletes_cookie(set_cookie: &str) -> bool {
 /// it names; a deletion of a key this jar does not hold is a no-op. A refused header a deletion would
 /// be — a `__Host-` one without its prefix's attributes, a public suffix, a `Secure` cookie over http —
 /// is put back by the restore that follows, exactly as it is for a same-site response.
+///
+/// `carried` lists what [`carry_same_site_none`] put in the hop's jar under its own key; those cookies
+/// are already in `into` where they belong, and filing them again under this URL would widen a parent
+/// domain's host-only cookie to the destination's host (review of ae55e9c). A cookie the response
+/// replaced has a different string, so it is still filed.
 fn file_hop_cookies(
     hop: &ureq::Agent,
     into: &ureq::Agent,
     url: &str,
     headers: &ureq::http::HeaderMap,
+    carried: &[String],
 ) {
     let Ok(uri) = url.parse::<ureq::http::Uri>() else {
         return;
@@ -1838,6 +1852,9 @@ fn file_hop_cookies(
         }
     }
     for raw in filed {
+        if carried.contains(&raw) {
+            continue;
+        }
         if let Ok(cookie) = ureq::Cookie::parse(raw, &uri) {
             let _ = jar.insert(cookie, &uri);
         }
@@ -2347,10 +2364,13 @@ fn send_once(
         };
         // D60's cross-site hop starts with an empty jar; the one exception is the site's own
         // `SameSite=None` cookies, which exist to be sent on a cross-site request like this POST
-        // (D193). They go into the hop's jar, which dies with the hop.
-        if navigation_hop {
-            carry_same_site_none(&hop, &saved, &current);
-        }
+        // (D193). They go into the hop's jar under their own domains, which dies with the hop; what
+        // was carried is skipped by the copy back, so it is not refiled under this URL (ae55e9c).
+        let carried = if navigation_hop {
+            carry_same_site_none(&hop, &saved)
+        } else {
+            Vec::new()
+        };
         let resp = request(&hop, &current, &shape, accept, validators.as_ref()).map_err(|err| {
             // A hop that never got an answer must still give the withheld cookies back.
             restore_withheld_cookies(&hop, &withheld, &[]);
@@ -2360,7 +2380,7 @@ fn send_once(
         // A navigation's hop ran on a fresh agent whose jar dies with it; what its response filed —
         // or deleted — is applied to the jar that outlives it before the rules below run there (D173).
         if navigation_hop {
-            file_hop_cookies(&hop, filing, &current, resp.headers());
+            file_hop_cookies(&hop, filing, &current, resp.headers(), &carried);
         }
         // ureq stored this hop's Set-Cookie in its jar inside `call()`; drop a public-suffix one now,
         // before this hop's redirect — or the next request — can send it (S3/B1), and keep the jar
@@ -3125,6 +3145,56 @@ mod tests {
         let uri = restore_uri("127.0.0.1", "/").unwrap();
         assert_eq!(uri.host(), Some("127.0.0.1"));
         assert_eq!(default_path(&uri.to_string()), "/");
+    }
+
+    /// The `SameSite=None` carry may not widen a parent domain's host-only cookie: `hop_cookie_snapshot`
+    /// probes `example.com`'s cookie for a request to `a.example.com`, and its raw text names no
+    /// `Domain=` (cookie_store keeps the cookie as it was set), so parsing it against the destination's
+    /// URL makes it host-only for `a.example.com` — sent to the subdomain, then filed there for good by
+    /// `file_hop_cookies` (review of ae55e9c).
+    #[test]
+    fn a_carried_cookie_keeps_its_own_domain_and_is_not_filed_at_the_destination() {
+        let shared = build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT);
+        let hop = build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT);
+        let url = "https://a.example.com/login";
+        let uri: ureq::http::Uri = "https://example.com/".parse().expect("a uri");
+        {
+            let mut jar = shared.cookie_jar_lock();
+            let cookie =
+                ureq::Cookie::parse("sid=1; SameSite=None; Secure", &uri).expect("a cookie");
+            jar.insert(cookie, &uri).expect("the jar takes it");
+        }
+        let snapshot = hop_cookie_snapshot(&shared, url);
+        assert!(
+            snapshot
+                .iter()
+                .any(|((name, domain, _), _)| name == "sid" && domain == "example.com"),
+            "the snapshot must probe the parent domain: {snapshot:?}"
+        );
+
+        let carried = carry_same_site_none(&hop, &snapshot);
+        file_hop_cookies(&hop, &shared, url, &ureq::http::HeaderMap::new(), &carried);
+
+        assert!(
+            shared
+                .cookie_jar_lock()
+                .get("a.example.com", "/", "sid")
+                .is_none(),
+            "the shared jar took a host-only a.example.com copy of example.com's cookie"
+        );
+        assert!(
+            shared
+                .cookie_jar_lock()
+                .get("example.com", "/", "sid")
+                .is_some(),
+            "the shared jar lost the cookie it already held"
+        );
+        assert!(
+            hop.cookie_jar_lock()
+                .get("a.example.com", "/", "sid")
+                .is_none(),
+            "the hop parsed example.com's host-only cookie as the destination's"
+        );
     }
 
     #[test]
