@@ -1585,7 +1585,7 @@ impl Js {
                 self.run_added_script(id, &label, Ok(text), false);
             }
             ScriptSource::Inline(_) => {}
-            ScriptSource::External { src, integrity } => {
+            ScriptSource::External { src, integrity, .. } => {
                 // F4: each added `src` is a thread of its own that a server can hold open to its timeout, so
                 // they are held to the same limit `fetch()` has; past it the script gets `error` instead of
                 // another blocked thread (a page adding hundreds, then reloading, would pile them up).
@@ -2916,13 +2916,23 @@ struct Script {
     source: Result<String, String>,
 }
 
+/// When a classic external script runs: with the parser's own scripts in document order, after them
+/// but still in document order (`defer`), or as soon as its bytes arrive (`async`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Timing {
+    Parser,
+    Defer,
+    Async,
+}
+
 /// A script the page has, before its text is known: inline text is ready, an external one is a `src` to
-/// fetch, with whatever `integrity` the element asked for (S-sri).
+/// fetch, with whatever `integrity` the element asked for (S-sri) and its `async`/`defer` timing.
 enum ScriptSource {
     Inline(String),
     External {
         src: String,
         integrity: Option<String>,
+        timing: Timing,
     },
 }
 
@@ -2941,6 +2951,15 @@ fn classic_source(node: &blitz_dom::Node) -> Option<ScriptSource> {
         Some(src) => ScriptSource::External {
             src: src.to_owned(),
             integrity: node.attr(LocalName::from("integrity")).map(str::to_owned),
+            // `async` wins when both are present, as in HTML; they mean nothing on an inline script,
+            // which never reaches this arm.
+            timing: if node.attr(LocalName::from("async")).is_some() {
+                Timing::Async
+            } else if node.attr(LocalName::from("defer")).is_some() {
+                Timing::Defer
+            } else {
+                Timing::Parser
+            },
         },
     })
 }
@@ -2995,7 +3014,7 @@ fn collect(
         return vec![];
     };
     let base = base.and_then(|b| url::Url::parse(b).ok());
-    let mut planned: Vec<(NodeId, String, ScriptSource)> = vec![];
+    let mut planned: Vec<(NodeId, String, ScriptSource, Timing)> = vec![];
     for (i, id) in ids.into_iter().enumerate() {
         let Some(node) = doc.get_node(id) else {
             continue;
@@ -3012,7 +3031,11 @@ fn collect(
             ScriptSource::Inline(_) => format!("inline #{}", i + 1),
             ScriptSource::External { src, .. } => src.clone(),
         };
-        planned.push((id, label, source));
+        let timing = match &source {
+            ScriptSource::Inline(_) => Timing::Parser,
+            ScriptSource::External { timing, .. } => *timing,
+        };
+        planned.push((id, label, source, timing));
     }
 
     // Every external script is fetched concurrently, at most `SCRIPT_THREADS` at a time, and the
@@ -3031,13 +3054,14 @@ fn collect(
     let external: Vec<(usize, &str, Option<&str>)> = planned
         .iter()
         .enumerate()
-        .filter_map(|(index, (_, _, source))| match source {
-            ScriptSource::External { src, integrity } => {
+        .filter_map(|(index, (_, _, source, _))| match source {
+            ScriptSource::External { src, integrity, .. } => {
                 Some((index, src.as_str(), integrity.as_deref()))
             }
             ScriptSource::Inline(_) => None,
         })
         .collect();
+    let completed = Mutex::new(Vec::<usize>::new());
     if !external.is_empty() {
         let cursor = AtomicUsize::new(0);
         let bytes = AtomicUsize::new(0);
@@ -3063,6 +3087,11 @@ fn collect(
                     }
                     let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
                     slots[*index] = Some(result.map(|(text, _)| text));
+                    drop(slots);
+                    completed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(*index);
                 };
                 // No thread to be had: the loop below finishes whatever is left, one at a time.
                 if thread::Builder::new()
@@ -3106,10 +3135,47 @@ fn collect(
             });
         }
     }
-    planned
+    // Execution order: the parser's own scripts first and in document order; then `async` scripts in
+    // the order their fetches landed (they hold nothing up, so document order is not theirs); then
+    // `defer` scripts in document order, after every parser script. `async` and `defer` on an inline
+    // script were never read, so those scripts are in the first group like any other inline one.
+    let completed = completed.into_inner().unwrap_or_else(|e| e.into_inner());
+    let mut order: Vec<usize> = Vec::with_capacity(planned.len());
+    let mut taken = vec![false; planned.len()];
+    for (index, (_, _, _, timing)) in planned.iter().enumerate() {
+        if *timing == Timing::Parser {
+            order.push(index);
+            taken[index] = true;
+        }
+    }
+    for index in completed {
+        if planned[index].3 == Timing::Async && !taken[index] {
+            order.push(index);
+            taken[index] = true;
+        }
+    }
+    for (index, (_, _, _, timing)) in planned.iter().enumerate() {
+        if *timing == Timing::Async && !taken[index] {
+            order.push(index);
+            taken[index] = true;
+        }
+    }
+    for (index, (_, _, _, timing)) in planned.iter().enumerate() {
+        if *timing == Timing::Defer {
+            order.push(index);
+            taken[index] = true;
+        }
+    }
+    debug_assert_eq!(order.len(), planned.len(), "a script fell out of the order");
+
+    let mut planned: Vec<Option<(NodeId, String, ScriptSource)>> = planned
         .into_iter()
-        .enumerate()
-        .map(|(index, (id, label, source))| Script {
+        .map(|(id, label, source, _)| Some((id, label, source)))
+        .collect();
+    let mut scripts = Vec::with_capacity(order.len());
+    for index in order {
+        let (id, label, source) = planned[index].take().expect("a script was ordered twice");
+        scripts.push(Script {
             id,
             label,
             source: match source {
@@ -3118,8 +3184,9 @@ fn collect(
                     .take()
                     .unwrap_or_else(|| Err("script was not fetched".into())),
             },
-        })
-        .collect()
+        });
+    }
+    scripts
 }
 
 /// Whether a `<script>` may run under `policy` (S13): an inline one needs `'unsafe-inline'` or its own

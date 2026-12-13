@@ -127,8 +127,9 @@
   is simply dropped. The Ctrl/middle-click and tab swap paths run only in a real window and are not covered headless.
   | minor | M5 lane A |
   open
-- JavaScript (M6, D25/D26) gaps: `XMLHttpRequest` is asynchronous and text-only (D125), no `IndexedDB`, no modules or `async`/`defer` ordering (every classic
-  script runs in document order, before first paint). The DOM matches `prelude.js` today: the document has
+- JavaScript (M6, D25/D26) gaps: `XMLHttpRequest` is asynchronous and text-only (D125), no `IndexedDB`, no
+  modules; classic scripts honour `async` and `defer` (D185), and every parsed script still runs before the
+  first paint. The DOM matches `prelude.js` today: the document has
   `getElementById`, `querySelector`/`querySelectorAll`, `getElementsByTagName`/`getElementsByClassName`,
   `createElement`, `createTextNode`, `body`/`head`/`documentElement`, `title`, `scripts`/`currentScript`,
   `readyState`, `hidden`, `fonts`, `hasFocus`, `createEvent` and `location` (`cookie` is the stub its own entry
