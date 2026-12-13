@@ -55,7 +55,7 @@ static ACCEPTED_COOKIE_ORDER: Mutex<VecDeque<CookieKey>> = Mutex::new(VecDeque::
 
 // How many times [`cap_cookies`] walked the whole acceptance order on this thread — a test
 // instrument, not state the browser keeps: the cap should be two walks, and a test holds that count
-// instead of a wall clock (D172). Per thread, so tests running in parallel cannot see each other.
+// instead of a wall clock (D176). Per thread, so tests running in parallel cannot see each other.
 #[cfg(test)]
 thread_local! {
     static ORDER_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -460,7 +460,7 @@ impl<'a> Route<'a> {
     }
 
     /// A form POST the document at `doc` made: as [`for_document`](Self::for_document), but a top-level
-    /// navigation — a cross-site hop's `Set-Cookie` is kept in the shared jar (D173).
+    /// navigation — a cross-site hop's `Set-Cookie` is kept in the shared jar (D177).
     fn for_form_post(doc: &'a str) -> Route<'a> {
         Route {
             jar: Jar::ForDocument(doc),
@@ -1002,7 +1002,7 @@ pub fn post_for_with_limit(
     }
     // D73: the jar is picked per hop against `doc_url`, so a POST — or a redirect of one — to another
     // site carries no cookie, and a 307/308 that keeps the method keeps that rule. A form POST is a
-    // navigation, though, so what a cross-site hop's response sets is kept (D173).
+    // navigation, though, so what a cross-site hop's response sets is kept (D177).
     send(
         agent(),
         url,
@@ -1832,7 +1832,7 @@ fn deletes_cookie(set_cookie: &str) -> bool {
 
 /// Copies what a throwaway hop agent filed into the jar that outlives it: a top-level navigation's
 /// response may set cookies for its own site (RFC 6265bis 4.1.2.7), and the hop's jar dies with the
-/// hop (D173). `into` is the shared jar, or an accepted host's own (D81, D177). Its rules — public
+/// hop (D177). `into` is the shared jar, or an accepted host's own (D81, D177). Its rules — public
 /// suffix, prefix, cap — run on what lands there after this.
 ///
 /// The same navigation may also *delete* a cookie for its site — `Max-Age=0`, or an `Expires` in the
@@ -2077,7 +2077,7 @@ fn drop_public_suffix_cookies(agent: &ureq::Agent, headers: &ureq::http::HeaderM
 /// dropped on its own rather than emptying the jar around it. Other hosts' cookies are left alone:
 /// the cap is per site, and the shared agent's jar holds many sites. The response itself is never
 /// failed for this. Two walks of the acceptance order per response — the duplicate clean-up and the
-/// live-cookie pass — not one per cookie (D172); the order and the jar are both held under one lock
+/// live-cookie pass — not one per cookie (D176); the order and the jar are both held under one lock
 /// while this runs, so its cost is every first-party request's wait.
 fn cap_cookies(
     agent: &ureq::Agent,
@@ -2108,7 +2108,7 @@ fn cap_cookies(
     }
     // The response's own keys first, in one walk of the headers: a cookie this response names twice is
     // its later value, and takes the newest place once — the earlier setting is dropped here rather
-    // than by a lookup in the order for every line (D172).
+    // than by a lookup in the order for every line (D176).
     let mut placed: Vec<Option<CookieKey>> = Vec::new();
     let mut at: HashMap<CookieKey, usize> = HashMap::new();
     for value in headers
@@ -2137,7 +2137,7 @@ fn cap_cookies(
     let mut jar = agent.cookie_jar_lock();
     // One walk of the order rebuilds it without this site's dead cookies (expired, deleted, dropped as
     // a public suffix) and records the site's live ones — their place and their size — so the cap below
-    // is arithmetic on that list rather than a rescan per cookie removed (D172).
+    // is arithmetic on that list rather than a rescan per cookie removed (D176).
     #[cfg(test)]
     ORDER_PASSES.with(|passes| passes.set(passes.get() + 1));
     let mut kept: VecDeque<CookieKey> = VecDeque::with_capacity(order.len());
@@ -2356,7 +2356,7 @@ fn send_once(
         // for its site (RFC 6265bis 4.1.2.7) even though the hop itself carried none (D60). The hop's
         // fresh jar dies with it, so what it filed is copied into the jar that outlives it — the shared
         // jar, or an accepted host's own (D81) — and the rules below run there under that jar's order
-        // (D173). A sub-resource's or a `fetch()`'s third-party response keeps D30's rule: `navigation`
+        // (D177). A sub-resource's or a `fetch()`'s third-party response keeps D30's rule: `navigation`
         // is only set by the form POST's route.
         let navigation_hop = route.navigation && order.is_none();
         // What a navigation's hop files outlives the hop: the shared jar, or — when the hop is a host
@@ -2414,7 +2414,7 @@ fn send_once(
         })?;
         restore_withheld_cookies(&hop, &withheld, &set_cookie_keys(resp.headers(), &current));
         // A navigation's hop ran on a fresh agent whose jar dies with it; what its response filed —
-        // or deleted — is applied to the jar that outlives it before the rules below run there (D173).
+        // or deleted — is applied to the jar that outlives it before the rules below run there (D177).
         if navigation_hop {
             file_hop_cookies(&hop, filing, &current, resp.headers(), &carried);
         }
@@ -3154,7 +3154,7 @@ mod tests {
         snapshot
     }
 
-    /// D172: the cap costs two walks over the acceptance order, not one per cookie. 3,000 `Set-Cookie`
+    /// D176: the cap costs two walks over the acceptance order, not one per cookie. 3,000 `Set-Cookie`
     /// lines fit in ureq's 64 KiB header cap, so one response can name that many; the old code ran a
     /// retain per line and a full rescan per cookie it dropped, all holding the shared jar lock, so
     /// every first-party request waited behind it. The guard is the number of walks, not a wall clock.
