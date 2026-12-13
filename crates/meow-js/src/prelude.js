@@ -593,33 +593,38 @@
   g.sessionStorage = makeStorage(false);
   // F013 (D90): the components a page reads off `location` — `location.search` is what a page feeds to
   // URLSearchParams. One parse per distinct href, like a browser's cached location object.
-  let locHref = "";
-  let locParts = null;
-  const locationParts = () => {
-    const href = n.getHref();
-    if (locParts === null || locHref !== href) {
-      locHref = href;
-      locParts = n.urlParts(href, "");
+  // P2-5: `pushState`/`replaceState` move `location` without a navigation, so the components come from
+  // the current history entry (`hrefNow`), not the load URL.
+  const histEntries = [{ state: null, href: null }];
+  let histAt = 0;
+  const hrefNow = () => histEntries[histAt].href ?? n.getHref();
+  let histHref = "";
+  let histParts = null;
+  const partsNow = () => {
+    const href = hrefNow();
+    if (histParts === null || histHref !== href) {
+      histHref = href;
+      histParts = n.urlParts(href, "");
     }
-    return locParts;
+    return histParts;
   };
   const loc = {
-    get href() { return n.getHref(); },
+    get href() { return hrefNow(); },
     set href(v) { n.navigate(String(v)); },
     assign(v) { n.navigate(String(v)); },
     // P2-5: `replace` and `reload` navigate too. shortcut: there is one history entry per navigation here, so
     // `replace` does not avoid adding one, and `reload` is a plain GET of the current address.
     replace(v) { n.navigate(String(v)); },
-    reload() { n.navigate(n.getHref()); },
-    get protocol() { return locationParts()[1]; },
-    get hostname() { return locationParts()[2]; },
-    get port() { return locationParts()[3]; },
-    get host() { return locationParts()[4]; },
-    get pathname() { return locationParts()[5]; },
-    get search() { return locationParts()[6]; },
-    get hash() { return locationParts()[7]; },
-    get origin() { return locationParts()[8]; },
-    toString() { return n.getHref(); },
+    reload() { n.navigate(hrefNow()); },
+    get protocol() { return partsNow()[1]; },
+    get hostname() { return partsNow()[2]; },
+    get port() { return partsNow()[3]; },
+    get host() { return partsNow()[4]; },
+    get pathname() { return partsNow()[5]; },
+    get search() { return partsNow()[6]; },
+    get hash() { return partsNow()[7]; },
+    get origin() { return partsNow()[8]; },
+    toString() { return hrefNow(); },
   };
   // P2-5: `location = url` is the most common script redirect. A plain data property was replaced by the string
   // and navigated nowhere; an accessor on the global keeps the object and makes the assignment a navigation.
@@ -1349,30 +1354,6 @@
     Object.defineProperty(e, "code", { value: 18, configurable: true });
     return e;
   };
-  const histEntries = [{ state: null, href: null }];
-  let histAt = 0;
-  const hrefNow = () => histEntries[histAt].href ?? n.getHref();
-  let histHref = "";
-  let histParts = null;
-  const partsNow = () => {
-    const href = hrefNow();
-    if (histParts === null || histHref !== href) {
-      histHref = href;
-      histParts = n.urlParts(href, "");
-    }
-    return histParts;
-  };
-  ["protocol", "hostname", "port", "host", "pathname", "search", "hash", "origin"].forEach((k, i) => {
-    Object.defineProperty(loc, k, { get: () => partsNow()[i + 1], enumerable: true, configurable: true });
-  });
-  Object.defineProperty(loc, "href", {
-    get: hrefNow,
-    set: (v) => { n.navigate(String(v)); },
-    enumerable: true,
-    configurable: true,
-  });
-  loc.toString = hrefNow;
-  loc.reload = () => { n.navigate(hrefNow()); };
   // The entry URL for `url`: the current one when absent, else resolved against it and of the same origin.
   const entryHref = (url) => {
     if (url === undefined || url === null) return hrefNow();
@@ -1502,7 +1483,7 @@
   // a path or a trailing slash is not a reason to drop a message, and an options object's
   // `targetOrigin` is read the same way (057def0 review 1).
   g.postMessage = (data, targetOrigin = "/") => {
-    const origin = locationParts()[8];
+    const origin = partsNow()[8];
     if (typeof targetOrigin === "object" && targetOrigin) {
       targetOrigin = targetOrigin.targetOrigin === undefined ? "/" : targetOrigin.targetOrigin;
     }

@@ -145,3 +145,43 @@ fn a_non_http_document_can_only_change_its_query_or_fragment() {
     assert_eq!(text, "SecurityError,1");
     assert!(navigations.is_empty(), "{navigations:?}");
 }
+
+/// N4 structure review: after `pushState`, the `location` components and `postMessage`'s own-origin
+/// check read the pushed entry through the same cache (`partsNow`), and a message to `/` is still
+/// delivered.
+#[test]
+fn a_pushed_entry_moves_location_and_post_message_still_arrives() {
+    use std::time::{Duration, Instant};
+
+    let mut doc: BaseDocument = HtmlDocument::from_html(
+        "<p id=o></p><script>history.pushState(null, '', '/a/b?q=1');\
+         document.getElementById('o').textContent = \
+         location.pathname + '|' + location.search + '|' + location.href;\
+         window.onmessage = function (e) {\
+         document.getElementById('o').textContent += '|' + e.data + '|' + e.origin; };\
+         window.postMessage('x', '/');</script>",
+        DocumentConfig {
+            base_url: Some(URL.to_owned()),
+            html_parser_provider: Some(Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let (js, errors) = start(&mut doc, Some(URL));
+    assert!(errors.is_empty(), "{errors:?}");
+    let node = doc.get_element_by_id("o").expect("#o");
+    let before = doc.get_node(node).unwrap().text_content();
+    assert_eq!(
+        before, "/a/b|?q=1|http://127.0.0.1:9/a/b?q=1",
+        "a pushed entry moves every component"
+    );
+    let js = js.expect("engine");
+    js.enter(&mut doc, |_| {
+        js.tick(Instant::now() + Duration::from_millis(1))
+    });
+    let after = doc.get_node(node).unwrap().text_content();
+    assert_eq!(
+        after, "/a/b|?q=1|http://127.0.0.1:9/a/b?q=1|x|http://127.0.0.1:9",
+        "a message to `/` after the push must still arrive"
+    );
+}
