@@ -1542,3 +1542,24 @@ ancestors, so the snapshot now names all of them; the withhold/restore key and t
 Verify: `crates/meow-net/tests/cookies.rs::a_strict_cookie_filed_under_an_unmentioned_directory_is_still_withheld`
 was RED first (`["ssa_strict=1"]` went out on the cross-site hop) and GREEN after. Date: 2026-12-13.
 Review: 20261213T032421Z staging 9113478 (carried-over item, SameSite c).
+## D185: a clicked `<input type=image>` submits its coordinates
+
+Why: `<input type=image>` is a submit button, and a page that draws its button as an image reads `name.x`/`name.y`
+to know which region was clicked (M5). The shell collected only the clicked control's `name=value`, and blitz's
+click handler has no image-button branch at all (`input type=submit` and `<button>` only), so the click sent
+nothing: no coordinates, and for an http action no submit either.
+
+How: `snapshot_form` and `queue_file_form` take the click's page coordinates; `form_entries` gives the clicked
+image button `name=x.y` plus the integer `name.x`/`name.y` (the click minus the node's absolute position,
+rounded), and an image the click did not reach contributes nothing. `image_position` does that arithmetic;
+`submit_image` walks label and ancestors to the clicked image button and calls blitz's own `submit_form`, so the
+action, method and enctype rules stay blitz's — the entries sent are the shell's snapshot, which carries the
+coordinates. Both the script and the scriptless path (and the shell's activation of a focused control) call it
+after the page's listeners, and only when the click was not prevented.
+
+Verify: `crates/meow-shell/tests/form_controls.rs::a_clicked_image_button_sends_its_coordinates` was RED first
+(nothing submitted) and GREEN after: the image clicked at its centre sends `q=x&go=53.23&go.x=53&go.y=23`
+(the centre of its laid-out box), and the unclicked image adds no field.
+`crates/meow-shell/tests/js_events.rs::an_image_button_on_a_scripted_page_submits_its_coordinates` pins the
+scripted path and `a_prevented_submit_stops_an_image_button` pins that the submit event still cancels it.
+Date: 2026-12-13. Review: M5 (KNOWN_ISSUES).

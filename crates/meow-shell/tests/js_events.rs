@@ -50,6 +50,49 @@ fn a_click_listener_changes_the_page() {
     assert_eq!(text(&doc, "count"), "3");
 }
 
+/// M5: on a scripted page the click still submits the image button, with where it was clicked, after
+/// the page's own listeners have run.
+#[test]
+fn an_image_button_on_a_scripted_page_submits_its_coordinates() {
+    let (mut doc, links) = page(
+        "<!doctype html><title>Image</title><body>\
+         <form action=\"http://example.test/one\" method=\"post\">\
+         <input type=\"image\" id=\"go\" name=\"go\" style=\"width:100px;height:40px\" alt=\"go\">\
+         </form><script>document.getElementById('go').addEventListener('click', function () {});\
+         </script></body>",
+    );
+    let size = doc
+        .get_node(doc.query_selector("#go").unwrap().unwrap())
+        .unwrap()
+        .final_layout()
+        .size;
+    let (x, y) = (
+        (size.width / 2.0).round() as i32,
+        (size.height / 2.0).round() as i32,
+    );
+    click(&mut doc, "#go");
+    let request = links.take_last().expect("the form submitted");
+    let body = String::from_utf8(request.post.expect("a POST body").1).expect("utf8");
+    assert_eq!(body, format!("go={x}.{y}&go.x={x}&go.y={y}"));
+}
+
+/// A page that cancels the `submit` event stops the image button's submission as well.
+#[test]
+fn a_prevented_submit_stops_an_image_button() {
+    let (mut doc, links) = page(
+        "<!doctype html><title>Image</title><body>\
+         <form action=\"http://example.test/one\" method=\"post\">\
+         <input type=\"image\" id=\"go\" name=\"go\">\
+         </form><script>document.querySelector('form').addEventListener('submit', \
+         function (event) { event.preventDefault(); });</script></body>",
+    );
+    click(&mut doc, "#go");
+    assert!(
+        links.take_last().is_none(),
+        "a prevented submit sent a request"
+    );
+}
+
 #[test]
 fn the_500ms_timer_fires_on_tick_not_before() {
     let (mut doc, _) = fixture();

@@ -17,6 +17,7 @@ use meow_js::{Js, Val};
 use crate::depth;
 use crate::interact::{
     Activation, Planned, clear_form_snapshot, plan_activation, queue_file_form, snapshot_form,
+    submit_image,
 };
 use crate::nav::CertPage;
 
@@ -196,15 +197,18 @@ impl Document for PageDoc {
         // reaches Blitz: the click, which blitz-dom dispatches on PointerUp (the PointerDown before
         // it has already put the pointer's node in hover, and a synthetic click sends both), and
         // Enter in a field, which submits the form the focused field belongs to.
-        let submitter = match &event.data {
-            UiEventData::PointerUp(_) => self.inner().get_hover_node_id(),
+        let (submitter, click) = match &event.data {
+            UiEventData::PointerUp(e) => (
+                self.inner().get_hover_node_id(),
+                Some((e.coords.page_x, e.coords.page_y)),
+            ),
             UiEventData::KeyDown(key) if key.key.to_string() == "Enter" => {
-                self.inner().get_focussed_node_id()
+                (self.inner().get_focussed_node_id(), None)
             }
-            _ => None,
+            _ => (None, None),
         };
         match submitter {
-            Some(id) => snapshot_form(&self.inner(), id),
+            Some(id) => snapshot_form(&self.inner(), id, click),
             None => clear_form_snapshot(),
         }
         let enter = matches!(&event.data, UiEventData::KeyDown(_));
@@ -212,10 +216,14 @@ impl Document for PageDoc {
             self.drive(|d| d.handle_ui_event(event));
         } else {
             self.html.handle_ui_event(event);
-            // A form with a `file:` action is dropped by Blitz; with scripts the handler below asks
-            // after the page has had its say, without them this is the only place.
+            // A form with a `file:` action is dropped by Blitz, and Blitz's click handler has no
+            // branch for an `<input type=image>`; without scripts this is the only place either can
+            // be submitted.
             if let Some(id) = submitter {
-                queue_file_form(&self.inner(), id, enter);
+                queue_file_form(&self.inner(), id, enter, click);
+                if !enter {
+                    submit_image(&self.inner(), id);
+                }
             }
         }
     }
@@ -311,7 +319,9 @@ impl JsHandler<'_> {
             }
             Some((t, ty)) => {
                 (t == "button" && !matches!(ty, Some("button" | "reset")))
-                    || (t == "input" && ty == Some("submit"))
+                    || (t == "input"
+                        && (ty == Some("submit")
+                            || ty.is_some_and(|ty| ty.eq_ignore_ascii_case("image"))))
             }
             None => false,
         });
@@ -343,14 +353,23 @@ impl EventHandler for JsHandler<'_> {
         if !prevented {
             let is_enter =
                 matches!(&event.data, DomEventData::KeyDown(k) if k.key.to_string() == "Enter");
-            if matches!(event.data, DomEventData::Click(_)) || is_enter {
+            let click = match &event.data {
+                DomEventData::Click(e) => Some((e.coords.page_x, e.coords.page_y)),
+                _ => None,
+            };
+            if click.is_some() || is_enter {
                 prevented = self.submit(chain, doc, is_enter);
                 // P2-4: the snapshot taken before this event reached the page is stale once its listeners
                 // have run (a token filled in on click, a normalised field), so it is taken again now,
                 // before the submit that follows reads it.
                 if !prevented {
-                    snapshot_form(&doc.inner(), chain[0]);
-                    queue_file_form(&doc.inner(), chain[0], is_enter);
+                    snapshot_form(&doc.inner(), chain[0], click);
+                    queue_file_form(&doc.inner(), chain[0], is_enter, click);
+                    if click.is_some() {
+                        // Blitz's click handler has no `<input type=image>` branch; the shell
+                        // submits the image button itself, with the snapshot above.
+                        submit_image(&doc.inner(), chain[0]);
+                    }
                 }
             }
         }

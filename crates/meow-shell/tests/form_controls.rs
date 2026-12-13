@@ -182,6 +182,36 @@ fn the_clicked_submit_control_is_the_one_sent() {
     );
 }
 
+/// M5: an `<input type=image>` reports where it was clicked. The test's synthetic click lands at the
+/// centre of the image's laid-out box, so the submit must carry that centre — `name=x.y` with the
+/// integer `name.x` and `name.y` — and the other image input, never clicked, must add no field.
+#[test]
+fn a_clicked_image_button_sends_its_coordinates() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>Image</title><body>\
+         <form action=\"http://example.test/one\" method=\"post\">\
+         <input type=\"text\" name=\"q\" value=\"x\">\
+         <input type=\"image\" id=\"go\" name=\"go\" style=\"width:100px;height:40px\" alt=\"go\">\
+         <input type=\"image\" id=\"off\" name=\"off\" style=\"width:100px;height:40px\" alt=\"off\">\
+         </form></body>",
+    );
+    let size = doc
+        .get_node(node(&doc, "#go"))
+        .expect("the image button")
+        .final_layout()
+        .size;
+    let (x, y) = (
+        (size.width / 2.0).round() as i32,
+        (size.height / 2.0).round() as i32,
+    );
+    click(&mut doc, "#go");
+    let request = links.take_last().expect("the form submitted");
+    assert_eq!(
+        post_body(&request),
+        format!("q=x&go={x}.{y}&go.x={x}&go.y={y}")
+    );
+}
+
 /// Enter in a text field submits the form the field belongs to, with every control.
 #[test]
 fn enter_in_a_text_field_submits_the_whole_form() {

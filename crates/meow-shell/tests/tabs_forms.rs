@@ -525,7 +525,7 @@ fn a_target_blank_form_opens_a_background_tab_and_leaves_this_one() {
 
     // A `target=_blank` GET lands in a new tab whose history starts at the result.
     let id = at(&doc, "#bgo");
-    snapshot_form(&doc, id);
+    snapshot_form(&doc, id, None);
     click(&mut doc, "#bgo");
     let request = links.take_last().expect("the blank GET is queued");
     assert!(request.new_tab, "a form's _blank is not an in-place submit");
@@ -553,7 +553,7 @@ fn a_target_blank_form_opens_a_background_tab_and_leaves_this_one() {
 
     // A POST keeps its encoded body and the same background routing; blank is case/space tolerant.
     let id = at(&doc, "#postgo");
-    snapshot_form(&doc, id);
+    snapshot_form(&doc, id, None);
     click(&mut doc, "#postgo");
     let request = links.take_last().expect("the blank POST is queued");
     assert!(
@@ -589,7 +589,7 @@ fn a_target_blank_form_opens_a_background_tab_and_leaves_this_one() {
     // `_self` and a missing target still replace this document, in this tab.
     for (selector, path) in [("#sgo", "/inplace"), ("#pgo", "/plain")] {
         let id = at(&doc, selector);
-        snapshot_form(&doc, id);
+        snapshot_form(&doc, id, None);
         click(&mut doc, selector);
         let request = links.take_last().expect("the in-place submit is queued");
         assert!(!request.new_tab, "{selector} stays in this tab");
@@ -616,7 +616,7 @@ fn a_form_target_is_consumed_by_the_navigation_that_follows_it() {
 <form target="_blank" action="/blank" method="get"><input id="bgo" type="submit"></form>
 </body>"#;
     let (doc, links, _) = page_at(html, BASE);
-    snapshot_form(&doc, at(&doc, "#bgo"));
+    snapshot_form(&doc, at(&doc, "#bgo"), None);
     let url: Url = "http://example.com/script".parse().unwrap();
     links.navigate_to(NavigationOptions::new(url.clone(), None, doc.id()));
     assert!(
