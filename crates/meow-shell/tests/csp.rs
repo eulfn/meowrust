@@ -181,6 +181,28 @@ fn a_meta_unsafe_inline_cannot_reopen_a_header_script_src_none() {
     );
 }
 
+/// CSP3 enforces every `<meta http-equiv="Content-Security-Policy">`, not just the first: a later
+/// stricter policy must intersect an earlier looser one, or a page could hide its real policy behind
+/// a permissive first tag.
+#[test]
+fn every_meta_policy_is_intersected() {
+    let (base, _log) = serve(
+        "",
+        format!(
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'unsafe-inline'\">\
+             <meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'\">\
+             <p id=log></p>{INLINE}"
+        ),
+        String::new(),
+    );
+    let doc = page(&format!("{base}/page"));
+    assert_eq!(
+        text(&doc, "log"),
+        "",
+        "the second meta policy was ignored, so its 'none' did not close the first one's 'unsafe-inline'"
+    );
+}
+
 /// A meta policy this crate cannot judge is no policy at all, exactly as today.
 #[test]
 fn a_meta_policy_the_parser_cannot_use_leaves_the_page_unchanged() {

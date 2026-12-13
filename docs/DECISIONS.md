@@ -1912,3 +1912,17 @@ Verify: `crates/meow-shell/tests/js_events.rs::a_click_handler_that_clicks_itsel
 hanging the suite) and GREEN after; `a_click_a_listener_queues_wakes_the_loop` was RED first (the
 queued click left `next_timer` empty) and GREEN after. The `click()` target, link, disabled-control and
 preventDefault tests stay green. Date: 2026-12-14. Review: 20261213T173104Z staging ac8b4f6.
+## D202: every CSP meta is intersected, not just the first
+
+Why: b7bcf47 read only the first `<meta http-equiv="Content-Security-Policy">`. CSP3 enforces every
+meta policy on the document; a page with a permissive first tag and a strict second one kept the loose
+policy here, so a security header it declared in markup was ignored.
+
+How: `page_script_policy` walks all matching metas, parses every usable `content`, and intersects them
+with each other (and then with the response header). A missing content or an unusable policy adds no
+restriction, as before; a document with no usable meta still leaves the header alone.
+
+Verify: `crates/meow-shell/tests/csp.rs::every_meta_policy_is_intersected` was RED first (`inline;`
+where the second meta's `script-src 'none'` should have refused it) and GREEN after; the existing
+meta-only, header-intersection and unusable-meta tests stay green. Date: 2026-12-14. Review:
+20261213T160706Z staging 6e67430 (after-promotion item).

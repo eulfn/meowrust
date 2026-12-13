@@ -329,22 +329,35 @@ pub fn page_refresh(doc: &blitz_dom::BaseDocument, base: &str) -> Option<meow_na
         .find_map(|e| meow_nav::parse_refresh(e.attr(blitz_dom::local_name!("content"))?, &base))
 }
 
-/// The first `<meta http-equiv="Content-Security-Policy">` this document declares, parsed as the
-/// policy its scripts must also satisfy. A missing meta, a missing `content`, or one whose every
-/// source this crate cannot judge leaves today's behaviour: no policy from the document.
+/// Every `<meta http-equiv="Content-Security-Policy">` this document declares, intersected into one
+/// policy its scripts must also satisfy (CSP3 enforces all of them, not just the first). A missing
+/// `content`, or a meta whose every source this crate cannot judge, adds no restriction; no meta at
+/// all leaves today's behaviour: no policy from the document.
 fn page_script_policy(doc: &blitz_dom::BaseDocument) -> Option<meow_net::ScriptPolicy> {
-    let meta = doc
+    let mut combined: Option<meow_net::ScriptPolicy> = None;
+    for meta in doc
         .query_selector_all("meta[http-equiv]")
         .ok()?
         .into_iter()
         .filter_map(|id| doc.get_node(id)?.element_data())
-        .find(|e| {
+        .filter(|e| {
             e.attr(blitz_dom::local_name!("http-equiv"))
                 .is_some_and(|v| v.trim().eq_ignore_ascii_case("Content-Security-Policy"))
-        })?;
-    let content = meta.attr(blitz_dom::local_name!("content"))?;
-    let policy = meow_net::ScriptPolicy::parse(content);
-    policy.restricts().then_some(policy)
+        })
+    {
+        let Some(content) = meta.attr(blitz_dom::local_name!("content")) else {
+            continue;
+        };
+        let policy = meow_net::ScriptPolicy::parse(content);
+        if !policy.restricts() {
+            continue;
+        }
+        combined = Some(match combined {
+            Some(existing) => existing.intersect(&policy),
+            None => policy,
+        });
+    }
+    combined
 }
 
 /// What a new tab shows until something is entered.
