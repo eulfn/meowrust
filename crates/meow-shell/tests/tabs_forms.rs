@@ -7,11 +7,14 @@ use blitz_dom::{Document, NodeId};
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent, UiEventData};
 use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
+use blitz_traits::time::Timestamp;
 use meow_shell::build_document;
+use meow_shell::build_page;
 use meow_shell::interact::{
     Activation, LinkNav, activate, link_at, new_tab_link_at, page_wants_keys, snapshot_form,
 };
 use meow_shell::nav::{Action, Navigator, Next, Tabs, key_action};
+use meow_shell::page::PageDoc;
 use meow_shell::session::MAX_OPEN_TABS;
 use url::Url;
 use winit::keyboard::KeyCode;
@@ -504,6 +507,70 @@ fn a_target_blank_link_opens_a_background_tab_and_leaves_this_one() {
     let blank = at(&doc, "#blank");
     assert!(doc.set_focus_to(blank));
     assert_eq!(activate(&mut doc, false), Activation::NewTab(url));
+}
+
+/// A `target=_blank` link on a scripted page, with the listener body given by the caller. The link
+/// is a block: an inline anchor's synthetic click can land on the wrong node, which this test is
+/// not about.
+fn scripted_blank(listener: &str) -> (PageDoc, LinkNav) {
+    let mut doc = build_page(
+        &format!(
+            "<!doctype html><html><head><title>blank</title></head><body>\
+             <a id=blank target=_blank href=next.html style=\"display:block;height:40px\">new tab</a>\
+             <p id=seen>0</p><script>\
+             document.getElementById('blank').addEventListener('click', function (event) {{ {listener} }});\
+             </script></body></html>"
+        ),
+        BASE,
+        None,
+    );
+    let links = LinkNav::new(|| {});
+    doc.set_navigation_provider(Arc::new(links.clone()));
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(Timestamp::ZERO);
+    (doc, links)
+}
+
+/// Alpha item 3 (M4): a `target=_blank` link's click reaches the page first, and the tab it opens is
+/// the navigation that click queued. A listener's `preventDefault` therefore leaves the tab count
+/// alone, and the listener still runs for the click it cancelled.
+#[test]
+fn a_target_blank_link_runs_its_listener_and_only_an_unprevented_click_opens_a_tab() {
+    let mut tabs: Tabs<String> = Tabs::new(nav_at("nav_a.html"), "A".into());
+    let before = tabs.tab().nav.current().cloned();
+
+    let (mut doc, links) =
+        scripted_blank("document.getElementById('seen').textContent = 'clicked';");
+    let blank = at(&doc, "#blank");
+    assert!(doc.set_focus_to(blank));
+    doc.activate(false);
+    let seen = doc.get_element_by_id("seen").unwrap();
+    assert_eq!(
+        doc.get_node(seen).unwrap().text_content(),
+        "clicked",
+        "the page's click listener did not run"
+    );
+    let request = links.take_last().expect("the blank link was not queued");
+    assert!(request.new_tab, "the link was queued in place");
+    let (nav, next) = tabs
+        .tab()
+        .nav
+        .open_form_next(request.url.clone(), None, request.download);
+    assert!(matches!(next, Next::Load(_)), "an http link loads");
+    tabs.open(nav, "doc-b".into(), "B".into());
+    assert_eq!((tabs.len(), tabs.active()), (2, 0));
+    assert_eq!(
+        tabs.tab().nav.current().cloned(),
+        before,
+        "this tab is untouched"
+    );
+
+    let (mut doc, links) = scripted_blank("event.preventDefault();");
+    let blank = at(&doc, "#blank");
+    assert!(doc.set_focus_to(blank));
+    doc.activate(false);
+    assert!(links.take().is_empty(), "a prevented click queued a tab");
+    assert_eq!((tabs.len(), tabs.active()), (2, 0), "the tab count moved");
 }
 
 #[test]

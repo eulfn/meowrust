@@ -17,8 +17,8 @@ use meow_js::{Js, Val};
 
 use crate::depth;
 use crate::interact::{
-    Activation, LinkNav, NavRequest, Planned, clear_form_snapshot, plan_activation,
-    queue_file_form, snapshot_form, submit_image, toggles,
+    Activation, LinkNav, NavRequest, Planned, blank_click, clear_form_snapshot, new_tab_link_at,
+    plan_activation, queue_file_form, snapshot_form, submit_image, toggles,
 };
 use crate::nav::CertPage;
 
@@ -210,20 +210,27 @@ impl PageDoc {
     /// script or no script, so the load never runs on the window thread. A toggle the activation flips
     /// also fires `change`, as a browser's activation does; a pointer click keeps its own events.
     pub fn activate(&mut self, space: bool) -> Activation {
-        let (event, toggle) = match plan_activation(&self.inner(), space) {
-            // A `target=_blank` link opens a background tab the Ctrl-click way: the page sees neither
-            // the press nor the click, so its listeners on the link do not run.
-            Planned::NewTab(url) => return Activation::NewTab(url),
-            Planned::Link(_, event) => (event, false),
+        let (event, toggle, blank) = match plan_activation(&self.inner(), space) {
+            // Alpha item 3: a `target=_blank` link is the page's click first. Blitz queues the
+            // navigation when no listener prevented the click, and the mark makes that navigation
+            // the background-tab one.
+            Planned::NewTab(url, event) => (event, false, Some(url)),
+            Planned::Link(_, event) => (event, false, None),
             Planned::Click(id, event) => {
                 let toggle = self.js.is_some() && toggles(&self.inner(), id, space);
-                (event, toggle)
+                (event, toggle, None)
             }
             Planned::Nothing => return Activation::None,
         };
         ACTIVATION.with(|on| on.set(toggle));
-        self.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
-        self.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
+        let click = || {
+            self.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
+            self.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
+        };
+        match blank {
+            Some(url) => blank_click(url, click),
+            None => click(),
+        }
         if toggle {
             // Blitz queues `input` for the toggle but has no change event: deliver one still queued
             // and let the handler's activation flag add `change` after it.
@@ -231,6 +238,32 @@ impl PageDoc {
         }
         ACTIVATION.with(|on| on.set(false));
         Activation::Clicked
+    }
+
+    /// A pointer press on a `target=_blank` link: the page's click first, the same pointer pair
+    /// [`activate`](Self::activate) sends for Enter. Its listeners run and may `preventDefault`;
+    /// only a click none prevented queues the background tab, through the navigation Blitz's own
+    /// default action asks for. False when the pointer is not on such a link, so the caller opens it
+    /// the Ctrl-click way itself.
+    pub fn blank_link_click(&mut self) -> bool {
+        let Some(id) = self.inner().get_hover_node_id() else {
+            return false;
+        };
+        let Some(url) = new_tab_link_at(&self.inner(), id) else {
+            return false;
+        };
+        let Some(event) = self
+            .inner()
+            .get_node(id)
+            .map(|node| node.synthetic_click_event_data(Default::default()))
+        else {
+            return false;
+        };
+        blank_click(url, || {
+            self.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
+            self.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
+        });
+        true
     }
 
     /// When the event loop should next wake: the next timer, or a [`FETCH_POLL`] from now while a

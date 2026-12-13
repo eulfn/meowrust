@@ -146,6 +146,97 @@ fn prevent_default_on_a_link_stops_navigation() {
     assert_eq!(links.take().len(), 1);
 }
 
+/// A `target=_blank` link with a real layout box (an inline anchor's synthetic click can land on
+/// the wrong node, as `fixtures/links.html`'s block links avoid) and a click listener on it.
+fn blank_page(listener: &str) -> String {
+    format!(
+        "<!doctype html><html><head><title>blank</title></head><body>\
+         <a id=blank target=_blank href=nav_b.html style=\"display:block;height:40px\">new tab</a>\
+         <p id=seen>0</p><script>\
+         document.getElementById('blank').addEventListener('click', function (event) {{ {listener} }});\
+         </script></body></html>"
+    )
+}
+
+/// Alpha item 3 (M4): a `target=_blank` link is the page's click first. Enter on it runs the page's
+/// listener, and the navigation Blitz queues for that click still opens behind the active tab.
+#[test]
+fn enter_on_a_target_blank_link_reaches_the_page_and_still_opens_a_tab() {
+    let (mut doc, links) = page(&blank_page(
+        "document.getElementById('seen').textContent = 'clicked';",
+    ));
+    let id = doc.query_selector("#blank").unwrap().unwrap();
+    assert!(doc.set_focus_to(id), "the link did not take focus");
+    doc.activate(false);
+    assert_eq!(
+        text(&doc, "seen"),
+        "clicked",
+        "the page's click listener did not run"
+    );
+    let request = links.take_last().expect("the blank link was not queued");
+    assert_eq!(request.url.as_str(), "http://example.com/dir/nav_b.html");
+    assert!(request.new_tab, "the link was queued in place");
+    assert!(request.post.is_none());
+}
+
+/// A listener that `preventDefault`s the click keeps Enter's background tab shut: the tab is the
+/// navigation the click queues, and Blitz skips it.
+#[test]
+fn a_prevented_target_blank_click_queues_no_tab() {
+    let (mut doc, links) = page(&blank_page("event.preventDefault();"));
+    let id = doc.query_selector("#blank").unwrap().unwrap();
+    assert!(doc.set_focus_to(id));
+    doc.activate(false);
+    assert!(
+        links.take().is_empty(),
+        "a prevented blank click still queued a tab"
+    );
+}
+
+/// The pointer press takes the same path: the click under the pointer is the page's first, and the
+/// background tab is the navigation it queues.
+#[test]
+fn a_pointer_press_on_a_target_blank_link_reaches_the_page_first() {
+    let (mut doc, links) = page(&blank_page(
+        "document.getElementById('seen').textContent = 'clicked';",
+    ));
+    let id = doc.query_selector("#blank").unwrap().unwrap();
+    let event = doc
+        .get_node(id)
+        .unwrap()
+        .synthetic_click_event_data(Default::default());
+    // A real pointer move put the pointer over the link before the press.
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerMove(event)));
+    assert!(
+        doc.blank_link_click(),
+        "the press was not on the blank link"
+    );
+    assert_eq!(
+        text(&doc, "seen"),
+        "clicked",
+        "the page's click listener did not run"
+    );
+    let request = links.take_last().expect("the blank link was not queued");
+    assert!(request.new_tab, "the link was queued in place");
+}
+
+/// And a pointer listener's `preventDefault` keeps the tab shut the same way.
+#[test]
+fn a_prevented_pointer_press_queues_no_tab() {
+    let (mut doc, links) = page(&blank_page("event.preventDefault();"));
+    let id = doc.query_selector("#blank").unwrap().unwrap();
+    let event = doc
+        .get_node(id)
+        .unwrap()
+        .synthetic_click_event_data(Default::default());
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerMove(event)));
+    assert!(doc.blank_link_click());
+    assert!(
+        links.take().is_empty(),
+        "a prevented blank press queued a tab"
+    );
+}
+
 #[test]
 fn prevent_default_on_a_form_submit_stops_navigation() {
     let form = |script: &str| {

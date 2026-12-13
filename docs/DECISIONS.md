@@ -2039,3 +2039,24 @@ Verify: `crates/meow-net/src/lib.rs::a_carried_cookie_keeps_its_own_domain_and_i
 was RED first (the shared jar took a host-only `a.example.com` copy) and GREEN after, with the
 parent-domain cookie still in the jar; `tests/cookies.rs::a_cross_site_form_post_carries_only_the_same_site_none_cookies`
 stays green. Date: 2026-12-14.
+
+## D208: a `target=_blank` link's click reaches the page before its tab opens
+
+Why: Blitz ignores `target`, so the shell caught a press on a `target=_blank` link — and Enter on one — and
+opened the background tab the Ctrl-click way before the page saw anything: the link's own click listeners
+never ran, and `preventDefault` could not keep the tab closed. `Planned::NewTab` carried only the URL.
+
+How: `Planned::NewTab` carries the synthetic click `Planned::Link` already has. `PageDoc::activate` sends it
+for Enter and `PageDoc::blank_link_click` for the pointer press, both through `interact::blank_click`, which
+marks the click's URL while the dispatch runs. `LinkNav::navigate_to` reads the mark and sets `new_tab` on the
+navigation it queues — the flag main.rs already uses for a form's `target=_blank` submit — so the tab is
+Blitz's own default action: a listener that calls `preventDefault` skips it, and the mark ends with the
+dispatch, so a listener's script navigation cannot take it. Ctrl- and middle-click stay browser shortcuts
+that ask the page nothing.
+
+Verify: `crates/meow-shell/tests/js_events.rs::enter_on_a_target_blank_link_reaches_the_page_and_still_opens_a_tab`
+was RED first ("the page's click listener did not run"); the listener, the pointer press and both
+`preventDefault` cases pass now; `crates/meow-shell/tests/tabs_forms.rs` shows the tab count (one tab only
+when the click was not prevented), and the existing `target=_blank` link and form tests stay green unedited.
+Rebased onto e9e2ac8, where the one-batch click loop (D201) is in place: the `page.rs` conflict was the
+import list, and both sides' names are kept. Date: 2026-12-14.

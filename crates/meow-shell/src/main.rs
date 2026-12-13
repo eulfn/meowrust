@@ -1074,6 +1074,21 @@ impl Shell {
         }
     }
 
+    /// Hand a plain press on a `target=_blank` link to the page, so its listeners run and may
+    /// `preventDefault` the tab. True when a live page took the click; the background tab then comes
+    /// from the navigation it queues. A document without a page wrapper has no listeners, so the
+    /// caller opens the link itself.
+    fn blank_link_click(&mut self, window_id: WindowId) -> bool {
+        let Some(view) = self.inner.windows.get_mut(&window_id) else {
+            return false;
+        };
+        let any = &mut *view.doc as &mut dyn std::any::Any;
+        match any.downcast_mut::<PageDoc>() {
+            Some(page) => page.blank_link_click(),
+            None => false,
+        }
+    }
+
     /// Load `url` into a new tab behind the active one (D94: the fetch runs off the UI thread, and the
     /// tab is added when its page lands).
     fn open_background(&mut self, window_id: WindowId, url: Url) {
@@ -1675,16 +1690,19 @@ impl ApplicationHandler for Shell {
                 ..
             } if matches!(button, MouseButton::Middle | MouseButton::Left) => {
                 // Ctrl or middle opens any link in a background tab; a plain click only a
-                // `target=_blank` one, which Blitz would otherwise follow in place.
-                // shortcut: the page sees neither the press nor the click, so its click listeners on
-                // such a link do not run; route through `LinkNav` if a page needs them.
+                // `target=_blank` one, which Blitz would otherwise follow in place. That link's
+                // click is the page's first: its listeners run, and a listener that calls
+                // `preventDefault` leaves the tab count alone — the background tab is the
+                // navigation the click queues.
                 let any = matches!(button, MouseButton::Middle) || self.mods.control_key();
                 if *state == ElementState::Released {
                     if std::mem::take(&mut self.swallow_release) {
                         return;
                     }
                 } else if let Some(url) = self.background_link(window_id, any) {
-                    self.open_background(window_id, url);
+                    if any || !self.blank_link_click(window_id) {
+                        self.open_background(window_id, url);
+                    }
                     self.swallow_release = true;
                     self.refresh_title(window_id);
                     return;
