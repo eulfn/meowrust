@@ -372,3 +372,40 @@ fn fetch_page_refuses_a_get_with_a_body_and_an_unsupported_method() {
     let unsupported = meow_net::fetch_page(url, put).unwrap_err().to_string();
     assert!(unsupported.contains("PUT"), "{unsupported}");
 }
+
+/// S1/B1: a page's `fetch()` may not leave the document's origin — the first request included, not
+/// only a redirect. meow-js checks too, but a caller that forgets must still be refused here, before
+/// anything is sent: the other origin must never see the request.
+#[test]
+fn fetch_page_refuses_a_cross_origin_request_before_it_is_sent() {
+    let listener = TcpListener::bind("127.0.0.2:0").expect("bind");
+    let url = format!("http://{}/steal", listener.local_addr().expect("addr"));
+    let doc = "http://127.0.0.1:9/page";
+    let seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saw = seen.clone();
+    thread::spawn(move || {
+        let Ok((mut socket, _)) = listener.accept() else {
+            return;
+        };
+        saw.store(true, std::sync::atomic::Ordering::SeqCst);
+        let response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+        socket.write_all(response.as_bytes()).ok();
+    });
+
+    let err = meow_net::fetch_page(
+        doc,
+        meow_net::PageRequest {
+            url: &url,
+            method: "GET",
+            headers: &[],
+            body: None,
+        },
+    )
+    .expect_err("a cross-origin fetch()");
+
+    assert!(err.to_string().contains("origin"), "{err}");
+    assert!(
+        !seen.load(std::sync::atomic::Ordering::SeqCst),
+        "the request reached the other origin before it was refused"
+    );
+}

@@ -84,19 +84,6 @@ impl MeowNetProvider {
         }
     }
 
-    /// A provider with no document: `file://` sub-resources are refused. Use
-    /// [`new_for`](Self::new_for) for a page that may load local sub-resources.
-    pub fn new() -> Self {
-        Self {
-            limit: MAX_BODY_BYTES,
-            image_pixels: Arc::default(),
-            image_budget: MAX_IMAGE_PIXELS_PER_DOCUMENT,
-            allow_file: false,
-            doc_url: None,
-            slots: Arc::default(),
-        }
-    }
-
     /// Like [`new_for`](Self::new_for) with the body cap set to `limit`, so a test can prove the cap
     /// without a 32 MiB body. Production always uses [`MAX_BODY_BYTES`].
     pub fn with_limit(doc_url: &str, limit: usize) -> Self {
@@ -114,12 +101,6 @@ impl MeowNetProvider {
             image_budget: budget,
             ..Self::new_for(doc_url)
         }
-    }
-}
-
-impl Default for MeowNetProvider {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

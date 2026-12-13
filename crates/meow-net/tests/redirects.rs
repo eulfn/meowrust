@@ -173,7 +173,8 @@ fn check_post_redirect(status: &str, keeps_post: bool) {
             _ => resp("200 OK", "", "arrived"),
         }
     });
-    let (loaded, final_url) = meow_net::post(
+    let (loaded, final_url) = meow_net::post_for(
+        &base,
         &format!("{base}/first"),
         "application/x-www-form-urlencoded",
         b"order=42",
