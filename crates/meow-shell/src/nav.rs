@@ -1,7 +1,7 @@
 //! The window-free half of navigation: what a typed entry, back, forward and reload load, and what
 //! the window shows when a load fails. `main.rs` only maps keys to these calls and swaps documents.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -78,10 +78,12 @@ fn load_http(
     downloads: Option<&Path>,
     download: Download,
     stop: &AtomicBool,
+    initiator: Option<&str>,
 ) -> Result<(String, String, bool, Option<meow_net::ScriptPolicy>), LoadError> {
     // The full URL goes to meow-net: ureq reads its userinfo and sends `Authorization: Basic`, which
     // is the only way to reach a Basic-auth site in this browser (fbe57fd review blocker 1).
-    let response = meow_net::load_document(url.as_str()).map_err(|e| clean_error(e.into()))?;
+    let response =
+        meow_net::load_document_from(initiator, url.as_str()).map_err(|e| clean_error(e.into()))?;
     let loaded = &response.loaded;
     let policy = loaded.script_policy();
     let final_url = clean_final_url(&response.final_url);
@@ -348,6 +350,9 @@ enum Job {
         download: Download,
         /// Set by `Loading::stop` (Esc); checked before a download is saved (FR5).
         stop: Arc<AtomicBool>,
+        /// The page that started this navigation, if one did: a hop cross-site to it withholds its
+        /// site's `SameSite=Strict` cookies (S-samesite). `None` for a typed URL, a bookmark or a move.
+        initiator: Option<String>,
     },
     Post {
         doc_url: String,
@@ -362,6 +367,9 @@ pub struct Completed {
     page: Page,
     requested: Url,
     step: Step,
+    /// The initiator of the load that finished (S-samesite), kept for the reload rule: a reload counts
+    /// as same-site only if the reloaded page was itself reached by a same-site request (RFC 6265bis 5.2).
+    initiator: Option<String>,
 }
 
 impl Load {
@@ -383,15 +391,22 @@ impl Load {
     /// Perform the request on this thread (the shell runs it on a worker). It touches no shared state:
     /// history is changed only by [`Navigator::land`], on the UI thread.
     pub fn run(self) -> Completed {
-        let (requested, page) = match self.job {
+        let (requested, page, initiator) = match self.job {
             Job::Get {
                 url,
                 downloads,
                 download,
                 stop,
+                initiator,
             } => {
-                let page = load(&url, downloads.as_deref(), download, &stop);
-                (url, page)
+                let page = load(
+                    &url,
+                    downloads.as_deref(),
+                    download,
+                    &stop,
+                    initiator.as_deref(),
+                );
+                (url, page, initiator)
             }
             Job::Post {
                 doc_url,
@@ -400,13 +415,14 @@ impl Load {
                 body,
             } => {
                 let page = post_http(&doc_url, &url, &content_type, &body);
-                (url, page)
+                (url, page, None)
             }
         };
         Completed {
             page,
             requested,
             step: self.step,
+            initiator,
         }
     }
 }
@@ -428,6 +444,10 @@ pub struct Navigator {
     /// (D143). Taken (cleared) by the shell when it shows the page, so it is never applied twice. A
     /// fresh page has none: a link navigation starts at the top or at its fragment.
     restore: Cell<Option<f64>>,
+    /// The initiator that produced the page on screen (S-samesite), so a UI reload is judged the way the
+    /// page was reached: a reload counts as same-site only if the reloaded page was itself reached by a
+    /// same-site request (RFC 6265bis 5.2). Set by [`Navigator::land`]; `None` for a typed load or a move.
+    reload_initiator: RefCell<Option<String>>,
 }
 
 impl Navigator {
@@ -454,6 +474,7 @@ impl Navigator {
             downloads,
             heading: Cell::new(0),
             restore: Cell::new(None),
+            reload_initiator: RefCell::new(None),
         }
     }
 
@@ -519,7 +540,7 @@ impl Navigator {
     pub fn enter_next(&mut self, input: &str) -> Next {
         match parse_entry(input, &self.cwd) {
             Err(e) => Next::Page(error_page(input.trim(), &e.into())),
-            Ok(url) => Next::Load(self.get(url, Download::Allow, Step::Push)),
+            Ok(url) => Next::Load(self.get(url, Download::Allow, Step::Push, None)),
         }
     }
 
@@ -555,7 +576,17 @@ impl Navigator {
     /// ([`crate::interact::NavRequest::download`]).
     pub fn go_next(&mut self, url: Url, download: Download) -> Next {
         let from_file = self.current().is_some_and(|u| u.scheme() == "file");
-        self.go_from_next(from_file, url, download)
+        self.go_from_next(from_file, url, download, self.page_initiator())
+    }
+
+    /// The page that started a navigation the page itself asked for (a link, a script, a form): its URL
+    /// when it is a web page, so a cross-site hop can withhold its site's `SameSite=Strict` cookies
+    /// (S-samesite). A generated page (`meow://…`, a `data:` URL) is no site and names none, and a typed
+    /// URL, a bookmark and a history move pass `None` themselves.
+    fn page_initiator(&self) -> Option<String> {
+        self.current()
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .map(ToString::to_string)
     }
 
     /// A `<meta http-equiv="refresh">` that has come due. The page asked for it, not the user, so
@@ -570,7 +601,7 @@ impl Navigator {
     pub fn open_link_next(&self, url: Url) -> (Navigator, Next) {
         let from_file = self.current().is_some_and(|u| u.scheme() == "file");
         let nav = self.sibling();
-        let next = nav.go_from_next(from_file, url, Download::Allow);
+        let next = nav.go_from_next(from_file, url, Download::Allow, self.page_initiator());
         (nav, next)
     }
 
@@ -589,7 +620,7 @@ impl Navigator {
         let nav = self.sibling();
         let next = match post {
             Some((content_type, body)) => nav.submit_next(&doc_url, url, content_type, body),
-            None => nav.go_from_next(from_file, url, download),
+            None => nav.go_from_next(from_file, url, download, self.page_initiator()),
         };
         (nav, next)
     }
@@ -615,7 +646,13 @@ impl Navigator {
         }
     }
 
-    fn go_from_next(&self, from_file: bool, url: Url, download: Download) -> Next {
+    fn go_from_next(
+        &self,
+        from_file: bool,
+        url: Url,
+        download: Download,
+        initiator: Option<String>,
+    ) -> Next {
         // 192b4b8 review after-promotion 1: the 2 MiB cap is checked here, the one funnel every
         // navigation passes through — a link, a script, a form, the address entry, a `target=_blank`
         // open and a `<meta http-equiv=refresh>`, which `LinkNav`'s own check never sees. Over the cap
@@ -645,7 +682,7 @@ impl Navigator {
                 },
             ));
         }
-        Next::Load(self.get(url, download, Step::Push))
+        Next::Load(self.get(url, download, Step::Push, initiator))
     }
 
     /// A form POST (D94): `body` is already encoded by the caller (see `interact::encode_form`),
@@ -704,7 +741,7 @@ impl Navigator {
                 Next::Page(resubmit_page(url.as_str()))
             }
             Reached::Get => {
-                let load = self.get(url, Download::Allow, Step::Move(target));
+                let load = self.get(url, Download::Allow, Step::Move(target), None);
                 self.heading.set(target);
                 Next::Load(load)
             }
@@ -723,7 +760,12 @@ impl Navigator {
         let url = self.history.reload()?.clone();
         Some(match self.history.reached() {
             Reached::Post => Next::Page(resubmit_page(url.as_str())),
-            Reached::Get => Next::Load(self.get(url, Download::Allow, Step::None)),
+            Reached::Get => Next::Load(self.get(
+                url,
+                Download::Allow,
+                Step::None,
+                self.reload_initiator.borrow().clone(),
+            )),
         })
     }
 
@@ -731,7 +773,7 @@ impl Navigator {
     /// start target was not parseable at open time (so nothing was recorded).
     pub fn home_next(&mut self) -> Option<Next> {
         let url = self.home.clone()?;
-        Some(Next::Load(self.get(url, Download::Allow, Step::Push)))
+        Some(Next::Load(self.get(url, Download::Allow, Step::Push, None)))
     }
 
     /// Alt+Home's target when the window opened without one (the settings file's `home`). A start target
@@ -743,7 +785,7 @@ impl Navigator {
     }
 
     /// A GET job for `url`, to be taken off the UI thread by the shell (D94).
-    fn get(&self, url: Url, download: Download, step: Step) -> Load {
+    fn get(&self, url: Url, download: Download, step: Step, initiator: Option<String>) -> Load {
         // Anything but a history move replaces whatever move was heading somewhere (U7), and its
         // offset with it: only a landed move or reload restores a scroll position (D143).
         if !matches!(step, Step::Move(_)) {
@@ -756,6 +798,7 @@ impl Navigator {
                 downloads: self.downloads.clone(),
                 download,
                 stop: Arc::default(),
+                initiator,
             },
             step,
         }
@@ -765,6 +808,7 @@ impl Navigator {
     /// the page back to be shown. A failed or downloaded page records nothing, as before. A move and a
     /// reload also arm the offset the new document must scroll to (D143); a fresh page arms none.
     pub fn land(&mut self, done: Completed) -> Page {
+        self.reload_initiator.replace(done.initiator.clone());
         match done.step {
             Step::Push => {
                 self.push_loaded(done.requested, &done.page);
@@ -854,7 +898,13 @@ impl Navigator {
     }
 }
 
-fn load(url: &Url, downloads: Option<&Path>, download: Download, stop: &AtomicBool) -> Page {
+fn load(
+    url: &Url,
+    downloads: Option<&Path>,
+    download: Download,
+    stop: &AtomicBool,
+    initiator: Option<&str>,
+) -> Page {
     // `url` keeps its userinfo all the way to meow-net: ureq reads it and sends Basic credentials.
     // `shown` is what the document, its title and any error page name, so it never carries them.
     let shown = without_userinfo(url.clone());
@@ -890,7 +940,7 @@ fn load(url: &Url, downloads: Option<&Path>, download: Download, stop: &AtomicBo
             Err(e) => error_page(shown.as_str(), &clean_error(e.into())),
         };
     }
-    match load_http(url, downloads, download, stop) {
+    match load_http(url, downloads, download, stop, initiator) {
         Ok((final_url, html, downloaded, script_policy)) => Page {
             target: final_url.clone(),
             url: final_url,
