@@ -1225,3 +1225,20 @@ Verify: `crates/meow-net/tests/cookies.rs` adds
 on a cross-site navigation) and `a_same_site_initiator_and_no_initiator_send_both_cookies`.
 `crates/meow-shell/tests/samesite.rs::a_cross_site_link_and_its_reload_do_not_send_the_strict_cookie`
 was RED on the reload half and GREEN after. Date: 2026-12-13.
+
+## D173: `filename*` wins over `filename` wherever it appears, and a malformed one is ignored
+
+Why: `header_filename` returned the first `filename`/`filename*` parameter it met, so a server that
+sent `attachment; filename="a.pdf"; filename*=UTF-8''b%20c.pdf` saved `a.pdf`. RFC 6266 4.3 says
+`filename*` names the file whenever both are present, whatever the order.
+
+How: the scan remembers the first non-empty `filename` and keeps looking; a `filename*` is used as soon
+as one parses as an RFC 5987 ext-value (the `charset''` prefix before an all-ASCII, percent-encoded
+payload whose every `%` carries two hex digits), and only when none does the remembered `filename` win.
+A malformed ext-value is ignored rather than decoded leniently, so `filename*=UTF-8''b%2` falls back to
+`filename`, and a value without the `charset''` shape (`filename*=plain.pdf`, or a non-empty language
+part) is malformed too. The result still goes through `sanitize` and `truncate`.
+
+Verify: `crates/meow-nav/src/download.rs::filename_star_wins_over_filename_in_either_order` was RED
+first (the `filename`-first order saved `a.pdf`) and GREEN after, for both orders plus the malformed
+fallback. Date: 2026-12-13.
