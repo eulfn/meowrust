@@ -1881,3 +1881,19 @@ the path that already worked, and D193's `a_cross_site_post_propagates_a_max_age
 `a_cross_site_form_post_keeps_the_cookie_its_response_sets` and
 `redirect_proxy.rs::a_refused_host_prefix_cookie_with_max_age_zero_does_not_log_the_user_out` stay
 green. Date: 2026-12-14.
+
+## D201: `cap_cookies` builds the order in one pass instead of removing by index
+
+Why: the cap rebuilt the acceptance order without this site's dead cookies, then dropped the over-cap
+entries with `order.remove(at)` once per index. `VecDeque::remove` shifts the tail on every call, so a
+response naming 3,000 `Set-Cookie` values paid ~2,800 shifts of a 3,000-entry deque while holding the
+shared jar lock, and every first-party request waited behind it (review carried-over item).
+
+How: the walk that drops dead entries also records where each live cookie sits; after the count and
+byte arithmetic the survivors are kept in place by one `VecDeque::retain`, which takes each dropped
+cookie out of the jar as its key goes by. No `remove(at)` call remains.
+
+Verify: `crates/meow-net/src/lib.rs::three_thousand_set_cookies_are_capped_in_two_passes` now also
+resets and reads a test-only `ORDER_REMOVES` counter: RED first (2,820 per-index removals), GREEN after
+(0), with the site still at `MAX_COOKIES` and inside `MAX_COOKIE_BYTES`; the other cap tests in
+`crates/meow-net/tests/cookies.rs` stay green. Date: 2026-12-14.
