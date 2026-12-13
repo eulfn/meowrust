@@ -175,9 +175,11 @@
   `BaseDocument::new` (system font scan) per load. A script, handler or timer callback that never returns is cut at
   2 s each, but the UI thread is blocked until then (everything runs synchronously on the event loop).
   Storage (D34) is `localStorage` (one JSON file per origin under the data directory, 5 MiB per origin, read
-  when the document first touches it; writes are batched per second from a Rust-owned map, D172) and
+  when the document first touches it; writes are batched per second from a Rust-owned map, D181; a
+  batched merge that would pass the origin or all-origin cap drops that key and logs it) and
   `sessionStorage` (that document alone,
-  never on disk); two live tabs of one origin are last-writer-wins, a document with an opaque origin (`about:`,
+  never on disk); two live tabs of one origin keep each other's keys, since each write merges per key, and only a key
+  both tabs write is last-writer-wins; a document with an opaque origin (`about:`,
   `blob:`, or one built with no address of its own) keeps a store of its own in memory — never shared with
   another document and never written — and a file that does not parse is treated as empty. Since D118 a `file://` page
   owns `file://<path>` as its own origin instead of sharing one `file` store, and an escaped origin over 200

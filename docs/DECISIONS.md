@@ -1516,3 +1516,11 @@ first (the exception stayed in force) and GREEN after;
 an 8196-level sub-tree past the 8192 cap) and GREEN after; the main-window unit test
 `a_full_tab_strip_refuses_a_background_tab` covers the form guard. Date: 2026-12-13. Review:
 20261213T010827Z staging 08c4a5f (items 3, 5 and pre-review item 1).
+
+Review 80052db blockers: `flush` no longer clears the map when `cleared` is set — after `clear()` the map
+already holds exactly the keys set since then — and `merge_with_file` checks each touched key's candidate
+merged map against `STORAGE_QUOTA` and `storage_fits` before accepting it; a refused key keeps the file's
+entry and is logged once by `tick`/`Drop`, while removals always apply. Tests:
+`two_tabs_cannot_merge_past_the_origin_quota` was RED at 6,291,480 bytes against the 5,242,880 byte quota
+and GREEN after; `clear_then_set_in_one_batch_keeps_the_new_value` was RED with `{}` and GREEN after.
+Date: 2026-12-13. Review: 20261213T074630Z staging 80052db.

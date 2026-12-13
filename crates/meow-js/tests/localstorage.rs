@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use blitz_dom::{BaseDocument, DocumentConfig};
 use blitz_html::HtmlDocument;
 
-/// Run `html`'s scripts with `url` as the document URL (which is what decides the origin).
-fn run(url: &str, html: &str) -> (BaseDocument, Vec<String>) {
-    let mut doc = HtmlDocument::from_html(
+/// A document over `html` with `url` as its address, scripts not run yet.
+fn page(url: &str, html: &str) -> BaseDocument {
+    HtmlDocument::from_html(
         html,
         DocumentConfig {
             base_url: Some(url.to_owned()),
@@ -17,7 +17,12 @@ fn run(url: &str, html: &str) -> (BaseDocument, Vec<String>) {
             ..DocumentConfig::default()
         },
     )
-    .into_inner();
+    .into_inner()
+}
+
+/// Run `html`'s scripts with `url` as the document URL (which is what decides the origin).
+fn run(url: &str, html: &str) -> (BaseDocument, Vec<String>) {
+    let mut doc = page(url, html);
     let errs = meow_js::run_document_scripts(&mut doc, Some(url));
     (doc, errs)
 }
@@ -257,6 +262,53 @@ fn a_thousand_set_items_write_the_file_at_most_twice() {
     );
     let json = only_file(&dir);
     assert!(json.contains(r#""k999":"v999""#), "{json}");
+}
+
+#[test]
+fn two_tabs_cannot_merge_past_the_origin_quota() {
+    let dir = storage("two-tabs-quota");
+    let url = "https://a.example/";
+    let html_a = r#"<script>
+      localStorage.setItem('a0', 'x');
+      localStorage.setItem('a', 'x'.repeat(3 << 20));
+    </script>"#;
+    let html_b = r#"<script>
+      localStorage.setItem('b', 'y'.repeat(3 << 20));
+    </script>"#;
+    let mut doc_a = page(url, html_a);
+    let (js_a, errs_a) = meow_js::start(&mut doc_a, Some(url));
+    assert!(errs_a.is_empty(), "{errs_a:?}");
+    let js_a = js_a.expect("engine a");
+    let mut doc_b = page(url, html_b);
+    let (js_b, errs_b) = meow_js::start(&mut doc_b, Some(url));
+    assert!(errs_b.is_empty(), "{errs_b:?}");
+    drop(js_b.expect("engine b"));
+    drop(js_a);
+
+    let json = only_file(&dir);
+    assert!(
+        json.len() <= meow_js::STORAGE_QUOTA + 4096,
+        "two tabs merged the file to {} bytes, past the {} byte quota",
+        json.len(),
+        meow_js::STORAGE_QUOTA
+    );
+}
+
+#[test]
+fn clear_then_set_in_one_batch_keeps_the_new_value() {
+    let dir = storage("clear-then-set");
+    let (_, errs) = run(
+        "https://a.example/",
+        r#"<script>
+          localStorage.setItem('a', '1');
+          localStorage.clear();
+          localStorage.setItem('k', 'v');
+        </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let json = only_file(&dir);
+    assert!(json.contains("\"k\":\"v\""), "{json}");
+    assert!(!json.contains("\"a\""), "{json}");
 }
 
 #[test]
