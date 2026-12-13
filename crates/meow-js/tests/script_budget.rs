@@ -156,6 +156,39 @@ fn a_page_fetches_at_most_its_budget_of_script_bodies() {
     );
 }
 
+/// The "too many external scripts" message belongs only to the scripts past the count cap. A page
+/// whose batch the body budget stops must not report the count for scripts it never reached: the
+/// fill-in used each script's place in the whole document, inline scripts included, as if it were its
+/// place among the external ones.
+#[test]
+fn only_scripts_past_the_count_cap_are_told_there_are_too_many() {
+    let (base, _served) = serve_body(1 << 20);
+    let inline: String = (0..250)
+        .map(|i| format!("<script>/* {i} */</script>"))
+        .collect();
+    let scripts: String = (0..MAX_EXTERNAL_SCRIPTS + 44)
+        .map(|i| format!("<script src=\"/{i}.js\"></script>"))
+        .collect();
+    let html = format!("<!doctype html><title>t</title><body>{inline}{scripts}</body>");
+    let mut doc = document(&html, &base);
+
+    let (js, errors) = start(&mut doc, Some(&base));
+    drop(js);
+
+    let told = errors
+        .iter()
+        .filter(|e| e.contains("too many external scripts"))
+        .count();
+    assert_eq!(
+        told, 44,
+        "the count message named {told} scripts; only the 44 past the cap have too many: {errors:?}"
+    );
+    assert!(
+        errors.iter().any(|e| e.contains("script bodies over")),
+        "the body budget did not stop the batch: {errors:?}"
+    );
+}
+
 /// A stalled batch ends at its deadline, not after every fetch has timed out: the workers take no new
 /// script once it has passed, so the page waits for at most the fetches already in flight, and the
 /// rest fail with a name and the page goes on.
