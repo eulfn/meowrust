@@ -2024,7 +2024,8 @@ fn send_once(
     // typed, linked, or the target of a redirect — is upgraded here, in the one funnel every request is
     // built from, before the cache is consulted or anything goes out. Only the scheme changes, and
     // without a live entry nothing changes at all: there is no fallback to http anywhere.
-    let upgraded = hsts::upgrade(url);
+    let requested = url;
+    let upgraded = hsts::upgrade(requested);
     let url = upgraded.as_deref().unwrap_or(url);
     let key = match (&shape.post, cache) {
         (None, Some(first_party)) => Some(cache::Key {
@@ -2055,13 +2056,17 @@ fn send_once(
     // request that leaves it is refused here — before the cache is asked and before anything is sent —
     // even when the caller forgot to compare (S1/B1). Every redirect hop is held to it below. A
     // request with no origin of its own (`data:`, `blob:`) is not compared: it is no other site's.
+    // It is compared on the URL as the page named it, before the upgrade above: an HSTS upgrade keeps
+    // the host and port and changes only the scheme, so the request still lands where the page asked,
+    // and comparing the upgraded URL would refuse an http page its own fetch the moment its host
+    // became https-only.
     let origin = match route.jar {
         Jar::ForDocument(doc) if route.same_origin => site::origin(doc),
-        _ if route.same_origin => site::origin(url),
+        _ if route.same_origin => site::origin(requested),
         _ => None,
     };
     if let Some(origin) = &origin
-        && let Some(request) = site::origin(url)
+        && let Some(request) = site::origin(requested)
         && request != *origin
     {
         return Err(refused(
@@ -2211,11 +2216,9 @@ fn send_once(
                 format!("redirect Location {location:?} is not a URL"),
             )
         })?;
-        // S-hsts again, for the same reason as the URL this load started with: a hop that names the
-        // host's `http://` address is upgraded before it is requested, never sent in the clear first.
-        let next = hsts::upgrade(&next).unwrap_or(next);
         // A page's `fetch()` may not be redirected off its origin: that is a network error, not a
-        // request that silently carries the page's place elsewhere (S1/B1).
+        // request that silently carries the page's place elsewhere (S1/B1). Compared before the
+        // upgrade below, on the address the server named, for the same reason as the first URL.
         if let Some(origin) = &origin
             && site::origin(&next).as_deref() != Some(origin.as_str())
         {
@@ -2224,6 +2227,9 @@ fn send_once(
                 "redirect leaves the request's origin: a fetch() may not follow it".to_owned(),
             ));
         }
+        // S-hsts again, for the same reason as the URL this load started with: a hop that names the
+        // host's `http://` address is upgraded before it is requested, never sent in the clear first.
+        let next = hsts::upgrade(&next).unwrap_or(next);
         redirects += 1;
         if redirects > MAX_REDIRECTS {
             return Err(refused(
