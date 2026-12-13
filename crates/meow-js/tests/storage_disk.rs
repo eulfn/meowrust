@@ -143,6 +143,34 @@ fn a_failed_save_rolls_back_the_in_memory_value() {
     );
 }
 
+/// The first failed save must not mark the batch as already flushed: a second `setItem` has to try
+/// (and throw) again, or the page sees a successful write that never reached the disk.
+#[test]
+fn a_second_write_after_a_failed_first_still_throws() {
+    let dir = std::env::temp_dir().join(format!("meow-js-r4-{}-blocked-twice", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let blocked = dir.join("blocked");
+    std::fs::write(&blocked, b"not a directory").unwrap();
+    meow_js::set_storage_dir(Some(blocked));
+    let (doc, errs) = run(
+        "https://a.example/",
+        r#"<p id=o></p><script>
+           var first = 'no', second = 'no';
+           try { localStorage.setItem('a', '1'); } catch (e) { first = 'yes'; }
+           try { localStorage.setItem('b', '2'); } catch (e) { second = 'yes'; }
+           document.getElementById('o').textContent = first + '/' + second;
+           </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let _ = std::fs::remove_dir_all(dir);
+    assert_eq!(
+        text(&doc, "o"),
+        "yes/yes",
+        "a later write was accepted after the first save failed"
+    );
+}
+
 /// The file name is the origin with its unsafe bytes escaped, so two origins can never name the same
 /// file (an FNV-1a hash could be made to collide).
 #[test]

@@ -1720,3 +1720,40 @@ Verify: `crates/meow-shell/tests/tab_focus.rs::space_toggles_a_focused_checkbox`
 `input;` with no `change`). `activate.rs`'s `enter_on_a_checkbox_does_nothing`, which pinned the old
 rule, is now `enter_toggles_a_focused_checkbox` asserting the new one. Space-on-a-link and
 Enter-on-submit stay green. Date: 2026-12-13. Review: the D61 KNOWN_ISSUES gap.
+
+## D193: a failed first save is retried, and a hop's `Max-Age=0` logout reaches the shared jar
+
+Why: two carried-over after-promotion items. `Storage::flush` set `last_flush` before
+`write_atomic`, so when the first `setItem` hit an unwritable directory, the value rolled back but the
+batch looked already flushed: later `setItem` calls returned success without trying to write, and the
+page could believe a value was stored. Separately, a cross-site navigation's response runs on a
+throwaway jar (`file_hop_cookies` copies what it filed into the shared jar); `Max-Age=0` only removes
+the cookie from the throwaway jar, so the shared session cookie survived a logout.
+
+How: `flush` keeps the previous `last_flush` and restores it when `write_atomic` fails, so the next
+change is still a first write and throws again. `file_hop_cookies` also reads the response's
+`Set-Cookie` headers and removes the `(name, domain, path)` key from the destination jar when the
+cookie parses with `Max-Age=0`, before copying the hop's surviving cookies.
+
+Verify: `crates/meow-js/tests/storage_disk.rs::a_second_write_after_a_failed_first_still_throws` was
+RED first (`yes/no`) and GREEN after;
+`crates/meow-net/tests/cookies.rs::a_cross_site_post_propagates_a_max_age_zero_deletion` was RED first
+(the session cookie was still sent) and GREEN after. Date: 2026-12-13. Review: 20261213T153257Z staging b98910f.
+
+## D194: iframe caps are one budget for the whole page, not one per sub-document
+
+Why: `GuardedHtmlProvider` checked `MAX_DEPTH`/`MAX_NODES`/`MAX_TEXT_BYTES` independently in every
+frame, so nested frames (up to Blitz's ten levels) could build ten full trees. The pre-parse scan also
+did not count void start tags, so a frame built from `<br>` passed reservation at one node.
+
+How: `PageBudget` is one `Arc` of atomic node and text counts, held by the provider and inherited by
+Blitz's iframe configs. The main document reserves its scan's node upper bound before parsing and gives
+back the unused part after measuring; a frame reserves `scan.nodes + IMPLIED` before its own parse,
+refuses with an empty document when the page budget would pass `MAX_NODES`, measures its tree, returns
+the unused reservation, and adds its rendered text. `depth::scan` now counts void start tags, and a
+`<col>`'s implied `colgroup`, so its node count is the upper bound the reservation needs.
+
+Verify: `crates/meow-shell/tests/deep_pages.rs::iframe_node_budgets_are_shared_by_the_whole_page` was
+RED first (two frames built 1,002,008 nodes past the 1,000,000 page budget) and GREEN after;
+`crates/meow-shell/src/depth.rs::void_start_tags_are_counted_as_nodes` covers the scan undercount.
+Date: 2026-12-13. Review: 20261213T153257Z staging b98910f (carried-over iframe item).

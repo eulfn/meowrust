@@ -400,6 +400,7 @@ impl Storage {
         {
             return Ok(false);
         }
+        let previous_flush = self.last_flush;
         self.last_flush = Some(now);
         // clear() already emptied the map; what follows it is exactly what must be written, and
         // clearing the map again here would throw those new values away (D181 review blocker 2).
@@ -408,7 +409,12 @@ impl Storage {
             self.bytes = self.entries.iter().map(|(k, v)| k.len() + v.len()).sum();
         }
         let contents = format!("{}\n{}", self.origin, json_object(&self.entries));
-        write_atomic(&path, &contents)?;
+        if let Err(e) = write_atomic(&path, &contents) {
+            // A failed first write must not look like a completed batch: leave last_flush untouched so
+            // the next setItem tries (and throws) again instead of reporting a write that never landed.
+            self.last_flush = previous_flush;
+            return Err(e);
+        }
         self.dirty = false;
         self.touched.clear();
         self.cleared = false;
