@@ -27,14 +27,21 @@ struct Seen {
 /// A loopback server that answers `GET /<n>.js` with a script appending `<n>` to `#log`, after holding
 /// the request for `hold`. Each connection gets its own thread, so concurrency is the client's doing.
 fn serve(hold: Duration) -> (String, Arc<Seen>) {
+    serve_timed(move |_| hold)
+}
+
+/// [`serve`] with a hold chosen from the request path, so one script can be slower than another.
+fn serve_timed(hold: impl Fn(&str) -> Duration + Send + Sync + 'static) -> (String, Arc<Seen>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let base = format!("http://{}", listener.local_addr().expect("addr"));
     let seen = Arc::new(Seen::default());
     let counter = Arc::clone(&seen);
+    let hold = Arc::new(hold);
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
             let counter = Arc::clone(&counter);
+            let hold = Arc::clone(&hold);
             thread::spawn(move || {
                 let mut buf = [0u8; 2048];
                 let read = stream.read(&mut buf).unwrap_or(0);
@@ -43,7 +50,7 @@ fn serve(hold: Duration) -> (String, Arc<Seen>) {
                 let now = counter.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
                 counter.max_in_flight.fetch_max(now, Ordering::SeqCst);
                 counter.requests.fetch_add(1, Ordering::SeqCst);
-                thread::sleep(hold);
+                thread::sleep(hold(&path));
                 counter.in_flight.fetch_sub(1, Ordering::SeqCst);
                 let index = path.trim_start_matches('/').trim_end_matches(".js");
                 let body = format!("document.getElementById(\"log\").textContent += \"{index};\";");
@@ -109,6 +116,84 @@ fn scripts_are_fetched_at_the_same_time_and_run_in_document_order() {
         "six 300 ms scripts took {took:?}, so the fetches are still waiting for each other"
     );
     assert_eq!(log(&doc), "0;1;2;3;4;5;", "scripts run in document order");
+}
+
+/// A `defer` script waits for the parser's own scripts, then runs in document order even when the
+/// first is slower than the second.
+#[test]
+fn a_deferred_script_waits_for_the_parser_and_keeps_document_order() {
+    let (base, _seen) = serve_timed(|path| match path {
+        "/slow.js" => Duration::from_millis(400),
+        _ => Duration::ZERO,
+    });
+    let mut doc = document(
+        &format!(
+            "<p id=log></p><script defer src=\"/slow.js\"></script>\
+             <script defer src=\"/fast.js\"></script><script>{LOG}log('parser');</script>"
+        ),
+        &format!("{base}/page.html"),
+    );
+    let (js, errors) = start(&mut doc, Some(&format!("{base}/page.html")));
+    drop(js);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        log(&doc),
+        "parser;slow;fast;",
+        "defer scripts ran before the parser's own script or out of order"
+    );
+}
+
+/// An `async` script runs when its bytes arrive, not in document order.
+#[test]
+fn an_async_script_runs_when_it_lands_not_in_document_order() {
+    let (base, _seen) = serve_timed(|path| match path {
+        "/slow.js" => Duration::from_millis(400),
+        _ => Duration::ZERO,
+    });
+    let mut doc = document(
+        "<p id=log></p><script async src=\"/slow.js\"></script>\
+         <script async src=\"/fast.js\"></script>",
+        &format!("{base}/page.html"),
+    );
+    let (js, errors) = start(&mut doc, Some(&format!("{base}/page.html")));
+    drop(js);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        log(&doc),
+        "fast;slow;",
+        "async scripts still ran in document order"
+    );
+}
+
+/// A script with neither attribute keeps the old rule: fetched together, run in document order.
+#[test]
+fn a_script_with_neither_attribute_is_unchanged() {
+    let (base, _seen) = serve_timed(|path| match path {
+        "/slow.js" => Duration::from_millis(400),
+        _ => Duration::ZERO,
+    });
+    let mut doc = document(
+        "<p id=log></p><script src=\"/slow.js\"></script><script src=\"/fast.js\"></script>",
+        &format!("{base}/page.html"),
+    );
+    let (js, errors) = start(&mut doc, Some(&format!("{base}/page.html")));
+    drop(js);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(log(&doc), "slow;fast;", "a classic script changed order");
+}
+
+/// `async` and `defer` mean nothing on an inline script.
+#[test]
+fn async_and_defer_are_ignored_on_an_inline_script() {
+    let (base, _seen) = serve(Duration::ZERO);
+    let mut doc = document(
+        &format!("<p id=log></p><script async defer>{LOG}log('inline');</script>"),
+        &format!("{base}/page.html"),
+    );
+    let (js, errors) = start(&mut doc, Some(&format!("{base}/page.html")));
+    drop(js);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(log(&doc), "inline;", "an inline script was deferred");
 }
 
 /// [`start`], then what the event loop does: poll until every script the page added has loaded and run.

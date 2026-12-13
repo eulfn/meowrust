@@ -1542,3 +1542,24 @@ ancestors, so the snapshot now names all of them; the withhold/restore key and t
 Verify: `crates/meow-net/tests/cookies.rs::a_strict_cookie_filed_under_an_unmentioned_directory_is_still_withheld`
 was RED first (`["ssa_strict=1"]` went out on the cross-site hop) and GREEN after. Date: 2026-12-13.
 Review: 20261213T032421Z staging 9113478 (carried-over item, SameSite c).
+
+## D185: classic `<script async>` and `<script defer>` order the page's scripts
+
+Why: both attributes were ignored, so a deferred bundle ran before the parser's own scripts (and could
+hold them up) and an async script still waited for document order. A browser starts `async` scripts as
+their bytes arrive, runs `defer` scripts after parsing but in document order, and ignores both on an
+inline element.
+
+How: `classic_source` records `async`/`defer` on an external script (`async` wins when both are
+present; inline scripts stay parser scripts). `collect` still fetches every external script
+concurrently under the existing caps and SRI check, records the order in which those fetches complete,
+and returns the scripts in execution order: the parser's own scripts in document order, then `async`
+scripts in fetch-completion order, then `defer` scripts in document order. Inline scripts are always in
+the first group, so the attributes change nothing there. The script cap, labels, numbered order and
+SRI `error` path are unchanged.
+
+Verify: `crates/meow-js/tests/script_fetch.rs::a_deferred_script_waits_for_the_parser_and_keeps_document_order`
+was RED first (`slow;fast;parser;` against `parser;slow;fast;`) and GREEN after;
+`an_async_script_runs_when_it_lands_not_in_document_order` was RED (`slow;fast;` against `fast;slow;`)
+and GREEN after; `a_script_with_neither_attribute_is_unchanged` and
+`async_and_defer_are_ignored_on_an_inline_script` guard the old behaviour. Date: 2026-12-13.
