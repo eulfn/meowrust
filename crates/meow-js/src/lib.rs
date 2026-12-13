@@ -78,6 +78,11 @@ pub const STORAGE_QUOTA: usize = 5 << 20;
 /// `setItem` throws a `QuotaExceededError` and stores nothing, and [`storeSave`] refuses to grow a
 /// file; shrinking a file is always allowed, so a page can still clear what it already wrote.
 pub const STORAGE_TOTAL_QUOTA: usize = 10 << 20;
+/// Most `el.click()`s that may wait in the engine's queue: a listener that clicks other elements
+/// queues more before the next tick, and the shell plays at most one batch per tick, so without this
+/// bound a page could grow the queue while the window thread is busy (review of ac8b4f6, blocker 2).
+const MAX_PENDING_CLICKS: usize = 16;
+
 /// Most scripts a page may add by script and have run (M6): a script that adds a script that adds a script
 /// would otherwise run until the page's JS budget ran out, every pass.
 pub const MAX_ADDED_SCRIPTS: usize = 256;
@@ -995,6 +1000,10 @@ pub struct Js {
     /// The `el.click()`s the page's scripts asked for, waiting for the shell to play them: the engine
     /// holds the document while a script runs, so the dispatch cannot happen inside the call.
     clicks: Rc<RefCell<Vec<NodeId>>>,
+    /// Set by the shell around each synthetic click it dispatches — the HTML standard's
+    /// click-in-progress flag. A `click()` on that element from its own listener is a no-op, which is
+    /// what ends a handler that clicks itself (review of ac8b4f6).
+    click_flag: Rc<Cell<Option<NodeId>>>,
 }
 
 impl Drop for Js {
@@ -1165,6 +1174,7 @@ impl Js {
         let active = Active::set(&handles);
         let storage: Rc<RefCell<Storage>> = Rc::default();
         let clicks: Rc<RefCell<Vec<NodeId>>> = Rc::default();
+        let click_flag: Rc<Cell<Option<NodeId>>> = Rc::default();
         let (tree_changes, added, inline_handlers) = ctx
             .with(|ctx| {
                 install(
@@ -1178,6 +1188,7 @@ impl Js {
                     persistent,
                     storage.clone(),
                     clicks.clone(),
+                    click_flag.clone(),
                 )
             })
             .map_err(|e| e.to_string())?;
@@ -1203,6 +1214,7 @@ impl Js {
             policy: meow_net::ScriptPolicy::default(),
             inline_handlers,
             clicks,
+            click_flag,
         })
     }
 
@@ -1211,6 +1223,19 @@ impl Js {
     /// run here, because the engine holds the document while a script is executing.
     pub fn take_clicks(&self) -> Vec<NodeId> {
         std::mem::take(&mut *self.clicks.borrow_mut())
+    }
+
+    /// The flag the shell sets around each synthetic click it dispatches — the HTML standard's
+    /// click-in-progress flag. A `click()` on that element from its own listener is a no-op, which is
+    /// what ends a handler that clicks itself (review of ac8b4f6).
+    pub fn click_flag(&self) -> Rc<Cell<Option<NodeId>>> {
+        self.click_flag.clone()
+    }
+
+    /// Whether a `click()` is waiting for the shell to play it. [`Js::take_clicks`] hands out one
+    /// batch per tick, so the loop must wake for the next one even when no timer is due.
+    pub fn has_pending_clicks(&self) -> bool {
+        !self.clicks.borrow().is_empty()
     }
 
     /// Give the engine the document's `Content-Security-Policy` (S13). Called once, right after the
@@ -2076,6 +2101,7 @@ fn install<'js>(
     persistent: bool,
     storage: Rc<RefCell<Storage>>,
     clicks: Rc<RefCell<Vec<NodeId>>>,
+    click_flag: Rc<Cell<Option<NodeId>>>,
 ) -> rquickjs::Result<Installed> {
     let n = Object::new(ctx.clone())?;
     let budget: Rc<RefCell<DomBudget>> = Rc::default();
@@ -2647,8 +2673,20 @@ fn install<'js>(
     // user's click takes, once this script has returned — the engine holds the document while it
     // runs, so the dispatch cannot happen inside the call.
     let queued = clicks.clone();
+    let click_flag = click_flag.clone();
     native!("click", |_c, _d, id: f64| {
-        queued.borrow_mut().push(unfid(id));
+        let id = unfid(id);
+        // The spec's click-in-progress rule: an element's `click()` while its own click is being
+        // dispatched is a no-op, so `b.onclick = () => b.click()` cannot requeue forever.
+        if click_flag.get() == Some(id) {
+            return Ok::<_, Error>(());
+        }
+        let mut queue = queued.borrow_mut();
+        // A page that clicks other elements from a listener is bounded per tick by the shell; this
+        // bound keeps the queue itself from growing while the window thread is busy.
+        if queue.len() < MAX_PENDING_CLICKS {
+            queue.push(id);
+        }
         Ok::<_, Error>(())
     });
     native!("navigate", |c, d, href: String| {

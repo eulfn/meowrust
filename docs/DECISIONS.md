@@ -1731,14 +1731,19 @@ throwaway jar (`file_hop_cookies` copies what it filed into the shared jar); `Ma
 the cookie from the throwaway jar, so the shared session cookie survived a logout.
 
 How: `flush` keeps the previous `last_flush` and restores it when `write_atomic` fails, so the next
-change is still a first write and throws again. `file_hop_cookies` also reads the response's
-`Set-Cookie` headers and removes the `(name, domain, path)` key from the destination jar when the
-cookie parses with `Max-Age=0`, before copying the hop's surviving cookies.
+change is still a first write and throws again. `file_hop_cookies` also files the response's
+`Max-Age=0` headers through the destination jar's own `insert`, which refuses a `Domain` that does not
+match the responding host and then expires the cookie the header names, before copying the hop's
+surviving cookies. Reading the key with `cap_key` and removing it skipped that check, so any page could
+name another site's domain and end its session (review of ac8b4f6, blocker 1).
 
 Verify: `crates/meow-js/tests/storage_disk.rs::a_second_write_after_a_failed_first_still_throws` was
 RED first (`yes/no`) and GREEN after;
 `crates/meow-net/tests/cookies.rs::a_cross_site_post_propagates_a_max_age_zero_deletion` was RED first
-(the session cookie was still sent) and GREEN after. Date: 2026-12-13. Review: 20261213T153257Z staging b98910f.
+(the session cookie was still sent) and GREEN after;
+`crates/meow-net/tests/cookies.rs::a_cross_site_response_cannot_delete_another_sites_cookie` was RED
+first (the bank's cookie was gone: `[]`) and GREEN after. Date: 2026-12-13. Review: 20261213T153257Z
+staging b98910f, 20261213T173104Z staging ac8b4f6.
 
 ## D194: iframe caps are one budget for the whole page, not one per sub-document
 
@@ -1868,16 +1873,42 @@ a `Domain=` naming another site must not end that site's cookie.
 
 How: `deletes_cookie` mirrors the jar's expiry rule — `Max-Age` zero (the parser folds a negative value
 into it), or, when the header names no `Max-Age` (which the jar prefers when both are present), an
-`Expires` already past. `file_hop_cookies` removes each such key from the destination jar only when the
-key's domain is the hop's host or a parent of it (`parent_domains` is what `cap_key`'s domain must
-match), then copies the surviving cookies as before; a refused deletion — a `__Host-` value without its
-prefix's attributes, a public suffix, a `Secure` cookie over http — is still put back by
+`Expires` already past. `file_hop_cookies` then files each such header through the destination jar's own
+`insert`, as a same-site response's is: insert refuses a `Domain` that does not domain-match the
+responding host — so a hop cannot name another site's cookie, and a public suffix is refused too — then
+expires the cookie the header names (`StoreAction::ExpiredExisting`), before copying the surviving
+cookies. The insert route is the ac8b4f6 review's blocker 1 folded in: reading the key with `cap_key`
+and removing it skipped that check. A refused deletion — a `__Host-` value without its prefix's
+attributes, a public suffix, a `Secure` cookie over http — is still put back by
 `restore_clobbered_cookies`, exactly as for a same-site response.
 
 Verify: `crates/meow-net/tests/cookies.rs::a_cross_site_form_post_deletes_the_cookie_its_response_expires`
 was RED first (`a cross-site POST's Max-Age=0 left the session cookie in the jar: ["sid_b=1",
 "sid_b_exp=1"]`) and GREEN after; `a_same_site_form_post_deletes_the_cookie_its_response_expires` pins
-the path that already worked, and D193's `a_cross_site_post_propagates_a_max_age_zero_deletion`, D177's
+the path that already worked; `a_cross_site_response_cannot_delete_another_sites_cookie` was RED first
+under `cap_key` + `remove` (the bank's cookie was gone: `[]`) and stays GREEN on the insert path; D193's
+`a_cross_site_post_propagates_a_max_age_zero_deletion`, D177's
 `a_cross_site_form_post_keeps_the_cookie_its_response_sets` and
 `redirect_proxy.rs::a_refused_host_prefix_cookie_with_max_age_zero_does_not_log_the_user_out` stay
 green. Date: 2026-12-14.
+
+## D201: a script's click is played one batch per tick, and a click on itself is a no-op
+
+Why: `HTMLElement.click()` queues the click for the shell to play, and `drain_clicks` played the whole
+queue in a `while` loop. A listener that called `click()` — on itself or on another element — therefore
+re-entered that loop forever: `b.onclick = () => b.click(); b.click();` never returned, and even a
+few-µs listener kept the window thread busy for minutes, past what the page budget or Esc could reach
+(review of ac8b4f6, blocker 2).
+
+How: `drain_clicks` takes one batch at entry and plays only that; clicks its listeners queue wait for
+the next tick. `next_timer` reports a wake-up while a click is queued, so a cascade still runs even with
+no timer due. The engine's `click` native ignores a `click()` on the element whose own click is being
+dispatched — the HTML standard's click-in-progress flag, an `Rc<Cell<Option<NodeId>>>` the shell sets
+around each pointer pair — and the pending queue is capped at 16, so a listener that clicks other
+elements cannot grow it while the window thread is busy.
+
+Verify: `crates/meow-shell/tests/js_events.rs::a_click_handler_that_clicks_itself_ends` was RED first
+(one tick played 39 clicks; its handler stops after 20 so a regression fails the assertion instead of
+hanging the suite) and GREEN after; `a_click_a_listener_queues_wakes_the_loop` was RED first (the
+queued click left `next_timer` empty) and GREEN after. The `click()` target, link, disabled-control and
+preventDefault tests stay green. Date: 2026-12-14. Review: 20261213T173104Z staging ac8b4f6.

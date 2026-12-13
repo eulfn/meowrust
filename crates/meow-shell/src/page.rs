@@ -91,8 +91,11 @@ impl PageDoc {
     /// becomes the pointer pair a user's click sends, through [`Document::handle_ui_event`]: the
     /// page's listeners run (target, bubbling, cancelable), `preventDefault` stops the activation,
     /// the form snapshot is read after them, and a link or a submit travels the `LinkNav` queue.
-    /// The navigation is the script's own, so S11 refuses a download. A click a listener asks for
-    /// joins this loop instead of recursing, so a page cannot grow the stack by clicking itself.
+    /// The navigation is the script's own, so S11 refuses a download. One batch is played per call: a
+    /// click a listener queues waits for the next tick, so a page that clicks in a loop cannot hold
+    /// the window thread here (review of ac8b4f6, blocker 2). A `click()` on the element whose own
+    /// click is being dispatched is a no-op (the HTML standard's click-in-progress flag, kept by the
+    /// engine's `click` native), which ends a handler that clicks itself.
     ///
     /// It runs on the event loop ([`PageDoc::tick`]) and after any event, never inside a script: the
     /// pointer pair is hit-tested, so the document needs a layout before a click can target the node
@@ -102,26 +105,30 @@ impl PageDoc {
             return;
         }
         self.clicking = true;
-        while let Some(js) = &self.js {
-            let queued = js.take_clicks();
-            if queued.is_empty() {
-                break;
+        let (queued, flag) = match &self.js {
+            Some(js) => (js.take_clicks(), Some(js.click_flag())),
+            None => (Vec::new(), None),
+        };
+        for id in queued {
+            let event = {
+                let doc = self.inner();
+                doc.get_node(id)
+                    .map(|node| node.synthetic_click_event_data(Default::default()))
+            };
+            let Some(event) = event else { continue };
+            // S11: a navigation this click causes was started by the script.
+            meow_js::mark_script_navigation();
+            if let Some(flag) = &flag {
+                flag.set(Some(id));
             }
-            for id in queued {
-                let event = {
-                    let doc = self.inner();
-                    doc.get_node(id)
-                        .map(|node| node.synthetic_click_event_data(Default::default()))
-                };
-                let Some(event) = event else { continue };
-                // S11: a navigation this click causes was started by the script.
-                meow_js::mark_script_navigation();
-                self.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
-                self.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
-                // A click that navigated has had the mark taken by `LinkNav::navigate_to`; one that
-                // did not must not mark the next, unrelated navigation as a script's.
-                let _ = meow_js::take_script_navigation();
+            self.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
+            self.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
+            if let Some(flag) = &flag {
+                flag.set(None);
             }
+            // A click that navigated has had the mark taken by `LinkNav::navigate_to`; one that
+            // did not must not mark the next, unrelated navigation as a script's.
+            let _ = meow_js::take_script_navigation();
         }
         self.clicking = false;
     }
@@ -215,10 +222,10 @@ impl PageDoc {
         let fetch = js
             .has_pending_fetches()
             .then(|| Instant::now() + FETCH_POLL);
-        match (js.next_due(), fetch) {
-            (Some(timer), Some(fetch)) => Some(timer.min(fetch)),
-            (timer, fetch) => timer.or(fetch),
-        }
+        // `drain_clicks` plays one batch per tick, so a click a listener queued is a deadline of its
+        // own: the loop must wake to play it even when nothing else is due (review of ac8b4f6).
+        let click = js.has_pending_clicks().then(Instant::now);
+        [js.next_due(), fetch, click].into_iter().flatten().min()
     }
 
     /// Errors logged by listeners and timers since the last call.

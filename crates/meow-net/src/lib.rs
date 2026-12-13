@@ -1801,11 +1801,12 @@ fn deletes_cookie(set_cookie: &str) -> bool {
 /// The same navigation may also *delete* a cookie for its site — `Max-Age=0`, or an `Expires` in the
 /// past — which is how a site it does not host ends the user's session there (an OIDC or SAML logout
 /// posts back from the identity provider's site). The hop's jar cannot carry that out: the deletion
-/// expires the entry in whichever jar holds it, and that is not this throwaway hop's. So the response's
-/// deletions are read here and their keys removed from `into` before the copy; a deletion of a key
-/// this jar does not hold is a no-op. A refused header a deletion would be — a `__Host-` one without
-/// its prefix's attributes, a public suffix, a `Secure` cookie over http — is put back by the restore
-/// that follows, exactly as it is for a same-site response.
+/// expires the entry in whichever jar holds it, and that is not this throwaway hop's. So each such
+/// header is filed through `into`'s own `insert` before the copy: it refuses a `Domain` that does not
+/// domain-match the responding host, so a hop cannot name another site's cookie, then expires the one
+/// it names; a deletion of a key this jar does not hold is a no-op. A refused header a deletion would
+/// be — a `__Host-` one without its prefix's attributes, a public suffix, a `Secure` cookie over http —
+/// is put back by the restore that follows, exactly as it is for a same-site response.
 fn file_hop_cookies(
     hop: &ureq::Agent,
     into: &ureq::Agent,
@@ -1820,23 +1821,20 @@ fn file_hop_cookies(
         .iter()
         .map(|cookie| cookie.to_string())
         .collect();
-    // `Domain=` may only name the hop's own host or a parent of it, or the jar's insert would refuse
-    // the header: without that, any cross-site hop could name another site's cookie and end it.
-    let writable = host_of(url)
-        .map(|host| parent_domains(&host))
-        .unwrap_or_default();
     let mut jar = into.cookie_jar_lock();
+    // A deletion is filed through the jar's own insert, as a same-site response's is: insert refuses a
+    // `Domain` that does not match this host and a public suffix, then expires the cookie the header
+    // names (`StoreAction::ExpiredExisting`) — `Max-Age=0` or an `Expires` already past. `cap_key` +
+    // `remove` skipped those checks, so a page could end another site's session by naming its domain
+    // (review of ac8b4f6, blocker 1).
     for value in headers
         .get_all(ureq::http::header::SET_COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .filter(|value| deletes_cookie(value))
     {
-        let Some((name, domain, path, _)) = cap_key(value, url) else {
-            continue;
-        };
-        if writable.contains(&domain) {
-            jar.remove(&domain, &path, &name);
+        if let Ok(cookie) = ureq::Cookie::parse(value.to_owned(), &uri) {
+            let _ = jar.insert(cookie, &uri);
         }
     }
     for raw in filed {

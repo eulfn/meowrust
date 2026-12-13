@@ -568,6 +568,41 @@ fn a_same_site_form_post_deletes_the_cookie_its_response_expires() {
     );
 }
 
+/// A deletion a cross-site form POST propagates may only name the responding site's own cookies.
+/// `cookie_store`'s insert refuses a `Domain` that does not match the host it was received from; a
+/// hand-removed key skipped that check, so any page could end another site's session (review of
+/// ac8b4f6, blocker 1).
+#[test]
+fn a_cross_site_response_cannot_delete_another_sites_cookie() {
+    // The bank sends its own session cookie and later says whether it came back.
+    let (bank, seen) = serve_on("127.0.0.20", |path| match path {
+        "/set" => ok(&set_cookie("sid_guard", "1", "; Path=/")),
+        _ => ok(""),
+    });
+    // The hostile page's own site answers the form POST with a deletion naming the bank.
+    let (hostile, _) = serve_on("127.0.0.21", |_| {
+        ok(&set_cookie(
+            "sid_guard",
+            "",
+            "; Max-Age=0; Domain=127.0.0.20; Path=/",
+        ))
+    });
+    meow_net::load_document(&format!("{bank}/set")).expect("the bank's login");
+    meow_net::post_for(
+        "http://127.0.0.22/page",
+        &format!("{hostile}/form"),
+        "application/x-www-form-urlencoded",
+        b"x=1",
+    )
+    .expect("the cross-site POST");
+    meow_net::load_document(&format!("{bank}/check")).expect("the bank's next page");
+    assert!(
+        sent(&seen, "/check", "sid_guard=1"),
+        "a cross-site response deleted another site's cookie: {:?}",
+        cookies_sent(&seen, "/check")
+    );
+}
+
 /// RFC 6265bis 5.2 judges the navigation as a whole: a link on A through a cross-site redirector and
 /// back to A must not carry A's `SameSite=Strict` cookie on the way back, even though that last hop is
 /// same-site with the initiator.
