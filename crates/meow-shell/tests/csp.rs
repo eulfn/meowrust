@@ -138,6 +138,68 @@ fn script_src_none_blocks_the_inline_and_the_external_script_alike() {
     assert!(!asked(&log, "/s.js"), "the blocked src was fetched anyway");
 }
 
+/// A policy declared only in the document's own markup is applied to its scripts: the common shape for
+/// a static site, which has no server to send the header.
+#[test]
+fn a_meta_only_policy_refuses_inline_and_never_fetches_the_external_script() {
+    let (base, log) = serve(
+        "",
+        format!(
+            "<meta http-equiv=\"content-security-policy\" content=\"script-src 'none'\">\
+             <p id=log></p>{INLINE}<script src=\"/s.js\"></script>"
+        ),
+        "document.getElementById('log').textContent += 'self;';".to_owned(),
+    );
+    let doc = page(&format!("{base}/page"));
+    assert_eq!(
+        text(&doc, "log"),
+        "",
+        "an inline script ran under the document's meta policy"
+    );
+    assert!(
+        !asked(&log, "/s.js"),
+        "the meta-refused script was fetched anyway"
+    );
+}
+
+/// A page's own meta policy cannot loosen the response header: a script must satisfy both.
+#[test]
+fn a_meta_unsafe_inline_cannot_reopen_a_header_script_src_none() {
+    let (base, _log) = serve(
+        "Content-Security-Policy: script-src 'none'\r\n",
+        format!(
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'unsafe-inline'\">\
+             <p id=log></p>{INLINE}"
+        ),
+        String::new(),
+    );
+    let doc = page(&format!("{base}/page"));
+    assert_eq!(
+        text(&doc, "log"),
+        "",
+        "a meta policy's 'unsafe-inline' reopened a header's 'none'"
+    );
+}
+
+/// A meta policy this crate cannot judge is no policy at all, exactly as today.
+#[test]
+fn a_meta_policy_the_parser_cannot_use_leaves_the_page_unchanged() {
+    let (base, _log) = serve(
+        "",
+        format!(
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'sha256-AAAA'\">\
+             <p id=log></p>{INLINE}"
+        ),
+        String::new(),
+    );
+    let doc = page(&format!("{base}/page"));
+    assert_eq!(
+        text(&doc, "log"),
+        "inline;",
+        "an unusable meta policy took the page's inline script away"
+    );
+}
+
 #[test]
 fn an_unsafe_inline_page_is_unchanged() {
     let (base, _log) = serve(

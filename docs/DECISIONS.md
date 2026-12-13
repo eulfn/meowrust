@@ -1657,3 +1657,23 @@ was RED first (`slow;fast;parser;` against `parser;slow;fast;`) and GREEN after;
 `an_async_script_runs_when_it_lands_not_in_document_order` was RED (`slow;fast;` against `fast;slow;`)
 and GREEN after; `a_script_with_neither_attribute_is_unchanged` and
 `async_and_defer_are_ignored_on_an_inline_script` guard the old behaviour. Date: 2026-12-13.
+
+## D190: a document's `<meta http-equiv="Content-Security-Policy">` is applied before its first script
+
+Why: only a response header was read, so a static site that can declare its policy solely in its own
+markup got no script protection at all, although every browser applies the meta form. `KNOWN_ISSUES`
+named this among the deliberate fail-open choices.
+
+How: after the parse and depth guard, and before `meow_js::start_with_policy`,
+`build_page_with_policy` takes the first `meta[http-equiv]` whose value matches
+`Content-Security-Policy` case-insensitively, parses its `content` with `ScriptPolicy::parse`, and
+intersects it with the header through the new `ScriptPolicy::intersect` (the two policy lists
+concatenated, which is the same every-policy rule `allows_inline`/`allows_external` already apply). A
+document with no such meta, no `content`, or a policy that restricts nothing keeps exactly the header's
+behaviour; a meta policy can only tighten it.
+
+Verify: `crates/meow-shell/tests/csp.rs::a_meta_only_policy_refuses_inline_and_never_fetches_the_external_script`
+was RED first (`left: "inline;self;"`, `right: ""`) and GREEN after;
+`a_meta_unsafe_inline_cannot_reopen_a_header_script_src_none` keeps the intersection closed;
+`a_meta_policy_the_parser_cannot_use_leaves_the_page_unchanged` keeps an unusable meta fail-open.
+Date: 2026-12-13.
