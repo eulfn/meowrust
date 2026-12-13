@@ -232,6 +232,22 @@ impl History {
         self.push_reached(url, Reached::Post);
     }
 
+    /// Visits `url` in the current entry's place — `location.replace` — and drops any forward
+    /// entries, so Back goes to what was before the page this one replaced. With no entry yet it is
+    /// an ordinary push. The replaced entry's scroll offset goes with it: the new page starts at the top.
+    pub fn replace(&mut self, url: Url) {
+        let url = without_userinfo(url);
+        if self.entries.is_empty() {
+            return self.push_reached(url, Reached::Get);
+        }
+        self.entries.truncate(self.pos + 1);
+        self.entries[self.pos] = Entry {
+            url,
+            reached: Reached::Get,
+            scroll: 0.0,
+        };
+    }
+
     fn push_reached(&mut self, url: Url, reached: Reached) {
         // A record outlives the navigation; the request already sent the credentials, so the stored URL drops them (D158).
         let url = without_userinfo(url);

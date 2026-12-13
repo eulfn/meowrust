@@ -354,10 +354,10 @@ fn a_refused_script_download_is_not_saved_by_reload_back_or_forward() {
 }
 
 /// S11/B2, the other half of "the mark belongs to its own request": a script that asks to navigate
-/// while the page loads reaches a document with no `LinkNav` yet, so that navigation is dropped. Its
-/// mark must not be left behind for the next navigation — the user's — to inherit.
+/// while the page loads has its request queued with the page (D201). Its mark must not be left
+/// behind for the next navigation — the user's — to inherit.
 #[test]
-fn a_dropped_load_time_script_navigation_does_not_mark_the_users_next_one() {
+fn a_load_time_script_navigation_does_not_mark_the_users_next_one() {
     let base = serve_site(vec![
         ("/page", HTML_HEADERS.to_owned(), PAGE.as_bytes()),
         ("/run.desktop", DESKTOP_HEADERS.to_owned(), DESKTOP),
@@ -371,6 +371,7 @@ fn a_dropped_load_time_script_navigation_does_not_mark_the_users_next_one() {
     let mut doc = meow_shell::build_page(&html, &page_url, None);
     let links = meow_shell::interact::LinkNav::new(|| {});
     doc.set_navigation_provider(std::sync::Arc::new(links.clone()));
+    doc.deliver_pending_navigation(&links);
     doc.viewport_mut().window_size = (320, 200);
     doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
 

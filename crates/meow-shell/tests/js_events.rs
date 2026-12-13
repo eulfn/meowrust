@@ -16,6 +16,9 @@ fn page(html: &str) -> (PageDoc, LinkNav) {
     let mut doc = build_page(html, "http://example.com/dir/inline.html", None);
     let links = LinkNav::new(|| {});
     doc.set_navigation_provider(std::sync::Arc::new(links.clone()));
+    // What the window does once its own queue is installed: a load-time script's navigation waits
+    // in the page and is played here (KNOWN_ISSUES, M6).
+    doc.deliver_pending_navigation(&links);
     doc.viewport_mut().window_size = (800, 600);
     doc.resolve_frame(Timestamp::ZERO);
     (doc, links)
@@ -196,6 +199,22 @@ fn assigning_location_href_navigates_through_the_link_queue() {
         .map(|request| request.url.to_string())
         .collect();
     assert_eq!(urls, ["http://example.com/dir/nav_b.html"]);
+}
+
+/// KNOWN_ISSUES (M6): `location.href` in a script that runs while the page loads reaches this
+/// document before the window has installed its `LinkNav`, so the request used to be dropped. It is
+/// queued with the page and delivered once the window's queue is in place, as a click's is.
+#[test]
+fn a_load_time_location_href_reaches_the_page_queue() {
+    let (_, links) = page("<script>location.href = '/next';</script>");
+    let sent = links.take();
+    assert_eq!(sent.len(), 1, "a load-time location.href went nowhere");
+    assert_eq!(sent[0].url.path(), "/next");
+    assert_eq!(
+        sent[0].download,
+        meow_shell::nav::Download::Refuse,
+        "the script's navigation mark was lost"
+    );
 }
 
 #[test]

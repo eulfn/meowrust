@@ -250,6 +250,8 @@ fn run() -> ExitCode {
         move || proxy.wake_up()
     });
     doc.set_navigation_provider(Arc::new(links.clone()));
+    // A navigation a load-time script asked for waited in the page for this queue: play it now.
+    doc.deliver_pending_navigation(&links);
     let label = page_label(&doc, &target);
     // The first page is a top-level navigation too; it is not a generated internal page.
     if let Some(url) = navigator.current() {
@@ -697,6 +699,7 @@ impl Shell {
             page.script_policy.as_ref(),
         );
         doc.set_navigation_provider(Arc::new(self.links.clone()));
+        doc.deliver_pending_navigation(&self.links);
         doc.set_certificate_page(page.certificate.clone());
         early.bind(doc.id());
         doc
@@ -1580,6 +1583,7 @@ impl ApplicationHandler for Shell {
                 return self.inner.proxy_wake_up(event_loop);
             }
             self.remember_scroll(window_id);
+            let replace = request.replace;
             let next = match request.post {
                 // A form POST: the body was encoded when the submit was queued.
                 Some((content_type, body)) => {
@@ -1597,6 +1601,12 @@ impl ApplicationHandler for Shell {
                         .nav
                         .submit_next(&doc_url, request.url, &content_type, &body)
                 }
+                // `location.replace` loads in the current entry's place; every other GET pushes.
+                None if replace => self
+                    .tabs
+                    .tab_mut()
+                    .nav
+                    .replace_next(request.url, request.download),
                 None => self
                     .tabs
                     .tab_mut()

@@ -480,6 +480,9 @@ enum Step {
     Move(isize),
     /// Reload: same entry, no move and no record.
     None,
+    /// `location.replace`: the landing takes the current entry's place, so Back goes to what was
+    /// before the page being replaced, not back to it.
+    Replace,
 }
 
 /// A navigation ready to run off the UI thread (D94): [`run`](Self::run) performs it on the caller's
@@ -695,26 +698,29 @@ impl Navigator {
     /// Record where the body actually came from: after a redirect that is the final URL, both in
     /// history and (through `page.url`) in the title bar. A failed load is not recorded.
     fn push_loaded(&mut self, requested: Url, page: &Page) {
-        self.record(requested, page, Reached::Get);
+        self.record(requested, page, History::push);
     }
 
     /// Records the page a form POST produced, so Back/Forward/Reload find it marked
     /// [`Reached::Post`] and show the notice page instead of sending the form again.
     fn push_posted(&mut self, requested: Url, page: &Page) {
-        self.record(requested, page, Reached::Post);
+        self.record(requested, page, History::push_post);
     }
 
-    fn record(&mut self, requested: Url, page: &Page, reached: Reached) {
-        // A failed load, and a download, are not history. Recording a download's URL would make
-        // Back, Forward and Reload fetch the file again (S11).
+    /// Records a `location.replace` in the current entry's place: the page it replaced is gone from
+    /// history, so Back goes to whatever was before it.
+    fn replace_loaded(&mut self, requested: Url, page: &Page) {
+        self.record(requested, page, History::replace);
+    }
+
+    /// Record a landed page the way `write` says. A failed load, and a download, are not history.
+    /// Recording a download's URL would make Back, Forward and Reload fetch the file again (S11).
+    fn record(&mut self, requested: Url, page: &Page, write: fn(&mut History, Url)) {
         if page.failed || page.downloaded {
             return;
         }
         let url = Url::parse(&page.url).unwrap_or(requested);
-        match reached {
-            Reached::Get => self.history.push(url),
-            Reached::Post => self.history.push_post(url),
-        }
+        write(&mut self.history, url);
     }
 
     /// A clicked link or GET form (D94): already absolute, so it skips the typed-entry rules. Only
@@ -724,7 +730,20 @@ impl Navigator {
     /// ([`crate::interact::NavRequest::download`]).
     pub fn go_next(&mut self, url: Url, download: Download) -> Next {
         let from_file = self.current().is_some_and(|u| u.scheme() == "file");
-        self.go_from_next(from_file, url, download, self.page_initiator())
+        self.go_from_next(from_file, url, download, self.page_initiator(), Step::Push)
+    }
+
+    /// `location.replace`: a GET in the current history entry's place, so Back goes to what was there
+    /// before the page being replaced. The URL cap and scheme rules are [`go_next`](Self::go_next)'s.
+    pub fn replace_next(&mut self, url: Url, download: Download) -> Next {
+        let from_file = self.current().is_some_and(|u| u.scheme() == "file");
+        self.go_from_next(
+            from_file,
+            url,
+            download,
+            self.page_initiator(),
+            Step::Replace,
+        )
     }
 
     /// The page that started a navigation the page itself asked for (a link, a script, a form): its URL
@@ -749,7 +768,13 @@ impl Navigator {
     pub fn open_link_next(&self, url: Url) -> (Navigator, Next) {
         let from_file = self.current().is_some_and(|u| u.scheme() == "file");
         let nav = self.sibling();
-        let next = nav.go_from_next(from_file, url, Download::Allow, self.page_initiator());
+        let next = nav.go_from_next(
+            from_file,
+            url,
+            Download::Allow,
+            self.page_initiator(),
+            Step::Push,
+        );
         (nav, next)
     }
 
@@ -768,7 +793,7 @@ impl Navigator {
         let nav = self.sibling();
         let next = match post {
             Some((content_type, body)) => nav.submit_next(&doc_url, url, content_type, body),
-            None => nav.go_from_next(from_file, url, download, self.page_initiator()),
+            None => nav.go_from_next(from_file, url, download, self.page_initiator(), Step::Push),
         };
         (nav, next)
     }
@@ -820,6 +845,7 @@ impl Navigator {
         url: Url,
         download: Download,
         initiator: Option<String>,
+        step: Step,
     ) -> Next {
         // 192b4b8 review after-promotion 1: the 2 MiB cap is checked here, the one funnel every
         // navigation passes through — a link, a script, a form, the address entry, a `target=_blank`
@@ -850,7 +876,7 @@ impl Navigator {
                 },
             ));
         }
-        Next::Load(self.get(url, download, Step::Push, initiator))
+        Next::Load(self.get(url, download, step, initiator))
     }
 
     /// A form POST (D94): `body` is already encoded by the caller (see `interact::encode_form`),
@@ -986,6 +1012,10 @@ impl Navigator {
                 self.push_posted(done.requested, &done.page);
                 self.restore.set(None);
             }
+            Step::Replace => {
+                self.replace_loaded(done.requested, &done.page);
+                self.restore.set(None);
+            }
             Step::Move(by) => {
                 self.history.go(by);
                 self.restore.set(Some(self.history.scroll()));
@@ -1017,6 +1047,11 @@ impl Navigator {
 
     pub fn go(&mut self, url: Url, download: Download) -> Page {
         let next = self.go_next(url, download);
+        self.finish(next)
+    }
+
+    pub fn replace(&mut self, url: Url, download: Download) -> Page {
+        let next = self.replace_next(url, download);
         self.finish(next)
     }
 

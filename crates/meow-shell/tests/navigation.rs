@@ -3,13 +3,14 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::thread;
 
 use blitz_traits::time::Timestamp;
 use meow_nav::Url;
-use meow_shell::build_document;
-use meow_shell::interact::{link_at, scroll_to};
+use meow_shell::interact::{LinkNav, NavRequest, link_at, scroll_to};
 use meow_shell::nav::{Action, Download, Navigator, Next, key_action, mouse_action};
+use meow_shell::{build_document, build_page};
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
@@ -524,4 +525,122 @@ fn an_unparseable_refresh_header_changes_nothing() {
         page.refresh
     );
     assert_eq!(nav.current().unwrap().as_str(), format!("{base}/"));
+}
+
+/// `/start` answers `start_html`, `/next` says "next page"; every other path is an ordinary page.
+fn serve_load_time(start_html: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => raw.extend_from_slice(&buf[..read]),
+                }
+            }
+            let head = String::from_utf8_lossy(&raw).into_owned();
+            let path = head.split_whitespace().nth(1).unwrap_or("/");
+            let body = if path == "/next" {
+                "next page"
+            } else {
+                start_html
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).ok();
+        }
+    });
+    base
+}
+
+/// The window's start in miniature: build the page, install the queue the window would install, and
+/// deliver the navigation its load-time script asked for. Returns the requests the page queued.
+fn load_time_navigation(html: &str, target: &str) -> Vec<NavRequest> {
+    let mut doc = build_page(html, target, None);
+    let links = LinkNav::new(|| {});
+    doc.set_navigation_provider(Arc::new(links.clone()));
+    doc.deliver_pending_navigation(&links);
+    links.take()
+}
+
+/// KNOWN_ISSUES (M6): `location.href = x` in a load-time script used to go nowhere, because the
+/// scripts ran before the window installed its `LinkNav`. The request now waits with the page and is
+/// played once that queue is in place, so the tab lands `/next` as any script navigation would.
+#[test]
+fn a_load_time_location_href_lands_the_next_page_as_the_tabs_page() {
+    let base = serve_load_time("<script>location.href = '/next';</script>");
+    let start = Url::parse(&format!("{base}/start")).unwrap();
+    let mut nav = Navigator::new(".".into());
+    let landing = nav.go(start, Download::Allow);
+    assert!(landing.html.contains("location.href"), "{}", landing.html);
+
+    let queued = load_time_navigation(&landing.html, &landing.target);
+    assert_eq!(queued.len(), 1, "a load-time location.href went nowhere");
+    assert_eq!(
+        queued[0].download,
+        Download::Refuse,
+        "S11's script mark was lost"
+    );
+
+    let next = nav.go(queued[0].url.clone(), queued[0].download);
+    assert!(next.html.contains("next page"), "{}", next.html);
+    assert_eq!(nav.current().unwrap().path(), "/next");
+}
+
+/// `location.replace` navigates in the current entry's place: after the load-time script's replace,
+/// Back must not return to the page the script replaced, because that entry is gone.
+#[test]
+fn a_load_time_location_replace_does_not_add_a_history_entry() {
+    let base = serve_load_time("<script>location.replace('/next');</script>");
+    let start = Url::parse(&format!("{base}/start")).unwrap();
+    let mut nav = Navigator::new(".".into());
+    let landing = nav.go(start, Download::Allow);
+
+    let queued = load_time_navigation(&landing.html, &landing.target);
+    assert_eq!(queued.len(), 1, "a load-time location.replace went nowhere");
+    assert!(
+        queued[0].replace,
+        "location.replace was queued as a plain push"
+    );
+
+    let next = nav.replace(queued[0].url.clone(), queued[0].download);
+    assert!(next.html.contains("next page"), "{}", next.html);
+    assert_eq!(nav.current().unwrap().path(), "/next");
+    assert!(
+        nav.back().is_none(),
+        "location.replace left the page it replaced in history"
+    );
+}
+
+/// A load-time `javascript:` assignment is refused where every script navigation is: the navigator
+/// answers with its refusal page and no history entry, so the tab's page does not change.
+#[test]
+fn a_load_time_javascript_location_navigates_nowhere() {
+    let base = serve_load_time("<script>location.href = 'javascript:alert(1)';</script>");
+    let start = Url::parse(&format!("{base}/start")).unwrap();
+    let mut nav = Navigator::new(".".into());
+    let landing = nav.go(start, Download::Allow);
+    assert!(landing.html.contains("javascript:"), "{}", landing.html);
+
+    let queued = load_time_navigation(&landing.html, &landing.target);
+    assert_eq!(queued.len(), 1, "the javascript: request was not delivered");
+
+    let refused = nav.go(queued[0].url.clone(), queued[0].download);
+    assert!(
+        refused.html.contains("unsupported link scheme javascript"),
+        "{}",
+        refused.html
+    );
+    assert_eq!(
+        nav.current().unwrap().path(),
+        "/start",
+        "a javascript: assignment entered history"
+    );
 }

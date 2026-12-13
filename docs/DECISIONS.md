@@ -1881,3 +1881,40 @@ the path that already worked, and D193's `a_cross_site_post_propagates_a_max_age
 `a_cross_site_form_post_keeps_the_cookie_its_response_sets` and
 `redirect_proxy.rs::a_refused_host_prefix_cookie_with_max_age_zero_does_not_log_the_user_out` stay
 green. Date: 2026-12-14.
+
+## D201: a load-time script's navigation is queued with its page and played when the window's queue is ready
+
+Why: `build_page` runs a page's scripts before the window installs its `LinkNav`, so a `location.href`
+in an inline script handed its request to Blitz's default no-op provider: the navigation went nowhere
+(KNOWN_ISSUES, M6). That is exactly how a redirect page is written, and a tab started on one stayed on
+the redirecting page. The old code took and dropped the request's S11 mark after the scripts — so the
+user's next navigation could not inherit it — but dropped the request with it.
+
+How: `build_page_with_policy` installs a `LinkNav` of its own before the scripts run, so the request is
+built exactly as the window's queue builds a post-paint one: `navigate_to` binds the script's
+`Download::Refuse` mark to it (and the drain keeps every S11/B2 rule), and the queue is carried on the
+page (`PageDoc::with_pending_navigation`). Once the window has installed its own `LinkNav` (`main.rs`'s
+start and `make_doc`), it calls `PageDoc::deliver_pending_navigation`, which requeues the requests and
+wakes the loop; the drain takes `Navigator::replace_next` for a `replace` request and `go_next` for the
+rest, so the URL cap, the form snapshot and the scheme refusals are the one funnel every other
+navigation uses — `javascript:`, `data:` and a `file:` from a web page stay refused. Nothing is
+delivered before that call, so a document built where no queue follows (`build_document`, a test) still
+drops them, and the mark cannot leak: the capture took it.
+
+`location.replace` needed its own carry: the prelude calls `n.navigate(href, true)` for it (`false` for
+`href`, `assign`, `reload` and the global setter), the native sets `SCRIPT_REPLACE` beside the
+navigation mark, `LinkNav` takes it onto `NavRequest::replace`, and `Step::Replace` lands it through
+`History::replace`, which overwrites the current entry and drops forward ones instead of pushing.
+Before this, `replace` was documented as not avoiding an entry (P2-5); it now does, which is what lets
+a load-time redirect not leave the redirecting page in Back.
+
+Verify: `crates/meow-shell/tests/js_events.rs::a_load_time_location_href_reaches_the_page_queue` was RED
+first (`a load-time location.href went nowhere`, `left: 0`, `right: 1`) and GREEN after;
+`navigation.rs::a_load_time_location_href_lands_the_next_page_as_the_tabs_page` (the request carries
+`Download::Refuse` and lands `/next`), `a_load_time_location_replace_does_not_add_a_history_entry` (the
+request carries `replace`, and `Back` after it is `None`), and
+`a_load_time_javascript_location_navigates_nowhere` (the navigator's refusal page, current URL
+unchanged) pin the rest, written against the seam before it existed. The existing `location` tests,
+D109's `location_replace_reload_and_document_location_navigate`, and the S11 test — now
+`downloads.rs::a_load_time_script_navigation_does_not_mark_the_users_next_one`, which delivers the
+queued request before the click — stay green. Date: 2026-12-14.
