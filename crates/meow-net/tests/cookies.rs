@@ -404,6 +404,30 @@ fn a_same_site_initiator_and_no_initiator_send_both_cookies() {
     }
 }
 
+/// Samesite (c): the snapshot must name a Strict host-only cookie filed under a directory the jar does
+/// not otherwise mention. A cookie set from `/a/set` with no `Path` attribute lands under `/a`
+/// (RFC 6265 5.1.4); a request to `/a/b/c` carries it (the path matches), while that request's own
+/// default path is `/a/b`, so probing only the default path misses it and a cross-site navigation
+/// sends it.
+#[test]
+fn a_strict_cookie_filed_under_an_unmentioned_directory_is_still_withheld() {
+    let (base, seen) = serve_on("127.0.0.10", |path| match path {
+        "/a/set" => ok(&set_cookie("ssa_strict", "1", "; SameSite=Strict")),
+        _ => ok(""),
+    });
+    meow_net::load_document(&format!("{base}/a/set")).unwrap();
+    meow_net::load_document_from(
+        Some("http://attacker.example/page"),
+        &format!("{base}/a/b/c"),
+    )
+    .unwrap();
+    let sent = cookies_sent(&seen, "/a/b/c");
+    assert!(
+        !sent.iter().any(|c| c == "ssa_strict=1"),
+        "a Strict cookie filed under /a went out on a cross-site navigation to /a/b/c: {sent:?}"
+    );
+}
+
 /// A cross-site form POST is a top-level navigation, not a sub-resource: the POST itself carries no
 /// cookie (D60), but the cookie its response sets is kept — RFC 6265bis 4.1.2.7 says cookies "can be
 /// set along with any top-level navigation, cross-site or otherwise". An OIDC `response_mode=form_post`

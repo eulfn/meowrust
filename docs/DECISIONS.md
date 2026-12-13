@@ -1524,3 +1524,21 @@ entry and is logged once by `tick`/`Drop`, while removals always apply. Tests:
 `two_tabs_cannot_merge_past_the_origin_quota` was RED at 6,291,480 bytes against the 5,242,880 byte quota
 and GREEN after; `clear_then_set_in_one_batch_keeps_the_new_value` was RED with `{}` and GREEN after.
 Date: 2026-12-13. Review: 20261213T074630Z staging 80052db.
+## D184: the Strict snapshot probes every directory of the request path
+
+Why: the cross-site `SameSite=Strict` withholding (D167) named a cookie only if the pre-request
+snapshot could find it. The snapshot tried `/`, the request's own default path and the paths other
+cookies explicitly name, so a Strict host-only cookie set from `/a/set` without a `Path` attribute —
+filed under `/a` (RFC 6265 5.1.4) — was withheld on a request to `/a/b` (whose default path is `/a`)
+but not on a request to `/a/b/c` (whose default path is `/a/b`, which does not name it). The cookie
+still matches `/a/b/c` by path, so a cross-site navigation sent it: the CSRF defence the attribute
+promises was absent for any page served below the directory that set it.
+
+How: `path_candidates` returns the request's own path and every directory above it (`/a/b/c`, `/a/b`,
+`/a`, `/`), and the snapshot probes all of them (plus the paths the rest of the jar names). Every
+cookie the jar would send to the hop has a stored path that is the request path or one of its
+ancestors, so the snapshot now names all of them; the withhold/restore key and text are unchanged.
+
+Verify: `crates/meow-net/tests/cookies.rs::a_strict_cookie_filed_under_an_unmentioned_directory_is_still_withheld`
+was RED first (`["ssa_strict=1"]` went out on the cross-site hop) and GREEN after. Date: 2026-12-13.
+Review: 20261213T032421Z staging 9113478 (carried-over item, SameSite c).
