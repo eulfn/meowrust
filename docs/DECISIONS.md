@@ -1718,3 +1718,39 @@ Verify: `crates/meow-shell/tests/tab_focus.rs::space_toggles_a_focused_checkbox`
 `input;` with no `change`). `activate.rs`'s `enter_on_a_checkbox_does_nothing`, which pinned the old
 rule, is now `enter_toggles_a_focused_checkbox` asserting the new one. Space-on-a-link and
 Enter-on-submit stay green. Date: 2026-12-13. Review: the D61 KNOWN_ISSUES gap.
+
+## D193: a cross-site form POST carries the destination's `SameSite=None` cookies
+
+Why: D60 gave a cross-site navigation hop an empty jar — the plain equivalent of the Lax default
+browsers apply — so a flow that needs a cookie *on the POST itself* could not work: an OIDC
+`response_mode=form_post` whose `state` or correlation cookie is filed `SameSite=None`, or a SAML
+POST binding's relay state. D173 kept the response's `Set-Cookie`; the request still carried nothing,
+where a browser sends exactly the `SameSite=None` ones. That is the gap `docs/KNOWN_ISSUES.md`
+recorded after D173.
+
+How: `send_once` already snapshots the jar that outlives the hop — the shared jar, or an accepted
+host's own (D81) — for the hop URL (`hop_cookie_snapshot`), for the `Strict` withholding. In a
+navigation hop, `carry_same_site_none` walks that snapshot and copies into the throwaway hop agent
+only the cookies whose text names `SameSite=None`, through the jar's own `Cookie::parse`/`insert`, so
+the hop's jar applies the cookie's domain and path when it builds the header and a `Secure` one still
+needs https. `None` is a site's own instruction to be sent on exactly this kind of request; `Lax` and
+`Strict` stay behind (this hop is cross-site), the snapshot's domain scope keeps every other site's
+cookies out, and the copy lives in a jar that dies with the hop — so every request but the POST
+carries nothing (D60), and a sub-resource's or a `fetch()`'s route is not a navigation, so it is
+untouched.
+
+Ceiling: the rule is per-hop, so a redirect the POST answers carries the destination's own
+`SameSite=None` cookies again (browsers do the same for a same-site redirect), never the initiator's.
+A site that files a `SameSite=None` session cookie without a CSRF token is now exposed to login CSRF
+in this browser, as in any other: D60's blanket refusal narrowed to the setting the site itself chose.
+
+Verify: `crates/meow-net/tests/cookies.rs`,
+`a_cross_site_form_post_carries_only_the_same_site_none_cookies` — B files `ssp_none` (`SameSite=None`)
+and `ssp_lax` (`SameSite=Lax`) on a load of its own; A posts a form to B, and the POST must carry
+`ssp_none=1` and not `ssp_lax=1`; a sub-resource from A to B must carry neither. It failed first with
+"the cross-site POST did not carry the SameSite=None cookie: []" and passes now, and the file's other
+seventeen tests — the third-party sub-resource, the form-POST response filing, the `Strict` withholding
+and the same-site cases — are unchanged and green.
+
+Number: D192 is the newest entry on staging; nothing else in this tree claims D193.
+Date: 2026-12-14.

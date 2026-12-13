@@ -591,3 +591,48 @@ fn a_slow_hop_does_not_put_a_withheld_cookie_back_over_a_newer_one() {
         "the hop put its old cookie back: {sent:?}"
     );
 }
+
+/// A cross-site form POST is the one request that carries the destination's `SameSite=None` cookies:
+/// an OIDC `form_post` or a SAML POST binding needs its correlation cookie on the POST itself, and
+/// `SameSite=None` is a site saying "send me on a cross-site request". Nothing else moves: no `Lax`
+/// (let alone `Strict`) cookie rides along, and a sub-resource from the same page carries neither,
+/// because D60 still holds for every request but the POST.
+#[test]
+fn a_cross_site_form_post_carries_only_the_same_site_none_cookies() {
+    // The identity provider (A) and the app (B) are different sites.
+    let (a, _) = serve_on("127.0.0.15", |_| ok(""));
+    let (b, seen) = serve_on("127.0.0.16", |path| match path {
+        "/login" => ok(&format!(
+            "{}{}",
+            set_cookie("ssp_none", "1", "; SameSite=None; Path=/"),
+            set_cookie("ssp_lax", "1", "; SameSite=Lax; Path=/")
+        )),
+        _ => ok(""),
+    });
+    // B sets both cookies on a load of its own.
+    meow_net::load_document(&format!("{b}/login")).expect("the site's own load");
+
+    meow_net::post_for(
+        &format!("{a}/form"),
+        &format!("{b}/sso"),
+        "application/x-www-form-urlencoded",
+        b"SAMLResponse=x",
+    )
+    .expect("the cross-site POST");
+    let sent = cookies_sent(&seen, "/sso");
+    assert!(
+        sent.iter().any(|c| c == "ssp_none=1"),
+        "the cross-site POST did not carry the SameSite=None cookie: {sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|c| c == "ssp_lax=1"),
+        "the cross-site POST carried the Lax cookie: {sent:?}"
+    );
+
+    subresource(&format!("{a}/page"), &format!("{b}/pixel"));
+    let sent = cookies_sent(&seen, "/pixel");
+    assert!(
+        !sent.iter().any(|c| c == "ssp_none=1" || c == "ssp_lax=1"),
+        "a cross-site sub-resource carried a cookie: {sent:?}"
+    );
+}

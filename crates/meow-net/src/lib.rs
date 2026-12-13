@@ -1617,6 +1617,35 @@ fn restore_uri(domain: &str, path: &str) -> Option<ureq::http::Uri> {
     format!("http://{domain}{path}").parse().ok()
 }
 
+/// Give a navigation hop's throwaway agent the destination site's `SameSite=None` cookies (D193). An
+/// OIDC `form_post` or a SAML POST binding needs its correlation cookie on the cross-site POST
+/// itself, and `SameSite=None` is a site saying "send me on exactly such a request" — so that one
+/// setting is the hop's to carry. Nothing else moves: a `Lax` or `Strict` cookie stays behind (the
+/// hop is cross-site), no other site's cookie comes along, and the copy lives in the hop's jar,
+/// which dies with the hop, so D60 keeps its rule for every request but the POST.
+fn carry_same_site_none(
+    agent: &ureq::Agent,
+    cookies: &[((String, String, String), String)],
+    url: &str,
+) {
+    let Ok(uri) = url.parse::<ureq::http::Uri>() else {
+        return;
+    };
+    let mut jar = agent.cookie_jar_lock();
+    for (_, raw) in cookies {
+        let is_none = cookie::Cookie::parse(raw.as_str())
+            .is_ok_and(|cookie| cookie.same_site() == Some(cookie::SameSite::None));
+        if !is_none {
+            continue;
+        }
+        // The hop's jar applies the cookie's own domain and path when it builds the header, so a copy
+        // of a cookie this URL would not carry is harmless; a `Secure` one still needs https.
+        if let Ok(cookie) = ureq::Cookie::parse(raw.clone(), &uri) {
+            let _ = jar.insert(cookie, &uri);
+        }
+    }
+}
+
 /// Remove this hop's `SameSite=Strict` cookies before a cross-site navigation sends it — the one cookie
 /// rule `cookie_store` 0.22.1 does not apply itself (S-samesite) — and hand them back so the hop that
 /// follows can put them back. `snapshot` is the pre-request jar ([`hop_cookie_snapshot`]), whose text
@@ -2194,6 +2223,12 @@ fn send_once(
         } else {
             Vec::new()
         };
+        // D60's cross-site hop starts with an empty jar; the one exception is the site's own
+        // `SameSite=None` cookies, which exist to be sent on a cross-site request like this POST
+        // (D193). They go into the hop's jar, which dies with the hop.
+        if navigation_hop {
+            carry_same_site_none(&hop, &saved, &current);
+        }
         let resp = request(&hop, &current, &shape, accept, validators.as_ref()).map_err(|err| {
             // A hop that never got an answer must still give the withheld cookies back.
             restore_withheld_cookies(&hop, &withheld, &[]);
