@@ -2123,3 +2123,25 @@ the same two cookies as the whole-jar walk (sorted). The existing cost test
 tests in `crates/meow-net/tests/cookies.rs` stay green. Rebased on 5d5d2be, where D209 is the citation
 fix, so this is D210; the `lib.rs` conflict kept staging's two-part cost test and passed `None` for the
 freshest agent's walk. Date: 2026-12-14.
+
+## D212: a hop's response cookies are filed by header, never copied back from the hop's jar
+
+Why: `file_hop_cookies` copied the hop's jar back into the jar that outlives it and skipped the copies
+[`carry_same_site_none`] had put there by exact string (D207). A response that sets a cookie whose text
+is exactly a carried parent's — the subdomain's own host-only cookie, same name, value and attributes —
+produces two identical strings under different keys, so the skip dropped the response's own cookie too
+and the site lost what it had just set (review of 048ecee, data loss). A cookie is identified by its
+(domain, path, name) key; a jar iterated as strings cannot tell two keys apart.
+
+How: `file_hop_cookies` no longer reads the hop's jar. It files every `Set-Cookie` header of the
+response through the destination jar's own `insert`, which is what ureq's `call()` did on the hop, with
+the same rules: a `Domain=` that does not domain-match the responding host and a public suffix are
+refused, and a `Max-Age=0` or past `Expires` expires the cookie the header names (D173's deletion rule
+and D207's widening fix now hold structurally — the carried copies stay in the hop's jar and are never
+read back — instead of by string comparison). `carry_same_site_none` returns nothing; `deletes_cookie`
+is gone with the filter it served.
+
+Verify: `crates/meow-net/src/lib.rs::a_response_cookie_with_a_carried_cookies_text_is_still_filed_under_its_own_key`
+was RED first (`the response's own cookie was dropped with the carried copy`) and GREEN after;
+`a_carried_cookie_keeps_its_own_domain_and_is_not_filed_at_the_destination` and the Strict-withholding
+tests in `crates/meow-net/tests/cookies.rs` stay green. Date: 2026-12-14.

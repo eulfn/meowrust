@@ -79,16 +79,23 @@ fn host_and_scheme(url: &str) -> Option<(String, String)> {
 
 /// What one `Strict-Transport-Security` value asks for: the `max-age` in seconds, and whether
 /// `includeSubDomains` is present. `None` when the value has no usable `max-age`, which RFC 6797 6.1.1
-/// says to ignore. A token this module does not know (`preload`, or anything else) is ignored: the
-/// header's own rules say unknown directives are not an error.
+/// says to ignore, or when a directive name repeats: RFC 6797 6.1 says the whole header field is then
+/// ignored, so the last `max-age` cannot win and a repeated `includeSubDomains` cannot stick. A token
+/// this module does not know (`preload`, or anything else) is ignored, but a repetition of any name —
+/// known or not — is still the malformed field the RFC says to drop.
 fn parse(value: &str) -> Option<(u64, bool)> {
     let mut max_age = None;
     let mut include_subdomains = false;
+    let mut seen: Vec<&str> = Vec::new();
     for directive in value.split(';') {
         let (name, argument) = match directive.split_once('=') {
             Some((name, argument)) => (name.trim(), Some(argument.trim().trim_matches('"'))),
             None => (directive.trim(), None),
         };
+        if seen.iter().any(|seen| seen.eq_ignore_ascii_case(name)) {
+            return None;
+        }
+        seen.push(name);
         if name.eq_ignore_ascii_case("max-age") {
             max_age = argument.and_then(|value| value.parse::<u64>().ok());
         } else if name.eq_ignore_ascii_case("includeSubDomains") {
@@ -390,6 +397,42 @@ mod tests {
             upgrade("http://hsts-six.example/x").as_deref(),
             Some("https://hsts-six.example/x"),
             "unknown tokens do not stop the header"
+        );
+    }
+
+    /// RFC 6797 6.1: a header field that carries more than one directive of the same name is ignored
+    /// as a whole — the last `max-age` must not win and `includeSubDomains` must not stick.
+    #[test]
+    fn a_header_that_repeats_a_directive_is_ignored_whole() {
+        observe(
+            "https://hsts-repeat.example/page",
+            &headers("max-age=60; max-age=31536000"),
+        );
+        assert_eq!(
+            upgrade("http://hsts-repeat.example/x"),
+            None,
+            "the last max-age of a repeated directive was honoured"
+        );
+
+        observe(
+            "https://hsts-repeat-sub.example/page",
+            &headers("max-age=3600; includeSubDomains; includeSubDomains"),
+        );
+        assert_eq!(
+            upgrade("http://hsts-repeat-sub.example/x"),
+            None,
+            "a repeated includeSubDomains was honoured"
+        );
+
+        // Directive names are case-insensitive, so two spellings are the same directive.
+        observe(
+            "https://hsts-repeat-case.example/page",
+            &headers("MAX-AGE=3600; max-age=60"),
+        );
+        assert_eq!(
+            upgrade("http://hsts-repeat-case.example/x"),
+            None,
+            "a repeated directive in another case was honoured"
         );
     }
 
