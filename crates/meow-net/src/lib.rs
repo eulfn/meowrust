@@ -264,6 +264,22 @@ pub fn accept_certificate(host: &str, port: u16, fingerprint: &[u8; 32]) {
     }
 }
 
+/// Drop certificate exceptions that a newly learned HSTS entry covers (RFC 6797 12.1): once a host
+/// asks for https only, the user has no recourse to its certificate error, even one accepted before
+/// the entry was learned. Called by [`hsts`] when it inserts or widens an entry.
+pub(crate) fn forget_certificates_under(host: &str, include_subdomains: bool) {
+    let suffix = format!(".{host}");
+    let mut accepted = ACCEPTED_CERTIFICATES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    accepted.retain(|entry| {
+        !(entry.host == host
+            || (include_subdomains
+                && entry.host.len() > suffix.len()
+                && entry.host.ends_with(&suffix)))
+    });
+}
+
 /// Whether the certificate error of `host`:`port` is accepted for this run. What that accepts is the
 /// certificate the failure showed, and only it: [`pinned`] is the check the handshake itself makes.
 pub fn certificate_accepted(host: &str, port: u16) -> bool {

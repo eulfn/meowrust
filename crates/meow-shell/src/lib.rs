@@ -59,6 +59,41 @@ fn inert_text_ua_sheet() -> UserAgentStylesheet {
     SHEET.clone()
 }
 
+/// The HTML provider blitz uses for sub-documents: an `<iframe srcdoc>` or fetched frame is parsed
+/// through it, not through [`build_page`], so the page limits must be applied here too. It adds the
+/// inert-text sheet the iframe config lacks and refuses markup past the depth or node cap before it is
+/// parsed; a sub-document past the text cap after parsing is replaced by an empty one, before styling.
+#[derive(Default, Clone, Copy)]
+struct GuardedHtmlProvider;
+
+impl blitz_dom::HtmlParserProvider for GuardedHtmlProvider {
+    fn parse_inner_html<'m, 'doc>(
+        &self,
+        mutr: &'m mut blitz_dom::DocumentMutator<'doc>,
+        element_id: blitz_dom::NodeId,
+        html: &str,
+    ) {
+        blitz_html::HtmlProvider.parse_inner_html(mutr, element_id, html);
+    }
+
+    fn parse_document(
+        &self,
+        html: &str,
+        mut config: DocumentConfig,
+    ) -> Box<dyn blitz_dom::Document> {
+        config.ua_stylesheets.push(inert_text_ua_sheet());
+        let scanned = depth::scan(html);
+        if scanned.depth > depth::MAX_DEPTH || scanned.nodes > depth::MAX_NODES {
+            return Box::new(HtmlDocument::from_html("", config));
+        }
+        let doc = HtmlDocument::from_html(html, config);
+        if depth::over_limit(&depth::measure(&doc)).is_some() {
+            return Box::new(HtmlDocument::from_html("", DocumentConfig::default()));
+        }
+        Box::new(doc)
+    }
+}
+
 /// The one document config every page of a window is built with: the same providers, base and shell.
 fn page_config(base: Option<&str>, shell: Option<Arc<dyn ShellProvider>>) -> DocumentConfig {
     DocumentConfig {
@@ -66,8 +101,8 @@ fn page_config(base: Option<&str>, shell: Option<Arc<dyn ShellProvider>>) -> Doc
         net_provider: Some(Arc::new(MeowNetProvider::new_for(base.unwrap_or_default()))),
         base_url: base.map(str::to_owned),
         shell_provider: shell,
-        // Without it `innerHTML = ...` parses nothing.
-        html_parser_provider: Some(Arc::new(blitz_html::HtmlProvider)),
+        // Without it `innerHTML = ...` parses nothing; sub-documents get the page limits too.
+        html_parser_provider: Some(Arc::new(GuardedHtmlProvider)),
         // The default sheet plus the one that makes the text cap's exemption true (efc3ebc review 1).
         ua_stylesheets: vec![UserAgentStylesheet::default_sheet(), inert_text_ua_sheet()],
         ..DocumentConfig::default()
