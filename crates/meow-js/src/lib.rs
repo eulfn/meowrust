@@ -1024,9 +1024,10 @@ impl Js {
             self.run_added_script(id, &label, Err(why), external);
             return;
         }
-        // S13: a script the page's policy refuses never runs — one the page adds is held to exactly
-        // what the parsed ones were. A refused inline one is dropped silently (a browser fires nothing
-        // for it); a refused external one is a failed load, so it gets the `error` event that carries.
+        // S13: a script the page's policy refuses never runs — one the page adds is held to the added
+        // rule (which admits it under `'strict-dynamic'`, CSP3). A refused inline one is dropped
+        // silently (a browser fires nothing for it); a refused external one is a failed load, so it
+        // gets the `error` event that carries.
         let nonce = self
             .shared
             .borrow()
@@ -1039,11 +1040,11 @@ impl Js {
                     base.as_ref(),
                     base.as_ref().and_then(|base| base.join(src).ok()),
                 ) {
-                    (Some(base), Some(url)) => {
-                        !self
-                            .policy
-                            .allows_external(base.as_str(), url.as_str(), nonce.as_deref())
-                    }
+                    (Some(base), Some(url)) => !self.policy.allows_added_external(
+                        base.as_str(),
+                        url.as_str(),
+                        nonce.as_deref(),
+                    ),
                     _ => false,
                 };
                 if refused {

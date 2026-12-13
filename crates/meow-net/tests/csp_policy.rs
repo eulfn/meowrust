@@ -243,3 +243,20 @@ fn a_nonce_authorises_an_external_script() {
         None
     ));
 }
+
+/// CSP3: `'strict-dynamic'` admits the scripts a page's own trusted script adds, whatever their URL —
+/// only a parser-inserted one without the nonce is refused, which `allows_external` still does.
+#[test]
+fn strict_dynamic_admits_a_script_the_page_itself_added() {
+    let strict =
+        ScriptPolicy::parse("script-src 'nonce-R' 'unsafe-inline' 'strict-dynamic' https:");
+    assert!(
+        strict.allows_added_external(DOC, "https://cdn.example/x.js", None),
+        "strict-dynamic refused a script the page's own script added"
+    );
+    // Without strict-dynamic the added-script rule is the parser rule exactly.
+    let nonce_only = ScriptPolicy::parse("script-src 'nonce-R'");
+    assert!(!nonce_only.allows_added_external(DOC, "https://cdn.example/x.js", None));
+    let host = ScriptPolicy::parse("script-src https://cdn.example");
+    assert!(host.allows_added_external(DOC, "https://cdn.example/x.js", None));
+}

@@ -955,10 +955,10 @@ still admitted an https script"; a fourth pins that a nonced external script is 
 `crates/meow-js/tests/script_fetch.rs` (a nonced `<script src>` runs under `script-src 'nonce-R'`) was red
 because the fetch never happened. All pass now.
 
-Ceiling: `'strict-dynamic'` here only ignores the four expressions the audit named; it does not implement
-the hash/nonce propagation it exists for, so a script a trusted script adds still needs its own nonce.
-Hashes are never verified, so a hash-only policy still fails open, and `has_hash` only suppresses
-`'unsafe-inline'`. KNOWN_ISSUES keeps the rest.
+Ceiling: `'strict-dynamic'` here ignores the four expressions the audit named and, as CSP3 says, admits
+a script the page's own script adds whatever its URL (`allows_added_external`); a parser-inserted script
+still needs the nonce. Hashes are never verified, so a hash-only policy still fails open, and `has_hash`
+only suppresses `'unsafe-inline'`. KNOWN_ISSUES keeps the rest.
 
 Review: audit of the script-src parse (hermes/audit-csp-parse). Date: 2026-12-12.
 

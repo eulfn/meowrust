@@ -588,3 +588,44 @@ fn a_nonced_external_script_runs_under_a_nonce_policy() {
     assert_eq!(log(&doc), "1;", "the nonced external script did not run");
     assert_eq!(seen.requests.load(Ordering::SeqCst), 1);
 }
+
+/// [`run_added`] under a `Content-Security-Policy`, the way `start_with_policy` installs it.
+fn run_added_with_policy(
+    html: &str,
+    base: &str,
+    policy: &meow_net::ScriptPolicy,
+) -> (BaseDocument, Vec<String>) {
+    let mut doc = document(html, base);
+    let (js, mut errors) = start_with_policy(&mut doc, Some(base), Some(policy));
+    let js = js.expect("the page has scripts");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while js.has_pending_fetches() {
+        js.enter(&mut doc, |_| js.poll_fetches());
+        assert!(Instant::now() < deadline, "an added script never loaded");
+        thread::sleep(Duration::from_millis(5));
+    }
+    errors.extend(js.take_errors());
+    (doc, errors)
+}
+
+/// CSP3: under `'strict-dynamic'`, a script the page's own nonced script adds runs — that is what
+/// strict-dynamic is for. Only a parser-inserted script without the nonce is refused.
+#[test]
+fn a_strict_dynamic_page_may_add_its_own_script() {
+    let (base, seen) = serve(Duration::ZERO);
+    let policy = meow_net::ScriptPolicy::parse("script-src 'nonce-R' 'strict-dynamic' http:");
+    let (doc, errors) = run_added_with_policy(
+        &format!(
+            "<p id=log></p><script nonce=R>{LOG}\
+            var s = document.createElement('script');\
+            s.src = '/7.js';\
+            document.head.appendChild(s);\
+            log('after');</script>"
+        ),
+        &format!("{base}/page.html"),
+        &policy,
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(log(&doc), "after;7;", "the added script did not run");
+    assert_eq!(seen.requests.load(Ordering::SeqCst), 1);
+}
