@@ -1662,15 +1662,28 @@ fn hop_cookie_snapshot(agent: &ureq::Agent, url: &str) -> Vec<((String, String, 
     // A response may also replace a pathless cookie by naming the path it is filed under, which can be
     // any directory this site's own cookies state explicitly — so those paths are probed too, or the
     // snapshot misses the cookie and `restore_clobbered_cookies` cannot put back what the response
-    // overwrote (fd56c7b review). Bounded by the per-site cookie cap.
-    for (_, _, own, named) in &stored {
-        let ours = named
-            .as_deref()
-            .is_none_or(|domain| domains.iter().any(|parent| parent.as_str() == domain));
-        if ours && let Some(path) = own {
+    // overwrote (fd56c7b review). Only this site's cookies count: a `Domain=` cookie names its owner,
+    // but a host-only one hides it, so the site is confirmed by one probe per domain — the only way,
+    // since ureq's jar `Cookie` exposes no domain or path. Bounded by the per-site cookie cap.
+    for (raw, name, own, named) in &stored {
+        let Some(path) = own else { continue };
+        let ours = match named.as_deref() {
+            Some(domain) => domains.iter().any(|parent| parent.as_str() == domain),
+            None => domains.iter().any(|domain| {
+                #[cfg(test)]
+                COOKIE_PROBES.with(|probes| probes.set(probes.get() + 1));
+                jar.get(domain, path, name)
+                    .map(|cookie| cookie.to_string())
+                    .as_deref()
+                    == Some(raw.as_str())
+            }),
+        };
+        if ours {
             paths.push(path.clone());
         }
     }
+    paths.sort_unstable();
+    paths.dedup();
     let mut snapshot = Vec::new();
     for (raw, name, own, named_domain) in &stored {
         // A cookie whose `Domain=` names another site cannot be replaced by this response: probing the
@@ -3057,19 +3070,38 @@ mod tests {
 
         let brute = snapshot_by_probing(&agent, "https://a.b.example.com/shop/cart");
         COOKIE_PROBES.with(|probes| probes.set(0));
-        let snapshot = hop_cookie_snapshot(&agent, "https://a.b.example.com/shop/cart");
-        let probes = COOKIE_PROBES.with(std::cell::Cell::get);
-
+        let base = hop_cookie_snapshot(&agent, "https://a.b.example.com/shop/cart");
+        let base_probes = COOKIE_PROBES.with(std::cell::Cell::get);
         assert_eq!(
-            snapshot, brute,
+            base, brute,
             "the snapshot returned different cookies or a different order"
         );
-        // This site's own explicit paths are probed (fd56c7b), so the ceiling is per site cookie, not
-        // six; the 100 other-site paths above would take a whole-jar scan far past it.
+
+        // A host-only cookie of another site hides its domain in its string (ureq's `Cookie` exposes
+        // no domain), so a hundred of them with explicit paths must cost only the confirming probe
+        // per domain, not a probe of every one of their paths for this site's pathless cookies.
+        {
+            let mut jar = agent.cookie_jar_lock();
+            let elsewhere: ureq::http::Uri = "https://other.test/x".parse().expect("a uri");
+            for i in 0..100 {
+                let raw = format!("n{i}=v; Path=/other-host-only/{i}");
+                let cookie = ureq::Cookie::parse(raw, &elsewhere).expect("a cookie");
+                jar.insert(cookie, &elsewhere).expect("the jar takes it");
+            }
+        }
+        COOKIE_PROBES.with(|probes| probes.set(0));
+        let snapshot = hop_cookie_snapshot(&agent, "https://a.b.example.com/shop/cart");
+        let probes = COOKIE_PROBES.with(std::cell::Cell::get);
+        assert_eq!(
+            snapshot, brute,
+            "another site's host-only cookies changed the snapshot"
+        );
+        // Two probes per domain for each added cookie: the confirming probe the path check needs and
+        // the snapshot's own probe of that host-only cookie. Neither depends on the size of this
+        // site's path list, which is what the old whole-jar scan multiplied.
         assert!(
-            probes <= 200 * snapshot.len(),
-            "{probes} jar lookups for {} cookies",
-            snapshot.len()
+            probes - base_probes <= 2 * parent_domains("a.b.example.com").len() * 100,
+            "{probes} jar lookups after adding 100 other-site host-only cookies ({base_probes} before)"
         );
     }
 
