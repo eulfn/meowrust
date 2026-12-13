@@ -281,9 +281,10 @@
   cannot judge restricts nothing, a host source ignores its port and path,
   `*.example.com` also matches `example.com`, `<meta http-equiv="Content-Security-Policy">` is never read, and a
   handler assigned from script (`el.onclick = fn`) is not treated as inline script while an `on…=` attribute is
-  (it needs `'unsafe-inline'`). `'strict-dynamic'` is read only to ignore host, scheme, `'self'` and
-  `'unsafe-inline'` (D159): the hash/nonce propagation it is really for — a script a trusted script adds runs
-  without its own nonce — is not implemented, so such a script needs a nonce too. `Content-Security-Policy-Report-Only`
+  (it needs `'unsafe-inline'`). `'strict-dynamic'` ignores host, scheme, `'self'` and `'unsafe-inline'`
+  (D163) and admits a script the page's own script adds, without its own nonce (CSP3,
+  `allows_added_external`); a parser-inserted script still needs the nonce, and hash sources are never
+  verified. `Content-Security-Policy-Report-Only`
   is ignored, as browsers ignore its
   enforcing half. Nothing else — sub-resources other than scripts, styles, frames — is held to the policy, so
   CSP here is not a security boundary yet. | minor | hermes/followups-6079b2b (S13 review 3), hermes/audit-csp-parse (D159) | open, one line

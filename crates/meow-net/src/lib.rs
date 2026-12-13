@@ -1119,6 +1119,16 @@ impl ScriptPolicy {
             .iter()
             .all(|policy| policy.allows_external(document, url, nonce))
     }
+
+    /// Whether a script the page's own script adds (not parser-inserted) may be fetched and run at
+    /// `url` under every policy. CSP3: `'strict-dynamic'` admits exactly those, whatever their URL —
+    /// it is what tells the browser to trust the scripts a trusted script creates. A parser-inserted
+    /// script is still held to [`allows_external`](Self::allows_external).
+    pub fn allows_added_external(&self, document: &str, url: &str, nonce: Option<&str>) -> bool {
+        self.policies
+            .iter()
+            .all(|policy| policy.allows_added_external(document, url, nonce))
+    }
 }
 
 impl Policy {
@@ -1208,6 +1218,16 @@ impl Policy {
         let document = Parts::of(document);
         let url = Parts::of(url);
         sources.iter().any(|source| source.matches(&document, &url))
+    }
+
+    /// [`allows_external`](Self::allows_external) for a script the page's own script added: under
+    /// `'strict-dynamic'` such a script is admitted (CSP3), where a parser-inserted one without the
+    /// nonce is refused. Without strict-dynamic this is exactly the parser rule.
+    fn allows_added_external(&self, document: &str, url: &str, nonce: Option<&str>) -> bool {
+        if self.strict_dynamic() {
+            return true;
+        }
+        self.allows_external(document, url, nonce)
     }
 
     fn strict_dynamic(&self) -> bool {
