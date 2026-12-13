@@ -119,6 +119,30 @@ fn a_document_is_asked_for_as_html() {
 }
 
 #[test]
+fn a_document_response_carries_the_refresh_header() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let _ = read_head(&mut stream);
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nRefresh: 0; url=/next\r\n\
+                      Content-Length: 2\r\nConnection: close\r\n\r\nok",
+                )
+                .ok();
+        }
+    });
+    let response = meow_net::load_document(&format!("{base}/page")).expect("load");
+    assert_eq!(
+        response.loaded.refresh.as_deref(),
+        Some("0; url=/next"),
+        "the final response's Refresh header is carried to the shell"
+    );
+}
+
+#[test]
 fn a_form_post_is_a_document_request() {
     let (base, seen) = serve();
     meow_net::post_for(&base, &base, "application/x-www-form-urlencoded", b"a=b").unwrap();

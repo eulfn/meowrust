@@ -1614,3 +1614,25 @@ of both files is green.
 
 Number: D187 (the next free at commit time).
 Date: 2026-12-13.
+## D188: an HTTP `Refresh` header is followed through the meta-refresh route
+
+Why: `Refresh: 5;url=…` is the meta-refresh instruction sent as a header; old sites and some
+redirectors still use it, and nothing read it, so the page sat there where a browser moves on. It is
+a page-asked navigation, so it must be held to the meta rule: it may not save a file (S11/B2), a
+scheme the browser does not follow is refused, and it never fires before the first paint.
+
+How: `meow_net::Loaded` carries the final response's `Refresh` header as sent, beside the CSP and
+HSTS reads of that response (a cache hit carries none, because the cache keeps no headers).
+`meow-shell` parses it with `meow_nav::parse_refresh` against the final URL into `Page.refresh`, and
+the window queues it through the same `page_refresh` result and `follow_refresh_next` call the meta
+form uses (`Download::Refuse`, one timer in `about_to_wait`); when both name a target the header
+wins. The parser's audit gaps (04-meow-nav finding 3) close with it: a bare target (`5; https://x`),
+spaces around `url =`, and a fractional delay (`0.5`); a missing `;`, an empty target, or a negative,
+NaN or infinite delay still parses to nothing.
+
+Verify: `crates/meow-net/tests/headers.rs::a_document_response_carries_the_refresh_header` was RED
+first (`Loaded` had no `refresh`), then
+`crates/meow-shell/tests/navigation.rs::{a_refresh_header_navigates_through_the_meta_route,
+a_refresh_header_delay_is_held_and_a_second_load_cancels_it, an_unparseable_refresh_header_changes_nothing}`
+and the parser tests in `crates/meow-nav/tests/page_meta.rs` (`a_refresh_without_the_url_name_still_names_a_target`,
+`spaces_around_the_url_equals_are_the_url_form`, `a_fractional_delay_is_kept`). Date: 2026-12-13.

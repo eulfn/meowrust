@@ -75,19 +75,29 @@ fn clean_error(error: LoadError) -> LoadError {
     }
 }
 
-/// GET the top-level URL through meow-net and return its final URL and the HTML to show: the body
-/// for a page, the page this browser generates for an image or a text file, or — when the response is
-/// meant to be downloaded — a small status page naming the file it was saved as. meow-net reports
-/// the final URL after redirects, so the document base, history and title bar name the real page.
-/// The third value says the response was saved rather than rendered; the fourth is the response's
-/// `Content-Security-Policy`, when it carried one (S13), which the document's scripts are held to.
+/// GET the top-level URL through meow-net and return what the page shows: the final URL and the HTML
+/// — the body for a page, the page this browser generates for an image or a text file, or, when the
+/// response is meant to be downloaded, a small status page naming the file it was saved as. meow-net
+/// reports the final URL after redirects, so the document base, history and title bar name the real
+/// page. `downloaded` says the response was saved rather than rendered; `script_policy` is the
+/// response's `Content-Security-Policy`, when it carried one (S13), which the document's scripts are
+/// held to; `refresh` is its `Refresh` header, parsed (B2), which the window queues like a meta
+/// refresh.
+struct LoadedHttp {
+    final_url: String,
+    html: String,
+    downloaded: bool,
+    script_policy: Option<meow_net::ScriptPolicy>,
+    refresh: Option<meow_nav::Refresh>,
+}
+
 fn load_http(
     url: &Url,
     downloads: Option<&Path>,
     download: Download,
     stop: &AtomicBool,
     initiator: Option<&str>,
-) -> Result<(String, String, bool, Option<meow_net::ScriptPolicy>), LoadError> {
+) -> Result<LoadedHttp, LoadError> {
     // The full URL goes to meow-net: ureq reads its userinfo and sends `Authorization: Basic`, which
     // is the only way to reach a Basic-auth site in this browser (fbe57fd review blocker 1).
     let response =
@@ -96,6 +106,12 @@ fn load_http(
     let policy = loaded.script_policy();
     let final_url = clean_final_url(&response.final_url);
     let final_parsed = Url::parse(&final_url).unwrap_or_else(|_| without_userinfo(url.clone()));
+    // B2/refresh: an HTTP `Refresh` header is the meta-refresh instruction, parsed against the URL
+    // the body came from.
+    let refresh = loaded
+        .refresh
+        .as_deref()
+        .and_then(|header| meow_nav::parse_refresh(header, &final_parsed));
     // F011/3: a 4xx/5xx server answered with something, so show its HTML body as the page and
     // keep the status in the title. A transport failure already returned above; a body that is
     // not a page (or is an attachment) keeps today's error instead.
@@ -104,7 +120,13 @@ fn load_http(
             && !download::should_download(loaded)
         {
             let html = status_title(&page_html(&final_parsed, loaded), response.status);
-            return Ok((final_url, html, false, policy));
+            return Ok(LoadedHttp {
+                final_url,
+                html,
+                downloaded: false,
+                script_policy: policy,
+                refresh,
+            });
         }
         return Err(LoadError::Status {
             url: clean_final_url(url.as_str()),
@@ -118,12 +140,13 @@ fn load_http(
         // It is not a history entry either (B2): recorded under the attachment's URL, Back,
         // Forward and Reload would fetch the attachment again with `Download::Allow` and save it.
         if download == Download::Refuse {
-            return Ok((
-                final_url.clone(),
-                script_download_page(&final_url, &name),
-                true,
-                policy,
-            ));
+            return Ok(LoadedHttp {
+                final_url: final_url.clone(),
+                html: script_download_page(&final_url, &name),
+                downloaded: true,
+                script_policy: policy,
+                refresh: None,
+            });
         }
         // S1: with no downloads directory (no `HOME`, or one that is not absolute) there is nowhere the
         // user chose to put this file, and the working directory is not a substitute. A named error page
@@ -148,14 +171,21 @@ fn load_http(
                 path: dir.to_string_lossy().into_owned(),
                 detail: err.to_string(),
             })?;
-        return Ok((final_url, downloaded_html(&path), true, policy));
+        return Ok(LoadedHttp {
+            final_url,
+            html: downloaded_html(&path),
+            downloaded: true,
+            script_policy: policy,
+            refresh: None,
+        });
     }
-    Ok((
-        final_url.clone(),
-        page_html(&final_parsed, loaded),
-        false,
-        policy,
-    ))
+    Ok(LoadedHttp {
+        final_url: final_url.clone(),
+        html: page_html(&final_parsed, loaded),
+        downloaded: false,
+        script_policy: policy,
+        refresh,
+    })
 }
 
 /// Whether a top-level response that is not a page may be saved (S11). Only the user's own
@@ -191,6 +221,8 @@ pub struct Fetched {
     /// origin are this, never the address that was asked for (F3).
     pub final_url: String,
     pub script_policy: Option<meow_net::ScriptPolicy>,
+    /// The final response's `Refresh` header, parsed against `final_url` (B2).
+    pub refresh: Option<meow_nav::Refresh>,
 }
 
 /// Fetch `target` as a top-level page (batch-6 T3). The startup target and every restored tab go
@@ -215,12 +247,19 @@ pub fn fetch_page(target: &str) -> Result<Fetched, String> {
     let page = url
         .as_ref()
         .is_none_or(|url| view::kind(url, loaded.content_type.as_deref()) == Kind::Page);
+    let refresh = Url::parse(&final_url).ok().and_then(|base| {
+        loaded
+            .refresh
+            .as_deref()
+            .and_then(|header| meow_nav::parse_refresh(header, &base))
+    });
     Ok(Fetched {
         status: response.status,
         html,
         page,
         final_url,
         script_policy: response.loaded.script_policy(),
+        refresh,
     })
 }
 
@@ -310,6 +349,9 @@ pub struct Page {
     /// built from this page's HTML runs its scripts under it; every page this browser generates
     /// itself (an error page, the help page, the start page) has none.
     pub script_policy: Option<meow_net::ScriptPolicy>,
+    /// The final response's `Refresh` header, parsed against the page's URL (B2). The shell queues it
+    /// through the meta-refresh route; a generated page has none.
+    pub refresh: Option<meow_nav::Refresh>,
 }
 
 /// The certificate page the window is showing (D81). A click on its "Continue anyway" accepts the
@@ -954,6 +996,7 @@ fn load(
             downloaded: false,
             certificate: None,
             script_policy: None,
+            refresh: None,
         };
     }
     if shown.scheme() == "file" {
@@ -973,19 +1016,21 @@ fn load(
                 downloaded: false,
                 certificate: None,
                 script_policy: None,
+                refresh: None,
             },
             Err(e) => error_page(shown.as_str(), &clean_error(e.into())),
         };
     }
     match load_http(url, downloads, download, stop, initiator) {
-        Ok((final_url, html, downloaded, script_policy)) => Page {
-            target: final_url.clone(),
-            url: final_url,
-            html,
+        Ok(page) => Page {
+            target: page.final_url.clone(),
+            url: page.final_url,
+            html: page.html,
             failed: false,
-            downloaded,
+            downloaded: page.downloaded,
             certificate: None,
-            script_policy,
+            script_policy: page.script_policy,
+            refresh: page.refresh,
         },
         Err(e) => error_page(shown.as_str(), &e),
     }
@@ -1030,6 +1075,12 @@ fn post_http(doc_url: &str, url: &Url, content_type: &str, body: &[u8]) -> Page 
     match meow_net::post_for(doc_url, url.as_str(), content_type, body) {
         Ok((loaded, final_url)) => {
             let final_url = clean_final_url(&final_url);
+            let refresh = Url::parse(&final_url).ok().and_then(|base| {
+                loaded
+                    .refresh
+                    .as_deref()
+                    .and_then(|header| meow_nav::parse_refresh(header, &base))
+            });
             Page {
                 html: meow_net::decode(&loaded.bytes, loaded.charset.as_deref()).0,
                 target: final_url.clone(),
@@ -1038,6 +1089,7 @@ fn post_http(doc_url: &str, url: &Url, content_type: &str, body: &[u8]) -> Page 
                 downloaded: false,
                 certificate: None,
                 script_policy: loaded.script_policy(),
+                refresh,
             }
         }
         Err(e) => error_page(
@@ -1068,6 +1120,7 @@ fn resubmit_page(url: &str) -> Page {
         downloaded: false,
         certificate: None,
         script_policy: None,
+        refresh: None,
     }
 }
 
@@ -1098,6 +1151,7 @@ pub fn error_page(target: &str, error: &LoadError) -> Page {
         downloaded: false,
         certificate,
         script_policy: None,
+        refresh: None,
     }
 }
 
@@ -2129,6 +2183,7 @@ mod tests {
             downloaded: false,
             certificate: None,
             script_policy: None,
+            refresh: None,
         };
         nav.push_posted(Url::parse("https://a.example/form").unwrap(), &page);
         assert!(nav.restore_url().is_none());

@@ -1,5 +1,6 @@
 //! Window-free navigation controller: entry -> load -> history, over file:// fixtures.
 
+use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::thread;
@@ -443,4 +444,84 @@ fn a_restore_larger_than_the_page_clamps() {
     // A still larger offset cannot move past the same end.
     scroll_to(&mut doc, 2_000_000.0);
     assert_eq!(doc.viewport_scroll().y, y);
+}
+
+/// A one-page server: `/` answers `header` (and a marker body), `/next` answers the next page, and
+/// every other path is an ordinary page with no header. One request per connection.
+fn serve_refresh(header: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => raw.extend_from_slice(&buf[..read]),
+                }
+            }
+            let head = String::from_utf8_lossy(&raw).into_owned();
+            let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+            let (body, extra) = match path.as_str() {
+                "/next" => ("next page", ""),
+                "/" => ("refresh page", header),
+                _ => ("other page", ""),
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{extra}Content-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).ok();
+        }
+    });
+    base
+}
+
+/// A `Refresh` response header is the same instruction as the meta form: the page's own 0 s refresh
+/// is followed through the meta route (`follow_refresh_next`), never as the user's navigation.
+#[test]
+fn a_refresh_header_navigates_through_the_meta_route() {
+    let base = serve_refresh("Refresh: 0;url=/next\r\n");
+    let mut nav = nav();
+    let page = nav.enter(&base);
+    let refresh = page.refresh.expect("the response header is a refresh");
+    assert_eq!(refresh.delay, std::time::Duration::ZERO);
+    assert_eq!(refresh.url.as_str(), format!("{base}/next"));
+    let next = nav.follow_refresh(refresh.url);
+    assert_eq!(next.target, format!("{base}/next"));
+    assert!(next.html.contains("next page"), "{}", next.html);
+}
+
+/// A 5 s header refresh is held for its delay; the next load replaces the queue, so it is cancelled
+/// (the window sets its one `refresh` from the page it shows).
+#[test]
+fn a_refresh_header_delay_is_held_and_a_second_load_cancels_it() {
+    let base = serve_refresh("Refresh: 5;url=/next\r\n");
+    let mut nav = nav();
+    let page = nav.enter(&base);
+    let refresh = page.refresh.expect("5 seconds is a refresh");
+    assert_eq!(refresh.delay, std::time::Duration::from_secs(5));
+    let second = nav.enter(&format!("{base}/other"));
+    assert!(
+        second.refresh.is_none(),
+        "a new page cancels the queued refresh"
+    );
+    assert_eq!(nav.current().unwrap().as_str(), format!("{base}/other"));
+}
+
+/// A header the crate cannot parse changes nothing: the page stays where it is.
+#[test]
+fn an_unparseable_refresh_header_changes_nothing() {
+    let base = serve_refresh("Refresh: nonsense\r\n");
+    let mut nav = nav();
+    let page = nav.enter(&base);
+    assert!(
+        page.refresh.is_none(),
+        "unparseable Refresh: {:?}",
+        page.refresh
+    );
+    assert_eq!(nav.current().unwrap().as_str(), format!("{base}/"));
 }

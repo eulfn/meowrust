@@ -158,10 +158,10 @@ fn run() -> ExitCode {
     // F6: a launch with a target restores them too, behind the target's tab, so saving never replaces
     // the saved session with one tab.
     let restore = if owner { session.load() } else { Vec::new() };
-    let (target, text, policy) = match target {
-        None => (START_URL.to_owned(), store.start_page(), None),
+    let (target, text, policy, header_refresh) = match target {
+        None => (START_URL.to_owned(), store.start_page(), None, None),
         Some(target) => {
-            let (html, final_url, script_policy) = match fetch_page(&target) {
+            let (html, final_url, script_policy, refresh) = match fetch_page(&target) {
                 Err(error) => {
                     eprintln!("meow-shell: {error}");
                     return ExitCode::from(1);
@@ -179,17 +179,23 @@ fn run() -> ExitCode {
                             status_title(&fetched.html, fetched.status),
                             fetched.final_url,
                             fetched.script_policy,
+                            fetched.refresh,
                         )
                     } else {
                         eprintln!("meow-shell: HTTP status {} for {target}", fetched.status);
                         return ExitCode::from(1);
                     }
                 }
-                Ok(fetched) => (fetched.html, fetched.final_url, fetched.script_policy),
+                Ok(fetched) => (
+                    fetched.html,
+                    fetched.final_url,
+                    fetched.script_policy,
+                    fetched.refresh,
+                ),
             };
             // F3: the page's base URL, script origin and history entry are where the body came from, not
             // the address that was asked for: an open redirect must not lend its origin to the target.
-            (final_url, html, script_policy)
+            (final_url, html, script_policy, refresh)
         }
     };
 
@@ -265,7 +271,8 @@ fn run() -> ExitCode {
     if let Some(url) = navigator.current() {
         store.record_visit(url.as_str(), &label);
     }
-    let first_refresh = page_refresh(&doc, &target)
+    let first_refresh = header_refresh
+        .or_else(|| page_refresh(&doc, &target))
         .filter(|r| r.url.as_str() != target)
         .map(|r| (std::time::Instant::now() + r.delay, r.url));
     let mut tabs: Tabs<Box<dyn Document>> = Tabs::new(navigator, label);
@@ -582,6 +589,7 @@ fn help_page_for_window() -> Page {
         downloaded: false,
         certificate: None,
         script_policy: None,
+        refresh: None,
     }
 }
 
@@ -652,7 +660,8 @@ impl Shell {
         self.refresh = if page.failed {
             None
         } else {
-            page_refresh(&doc, &page.target)
+            page.refresh
+                .or_else(|| page_refresh(&doc, &page.target))
                 // A refresh to the page itself at 0 s would be a fetch loop.
                 .filter(|r| r.url.as_str() != page.target)
                 .map(|r| (std::time::Instant::now() + r.delay, r.url))
@@ -919,10 +928,13 @@ impl Shell {
         let Ok((url, page)) = restoring.rx.try_recv() else {
             return;
         };
-        let (html, final_url, script_policy) = match page {
-            Ok(fetched) if fetched.page || !(400..=599).contains(&fetched.status) => {
-                (fetched.html, fetched.final_url, fetched.script_policy)
-            }
+        let (html, final_url, script_policy, refresh) = match page {
+            Ok(fetched) if fetched.page || !(400..=599).contains(&fetched.status) => (
+                fetched.html,
+                fetched.final_url,
+                fetched.script_policy,
+                fetched.refresh,
+            ),
             // F011/3: a 4xx/5xx body is only shown when it is a page. Anything else did not load, and
             // a saved tab that no longer loads is kept for the next launch rather than dropped.
             Ok(_) => return,
@@ -940,6 +952,7 @@ impl Shell {
             downloaded: false,
             certificate: None,
             script_policy,
+            refresh,
         };
         // The start page has no history entry yet, so the first saved page takes its place; every later
         // one is a tab of its own, and that tab's history starts at the URL it shows.
@@ -998,6 +1011,7 @@ impl Shell {
             downloaded: false,
             certificate: None,
             script_policy: None,
+            refresh: None,
         };
         let doc = self.make_doc(&start);
         let i = self.tabs.open(nav, Box::new(doc), "New tab".into());
@@ -1331,6 +1345,7 @@ impl Shell {
                     downloaded: false,
                     certificate: None,
                     script_policy: None,
+                    refresh: None,
                 }))
             }
             Action::ShowHelp => Some(Next::Page(help_page_for_window())),
