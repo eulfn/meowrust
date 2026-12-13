@@ -240,6 +240,26 @@ fn each_file_page_is_its_own_origin() {
 }
 
 #[test]
+fn a_thousand_set_items_write_the_file_at_most_twice() {
+    let dir = storage("batch");
+    let before = meow_js::write_atomic_calls();
+    let (_doc, errs) = run(
+        "https://a.example/",
+        r#"<script>
+          for (let i = 0; i < 1000; i++) localStorage.setItem('k' + i, 'v' + i);
+        </script>"#,
+    );
+    let writes = meow_js::write_atomic_calls() - before;
+    assert!(errs.is_empty(), "{errs:?}");
+    assert!(
+        writes <= 2,
+        "1,000 setItem calls wrote the file {writes} times"
+    );
+    let json = only_file(&dir);
+    assert!(json.contains(r#""k999":"v999""#), "{json}");
+}
+
+#[test]
 fn a_key_named_proto_is_saved_and_read_back() {
     // P2-15: a plain `{}` snapshot assigns `__proto__` to the prototype instead of an own key, so
     // that item silently disappears from the file on the next save.

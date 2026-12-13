@@ -1190,3 +1190,25 @@ nothing.
 
 Number: D165 is the newest entry on staging; nothing else in this tree claims D166.
 Date: 2026-12-13.
+
+## D172: `localStorage` writes are batched per second from a Rust-owned map
+
+Why: every `setItem` and `removeItem` re-read the origin's whole file (up to 5 MiB), parsed it,
+stringified it, scanned the storage directory for the total cap, wrote the whole file and renamed it,
+all synchronously on the window thread. A visible page at the refill rate could sustain tens of MB/s
+of disk writes for as long as it stayed open, and 1,000 small writes in one script hit the 2 s script
+budget before they finished.
+
+How: `meow-js`'s `Storage` owns the origin's map, its quota bytes, a dirty bit and the last write time.
+`storeGet`/`storeSet`/`storeRemove`/`storeClear`/`storeKeys` read and change that map; `storeSet` checks
+the per-origin quota and the total cap before it changes anything, and a refusal leaves the map alone.
+The prelude seeds the map from the file once and then reads only the natives; `sessionStorage` stays in
+JS. The first change after loading is written at once, so an unwritable directory still throws inside
+`setItem` as before; every later change is flushed at most once a second from `Js::tick` and once when
+the `Js` is dropped. The origin line, atomic write, 0600 files, total cap and aside logic are unchanged.
+
+Verify: `crates/meow-js/tests/localstorage.rs::a_thousand_set_items_write_the_file_at_most_twice` runs
+1,000 `setItem` calls in one script and counts `write_atomic` calls through a `#[doc(hidden)]` thread
+seam: at most two writes, and the last key is on disk. It was RED before (the calls exhausted the script
+budget rewriting the growing file) and GREEN after. Date: 2026-12-13. Review: audit of per-change
+storage writes (hermes/audit-js-storage-writes).

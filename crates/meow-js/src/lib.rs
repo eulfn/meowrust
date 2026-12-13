@@ -211,6 +211,359 @@ fn read_storage(path: &Path, origin: &str) -> Option<String> {
     (stored == origin).then(|| items.to_owned())
 }
 
+/// One document's `localStorage`: the origin, its file, and the map the page reads and writes. The
+/// prelude used to keep this map and re-read, re-parse and re-write the whole file on every change; this
+/// owns it instead, so a change is a map update and one dirty bit. The file is written at most once a
+/// second from [`Js::tick`] and once when the engine is dropped.
+#[derive(Default)]
+struct Storage {
+    origin: String,
+    path: Option<PathBuf>,
+    entries: Vec<(String, String)>,
+    loaded: bool,
+    dirty: bool,
+    last_flush: Option<Instant>,
+    /// Keys changed or removed since the last write, merged over whatever another tab wrote meanwhile.
+    touched: Vec<String>,
+    /// A `clear()` empties the file whatever another tab wrote; it wins over the merge.
+    cleared: bool,
+    /// Key and value bytes, what [`STORAGE_QUOTA`] counts.
+    bytes: usize,
+}
+
+impl Storage {
+    /// Bind the map to the document's store on first use. A document with no store file (opaque origin,
+    /// no data directory) keeps an in-memory map with `path` `None`.
+    fn init(&mut self, origin: String, path: Option<PathBuf>) {
+        if self.loaded {
+            return;
+        }
+        self.origin = origin;
+        self.path = path;
+        self.loaded = true;
+    }
+
+    fn get(&self, key: &str) -> Option<String> {
+        self.entries
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+    }
+
+    fn keys(&self) -> Vec<String> {
+        self.entries.iter().map(|(k, _)| k.clone()).collect()
+    }
+
+    /// Insert or replace `key`, refusing past [`STORAGE_QUOTA`] or the total cap when `enforce` is true.
+    /// A first write is attempted now, so the `setItem` that hits an unwritable directory still throws;
+    /// later writes wait for [`Js::tick`] or drop. `false` means the quota refused it, and nothing changed.
+    fn set(
+        &mut self,
+        key: String,
+        value: String,
+        enforce: bool,
+        flush_now: bool,
+    ) -> std::io::Result<bool> {
+        let old = self
+            .entries
+            .iter()
+            .position(|(k, _)| k == &key)
+            .map(|i| (i, self.entries[i].1.clone()));
+        let old_bytes = old.as_ref().map_or(0, |(_, v)| key.len() + v.len());
+        let was_dirty = self.dirty;
+        if let Some((i, _)) = &old {
+            self.entries[*i].1 = value;
+        } else {
+            self.entries.push((key.clone(), value));
+        }
+        let new = self.entries.iter().position(|(k, _)| k == &key);
+        self.bytes = self.bytes - old_bytes
+            + self.entries[new.unwrap()].0.len()
+            + self.entries[new.unwrap()].1.len();
+        let refused = enforce
+            && (self.bytes > STORAGE_QUOTA
+                || self
+                    .path
+                    .as_ref()
+                    .is_some_and(|path| !storage_fits(path, &self.origin, self.json_len())));
+        if refused {
+            self.rollback(key, old, was_dirty);
+            return Ok(false);
+        }
+        self.touched.push(key.clone());
+        self.dirty = was_dirty || flush_now;
+        if flush_now
+            && self.last_flush.is_none()
+            && let Err(e) = self.flush(true, Instant::now())
+        {
+            self.touched.pop();
+            self.rollback(key, old, was_dirty);
+            return Err(e);
+        }
+        Ok(true)
+    }
+
+    fn rollback(&mut self, key: String, old: Option<(usize, String)>, was_dirty: bool) {
+        match old {
+            Some((i, value)) => self.entries[i].1 = value,
+            None => {
+                self.entries.retain(|(k, _)| k != &key);
+            }
+        }
+        self.bytes = self.entries.iter().map(|(k, v)| k.len() + v.len()).sum();
+        self.dirty = was_dirty;
+    }
+
+    /// Remove `key`; `flush_now` is true for a page change, so the first write still throws on an
+    /// unwritable directory.
+    fn remove(&mut self, key: &str, flush_now: bool) -> std::io::Result<()> {
+        let old = self
+            .entries
+            .iter()
+            .position(|(k, _)| k == key)
+            .map(|i| (i, self.entries[i].1.clone()));
+        let was_dirty = self.dirty;
+        if let Some((i, value)) = &old {
+            self.entries.remove(*i);
+            self.bytes -= key.len() + value.len();
+        }
+        self.touched.push(key.to_owned());
+        self.dirty = was_dirty || flush_now;
+        if flush_now
+            && self.last_flush.is_none()
+            && let Err(e) = self.flush(true, Instant::now())
+        {
+            if let Some((i, value)) = old {
+                self.entries.insert(i, (key.to_owned(), value));
+                self.bytes += key.len() + self.entries[i].1.len();
+            }
+            self.touched.pop();
+            self.dirty = was_dirty;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Empty the map; `flush_now` as in [`set`](Self::set).
+    fn clear(&mut self, flush_now: bool) -> std::io::Result<()> {
+        let was_dirty = self.dirty;
+        let old = std::mem::take(&mut self.entries);
+        let old_bytes = self.bytes;
+        self.bytes = 0;
+        self.cleared = true;
+        self.touched.clear();
+        self.dirty = true;
+        if flush_now
+            && self.last_flush.is_none()
+            && let Err(e) = self.flush(true, Instant::now())
+        {
+            self.entries = old;
+            self.bytes = old_bytes;
+            self.cleared = false;
+            self.dirty = was_dirty;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Write the map when it changed: at most once a second unless `force` (drop). Returns whether a
+    /// write happened. A failed write leaves the map dirty, so the next tick retries it.
+    fn flush(&mut self, force: bool, now: Instant) -> std::io::Result<bool> {
+        let Some(path) = self.path.clone() else {
+            return Ok(false);
+        };
+        if !self.dirty {
+            return Ok(false);
+        }
+        if !force
+            && self
+                .last_flush
+                .is_some_and(|last| now.saturating_duration_since(last) < Duration::from_secs(1))
+        {
+            return Ok(false);
+        }
+        self.last_flush = Some(now);
+        if self.cleared {
+            self.entries.clear();
+            self.bytes = 0;
+        } else {
+            self.entries = self.merge_with_file(&path);
+            self.bytes = self.entries.iter().map(|(k, v)| k.len() + v.len()).sum();
+        }
+        let contents = format!("{}\n{}", self.origin, json_object(&self.entries));
+        write_atomic(&path, &contents)?;
+        self.dirty = false;
+        self.touched.clear();
+        self.cleared = false;
+        Ok(true)
+    }
+
+    /// The map to write: another tab may have saved keys since this one loaded, and its keys are kept.
+    /// Only this tab's touched keys are laid over that file, so a batched write cannot erase them (P2-3).
+    /// A file this origin cannot read or parse leaves the local map as it is.
+    fn merge_with_file(&self, path: &Path) -> Vec<(String, String)> {
+        let mut merged = read_storage(path, &self.origin)
+            .as_deref()
+            .and_then(json_entries)
+            .unwrap_or_else(|| self.entries.clone());
+        for key in &self.touched {
+            if let Some(i) = merged.iter().position(|(k, _)| k == key) {
+                merged.remove(i);
+            }
+            if let Some(value) = self.get(key) {
+                merged.push((key.clone(), value));
+            }
+        }
+        merged
+    }
+
+    /// Bytes [`json_object`] would produce, for the total cap (JSON syntax included, escapes not).
+    fn json_len(&self) -> usize {
+        2 + self
+            .entries
+            .iter()
+            .map(|(k, v)| k.len() + v.len() + 6)
+            .sum::<usize>()
+    }
+}
+
+/// A JSON object of `entries`, in order. Keys and values are arbitrary page strings, so quotes,
+/// backslashes and control characters are escaped; everything else is written as UTF-8, which
+/// `JSON.parse` reads back unchanged.
+fn json_object(entries: &[(String, String)]) -> String {
+    let mut out = String::new();
+    out.push('{');
+    for (i, (k, v)) in entries.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_json_string(&mut out, k);
+        out.push(':');
+        push_json_string(&mut out, v);
+    }
+    out.push('}');
+    out
+}
+
+fn push_json_string(out: &mut String, s: &str) {
+    use std::fmt::Write as _;
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// The entries of a flat JSON object of strings, in file order — the format [`json_object`] writes. The
+/// merge at flush time reads another tab's file with it; anything else is `None` and the local map is
+/// kept.
+fn json_entries(text: &str) -> Option<Vec<(String, String)>> {
+    use std::iter::Peekable;
+    use std::str::Chars;
+
+    fn skip_ws(chars: &mut Peekable<Chars<'_>>) {
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+        }
+    }
+    fn hex4(chars: &mut Peekable<Chars<'_>>) -> Option<u32> {
+        let mut value = 0;
+        for _ in 0..4 {
+            value = value * 16 + chars.next()?.to_digit(16)?;
+        }
+        Some(value)
+    }
+    fn string(chars: &mut Peekable<Chars<'_>>) -> Option<String> {
+        if chars.next()? != '"' {
+            return None;
+        }
+        let mut out = String::new();
+        loop {
+            match chars.next()? {
+                '"' => return Some(out),
+                '\\' => match chars.next()? {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    '/' => out.push('/'),
+                    'b' => out.push('\u{08}'),
+                    'f' => out.push('\u{0c}'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    'u' => {
+                        let mut code = hex4(chars)?;
+                        if (0xd800..=0xdbff).contains(&code) {
+                            if chars.next()? != '\\' || chars.next()? != 'u' {
+                                return None;
+                            }
+                            let low = hex4(chars)?;
+                            if !(0xdc00..=0xdfff).contains(&low) {
+                                return None;
+                            }
+                            code = 0x1_0000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                        }
+                        out.push(char::from_u32(code)?);
+                    }
+                    _ => return None,
+                },
+                c if (c as u32) < 0x20 => return None,
+                c => out.push(c),
+            }
+        }
+    }
+
+    let mut chars = text.chars().peekable();
+    skip_ws(&mut chars);
+    if chars.next()? != '{' {
+        return None;
+    }
+    skip_ws(&mut chars);
+    let mut entries = Vec::new();
+    if chars.peek() == Some(&'}') {
+        chars.next();
+    } else {
+        loop {
+            skip_ws(&mut chars);
+            let key = string(&mut chars)?;
+            skip_ws(&mut chars);
+            if chars.next()? != ':' {
+                return None;
+            }
+            skip_ws(&mut chars);
+            let value = string(&mut chars)?;
+            entries.push((key, value));
+            skip_ws(&mut chars);
+            match chars.next()? {
+                ',' => continue,
+                '}' => break,
+                _ => return None,
+            }
+        }
+    }
+    skip_ws(&mut chars);
+    chars.next().is_none().then_some(entries)
+}
+
+/// The origin and store file a native should use: the file is `None` when the document may not write one
+/// (opaque origin, no data directory, no address of its own).
+fn storage_slot(url: &url::Url, persistent: bool) -> (String, Option<PathBuf>) {
+    let origin = storage_origin(url);
+    let path = store_file(url, persistent).map(|(_, path)| path);
+    (origin, path)
+}
+
 /// Whether the file at `path` is still the one a page read and could not parse: the same recorded origin and
 /// the same bytes (65be427 after-promotion 2). Another tab's valid save, a file of another origin, or a file
 /// that is gone is not ours to move aside — moving it would hide a store that works.
@@ -255,6 +608,19 @@ fn tmp_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+// Counts [`write_atomic`] calls on this thread: a test seam for storage batching, never read by the
+// browser itself. Thread-local because tests each mutate storage on their own thread.
+thread_local! {
+    static WRITE_ATOMIC_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread has written an atomic file (see [`write_atomic`]); a `#[doc(hidden)]`
+/// test seam.
+#[doc(hidden)]
+pub fn write_atomic_calls() -> usize {
+    WRITE_ATOMIC_CALLS.with(std::cell::Cell::get)
+}
+
 /// Write `contents` to `path` atomically: a temp file in the same directory, renamed into place, so a
 /// crash or a failed write leaves the old file whole instead of a truncated one (S13).
 ///
@@ -265,6 +631,7 @@ fn tmp_path(path: &Path) -> PathBuf {
 /// those files hold page data, often login state (167ec67 review, after promotion). Only a file or
 /// directory this call creates is given a mode; an existing one keeps what it has.
 fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+    WRITE_ATOMIC_CALLS.with(|calls| calls.set(calls.get() + 1));
     if let Some(dir) = path.parent() {
         make_private_dirs(dir)?;
     }
@@ -496,6 +863,8 @@ pub struct Js {
     added: Rc<RefCell<Added>>,
     /// Added scripts whose `src` is being fetched; [`Js::poll_fetches`] runs each when it arrives.
     script_fetches: RefCell<Vec<AddedFetch>>,
+    /// `localStorage`'s map, file and dirty bit: written once a second from [`Js::tick`] and once on drop.
+    storage: Rc<RefCell<Storage>>,
     /// The document's `Content-Security-Policy` (S13), as `meow-net` read it: a script this refuses
     /// does not run, whether the parser found it or the page adds it later. A policy that restricts
     /// nothing is the default, so a page without the header behaves as it always did.
@@ -503,6 +872,14 @@ pub struct Js {
     /// Whether this engine's inline `on…=` handlers may run (b1f914c review 1). The prelude's native
     /// reads this cell, not a thread-local, so two live pages keep their own policies.
     inline_handlers: Rc<Cell<bool>>,
+}
+
+impl Drop for Js {
+    fn drop(&mut self) {
+        if let Err(e) = self.storage.borrow_mut().flush(true, Instant::now()) {
+            self.log_error(format!("meow-js: storage: {e}"));
+        }
+    }
 }
 
 /// The `<script>` elements the page made with `createElement` (M6). Only these run when inserted: a script
@@ -656,6 +1033,7 @@ impl Js {
         let page_deadline = Rc::new(Cell::new(t0 + PAGE_BUDGET));
         let handles = Handles::default();
         let active = Active::set(&handles);
+        let storage: Rc<RefCell<Storage>> = Rc::default();
         let (tree_changes, added, inline_handlers) = ctx
             .with(|ctx| {
                 install(
@@ -667,6 +1045,7 @@ impl Js {
                     t0,
                     page_deadline.clone(),
                     persistent,
+                    storage.clone(),
                 )
             })
             .map_err(|e| e.to_string())?;
@@ -688,6 +1067,7 @@ impl Js {
             handles,
             added,
             script_fetches: RefCell::default(),
+            storage,
             policy: meow_net::ScriptPolicy::default(),
             inline_handlers,
         })
@@ -855,6 +1235,11 @@ impl Js {
     pub fn tick(&self, now: Instant) -> usize {
         let ran = self.run_timers(now);
         self.run_added();
+        // After the callbacks: a timer's `setItem` is part of this tick, and the file is written at most
+        // once a second. A failed write keeps the map dirty and the next tick retries it.
+        if let Err(e) = self.storage.borrow_mut().flush(false, now) {
+            self.log_error(format!("meow-js: storage: {e}"));
+        }
         ran
     }
 
@@ -1539,6 +1924,7 @@ fn install<'js>(
     t0: Instant,
     page_deadline: Rc<Cell<Instant>>,
     persistent: bool,
+    storage: Rc<RefCell<Storage>>,
 ) -> rquickjs::Result<Installed> {
     let n = Object::new(ctx.clone())?;
     let budget: Rc<RefCell<DomBudget>> = Rc::default();
@@ -1559,6 +1945,28 @@ fn install<'js>(
                     }
                     let $d = &mut *doc.borrow_mut();
                     // The closure types the body as an rquickjs Result so bodies can use `?` and `return`.
+                    #[allow(clippy::redundant_closure_call)]
+                    let r: rquickjs::Result<_> = (|| $body)();
+                    r
+                })?,
+            )?;
+        }};
+    }
+    // A native that reads or writes the page's storage map. The map (`$s`) is bound at the call site
+    // because a macro-local binding would not be visible to the body's tokens; every call has its own
+    // block, so the same name can be reused.
+    macro_rules! storage_native {
+        ($name:literal, $s:ident, |$c:ident, $d:ident $(, $a:ident : $t:ty)*| $body:expr) => {{
+            let doc = doc.clone();
+            let deadline = deadline.clone();
+            let $s = storage.clone();
+            n.set(
+                $name,
+                Function::new(ctx.clone(), move |$c: Ctx<'js> $(, $a: $t)*| {
+                    if Instant::now() > deadline.get() {
+                        return throw(&$c, "script budget exceeded");
+                    }
+                    let $d = &mut *doc.borrow_mut();
                     #[allow(clippy::redundant_closure_call)]
                     let r: rquickjs::Result<_> = (|| $body)();
                     r
@@ -2122,25 +2530,51 @@ fn install<'js>(
         }
         Ok::<_, Error>(())
     });
-    native!("storeSave", |c, d, text: String| {
-        if text.len() > STORAGE_QUOTA {
-            return throw(&c, "storage quota exceeded");
+    // The page's map is here, not in the prelude: a change is a map update and a dirty bit, and the
+    // file is written at most once a second (Js::tick) and once when the engine is dropped. Reads come
+    // from this map; the origin line, atomic write, 0600 and the total cap are unchanged.
+    storage_native!("storeGet", store, |_c, d, key: String| {
+        let (origin, path) = storage_slot(d.url(), persistent);
+        let mut store = store.borrow_mut();
+        store.init(origin, path);
+        Ok::<_, Error>(store.get(&key))
+    });
+    storage_native!("storeKeys", store, |_c, d| {
+        let (origin, path) = storage_slot(d.url(), persistent);
+        let mut store = store.borrow_mut();
+        store.init(origin, path);
+        Ok::<_, Error>(store.keys())
+    });
+    // `enforce` is false while the prelude seeds the map from the file: a store that was written under
+    // the caps must load even if another origin has grown since. `flush` is true for the page's own
+    // change, so the first write still throws synchronously on an unwritable directory.
+    storage_native!(
+        "storeSet",
+        store,
+        |c, d, key: String, value: String, enforce: bool, flush: bool| {
+            let (origin, path) = storage_slot(d.url(), persistent);
+            let mut store = store.borrow_mut();
+            store.init(origin, path);
+            store
+                .set(key, value, enforce, flush)
+                .map_err(|e| rquickjs::Exception::throw_message(&c, &format!("storage: {e}")))
         }
-        let Some((origin, path)) = store_file(d.url(), persistent) else {
-            return Ok(());
-        };
-        // S13: the total across every origin is capped too. A write that grows this origin's file
-        // past it is refused; one that shrinks it is always allowed, so clear/removeItem never fail.
-        let existing = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-        let new_len = text.len() as u64 + origin.len() as u64 + 1;
-        if new_len > existing && !storage_fits(&path, &origin, text.len()) {
-            return throw(&c, "storage quota exceeded");
-        }
-        // The origin is its own first line, so `read_storage` can check it on the next load (S13).
-        let contents = format!("{origin}\n{text}");
-        write_atomic(&path, &contents)
-            .map_err(|e| rquickjs::Exception::throw_message(&c, &format!("storage: {e}")))?;
-        Ok(())
+    );
+    storage_native!("storeRemove", store, |c, d, key: String, flush: bool| {
+        let (origin, path) = storage_slot(d.url(), persistent);
+        let mut store = store.borrow_mut();
+        store.init(origin, path);
+        store
+            .remove(&key, flush)
+            .map_err(|e| rquickjs::Exception::throw_message(&c, &format!("storage: {e}")))
+    });
+    storage_native!("storeClear", store, |c, d, flush: bool| {
+        let (origin, path) = storage_slot(d.url(), persistent);
+        let mut store = store.borrow_mut();
+        store.init(origin, path);
+        store
+            .clear(flush)
+            .map_err(|e| rquickjs::Exception::throw_message(&c, &format!("storage: {e}")))
     });
     // The page asks before saving whether a value keeps the total under the cap, so `setItem` can
     // throw its own `QuotaExceededError` instead of surfacing the native's generic error (S13).
