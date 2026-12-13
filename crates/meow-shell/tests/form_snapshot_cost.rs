@@ -22,7 +22,7 @@ fn a_submit_with_a_large_datalist_snapshots_in_linear_time() {
     let doc = meow_shell::build_document(&html, "http://127.0.0.1/f", None);
     let go = doc.get_element_by_id("go").expect("the submit button");
     let t = Instant::now();
-    meow_shell::interact::snapshot_form(&doc, go);
+    meow_shell::interact::snapshot_form(&doc, go, None);
     let took = t.elapsed();
     meow_shell::interact::clear_form_snapshot();
     println!("30 000 inputs, 8 000 options: {took:?}");

@@ -39,14 +39,15 @@ thread_local! {
 
 /// Snapshot the form that owns `node`, taken before the event reaches Blitz. A node outside a form
 /// leaves no snapshot, and `navigate_to` then keeps Blitz's own entries, which is what a link or a
-/// script navigation has anyway.
+/// script navigation has anyway. `click` is the pointer's page coordinates when a click caused the
+/// submit, so a clicked `<input type=image>` can report where it was hit (M5).
 ///
 /// A click on a `<label>` is the click on the control the label stands for (R7), so the label is
 /// resolved first: a label in one form that names a control in another used to send the label's own
 /// form's fields.
-pub fn snapshot_form(doc: &BaseDocument, node: NodeId) {
+pub fn snapshot_form(doc: &BaseDocument, node: NodeId, click: Option<(f32, f32)>) {
     let submitter = label_control(doc, node).unwrap_or(node);
-    let entries = form_entries(doc, submitter);
+    let entries = form_entries(doc, submitter, click);
     FORM_SNAPSHOT.with(|slot| *slot.borrow_mut() = entries);
     FORM_NEW_TAB.with(|slot| slot.set(form_targets_blank(doc, submitter)));
 }
@@ -107,7 +108,12 @@ fn is_text_field(doc: &BaseDocument, node: NodeId) -> bool {
 /// (`enter` true), and returns whether it queued anything; a page that already prevented the submit
 /// never gets here. Blitz's rule that a form with several text fields is not submitted by Enter is
 /// kept.
-pub fn queue_file_form(doc: &BaseDocument, node: NodeId, enter: bool) -> bool {
+pub fn queue_file_form(
+    doc: &BaseDocument,
+    node: NodeId,
+    enter: bool,
+    click: Option<(f32, f32)>,
+) -> bool {
     let target = label_control(doc, node).unwrap_or(node);
     let control = if enter {
         Some(target).filter(|id| is_text_field(doc, *id))
@@ -149,7 +155,7 @@ pub fn queue_file_form(doc: &BaseDocument, node: NodeId, enter: bool) -> bool {
     let content_type = own("formenctype", "enctype")
         .unwrap_or(URLENCODED)
         .to_owned();
-    snapshot_form(doc, control);
+    snapshot_form(doc, control, click);
     let mut options = NavigationOptions::new(url, Some(content_type), doc.id());
     if post {
         options = options.set_method(Method::POST);
@@ -292,7 +298,11 @@ fn form_controls(doc: &BaseDocument, form: NodeId) -> (Vec<NodeId>, HashSet<Node
 /// file inputs are left out; a select contributes its selected options. This is the browser's form
 /// data set, of which Blitz's private `construct_entry_list` implements all but the selects and the
 /// submit controls.
-fn form_entries(doc: &BaseDocument, submitter: NodeId) -> Option<FormData> {
+fn form_entries(
+    doc: &BaseDocument,
+    submitter: NodeId,
+    click: Option<(f32, f32)>,
+) -> Option<FormData> {
     let form = form_owner(doc, submitter)?;
     let mut entries = FormData::new();
     let mut push = |name: &str, value: &str| {
@@ -363,7 +373,19 @@ fn form_entries(doc: &BaseDocument, submitter: NodeId) -> Option<FormData> {
                     }
                     push(name, attr(doc, id, "value").unwrap_or("on"));
                 }
-                "submit" | "image" | "button" | "reset" => {
+                "image" => {
+                    // An image button reports where it was clicked: `name=x.y` plus the integer
+                    // fields `name.x` and `name.y` (M5). A keyboard activation has no position, and
+                    // an image the click did not reach contributes nothing.
+                    if id == submitter
+                        && let Some((x, y)) = click.and_then(|at| image_position(doc, id, at))
+                    {
+                        push(name, &format!("{x}.{y}"));
+                        push(&format!("{name}.x"), &x.to_string());
+                        push(&format!("{name}.y"), &y.to_string());
+                    }
+                }
+                "submit" | "button" | "reset" => {
                     // Only the submit control that was clicked contributes its name=value.
                     if id == submitter && kind != "reset" {
                         push(name, attr(doc, id, "value").unwrap_or_default());
@@ -419,6 +441,41 @@ pub struct NavRequest {
     /// Whether the form that asked carries `target=_blank`: the shell opens such a submit behind the
     /// active tab, as it does a `target=_blank` link. A link or a script navigation leaves it false.
     pub new_tab: bool,
+}
+
+/// Where a click at `at` (page coordinates, CSS px) landed inside `node`: the click minus the node's
+/// absolute position, in whole pixels, as an image button's x and y are sent (M5).
+fn image_position(doc: &BaseDocument, node: NodeId, at: (f32, f32)) -> Option<(i32, i32)> {
+    let origin = doc.get_node(node)?.absolute_position(0.0, 0.0);
+    Some((
+        (at.0 - origin.x).round() as i32,
+        (at.1 - origin.y).round() as i32,
+    ))
+}
+
+/// Whether `node` is an `<input type=image>`.
+fn is_image_button(doc: &BaseDocument, node: NodeId) -> bool {
+    is_tag(doc, node, "input")
+        && attr(doc, node, "type").is_some_and(|kind| kind.eq_ignore_ascii_case("image"))
+}
+
+/// Submit the form a clicked `<input type=image>` belongs to, through Blitz's own submission code
+/// (action, method, enctype). Its click handler knows only `input type=submit` and `<button>`, so
+/// without this an image button would submit nothing at all (M5). The entries that are sent are the
+/// shell's snapshot, which is where the click's coordinates live.
+pub fn submit_image(doc: &BaseDocument, node: NodeId) -> bool {
+    let target = label_control(doc, node).unwrap_or(node);
+    let Some(control) = std::iter::once(target)
+        .chain(AncestorTraverser::new(doc, target))
+        .find(|id| is_image_button(doc, *id))
+    else {
+        return false;
+    };
+    let Some(form) = form_owner(doc, control) else {
+        return false;
+    };
+    doc.submit_form(form, control);
+    true
 }
 
 /// Blitz calls `navigate_to` from inside event dispatch, so a navigation only queues the request
@@ -787,9 +844,11 @@ pub fn activate(doc: &mut BaseDocument, space: bool) -> Activation {
         Planned::Link(url, _) => Activation::Link(url),
         Planned::NewTab(url) => Activation::NewTab(url),
         Planned::Click(id, event) => {
-            snapshot_form(doc, id);
+            snapshot_form(doc, id, Some((event.coords.page_x, event.coords.page_y)));
             doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
             doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
+            // Blitz's click handler has no `<input type=image>` branch; the shell submits it.
+            submit_image(doc, id);
             Activation::Clicked
         }
         Planned::Nothing => Activation::None,
