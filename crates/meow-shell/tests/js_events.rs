@@ -228,17 +228,24 @@ fn assigning_location_navigates() {
 
 #[test]
 fn location_replace_reload_and_document_location_navigate() {
-    let (mut doc, links) = page(
-        "<script>setTimeout(() => { location.replace('/a'); location.reload(); \
-         document.location = '/b'; }, 0);</script>",
-    );
-    assert!(doc.tick(Instant::now() + Duration::from_secs(1)));
-    let paths: Vec<String> = links
-        .take()
-        .iter()
-        .map(|request| request.url.path().to_owned())
-        .collect();
-    assert_eq!(paths, ["/a", "/dir/inline.html", "/b"]);
+    // Each API queues a navigation of its own. The queue keeps only the newest request per document,
+    // so one script calling all three would leave just the last; each runs on a page of its own.
+    for (script, path) in [
+        ("location.replace('/a')", "/a"),
+        ("location.reload()", "/dir/inline.html"),
+        ("document.location = '/b'", "/b"),
+    ] {
+        let (mut doc, links) = page(&format!(
+            "<script>setTimeout(() => {{ {script}; }}, 0);</script>"
+        ));
+        assert!(
+            doc.tick(Instant::now() + Duration::from_secs(1)),
+            "{script} did not run"
+        );
+        let sent = links.take();
+        assert_eq!(sent.len(), 1, "{script} queued no navigation");
+        assert_eq!(sent[0].url.path(), path, "{script}");
+    }
 }
 
 fn focus(doc: &mut PageDoc, selector: &str) {

@@ -47,16 +47,24 @@ fn click(doc: &mut HtmlDocument, selector: &str) {
 #[test]
 fn a_click_queues_the_resolved_url_and_wakes_the_loop() {
     let (mut doc, links, wakes) = page();
+    // A second click from the same document replaces the first in the queue: only the newest request
+    // per document is ever used, so the queue holds one per document, not one per click.
     click(&mut doc, "#rel");
+    let urls: Vec<String> = links
+        .take()
+        .iter()
+        .map(|request| request.url.to_string())
+        .collect();
+    assert_eq!(urls.len(), 1, "{urls:?}");
+    assert!(urls[0].starts_with("file://") && urls[0].ends_with("/fixtures/subresources.html"));
     click(&mut doc, "#abs");
     let urls: Vec<String> = links
         .take()
         .iter()
         .map(|request| request.url.to_string())
         .collect();
-    assert_eq!(urls.len(), 2, "{urls:?}");
-    assert!(urls[0].starts_with("file://") && urls[0].ends_with("/fixtures/subresources.html"));
-    assert_eq!(urls[1], "http://example.com/abs?q=1");
+    assert_eq!(urls.len(), 1, "{urls:?}");
+    assert_eq!(urls[0], "http://example.com/abs?q=1");
     assert_eq!(wakes.load(Ordering::SeqCst), 2);
     assert!(links.take().is_empty());
 }
@@ -106,6 +114,21 @@ fn a_post_is_queued_with_its_body_and_a_get_without_one() {
     links.navigate_to(NavigationOptions::new(url, None, 0).set_method(Method::PUT));
     assert!(links.take().is_empty());
     assert_eq!(wakes.load(Ordering::SeqCst), 2);
+}
+
+/// Only the newest request per document is ever used (`take_last_for`), so a script that sets
+/// `location` in a loop must not queue one URL per call until the next wake: 10 000 navigations from
+/// one document leave one request.
+#[test]
+fn a_loop_of_navigations_from_one_document_leaves_one_request() {
+    let (_, links, _) = page();
+    let url: Url = "http://example.com/loop".parse().unwrap();
+    for _ in 0..10_000 {
+        links.navigate_to(NavigationOptions::new(url.clone(), None, 0));
+    }
+    let queued = links.take();
+    assert_eq!(queued.len(), 1, "the queue kept {} requests", queued.len());
+    assert_eq!(queued[0].url, url);
 }
 
 #[test]
@@ -198,12 +221,15 @@ fn a_clicked_link_ends_in_a_page_or_an_error_page() {
     let (mut doc, links, _) = page();
     let mut nav = Navigator::new(std::env::current_dir().unwrap());
     nav.start(PAGE);
+    // The queue keeps only the newest request per document, so take each click before the next.
+    let source = doc.id();
     click(&mut doc, "#rel");
+    let ok_url = links.take_last_for(source).expect("the relative link").url;
     click(&mut doc, "#missing");
-    let urls = links.take();
-    let ok = nav.enter(urls[0].url.as_str());
+    let bad_url = links.take_last_for(source).expect("the missing link").url;
+    let ok = nav.enter(ok_url.as_str());
     assert!(!ok.failed && ok.html.contains("pixel.png"));
-    let bad = nav.enter(urls[1].url.as_str());
+    let bad = nav.enter(bad_url.as_str());
     assert!(bad.failed && bad.html.contains("no-such-page.html"));
     // the failed load left history on the good page
     assert!(

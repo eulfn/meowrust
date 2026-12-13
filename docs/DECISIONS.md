@@ -1472,3 +1472,25 @@ Verify: `crates/meow-js/tests/localstorage.rs::a_thousand_set_items_write_the_fi
 seam: at most two writes, and the last key is on disk. It was RED before (the calls exhausted the script
 budget rewriting the growing file) and GREEN after. Date: 2026-12-13. Review: audit of per-change
 storage writes (hermes/audit-js-storage-writes).
+## D182: Enter on a scriptless page's link goes through `LinkNav`, and a navigation loop keeps one request
+
+Why: `PageDoc::activate` handed a focused link back as `Activation::Link` when the page had no engine,
+and the window then called the synchronous `Navigator::go`, which ran the whole load on the event loop:
+a slow server froze the window for its 30 s timeout, Esc could not stop it, and a download was saved
+with no stop flag. This covered the generated history, bookmarks, start and error pages. And
+`LinkNav::navigate_to` pushed every request, so a script setting `location.href` in a loop queued one
+URL per call (each up to the 2 MiB cap) until the next wake — hundreds of MiB outside the engine's
+memory budget, though only the newest request per document is ever used.
+
+How: the scriptless arm is gone, so the synthetic click takes the same path as a mouse click and the
+link arrives through `LinkNav`; the window's remaining `Activation::Link` arm uses `go_next` +
+`apply_next`, so no Enter navigation runs on the event loop. `navigate_to` drops the queued request from
+the same document before pushing the new one, which is the only one `take_last_for` would use. Three
+tests expected several queued requests from one document and now express the same behaviour under the
+rule: the two click tests drain between clicks, and the `location.replace`/`reload`/`document.location`
+test runs each API on a page of its own.
+
+Verify: `crates/meow-shell/tests/activate.rs::enter_on_a_scriptless_pages_link_queues_it_for_the_loop`
+was RED (`Activation::Link` instead of `Clicked`) and
+`crates/meow-shell/tests/interaction.rs::a_loop_of_navigations_from_one_document_leaves_one_request` was
+RED (`the queue kept 10000 requests`); both are green. Date: 2026-12-13.

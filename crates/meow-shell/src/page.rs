@@ -124,11 +124,10 @@ impl PageDoc {
 
     /// Enter, or Space, on the focused element (P2-7). The click goes through [`Document::handle_ui_event`] like
     /// a mouse click, so the page's listeners run first and may `preventDefault`, the form is read after
-    /// they have, and a link's navigation arrives through the `LinkNav` queue as a mouse click's does. A
-    /// document with no script keeps the direct path: a link is handed back for `Navigator::go`.
+    /// they have, and a link's navigation arrives through the `LinkNav` queue as a mouse click's does —
+    /// script or no script, so the load never runs on the window thread.
     pub fn activate(&mut self, space: bool) -> Activation {
         let event = match plan_activation(&self.inner(), space) {
-            Planned::Link(url, _) if self.js.is_none() => return Activation::Link(url),
             // A `target=_blank` link opens a background tab the Ctrl-click way: the page sees neither
             // the press nor the click, so its listeners on the link do not run.
             Planned::NewTab(url) => return Activation::NewTab(url),
