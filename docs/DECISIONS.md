@@ -1156,3 +1156,23 @@ words (checked by hand with `meow dump`).
 
 Number: D168 is the newest entry on staging, so this is D169.
 Date: 2026-12-12.
+
+## D171: `meow dump` output is linear in the node count, and bidi controls are escaped
+
+Why: the dump indented two spaces per nesting level, so its size grew with the square of the depth —
+100 000 nested `<span>` (600 KB in) printed about 10 GB and 1 000 000 about 1 TB, so `meow dump <url> >
+out.txt` on a hostile page filled the disk while memory stayed flat. And `escape_controls` escaped only
+`is_control` characters, so bidi embeddings, overrides and isolates (U+202A-202E, U+2066-2069) in the
+title line, a tag, an attribute or a doctype name reached the terminal and could reorder what the user
+read.
+
+How: `pad` stops indenting at `MAX_INDENT` (100 levels, 200 spaces) and prefixes a deeper line with
+`[depth N] `, so the output is linear and the depth is still readable. `escape_controls` now escapes the
+same class `meow_js::sanitize` does (the same `matches!` line, no dependency); `escape_default` prints
+them as `\u{202e}`.
+
+Verify: `crates/meow-cli/src/lib.rs` tests first — 10 000 nested spans printed 100 MB and are now under
+4 MB with the deepest line carrying `[depth …]`; a title holding U+202E printed it raw and now prints
+`\u{202e}` in the `title: …` line, and tag, attribute and doctype names with U+202E/U+2066 are escaped.
+10 000 (not 100 000) is used so the pre-fix run is observable: 100 000 would build about 10 GB.
+Date: 2026-12-12.
