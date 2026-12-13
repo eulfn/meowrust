@@ -490,6 +490,42 @@ impl Entry {
     }
 }
 
+/// The automatic-refresh chain a tab has followed: each URL an automatic refresh was followed to,
+/// oldest first. Two pages that refresh to each other (A to B to A, by `<meta http-equiv=refresh>` or
+/// an HTTP `Refresh` header) form a loop at the refresh delay; [`follow`](Self::follow) refuses the
+/// instruction that would close a loop at a very short wait, and [`reset`](Self::reset) starts a new
+/// chain for a navigation the user made.
+#[derive(Default)]
+struct RefreshChain(std::collections::VecDeque<String>);
+
+impl RefreshChain {
+    /// A wait at most this long that closes the chain is a ping-pong, not the page's own slow
+    /// rotation: A to B and back again would fetch forever, one round per delay, with no user there
+    /// to stop it.
+    const SHORT: Duration = Duration::from_secs(1);
+    /// How many hops the chain remembers. A run of more distinct pages is not a loop this catches;
+    /// the bound only keeps the check (and its memory) finite.
+    const MAX: usize = 16;
+
+    /// Whether an automatic refresh to `url` after `delay` may be followed, recording the hop when it
+    /// may. A revisit at a very short wait is refused.
+    fn follow(&mut self, url: &str, delay: Duration) -> bool {
+        if delay <= Self::SHORT && self.0.iter().any(|seen| seen == url) {
+            return false;
+        }
+        if self.0.len() == Self::MAX {
+            self.0.pop_front();
+        }
+        self.0.push_back(url.to_owned());
+        true
+    }
+
+    /// A navigation the user made starts a new chain: coming back to a URL is not a loop then.
+    fn reset(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// Wraps `BlitzApplication` to count frames and stop the loop once `--frames N` is reached.
 ///
 /// "N frames" means N redraws: blitz-shell 0.3.0-beta.7 emits no post-frame callback, so the
@@ -529,6 +565,12 @@ struct Shell {
     /// A `<meta http-equiv="refresh">` of the page in the window: when to follow it and where. Any
     /// later page swap replaces or clears it, so a tab switch or a navigation cancels it.
     refresh: Option<(std::time::Instant, meow_nav::Url)>,
+    /// The automatic-refresh chain the active tab has followed: an automatic refresh that comes back
+    /// to a URL it already refreshed to, at a very short wait, is a ping-pong and is dropped.
+    refresh_chain: RefreshChain,
+    /// Set when the load in flight is an automatic refresh's, consumed by the next [`Shell::show`] so
+    /// it knows whether this landing starts a new chain or extends one.
+    refresh_landing: bool,
     /// The instant a transient status (Ctrl+Shift+S, Ctrl+Shift+D) leaves the title: the tab's own
     /// title returns then (`title_until`).
     title_until: Option<Instant>,
@@ -607,6 +649,8 @@ impl Shell {
             held_ours: Default::default(),
             titled: false,
             refresh: None,
+            refresh_chain: RefreshChain::default(),
+            refresh_landing: false,
             title_until: None,
             quit: false,
             scheme,
@@ -634,14 +678,32 @@ impl Shell {
             }
         }
         self.tabs.tab_mut().label = label;
+        // An automatic refresh's landing extends the chain; any navigation the user made — typed, a
+        // link, history, reload — starts a new one, so coming back to a page is not a ping-pong.
+        let automatic = std::mem::take(&mut self.refresh_landing);
+        if !automatic {
+            self.refresh_chain.reset();
+        }
         self.refresh = if page.failed {
             None
         } else {
-            page.refresh
+            let next = page
+                .refresh
                 .or_else(|| page_refresh(&doc, &page.target))
                 // A refresh to the page itself at 0 s would be a fetch loop.
-                .filter(|r| r.url.as_str() != page.target)
-                .map(|r| (std::time::Instant::now() + r.delay, r.url))
+                .filter(|r| r.url.as_str() != page.target);
+            // A chain that comes back to a URL it already refreshed to, at a very short wait, is a
+            // ping-pong (A to B to A): the instruction is dropped and the page stays.
+            match next {
+                Some(refresh)
+                    if self
+                        .refresh_chain
+                        .follow(refresh.url.as_str(), refresh.delay) =>
+                {
+                    Some((std::time::Instant::now() + refresh.delay, refresh.url))
+                }
+                _ => None,
+            }
         };
         if let Some(view) = self.inner.windows.get_mut(&window_id) {
             view.replace_document(Box::new(doc), false);
@@ -1780,6 +1842,9 @@ impl ApplicationHandler for Shell {
             && let Some(window_id) = self.inner.windows.keys().next().copied()
         {
             self.remember_scroll(window_id);
+            // The landing of this load is an automatic refresh's: `show` extends the chain instead of
+            // starting a new one.
+            self.refresh_landing = true;
             let next = self.tabs.tab_mut().nav.follow_refresh_next(url);
             self.apply_next(window_id, next);
         }
@@ -1875,7 +1940,44 @@ fn request_clipboard(event_loop: &dyn ActiveEventLoop) -> Option<AsyncRequestSer
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Shell, check_adapter, frames_shortfall, page_may_navigate, parse_args};
+    use super::{
+        Entry, RefreshChain, Shell, check_adapter, frames_shortfall, page_may_navigate, parse_args,
+    };
+
+    #[test]
+    fn a_short_refresh_ping_pong_is_dropped_but_a_timed_redirect_and_a_new_visit_run() {
+        use std::time::Duration;
+        // A tab's automatic-refresh chain: a typed page refreshes to B, and B back to A at 0 s.
+        let mut chain = RefreshChain::default();
+        assert!(
+            chain.follow("https://b.test/", Duration::ZERO),
+            "the first hop must run"
+        );
+        assert!(
+            chain.follow("https://a.test/", Duration::ZERO),
+            "the way back must run once"
+        );
+        assert!(
+            !chain.follow("https://b.test/", Duration::ZERO),
+            "A to B to A at 0 s is a ping-pong and must be dropped"
+        );
+
+        // A page's own slow rotation (a wait over the short cutoff) is left alone.
+        chain.reset();
+        assert!(chain.follow("https://b.test/", Duration::from_secs(5)));
+        assert!(chain.follow("https://a.test/", Duration::from_secs(5)));
+        assert!(
+            chain.follow("https://b.test/", Duration::from_secs(5)),
+            "a slow rotation is not a fetch loop"
+        );
+
+        // A navigation the user makes starts a new chain, so coming back to a page is not a loop.
+        chain.reset();
+        assert!(
+            chain.follow("https://b.test/", Duration::ZERO),
+            "a new visit starts the chain again"
+        );
+    }
 
     #[test]
     fn ctrl_f_then_ctrl_l_leaves_only_the_address_bar_open_and_typing_goes_there() {
