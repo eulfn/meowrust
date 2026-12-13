@@ -581,16 +581,7 @@ fn page_may_navigate(typed_load_pending: bool) -> bool {
 
 /// The help page as a [`Page`] (D108), generated in process.
 fn help_page_for_window() -> Page {
-    Page {
-        target: HELP_URL.into(),
-        url: HELP_URL.into(),
-        html: meow_shell::help::help_page(),
-        failed: false,
-        downloaded: false,
-        certificate: None,
-        script_policy: None,
-        refresh: None,
-    }
+    Page::generated(HELP_URL, meow_shell::help::help_page())
 }
 
 /// The saved session's tabs, fetched on a worker after the window opened (batch-6 T3). Each page is
@@ -1003,16 +994,7 @@ impl Shell {
     /// tab leaves the address bar open instead.
     fn new_tab(&mut self, window_id: WindowId, url: Option<String>) {
         let nav = self.tabs.tab().nav.sibling();
-        let start = Page {
-            target: START_URL.into(),
-            url: START_URL.into(),
-            html: self.store.start_page(),
-            failed: false,
-            downloaded: false,
-            certificate: None,
-            script_policy: None,
-            refresh: None,
-        };
+        let start = Page::generated(START_URL, self.store.start_page());
         let doc = self.make_doc(&start);
         let i = self.tabs.open(nav, Box::new(doc), "New tab".into());
         self.switch_tab(window_id, i);
@@ -1337,16 +1319,7 @@ impl Shell {
                 } else {
                     (HISTORY_URL, self.store.history_page())
                 };
-                Some(Next::Page(Page {
-                    target: url.into(),
-                    url: url.into(),
-                    html,
-                    failed: false,
-                    downloaded: false,
-                    certificate: None,
-                    script_policy: None,
-                    refresh: None,
-                }))
+                Some(Next::Page(Page::generated(url, html)))
             }
             Action::ShowHelp => Some(Next::Page(help_page_for_window())),
             Action::Type(t) => {

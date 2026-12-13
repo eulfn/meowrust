@@ -1718,3 +1718,19 @@ Verify: `crates/meow-shell/tests/tab_focus.rs::space_toggles_a_focused_checkbox`
 `input;` with no `change`). `activate.rs`'s `enter_on_a_checkbox_does_nothing`, which pinned the old
 rule, is now `enter_toggles_a_focused_checkbox` asserting the new one. Space-on-a-link and
 Enter-on-submit stay green. Date: 2026-12-13. Review: the D61 KNOWN_ISSUES gap.
+
+## D193: a generated page has one constructor, so a new field has two places to be set
+
+Why: every field added to `Page` (`refresh` was the last) had to be added to each of its literals, and
+a missed one took the wrong default with nothing to catch it (N6 of the 20261212T142747Z structure
+review).
+
+How: `Page::generated(url, html)` names the pages this browser generates itself (help, start,
+bookmarks, history, a blank page) and `Page::failed(url, html)` the form-resubmission stop, which
+differs only in `failed`. Five literals that matched one exactly use them. The literals left alone
+differ on purpose: about:blank, the `file:` load, the http load and `post_http`, `error_page` and the
+session-restore page carry a target, `downloaded`, `script_policy` or `refresh` of their own. The
+rebase added `refresh: None` to the constructor, so the field the Refresh work added is kept.
+
+Verify: no test was edited; the unchanged suite and `scripts/gate.sh` are green, and the headless
+proof is unchanged. Date: 2026-12-14.

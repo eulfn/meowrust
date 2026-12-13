@@ -354,6 +354,34 @@ pub struct Page {
     pub refresh: Option<meow_nav::Refresh>,
 }
 
+impl Page {
+    /// A page this browser generated itself, at `url`: the help, start, bookmarks and history pages,
+    /// and the blank page. No response answered, so nothing is downloaded, there is no certificate,
+    /// no policy and no refresh, and any target a caller must depart from is a different page — pass
+    /// it to the fields, not to this constructor.
+    pub fn generated(url: &str, html: String) -> Page {
+        Page {
+            target: url.to_owned(),
+            url: url.to_owned(),
+            html,
+            failed: false,
+            downloaded: false,
+            certificate: None,
+            script_policy: None,
+            refresh: None,
+        }
+    }
+
+    /// A generated page that stands for a load that did not happen: the form-resubmission stop.
+    /// `failed` keeps it out of history — Back, Forward or a restart must not ask for it again.
+    pub fn failed(url: &str, html: String) -> Page {
+        Page {
+            failed: true,
+            ..Page::generated(url, html)
+        }
+    }
+}
+
 /// The certificate page the window is showing (D81). A click on its "Continue anyway" accepts the
 /// certificate the page showed — the one [`fingerprint`](Self::fingerprint) names — for the rest of
 /// the run, and loads [`url`](Self::url) again; "Go back" is an ordinary history step.
@@ -1112,16 +1140,7 @@ fn resubmit_page(url: &str) -> Page {
          <p>Alt+Left goes back, Ctrl+L enters another address.</p></body></html>",
         escape(url)
     );
-    Page {
-        target: url.to_owned(),
-        url: url.to_owned(),
-        html,
-        failed: true,
-        downloaded: false,
-        certificate: None,
-        script_policy: None,
-        refresh: None,
-    }
+    Page::failed(url, html)
 }
 
 /// The built-in page for a failed load (rendered by `meow_nav::error_page_html`). A certificate
@@ -2175,16 +2194,7 @@ mod tests {
         );
 
         // A form POST's result would be re-requested as a GET, so it is not restored.
-        let page = Page {
-            target: "https://a.example/form".into(),
-            url: "https://a.example/form".into(),
-            html: String::new(),
-            failed: false,
-            downloaded: false,
-            certificate: None,
-            script_policy: None,
-            refresh: None,
-        };
+        let page = Page::generated("https://a.example/form", String::new());
         nav.push_posted(Url::parse("https://a.example/form").unwrap(), &page);
         assert!(nav.restore_url().is_none());
 
