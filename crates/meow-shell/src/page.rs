@@ -17,8 +17,9 @@ use meow_js::{Js, Val};
 
 use crate::depth;
 use crate::interact::{
-    Activation, LinkNav, NavRequest, Planned, blank_click, clear_form_snapshot, new_tab_link_at,
-    plan_activation, queue_file_form, snapshot_form, submit_image, toggles,
+    Activation, LinkNav, NavRequest, Planned, Scroll, apply_scroll, blank_click,
+    clear_form_snapshot, new_tab_link_at, plan_activation, queue_file_form, scroll_to,
+    snapshot_form, submit_image, toggles,
 };
 use crate::nav::CertPage;
 
@@ -288,6 +289,43 @@ impl PageDoc {
             self.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
         });
         true
+    }
+
+    /// The `scroll` event a browser fires at the document and window once the viewport moved; false
+    /// and no event when it did not (the key was pressed at the top or the bottom).
+    fn scrolled(&mut self, before: f64) -> bool {
+        let y = self.inner().viewport_scroll().y;
+        if y == before {
+            return false;
+        }
+        if let Some(js) = &self.js {
+            // The natives write through the shared document, which `enter` swaps in; outside it they
+            // see the empty placeholder (a handler's `getElementById` would return null).
+            js.enter(&mut self.html, |_| js.scrolled(y));
+        }
+        true
+    }
+
+    /// Scroll the viewport by `step`; false when the offset did not move (already at the top or the
+    /// bottom), so the caller can repaint without a no-op. The state helper `scroll_to` is the same
+    /// for an absolute offset below.
+    pub fn scroll(&mut self, step: Scroll, viewport_h: f64) -> bool {
+        let before = self.inner().viewport_scroll().y;
+        {
+            let mut doc = self.inner_mut();
+            apply_scroll(&mut doc, step, viewport_h);
+        }
+        self.scrolled(before)
+    }
+
+    /// Scroll the viewport so its top sits at `offset`; false when the offset did not move.
+    pub fn scroll_to(&mut self, offset: f64) -> bool {
+        let before = self.inner().viewport_scroll().y;
+        {
+            let mut doc = self.inner_mut();
+            scroll_to(&mut doc, offset);
+        }
+        self.scrolled(before)
     }
 
     /// When the event loop should next wake: the next timer, or a [`FETCH_POLL`] from now while a

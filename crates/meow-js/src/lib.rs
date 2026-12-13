@@ -1406,6 +1406,14 @@ impl Js {
         });
     }
 
+    /// The viewport moved: one `scroll` event at the document and window, with the new offset as
+    /// `scrollY`. A scroll that moved nothing is the shell's business to filter out.
+    pub fn scrolled(&self, y: f64) {
+        let _: Option<()> = self.host("scrolled", |ctx| {
+            Ok(rquickjs::Value::new_number(ctx.clone(), y))
+        });
+    }
+
     /// Run the timers due at `now`, at most [`MAX_TIMERS_PER_TICK`] callbacks; returns how many ran.
     pub fn tick(&self, now: Instant) -> usize {
         let ran = self.run_timers(now);

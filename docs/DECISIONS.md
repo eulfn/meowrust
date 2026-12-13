@@ -2166,3 +2166,22 @@ was RED first (the unbounded chain followed A to B to A forever) and GREEN after
 the third is dropped, a 5 s rotation keeps running, and a reset chain follows again. The full ping-pong
 lives in the window's event loop, which no headless test drives; the bound is the scheduling decision
 `show` now makes. Date: 2026-12-14.
+
+## D214: the shell's own scroll fires one `scroll` event
+
+Why: the viewport moved — the scroll keys, Home/End, `scroll_to`, a restored offset — but no `scroll`
+event was delivered, so infinite scroll, sticky headers and lazy loading never woke (KNOWN_ISSUES, JS
+events). Wheel scrolling is blitz-shell's and stays outside this path.
+
+How: `PageDoc::scroll`/`scroll_to` wrap `interact::apply_scroll`/`scroll_to`; when the offset moved they
+send one `scroll` at the document and window through the new `Js::scrolled` and the prelude's
+`walk([document, g])`, carrying the new `scrollY`. The dispatch runs inside `Js::enter`, because outside
+it the natives write through the empty placeholder document — a listener's `getElementById` returned null
+and every DOM write was lost. No ancestor walk, and no event for a scroll that did not move. The shell's
+two call sites (the scroll keys and the restored history offset) go through the PageDoc methods.
+
+Verify: `crates/meow-shell/tests/js_events.rs::a_scroll_fires_one_scroll_event_with_the_new_offset` kept
+the page at "ready" with no event before the fix; now one Down key logs `1@40` once, `scroll_to(0)` logs
+`2@0` once, and a second `scroll_to(0)` logs nothing. Rebased onto e38dfc4: the `js_events.rs` conflict
+kept both the click-chain and the scroll tests, and D211-D213 are taken by the hop snapshot, the
+response-cookie filing and the refresh chain, so this is D214. Date: 2026-12-14.
