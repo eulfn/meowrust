@@ -32,8 +32,9 @@ thread_local! {
     /// submit, on the event loop's thread, and is consumed by the one navigation that follows it:
     /// `navigate_to` always takes it, so no submit can leak into a later navigation.
     static FORM_SNAPSHOT: RefCell<Option<FormData>> = const { RefCell::new(None) };
-    /// The `target=_blank` of that same submit. Blitz's `NavigationOptions` has no target, so the
-    /// shell reads it from the form before the event reaches Blitz and carries it on the request.
+    /// The target of that same submit, when it asks for a background tab. Blitz's
+    /// `NavigationOptions` has no target, so the shell reads it from the form before the event
+    /// reaches Blitz and carries it on the request.
     static FORM_NEW_TAB: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -49,13 +50,15 @@ pub fn snapshot_form(doc: &BaseDocument, node: NodeId, click: Option<(f32, f32)>
     let submitter = label_control(doc, node).unwrap_or(node);
     let entries = form_entries(doc, submitter, click);
     FORM_SNAPSHOT.with(|slot| *slot.borrow_mut() = entries);
-    FORM_NEW_TAB.with(|slot| slot.set(form_targets_blank(doc, submitter)));
+    FORM_NEW_TAB.with(|slot| slot.set(form_targets_new_tab(doc, submitter)));
 }
 
-/// A submit's target: `formtarget` on the clicked control wins over the form's `target`, and only
-/// `_blank` (trimmed, case-insensitively, as a link's target is) asks for a background tab. A click
-/// on a link inside a form is not a submit, so it carries no target from that form.
-fn form_targets_blank(doc: &BaseDocument, submitter: NodeId) -> bool {
+/// A submit's target: `formtarget` on the clicked control wins over the form's `target`. A browser
+/// reuses the window a named target names; this one has no named windows, so every target that is not
+/// `_self` or `_top` (trimmed, case-insensitively, as a link's target is) asks for a background tab.
+/// An empty target or none stays in place. A click on a link inside a form is not a submit, so it
+/// carries no target from that form.
+fn form_targets_new_tab(doc: &BaseDocument, submitter: NodeId) -> bool {
     let control = std::iter::once(submitter)
         .chain(AncestorTraverser::new(doc, submitter))
         .find(|id| is_submit_control(doc, *id));
@@ -68,7 +71,12 @@ fn form_targets_blank(doc: &BaseDocument, submitter: NodeId) -> bool {
     control
         .and_then(|id| attr(doc, id, "formtarget"))
         .or_else(|| attr(doc, form, "target"))
-        .is_some_and(|target| target.trim().eq_ignore_ascii_case("_blank"))
+        .is_some_and(|target| {
+            let target = target.trim();
+            !target.is_empty()
+                && !target.eq_ignore_ascii_case("_self")
+                && !target.eq_ignore_ascii_case("_top")
+        })
 }
 
 /// Whether `node` is a control whose click submits its form: a `<button>` of type submit (or none), an
