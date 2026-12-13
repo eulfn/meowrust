@@ -1563,3 +1563,22 @@ Verify: `crates/meow-shell/tests/form_controls.rs::a_clicked_image_button_sends_
 `crates/meow-shell/tests/js_events.rs::an_image_button_on_a_scripted_page_submits_its_coordinates` pins the
 scripted path and `a_prevented_submit_stops_an_image_button` pins that the submit event still cancels it.
 Date: 2026-12-13. Review: M5 (KNOWN_ISSUES).
+
+## D186: the `fetch()` origin check names the URL before the HSTS upgrade
+
+Why: D180's check compares a request against the document's origin, but by then `send_once` had already
+replaced the URL with the HSTS upgrade of it. A host that became https-only (S-hsts) after an http page
+loaded turned every same-origin `fetch()` from that page into `https://…` against a document whose origin
+is `http://…`: a scheme difference, so the fetch was refused for "leaving the document's origin" though it
+named the document's own host and port. The upgrade is not a move to another origin; it is how the same
+request is carried.
+
+How: the comparison runs on the URL as the page named it, and a redirect hop is compared before it is
+upgraded. The upgrade still happens — nothing goes to an HSTS host in the clear — and a request that was
+cross-origin before the upgrade is still refused before anything is sent: the upgrade keeps the host and
+port and changes only the scheme.
+
+Verify: `crates/meow-net/tests/hsts_fetch.rs` — a same-origin GET and a same-origin `301` to the host's
+`http://` address, from an http document whose host is HSTS-known, were RED first ("a fetch() may not
+leave the document's origin") and GREEN after, answering `200` over the TLS-only fixture server.
+Date: 2026-12-13.
