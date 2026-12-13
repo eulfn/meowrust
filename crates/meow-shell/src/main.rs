@@ -435,6 +435,68 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
+/// Which of the shell's two typed entries is open (N5). At most one, by construction: the old
+/// `editing` / `finding` / `find_status` fields could all be set at once, and every action had to
+/// re-decide the mode by checking `finding` first, so a new action that forgot typed into the wrong
+/// bar.
+#[derive(Debug)]
+enum Entry {
+    /// No entry: the keys are the page's.
+    None,
+    /// The address bar (Ctrl+L), shown in the window title; Enter loads its text.
+    Address(UrlEntry),
+    /// The find prompt (Ctrl+F). Enter keeps this mode so Enter cycles matches; `status` replaces the
+    /// prompt with `find: text (n/m)` once a search has run.
+    Find {
+        query: UrlEntry,
+        status: Option<String>,
+    },
+}
+
+impl Entry {
+    /// Ctrl+L: the address bar in front of `current`, whatever was open before.
+    fn address(current: Option<String>) -> Self {
+        Entry::Address(UrlEntry::seed(current.unwrap_or_default()))
+    }
+
+    /// Ctrl+F: an empty find prompt, whatever was open before.
+    fn find() -> Self {
+        Entry::Find {
+            query: UrlEntry::seed(String::new()),
+            status: None,
+        }
+    }
+
+    /// Is any entry open? Its keys are ours then, and the Ime must not reach the page.
+    fn is_open(&self) -> bool {
+        !matches!(self, Entry::None)
+    }
+
+    /// Edit whichever entry is open; the address bar's completion is recomputed from the store after
+    /// every edit (T4), and a find status line is stale once its query changes.
+    fn edit(&mut self, store: &Store, edit: impl FnOnce(&mut UrlEntry)) {
+        match self {
+            Entry::Address(entry) => {
+                edit(entry);
+                entry.refresh(store);
+            }
+            Entry::Find { query, status } => {
+                edit(query);
+                *status = None;
+            }
+            Entry::None => {}
+        }
+    }
+
+    /// Close the find bar and keep an open address bar as it was: a navigation or a new tab keeps the
+    /// address the user is typing.
+    fn drop_find(&mut self) {
+        if matches!(self, Entry::Find { .. }) {
+            *self = Entry::None;
+        }
+    }
+}
+
 /// Wraps `BlitzApplication` to count frames and stop the loop once `--frames N` is reached.
 ///
 /// "N frames" means N redraws: blitz-shell 0.3.0-beta.7 emits no post-frame callback, so the
@@ -447,12 +509,9 @@ struct Shell {
     target: Option<u32>,
     proxy: BlitzShellProxy,
     tabs: Tabs<Box<dyn Document>>,
-    /// The address being typed (Ctrl+L), shown in the window title; `None` when not editing.
-    editing: Option<UrlEntry>,
-    /// The find query being typed (Ctrl+F). Enter keeps this mode so Enter cycles matches.
-    finding: Option<UrlEntry>,
-    /// `find: text (n/m)` after a successful search, shown instead of the find prompt.
-    find_status: Option<String>,
+    /// The typed entry that is open, at most one (N5): the address bar (Ctrl+L) or the find prompt
+    /// (Ctrl+F). `Entry::None` when the keys belong to the page.
+    entry: Entry,
     mods: ModifiersState,
     links: LinkNav,
     /// Bookmarks and visit logs under $XDG_DATA_HOME/meowrust.
@@ -550,9 +609,7 @@ impl Shell {
             target,
             proxy,
             tabs,
-            editing: None,
-            finding: None,
-            find_status: None,
+            entry: Entry::None,
             mods: ModifiersState::empty(),
             links,
             store: Store::new(),
@@ -695,7 +752,7 @@ impl Shell {
         // GET can reopen is written (never a form POST's result, never a local file), and the saved
         // tabs still queued for the restore are written too (batch-6 T3).
         self.session.save(&self.session_urls());
-        if self.finding.is_some() {
+        if matches!(self.entry, Entry::Find { .. }) {
             self.set_title(window_id, &self.find_title());
         } else {
             self.set_title(window_id, &self.tabs.title());
@@ -945,8 +1002,7 @@ impl Shell {
         let doc = self.make_doc(&start);
         let i = self.tabs.open(nav, Box::new(doc), "New tab".into());
         self.switch_tab(window_id, i);
-        self.finding = None;
-        self.find_status = None;
+        self.entry.drop_find();
         match url {
             Some(url) => {
                 let next = self.tabs.tab_mut().nav.enter_next(&url);
@@ -955,7 +1011,7 @@ impl Shell {
             None => {
                 let entry = UrlEntry::seed(String::new());
                 self.set_title(window_id, &entry.title());
-                self.editing = Some(entry);
+                self.entry = Entry::Address(entry);
             }
         }
     }
@@ -972,32 +1028,33 @@ impl Shell {
 
     /// Ctrl+F prompt, or the search status while find mode stays open after Enter.
     fn find_title(&self) -> String {
-        if let Some(status) = &self.find_status {
-            return status.clone();
-        }
-        let Some(entry) = &self.finding else {
+        let Entry::Find { query, status } = &self.entry else {
             return String::new();
         };
+        if let Some(status) = status {
+            return status.clone();
+        }
         let hint = "(Enter finds, Esc leaves)";
-        if entry.selected {
-            format!("Find: [{}]  {hint}", entry.text)
+        if query.selected {
+            format!("Find: [{}]  {hint}", query.text)
         } else {
-            format!("Find: {}_  {hint}", entry.text)
+            format!("Find: {}_  {hint}", query.text)
         }
     }
 
     /// Enter in find mode: the first match at or below the viewport top, wrapping to the first.
     fn run_find(&mut self, window_id: WindowId) {
-        let needle = self
-            .finding
-            .as_ref()
-            .map(|e| e.text.clone())
-            .unwrap_or_default();
+        let Entry::Find { query, .. } = &self.entry else {
+            return;
+        };
+        let needle = query.text.clone();
         if needle.is_empty() {
-            self.find_status = None;
+            if let Entry::Find { status, .. } = &mut self.entry {
+                *status = None;
+            }
             return;
         }
-        let status = {
+        let line = {
             let Some(view) = self.inner.windows.get_mut(&window_id) else {
                 return;
             };
@@ -1017,7 +1074,9 @@ impl Shell {
                 step.total_label
             )
         };
-        self.find_status = Some(status);
+        if let Entry::Find { status, .. } = &mut self.entry {
+            *status = Some(line);
+        }
     }
 
     /// The link a press opens in a background tab: any link under the pointer for Ctrl or middle
@@ -1083,45 +1142,30 @@ impl Shell {
     /// The clipboard's text into whichever entry is open (the address bar or find); none, if Esc closed
     /// it while the clipboard was read.
     fn paste_into_entry(&mut self, window_id: WindowId, clip: &str) {
-        if let Some(entry) = self.finding.as_mut() {
-            entry.paste(clip);
-            self.find_status = None;
-            let title = self.find_title();
-            self.set_title(window_id, &title);
-        } else if self.editing.is_some() {
-            self.edit_address(|entry| entry.paste(clip));
-            if let Some(entry) = &self.editing {
-                self.set_title(window_id, &entry.title());
-            }
+        if !self.entry.is_open() {
+            return;
         }
-    }
-
-    /// An edit to the address bar: the completion is recomputed from the store afterwards (T4), so the
-    /// title always shows the match Enter would load.
-    fn edit_address(&mut self, edit: impl FnOnce(&mut UrlEntry)) {
-        if let Some(entry) = self.editing.as_mut() {
-            edit(entry);
-            entry.refresh(&self.store);
-        }
+        self.entry.edit(&self.store, |entry| entry.paste(clip));
+        let title = match &self.entry {
+            Entry::Address(entry) => entry.title(),
+            _ => self.find_title(),
+        };
+        self.set_title(window_id, &title);
     }
 
     /// Returns true when the key was ours and must not reach the page.
     fn key(&mut self, window_id: WindowId, key: PhysicalKey, text: Option<&str>) -> bool {
         let PhysicalKey::Code(code) = key else {
-            return self.editing.is_some() || self.finding.is_some();
+            return self.entry.is_open();
         };
         // D94: Esc on a slow load abandons it and keeps the page on screen. While the address bar or
         // find is open, Esc still cancels that entry, so this comes after those checks.
-        if code == KeyCode::Escape
-            && self.editing.is_none()
-            && self.finding.is_none()
-            && self.pending.is_some()
-        {
+        if code == KeyCode::Escape && !self.entry.is_open() && self.pending.is_some() {
             self.stop_load(window_id);
             return true;
         }
         let action = key_action(
-            self.editing.is_some() || self.finding.is_some(),
+            self.entry.is_open(),
             self.mods.control_key(),
             self.mods.alt_key(),
             self.mods.shift_key(),
@@ -1256,22 +1300,11 @@ impl Shell {
             Action::Pass => return self.activation_or_scroll(window_id, code),
             Action::Swallow => None,
             Action::Focus => {
-                self.finding = None;
-                self.find_status = None;
-                self.editing = Some(UrlEntry::seed(
-                    self.tabs
-                        .tab()
-                        .nav
-                        .current()
-                        .map(|u| u.to_string())
-                        .unwrap_or_default(),
-                ));
+                self.entry = Entry::address(self.tabs.tab().nav.current().map(|u| u.to_string()));
                 None
             }
             Action::Find => {
-                self.editing = None;
-                self.find_status = None;
-                self.finding = Some(UrlEntry::seed(String::new()));
+                self.entry = Entry::find();
                 self.set_title(window_id, &self.find_title());
                 return true;
             }
@@ -1302,32 +1335,22 @@ impl Shell {
             }
             Action::ShowHelp => Some(Next::Page(help_page_for_window())),
             Action::Type(t) => {
-                if self.finding.is_some() {
-                    self.find_status = None;
-                    if let Some(e) = self.finding.as_mut() {
-                        e.type_str(&t);
-                    }
-                } else {
-                    self.edit_address(|e| e.type_str(&t));
-                }
+                self.entry.edit(&self.store, |entry| entry.type_str(&t));
                 None
             }
             Action::Backspace => {
-                if self.finding.is_some() {
-                    self.find_status = None;
-                    if let Some(e) = self.finding.as_mut() {
-                        e.backspace();
-                    }
-                } else {
-                    self.edit_address(UrlEntry::backspace);
-                }
+                self.entry.edit(&self.store, UrlEntry::backspace);
                 None
             }
             Action::SelectAll => {
-                if let Some(e) = self.finding.as_mut() {
-                    e.select_all();
-                } else {
-                    self.edit_address(UrlEntry::select_all);
+                // Selecting all changes no text, so a find status line stays valid.
+                match &mut self.entry {
+                    Entry::Address(entry) => {
+                        entry.select_all();
+                        entry.refresh(&self.store);
+                    }
+                    Entry::Find { query, .. } => query.select_all(),
+                    Entry::None => {}
                 }
                 None
             }
@@ -1336,19 +1359,20 @@ impl Shell {
                 None
             }
             Action::Cancel => {
-                self.editing = None;
-                self.finding = None;
-                self.find_status = None;
+                self.entry = Entry::None;
                 None
             }
-            Action::Submit if self.finding.is_some() => {
+            Action::Submit if matches!(self.entry, Entry::Find { .. }) => {
                 self.run_find(window_id);
                 None
             }
             Action::Submit => {
                 // Both sides: the entry's completion (T4) travels on the async navigation this branch
                 // added, and the address the user typed is marked so its record may complete later.
-                let input = self.editing.take().map(|e| e.accept()).unwrap_or_default();
+                let input = match std::mem::replace(&mut self.entry, Entry::None) {
+                    Entry::Address(entry) => entry.accept(),
+                    _ => String::new(),
+                };
                 // T4: this is the user's own address, so its record may complete for Enter later.
                 self.typed = true;
                 // D108: `about:help` is the help page, not a URL to fetch.
@@ -1361,7 +1385,7 @@ impl Shell {
             }
             Action::AcceptHint => {
                 // T4: ↓ accepts the completion on screen; the title says so from now on.
-                if let Some(entry) = self.editing.as_mut() {
+                if let Entry::Address(entry) = &mut self.entry {
                     entry.accept_hint();
                     let title = entry.title();
                     self.set_title(window_id, &title);
@@ -1386,13 +1410,12 @@ impl Shell {
             }
         };
         if let Some(next) = next {
-            self.finding = None;
-            self.find_status = None;
+            self.entry.drop_find();
             self.apply_next(window_id, next);
-        } else if self.finding.is_some() {
+        } else if matches!(self.entry, Entry::Find { .. }) {
             self.set_title(window_id, &self.find_title());
-        } else if let Some(e) = &self.editing {
-            self.set_title(window_id, &e.title());
+        } else if let Entry::Address(entry) = &self.entry {
+            self.set_title(window_id, &entry.title());
         } else {
             self.refresh_title(window_id);
         }
@@ -1639,7 +1662,7 @@ impl ApplicationHandler for Shell {
                     ours
                 } else {
                     let held = matches!(key.physical_key, PhysicalKey::Code(c) if self.held_ours.remove(&c));
-                    held || self.editing.is_some() || self.finding.is_some()
+                    held || self.entry.is_open()
                 };
                 if ours {
                     return;
@@ -1699,7 +1722,7 @@ impl ApplicationHandler for Shell {
                 }
                 return;
             }
-            WindowEvent::Ime(_) if self.editing.is_some() || self.finding.is_some() => return,
+            WindowEvent::Ime(_) if self.entry.is_open() => return,
             _ => {}
         }
         self.inner.window_event(event_loop, window_id, event);
@@ -1851,7 +1874,27 @@ fn request_clipboard(event_loop: &dyn ActiveEventLoop) -> Option<AsyncRequestSer
 
 #[cfg(test)]
 mod tests {
-    use super::{Shell, check_adapter, frames_shortfall, page_may_navigate, parse_args};
+    use super::{Entry, Shell, check_adapter, frames_shortfall, page_may_navigate, parse_args};
+
+    #[test]
+    fn ctrl_f_then_ctrl_l_leaves_only_the_address_bar_open_and_typing_goes_there() {
+        // N5: the two entries are one mode, so opening the address bar closes the find prompt
+        // instead of leaving both open for the next `Type` to pick between.
+        let mut entry = Entry::find();
+        assert!(entry.is_open());
+        entry = Entry::address(Some("https://a.test/".to_owned()));
+        let address = match &mut entry {
+            Entry::Address(address) => address,
+            other => panic!("only the address bar is open: {other:?}"),
+        };
+        address.type_str("https://b.test/typed");
+        assert_eq!(address.text, "https://b.test/typed");
+        // Ctrl+F closes the address bar back: the query is the only entry left, and with no entry
+        // the keys belong to the page.
+        entry = Entry::find();
+        assert!(matches!(entry, Entry::Find { .. }));
+        assert!(!Entry::None.is_open());
+    }
 
     #[test]
     fn a_full_tab_strip_refuses_a_background_tab() {
