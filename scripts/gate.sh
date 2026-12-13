@@ -79,20 +79,20 @@ if ! cargo fmt "${FMT_ARGS[@]}" >"$TMP/fmt.log" 2>&1; then
 fi
 echo "FMT ok"
 
-if ! cargo clippy "${CARGO_ARGS[@]}" --all-targets -- -D warnings >"$TMP/clippy.log" 2>&1; then
-  step_fail CLIPPY "cargo clippy ${CARGO_ARGS[*]} --all-targets -- -D warnings" "$TMP/clippy.log"
+if ! cargo clippy --locked "${CARGO_ARGS[@]}" --all-targets -- -D warnings >"$TMP/clippy.log" 2>&1; then
+  step_fail CLIPPY "cargo clippy --locked ${CARGO_ARGS[*]} --all-targets -- -D warnings" "$TMP/clippy.log"
 fi
 echo "CLIPPY ok"
 
-if ! cargo test "${CARGO_ARGS[@]}" >"$TMP/test.log" 2>&1; then
-  step_fail TEST "cargo test ${CARGO_ARGS[*]}" "$TMP/test.log"
+if ! cargo test --locked "${CARGO_ARGS[@]}" >"$TMP/test.log" 2>&1; then
+  step_fail TEST "cargo test --locked ${CARGO_ARGS[*]}" "$TMP/test.log"
 fi
 
 # The vendored fontique (D25) is outside the workspace, so --workspace skips its tests: run its
 # fallback-cache regression test. Only in the full gate; `-p <crate>` runs stay scoped.
 if [[ ${#CARGO_ARGS[@]} -eq 1 && ${CARGO_ARGS[0]} == --workspace && -d "$ROOT/vendor/fontique" ]]; then
-  if ! cargo test -p fontique --lib >"$TMP/fontique.log" 2>&1; then
-    step_fail TEST "cargo test -p fontique --lib" "$TMP/fontique.log"
+  if ! cargo test --locked -p fontique --lib >"$TMP/fontique.log" 2>&1; then
+    step_fail TEST "cargo test --locked -p fontique --lib" "$TMP/fontique.log"
   fi
 fi
 
@@ -139,9 +139,12 @@ fi
 
 # M7/D28: the harness also runs as a cargo test (so its result folds into `tests=`). Cargo captures a
 # passing test's stdout, so run the binary as its own step to surface the count (or the SKIP line).
-if [[ ${#CARGO_ARGS[@]} -eq 1 && ${CARGO_ARGS[0]} == --workspace && -d "$ROOT/crates/meow-conformance" ]]; then
-  if ! cargo run -q -p meow-conformance >"$TMP/conformance.log" 2>&1; then
-    step_fail CONFORMANCE "cargo run -q -p meow-conformance" "$TMP/conformance.log"
+# The `-p meow-conformance` gate must run it too: the crate-only path has no workspace step and would
+# otherwise pass without ever running the harness.
+if { [[ ${#CARGO_ARGS[@]} -eq 1 && ${CARGO_ARGS[0]} == --workspace ]] || [ "$CRATE" = meow-conformance ]; } \
+   && [ -d "$ROOT/crates/meow-conformance" ]; then
+  if ! cargo run -q --locked -p meow-conformance >"$TMP/conformance.log" 2>&1; then
+    step_fail CONFORMANCE "cargo run -q --locked -p meow-conformance" "$TMP/conformance.log"
   fi
   # P2-6: a suite that found no data passed nothing, so a skip fails the gate unless the caller says it knows.
   if grep -q '^SKIP CONFORMANCE' "$TMP/conformance.log"; then

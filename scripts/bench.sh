@@ -33,7 +33,7 @@ TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/target}
 # No example, no load measurement.
 LOAD_BIN=""
 if [ -f "$ROOT/crates/meow-net/examples/load_bench.rs" ]; then
-  cargo build -q --release -p meow-net --example load_bench
+  cargo build -q --locked --release -p meow-net --example load_bench
   LOAD_BIN=$TARGET_DIR/release/examples/load_bench
   if [ ! -x "$LOAD_BIN" ]; then
     echo "bench: no executable at $LOAD_BIN after cargo build" >&2
@@ -49,7 +49,7 @@ fi
 # (`text` = `pconstruct`, Parley inline-text construction).
 PROBE_BIN=""
 if [ -f "$ROOT/crates/meow-shell/examples/phase_times.rs" ]; then
-  cargo build -q --release -p meow-shell --example phase_times --features phase-times
+  cargo build -q --locked --release -p meow-shell --example phase_times --features phase-times
   PROBE_BIN=$TARGET_DIR/release/examples/phase_times
   if [ ! -x "$PROBE_BIN" ]; then
     echo "bench: no executable at $PROBE_BIN after cargo build" >&2
@@ -65,7 +65,7 @@ fi
 # it is not the browser's parser path (R31).
 DUMP_BIN=""
 if [ -d "$ROOT/crates/meow-cli" ]; then
-  cargo build -q --release -p meow-cli
+  cargo build -q --locked --release -p meow-cli
   DUMP_BIN=$TARGET_DIR/release/meow
   if [ ! -x "$DUMP_BIN" ]; then
     echo "bench: no executable at $DUMP_BIN after cargo build" >&2
