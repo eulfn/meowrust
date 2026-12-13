@@ -1858,3 +1858,18 @@ Verify: `crates/meow-shell/tests/top_level.rs` (an attachment is an `Err`, a 4xx
 titled `HTTP 404`), the unchanged `session.rs` and `http_error_body.rs` cases, and the gate. Rebased on
 940871c, where the Refresh work added `Page`/`LoadedHttp.refresh`: the merged rule keeps that field.
 Date: 2026-12-14.
+
+## D200: every CSP meta is intersected, not just the first
+
+Why: b7bcf47 read only the first `<meta http-equiv="Content-Security-Policy">`. CSP3 enforces every
+meta policy on the document; a page with a permissive first tag and a strict second one kept the loose
+policy here, so a security header it declared in markup was ignored.
+
+How: `page_script_policy` walks all matching metas, parses every usable `content`, and intersects them
+with each other (and then with the response header). A missing content or an unusable policy adds no
+restriction, as before; a document with no usable meta still leaves the header alone.
+
+Verify: `crates/meow-shell/tests/csp.rs::every_meta_policy_is_intersected` was RED first (`inline;`
+where the second meta's `script-src 'none'` should have refused it) and GREEN after; the existing
+meta-only, header-intersection and unusable-meta tests stay green. Date: 2026-12-14. Review:
+20261213T160706Z staging 6e67430 (after-promotion item).
