@@ -401,6 +401,11 @@ struct Route<'a> {
     /// The page that started the navigation, if one did. A hop cross-site to it withholds that hop's
     /// `SameSite=Strict` cookies (S-samesite); `None` for a typed URL, a bookmark or a history move.
     initiator: Option<&'a str>,
+    /// A form POST the document made: a top-level navigation, not a sub-resource. A cross-site hop runs
+    /// on a fresh agent, and what its response sets is copied into the shared jar (RFC 6265bis 4.1.2.7:
+    /// cookies "can be set along with any top-level navigation, cross-site or otherwise"); a
+    /// sub-resource's or a `fetch()`'s third-party response still sets nothing this browser will send.
+    navigation: bool,
 }
 
 impl<'a> Route<'a> {
@@ -416,6 +421,7 @@ impl<'a> Route<'a> {
             jar: Jar::TopLevel,
             same_origin: false,
             initiator,
+            navigation: false,
         }
     }
 
@@ -425,6 +431,18 @@ impl<'a> Route<'a> {
             jar: Jar::ForDocument(doc),
             same_origin: false,
             initiator: None,
+            navigation: false,
+        }
+    }
+
+    /// A form POST the document at `doc` made: as [`for_document`](Self::for_document), but a top-level
+    /// navigation — a cross-site hop's `Set-Cookie` is kept in the shared jar (D173).
+    fn for_form_post(doc: &'a str) -> Route<'a> {
+        Route {
+            jar: Jar::ForDocument(doc),
+            same_origin: false,
+            initiator: None,
+            navigation: true,
         }
     }
 
@@ -434,6 +452,7 @@ impl<'a> Route<'a> {
             jar: Jar::ForDocument(doc),
             same_origin: true,
             initiator: None,
+            navigation: false,
         }
     }
 
@@ -443,6 +462,7 @@ impl<'a> Route<'a> {
             jar: Jar::Isolated,
             same_origin: false,
             initiator: None,
+            navigation: false,
         }
     }
 }
@@ -970,7 +990,8 @@ pub fn post_for_with_limit(
         shape = shape.headers(&origin_header);
     }
     // D73: the jar is picked per hop against `doc_url`, so a POST — or a redirect of one — to another
-    // site carries no cookie, and a 307/308 that keeps the method keeps that rule.
+    // site carries no cookie, and a 307/308 that keeps the method keeps that rule. A form POST is a
+    // navigation, though, so what a cross-site hop's response sets is kept (D173).
     send(
         agent(),
         url,
@@ -978,7 +999,7 @@ pub fn post_for_with_limit(
         shape,
         None,
         Accept::Document.value(),
-        Route::for_document(doc_url),
+        Route::for_form_post(doc_url),
     )
     .and_then(|raw| raw.success(url))
 }
@@ -1646,6 +1667,26 @@ fn restore_withheld_cookies(
     }
 }
 
+/// Copies what a throwaway hop agent filed into the shared jar: a top-level navigation's response may
+/// set cookies for its own site (RFC 6265bis 4.1.2.7), and the hop's jar dies with the hop (D173). The
+/// shared jar's own rules — public suffix, prefix, cap — run on it after this.
+fn file_hop_cookies(hop: &ureq::Agent, url: &str) {
+    let Ok(uri) = url.parse::<ureq::http::Uri>() else {
+        return;
+    };
+    let filed: Vec<String> = hop
+        .cookie_jar_lock()
+        .iter()
+        .map(|cookie| cookie.to_string())
+        .collect();
+    let mut shared = agent().cookie_jar_lock();
+    for raw in filed {
+        if let Ok(cookie) = ureq::Cookie::parse(raw, &uri) {
+            let _ = shared.insert(cookie, &uri);
+        }
+    }
+}
+
 /// The `(name, domain, path)` keys this response's `Set-Cookie` headers file, read the way [`cap_key`]
 /// keys the header that [`restore_withheld_cookies`] must not put back over.
 fn set_cookie_keys(headers: &ureq::http::HeaderMap, url: &str) -> Vec<(String, String, String)> {
@@ -2081,10 +2122,23 @@ fn send_once(
             // the connector's business, so it still applies (D170).
             Jar::Isolated => (build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT), None),
         };
+        // A form POST is a top-level navigation, so a cross-site hop's response may still set cookies
+        // for its site (RFC 6265bis 4.1.2.7) even though the hop itself carried none (D60). The hop's
+        // fresh jar dies with it, so what it filed is copied into the shared jar, and the rules below
+        // run there under the shared order (D173). A sub-resource's or a `fetch()`'s third-party
+        // response keeps D30's rule: `navigation` is only set by the form POST's route.
+        let navigation_hop = route.navigation && order.is_none();
+        // The module's shared agent — the `agent` in scope here is this request's own.
+        let filing = if navigation_hop { crate::agent() } else { &hop };
+        let order = if navigation_hop {
+            Some(&SHARED_COOKIE_ORDER)
+        } else {
+            order
+        };
         // Snapshot before `call()` overwrites any cookie: a refused prefix, a non-https overwrite of a
         // Secure one, or a `Domain=` cookie replacing a host-only one must leave the old value alone,
         // and by this point the jar still holds it.
-        let saved = hop_cookie_snapshot(&hop, &current);
+        let saved = hop_cookie_snapshot(filing, &current);
         // S-samesite: a navigation another site started does not carry this site's `SameSite=Strict`
         // cookies (RFC 6265bis 5.2), the one cookie rule the jar does not apply itself. They leave the
         // jar for this hop only, and go back once the response has been filed below.
@@ -2102,22 +2156,27 @@ fn send_once(
             transport_error(&current, err)
         })?;
         restore_withheld_cookies(&hop, &withheld, &set_cookie_keys(resp.headers(), &current));
+        // A navigation's hop ran on a fresh agent whose jar dies with it; what its response filed is
+        // copied into the shared jar before the rules below run there (D173).
+        if navigation_hop {
+            file_hop_cookies(&hop, &current);
+        }
         // ureq stored this hop's Set-Cookie in its jar inside `call()`; drop a public-suffix one now,
         // before this hop's redirect — or the next request — can send it (S3/B1), and keep the jar
         // inside its caps (S4). The two agents whose jars outlive a request remember their own
         // acceptance order, which this hop's choice above already picked.
-        drop_public_suffix_cookies(&hop, resp.headers(), &current);
+        drop_public_suffix_cookies(filing, resp.headers(), &current);
         // The prefix rules run before the cap: a `__Host-`/`__Secure-` cookie that its prefix does not
         // allow is gone before any later hop or request can send it, and the cap never counts it.
-        drop_prefixed_cookies(&hop, resp.headers(), &current);
+        drop_prefixed_cookies(filing, resp.headers(), &current);
         // ureq's own store dropped the `Secure` and `SameSite` attributes on the way into the jar; file
         // those values again through the jar's `Cookie::parse`, before the restore, the cap and the next
         // hop's cross-site check look at them.
-        keep_cookie_attributes(&hop, resp.headers(), &current);
+        keep_cookie_attributes(filing, resp.headers(), &current);
         // Put back whatever those drops, or an overwrite the rules forbid, removed from the jar, so a
         // refused or non-secure header cannot log the user out or replace another host's cookie.
-        restore_clobbered_cookies(&hop, resp.headers(), &current, &saved);
-        cap_cookies(&hop, resp.headers(), &current, order);
+        restore_clobbered_cookies(filing, resp.headers(), &current, &saved);
+        cap_cookies(filing, resp.headers(), &current, order);
         let Some(location) = redirect_target(&resp) else {
             break resp;
         };

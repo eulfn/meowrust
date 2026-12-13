@@ -402,3 +402,40 @@ fn a_same_site_initiator_and_no_initiator_send_both_cookies() {
         );
     }
 }
+
+/// A cross-site form POST is a top-level navigation, not a sub-resource: the POST itself carries no
+/// cookie (D60), but the cookie its response sets is kept — RFC 6265bis 4.1.2.7 says cookies "can be
+/// set along with any top-level navigation, cross-site or otherwise". An OIDC `response_mode=form_post`
+/// or a SAML POST binding lands exactly like this: the identity provider's page posts back to the app,
+/// the app answers with the session cookie, and the app's next page must have it.
+#[test]
+fn a_cross_site_form_post_keeps_the_cookie_its_response_sets() {
+    // The identity provider's page is on one site and the app on another.
+    let (idp, _) = serve_on("127.0.0.12", |_| ok(""));
+    let (app, seen) = serve_on("127.0.0.13", |path| match path {
+        "/sso" => format!(
+            "HTTP/1.1 303 See Other\r\n{}Location: /app\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            set_cookie("sid_sso", "1", "")
+        ),
+        _ => ok(""),
+    });
+
+    meow_net::post_for(
+        &format!("{idp}/form"),
+        &format!("{app}/sso"),
+        "application/x-www-form-urlencoded",
+        b"SAMLResponse=x",
+    )
+    .expect("the cross-site POST");
+    assert!(
+        !sent(&seen, "/sso", "sid_sso=1"),
+        "the cross-site POST carried the cookie it was answering with"
+    );
+
+    meow_net::load_document(&format!("{app}/app")).expect("the app's next page");
+    assert!(
+        sent(&seen, "/app", "sid_sso=1"),
+        "the app's next page had no session cookie: {:?}",
+        cookies_sent(&seen, "/app")
+    );
+}

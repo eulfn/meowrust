@@ -1338,4 +1338,40 @@ two things: the jar ends at `MAX_COOKIES` and the order is walked at most twice.
 `crates/meow-net/tests/cookies.rs` and the crate's unit tests are unchanged and green.
 
 Number: D171 is the newest entry on staging; nothing else in this tree claims D172.
+## D177: a cross-site form POST keeps the cookie its response sets
+
+Why: `post_for` ran on `Route::for_document`, so a hop off the document's site was served by a fresh
+agent whose jar died with the hop — the POST carried no cookie (D60, correct) and the response's
+`Set-Cookie` was thrown away too (not correct). RFC 6265bis 4.1.2.7 says cookies "can be set along
+with any top-level navigation, cross-site or otherwise" (storage model 5.7 step 18). Every OIDC
+`response_mode=form_post` and SAML POST-binding login lands exactly here: the identity provider's page
+posts the assertion back to the app, the app answers with the session cookie, and the app's next page
+arrived without a session.
+
+How: `Route` gained a `navigation` flag, set only by the new `Route::for_form_post`, which only
+`post_for_with_limit` uses — a sub-resource's or a `fetch()`'s route never sets it, so D30's rule for
+third-party responses is unchanged. In the hop loop, a navigation's cross-site hop (a fresh agent and
+so no order) now: snapshots the shared jar for the hop URL, files what the hop's jar took from this
+response into the shared jar with `insert` at the hop URL, and runs the rest of the pipeline there
+instead of on the throwaway jar — public-suffix drop, prefix drop, attribute re-filing,
+`restore_clobbered_cookies` against that snapshot (so the response cannot illegally overwrite a shared
+cookie), and the cap under `SHARED_COOKIE_ORDER`. The POST itself still carries nothing, and a
+same-site hop is unchanged (it already used the shared jar).
+
+Ceiling: the hop's *request* still sends no cookies, so a flow that needs one on the cross-site POST
+itself — an OIDC `state` or correlation cookie filed `SameSite=None` — stays broken, which
+`docs/KNOWN_ISSUES.md` now records; a browser would send those. The redirect that answers the POST is
+the same navigation, so the page reached by that 303 is still served by a fresh agent and sees no
+cookie — it is the next top-level navigation that has it. A hop to a host whose certificate the user
+accepted files into the shared jar while later top-level loads of that host use the accepted agent's
+own jar, so that corner does not carry the cookie.
+
+Verify: `crates/meow-net/tests/cookies.rs`,
+`a_cross_site_form_post_keeps_the_cookie_its_response_sets` — a page on one site posts to another, the
+target answers `303 See Other` with `Set-Cookie: sid_sso=1`, and the app's next top-level GET must
+carry it, while the POST itself must not. It failed first with "the app's next page had no session
+cookie: []" and passes now; the other twelve tests in that file, including the third-party sub-resource
+one, are unchanged and green, as is the rest of the crate's suite.
+
+Number: D172 is the newest entry on staging; nothing else in this tree claims D173.
 Date: 2026-12-13.
