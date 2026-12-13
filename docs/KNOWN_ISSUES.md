@@ -282,9 +282,6 @@
   is only exercised in a real window; the window-free tests cannot read it back. | minor | D108 | open, needs a
   clipboard-aware shell provider in the tests
 - The S3 cookie fix rejects a `Set-Cookie` whose `Domain` is a public suffix when `send` sees the final response (F012). One gap remains: `Set-Cookie` on a redirect hop is stored by ureq before the final response, so a hop naming a public suffix is not removed here. | minor | batch3 S3 review | open, needs a decision on manual redirects and on checking every hop
-- Space and Enter on a checkbox or radio that Tab focused do not toggle it: `interact::activate` (D61) follows links and
-  clicks buttons only, and the checkbox click path Blitz has is reached by the pointer. | minor | D61 | open, needs a
-  decision on what Space does to each control kind
 - Content-Security-Policy (`script-src`, falling back to `default-src`) is enforced for `<script>` elements
   only, and fails open in ways chosen for compatibility: a list naming only hashes or other tokens this build
   cannot judge restricts nothing, a host source ignores its port and path,

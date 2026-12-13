@@ -886,8 +886,8 @@ pub fn plan_activation(doc: &BaseDocument, space: bool) -> Planned {
             None => Planned::Nothing,
         };
     }
-    // Space toggles a checkbox and selects a radio; Enter does neither, as in other browsers.
-    if !is_button(doc, id) && !(space && is_toggle(doc, id)) {
+    // Space toggles a checkbox or radio; Enter toggles a checkbox too. A radio answers Space only.
+    if !is_button(doc, id) && !toggles(doc, id, space) {
         return Planned::Nothing;
     }
     match click() {
@@ -904,9 +904,14 @@ fn is_button(doc: &BaseDocument, id: NodeId) -> bool {
             .is_some_and(|kind| matches!(kind.as_str(), "submit" | "button" | "reset" | "image"))
 }
 
-/// A checkbox or radio: Space clicks it, through the path a pointer click takes.
-fn is_toggle(doc: &BaseDocument, id: NodeId) -> bool {
-    input_type(doc, id).is_some_and(|kind| matches!(kind.as_str(), "checkbox" | "radio"))
+/// Whether Space or Enter on `id` toggles it: Space on a checkbox or radio, Enter on a checkbox. A
+/// radio answers Space only, as in other browsers.
+pub(crate) fn toggles(doc: &BaseDocument, id: NodeId, space: bool) -> bool {
+    match input_type(doc, id).as_deref() {
+        Some("checkbox") => true,
+        Some("radio") => space,
+        _ => false,
+    }
 }
 
 /// The lowercased `type` of an `<input>`; `None` for any other element or an input without one.

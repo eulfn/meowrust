@@ -1,5 +1,5 @@
 //! Space toggles a checkbox and selects a radio that Tab focused, through the pointer's own click path so
-//! the page's listeners run; Enter does neither, and a text field keeps its Space. Window-free.
+//! the page's listeners run; Enter toggles a checkbox too, and a text field keeps its Space. Window-free.
 
 use std::sync::Arc;
 
@@ -53,12 +53,14 @@ fn space_flips_a_tab_focused_checkbox_and_its_click_listener_runs() {
     assert!(!checked(&doc, "c"), "a second Space did not uncheck it");
 }
 
+/// Enter on a focused checkbox toggles it too: Space and Enter share the activation a button has, and
+/// the click it takes is the pointer's.
 #[test]
-fn enter_on_a_checkbox_does_nothing() {
+fn enter_toggles_a_focused_checkbox() {
     let mut doc = page();
     tab_to(&mut doc, "c");
-    assert_eq!(doc.activate(false), Activation::None);
-    assert!(!checked(&doc, "c"));
+    assert_eq!(doc.activate(false), Activation::Clicked);
+    assert!(checked(&doc, "c"), "Enter did not check the box");
 }
 
 #[test]
