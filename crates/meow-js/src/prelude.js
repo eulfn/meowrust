@@ -669,6 +669,20 @@
       else expando(this, prop, v);
     },
   });
+  // An `<img>`'s `width`/`height` IDL members: the content attribute as a non-negative integer, 0
+  // when it is absent or not a number. No intrinsic size is known here (images do not load in this
+  // build), so the attribute is the whole value; a write on another tag stays an own property.
+  const sizeReflect = (prop, attr) => ({
+    get() {
+      if (n.tag(this._id) !== "img") return undefined;
+      return Math.max(0, Number.parseInt(n.getAttr(this._id, attr) ?? "", 10) || 0);
+    },
+    set(v) {
+      if (n.tag(this._id) !== "img") { expando(this, prop, v); return; }
+      const px = typeof v === "number" ? v : Number(v);
+      n.setAttr(this._id, attr, String(Math.max(0, Number.isFinite(px) ? Math.trunc(px) : 0)));
+    },
+  });
   class HTMLElement extends Element {
     // Form state: a change by script fires no input or change event, as in a browser.
     get checked() { return n.tag(this._id) === "input" ? !!n.getChecked(this._id) : undefined; }
@@ -836,6 +850,8 @@
     enctype: textReflect("enctype", ["form"], "enctype", "application/x-www-form-urlencoded"),
     target: textReflect("target", ["form"], "target", ""),
     noValidate: boolReflect("noValidate", ["form"], "novalidate"),
+    width: sizeReflect("width", "width"),
+    height: sizeReflect("height", "height"),
   });
   class HTMLLinkElement extends HTMLElement {}
   class HTMLScriptElement extends HTMLElement {
@@ -936,6 +952,9 @@
     // area with an `href`, an `a` with a `name` (the pre-HTML5 anchor), and every `img`.
     get links() { return document.querySelectorAll("a[href],area[href]"); },
     get anchors() { return document.querySelectorAll("a[name]"); },
+    // The document's `img` elements in tree order: an array-backed snapshot built on each read (a
+    // later append shows on the next read, not this one). `naturalWidth`, `complete`, `decode()` and
+    // the loading events are out of scope here — this build does not load images for a page.
     get images() { return document.querySelectorAll("img"); },
     // A single-window shell is the focused window; a headless run has nothing else to focus.
     hasFocus() { return true; },
@@ -950,6 +969,15 @@
   const fmt = (a) => a.map((x) => { try { return String(x); } catch (_) { return "?"; } }).join(" ");
   g.document = document;
   g.window = g;
+  // The preloader constructor older pages open with (`var i = new Image(); i.src = "/next.png"`):
+  // an `<img>` made through the document's own `createElement`, detached until the page inserts it.
+  // The optional arguments are the `width`/`height` attributes; loading stays out of scope.
+  g.Image = function Image(w, h) {
+    const img = document.createElement("img");
+    if (w !== undefined) img.width = w;
+    if (h !== undefined) img.height = h;
+    return img;
+  };
   // The legacy `OnErrorEventHandler` (HTML): set, called with five arguments; returning true handles
   // the throw. `null` is what a browser reads before a page sets one.
   g.onerror = null;
