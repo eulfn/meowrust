@@ -69,3 +69,28 @@ fn self_is_the_global_and_navigator_has_a_browsers_shape() {
     assert_eq!(fields[10], "true");
     assert_eq!(fields[11], "null", "doNotTrack is unset");
 }
+
+/// man7.org's and w3.org's statcounter handler calls `window.focus()` before it listens for `blur`;
+/// on this single-window shell the call does nothing, but it must exist and return undefined, or the
+/// load handler dies with "not a function" and the rest of the script with it.
+#[test]
+fn window_focus_and_blur_exist_and_do_nothing() {
+    let (doc, errs) = run(r#"<i id=out></i>
+        <script>
+          var log = [];
+          addEventListener('load', function () {
+            window.focus();
+            log.push('focused');
+          });
+          dispatchEvent(new Event('load'));
+          log.push(typeof window.blur);
+          log.push(String(window.focus()));
+          document.getElementById('out').textContent = log.join(',');
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "focused,function,undefined",
+        "window.focus threw or returned something a handler cannot use"
+    );
+}

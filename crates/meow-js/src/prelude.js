@@ -568,6 +568,34 @@
       return old;
     }
     removeChild(c) { n.remove(this._id, idOf(c)); return c; }
+    // `attachShadow`: a component (docs.rs's rustdoc top bar, among others) attaches a root from its
+    // `connectedCallback` and then fills it. This build lays out no shadow DOM — the root's children
+    // are readable through the ordinary DOM calls, but nothing in it is drawn — so the call exists to
+    // keep the rest of the component's script running; `shadowRoot` exposes the root in `open` mode
+    // only, as a browser's does.
+    attachShadow(init) {
+      if (init === null || typeof init !== "object") {
+        throw new TypeError("attachShadow: an init object with a mode is required");
+      }
+      const mode = init.mode;
+      if (mode !== "open" && mode !== "closed") {
+        throw new TypeError("attachShadow: mode must be 'open' or 'closed'");
+      }
+      if (this._shadow) {
+        throw new DOMException(
+          "attachShadow: the element already has a shadow root",
+          "NotSupportedError",
+        );
+      }
+      const root = new DocumentFragment(document.createElement("div")._id);
+      root.mode = mode;
+      root.host = this;
+      this._shadow = root;
+      return root;
+    }
+    get shadowRoot() {
+      return this._shadow && this._shadow.mode === "open" ? this._shadow : null;
+    }
     querySelector(s) { return wrap(n.queryIn(this._id, String(s))); }
     querySelectorAll(s) { return nodeList(n.queryAllIn(this._id, String(s)).map(wrap)); }
     // ParentNode (D101).
@@ -713,6 +741,10 @@
     }
     querySelector(s) { return wrap(n.queryIn(this._id, String(s))); }
     querySelectorAll(s) { return nodeList(n.queryAllIn(this._id, String(s)).map(wrap)); }
+    // The markup a page fills a fragment (or a shadow root) with: the same parse path and budgets as
+    // an element's `innerHTML`, through the detached setter, so a `<script>` in it never runs.
+    get innerHTML() { return n.getHtml(this._id); }
+    set innerHTML(v) { n.setHtml(this._id, String(v)); }
   }
   // F011 failure 5 (D80): the DOM interface objects a bundle feature-detects (`x instanceof
   // HTMLElement`), as subclasses of Element; `wrap` builds the one the tag names.
@@ -1948,6 +1980,11 @@
     : Number(y) || 0;
   g.scrollTo = (x, y) => n.scroll(true, wantedY(x, y));
   g.scrollBy = (x, y) => n.scroll(false, wantedY(x, y));
+  // The window's own `focus()`/`blur()`: statcounter's load handler calls `focus()` before it
+  // listens for `blur`, and a missing one ends that script. This shell has one window, so neither
+  // changes anything.
+  g.focus = () => {};
+  g.blur = () => {};
   // `window.scroll` is the same function, as in a browser.
   g.scroll = g.scrollTo;
   // A `requestIdleCallback` runs on this same list, one tick after it is asked for — never inside the
