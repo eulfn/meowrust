@@ -1137,12 +1137,14 @@ impl Navigator {
     pub fn land(&mut self, done: Completed) -> Page {
         self.reload_initiator.replace(done.initiator.clone());
         let mut page = done.page;
-        // D234 blocker: `document.referrer` must see the same cut the `Referer` header sends, under
+        // A landed page's `document.referrer` must see the same cut the `Referer` header sends, under
         // the policy the load started with — not the raw initiator and not the new page's policy,
-        // which the next line makes current.
+        // which the next line makes current. The cut is against the final URL after redirects (Blitz's
+        // document base): a same-origin exit link that lands cross-origin is a cross-origin
+        // destination, and only the initiator's origin may reach that page.
         let referrer = meow_net::referrer_value(
             done.initiator.as_deref(),
-            done.requested.as_str(),
+            page.target.as_str(),
             done.referrer_policy,
         );
         self.referrer_policy = page.referrer_policy;
@@ -2401,6 +2403,28 @@ mod tests {
             .as_deref(),
             Some("https://a.test/prev?q=1"),
             "a same-origin page gets the URL without its fragment"
+        );
+    }
+
+    /// The cut is against the URL the load ended at, not the one it started from: a same-origin exit
+    /// link on `a.test` that redirects to `b.test` is a cross-origin destination, so its scripts must
+    /// see `a.test`'s origin and never the token the initiator's query carried.
+    #[test]
+    fn a_redirected_landing_cuts_the_referrer_against_the_final_url() {
+        let mut nav = Navigator::new(PathBuf::from("/"));
+        let mut page = Page::generated("https://a.test/out", "<title>x</title>".to_owned());
+        page.target = "https://b.test/".to_owned();
+        let landed = nav.land(Completed {
+            page,
+            requested: Url::parse("https://a.test/out").unwrap(),
+            step: Step::Push,
+            initiator: Some("https://a.test/reset?token=s3cret#x".to_owned()),
+            referrer_policy: ReferrerPolicy::default(),
+        });
+        assert_eq!(
+            landed.referrer.as_deref(),
+            Some("https://a.test/"),
+            "the referrer must be cut against the final URL after redirects"
         );
     }
 
