@@ -796,3 +796,46 @@ fn a_script_write_to_a_default_mode_input_survives_a_reset() {
         doc.take_js_errors()
     );
 }
+
+/// A default-mode input (`hidden`, `submit`, …) keeps its state in the `value` attribute, so
+/// `defaultValue` and `value` must agree after a reset: a `defaultValue` write first must not leave a
+/// stash a later `value` write overtakes, and a text input's stale stash must not be restored once the
+/// input is switched to a default-mode type.
+#[test]
+fn default_mode_inputs_reset_to_the_last_written_value() {
+    let (doc, _links) = scripted(
+        "<!doctype html><title>Reset</title><body><form id=f>\
+         <input type=hidden id=h name=h>\
+         <input id=t name=t value=alice>\
+         <input id=u name=u value=zed></form>\
+         <p id=seen></p><script>\
+         var f = document.getElementById('f');\
+         function read(id) { var e = document.getElementById(id); return e.value + ',' + e.defaultValue; }\
+         var h = document.getElementById('h');\
+         h.defaultValue = 'x';\
+         h.value = 'y';\
+         f.reset();\
+         var hidden = read('h');\
+         var t = document.getElementById('t');\
+         t.value = 'typed';\
+         f.reset();\
+         var text = read('t');\
+         var u = document.getElementById('u');\
+         u.value = 'written';\
+         u.setAttribute('type', 'hidden');\
+         f.reset();\
+         var switched = read('u');\
+         document.getElementById('seen').textContent = [hidden, text, switched].join('|');\
+         </script></body>",
+    );
+    assert_eq!(
+        text_of(&doc, "#seen"),
+        "y,y|alice,alice|written,written",
+        "a default-mode input must reset to its last written value"
+    );
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "{:?}",
+        doc.take_js_errors()
+    );
+}
