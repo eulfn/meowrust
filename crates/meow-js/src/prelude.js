@@ -424,6 +424,15 @@
     get dataset() { return datasetOf(this); }
     // No canvas backend here; a browser without one answers null and the caller must cope.
     getContext() { return null; }
+    // `scrollIntoView` (KNOWN_ISSUES): the element's top goes to the viewport top, `false` or
+    // `{block: "end"}` puts its bottom at the bottom, and `behavior` is accepted (it scrolls at
+    // once). A node with no box does nothing; the shell's native reads the layout it already has.
+    scrollIntoView(arg) {
+      const end = typeof arg === "object" && arg !== null
+        ? String(arg.block) === "end"
+        : arg === false;
+      n.scrollIntoView(this._id, end);
+    }
     // A template's real `.content` is a DocumentFragment; the element stands in, so the fragment's
     // child APIs (querySelector, appendChild) still work (F011 failure 5).
     get content() { return this; }

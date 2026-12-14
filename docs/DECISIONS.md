@@ -2376,3 +2376,26 @@ hostile-interval test (`a_throwing_interval_cannot_keep_unbounded_error_strings`
 `events` and `budgets` stay green, as does `scripts/gate.sh`. Rebased onto e19d952, where D216-D221 are
 taken (`requestIdleCallback` among them, whose callback reports through the same `reportError` now), so
 this is D222. Date: 2026-12-14.
+
+## D223: `Element.scrollIntoView` scrolls the viewport from the layout it has
+
+Why: every "jump to this row", "focus this error" and carousel-to-item call threw "not a function"
+(KNOWN_ISSUES' list of missing members), which took the rest of the script with it.
+
+How: the prelude's `Element.scrollIntoView(arg)` works out `end` from the argument — `false` or
+`{block: "end"}` — and hands it to the `scrollIntoView` native, which reads `get_client_bounding_rect` on
+the box the layout already has and moves the viewport with `scroll_viewport_by`, the same reads
+`find.rs::match_y` and the scroll keys use, so no style or layout pass runs. The default (or `true` or
+`{block: "start"}`) puts the element's top at the viewport top; `false` or `{block: "end"}` its bottom at
+the viewport bottom; `behavior: "smooth"` is accepted and scrolls at once; a node with no box
+(`display:none`, detached) or one already aligned leaves the scroll alone and asks for no redraw.
+
+Ceiling: no smooth animation, no `inline` alignment, no `scrollMode`, and no `container` — the box scrolled
+is always the viewport.
+
+Verify: `crates/meow-shell/tests/interaction.rs::scroll_into_view_aligns_the_element_and_skips_a_boxless_one`
+was RED first ("start alignment put the viewport at 0 instead of 2067") and pins start and end alignment on
+an 800x600 viewport, the `display:none` no-op and an in-view element still aligned;
+`crates/meow-shell/tests/js_events.rs::a_scripts_scroll_into_view_reaches_the_shell` proves the prelude
+method and the native are wired, `{block: "end"}` included. Rebased onto aa357a3, where D211-D222 are taken,
+so this is D223. Date: 2026-12-14.

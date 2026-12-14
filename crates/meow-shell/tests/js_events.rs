@@ -909,3 +909,43 @@ fn a_throwing_unload_handler_does_not_stop_the_rest() {
 
     assert_eq!(text(&doc, "log"), "after-before,unload");
 }
+
+/// A page's `el.scrollIntoView()` reaches the shell: `interaction.rs` pins the geometry, this proves
+/// the prelude method and the native are wired, including `{block: "end"}` and the no-box case.
+#[test]
+fn a_scripts_scroll_into_view_reaches_the_shell() {
+    let (mut doc, _) = page(
+        "<!doctype html><body style=\"margin:0;font:16px monospace\"><p id=top>top</p>\
+         <div style=\"height:2000px\"></div><p id=below>below</p>\
+         <p id=hidden style=\"display:none\">gone</p><div style=\"height:800px\"></div>\
+         <script>\
+           setTimeout(function () { document.getElementById('below').scrollIntoView(); }, 0);\
+           setTimeout(function () { document.getElementById('below').scrollIntoView({ block: 'end' }); }, 1000);\
+           setTimeout(function () { document.getElementById('hidden').scrollIntoView(); }, 2000);\
+         </script></body>",
+    );
+    let below = doc.get_element_by_id("below").expect("below");
+    let rect = doc.get_client_bounding_rect(below).expect("a laid out box");
+    let start = Instant::now();
+    doc.tick(start);
+    assert!(
+        (doc.viewport_scroll().y - rect.y).abs() < 1.0,
+        "start alignment: {} instead of {}",
+        doc.viewport_scroll().y,
+        rect.y
+    );
+    let wanted = rect.y + rect.height - 600.0;
+    doc.tick(start + Duration::from_secs(1));
+    assert!(
+        (doc.viewport_scroll().y - wanted).abs() < 1.0,
+        "block: end put the viewport at {} instead of {wanted}",
+        doc.viewport_scroll().y
+    );
+    let before = doc.viewport_scroll().y;
+    doc.tick(start + Duration::from_secs(2));
+    assert_eq!(
+        doc.viewport_scroll().y,
+        before,
+        "a display:none element moved the page"
+    );
+}

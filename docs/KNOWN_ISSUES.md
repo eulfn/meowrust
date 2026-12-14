@@ -140,7 +140,9 @@
   writes, `setProperty`, `removeProperty`, `getPropertyValue`, `cssText`), `dataset`, `getAttribute`/
   `setAttribute`/`hasAttribute`/`removeAttribute`/`getAttributeNames`, `appendChild`/`insertBefore`/
   `removeChild`, `prepend`/`append`/`before`/`after`/`replaceWith`/`remove()`, `matches`/`closest`,
-  `insertAdjacentHTML`, and URL-valued `href`/`src` on the tags that have them; form state is `value` (input,
+  `insertAdjacentHTML`, and URL-valued `href`/`src` on the tags that have them; `scrollIntoView` puts
+  the element's top at the viewport top (or, with `false`/`{block: "end"}`, its bottom at the bottom;
+  `behavior: "smooth"` scrolls at once, and a `display:none` element does nothing); form state is `value` (input,
   textarea, select, option), `checked`/`defaultChecked`/`disabled`, and a select's `options`/`selectedOptions`/
   `selectedIndex` with an option's `selected`/`value` (`form_state.rs`; a change by script fires no event and a
   radio is exclusive within its form); globally there is `getComputedStyle` (D128: the inline style, then the
@@ -149,7 +151,7 @@
   `removeAllRanges` clears it; no `anchorNode`/`focusNode`/`getRangeAt`) and
   `customElements` (D100; the class constructor never runs, only `connectedCallback`), and the `HTMLElement`/
   `HTMLLinkElement`/`HTMLScriptElement` interfaces exist for `instanceof`. Absent: `createDocumentFragment`,
-  `document.write`, `getRootNode`, `scrollIntoView`, `outerHTML` and shadow DOM.
+  `document.write`, `getRootNode`, `outerHTML` and shadow DOM.
   Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`,
   `beforeunload`, `unload`, `message`; `CustomEvent` carries `detail`, and `window.postMessage(data, targetOrigin)` delivers a `MessageEvent`
   (`data`, the page's own `origin`, the window as `source`) on a zero-delay timer, dropping a foreign `targetOrigin`
