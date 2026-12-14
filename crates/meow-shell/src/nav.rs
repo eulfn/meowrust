@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use meow_nav::download;
 use meow_nav::view::{self, BUILT_IN_STYLE, Kind, escape};
 use meow_nav::{History, LoadError, Reached, Url, parse_entry, without_userinfo};
+use meow_net::ReferrerPolicy;
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
@@ -135,7 +136,9 @@ struct LoadedHttp {
     downloaded: bool,
     script_policy: Option<meow_net::ScriptPolicy>,
     refresh: Option<meow_nav::Refresh>,
+    referrer_policy: ReferrerPolicy,
 }
+#[allow(clippy::too_many_arguments)]
 fn load_http(
     url: &Url,
     downloads: Option<&Path>,
@@ -143,6 +146,7 @@ fn load_http(
     stop: &AtomicBool,
     initiator: Option<&str>,
     limit: usize,
+    referrer_policy: ReferrerPolicy,
 ) -> Result<LoadedHttp, LoadError> {
     // The full URL goes to meow-net: ureq reads its userinfo and sends `Authorization: Basic`, which
     // is the only way to reach a Basic-auth site in this browser (fbe57fd review blocker 1). The
@@ -150,9 +154,11 @@ fn load_http(
     // cap) or a file (streamed) is the decision below; the request runs under the download budget
     // (no 30 s global, a 30 min body budget, D213), so a page read from this response is bounded by
     // its cap and that budget rather than the agent's global.
-    let pending = meow_net::document_download_from(initiator, url.as_str())
-        .map_err(|e| clean_error(e.into()))?;
+    let pending =
+        meow_net::document_download_from_with_referrer(initiator, url.as_str(), referrer_policy)
+            .map_err(|e| clean_error(e.into()))?;
     let policy = pending.script_policy();
+    let response_policy = pending.referrer_policy;
     let status = pending.status;
     let final_url = clean_final_url(&pending.final_url);
     let final_parsed = Url::parse(&final_url).unwrap_or_else(|_| without_userinfo(url.clone()));
@@ -192,6 +198,7 @@ fn load_http(
                 downloaded: false,
                 script_policy: policy,
                 refresh,
+                referrer_policy: response_policy,
             })
         }
         // An image or a text file: `page_html` draws it on a page of this browser's own.
@@ -207,6 +214,7 @@ fn load_http(
                 downloaded: false,
                 script_policy: policy,
                 refresh,
+                referrer_policy: response_policy,
             })
         }
         TopLevel::StatusPage => Err(LoadError::Status {
@@ -226,6 +234,7 @@ fn load_http(
                     downloaded: true,
                     script_policy: policy,
                     refresh: None,
+                    referrer_policy: response_policy,
                 });
             }
             // S1: with no downloads directory (no `HOME`, or one that is not absolute) there is nowhere the
@@ -260,6 +269,7 @@ fn load_http(
                 downloaded: true,
                 script_policy: policy,
                 refresh: None,
+                referrer_policy: response_policy,
             })
         }
     }
@@ -300,6 +310,8 @@ pub struct Fetched {
     /// page's base URL and origin are this, never the address that was asked for (F3).
     pub final_url: String,
     pub script_policy: Option<meow_net::ScriptPolicy>,
+    /// The final response's `Referrer-Policy`: what the next navigation from this page may send.
+    pub referrer_policy: ReferrerPolicy,
     /// The final response's `Refresh` header, parsed against `final_url` (B2).
     pub refresh: Option<meow_nav::Refresh>,
 }
@@ -382,6 +394,7 @@ pub fn fetch_page(target: &str) -> Result<Fetched, String> {
         page,
         final_url,
         script_policy: response.loaded.script_policy(),
+        referrer_policy: response.loaded.referrer_policy,
         refresh,
     })
 }
@@ -479,6 +492,9 @@ pub struct Page {
     /// `document.referrer`. `None` for a typed address, a bookmark, a history move or a restored tab,
     /// and for every page this browser generates itself.
     pub referrer: Option<String>,
+    /// The response's `Referrer-Policy`: what the next navigation this page starts may send as
+    /// `Referer`. A generated page, a file and a cache hit carry the browser default.
+    pub referrer_policy: ReferrerPolicy,
 }
 
 impl Page {
@@ -497,6 +513,7 @@ impl Page {
             script_policy: None,
             refresh: None,
             referrer: None,
+            referrer_policy: ReferrerPolicy::default(),
         }
     }
 
@@ -575,12 +592,16 @@ enum Job {
         /// The page that started this navigation, if one did: a hop cross-site to it withholds its
         /// site's `SameSite=Strict` cookies (S-samesite). `None` for a typed URL, a bookmark or a move.
         initiator: Option<String>,
+        /// The `Referrer-Policy` the starting page named, applied to every hop's `Referer`.
+        referrer_policy: ReferrerPolicy,
     },
     Post {
         doc_url: String,
         url: Url,
         content_type: String,
         body: Vec<u8>,
+        /// The submitting document's `Referrer-Policy`, applied to the POST's `Referer`.
+        referrer_policy: ReferrerPolicy,
     },
 }
 
@@ -621,6 +642,7 @@ impl Load {
                 download,
                 stop,
                 initiator,
+                referrer_policy,
             } => {
                 let page = load(
                     &url,
@@ -629,6 +651,7 @@ impl Load {
                     &stop,
                     initiator.as_deref(),
                     limit,
+                    referrer_policy,
                 );
                 (url, page, initiator)
             }
@@ -637,8 +660,9 @@ impl Load {
                 url,
                 content_type,
                 body,
+                referrer_policy,
             } => {
-                let page = post_http(&doc_url, &url, &content_type, &body);
+                let page = post_http(&doc_url, &url, &content_type, &body, referrer_policy);
                 (url, page, None)
             }
         };
@@ -676,6 +700,10 @@ pub struct Navigator {
     /// page was reached: a reload counts as same-site only if the reloaded page was itself reached by a
     /// same-site request (RFC 6265bis 5.2). Set by [`Navigator::land`]; `None` for a typed load or a move.
     reload_initiator: RefCell<Option<String>>,
+    /// The `Referrer-Policy` of the page on screen: what the next navigation this tab starts sends as
+    /// `Referer`. Set by [`Navigator::land`] from the landed page and by the shell's `show` for a page
+    /// it loaded outside a `Load`.
+    referrer_policy: ReferrerPolicy,
 }
 
 impl Navigator {
@@ -714,6 +742,7 @@ impl Navigator {
             heading: Cell::new(0),
             restore: Cell::new(None),
             reload_initiator: RefCell::new(None),
+            referrer_policy: ReferrerPolicy::default(),
         }
     }
 
@@ -739,6 +768,14 @@ impl Navigator {
 
     pub fn current(&self) -> Option<&Url> {
         self.history.current()
+    }
+
+    /// Record the policy of the page on screen. The shell calls this for a page it loaded outside a
+    /// [`Navigator::land`] (the startup target), so the first link from it still follows its policy;
+    /// `land` sets it from every page it lands. A moved page replaced by a generated one (an error
+    /// page) sets the default, which is what a generated page carries.
+    pub fn set_referrer_policy(&mut self, policy: ReferrerPolicy) {
+        self.referrer_policy = policy;
     }
 
     /// Record the vertical scroll offset of the active page, on the entry being left (D143). The
@@ -992,6 +1029,7 @@ impl Navigator {
                 url,
                 content_type: content_type.to_owned(),
                 body: body.to_vec(),
+                referrer_policy: self.referrer_policy,
             },
             step: Step::Post,
         })
@@ -1083,6 +1121,7 @@ impl Navigator {
                 download,
                 stop: Arc::default(),
                 initiator,
+                referrer_policy: self.referrer_policy,
             },
             step,
         }
@@ -1094,6 +1133,7 @@ impl Navigator {
     pub fn land(&mut self, done: Completed) -> Page {
         self.reload_initiator.replace(done.initiator.clone());
         let mut page = done.page;
+        self.referrer_policy = page.referrer_policy;
         match done.step {
             Step::Push => {
                 self.push_loaded(done.requested, &page);
@@ -1202,6 +1242,7 @@ fn load(
     stop: &AtomicBool,
     initiator: Option<&str>,
     limit: usize,
+    referrer_policy: ReferrerPolicy,
 ) -> Page {
     // `url` keeps its userinfo all the way to meow-net: ureq reads it and sends Basic credentials.
     // `shown` is what the document, its title and any error page name, so it never carries them.
@@ -1217,6 +1258,7 @@ fn load(
             script_policy: None,
             refresh: None,
             referrer: None,
+            referrer_policy: ReferrerPolicy::default(),
         };
     }
     if shown.scheme() == "file" {
@@ -1238,11 +1280,20 @@ fn load(
                 script_policy: None,
                 refresh: None,
                 referrer: None,
+                referrer_policy: ReferrerPolicy::default(),
             },
             Err(e) => error_page(shown.as_str(), &clean_error(e.into())),
         };
     }
-    match load_http(url, downloads, download, stop, initiator, limit) {
+    match load_http(
+        url,
+        downloads,
+        download,
+        stop,
+        initiator,
+        limit,
+        referrer_policy,
+    ) {
         Ok(page) => Page {
             target: page.final_url.clone(),
             url: page.final_url,
@@ -1253,6 +1304,7 @@ fn load(
             script_policy: page.script_policy,
             refresh: page.refresh,
             referrer: None,
+            referrer_policy: page.referrer_policy,
         },
         Err(e) => error_page(shown.as_str(), &e),
     }
@@ -1292,9 +1344,21 @@ fn downloaded_html(path: &Path) -> String {
 /// (D44), and a cookie-less one for a cross-site submission, which also names the submitting document
 /// in `Origin` (S4). Returns the response as the page; `url` and `target` are the final URL after
 /// redirects, so history and the title bar name the page that answered rather than the form's action.
-fn post_http(doc_url: &str, url: &Url, content_type: &str, body: &[u8]) -> Page {
+fn post_http(
+    doc_url: &str,
+    url: &Url,
+    content_type: &str,
+    body: &[u8],
+    referrer_policy: ReferrerPolicy,
+) -> Page {
     // The action URL keeps its userinfo for ureq's Basic header; the error page names the clean one.
-    match meow_net::post_for(doc_url, url.as_str(), content_type, body) {
+    match meow_net::post_for_with_referrer(
+        doc_url,
+        url.as_str(),
+        content_type,
+        body,
+        referrer_policy,
+    ) {
         Ok((loaded, final_url)) => {
             let final_url = clean_final_url(&final_url);
             let refresh = Url::parse(&final_url).ok().and_then(|base| {
@@ -1313,6 +1377,7 @@ fn post_http(doc_url: &str, url: &Url, content_type: &str, body: &[u8]) -> Page 
                 script_policy: loaded.script_policy(),
                 refresh,
                 referrer: None,
+                referrer_policy: loaded.referrer_policy,
             }
         }
         Err(e) => error_page(
@@ -1367,6 +1432,7 @@ pub fn error_page(target: &str, error: &LoadError) -> Page {
         script_policy: None,
         refresh: None,
         referrer: None,
+        referrer_policy: ReferrerPolicy::default(),
     }
 }
 

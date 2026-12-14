@@ -2768,3 +2768,34 @@ was RED first (`the backup: NotFound`) and GREEN after; `a_second_damaged_write_
 and `a_byte_that_does_not_decode_is_backed_up_verbatim` pin the keep-first and verbatim-bytes rules,
 and `a_clean_bookmarks_file_writes_no_backup` the negative half. The duplicate, ceiling, trim and
 `one_unreadable_byte_does_not_cost_every_saved_bookmark` tests stay green. Date: 2026-12-14.
+
+## D240: a page's `Referrer-Policy` decides its next navigation's `Referer`
+
+Why: `referer_for` computed the header from the initiator's URL alone, so a page that answered
+`Referrer-Policy: no-referrer` (or `same-origin`, `origin`, `origin-when-cross-origin`) still leaked
+its address on the next link, and the policy was not even parsed.
+
+How: `meow_net::ReferrerPolicy` (`NoReferrer`, `SameOrigin`, `Origin`, `OriginWhenCrossOrigin`, the
+default `StrictOriginWhenCrossOrigin`) parses the response header's comma-separated tokens and keeps
+the last one this build knows. `Started` parses the final response's header, and `Loaded` /
+`FetchedDocument` carry the policy to the shell. `Route` carries it for every hop;
+`document_download_from_with_referrer` and `post_for_with_referrer` are the entry points the shell's
+`load_http` / `post_http` call, while the old functions keep the default for every other caller. The
+`Navigator` remembers the policy of the page on screen (`land` and the shell's `show`), and every new
+`Job` copies it, so a link, a form, a history move and a reload all send what that page allowed.
+`referer_for(initiator, target, policy)` then applies it: `no-referrer` nothing, `same-origin` the
+full URL only on the page's origin, `origin` the origin alone, `origin-when-cross-origin` the full URL
+on-origin and the origin cross-origin, and the default strict policy the same plus nothing on an
+https-to-http hop.
+
+Ceiling: sub-resource requests (`Route::for_document` / `for_fetch`) still use the default policy, as
+the task scoped; a cache hit and a local file have no header and carry the default. `strict-origin`
+and `unsafe-url` are not in the build's list, so a header naming only them falls back to the default
+rather than sending more or less than a browser would.
+
+Verify: `crates/meow-net/tests/referrer.rs` (RED first: `document_download_from_with_referrer` did not
+exist) covers each policy's next-hop `Referer`, a cross-origin `origin-when-cross-origin` hop sending
+only the origin, the strict https-to-http hop sending none, the header's last known token and a POST's
+policy; `crates/meow-shell/tests/navigation.rs::
+a_pages_referrer_policy_travels_to_the_next_links_request` proves a response's `Referrer-Policy: origin`
+reaches the next link's request (RED first: `Page.referrer_policy` did not exist). Date: 2026-12-14.

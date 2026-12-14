@@ -161,28 +161,36 @@ fn run() -> ExitCode {
     // F6: a launch with a target restores them too, behind the target's tab, so saving never replaces
     // the saved session with one tab.
     let restore = if owner { session.load() } else { Vec::new() };
-    let (target, text, policy, header_refresh) = match target {
-        None => (START_URL.to_owned(), store.start_page(), None, None),
+    let (target, text, policy, header_refresh, referrer_policy) = match target {
+        None => (
+            START_URL.to_owned(),
+            store.start_page(),
+            None,
+            None,
+            meow_net::ReferrerPolicy::default(),
+        ),
         Some(target) => {
-            let (html, final_url, script_policy, refresh) = match fetch_page(&target) {
-                Err(error) => {
-                    eprintln!("meow-shell: {error}");
-                    return ExitCode::from(1);
-                }
-                // The 4xx/5xx rule (the body is shown only when it is a page, with the status in its
-                // title), the status line on stderr and the attachment refusal are `fetch_page`'s
-                // now (N1), so this only has to pass them on; `refresh` is the response's header
-                // (B2), which the window queues like a meta refresh.
-                Ok(fetched) => (
-                    fetched.html,
-                    fetched.final_url,
-                    fetched.script_policy,
-                    fetched.refresh,
-                ),
-            };
+            let (html, final_url, script_policy, refresh, referrer_policy) =
+                match fetch_page(&target) {
+                    Err(error) => {
+                        eprintln!("meow-shell: {error}");
+                        return ExitCode::from(1);
+                    }
+                    // The 4xx/5xx rule (the body is shown only when it is a page, with the status in its
+                    // title), the status line on stderr and the attachment refusal are `fetch_page`'s
+                    // now (N1), so this only has to pass them on; `refresh` is the response's header
+                    // (B2), which the window queues like a meta refresh.
+                    Ok(fetched) => (
+                        fetched.html,
+                        fetched.final_url,
+                        fetched.script_policy,
+                        fetched.refresh,
+                        fetched.referrer_policy,
+                    ),
+                };
             // F3: the page's base URL, script origin and history entry are where the body came from, not
             // the address that was asked for: an open redirect must not lend its origin to the target.
-            (final_url, html, script_policy, refresh)
+            (final_url, html, script_policy, refresh, referrer_policy)
         }
     };
 
@@ -193,6 +201,9 @@ fn run() -> ExitCode {
     // nothing tries to load `meow://start` again — which is why it is named from `target` instead.
     let cwd = std::env::current_dir().unwrap_or_default();
     let mut navigator = Navigator::new(cwd.clone());
+    // The startup target was fetched before this navigator existed: its policy belongs to the page
+    // on screen, so the first link from it follows what the response named.
+    navigator.set_referrer_policy(referrer_policy);
     if target != START_URL {
         navigator.start(&target);
     }
@@ -678,6 +689,12 @@ impl Shell {
     fn show(&mut self, window_id: WindowId, page: Page, typed: bool) {
         // A page that is shown supersedes any request still in flight (D94).
         self.stop_pending();
+        // The page on screen decides the next navigation's `Referer`; a page loaded outside a `Load`
+        // (the startup target, a restore) has no landing to record it, so record it here.
+        self.tabs
+            .tab_mut()
+            .nav
+            .set_referrer_policy(page.referrer_policy);
         // The page it supersedes says goodbye before its engine is dropped (D220): a draft is saved, a
         // lock cleared, the last beacon sent. The first page of a window has nothing to say.
         if let Some(view) = self.inner.windows.get_mut(&window_id) {
@@ -1009,7 +1026,7 @@ impl Shell {
         let Ok((url, page)) = restoring.rx.try_recv() else {
             return;
         };
-        let (html, final_url, script_policy, refresh) = match page {
+        let (html, final_url, script_policy, refresh, referrer_policy) = match page {
             // `fetch_page` has already decided what a 4xx/5xx body is and put the status in its
             // title (N1, F011/3); a body that is not a page is an error and the tab is kept. The
             // `refresh` the response carried comes along too (B2).
@@ -1018,6 +1035,7 @@ impl Shell {
                 fetched.final_url,
                 fetched.script_policy,
                 fetched.refresh,
+                fetched.referrer_policy,
             ),
             Err(error) => {
                 eprintln!("meow-shell: cannot restore {url}: {error}");
@@ -1035,6 +1053,7 @@ impl Shell {
             script_policy,
             refresh,
             referrer: None,
+            referrer_policy,
         };
         // The start page has no history entry yet, so the first saved page takes its place; every later
         // one is a tab of its own, and that tab's history starts at the URL it shows.
@@ -1061,7 +1080,7 @@ impl Shell {
     fn open_tab(
         &mut self,
         window_id: WindowId,
-        nav: Navigator,
+        mut nav: Navigator,
         page: &Page,
         restored: Option<&str>,
     ) -> bool {
@@ -1069,6 +1088,8 @@ impl Shell {
             self.set_title(window_id, &Self::tab_limit_message());
             return false;
         }
+        // The new tab starts on `page`, and its first navigation must follow the same policy.
+        nav.set_referrer_policy(page.referrer_policy);
         let window_name = meow_shell::new_window_name();
         let doc = self.make_doc(page, window_name.clone());
         let label = page_label(&doc, &page.url);

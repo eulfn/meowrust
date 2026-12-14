@@ -270,6 +270,71 @@ fn a_redirected_page_bases_links_history_and_its_url_on_the_final_url() {
     );
 }
 
+fn header_of<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.trim().eq_ignore_ascii_case(name).then(|| value.trim())
+    })
+}
+
+/// A page's `Referrer-Policy` is the next navigation's: `/one` answers `origin` and links to `/two`,
+/// and the request for `/two` carries the origin only.
+#[test]
+fn a_pages_referrer_policy_travels_to_the_next_links_request() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let base = format!("http://{}/", listener.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut request = [0u8; 2048];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let head = String::from_utf8_lossy(&request[..read]).into_owned();
+            let one = head.starts_with("GET /one ");
+            let (policy, body) = if one {
+                (
+                    "Referrer-Policy: origin\r\n",
+                    r#"<html><head><title>one</title></head><body><a id=l href="/two">two</a></body></html>"#,
+                )
+            } else {
+                (
+                    "",
+                    "<html><head><title>two</title></head><body>two</body></html>",
+                )
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n{policy}\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            tx.send(head).ok();
+        }
+    });
+
+    let mut nav = Navigator::new(".".into());
+    let page = nav.enter(&format!("{base}one"));
+    assert!(!page.failed, "{}", page.html);
+    assert_eq!(
+        page.referrer_policy,
+        meow_net::ReferrerPolicy::Origin,
+        "the response's header is on the page"
+    );
+    let page = nav.go(Url::parse(&format!("{base}two")).unwrap(), Download::Allow);
+    assert!(!page.failed, "{}", page.html);
+
+    let first = rx.recv().expect("the first request");
+    let second = rx.recv().expect("the second request");
+    assert_eq!(header_of(&first, "referer"), None, "{first}");
+    assert_eq!(
+        header_of(&second, "referer"),
+        Some(base.as_str()),
+        "the page's policy was not applied to the link's request: {second}"
+    );
+}
+
 #[test]
 fn alt_home_f5_and_escape_map_to_the_right_actions() {
     let k = |ctrl, alt, key| key_action(false, ctrl, alt, false, key, None);

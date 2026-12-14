@@ -184,22 +184,66 @@ pub(crate) fn refused(url: &str, why: String) -> NetError {
     }
 }
 
-/// The `Referer` a request made from the page at `initiator` carries: the full page URL when the
-/// request stays on the page's own origin, the origin alone (`https://host/`) when it crosses
-/// origins, and nothing when an https page asks for http — the default a modern browser sends, so a
-/// hotlink rule, a POST-CSRF check or an analytics gate sees the branch it expects. The fragment and
-/// any userinfo never travel.
-fn referer_for(initiator: Option<&str>, target: &str) -> Option<String> {
+/// How much of the initiating page a request may name in its `Referer`: the page's `Referrer-Policy`
+/// response header, carried on its next navigation. The default is what a browser sends when a page
+/// names no policy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReferrerPolicy {
+    /// Never send one.
+    NoReferrer,
+    /// The full address on the page's own origin, nothing cross-origin.
+    SameOrigin,
+    /// The origin alone, on every request.
+    Origin,
+    /// The full address on the page's own origin, the origin alone otherwise.
+    OriginWhenCrossOrigin,
+    /// As [`OriginWhenCrossOrigin`](Self::OriginWhenCrossOrigin), and nothing on an https-to-http hop.
+    #[default]
+    StrictOriginWhenCrossOrigin,
+}
+
+impl ReferrerPolicy {
+    /// The response header's policy: comma-separated tokens, unknown ones skipped, the last one this
+    /// build knows wins; no header, or none of the policies below, is the default.
+    pub fn parse(header: Option<&str>) -> Self {
+        header
+            .into_iter()
+            .flat_map(|value| value.split(','))
+            .filter_map(|token| match token.trim().to_ascii_lowercase().as_str() {
+                "no-referrer" => Some(Self::NoReferrer),
+                "same-origin" => Some(Self::SameOrigin),
+                "origin" => Some(Self::Origin),
+                "origin-when-cross-origin" => Some(Self::OriginWhenCrossOrigin),
+                "strict-origin-when-cross-origin" => Some(Self::StrictOriginWhenCrossOrigin),
+                _ => None,
+            })
+            .next_back()
+            .unwrap_or_default()
+    }
+}
+
+/// The `Referer` a request made from the page at `initiator` carries under `policy`: the full page URL
+/// when the request stays on the page's own origin, the origin alone (`https://host/`) when it crosses
+/// origins, and nothing when the policy says so — the default `strict-origin-when-cross-origin` also
+/// sends nothing when an https page asks for http, so a hotlink rule, a POST-CSRF check or an
+/// analytics gate sees the branch it expects. The fragment and any userinfo never travel.
+fn referer_for(initiator: Option<&str>, target: &str, policy: ReferrerPolicy) -> Option<String> {
     let initiator = initiator?;
     let from = Url::parse(initiator).ok()?;
     let to = Url::parse(target).ok()?;
-    // A downgrade from https to anything else would hand the address to a plain connection.
-    if from.scheme() == "https" && to.scheme() != "https" {
-        return None;
-    }
     let page_origin = site::origin(initiator)?;
-    if site::origin(target).as_deref() != Some(page_origin.as_str()) {
-        return Some(format!("{page_origin}/"));
+    let origin_only = format!("{page_origin}/");
+    let same_origin = site::origin(target).as_deref() == Some(page_origin.as_str());
+    match policy {
+        ReferrerPolicy::NoReferrer => return None,
+        ReferrerPolicy::Origin => return Some(origin_only),
+        ReferrerPolicy::SameOrigin if !same_origin => return None,
+        ReferrerPolicy::OriginWhenCrossOrigin if !same_origin => return Some(origin_only),
+        ReferrerPolicy::StrictOriginWhenCrossOrigin if !same_origin => {
+            // A downgrade from https to anything else would hand the address to a plain connection.
+            return (from.scheme() != "https" || to.scheme() == "https").then_some(origin_only);
+        }
+        _ => {}
     }
     let mut url = from;
     url.set_fragment(None);
@@ -483,6 +527,9 @@ struct Route<'a> {
     /// The document whose request this is, if any: what its `Referer` is taken from. `None` for a
     /// typed URL; a sub-resource, a form POST and a `fetch()` all name their page.
     referrer: Option<&'a str>,
+    /// The policy the requesting page's `Referer` follows (`Referrer-Policy`). A sub-resource keeps
+    /// the default; a top-level navigation carries the page that started it.
+    referrer_policy: ReferrerPolicy,
     /// A form POST the document made: a top-level navigation, not a sub-resource. A cross-site hop runs
     /// on a fresh agent, and what its response sets is copied into the shared jar (RFC 6265bis 4.1.2.7:
     /// cookies "can be set along with any top-level navigation, cross-site or otherwise"); a
@@ -499,11 +546,20 @@ impl<'a> Route<'a> {
     /// A top-level navigation another page started: the shared jar, and a hop cross-site to the
     /// initiator withholds the hop site's `SameSite=Strict` cookies.
     fn top_from(initiator: Option<&'a str>) -> Route<'a> {
+        Route::top_from_with_referrer(initiator, ReferrerPolicy::default())
+    }
+
+    /// [`top_from`](Self::top_from), carrying the starting page's `Referrer-Policy` on every hop.
+    fn top_from_with_referrer(
+        initiator: Option<&'a str>,
+        referrer_policy: ReferrerPolicy,
+    ) -> Route<'a> {
         Route {
             jar: Jar::TopLevel,
             same_origin: false,
             initiator,
             referrer: initiator,
+            referrer_policy,
             navigation: false,
         }
     }
@@ -515,18 +571,20 @@ impl<'a> Route<'a> {
             same_origin: false,
             initiator: None,
             referrer: Some(doc),
+            referrer_policy: ReferrerPolicy::default(),
             navigation: false,
         }
     }
 
     /// A form POST the document at `doc` made: as [`for_document`](Self::for_document), but a top-level
     /// navigation — a cross-site hop's `Set-Cookie` is kept in the shared jar (D177).
-    fn for_form_post(doc: &'a str) -> Route<'a> {
+    fn for_form_post(doc: &'a str, referrer_policy: ReferrerPolicy) -> Route<'a> {
         Route {
             jar: Jar::ForDocument(doc),
             same_origin: false,
             initiator: None,
             referrer: Some(doc),
+            referrer_policy,
             navigation: true,
         }
     }
@@ -538,6 +596,7 @@ impl<'a> Route<'a> {
             same_origin: true,
             initiator: None,
             referrer: Some(doc),
+            referrer_policy: ReferrerPolicy::default(),
             navigation: false,
         }
     }
@@ -549,6 +608,7 @@ impl<'a> Route<'a> {
             same_origin: false,
             initiator: None,
             referrer: None,
+            referrer_policy: ReferrerPolicy::default(),
             navigation: false,
         }
     }
@@ -900,6 +960,9 @@ pub struct Loaded {
     pub content_type: Option<String>,
     pub content_disposition: Option<String>,
     pub csp: Option<String>,
+    /// The response's `Referrer-Policy`, parsed: the next navigation this document starts sends what
+    /// it allows. A local file or a cache hit carries the default (no header).
+    pub referrer_policy: ReferrerPolicy,
     /// The final response's `Refresh` header, as sent: the shell parses it with the meta-refresh
     /// parser (an HTTP `Refresh` is the same instruction as `<meta http-equiv=refresh>`).
     pub refresh: Option<String>,
@@ -927,6 +990,7 @@ pub fn load(target: &str) -> Result<Loaded, NetError> {
             content_type: None,
             content_disposition: None,
             csp: None,
+            referrer_policy: ReferrerPolicy::default(),
             refresh: None,
         })
     }
@@ -1004,6 +1068,9 @@ pub struct FetchedDocument {
     pub content_type: Option<String>,
     pub content_disposition: Option<String>,
     pub csp: Option<String>,
+    /// The response's `Referrer-Policy`, parsed: the next navigation this document starts sends what
+    /// it allows (a cache hit has no header and the default).
+    pub referrer_policy: ReferrerPolicy,
     pub refresh: Option<String>,
     charset: Option<String>,
     /// The URL that was asked for, which every error names (not the hop a redirect ended on).
@@ -1060,6 +1127,7 @@ impl FetchedDocument {
             content_type,
             content_disposition,
             csp,
+            referrer_policy,
             refresh,
             charset,
             url,
@@ -1075,6 +1143,7 @@ impl FetchedDocument {
             content_type,
             content_disposition,
             csp,
+            referrer_policy,
             refresh,
         };
         match body {
@@ -1240,7 +1309,16 @@ pub fn document_from_with_limit(
     target: &str,
     limit: usize,
 ) -> Result<FetchedDocument, NetError> {
-    document_start(agent(), initiator, target, limit, Some(true), true, None)
+    document_start(
+        agent(),
+        initiator,
+        target,
+        limit,
+        Some(true),
+        true,
+        None,
+        ReferrerPolicy::default(),
+    )
 }
 
 /// [`document_from`] for a top-level response that is streamed to a file if it turns out to be one: the
@@ -1251,6 +1329,16 @@ pub fn document_download_from(
     initiator: Option<&str>,
     target: &str,
 ) -> Result<FetchedDocument, NetError> {
+    document_download_from_with_referrer(initiator, target, ReferrerPolicy::default())
+}
+
+/// [`document_download_from`], carrying the starting page's `Referrer-Policy`: every hop of the
+/// navigation sends the `Referer` that policy allows.
+pub fn document_download_from_with_referrer(
+    initiator: Option<&str>,
+    target: &str,
+    referrer_policy: ReferrerPolicy,
+) -> Result<FetchedDocument, NetError> {
     document_start(
         agent(),
         initiator,
@@ -1259,11 +1347,13 @@ pub fn document_download_from(
         Some(true),
         true,
         Some(DOWNLOAD_BODY_TIMEOUT),
+        referrer_policy,
     )
 }
 
 /// [`document_from_with_limit`], where `retry` says whether a revalidated entry that has since gone
 /// may be asked for again (P2-13, the same rule [`send_once`] follows).
+#[allow(clippy::too_many_arguments)]
 fn document_start(
     agent: &ureq::Agent,
     initiator: Option<&str>,
@@ -1272,6 +1362,7 @@ fn document_start(
     cache: Option<bool>,
     retry: bool,
     save: Option<Duration>,
+    referrer_policy: ReferrerPolicy,
 ) -> Result<FetchedDocument, NetError> {
     let started = match send_start(
         agent,
@@ -1279,7 +1370,7 @@ fn document_start(
         Shape::get(),
         cache,
         Accept::Document.value(),
-        Route::top_from(initiator),
+        Route::top_from_with_referrer(initiator, referrer_policy),
         save,
     )? {
         Start::Cached(hit) => return fetched_from_hit(hit, target, limit),
@@ -1293,7 +1384,16 @@ fn document_start(
             return fetched_from_hit(hit, target, limit);
         }
         if retry {
-            return document_start(agent, initiator, target, limit, cache, false, save);
+            return document_start(
+                agent,
+                initiator,
+                target,
+                limit,
+                cache,
+                false,
+                save,
+                referrer_policy,
+            );
         }
     }
     let meta = started
@@ -1313,6 +1413,7 @@ fn document_start(
         content_type: started.content_type,
         content_disposition: started.content_disposition,
         csp: started.csp,
+        referrer_policy: started.referrer_policy,
         refresh: started.refresh,
         charset,
         url: target.to_owned(),
@@ -1338,6 +1439,8 @@ fn fetched_from_hit(hit: cache::Hit, url: &str, limit: usize) -> Result<FetchedD
         content_type: hit.content_type,
         content_disposition: hit.content_disposition,
         csp: hit.csp,
+        // The cache keeps no status and no headers: a hit carries no `Referrer-Policy`.
+        referrer_policy: ReferrerPolicy::default(),
         // The cache keeps no status and no headers: a hit carries no `Refresh`.
         refresh: None,
         charset: hit.charset,
@@ -1420,7 +1523,26 @@ pub fn post_for(
     content_type: &str,
     body: &[u8],
 ) -> Result<(Loaded, String), NetError> {
-    post_for_with_limit(doc_url, url, content_type, body, MAX_BODY_BYTES)
+    post_for_with_referrer(doc_url, url, content_type, body, ReferrerPolicy::default())
+}
+
+/// [`post_for`], carrying the submitting document's `Referrer-Policy`: the POST's `Referer` follows
+/// what the page allows.
+pub fn post_for_with_referrer(
+    doc_url: &str,
+    url: &str,
+    content_type: &str,
+    body: &[u8],
+    referrer_policy: ReferrerPolicy,
+) -> Result<(Loaded, String), NetError> {
+    post_for_with_limit_and_referrer(
+        doc_url,
+        url,
+        content_type,
+        body,
+        MAX_BODY_BYTES,
+        referrer_policy,
+    )
 }
 
 /// Like [`post_for`] with the cap set to `limit` bytes for both bodies, so a test can prove it without
@@ -1431,6 +1553,25 @@ pub fn post_for_with_limit(
     content_type: &str,
     body: &[u8],
     limit: usize,
+) -> Result<(Loaded, String), NetError> {
+    post_for_with_limit_and_referrer(
+        doc_url,
+        url,
+        content_type,
+        body,
+        limit,
+        ReferrerPolicy::default(),
+    )
+}
+
+/// [`post_for_with_limit`], with the submitter's `Referrer-Policy`.
+fn post_for_with_limit_and_referrer(
+    doc_url: &str,
+    url: &str,
+    content_type: &str,
+    body: &[u8],
+    limit: usize,
+    referrer_policy: ReferrerPolicy,
 ) -> Result<(Loaded, String), NetError> {
     if body.len() > limit {
         return Err(NetError::BodyTooLarge {
@@ -1455,7 +1596,7 @@ pub fn post_for_with_limit(
         shape,
         None,
         Accept::Document.value(),
-        Route::for_form_post(doc_url),
+        Route::for_form_post(doc_url, referrer_policy),
     )
     .and_then(|raw| raw.success(url))
 }
@@ -1532,6 +1673,7 @@ fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<Raw, NetE
             content_type: hit.content_type,
             content_disposition: hit.content_disposition,
             csp: hit.csp,
+            referrer_policy: ReferrerPolicy::default(),
             // The cache keeps no status and no headers: a hit carries no `Refresh`.
             refresh: None,
         },
@@ -2834,6 +2976,9 @@ struct Started {
     content_disposition: Option<String>,
     refresh: Option<String>,
     csp: Option<String>,
+    /// The final response's `Referrer-Policy`, parsed: the next navigation started from this document
+    /// sends what it allows (a cache hit or a local file has no header and the default).
+    referrer_policy: ReferrerPolicy,
     final_url: String,
     key: Option<cache::Key>,
     validators: Option<(Option<String>, Option<String>)>,
@@ -3028,7 +3173,7 @@ fn send_start(
         // script — the full URL on the page's own origin, only the origin across origins, and
         // nothing on an https-to-http downgrade, the default a modern browser sends. A redirect
         // chain keeps the page it started from, because the initiator never changes.
-        let referer = referer_for(route.referrer, &current);
+        let referer = referer_for(route.referrer, &current, route.referrer_policy);
         let resp = request(
             &hop,
             &current,
@@ -3154,6 +3299,18 @@ fn send_start(
             .join(", ");
         (!joined.trim().is_empty()).then_some(joined)
     };
+    // The next navigation this document starts carries this policy (last known token wins).
+    let referrer_header = {
+        let joined = resp
+            .headers()
+            .get_all("referrer-policy")
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect::<Vec<_>>()
+            .join(", ");
+        (!joined.trim().is_empty()).then_some(joined)
+    };
+    let referrer_policy = ReferrerPolicy::parse(referrer_header.as_deref());
     Ok(Start::Live(Started {
         resp,
         status,
@@ -3162,6 +3319,7 @@ fn send_start(
         content_disposition,
         refresh,
         csp,
+        referrer_policy,
         final_url,
         key,
         validators,
@@ -3258,6 +3416,7 @@ fn send_once(
             content_type: started.content_type,
             content_disposition: started.content_disposition,
             csp: started.csp,
+            referrer_policy: started.referrer_policy,
             refresh: started.refresh,
         },
         final_url: started.final_url,
@@ -3650,9 +3809,18 @@ mod tests {
         save: Option<Duration>,
     ) -> Result<u64, StreamError> {
         let mut out = Vec::new();
-        document_start(agent, None, url, MAX_DOWNLOAD_BYTES, None, true, save)
-            .map_err(StreamError::Net)?
-            .stream(&mut out, &AtomicBool::new(false))
+        document_start(
+            agent,
+            None,
+            url,
+            MAX_DOWNLOAD_BYTES,
+            None,
+            true,
+            save,
+            ReferrerPolicy::default(),
+        )
+        .map_err(StreamError::Net)?
+        .stream(&mut out, &AtomicBool::new(false))
     }
 
     /// The TLS client configuration is built once per (host, port) and reused, so rustls' resumption
