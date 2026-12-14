@@ -1563,9 +1563,11 @@ struct Policy {
     /// `None` when this policy names neither `script-src` nor `default-src`, or names only sources
     /// this build cannot judge: either way it says nothing about scripts.
     sources: Option<Vec<Source>>,
-    /// A `'sha256-…'`/`'sha384-…'`/`'sha512-…'` hash source is listed. Hashes are not matching sources
-    /// here (base64 is available but the digests are not computed), but CSP3 makes a hash source suppress
-    /// `'unsafe-inline'`, so it is remembered apart from `sources`.
+    /// The hash sources this policy names, with their decoded digests. A hash allows exactly the inline
+    /// script whose text digests to it (CSP3).
+    hashes: Vec<HashSource>,
+    /// A hash source is listed, even one whose value cannot be decoded: CSP3 makes a hash source
+    /// suppress `'unsafe-inline'` whether or not it can match.
     has_hash: bool,
 }
 
@@ -1640,6 +1642,15 @@ impl ScriptPolicy {
             .all(|policy| policy.allows_inline(nonce))
     }
 
+    /// Whether an inline `<script>` whose text is `text` runs under every policy: a nonce or a listed
+    /// hash authorises it, and either one suppresses `'unsafe-inline'` (CSP3). Inline `on…=` attributes
+    /// keep [`allows_inline`](Self::allows_inline): a handler is not an element's script text.
+    pub fn allows_inline_script(&self, text: &str, nonce: Option<&str>) -> bool {
+        self.policies
+            .iter()
+            .all(|policy| policy.allows_inline_script(text, nonce))
+    }
+
     /// Whether a script at `url` may be fetched and run by the document at `document`, under every
     /// policy. `nonce` is the element's `nonce` attribute, when it has one: a nonce the policy names
     /// authorises the script on its own, whatever its URL (CSP3), and under `'strict-dynamic'` it is the
@@ -1685,20 +1696,28 @@ impl Policy {
         let Some(raw) = list.or(fallback) else {
             return Self {
                 sources: None,
+                hashes: Vec::new(),
                 has_hash: false,
             };
         };
         if raw.is_empty() {
             return Self {
                 sources: Some(Vec::new()),
+                hashes: Vec::new(),
                 has_hash: false,
             };
         }
         let mut has_hash = false;
+        let mut hashes = Vec::new();
         let mut recognised: Vec<Source> = Vec::new();
         for token in &raw {
-            // A hash is not a source this build can match, but CSP3 still makes it suppress
-            // `'unsafe-inline'`; remembering it apart keeps a hash-only list unjudgeable below.
+            // A hash source allows exactly the inline script whose text digests to it. One whose value
+            // is not base64 is that source ignored; it still suppresses `'unsafe-inline'` (CSP3).
+            if let Some(hash) = HashSource::parse(token) {
+                has_hash = true;
+                hashes.push(hash);
+                continue;
+            }
             if is_hash_source(token) {
                 has_hash = true;
                 continue;
@@ -1707,10 +1726,12 @@ impl Policy {
                 recognised.push(source);
             }
         }
-        // Nothing in the list this build can judge: read it as no restriction, so an unjudgeable
-        // policy is not a page that loses every script.
+        // Nothing in the list this build can judge, and no hash, is no restriction: an unjudgeable
+        // policy is not a page that loses every script. A hash-only list is a restriction all the same:
+        // it admits only the scripts it hashes and refuses external scripts, so `sources` is `Some`.
         Self {
-            sources: (!recognised.is_empty()).then_some(recognised),
+            sources: (!recognised.is_empty() || has_hash).then_some(recognised),
+            hashes,
             has_hash,
         }
     }
@@ -1725,6 +1746,29 @@ impl Policy {
         // CSP3: a nonce or hash source, and `'strict-dynamic'`, make the browser ignore `'unsafe-inline'`
         // — the strict policy `'nonce-R' 'unsafe-inline' 'strict-dynamic' https:` runs only its nonced
         // scripts, not every inline one a response happened to carry.
+        let ignored = self.has_hash
+            || self.strict_dynamic()
+            || sources
+                .iter()
+                .any(|source| matches!(source, Source::Nonce(_)));
+        !ignored && sources.contains(&Source::Inline)
+    }
+
+    /// [`allows_inline`](Self::allows_inline) for a `<script>` element's text: a nonce or a hash that
+    /// the text digests to authorises it, and either suppresses `'unsafe-inline'`. A policy that names
+    /// no script source at all still allows it, as before.
+    fn allows_inline_script(&self, text: &str, nonce: Option<&str>) -> bool {
+        let Some(sources) = &self.sources else {
+            return true;
+        };
+        if nonce_matches(sources, nonce) {
+            return true;
+        }
+        if self.hashes.iter().any(|hash| hash.matches(text)) {
+            return true;
+        }
+        // Same suppression as `allows_inline`: a listed hash, a nonce or `'strict-dynamic'` makes the
+        // browser ignore `'unsafe-inline'`, so a policy that lists both runs only the hashed scripts.
         let ignored = self.has_hash
             || self.strict_dynamic()
             || sources
@@ -1779,8 +1823,8 @@ fn nonce_matches(sources: &[Source], nonce: Option<&str>) -> bool {
 }
 
 /// Whether `token` is a `'sha256-…'`, `'sha384-…'` or `'sha512-…'` hash source. The algorithm keyword is
-/// case-insensitive; the base64 value after it is not, and is never compared (the digests are not
-/// computed here), only remembered so it suppresses `'unsafe-inline'`.
+/// case-insensitive; the base64 value after it is not. A token that looks like one but whose value does
+/// not decode still suppresses `'unsafe-inline'`; it just never matches.
 fn is_hash_source(token: &str) -> bool {
     let token = token.trim();
     let Some(body) = token
@@ -1793,6 +1837,61 @@ fn is_hash_source(token: &str) -> bool {
     ["sha256-", "sha384-", "sha512-"]
         .iter()
         .any(|algorithm| lower.starts_with(algorithm) && lower.len() > algorithm.len())
+}
+
+/// One `'sha256-…'` (or SHA-384/512) source with its decoded digest. The digest is the SHA-2 the TLS
+/// stack already carries; no second hash is brought in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HashSource {
+    algorithm: HashAlgorithm,
+    digest: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HashAlgorithm {
+    Sha256,
+    Sha384,
+    Sha512,
+}
+
+impl HashSource {
+    /// `'sha256-…'` into its algorithm and digest, or `None` when the value is not base64. A source
+    /// that cannot be decoded is ignored (CSP3); the rest of the list still stands.
+    fn parse(token: &str) -> Option<Self> {
+        let body = token.trim().strip_prefix('\'')?.strip_suffix('\'')?;
+        let (algorithm, value) = body.split_once('-')?;
+        let algorithm = match algorithm.to_ascii_lowercase().as_str() {
+            "sha256" => HashAlgorithm::Sha256,
+            "sha384" => HashAlgorithm::Sha384,
+            "sha512" => HashAlgorithm::Sha512,
+            _ => return None,
+        };
+        Some(Self {
+            algorithm,
+            digest: decode_hash(value)?,
+        })
+    }
+
+    fn matches(&self, text: &str) -> bool {
+        use aws_lc_rs::digest::{SHA256, SHA384, SHA512, digest};
+        let bytes = text.as_bytes();
+        let digest = match self.algorithm {
+            HashAlgorithm::Sha256 => digest(&SHA256, bytes),
+            HashAlgorithm::Sha384 => digest(&SHA384, bytes),
+            HashAlgorithm::Sha512 => digest(&SHA512, bytes),
+        };
+        digest.as_ref() == self.digest.as_slice()
+    }
+}
+
+/// The digest bytes a hash source spells, in any of the base64 spellings a generator emits: standard
+/// or URL-safe, padded or not.
+fn decode_hash(given: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+    [STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD]
+        .into_iter()
+        .find_map(|engine| engine.decode(given).ok())
 }
 
 impl Source {
