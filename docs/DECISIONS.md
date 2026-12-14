@@ -3282,3 +3282,23 @@ Verify: `crates/meow-js/tests/document_fragment.rs` was RED first (`not a functi
 empty afterwards, each child's `parentNode` the target, a second append moving nothing, the fragment
 never in the tree, and the same move through `insertBefore`, `replaceChild`, `append` and `prepend`.
 Date: 2026-12-14.
+## D261: `window.performance` names a time origin and a navigation timing
+
+Why: youtube.com's load beacon threw on `performance.timing.responseStart` — `window.performance`
+was only `{ now }` — so a page reading the standard navigation timing to send a beacon threw exactly
+when it ran.
+
+How: the prelude defines `performance.timeOrigin` as `Date.now()` when the prelude is evaluated (the
+engine is created then, once per document) and `performance.timing` with the seven marks a beacon
+reads — navigationStart, fetchStart, requestStart, responseStart, responseEnd,
+domContentLoadedEventEnd, loadEventEnd — all equal to that origin: this build does not time the
+network, and a shortcut that says so is what keeps the member present instead of throwing.
+`getEntriesByType` and `getEntriesByName` answer empty arrays and `mark`, `measure`, `clearMarks` and
+`clearMeasures` are no-ops that store nothing, so a page marking in a loop adds no memory. `now()` is
+unchanged — monotonic milliseconds since the engine started.
+
+Verify: `crates/meow-js/tests/performance_timing.rs::performance_names_a_time_origin_and_a_navigation_timing`
+was RED first (`cannot read property 'responseStart' of undefined`) and GREEN after: `responseStart`
+is a finite number above zero, every mark equals `timeOrigin`, `now()` rises across a busy loop, both
+entry lookups answer 0, and 1000 `mark` calls followed by a lookup still answer 0 — nothing is
+stored. Date: 2026-12-15.
