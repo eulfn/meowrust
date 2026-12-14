@@ -652,6 +652,14 @@
     get currentScript() { const id = n.currentScript(); return id == null ? null : wrap(id); },
     get readyState() { return "complete"; },
     get hidden() { return false; },
+    // KNOWN_ISSUES' location entry assumed `document.URL`: the loaded address, which a URL a
+    // `pushState` left behind does not change (`location.href` is that one). `documentURI` is the
+    // same string, and `baseURI` too because no `<base>` handling exists. `compatMode` is the
+    // standards mode: Blitz exposes no quirks mode, so a layout branch takes that path every time.
+    get URL() { return n.getHref(); },
+    get documentURI() { return n.getHref(); },
+    get baseURI() { return n.getHref(); },
+    get compatMode() { return "CSS1Compat"; },
     get cookie() { return ""; },
     set cookie(_v) {},
     get all() { return undefined; },
