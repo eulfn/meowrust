@@ -481,8 +481,17 @@
     set value(v) {
       if (n.tag(this._id) !== "select") {
         // A script write changes the value the page shows, not the markup default `reset()` and
-        // `defaultValue` restore, so the attribute it replaces is kept the first time.
-        if (this._defaultValue === undefined) this._defaultValue = n.getAttr(this._id, "value") ?? "";
+        // `defaultValue` restore, so the attribute it replaces is kept the first time. The types whose
+        // value mode is "default" — hidden, submit, image, reset, button, checkbox, radio, file — have
+        // no value state of their own: the write sets the attribute itself, so remembering it would
+        // make a reset throw the write away.
+        const type = (n.getAttr(this._id, "type") || "text").toLowerCase();
+        const defaultMode =
+          n.tag(this._id) === "input" &&
+          ["hidden", "submit", "image", "reset", "button", "checkbox", "radio", "file"].includes(type);
+        if (!defaultMode && this._defaultValue === undefined) {
+          this._defaultValue = n.getAttr(this._id, "value") ?? "";
+        }
         n.setValue(this._id, String(v));
         return;
       }

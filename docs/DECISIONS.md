@@ -2904,8 +2904,11 @@ rewrites it, `_mark` now remembers the attribute an option had the first time it
 (`_defaultSelected`), and `reset` replays that; an option nothing touched still carries its authored
 attribute. The `value` attribute is the value state the same way, so the `value` setter remembers the
 attribute it replaces the first time a script writes (`_defaultValue`), and `defaultValue` and `reset`
-read that instead of the rewritten attribute. `defaultValue` is that remembered `value` attribute, or
-a textarea's text content, with the same setters `defaultChecked` has.
+read that instead of the rewritten attribute — except for an input whose value mode is "default"
+(`hidden`, `submit`, `image`, `reset`, `button`, `checkbox`, `radio`, `file`), where the attribute is
+the value itself: the write already is the default, so nothing is remembered and a reset leaves it
+alone. `defaultValue` is that remembered `value` attribute, or a textarea's text content, with the same
+setters `defaultChecked` has.
 
 Test first: the two tests in `crates/meow-shell/tests/form_controls.rs` were RED first
 (`TypeError: not a function` from the timer, the reset never ran, `#seen` empty) and GREEN after:
@@ -2914,7 +2917,10 @@ the listener sees `bubbles`/`cancelable`, `defaultValue`/`defaultChecked` read t
 prevented reset leaves `alicex|false|l`. Two later tests were RED first and GREEN after: a `reset`
 listener that calls `f.reset()` ran 54 times (`54` instead of `1`) and now runs once with no error, and
 `input.value = 'bob'` after a `value=alice` markup read `bob|bob` before the reset and now reads
-`bob|alice`, with the reset restoring `alice`. The other form_controls, `form_state` and POST tests
+`bob|alice`, with the reset restoring `alice`. A review later found that remembering the attribute for
+every type undid a script write to a hidden input (a reset restored the markup token, so a submitted
+form sent the wrong value): `a_script_write_to_a_default_mode_input_survives_a_reset` was RED first
+(`a|a`) and GREEN after (`b|b`). The other form_controls, `form_state` and POST tests
 stay green. Date: 2026-12-14.
 
 ## D245: `window.isSecureContext` reads the document's URL, and a `file:` target is its own base

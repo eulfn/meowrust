@@ -764,3 +764,35 @@ fn a_script_value_write_keeps_the_markup_default() {
         doc.take_js_errors()
     );
 }
+
+/// A hidden input's value mode is "default": a script write sets the content attribute, so the write
+/// *is* the markup default. A reset must leave it alone — the token a page puts into a hidden field
+/// before submitting is the token the server has to receive.
+#[test]
+fn a_script_write_to_a_default_mode_input_survives_a_reset() {
+    let (mut doc, _links) = scripted(
+        "<!doctype html><title>Reset</title><body><form id=f>\
+         <input type=hidden id=h name=h value=a></form>\
+         <p id=seen></p><script>\
+         setTimeout(function () {\
+           var h = document.getElementById('h');\
+           h.value = 'b';\
+           document.getElementById('f').reset();\
+           document.getElementById('seen').textContent = [h.value, h.defaultValue].join('|');\
+         }, 0);</script></body>",
+    );
+    assert!(
+        doc.tick(std::time::Instant::now() + std::time::Duration::from_secs(1)),
+        "the timer did not run"
+    );
+    assert_eq!(
+        text_of(&doc, "#seen"),
+        "b|b",
+        "a reset undid the script's write to a hidden input"
+    );
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "{:?}",
+        doc.take_js_errors()
+    );
+}
