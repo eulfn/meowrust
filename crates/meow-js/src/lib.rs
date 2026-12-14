@@ -109,12 +109,6 @@ const MAX_PENDING_CLICKS: usize = 16;
 /// submits in a loop must not grow it while the shell is busy.
 const MAX_PENDING_FORMS: usize = 16;
 
-/// Most `window.scrollTo`/`scrollBy` calls that may wait in the engine's queue, for the same reason as
-/// [`MAX_PENDING_CLICKS`]: a script that scrolls in a loop must not grow it while the shell is busy,
-/// and the viewport has one final offset to land on. A batch this size is a few dozen pixels, never a
-/// page-height jump.
-const MAX_PENDING_SCROLLS: usize = 64;
-
 /// Most scripts a page may add by script and have run (M6): a script that adds a script that adds a script
 /// would otherwise run until the page's JS budget ran out, every pass.
 pub const MAX_ADDED_SCRIPTS: usize = 256;
@@ -1097,7 +1091,7 @@ pub enum ScrollRequest {
     By(f64),
 }
 
-type PendingScrolls = Rc<RefCell<Vec<ScrollRequest>>>;
+type PendingScroll = Rc<RefCell<Option<ScrollRequest>>>;
 
 /// One document's JavaScript engine.
 pub struct Js {
@@ -1152,9 +1146,9 @@ pub struct Js {
     /// the shell's to build, as a queued `el.click()` is. The second member is the submitter a
     /// `requestSubmit(submitter)` named, when one did.
     forms: PendingForms,
-    /// The `window.scrollTo`/`scrollBy`s the page asked for, waiting for the shell's tick: the engine
+    /// The `window.scrollTo`/`scrollBy` the page asked for, waiting for the shell's tick: the engine
     /// holds the document while a script runs, so the viewport move is applied after it returns.
-    scrolls: PendingScrolls,
+    scrolls: PendingScroll,
 }
 
 impl Drop for Js {
@@ -1345,7 +1339,7 @@ impl Js {
         let clicks: Rc<RefCell<Vec<NodeId>>> = Rc::default();
         let click_flag: Rc<Cell<Option<NodeId>>> = Rc::default();
         let forms: PendingForms = Rc::default();
-        let scrolls: PendingScrolls = Rc::default();
+        let scrolls: PendingScroll = Rc::default();
         let (tree_changes, added, inline_handlers) = ctx
             .with(|ctx| {
                 install(
@@ -1429,17 +1423,17 @@ impl Js {
         !self.forms.borrow().is_empty()
     }
 
-    /// The `window.scrollTo`/`scrollBy`s the page asked for since the last call, oldest first. The
-    /// shell applies each one to the viewport after the script returns; the engine holds the document
-    /// while it runs, so it cannot move it here.
-    pub fn take_scrolls(&self) -> Vec<ScrollRequest> {
-        std::mem::take(&mut *self.scrolls.borrow_mut())
+    /// The `window.scrollTo`/`scrollBy` the page asked for since the last call, coalesced the way a
+    /// browser's pending scroll is. The shell applies it to the viewport after the script returns; the
+    /// engine holds the document while it runs, so it cannot move it here.
+    pub fn take_scroll(&mut self) -> Option<ScrollRequest> {
+        self.scrolls.borrow_mut().take()
     }
 
     /// Whether a `scrollTo`/`scrollBy` is waiting for the shell: the loop must wake for it even when
     /// no timer is due.
-    pub fn has_pending_scrolls(&self) -> bool {
-        !self.scrolls.borrow().is_empty()
+    pub fn has_pending_scroll(&self) -> bool {
+        self.scrolls.borrow().is_some()
     }
 
     /// Give the engine the document's `Content-Security-Policy` (S13). Called once, right after the
@@ -2538,7 +2532,7 @@ fn install<'js>(
     clicks: Rc<RefCell<Vec<NodeId>>>,
     click_flag: Rc<Cell<Option<NodeId>>>,
     forms: PendingForms,
-    scrolls: PendingScrolls,
+    scrolls: PendingScroll,
     window_name: Rc<WindowName>,
     referrer: Rc<String>,
 ) -> rquickjs::Result<Installed> {
@@ -3170,19 +3164,20 @@ fn install<'js>(
         to_stderr(&format!("meow-js: missing {what}"));
         Ok::<_, Error>(())
     });
-    // `window.scrollTo`/`scrollBy`: the shell applies the move once this script has returned, because
+    // `window.scrollTo`/`scrollBy`: the shell applies one move once this script has returned, because
     // the engine holds the document while it runs and only the shell can clamp the offset to the
-    // document. A page that scrolls in a loop fills no more than `MAX_PENDING_SCROLLS`.
+    // document. Requests coalesce in one slot the way a browser's pending scroll does: a `To` replaces
+    // it and a `By` adds to it, so a loop of scrolls costs one move and one `scroll` event per tick,
+    // and the last request is never dropped.
     let queued_scrolls = scrolls.clone();
     native!("scroll", |_c, _d, absolute: bool, y: f64| {
-        let mut queue = queued_scrolls.borrow_mut();
-        if queue.len() < MAX_PENDING_SCROLLS {
-            queue.push(if absolute {
-                ScrollRequest::To(y)
-            } else {
-                ScrollRequest::By(y)
-            });
-        }
+        let mut slot = queued_scrolls.borrow_mut();
+        *slot = Some(match (*slot, absolute) {
+            (Some(ScrollRequest::To(y0)), false) => ScrollRequest::To(y0 + y),
+            (Some(ScrollRequest::By(d0)), false) => ScrollRequest::By(d0 + y),
+            (_, true) => ScrollRequest::To(y),
+            (None, false) => ScrollRequest::By(y),
+        });
         Ok::<_, Error>(())
     });
     // `HTMLElement.prototype.click`: the shell plays the click through the pointer-event path a

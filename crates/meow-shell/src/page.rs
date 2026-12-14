@@ -197,23 +197,20 @@ impl PageDoc {
     }
 
     /// The `window.scrollTo`/`scrollBy`s the page's scripts asked for, applied here on the event loop
-    /// through the same clamped viewport scroll the keys and history restore use. A move that does not
-    /// change the offset fires no `scroll` event, so a script at the top or the bottom of a page does
-    /// nothing at all.
+    /// through the same clamped viewport scroll the keys and history restore use. Requests in one tick
+    /// coalesce into one move, so a scrolling loop fires one `scroll` event, not one per call; a move
+    /// that does not change the offset fires none.
     fn drain_scrolls(&mut self) {
-        let queued = match &self.js {
-            Some(js) => js.take_scrolls(),
-            None => Vec::new(),
+        let Some(request) = self.js.as_mut().and_then(|js| js.take_scroll()) else {
+            return;
         };
-        for request in queued {
-            match request {
-                ScrollRequest::To(y) => {
-                    self.scroll_to(y);
-                }
-                ScrollRequest::By(dy) => {
-                    let y = self.inner().viewport_scroll().y;
-                    self.scroll_to(y + dy);
-                }
+        match request {
+            ScrollRequest::To(y) => {
+                self.scroll_to(y);
+            }
+            ScrollRequest::By(dy) => {
+                let y = self.inner().viewport_scroll().y;
+                self.scroll_to(y + dy);
             }
         }
     }
@@ -407,7 +404,7 @@ impl PageDoc {
         // A queued `form.submit()` is the same: it is played on the next tick.
         let submit = js.has_pending_form_submits().then(Instant::now);
         // A queued `scrollTo`/`scrollBy` too: it is applied on the next tick.
-        let scroll = js.has_pending_scrolls().then(Instant::now);
+        let scroll = js.has_pending_scroll().then(Instant::now);
         [js.next_due(), fetch, click, submit, scroll]
             .into_iter()
             .flatten()
