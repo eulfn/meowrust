@@ -1186,10 +1186,12 @@ struct AddedFetch {
 }
 
 /// One `fetch()` the page made: the id its promise is keyed by, and the channel its thread posts the
-/// result on.
+/// result on. `ignored` marks a `sendBeacon`: its entry bounds the in-flight count like any fetch, and
+/// the poller then drops the result, so the page has no promise and is not woken by the response.
 struct InFlight {
     id: f64,
     rx: std::sync::mpsc::Receiver<Fetched>,
+    ignored: bool,
 }
 
 /// What a fetch thread sends back: a response's status, headers and body text, or the message a
@@ -1658,7 +1660,11 @@ impl Js {
             let mut done = Vec::new();
             in_flight.retain(|fetch| match fetch.rx.try_recv() {
                 Ok(result) => {
-                    done.push((fetch.id, result));
+                    // A beacon's result is dropped here: the page has no promise to settle and must
+                    // not be woken as if a response had arrived.
+                    if !fetch.ignored {
+                        done.push((fetch.id, result));
+                    }
                     false
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => true,
@@ -3444,7 +3450,8 @@ fn install<'js>(
                       url: String,
                       method: String,
                       headers: Vec<String>,
-                      body: Option<String>| {
+                      body: Option<String>,
+                      ignore_response: bool| {
                     if Instant::now() > deadline.get() {
                         return throw(&c, "script budget exceeded");
                     }
@@ -3510,13 +3517,19 @@ fn install<'js>(
                                         headers: response.headers,
                                         final_url: response.final_url,
                                         redirected: response.redirected,
-                                        body: Some(
-                                            meow_net::decode(
-                                                &response.body,
-                                                response.charset.as_deref(),
+                                        // A beacon's response is nobody's to read: skip the decode
+                                        // rather than build a body text that is dropped at the poller.
+                                        body: if ignore_response {
+                                            None
+                                        } else {
+                                            Some(
+                                                meow_net::decode(
+                                                    &response.body,
+                                                    response.charset.as_deref(),
+                                                )
+                                                .0,
                                             )
-                                            .0,
-                                        ),
+                                        },
                                         error: None,
                                     },
                                     Err(err) => Fetched {
@@ -3532,7 +3545,11 @@ fn install<'js>(
                             });
                     match spawned {
                         Ok(_) => {
-                            fetches.borrow_mut().push(InFlight { id, rx });
+                            fetches.borrow_mut().push(InFlight {
+                                id,
+                                rx,
+                                ignored: ignore_response,
+                            });
                             Ok(None)
                         }
                         Err(err) => Ok(Some(format!("cannot start the fetch thread: {err}"))),
