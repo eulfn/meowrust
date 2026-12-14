@@ -1796,7 +1796,9 @@ impl Source {
                     return false;
                 };
                 let host_ok = if *wildcard {
-                    url_host == host || url_host.ends_with(&format!(".{host}"))
+                    // CSP3 6.7.2.10: `*.` keeps the dot, so `*.example.com` is the suffix
+                    // `.example.com`; the bare host is not a wildcard match.
+                    url_host.ends_with(&format!(".{host}"))
                 } else {
                     url_host == host
                 };
