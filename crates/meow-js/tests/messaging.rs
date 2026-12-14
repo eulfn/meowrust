@@ -257,6 +257,28 @@ fn a_closed_port_delivers_nothing_to_a_listener() {
     );
 }
 
+/// The same empty `ports` on a `window.postMessage` event: a page reading `e.ports.length` there must
+/// take the shape a browser gives it instead of throwing.
+#[test]
+fn a_window_message_event_carries_an_empty_ports_sequence() {
+    let (mut doc, js) = page(
+        "<p id=o></p><script>
+          window.onmessage = function (e) {
+            document.getElementById('o').textContent = e.ports.length + ',' + Array.isArray(e.ports);
+          };
+          window.postMessage('x', '*');
+        </script>",
+    );
+    js.enter(&mut doc, |_| {
+        js.tick(Instant::now() + Duration::from_millis(1))
+    });
+    assert_eq!(
+        text(&doc, "o"),
+        "0,true",
+        "a window message event had no ports sequence"
+    );
+}
+
 /// A message event carries the spec's empty `ports` sequence, so a page that reads `e.ports.length`
 /// takes the shape a browser gives it instead of throwing.
 #[test]

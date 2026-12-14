@@ -154,6 +154,37 @@ fn a_post_sends_its_string_body() {
     assert!(request.ends_with("a=1"), "{request}");
 }
 
+/// A `FormData` sent by XHR reaches the server as the URL-encoded pairs, not as the string
+/// `[object Object]`.
+#[test]
+fn a_post_sends_a_form_data_body_urlencoded() {
+    let (base, seen) = serve(|_| ok_json("{}"));
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          var fd = new FormData();
+          fd.append("a", "1");
+          fd.append("b", "x y");
+          var x = new XMLHttpRequest();
+          x.onload = function () { document.getElementById("o").textContent = "done " + x.status; };
+          x.open("POST", "/submit");
+          x.send(fd);
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+
+    settle(&mut doc, &js);
+
+    assert_eq!(text(&doc, "o"), "done 200");
+    let request = seen.recv().unwrap();
+    let lower = request.to_ascii_lowercase();
+    assert!(!request.contains("[object Object]"), "{request}");
+    assert!(
+        lower.contains("\r\ncontent-type: application/x-www-form-urlencoded"),
+        "{request}"
+    );
+    assert!(request.ends_with("\r\n\r\na=1&b=x+y"), "{request}");
+}
+
 #[test]
 fn a_refused_request_fires_onerror_and_not_onload() {
     // Fetch's own rule: a request off the page's origin is refused, which is a network error here.
