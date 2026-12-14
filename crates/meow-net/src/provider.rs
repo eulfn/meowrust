@@ -2,7 +2,7 @@
 //! a [`NetProvider`], which this implements on top of [`crate::get_final`] and
 //! [`crate::read_file_limited`].
 
-use blitz_traits::net::{Bytes, Method, NetHandler, NetProvider, Request};
+use blitz_traits::net::{Bytes, Method, NetHandler, NetProvider, Request, Url};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Condvar, Mutex};
@@ -358,7 +358,15 @@ fn fetch_one(
     allow_file: bool,
     doc_url: Option<&str>,
 ) -> Result<(String, Vec<u8>), NetError> {
-    let url = &request.url;
+    // A stylesheet may name an absolute URL as a root path — `url(/https://static.files.bbci.co.uk/
+    // …/Freight_Disp_Light.woff2)`, which BBC's CSS ships. Joined against the page, as `url::Url::join`
+    // and every browser do, that becomes `https://www.bbc.com/https://static…`, so the font is asked of
+    // the wrong host and 404s. Repair the shape here, where sub-resources enter this crate, so the
+    // request goes to the host the site meant. It is a compatibility repair, not a policy: it grants
+    // nothing a page could not ask for by naming that URL outright, and every later step (cookies,
+    // mixed content, HSTS, redirects) sees the repaired URL.
+    let repaired = repair_root_absolute(&request.url);
+    let url = repaired.as_ref().unwrap_or(&request.url);
     // shortcut: only GET with no body or abort signal (the one header read is `Accept`, which Blitz
     // sets for the kinds it knows); forms and fetch() arrive in M5.
     if request.method != Method::GET {
@@ -405,6 +413,25 @@ fn fetch_one(
             format!("unsupported scheme {other}"),
         )),
     }
+}
+
+/// `Some(inner)` when `url` is a root path whose first segment is itself an absolute `http(s)` URL —
+/// `/https://host/x` → `https://host/x` — the shape a broken stylesheet ships. The query moves to the
+/// inner URL when the inner one has none of its own; a fragment on the outer URL is dropped by the
+/// parse, as it never names the resource. `None` for every other URL, so the common path is untouched.
+fn repair_root_absolute(url: &Url) -> Option<Url> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let inner = url.path().strip_prefix('/')?;
+    if !(inner.starts_with("http://") || inner.starts_with("https://")) {
+        return None;
+    }
+    let mut fixed = Url::parse(inner).ok()?;
+    if fixed.query().is_none() {
+        fixed.set_query(url.query());
+    }
+    Some(fixed)
 }
 
 /// Decodes `data:[<mediatype>][;base64],<data>` (RFC 2397): percent-decoding, then base64 if the
@@ -493,6 +520,35 @@ mod tests {
         assert_eq!(base64_decode(b"aGVsbG8=x"), None);
         assert_eq!(base64_decode(b"a"), None);
         assert_eq!(percent_decode("a%20b%zz%4"), b"a b%zz%4");
+    }
+
+    /// The BBC stylesheet shape: an absolute URL behind a root path. A plain URL is left alone, and a
+    /// root path that is not an http(s) URL (or that parses to nothing) is not repaired either.
+    #[test]
+    fn a_root_path_naming_an_absolute_url_is_repaired() {
+        let parse = |s: &str| Url::parse(s).unwrap();
+        let fixed = |s: &str| repair_root_absolute(&parse(s)).map(|u| u.to_string());
+        assert_eq!(
+            fixed("https://www.bbc.com/https://static.test/f.woff2").as_deref(),
+            Some("https://static.test/f.woff2")
+        );
+        assert_eq!(
+            fixed("http://a.test/http://b.test:8080/f.woff2?k=1").as_deref(),
+            Some("http://b.test:8080/f.woff2?k=1")
+        );
+        // The outer query moves to the inner URL only when the inner one has none.
+        assert_eq!(
+            fixed("http://a.test/http://b.test/f?v=2").as_deref(),
+            Some("http://b.test/f?v=2")
+        );
+        assert_eq!(
+            fixed("http://a.test/https://b.test/f?outer=1").as_deref(),
+            Some("https://b.test/f?outer=1")
+        );
+        assert_eq!(fixed("https://a.test/x.css"), None);
+        assert_eq!(fixed("https://a.test/xx:https://b.test/f"), None);
+        assert_eq!(fixed("file:///https://b.test/f"), None);
+        assert_eq!(fixed("https://a.test/https://[::1/f"), None);
     }
 
     fn png(width: u32, height: u32) -> Vec<u8> {
