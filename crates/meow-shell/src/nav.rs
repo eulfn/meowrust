@@ -15,6 +15,7 @@ use winit::keyboard::KeyCode;
 
 use crate::session::MAX_OPEN_TABS;
 use crate::store::{Known, Store, Suggestion, prefix_match};
+use crate::{WindowName, new_window_name};
 
 /// Longest URL that may become a navigation: Chrome's 2 MiB limit. A page that sets `location.href` to a
 /// fresh URL of that size each time it loads (a 1 MiB `#fragment` plus a counter never reaches the
@@ -1971,6 +1972,10 @@ pub struct Tab<D> {
     /// Page zoom (D41): 1.0 is 100%, and it belongs to the tab, not the document, so a navigation
     /// in this tab keeps it. The window applies it through the document's viewport.
     pub zoom: f32,
+    /// `window.name`: the tab's browsing-context name, shared with every document built in it. A
+    /// page writes it through the document's engine and the next document here is born with it; a
+    /// new tab starts with the empty string and never shares the cell with another tab.
+    pub window_name: WindowName,
 }
 
 /// One Ctrl+= / Ctrl+- step, in tenths: the same 0.1 blitz-shell's own shortcut uses.
@@ -2009,12 +2014,19 @@ pub struct Tabs<D> {
 impl<D> Tabs<D> {
     /// One tab whose document is already in the window.
     pub fn new(nav: Navigator, label: String) -> Self {
+        Self::new_named(nav, label, new_window_name())
+    }
+
+    /// [`new`](Self::new) with the tab's `window.name` cell — the one the document already in the
+    /// window was built with.
+    pub fn new_named(nav: Navigator, label: String, window_name: WindowName) -> Self {
         Self {
             tabs: vec![Tab {
                 nav,
                 doc: None,
                 label,
                 zoom: 1.0,
+                window_name,
             }],
             active: 0,
             closed: Vec::new(),
@@ -2071,6 +2083,18 @@ impl<D> Tabs<D> {
     /// Append an inactive tab; returns its index. Refused at [`MAX_OPEN_TABS`]: nothing is added and
     /// the active index comes back, so a caller that switches to the returned tab stays where it is.
     pub fn open(&mut self, nav: Navigator, doc: D, label: String) -> usize {
+        self.open_named(nav, doc, label, new_window_name())
+    }
+
+    /// [`open`](Self::open) with the tab's `window.name` cell — the one its document was built with
+    /// ([`crate::build_page_named`]), so a script's write lands on this tab and a new tab starts "".
+    pub fn open_named(
+        &mut self,
+        nav: Navigator,
+        doc: D,
+        label: String,
+        window_name: WindowName,
+    ) -> usize {
         if self.is_full() {
             return self.active;
         }
@@ -2079,6 +2103,7 @@ impl<D> Tabs<D> {
             doc: Some(doc),
             label,
             zoom: self.base_zoom,
+            window_name,
         });
         let i = self.tabs.len() - 1;
         self.tell_visibility(i, false);

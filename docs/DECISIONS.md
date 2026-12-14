@@ -2455,3 +2455,31 @@ Verify: `crates/meow-shell/tests/noscript.rs` was RED first (`the noscript kept 
 "x"), (true, "")]`) and GREEN after: `<noscript><p>x</p><img src=/a.png></noscript>` has one text child
 holding the markup, `querySelector("noscript img")` is null, the loopback server never sees `/a.png`, and
 a `<noscript>` in `<head>` reads the same; the depth and find tests stay green. Date: 2026-12-14.
+
+## D226: `window.name` belongs to the tab
+
+Why: `window.name` did not exist, so a real site's login-flow return path or checkout step read
+`undefined`, wrote nowhere, and lost its state at the next navigation.
+
+How: the prelude defines `window.name` as an accessor over two plain natives (`windowName` and
+`setWindowName`) that read and write one `Rc<RefCell<String>>` cell. The cell is the tab's: `Tab` in
+`nav.rs` owns it (`window_name`), `build_page_named` hands it to the engine before the first script
+runs, and every document the shell builds in that tab — a click, a history move, a reload — gets the
+same cell, so a write survives the navigation and the next page is born with the name already set. A
+new tab (Ctrl+T, Ctrl+Shift+T, a `target=_blank` link or form, a restored tab) creates a fresh empty
+cell and never shares it. The write is a plain native, not `native_write!`: it changes no document,
+so it charges no DOM budget. The value is capped at `MAX_WINDOW_NAME_BYTES` (2 KiB, documented beside
+the native in meow-js) and a longer value is truncated at a character boundary rather than refused.
+
+Verify: `crates/meow-shell/tests/js_events.rs::a_window_name_belongs_to_the_tab_and_the_next_document_is_born_with_it`,
+`a_window_name_starts_as_the_empty_string` and `a_window_name_over_the_cap_is_truncated_not_refused`,
+plus `crates/meow-shell/tests/tabs_forms.rs::a_window_name_is_per_tab_and_survives_a_navigation_and_a_reload`,
+were RED first (the tests did not compile: `build_page_named`, `new_window_name`, `WindowName` and
+`MAX_WINDOW_NAME_BYTES` did not exist) and GREEN after: a page writes `flow-2`, its next document
+reads it, a reload keeps it, a second tab reads `""` and its write leaves the first tab's value
+alone, a 4 KiB value reads back at the 2 KiB cap, and the rest of the suite stays green.
+`scripts/gate.sh` is `GATE ok tests=1013/1013 perf=skipped` and `scripts/headless_window.sh` prints
+`PROVED rendered=2`. Rebased onto 4ab8b68: this entry was D220 on its branch and D211-D225 are taken here,
+so it is D226; the `meow-js` conflict kept both the `forms` queue (D217) and the `window_name` cell, and
+the shell's `show` says the old document's goodbye (D220) before building the new one with the tab's name.
+Date: 2026-12-14.

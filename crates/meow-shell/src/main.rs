@@ -33,7 +33,7 @@ use meow_shell::scheme;
 use meow_shell::screenshot;
 use meow_shell::session::Session;
 use meow_shell::store::{BOOKMARKS_URL, HELP_URL, HISTORY_URL, START_URL, Store};
-use meow_shell::{EarlyRedraw, build_document, build_page_with_policy, page_label, page_refresh};
+use meow_shell::{EarlyRedraw, build_document, build_page_named, page_label, page_refresh};
 use url::Url;
 use winit::application::ApplicationHandler;
 use winit::data_transfer::TypeHint;
@@ -243,7 +243,16 @@ fn run() -> ExitCode {
     // `localStorage` while it is parsed, and with no absolute data home storage is a no-op rather than
     // a write under the working directory.
     meow_shell::store::use_profile_storage();
-    let mut doc = build_page_with_policy(&text, &target, Some(early.clone()), policy.as_ref());
+    // The first tab's `window.name` cell: the document built here gets it, and `Tabs` keeps it, so a
+    // load-time write and every later navigation in tab 1 share one name.
+    let window_name = meow_shell::new_window_name();
+    let mut doc = build_page_named(
+        &text,
+        &target,
+        Some(early.clone()),
+        policy.as_ref(),
+        window_name.clone(),
+    );
     early.bind(doc.id());
     let links = LinkNav::new({
         let proxy = proxy.clone();
@@ -261,7 +270,7 @@ fn run() -> ExitCode {
         .or_else(|| page_refresh(&doc, &target))
         .filter(|r| r.url.as_str() != target)
         .map(|r| (std::time::Instant::now() + r.delay, r.url));
-    let mut tabs: Tabs<Box<dyn Document>> = Tabs::new(navigator, label);
+    let mut tabs: Tabs<Box<dyn Document>> = Tabs::new_named(navigator, label, window_name);
     // D129: a tab that stops being active is never ticked — the refill loop below runs only the
     // document swapped into the view — so a busy loop in a background tab does not run at all. The
     // callback still tells the engine its page is hidden (the doc in the view is handled by `swap`).
@@ -671,7 +680,10 @@ impl Shell {
         if let Some(view) = self.inner.windows.get_mut(&window_id) {
             unload_document(&mut *view.doc);
         }
-        let doc = self.make_doc(&page);
+        // The new document is born with this tab's `window.name`; the tab keeps the cell, so a link,
+        // a history move or a reload finds the name the page on screen wrote there.
+        let window_name = self.tabs.tab().window_name.clone();
+        let doc = self.make_doc(&page, window_name);
         let label = page_label(&doc, &page.url);
         // T4: only an address the user typed is recorded as such; everything else — a link, a script,
         // a redirect, a meta refresh, a restored tab — is a page's record, which Enter will not take.
@@ -757,13 +769,14 @@ impl Shell {
         view.request_redraw();
     }
 
-    fn make_doc(&self, page: &Page) -> PageDoc {
+    fn make_doc(&self, page: &Page, window_name: meow_shell::WindowName) -> PageDoc {
         let early = EarlyRedraw::new(self.proxy.clone());
-        let mut doc = build_page_with_policy(
+        let mut doc = build_page_named(
             &page.html,
             &page.target,
             Some(early.clone()),
             page.script_policy.as_ref(),
+            window_name,
         );
         doc.set_navigation_provider(Arc::new(self.links.clone()));
         doc.deliver_pending_navigation(&self.links);
@@ -889,9 +902,11 @@ impl Shell {
                     return;
                 }
                 let page = nav.land(done);
-                let doc = self.make_doc(&page);
+                // A background tab is a new browsing context: its own name cell, starting "".
+                let window_name = meow_shell::new_window_name();
+                let doc = self.make_doc(&page, window_name.clone());
                 let label = page_label(&doc, &page.url);
-                self.tabs.open(nav, Box::new(doc), label);
+                self.tabs.open_named(nav, Box::new(doc), label, window_name);
                 self.report_tabs();
                 self.session.save(&self.session_urls());
                 self.refresh_title(window_id);
@@ -1049,9 +1064,10 @@ impl Shell {
             self.set_title(window_id, &Self::tab_limit_message());
             return false;
         }
-        let doc = self.make_doc(page);
+        let window_name = meow_shell::new_window_name();
+        let doc = self.make_doc(page, window_name.clone());
         let label = page_label(&doc, &page.url);
-        self.tabs.open(nav, Box::new(doc), label);
+        self.tabs.open_named(nav, Box::new(doc), label, window_name);
         self.report_tabs();
         if let (Some(url), Some(restoring)) = (restored, self.restoring.as_mut()) {
             meow_shell::session::landed(&mut restoring.urls, url, true);
@@ -1066,8 +1082,11 @@ impl Shell {
     fn new_tab(&mut self, window_id: WindowId, url: Option<String>) {
         let nav = self.tabs.tab().nav.sibling();
         let start = Page::generated(START_URL, self.store.start_page());
-        let doc = self.make_doc(&start);
-        let i = self.tabs.open(nav, Box::new(doc), "New tab".into());
+        let window_name = meow_shell::new_window_name();
+        let doc = self.make_doc(&start, window_name.clone());
+        let i = self
+            .tabs
+            .open_named(nav, Box::new(doc), "New tab".into(), window_name);
         self.switch_tab(window_id, i);
         self.entry.drop_find();
         match url {
@@ -1183,9 +1202,10 @@ impl Shell {
         let (nav, next) = self.tabs.tab().nav.open_link_next(url);
         match next {
             Next::Page(page) => {
-                let doc = self.make_doc(&page);
+                let window_name = meow_shell::new_window_name();
+                let doc = self.make_doc(&page, window_name.clone());
                 let label = page_label(&doc, &page.url);
-                self.tabs.open(nav, Box::new(doc), label);
+                self.tabs.open_named(nav, Box::new(doc), label, window_name);
                 self.report_tabs();
                 // A background tab changes the saved session even though the active tab (and its
                 // title) did not, so `refresh_title` is not reached here (T3).

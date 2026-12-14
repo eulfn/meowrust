@@ -12,7 +12,9 @@ use blitz_dom::Document;
 use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent, UiEventData};
 use blitz_traits::time::Timestamp;
 use meow_shell::build_page;
+use meow_shell::build_page_named;
 use meow_shell::interact::{Activation, LinkNav, scroll_for_key, scroll_to_fragment};
+use meow_shell::new_window_name;
 use meow_shell::page::PageDoc;
 use winit::keyboard::KeyCode;
 
@@ -24,6 +26,18 @@ fn page(html: &str) -> (PageDoc, LinkNav) {
     doc.set_navigation_provider(std::sync::Arc::new(links.clone()));
     // What the window does once its own queue is installed: a load-time script's navigation waits
     // in the page and is played here (KNOWN_ISSUES, M6).
+    doc.deliver_pending_navigation(&links);
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(Timestamp::ZERO);
+    (doc, links)
+}
+
+/// [`page`] with the tab's `window.name` cell: the shell hands the same cell to every document it
+/// builds in a tab, so the name a page writes is the one its next document is born with.
+fn named_page(html: &str, name: meow_shell::WindowName) -> (PageDoc, LinkNav) {
+    let mut doc = build_page_named(html, "http://example.com/dir/inline.html", None, None, name);
+    let links = LinkNav::new(|| {});
+    doc.set_navigation_provider(std::sync::Arc::new(links.clone()));
     doc.deliver_pending_navigation(&links);
     doc.viewport_mut().window_size = (800, 600);
     doc.resolve_frame(Timestamp::ZERO);
@@ -837,6 +851,76 @@ fn a_click_chain_that_never_ends_stops_after_a_second_of_clicks() {
 /// KNOWN_ISSUES, JS events: a viewport scroll delivered no `scroll` event, so infinite scroll, sticky
 /// headers and lazy loading never woke. The shell now fires one at the document and window, with the
 /// new offset, after its own scroll (keyboard, `scroll_to`); a scroll that moves nothing fires none.
+#[test]
+fn a_window_name_belongs_to_the_tab_and_the_next_document_is_born_with_it() {
+    let name = new_window_name();
+    let (_doc, _) = named_page(
+        "<!doctype html><title>x</title><script>window.name = 'flow-2';</script>",
+        name.clone(),
+    );
+    assert_eq!(
+        name.borrow().as_str(),
+        "flow-2",
+        "the write did not reach the tab"
+    );
+
+    // The next document in this tab — a link, a reload — is built with the same cell, so its
+    // scripts (which run before the shell can do anything) already read the name.
+    let (next, _) = named_page(
+        "<!doctype html><title>x</title><script>document.title = window.name;</script>",
+        name,
+    );
+    assert_eq!(
+        next.find_title_node()
+            .map(|n| n.text_content())
+            .unwrap_or_default(),
+        "flow-2"
+    );
+}
+
+/// A page that never wrote a name reads the empty string, not `undefined`: a login flow's return
+/// path or a checkout step reads it back on every page.
+#[test]
+fn a_window_name_starts_as_the_empty_string() {
+    let (doc, _) = named_page(
+        "<!doctype html><title>x</title><script>\
+         document.title = typeof window.name + ':' + window.name.length;</script>",
+        new_window_name(),
+    );
+    assert_eq!(
+        doc.find_title_node()
+            .map(|n| n.text_content())
+            .unwrap_or_default(),
+        "string:0"
+    );
+}
+
+/// The cap documented at `MAX_WINDOW_NAME_BYTES`: a value past it is truncated, not refused, and the
+/// page reads its own truncated value back. Writing it is a plain native — no DOM budget is charged.
+#[test]
+fn a_window_name_over_the_cap_is_truncated_not_refused() {
+    let name = new_window_name();
+    let (doc, _) = named_page(
+        "<!doctype html><title>x</title><script>\
+         window.name = 'a'.repeat(4096);\
+         document.title = window.name.length + ':' + (window.name === 'a'.repeat(window.name.length));\
+         </script>",
+        name.clone(),
+    );
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "the write was refused: {:?}",
+        doc.take_js_errors()
+    );
+    assert_eq!(name.borrow().len(), meow_js::MAX_WINDOW_NAME_BYTES);
+    assert_eq!(
+        doc.find_title_node()
+            .map(|n| n.text_content())
+            .unwrap_or_default(),
+        format!("{}:true", meow_js::MAX_WINDOW_NAME_BYTES)
+    );
+}
+
 #[test]
 fn a_scroll_fires_one_scroll_event_with_the_new_offset() {
     let (mut doc, _) = page(
