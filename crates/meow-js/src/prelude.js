@@ -2202,4 +2202,32 @@
   g.alert = (message) => { String(message); };
   g.confirm = (message) => { String(message); return false; };
   g.prompt = (message, fallback = "") => { String(message); String(fallback); return null; };
+
+  // Alpha item 8: `DOMParser` for the template libraries and sanitizers that parse a fragment before
+  // inserting it. shortcut: this is not a full Document — one detached element holds the parsed
+  // nodes, only `text/html` is supported, and there is no head/body split or live document. The
+  // markup takes the same detached `innerHTML` path as any created element, so its `<script>`
+  // elements never run and the depth and node budgets of that path bound it.
+  g.DOMParser = class DOMParser {
+    parseFromString(markup, type) {
+      if (String(type).toLowerCase() !== "text/html") {
+        throw new TypeError("DOMParser only supports text/html");
+      }
+      const root = document.createElement("div");
+      root.innerHTML = markup;
+      const byId = (id) => root.querySelectorAll("[id]")
+        .find((el) => n.getAttr(el._id, "id") === String(id)) ?? null;
+      return {
+        body: root,
+        documentElement: root,
+        querySelector: (s) => root.querySelector(s),
+        querySelectorAll: (s) => root.querySelectorAll(s),
+        getElementById: byId,
+        get title() {
+          const title = root.querySelector("title");
+          return title ? title.textContent : "";
+        },
+      };
+    }
+  };
 })
