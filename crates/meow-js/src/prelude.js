@@ -1783,4 +1783,14 @@
     });
     addTimer(() => g.dispatchEvent(ev), 0, false, []);
   };
+
+  // Alpha item 8: the legacy dialog calls a page still makes in a submit handler or before a
+  // destructive action. This shell draws no dialogs — there is no user here to ask — so each answers
+  // with the safe value and the rest of the handler runs: `confirm` says no, `prompt` says nothing was
+  // entered. shortcut: a real modal and the user's answer when the window grows one (the `<dialog>`
+  // task waits on the same thing); the argument is stringified so an object reaches the stub instead
+  // of throwing inside it, and nothing is written to stderr.
+  g.alert = (message) => { String(message); };
+  g.confirm = (message) => { String(message); return false; };
+  g.prompt = (message, fallback = "") => { String(message); String(fallback); return null; };
 })

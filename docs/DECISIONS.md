@@ -2575,3 +2575,21 @@ was RED first (every read came back empty: `,,,,,,,,`) and GREEN after: the chec
 `required = false` removes the attribute, `name = "renamed"` sets it, and a div's `action = …` leaves
 its own attribute untouched. `dom_members.rs` and the rest of the suite stay green, and
 `scripts/gate.sh` prints `GATE ok`. Date: 2026-12-14.
+## D231: `alert`, `confirm` and `prompt` answer with the safe value and draw nothing
+
+Why: the three legacy dialog calls did not exist, so a submit handler's `confirm('Discard?')` — or an
+`alert(...)` before a destructive action — threw a `TypeError` and took the rest of the handler with it
+(alpha item 8's basic JavaScript).
+
+How: the prelude's globals block ends with the three stubs, each stringifying its arguments first so an
+object reaches the stub instead of throwing inside it: `alert` returns undefined, `confirm` returns false
+(there is no user here to consent, so that is the safe answer), `prompt` returns null (nothing is entered),
+and nothing is written to stderr. A page that branches on the answer takes its "no" path instead of dying.
+
+Ceiling: no dialog is drawn and no answer can ever be given; a real modal — and the `<dialog>` element —
+needs the window to own focus and input, which it does not.
+
+Verify: `crates/meow-js/tests/dialogs.rs::alert_confirm_and_prompt_answer_without_a_dialog` was RED first
+(`confirm is not defined`) and GREEN after: the page records `function|false|null` in `document.title`, a
+second call inside `try`/`catch` with an object, an array and `null` does not throw, and `errs` is empty.
+Date: 2026-12-14.
