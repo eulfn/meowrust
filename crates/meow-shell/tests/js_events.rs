@@ -35,7 +35,15 @@ fn page(html: &str) -> (PageDoc, LinkNav) {
 /// [`page`] with the tab's `window.name` cell: the shell hands the same cell to every document it
 /// builds in a tab, so the name a page writes is the one its next document is born with.
 fn named_page(html: &str, name: meow_shell::WindowName) -> (PageDoc, LinkNav) {
-    let mut doc = build_page_named(html, "http://example.com/dir/inline.html", None, None, name);
+    let mut doc = build_page_named(
+        html,
+        "http://example.com/dir/inline.html",
+        None,
+        None,
+        name,
+        None,
+        None,
+    );
     let links = LinkNav::new(|| {});
     doc.set_navigation_provider(std::sync::Arc::new(links.clone()));
     doc.deliver_pending_navigation(&links);
@@ -1406,6 +1414,8 @@ fn document_referrer_names_the_page_a_link_came_from() {
         linked.script_policy.as_ref(),
         linked.referrer.as_deref(),
         meow_shell::new_window_name(),
+        linked.charset.as_deref(),
+        Some(&linked.content_type),
     );
     assert_eq!(text(&reached, "where"), format!("\"{prev}\""));
 }
@@ -1441,6 +1451,8 @@ fn document_referrer_is_cut_like_the_referer_header() {
         linked.script_policy.as_ref(),
         linked.referrer.as_deref(),
         meow_shell::new_window_name(),
+        linked.charset.as_deref(),
+        Some(&linked.content_type),
     );
     assert_eq!(text(&reached, "where"), format!("\"{origin}\""));
 

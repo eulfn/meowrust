@@ -1318,16 +1318,22 @@ impl Js {
             persistent,
             Rc::new(WindowName::default()),
             Rc::new(String::new()),
+            Rc::new("UTF-8".to_owned()),
+            Rc::new("text/html".to_owned()),
         )
     }
 
     /// [`new`](Self::new) with the browsing context's `window.name` cell (the shell's tab hands the
-    /// same cell to every document built there) and the URL of the page whose link led here.
+    /// same cell to every document built there), the URL of the page whose link led here, and the
+    /// response's encoding label and MIME type (what `document.characterSet`/`document.contentType`
+    /// report).
     fn named(
         doc: Doc,
         persistent: bool,
         window_name: Rc<WindowName>,
         referrer: Rc<String>,
+        charset: Rc<String>,
+        content_type: Rc<String>,
     ) -> Result<Js, String> {
         let rt = Runtime::new().map_err(|e| e.to_string())?;
         rt.set_memory_limit(MEMORY_LIMIT);
@@ -1364,6 +1370,8 @@ impl Js {
                     scrolls.clone(),
                     window_name.clone(),
                     referrer,
+                    charset.clone(),
+                    content_type.clone(),
                 )
             })
             .map_err(|e| e.to_string())?;
@@ -2541,6 +2549,8 @@ fn install<'js>(
     scrolls: PendingScrolls,
     window_name: Rc<WindowName>,
     referrer: Rc<String>,
+    charset: Rc<String>,
+    content_type: Rc<String>,
 ) -> rquickjs::Result<Installed> {
     let n = Object::new(ctx.clone())?;
     let budget: Rc<RefCell<DomBudget>> = Rc::default();
@@ -3044,6 +3054,15 @@ fn install<'js>(
         Ok(())
     });
     native!("getHref", |_c, d| Ok::<_, Error>(d.url().to_string()));
+    // `document.characterSet`/`document.contentType`: the encoding the response declared (uppercased,
+    // UTF-8 when it named none) and the MIME type the shell decided. The shell hands both in when the
+    // document is built; a script never chooses them.
+    let doc_charset = charset.clone();
+    native!("characterSet", |_c, _d| Ok::<_, Error>(
+        (*doc_charset).clone()
+    ));
+    let doc_type = content_type.clone();
+    native!("contentType", |_c, _d| Ok::<_, Error>((*doc_type).clone()));
     // `window.name` is the tab's, not the document's: the prelude's accessor reads and writes this
     // cell, which the shell's tab shares with every document built in it. A plain native — writing
     // a name changes no document — so it charges no DOM budget; the cap is the whole cost, and a
@@ -4046,7 +4065,15 @@ pub fn start_with_policy(
     base: Option<&str>,
     policy: Option<&meow_net::ScriptPolicy>,
 ) -> (Option<Js>, Vec<String>) {
-    start_with_policy_and_name(doc, base, policy, Rc::new(WindowName::default()), "")
+    start_with_policy_and_name(
+        doc,
+        base,
+        policy,
+        Rc::new(WindowName::default()),
+        "",
+        "UTF-8",
+        "text/html",
+    )
 }
 
 /// [`start_with_policy`] with the browsing context's `window.name`, in the tab's own cell: the shell
@@ -4060,6 +4087,8 @@ pub fn start_with_policy_and_name(
     policy: Option<&meow_net::ScriptPolicy>,
     window_name: Rc<WindowName>,
     referrer: &str,
+    charset: &str,
+    content_type: &str,
 ) -> (Option<Js>, Vec<String>) {
     let initial = truncate_window_name(&window_name.name.borrow()).to_owned();
     *window_name.name.borrow_mut() = initial;
@@ -4091,6 +4120,8 @@ pub fn start_with_policy_and_name(
         persistent,
         window_name,
         Rc::new(referrer.to_owned()),
+        Rc::new(charset.to_owned()),
+        Rc::new(content_type.to_owned()),
     ) {
         Err(e) => {
             errors.push(format!("meow-js: cannot start: {e}"));

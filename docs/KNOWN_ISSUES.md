@@ -132,6 +132,7 @@
   `getElementById`, `querySelector`/`querySelectorAll`, `getElementsByTagName`/`getElementsByClassName`,
   `getElementsByName`, `createElement`, `createTextNode`, `body`/`head`/`documentElement`, `title`,
   `scripts`/`currentScript`, `links`/`anchors`/`images`, `readyState`, `hidden`, `fonts`, `hasFocus`,
+  `characterSet`/`contentType` (the response's encoding label, uppercased, and MIME type),
   `createEvent` and `location` (`cookie` is the stub its own entry
   describes; `referrer` is the initiating page's URL, empty for a typed address, a bookmark, a history
   move or a restored tab); a node has `parentNode`/`parentElement`, `childNodes`/`children`, `firstChild`/`lastChild`,

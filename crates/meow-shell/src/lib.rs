@@ -394,26 +394,49 @@ pub fn build_page_with_policy(
     shell: Option<Arc<dyn ShellProvider>>,
     policy: Option<&meow_net::ScriptPolicy>,
 ) -> page::PageDoc {
-    build_page_with_referrer(html, target, shell, policy, None, new_window_name())
+    build_page_with_referrer(
+        html,
+        target,
+        shell,
+        policy,
+        None,
+        new_window_name(),
+        None,
+        None,
+    )
 }
 
 /// [`build_page_with_policy`] with the tab's `window.name` cell: the engine reads the cell at load
 /// (before the first script) and writes every `window.name = …` back into it, so the shell can hand
-/// the same cell to the next document this tab shows.
+/// the same cell to the next document this tab shows. `charset` and `content_type` are what the
+/// response declared — the label `document.characterSet` reports, uppercased, and the MIME type
+/// `document.contentType` does — both `None` for a document no response stands behind.
 pub fn build_page_named(
     html: &str,
     target: &str,
     shell: Option<Arc<dyn ShellProvider>>,
     policy: Option<&meow_net::ScriptPolicy>,
     window_name: WindowName,
+    charset: Option<&str>,
+    content_type: Option<&str>,
 ) -> page::PageDoc {
-    build_page_with_referrer(html, target, shell, policy, None, window_name)
+    build_page_with_referrer(
+        html,
+        target,
+        shell,
+        policy,
+        None,
+        window_name,
+        charset,
+        content_type,
+    )
 }
 
 /// [`build_page_with_policy`], with the URL of the page whose link led here: the document's scripts
 /// read it as `document.referrer`. `None` for a typed address, a bookmark, a history move or a
 /// restored tab, all of which read "". A script never chooses it; the shell passes in the navigation's
 /// initiator. `window_name` is the tab's cell ([`build_page_named`]).
+#[allow(clippy::too_many_arguments)]
 pub fn build_page_with_referrer(
     html: &str,
     target: &str,
@@ -421,6 +444,8 @@ pub fn build_page_with_referrer(
     policy: Option<&meow_net::ScriptPolicy>,
     referrer: Option<&str>,
     window_name: WindowName,
+    charset: Option<&str>,
+    content_type: Option<&str>,
 ) -> page::PageDoc {
     build_page_with_policy_and_budget(
         html,
@@ -430,6 +455,8 @@ pub fn build_page_with_referrer(
         referrer,
         depth::MAX_NODES,
         window_name,
+        charset,
+        content_type,
     )
 }
 
@@ -450,10 +477,13 @@ pub fn build_document_with_node_budget(
         None,
         node_limit,
         new_window_name(),
+        None,
+        None,
     )
     .into_html()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_page_with_policy_and_budget(
     html: &str,
     target: &str,
@@ -462,6 +492,8 @@ fn build_page_with_policy_and_budget(
     referrer: Option<&str>,
     node_limit: usize,
     window_name: WindowName,
+    charset: Option<&str>,
+    content_type: Option<&str>,
 ) -> page::PageDoc {
     // D218: a scripting browser has a `<noscript>`'s content as text, while blitz parses it as elements
     // and even fetches an `<img>` in it; the content is made text before the parse, so no element or
@@ -541,6 +573,8 @@ fn build_page_with_policy_and_budget(
         effective.as_ref(),
         window_name,
         referrer.unwrap_or(""),
+        charset.unwrap_or("UTF-8"),
+        content_type.unwrap_or("text/html"),
     );
     let queued = queue.take();
     // F1: scripts build DOM through natives that do not check depth, so the tree is measured again now they

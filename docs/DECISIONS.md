@@ -2619,8 +2619,9 @@ How: `document.URL`, `document.documentURI` and `document.baseURI` return `n.get
 address. A URL a `history.pushState` left behind belongs to `location.href`, the shortcut
 KNOWN_ISSUES and D218 already document; `baseURI` is the same string because no `<base>` handling
 exists. `compatMode` is `"CSS1Compat"`: Blitz exposes no quirks mode, so a layout branch takes that
-path every time. `characterSet`, `contentType` and `lastModified` stay absent on purpose — this engine
-carries no response metadata to answer them.
+path every time. `lastModified` stays absent on purpose — this engine carries no response date to answer
+it; `characterSet` and `contentType` came later, from the response's own metadata (see the
+`document.characterSet`/`document.contentType` entry).
 
 Verify: `crates/meow-js/tests/document_metadata.rs::document_metadata_names_the_loaded_address_and_its_mode`
 was RED first (the URL members and `compatMode` all read empty) and GREEN after: all three equal
@@ -3135,3 +3136,25 @@ Verify: `crates/meow-js/tests/event_constructors.rs::an_event_cannot_claim_to_be
 first (`true,true,true`: the field written directly and through `MouseEvent`/`FocusEvent` init) and
 GREEN after (`false,false,false`); `mouse_keyboard_and_focus_events_carry_their_init_fields` stays
 green. Date: 2026-12-14.
+
+## D256: `document.characterSet` and `document.contentType` come from the response
+
+Why: a page that picks a parser or a charset branch read `undefined` from both, so every such branch
+took the wrong path — the engine knew the encoding it had decoded with and the MIME type it had
+chosen, but neither reached the document.
+
+How: the response's facts travel with the page. `meow-net`'s `Loaded` already carried `charset` and
+`content_type`; the shell keeps them on `Page`, `Fetched` and its http load result, decides the type
+once (`document_type`: the `Content-Type` essence, lowercased, or — for a file, which has no header —
+the extension the view already decides by), and hands both to `build_page_with_referrer`/
+`build_page_named`, which pass them to `meow_js::start_with_policy_and_name`. Two natives beside
+`getHref` answer them and the prelude exposes getters only: `characterSet` is the label uppercased
+(`UTF-8` when the response named none), `contentType` the decided type (`text/html` for a generated
+page). A script cannot write either — the getter has no setter and the write is ignored; the test
+proves it.
+
+Verify: `crates/meow-shell/tests/document_meta.rs` was RED first (`undefined|undefined`) and GREEN
+after: a loopback page served `text/html; charset=iso-8859-2` reads `ISO-8859-2|text/html` from its
+own script, a page with no charset reads `UTF-8|text/html`, a `.txt` file's page reports `text/plain`,
+an `.html` file's page reads `UTF-8|text/html`, and a page assigning both values changes nothing. The
+`document_metadata`, `js_events` and `tabs_forms` suites stay green. Date: 2026-12-15.
