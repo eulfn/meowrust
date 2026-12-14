@@ -1409,3 +1409,53 @@ fn document_referrer_names_the_page_a_link_came_from() {
     );
     assert_eq!(text(&reached, "where"), format!("\"{prev}\""));
 }
+
+/// Across origins `document.referrer` carries only the initiator's origin, and a same-origin value
+/// never carries the fragment: the page reads the same cut the `Referer` header sends, so query
+/// tokens in a prior page's address do not reach the next site's script.
+#[test]
+fn document_referrer_is_cut_like_the_referer_header() {
+    let dest = "<body><p id=where></p><script>document.getElementById('where').textContent = \
+                JSON.stringify(String(document.referrer));</script></body>";
+    let (source, _hits) = serving(dest);
+    let (other, _other_hits) = serving(dest);
+
+    let mut nav = meow_shell::nav::Navigator::new(".".into());
+    let first = nav.enter(&format!("{source}/deep/page.html?token=secret#frag"));
+    assert!(!first.failed, "{}", first.html);
+    let linked = nav.go(
+        url::Url::parse(&format!("{other}/next.html")).unwrap(),
+        meow_shell::nav::Download::Allow,
+    );
+    assert!(!linked.failed, "{}", linked.html);
+    let origin = format!("{source}/");
+    assert_eq!(
+        linked.referrer.as_deref(),
+        Some(origin.as_str()),
+        "a cross-origin page read the initiator's full address"
+    );
+    let reached = meow_shell::build_page_with_referrer(
+        &linked.html,
+        &linked.target,
+        None,
+        linked.script_policy.as_ref(),
+        linked.referrer.as_deref(),
+        meow_shell::new_window_name(),
+    );
+    assert_eq!(text(&reached, "where"), format!("\"{origin}\""));
+
+    let mut nav = meow_shell::nav::Navigator::new(".".into());
+    let first = nav.enter(&format!("{source}/deep/page.html?token=secret#frag"));
+    assert!(!first.failed, "{}", first.html);
+    let same = nav.go(
+        url::Url::parse(&format!("{source}/next.html")).unwrap(),
+        meow_shell::nav::Download::Allow,
+    );
+    let referrer = same.referrer.expect("a same-origin link had no referrer");
+    assert_eq!(
+        referrer,
+        format!("{source}/deep/page.html?token=secret"),
+        "a same-origin page did not get the query, or kept the fragment"
+    );
+    assert!(!referrer.contains('#'), "{referrer}");
+}

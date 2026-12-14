@@ -2649,8 +2649,10 @@ redirects — the URL the destination actually has, so a same-origin exit link t
 exposes only its origin; `None` for a generated page, a move or a restored tab).
 `build_page_with_referrer` hands it to `meow_js::start_with_policy_and_name`, which takes the tab's
 `window.name` cell (D227) and the referrer into the same engine build, and a new `referrer` native
-answers `document.referrer` — the same string, so the page and the wire cannot disagree. The two
-per-document facts share one builder and one engine entry rather than a constructor per combination.
+answers `document.referrer` with that cut — the origin across origins, no fragment or userinfo, nothing
+on a downgrade — computed against the final URL after redirects, so a page cannot read what the
+`Referer` header refused. The two per-document facts share one builder and one engine entry rather than
+a constructor per combination.
 
 Test first: `crates/meow-net/tests/headers.rs` pins the four wire cases (`a_subresource_from_a_page_…`
 `carries_the_full_page_url`, `a_cross_origin_request_carries_only_the_page_origin`,
