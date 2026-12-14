@@ -1721,14 +1721,20 @@
     values() { return Array.from(this._m.values()); }
     entries() { return Array.from(this._m.entries()); }
   }
+  // A Response a page builds takes the spec shape `(body, init)`; the fetch thread builds one with
+  // `responseFromNetwork` below, which fills the fields only a network answer has. The body is a
+  // string here (the shell decodes a response before the page sees it), defaults to "", and is
+  // readable once.
   class Response {
-    constructor(status, headers, body, url, redirected) {
+    constructor(body, init) {
+      const opt = init ?? {};
+      const status = opt.status === undefined ? 200 : Number(opt.status);
       this.status = status;
       this.ok = status >= 200 && status < 300;
-      this.headers = headers;
-      this.url = url;
-      this.redirected = redirected;
-      this._body = body;
+      this.headers = new Headers(opt.headers);
+      this.url = opt.url === undefined ? "" : String(opt.url);
+      this.redirected = Boolean(opt.redirected);
+      this._body = body == null ? "" : String(body);
     }
     text() {
       if (this._body === null) return Promise.reject(new TypeError("body already used"));
@@ -1744,15 +1750,25 @@
     get bodyUsed() { return this._body === null; }
     clone() {
       if (this._body === null) throw new TypeError("body already used");
-      return new Response(
-        this.status,
-        new Headers(this.headers),
-        this._body,
-        this.url,
-        this.redirected,
-      );
+      return new Response(this._body, {
+        status: this.status,
+        headers: this.headers,
+        url: this.url,
+        redirected: this.redirected,
+      });
     }
   }
+  // A Response from the fetch thread's answer: the network fields are not part of the spec
+  // constructor's `init` shape the page uses, so they are filled on a normal Response.
+  const responseFromNetwork = (status, headers, body, url, redirected) => {
+    const r = new Response(body, {});
+    r.status = status;
+    r.ok = status >= 200 && status < 300;
+    r.headers = headers;
+    r.url = url;
+    r.redirected = redirected;
+    return r;
+  };
   const FETCHES = new Map();
   let fetchSeq = 0;
   g.Headers = Headers;
@@ -2144,7 +2160,7 @@
         if (!p) return;
         FETCHES.delete(init.id);
         if (init.error != null) p.reject(new TypeError(String(init.error)));
-        else p.resolve(new Response(init.status, new Headers(init.headers), init.body == null ? "" : String(init.body), String(init.url), !!init.redirected));
+        else p.resolve(responseFromNetwork(init.status, new Headers(init.headers), init.body == null ? "" : String(init.body), String(init.url), !!init.redirected));
       },
       dispatch(init) {
         const { type, bubbles, chain } = init;

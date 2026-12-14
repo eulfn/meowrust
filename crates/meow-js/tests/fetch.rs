@@ -380,6 +380,37 @@ fn a_refused_request_rejects_and_sends_nothing() {
     assert!(seen.try_recv().is_err(), "nothing was sent");
 }
 
+/// A `Response` a page builds takes the spec shape `(body, init)`: status and headers from `init`,
+/// the body readable once, and its clone with its own headers.
+#[test]
+fn a_response_built_by_script_has_the_spec_shape_and_keeps_its_body() {
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          var r = new Response("x", { status: 201, headers: { "X-A": "1" } });
+          var copy = r.clone();
+          var plain = new Response();
+          copy.headers.set("x-a", "2");
+          r.text().then(function (t) {
+            return plain.text().then(function (empty) {
+              document.getElementById("o").textContent = [
+                r.status, r.ok, r.headers instanceof Headers, r.headers.get("x-a"),
+                copy.status, copy.headers.get("x-a"), t, plain.status,
+                plain.headers instanceof Headers, empty === ""].join("|");
+            });
+          });
+        </script>"#,
+        "http://example.test/page.html",
+    );
+
+    settle(&mut doc, &js);
+
+    assert_eq!(
+        text(&doc, "o"),
+        "201|true|true|1|201|2|x|200|true|true",
+        "a script-built Response takes (body, init), keeps its body and gives its clone its own headers"
+    );
+}
+
 /// `Response.clone()` and `bodyUsed`: a wrapper clones a response before parsing and reads the copy, so
 /// the original stays readable too. The clone takes the body string and headers, sends no second
 /// request, and throws a `TypeError` once the body it would copy has been used.

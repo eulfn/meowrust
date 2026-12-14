@@ -91,8 +91,23 @@ fn a_body_past_the_cap_is_cut_with_a_visible_notice() {
 }
 
 #[test]
+fn credentials_in_a_view_source_address_stay_off_the_error_page() {
+    let mut nav = nav();
+    // A closed port refuses the connection at once; the address carries a password the error page
+    // must not print, in its body or in the URL it names.
+    let page = nav.enter("view-source:http://user:secret@127.0.0.1:1/");
+    assert!(page.failed, "{}", page.url);
+    assert!(!page.html.contains("secret"), "{}", page.html);
+    assert!(!page.url.contains("secret"), "{}", page.url);
+}
+
+#[test]
 fn nested_and_file_schemes_are_refused_before_any_request() {
-    let base = serve();
+    // A non-blocking listener the refused entries must never reach: `accept` answering WouldBlock at
+    // the end is the proof that nothing was connected to.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    listener.set_nonblocking(true).expect("non-blocking");
+    let base = format!("http://{}/", listener.local_addr().unwrap());
     let mut nav = nav();
     for input in [
         format!("view-source:view-source:{base}page"),
@@ -102,6 +117,10 @@ fn nested_and_file_schemes_are_refused_before_any_request() {
         let page = nav.enter(&input);
         assert!(page.failed, "{input} loaded: {}", page.html);
         assert!(page.html.contains("Cannot load this page"), "{}", page.html);
+    }
+    match listener.accept() {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+        _ => panic!("a refused entry made a request"),
     }
     assert!(nav.back().is_none(), "a refused entry was recorded");
 }

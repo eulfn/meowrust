@@ -1332,13 +1332,17 @@ fn view_source_page(
         let input = url.to_string();
         return error_page(url.as_str(), &LoadError::BadUrl { input });
     };
+    // The address a failure names: the `view-source:` wrapper around the inner URL without its
+    // userinfo, as every other failure names a cleaned URL. A password must not reach the error page,
+    // its retry link, the page's URL or its base.
+    let named = format!("view-source:{}", without_userinfo(inner.clone()));
     let pending = match meow_net::document_download_from_with_referrer(
         initiator,
         inner.as_str(),
         referrer_policy,
     ) {
         Ok(pending) => pending,
-        Err(e) => return error_page(url.as_str(), &clean_error(e.into())),
+        Err(e) => return error_page(&named, &clean_error(e.into())),
     };
     let final_url = clean_final_url(&pending.final_url);
     let charset = pending.charset().map(str::to_ascii_uppercase);
@@ -1357,7 +1361,7 @@ fn view_source_page(
             charset,
             content_type: "text/html".to_owned(),
         },
-        Err(e) => error_page(url.as_str(), &clean_error(e.into())),
+        Err(e) => error_page(&named, &clean_error(e.into())),
     }
 }
 
