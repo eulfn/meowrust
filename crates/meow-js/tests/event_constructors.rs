@@ -91,3 +91,26 @@ fn mouse_keyboard_and_focus_events_carry_their_init_fields() {
         "a bare MouseEvent's spec defaults"
     );
 }
+
+/// `isTrusted` is the flag security code uses to tell the user's own event from a script's. A page
+/// can put any member it likes in an event's init dictionary, so an event must not let it claim that
+/// — nor be written to afterwards, which a browser's read-only flag refuses too.
+#[test]
+fn an_event_cannot_claim_to_be_trusted() {
+    let (doc, errs) = run(
+        r#"<!doctype html><title>events</title><body><p id=out></p><script>
+          var e = new Event('x');
+          e.isTrusted = true;
+          var m = new MouseEvent('click', { isTrusted: true });
+          var f = new FocusEvent('focus', { isTrusted: true });
+          document.getElementById('out').textContent = [e.isTrusted, m.isTrusted,
+            f.isTrusted].join(',');
+        </script></body>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "false,false,false",
+        "a script forged a trusted event"
+    );
+}
