@@ -2265,7 +2265,8 @@ calls `interact::scroll_to_fragment` before it starts a load: when the request i
 with a different fragment, it scrolls that document to the fragment (or to the top for an empty one) and
 fetches nothing, the move a clicked `#link` already makes inside Blitz. The fragments must differ, or a
 reload — `location.reload()` now asks for the document's own address, not a pushed-history URL — would be
-turned into a scroll. `location.hash` reads a bare `#` back as "".
+turned into a scroll (D243: the setter marks its request, so the shell does not compare URLs).
+`location.hash` reads a bare `#` back as "".
 
 Ceiling: the shell's own history (Alt+Left, Back/Forward) does not see the pushes; the page's
 `history.back()` does. `document.URL` and relative resolution still use the loaded address (M6's existing
@@ -2835,3 +2836,31 @@ Test first: five cases in `crates/meow-shell/tests/form_controls.rs` were RED (n
 empty listener log) and GREEN after; they cover the default button, an explicit one, a prevented event
 with one listener and the submitter name, a form with no button (GET query), and `TypeError` for a text
 input, a disabled button and a detached one. Date: 2026-12-14.
+
+## D243: the hash setter marks its request, so a fragment move never loads
+
+Why: D218 had the shell infer a fragment move by comparing the request URL with `doc.url()` — the
+address the page was loaded at. Two ordinary cases fell through to a full load: setting a hash back to
+the fragment the page was loaded with (the URL equals the loaded one, so it read as a reload), and
+setting one after `pushState` changed the entry's path (the path differs, so the shell fetched a URL
+the page never loaded, often a 404). Both lost the page's state, worse than the no-op the setter was.
+
+How: the setter queues a request carrying its own mark instead of a URL to compare. `meow-js` has
+`SCRIPT_FRAGMENT` beside `SCRIPT_NAVIGATION`/`SCRIPT_REPLACE`, set by a new `navigateFragment` native
+(a copy of `navigate` with `replace = false`) and taken by `LinkNav::navigate_to` before the URL-cap
+return, so it cannot leak into the next navigation. It lands on `NavRequest::fragment` (false for a
+POST, which never comes from the setter). `interact::scroll_to_fragment(doc, url, marked)` scrolls the
+page's document and answers true for a marked request whatever URL it names; an unmarked request keeps
+D218's URL rule, so a fragment link that reaches the queue and a reload behave as before. `main.rs`'s
+`fragment_navigation` passes the mark through.
+
+Ceiling: a marked request still travels the queue's newest-per-document rule, and U1/F4 still refuse
+it while a typed load or the abandoned-fetch cap is in the way (the review's later item).
+
+Verify: two tests in `crates/meow-shell/tests/js_events.rs` were RED first (no `NavRequest::fragment`,
+`scroll_to_fragment` took two arguments) and GREEN after: a page loaded at `#one` that sets `#two` and
+then back to `#one` marks both requests, scrolls back under 100 px and the loopback server counts 0,
+while the unmarked rule still answers false for the same URL; and a `pushState` to `/hash/inbox`
+followed by `location.hash = 'x'` marks a request for `/hash/inbox#x`, scrolls it, counts 0 and keeps
+`location.pathname` at `/hash/inbox`. `setting_location_hash_scrolls_the_page_without_a_request` was
+updated to the new signature without loosening an assertion. Date: 2026-12-14.

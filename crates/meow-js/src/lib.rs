@@ -3146,6 +3146,20 @@ fn install<'js>(
         d.navigation_provider.clone().navigate_to(opts);
         Ok(())
     });
+    // `location.hash = …` is a same-document fragment move by definition (the HTML setter never
+    // loads), so the request is marked as one: the shell scrolls the page it has instead of guessing
+    // from the URL, which a reload can share. A copy of `navigate` with `replace = false`, plus that mark.
+    native!("navigateFragment", |c, d, href: String| {
+        let Ok(url) = d.url().join(&href) else {
+            return throw(&c, "invalid url");
+        };
+        let opts = NavigationOptions::new(url, None, d.id());
+        SCRIPT_NAVIGATION.with(|flag| flag.set(true));
+        SCRIPT_REPLACE.with(|flag| flag.set(false));
+        SCRIPT_FRAGMENT.with(|flag| flag.set(true));
+        d.navigation_provider.clone().navigate_to(opts);
+        Ok(())
+    });
     // Storage (M6): the object surface and the JSON are the prelude's; the origin, the file and the
     // byte count are here. `storeLoad`/`storeSave` are no-ops with no data directory to write to.
     native!("storeLoad", |_c, d| {
@@ -3856,6 +3870,13 @@ thread_local! {
 }
 
 thread_local! {
+    /// Set with [`SCRIPT_NAVIGATION`] when the request is a `location.hash = …` assignment: a
+    /// same-document fragment move, which never loads, whatever URL it names. Taken by the same
+    /// provider call as the other two marks, so it cannot be inherited by the next navigation.
+    static SCRIPT_FRAGMENT: Cell<bool> = const { Cell::new(false) };
+}
+
+thread_local! {
     /// The `<script>` whose code is running, for `document.currentScript` (D78); `None` in an inline
     /// handler or a timer, which is what a browser reports.
     static CURRENT_SCRIPT: Cell<Option<NodeId>> = const { Cell::new(None) };
@@ -3873,6 +3894,13 @@ pub fn take_script_navigation() -> bool {
 /// describe. `false` after that, or when the last navigation was not a script's replace.
 pub fn take_script_replace() -> bool {
     SCRIPT_REPLACE.with(Cell::take)
+}
+
+/// Takes the "this navigation is a `location.hash = …` fragment move" mark: `true` once, for the
+/// same request [`take_script_navigation`] answers for. `false` after that, or when the last
+/// navigation was not a fragment assignment.
+pub fn take_script_fragment() -> bool {
+    SCRIPT_FRAGMENT.with(Cell::take)
 }
 
 /// Marks the next navigation on this thread as the page's own (S11). The shell calls it before it

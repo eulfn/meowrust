@@ -525,6 +525,11 @@ pub struct NavRequest {
     /// entry's place instead of adding one, so a load-time redirect does not leave the page it
     /// replaced behind it. A link, a form and a typed address leave it false.
     pub replace: bool,
+    /// Whether a script's `location.hash = …` asked for this navigation: a same-document fragment
+    /// move by definition (the setter never loads), so the shell scrolls the page it has whatever
+    /// URL the request names — the loaded address with its own fragment, or a path a `pushState`
+    /// left in the history. A reload can name the same URL, which is why the mark decides.
+    pub fragment: bool,
     /// The id of the document that asked (`NavigationOptions::source_document`), so the shell can drop a
     /// request whose document has since been replaced (F2): a script that queued one just before its page
     /// was swapped out must not act on the page that replaced it.
@@ -641,8 +646,10 @@ impl NavigationProvider for LinkNav {
         } else {
             Download::Allow
         };
-        // The same request's other mark: a `location.replace` takes the current entry's place.
+        // The same request's other marks: a `location.replace` takes the current entry's place, and a
+        // `location.hash = …` is a same-document fragment move that never loads.
         let replace = meow_js::take_script_replace();
+        let fragment = meow_js::take_script_fragment();
         // Blitz's GET query and POST entry list miss selects and submit inputs (D70). The form
         // snapshot from the click replaces both; a navigation from a script has none, so its
         // entries from Blitz stand. Always take it: a link must not inherit an earlier form.
@@ -676,6 +683,7 @@ impl NavigationProvider for LinkNav {
                 post: None,
                 download,
                 replace,
+                fragment,
                 source: options.source_document,
                 new_tab,
             }
@@ -692,6 +700,8 @@ impl NavigationProvider for LinkNav {
                 post: Some((content_type, body)),
                 download,
                 replace,
+                // A POST never comes from the hash setter, which navigates with `navigateFragment`.
+                fragment: false,
                 source: options.source_document,
                 new_tab,
             }
@@ -863,21 +873,25 @@ pub fn scroll_to(doc: &mut BaseDocument, offset: f64) {
     doc.scroll_viewport_by(0.0, -(wanted - y).clamp(-1e9, 1e9));
 }
 
-/// Whether `url` is the document on screen with a different fragment, and if so scrolls it to that
-/// fragment — or to the top for an empty one — and returns `true`. This is the move a clicked `#link`
-/// makes (Blitz scrolls it itself) and what `location.hash = …` asks for: the page keeps its document
-/// and nothing is fetched. `false` for any other URL, the same address with the same fragment
-/// included — that one is a reload — and the caller loads it.
-pub fn scroll_to_fragment(doc: &mut BaseDocument, url: &Url) -> bool {
-    let mut wanted = url.clone();
-    let mut current = doc.url().clone();
-    if wanted.fragment() == current.fragment() {
-        return false;
-    }
-    wanted.set_fragment(None);
-    current.set_fragment(None);
-    if wanted != current {
-        return false;
+/// Whether `url` is a same-document fragment navigation, and if so scrolls the document on screen to
+/// that fragment — or to the top for an empty one — and returns `true`. `marked` is a script's
+/// `location.hash = …`: a fragment move by definition (the HTML setter never loads), so it scrolls
+/// whatever URL it names — the loaded address with the fragment it already has, or a path a
+/// `pushState` left in the history. An unmarked request keeps the URL rule: the same address with a
+/// different fragment is the move a clicked `#link` makes (Blitz scrolls it itself), and the same
+/// address with the same fragment is a reload, which the caller loads.
+pub fn scroll_to_fragment(doc: &mut BaseDocument, url: &Url, marked: bool) -> bool {
+    if !marked {
+        let mut wanted = url.clone();
+        let mut current = doc.url().clone();
+        if wanted.fragment() == current.fragment() {
+            return false;
+        }
+        wanted.set_fragment(None);
+        current.set_fragment(None);
+        if wanted != current {
+            return false;
+        }
     }
     doc.scroll_to_fragment(url.fragment().unwrap_or_default());
     true
