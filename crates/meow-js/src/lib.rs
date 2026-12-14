@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -433,7 +433,7 @@ impl Storage {
     /// entry and is recorded in [`Storage::dropped`]; removals always apply. A file this origin cannot
     /// read or parse leaves the local map as it is.
     fn merge_with_file(&mut self, path: &Path) -> Vec<(String, String)> {
-        let mut merged = read_storage(path, &self.origin)
+        let merged = read_storage(path, &self.origin)
             .as_deref()
             .and_then(json_entries)
             .unwrap_or_else(|| self.entries.clone());
@@ -448,23 +448,41 @@ impl Storage {
             .map(|key| key.as_str())
             .collect();
         keys.reverse();
+        // b98910f review: a scan of the local map and the file for every touched key was
+        // O(keys x entries) — 20 000 keys over a 20 000-entry file paid 4 x 10^8 comparisons on the
+        // window tick. Index both for the pass instead: two lookups per key. `by_key` borrows the
+        // local map, `at` the file's, and neither is mutated until the loop ends, so replacements
+        // and removals are staged by position and applied once. `or_insert` keeps the first entry
+        // for a key, as the scans did.
+        let mut by_key: HashMap<&str, &str> = HashMap::with_capacity(self.entries.len());
+        for (k, v) in &self.entries {
+            by_key.entry(k.as_str()).or_insert(v.as_str());
+        }
+        let mut at: HashMap<&str, usize> = HashMap::with_capacity(merged.len());
+        for (i, (k, _)) in merged.iter().enumerate() {
+            at.entry(k.as_str()).or_insert(i);
+        }
+        let mut gone = vec![false; merged.len()];
+        let mut replaced: Vec<Option<(String, String)>> = vec![None; merged.len()];
+        let mut appended: Vec<(String, String)> = Vec::new();
+        // The file's live entries: appends raise it, removals lower it, and a comma is written for
+        // an append exactly when the file still has an entry (as the physical vector used to say).
+        let mut live = merged.len();
         let others = storage_total(path);
         let mut bytes: usize = merged.iter().map(|(k, v)| k.len() + v.len()).sum();
         let mut json = json_object_len(&merged);
         let mut dropped = false;
         for key in keys {
-            let value = self
-                .entries
-                .iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| v.as_str());
-            let at = merged.iter().position(|(k, _)| k == key);
-            match (at, value) {
+            merge_compared();
+            let value = by_key.get(key).copied();
+            merge_compared();
+            let position = at.get(key).copied();
+            match (position, value) {
                 (None, None) => {}
                 (None, Some(value)) => {
                     let entry = json_entry_len(key, value);
                     let candidate_bytes = bytes + key.len() + value.len();
-                    let candidate_json = json + entry + usize::from(!merged.is_empty());
+                    let candidate_json = json + entry + usize::from(live > 0);
                     if candidate_bytes > STORAGE_QUOTA
                         || !fits_total(others, candidate_json, &self.origin)
                     {
@@ -473,12 +491,15 @@ impl Storage {
                     }
                     bytes = candidate_bytes;
                     json = candidate_json;
-                    merged.push((key.to_owned(), value.to_owned()));
+                    live += 1;
+                    appended.push((key.to_owned(), value.to_owned()));
                 }
                 (Some(i), None) => {
-                    let (k, v) = merged.remove(i);
+                    let (k, v) = &merged[i];
+                    gone[i] = true;
+                    live -= 1;
                     bytes -= k.len() + v.len();
-                    json -= json_entry_len(&k, &v) + usize::from(!merged.is_empty());
+                    json -= json_entry_len(k, v) + usize::from(live > 0);
                 }
                 (Some(i), Some(value)) => {
                     let old = json_entry_len(&merged[i].0, &merged[i].1);
@@ -494,7 +515,7 @@ impl Storage {
                     }
                     bytes = candidate_bytes;
                     json = candidate_json;
-                    merged[i] = (key.to_owned(), value.to_owned());
+                    replaced[i] = Some((key.to_owned(), value.to_owned()));
                 }
             }
         }
@@ -502,7 +523,17 @@ impl Storage {
             self.dropped =
                 Some("meow-js: storage: a batched write over the quota was dropped".to_owned());
         }
-        merged
+        // Survivors keep the file's order with their replacement (or not), then the appended keys in
+        // batch order — exactly what removing and pushing during the loop produced.
+        let mut out = Vec::with_capacity(live);
+        for (i, (k, v)) in merged.into_iter().enumerate() {
+            if gone[i] {
+                continue;
+            }
+            out.push(replaced[i].take().unwrap_or((k, v)));
+        }
+        out.extend(appended);
+        out
     }
 
     /// Take the refused-write message, if any, so a tick or a drop logs it once.
@@ -518,6 +549,31 @@ impl Storage {
             .map(|(k, v)| k.len() + v.len() + 6)
             .sum::<usize>()
     }
+}
+
+/// Test seam: write a store file from a loaded map and a touched batch, exactly as a flush would,
+/// without building the page that produced them. A 20 000-key batch cannot be built through
+/// `setItem` inside the script budget — every write scans the loaded map — so the merge's cost test
+/// drives the flush here (b98910f review).
+#[doc(hidden)]
+pub fn flush_store_for_test(
+    origin: &str,
+    path: &Path,
+    entries: Vec<(String, String)>,
+    touched: Vec<String>,
+) -> std::io::Result<()> {
+    let bytes = entries.iter().map(|(k, v)| k.len() + v.len()).sum();
+    let mut storage = Storage {
+        origin: origin.to_owned(),
+        path: Some(path.to_owned()),
+        entries,
+        loaded: true,
+        dirty: true,
+        touched,
+        bytes,
+        ..Storage::default()
+    };
+    storage.flush(true, Instant::now()).map(|_| ())
 }
 
 /// A JSON object of `entries`, in order. Keys and values are arbitrary page strings, so quotes,
@@ -737,6 +793,9 @@ fn tmp_path(path: &Path) -> PathBuf {
 // browser itself. Thread-local because tests each mutate storage on their own thread.
 thread_local! {
     static WRITE_ATOMIC_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Key comparisons [`Storage::merge_with_file`] has made on this thread: a test seam for the
+    /// index (b98910f review), never read by the browser itself.
+    static MERGE_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How many times this thread has written an atomic file (see [`write_atomic`]); a `#[doc(hidden)]`
@@ -744,6 +803,18 @@ thread_local! {
 #[doc(hidden)]
 pub fn write_atomic_calls() -> usize {
     WRITE_ATOMIC_CALLS.with(std::cell::Cell::get)
+}
+
+/// How many key comparisons this thread's storage merges have made; a `#[doc(hidden)]` test seam.
+#[doc(hidden)]
+pub fn merge_comparisons() -> usize {
+    MERGE_COMPARISONS.with(std::cell::Cell::get)
+}
+
+/// Record one key comparison in the merge. A scan counts every entry it walks; the indexed merge
+/// counts one per map lookup, which is the single comparison a hash lookup makes.
+fn merge_compared() {
+    MERGE_COMPARISONS.with(|n| n.set(n.get() + 1));
 }
 
 /// Write `contents` to `path` atomically: a temp file in the same directory, renamed into place, so a

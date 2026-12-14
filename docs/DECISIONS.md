@@ -2398,3 +2398,26 @@ first in tree order, `namedItem` finds a form by name and by id, a missing name 
 control count and index (a `SELECT`) are right, a control outside the form is absent from `elements`,
 the iterator spreads both, and a form the script adds after the first read is in the next read.
 Date: 2026-12-14.
+
+## D224: the storage merge indexes both maps instead of scanning them per key
+
+Why: review b98910f — `merge_with_file` did a linear `find` in the loaded map and a linear
+`position` in the file for every touched key, so a tab that touched 20 000 keys over a 20 000-entry
+file paid about 4 x 10^8 key comparisons on the window tick.
+
+How: one `HashMap` of the loaded map's keys and one of the file's keys to their position are built
+once per flush; each touched key is then two O(1) lookups. Replacements and removals are staged by
+position (`replaced`, `gone`) instead of mutating the file vector inside the loop, so the indices
+never shift; a `live` count keeps the JSON comma rule exact, and the survivors are emitted in file
+order followed by the appended keys in batch order — the same file, byte for byte. The quota checks
+still run per accepted key with the same byte and JSON totals. `or_insert` keeps the first entry for
+a key, which is the one the scans found.
+
+Verify: `crates/meow-js/tests/storage_disk.rs::a_twenty_thousand_key_merge_is_indexed_and_writes_the_old_file`
+was RED first on the scanning merge (`the merge made 400269500 key comparisons`, 8.17 s) and GREEN
+after (40 000 comparisons, 0.19 s), with the written file equal to the old merge's order (19 000
+replaced keys in file order, 500 removed, 500 appended). The test drives the flush through a
+`#[doc(hidden)] flush_store_for_test`, because a 20 000-key batch cannot be built through `setItem`
+inside the script budget — each write scans the loaded map, the same O(entries) flaw in the set
+path, which this task does not change. `localstorage.rs`'s two-tabs-quota, clear-then-set and
+many-writes tests, `storage_disk.rs` and `storage_hardening.rs` stay green. Date: 2026-12-14.
