@@ -1764,7 +1764,11 @@ impl Js {
             .get_node(id)
             .and_then(|node| node.attr(LocalName::from("nonce")).map(str::to_owned));
         match &source {
-            ScriptSource::Inline(_) if !self.policy.allows_inline(nonce.as_deref()) => return,
+            ScriptSource::Inline(text)
+                if !self.policy.allows_inline_script(text, nonce.as_deref()) =>
+            {
+                return;
+            }
             ScriptSource::External { src, .. } => {
                 let refused = match (
                     base.as_ref(),
@@ -3677,7 +3681,9 @@ fn allowed_by_policy(
     policy: &meow_net::ScriptPolicy,
 ) -> bool {
     match source {
-        ScriptSource::Inline(_) => policy.allows_inline(node.attr(LocalName::from("nonce"))),
+        ScriptSource::Inline(text) => {
+            policy.allows_inline_script(text, node.attr(LocalName::from("nonce")))
+        }
         ScriptSource::External { src, .. } => {
             match (base, base.and_then(|base| base.join(src).ok())) {
                 (Some(base), Some(url)) => policy.allows_external(

@@ -339,6 +339,51 @@ fn a_nonce_authorises_an_external_script() {
     ));
 }
 
+/// CSP3: a hash source allows exactly the inline script whose bytes it digests, and its presence
+/// suppresses `'unsafe-inline'`; a value that is not valid base64 is that one source ignored, not the
+/// whole policy. Before this, hashes were only remembered and every inline script ran under a
+/// hash-only policy.
+#[test]
+fn a_hash_source_allows_only_the_script_it_names() {
+    // sha256("allowed()"), so the test does not need a digest implementation of its own.
+    let good = "RVNSRICCANwKsev8KpGpQz8EI8kp0PQdKu4JhdPu90c=";
+    let hashed = format!("script-src 'sha256-{good}'");
+    let parsed = ScriptPolicy::parse(&hashed);
+    assert!(parsed.restricts(), "a hash-only policy must restrict");
+    assert!(parsed.allows_inline_script("allowed()", None));
+    assert!(!parsed.allows_inline_script("denied()", None));
+    assert!(!parsed.allows_inline_script("", None));
+    assert!(
+        !parsed.allows_inline(None),
+        "a hash source must suppress 'unsafe-inline'"
+    );
+    assert!(
+        !parsed.allows_external(DOC, "https://site.example/a.js", None),
+        "a hash-only policy must not allow external scripts"
+    );
+
+    // A wrong digest (same length) and the wrong algorithm both refuse.
+    assert!(
+        !ScriptPolicy::parse(&format!("script-src 'sha256-{}'", "A".repeat(good.len())))
+            .allows_inline_script("allowed()", None)
+    );
+
+    // A malformed value is one ignored source, so the valid one beside it still matches.
+    let mixed = format!("script-src 'sha256-{good}' 'sha256-not*base64'");
+    assert!(ScriptPolicy::parse(&mixed).allows_inline_script("allowed()", None));
+    assert!(!ScriptPolicy::parse(&mixed).allows_inline_script("denied()", None));
+
+    // 'unsafe-inline' is still ignored when a hash is listed beside it.
+    let loose = format!("script-src 'sha256-{good}' 'unsafe-inline'");
+    assert!(ScriptPolicy::parse(&loose).allows_inline_script("allowed()", None));
+    assert!(!ScriptPolicy::parse(&loose).allows_inline_script("denied()", None));
+
+    // A nonce still authorises any inline text.
+    let nonced = ScriptPolicy::parse("script-src 'nonce-R'");
+    assert!(nonced.allows_inline_script("anything", Some("R")));
+    assert!(!nonced.allows_inline_script("anything", Some("other")));
+}
+
 /// CSP3: `'strict-dynamic'` admits the scripts a page's own trusted script adds, whatever their URL —
 /// only a parser-inserted one without the nonce is refused, which `allows_external` still does.
 #[test]

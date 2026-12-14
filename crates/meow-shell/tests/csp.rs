@@ -102,6 +102,27 @@ fn self_lets_the_same_hosts_script_run() {
     );
 }
 
+/// CSP3: a hash source admits exactly the inline script whose bytes it digests; the second, unhashed
+/// inline script on the same page must not run, and a hash-only policy no longer fails open.
+#[test]
+fn a_hash_source_runs_only_the_script_it_hashes() {
+    let hashed = "document.getElementById('log').textContent += 'hashed;';";
+    let (base, _log) = serve(
+        "Content-Security-Policy: script-src 'sha256-IS4fWbErauGMAcd+enBfeQVk0Ckh1sNFjAkgEPWrR5w='\r\n",
+        format!(
+            "<p id=log></p><script>{hashed}</script>\
+             <script>document.getElementById('log').textContent += 'plain;';</script>"
+        ),
+        String::new(),
+    );
+    let doc = page(&format!("{base}/page"));
+    assert_eq!(
+        text(&doc, "log"),
+        "hashed;",
+        "the hashed script did not run, or the unhashed one did"
+    );
+}
+
 #[test]
 fn a_foreign_hosts_script_is_never_fetched() {
     let (foreign, foreign_log) = serve(
@@ -203,9 +224,10 @@ fn every_meta_policy_is_intersected() {
     );
 }
 
-/// A meta policy this crate cannot judge is no policy at all, exactly as today.
+/// A meta policy that lists only a hash is not unusable: it admits exactly the scripts it hashes, so an
+/// inline script it does not hash is refused (CSP3). This is the fail-open the hash work removed.
 #[test]
-fn a_meta_policy_the_parser_cannot_use_leaves_the_page_unchanged() {
+fn a_hash_only_meta_policy_refuses_an_unmatched_inline_script() {
     let (base, _log) = serve(
         "",
         format!(
@@ -217,8 +239,8 @@ fn a_meta_policy_the_parser_cannot_use_leaves_the_page_unchanged() {
     let doc = page(&format!("{base}/page"));
     assert_eq!(
         text(&doc, "log"),
-        "inline;",
-        "an unusable meta policy took the page's inline script away"
+        "",
+        "a hash-only meta policy ran an inline script it did not hash"
     );
 }
 
