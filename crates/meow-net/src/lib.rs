@@ -930,6 +930,13 @@ pub struct FetchedDocument {
     url: String,
     limit: usize,
     body: FetchedBody,
+    /// The key and headers the cache would store this response under, held until the body is read:
+    /// the same tail [`send_once`] runs for a subresource, and [`read`](Self::read) runs here.
+    key: Option<cache::Key>,
+    meta: Option<cache::Meta>,
+    /// How many redirects the request followed: a redirected response belongs to another URL, so it
+    /// is never stored (R5), and the entry this URL had is dropped.
+    redirects: usize,
 }
 
 enum FetchedBody {
@@ -963,38 +970,74 @@ impl FetchedDocument {
     }
 
     /// The body, whole, at most the limit — what [`load_document_from`] reads. A body past the limit
-    /// is refused with [`NetError::BodyTooLarge`].
+    /// is refused with [`NetError::BodyTooLarge`]. Once it is read, the response goes through the
+    /// cache tail [`send_once`] runs for a subresource: a storable first-hop `200` is stored, and
+    /// anything else — a redirected, non-storable or failed answer — drops what the URL had.
     pub fn read(self) -> Result<Loaded, NetError> {
+        let FetchedDocument {
+            status,
+            final_url,
+            content_type,
+            content_disposition,
+            csp,
+            refresh,
+            charset,
+            url,
+            limit,
+            body,
+            key,
+            meta,
+            redirects,
+        } = self;
         let mut loaded = Loaded {
             bytes: Vec::new(),
-            charset: self.charset,
-            content_type: self.content_type,
-            content_disposition: self.content_disposition,
-            csp: self.csp,
-            refresh: self.refresh,
+            charset,
+            content_type,
+            content_disposition,
+            csp,
+            refresh,
         };
-        match self.body {
+        match body {
             FetchedBody::Cached(bytes) => {
-                if bytes.len() > self.limit {
-                    return Err(NetError::BodyTooLarge {
-                        url: self.url,
-                        limit: self.limit,
-                    });
+                if bytes.len() > limit {
+                    return Err(NetError::BodyTooLarge { url, limit });
                 }
                 loaded.bytes = bytes.as_ref().clone();
             }
             FetchedBody::Live(mut body) => {
-                loaded.bytes = body
-                    .with_config()
-                    .limit(self.limit as u64)
-                    .read_to_vec()
-                    .map_err(|err| match err {
-                        ureq::Error::BodyExceedsLimit(_) => NetError::BodyTooLarge {
-                            url: self.url.clone(),
-                            limit: self.limit,
-                        },
-                        other => transport_error(&self.url, other),
-                    })?;
+                loaded.bytes = match body.with_config().limit(limit as u64).read_to_vec() {
+                    Ok(bytes) => bytes,
+                    Err(err) => {
+                        // A body that never arrived is no page: the copy the URL had is gone with it.
+                        if let Some(key) = &key {
+                            cache::remove(key);
+                        }
+                        return Err(match err {
+                            ureq::Error::BodyExceedsLimit(_) => {
+                                NetError::BodyTooLarge { url, limit }
+                            }
+                            other => transport_error(&url, other),
+                        });
+                    }
+                };
+            }
+        }
+        if let Some(key) = key {
+            match (&meta, status) {
+                (Some(meta), 200)
+                    if redirects == 0 && cache::storable(meta, loaded.bytes.len()) =>
+                {
+                    let hit = cache::Hit {
+                        bytes: Arc::new(loaded.bytes.clone()),
+                        charset: loaded.charset.clone(),
+                        final_url,
+                        content_type: loaded.content_type.clone(),
+                        content_disposition: loaded.content_disposition.clone(),
+                        csp: loaded.csp.clone(),
+                    };
+                    cache::store(key, hit, meta);
+                }
+                _ => cache::remove(&key),
             }
         }
         Ok(loaded)
@@ -1002,9 +1045,16 @@ impl FetchedDocument {
 
     /// The body into `out`, chunk by chunk, at most the limit, returning the bytes written. A body
     /// past the limit stops with [`NetError::BodyTooLarge`]; the chunks already written stay written.
+    /// A download is not the page a cached copy holds, so streaming it drops that copy.
     pub fn stream(self, out: &mut dyn Write) -> Result<u64, StreamError> {
-        let (url, limit) = (self.url, self.limit);
-        match self.body {
+        let FetchedDocument {
+            url,
+            limit,
+            body,
+            key,
+            ..
+        } = self;
+        let written = match body {
             FetchedBody::Cached(bytes) => {
                 if bytes.len() > limit {
                     return Err(StreamError::Net(NetError::BodyTooLarge { url, limit }));
@@ -1016,7 +1066,11 @@ impl FetchedDocument {
                 let mut reader = body.into_with_config().limit(limit as u64).reader();
                 copy_body(&url, limit, &mut reader, out)
             }
+        };
+        if let Some(key) = &key {
+            cache::remove(key);
         }
+        written
     }
 }
 
@@ -1127,6 +1181,12 @@ fn document_start(
             return document_start(initiator, target, limit, cache, false);
         }
     }
+    let meta = started
+        .key
+        .as_ref()
+        .map(|_| cache_meta(started.resp.headers()));
+    let redirects = started.redirects;
+    let key = started.key;
     let body = started.resp.into_body();
     // ureq keeps any quotes around the label (`charset="utf-8"`); encoding_rs would reject them.
     let charset = body
@@ -1143,6 +1203,9 @@ fn document_start(
         url: target.to_owned(),
         limit,
         body: FetchedBody::Live(body),
+        key,
+        meta,
+        redirects,
     })
 }
 
@@ -1166,6 +1229,10 @@ fn fetched_from_hit(hit: cache::Hit, url: &str, limit: usize) -> Result<FetchedD
         url: url.to_owned(),
         limit,
         body: FetchedBody::Cached(hit.bytes),
+        // Already stored: reading it has nothing to file.
+        key: None,
+        meta: None,
+        redirects: 0,
     })
 }
 

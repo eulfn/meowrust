@@ -65,6 +65,18 @@ fn sent(heads: &Heads, name: &str) -> Option<String> {
     })
 }
 
+/// Whether some request for `path` carried the header `name: value`: the last request may be a
+/// redirect's target, so a check on one URL cannot use [`sent`].
+fn sent_for(heads: &Heads, path: &str, name: &str, value: &str) -> bool {
+    heads.lock().unwrap().iter().any(|head| {
+        head.split_whitespace().nth(1) == Some(path)
+            && head.lines().any(|line| {
+                line.split_once(':')
+                    .is_some_and(|(k, v)| k.eq_ignore_ascii_case(name) && v.trim() == value)
+            })
+    })
+}
+
 struct Got(std::sync::mpsc::Sender<Result<Bytes, String>>);
 impl NetHandler for Got {
     fn bytes(self: Box<Self>, _: String, bytes: Bytes) {
@@ -89,6 +101,12 @@ fn subresource(doc_url: &str, url: &str) -> String {
 
 fn fetch(url: &str) -> String {
     String::from_utf8(meow_net::fetch(url).unwrap()).unwrap()
+}
+
+/// A top-level page through the streaming document path: the headers first, then the body read.
+fn top_level(url: &str) -> String {
+    let loaded = meow_net::document_from(None, url).unwrap().read().unwrap();
+    String::from_utf8(loaded.bytes).unwrap()
 }
 
 #[test]
@@ -468,4 +486,108 @@ fn a_file_document_and_a_data_document_do_not_share_cached_sub_resources() {
     assert_eq!(requests(&heads), 1, "two file pages share their partition");
     assert_eq!(subresource("data:text/html,x", &url), "lib");
     assert_eq!(requests(&heads), 2, "a data page gets its own request");
+}
+
+/// A top-level page is stored like a subresource: the second load is answered from the cache, not
+/// the server (review of 43634cb: `document_start` skipped `send_once`'s cache tail).
+#[test]
+fn a_top_level_page_is_stored_and_served_from_the_cache() {
+    let (base, heads) = serve(|_, _| ok("Cache-Control: max-age=60\r\n", "page"));
+    let url = format!("{base}/page");
+    assert_eq!(top_level(&url), "page");
+    assert_eq!(top_level(&url), "page");
+    assert_eq!(
+        requests(&heads),
+        1,
+        "the second load was served from the cache"
+    );
+}
+
+/// A `no-store` answer to a top-level revalidation removes the copy it had: the next load asks the
+/// server unconditionally.
+#[test]
+fn a_top_level_no_store_answer_removes_the_cached_copy() {
+    let (base, heads) = serve(|_, n| match n {
+        0 => ok("Cache-Control: max-age=0\r\nETag: \"v1\"\r\n", "one"),
+        1 => ok("Cache-Control: no-store\r\n", "two"),
+        _ => ok("Cache-Control: no-store\r\n", "three"),
+    });
+    let url = format!("{base}/page");
+    assert_eq!(top_level(&url), "one");
+    assert_eq!(
+        top_level(&url),
+        "two",
+        "the revalidation's answer is the body"
+    );
+    assert_eq!(
+        sent(&heads, "if-none-match").as_deref(),
+        Some("\"v1\""),
+        "the second load revalidated the stored copy"
+    );
+    assert_eq!(top_level(&url), "three");
+    assert_eq!(
+        sent(&heads, "if-none-match"),
+        None,
+        "the no-store answer dropped the entry"
+    );
+    assert_eq!(requests(&heads), 3);
+}
+
+/// A redirect is never stored under the URL that redirected, and the entry that URL had is dropped:
+/// the next load of it asks the server again.
+#[test]
+fn a_top_level_redirect_removes_the_entry_for_the_url_it_replaced() {
+    let (base, heads) = serve(|head, n| {
+        let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+        match (path.as_str(), n) {
+            ("/page", 0) => ok("Cache-Control: max-age=0\r\nETag: \"v1\"\r\n", "one"),
+            ("/page", 1) => "HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+            ("/elsewhere", _) => ok("Cache-Control: max-age=60\r\n", "two"),
+            _ => ok("Cache-Control: max-age=60\r\n", "three"),
+        }
+    });
+    let url = format!("{base}/page");
+    assert_eq!(top_level(&url), "one");
+    assert_eq!(top_level(&url), "two", "the redirect was followed");
+    assert!(
+        sent_for(&heads, "/page", "if-none-match", "\"v1\""),
+        "the second load revalidated the stored copy"
+    );
+    assert_eq!(top_level(&url), "three", "the redirect dropped the entry");
+    assert_eq!(
+        sent(&heads, "if-none-match"),
+        None,
+        "the entry the redirect replaced is gone"
+    );
+    assert_eq!(requests(&heads), 4);
+}
+
+/// A read that fails takes the stored copy with it: a body past the cap is no page, and the copy
+/// that was there no longer answers for the URL.
+#[test]
+fn a_failed_top_level_read_removes_the_cached_copy() {
+    let (base, heads) = serve(|_, n| match n {
+        0 => ok("Cache-Control: max-age=0\r\nETag: \"v1\"\r\n", "old"),
+        1 => ok("Cache-Control: max-age=60\r\n", "it is past the cap"),
+        _ => ok("Cache-Control: max-age=60\r\n", "new"),
+    });
+    let url = format!("{base}/page");
+    assert_eq!(top_level(&url), "old");
+    let failed = meow_net::document_from(None, &url)
+        .unwrap()
+        .with_limit(2)
+        .read();
+    assert!(failed.is_err(), "a body past the cap is a failed read");
+    assert_eq!(
+        sent(&heads, "if-none-match").as_deref(),
+        Some("\"v1\""),
+        "the failed load revalidated the stored copy"
+    );
+    assert_eq!(top_level(&url), "new");
+    assert_eq!(
+        sent(&heads, "if-none-match"),
+        None,
+        "the failed read dropped the entry"
+    );
+    assert_eq!(requests(&heads), 3);
 }
