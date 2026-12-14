@@ -441,3 +441,130 @@ fn a_scripted_submit_of_a_form_removed_before_the_tick_sends_nothing() {
         "a form removed before the tick still sent"
     );
 }
+
+/// `form.requestSubmit()` with no argument uses the form's first submit button: its name and value go
+/// out, and its `formaction`/`formmethod` override the form's, exactly as a click on it would.
+#[test]
+fn request_submit_uses_the_default_buttons_action_and_method() {
+    let (mut doc, links) = scripted(
+        "<!doctype html><title>Default</title><body>\
+         <form id=f action=\"http://example.test/base\" method=get>\
+         <input name=user value=alice>\
+         <button id=go name=go value=save formaction=\"http://example.test/other\"\
+          formmethod=post>Save</button></form><script>\
+         setTimeout(function () { document.getElementById('f').requestSubmit(); }, 0);\
+         </script></body>",
+    );
+    let request = queued_submit(&mut doc, &links);
+    assert_eq!(request.url.as_str(), "http://example.test/other");
+    let (content_type, body) = request
+        .post
+        .expect("the button's formmethod=post was ignored");
+    assert_eq!(content_type, "application/x-www-form-urlencoded");
+    assert_eq!(String::from_utf8_lossy(&body), "user=alice&go=save");
+}
+
+/// An explicit submitter wins over the form's first button, including its own action.
+#[test]
+fn request_submit_with_an_explicit_submitter_uses_that_button() {
+    let (mut doc, links) = scripted(
+        "<!doctype html><title>Explicit</title><body>\
+         <form id=f action=\"http://example.test/base\" method=post>\
+         <input name=user value=alice>\
+         <button id=one name=one value=1 formaction=\"http://example.test/one\">One</button>\
+         <button id=two name=two value=2 formaction=\"http://example.test/two\">Two</button>\
+         </form><script>\
+         setTimeout(function () { document.getElementById('f').requestSubmit(document.getElementById('two')); }, 0);\
+         </script></body>",
+    );
+    let request = queued_submit(&mut doc, &links);
+    assert_eq!(request.url.as_str(), "http://example.test/two");
+    let (_, body) = request.post.expect("the form is a POST");
+    assert_eq!(String::from_utf8_lossy(&body), "user=alice&two=2");
+}
+
+/// The submit event runs once, at the form, with this submitter, and preventDefault leaves no request.
+#[test]
+fn a_prevented_request_submit_sends_nothing_and_the_event_names_the_submitter() {
+    let (mut doc, links) = scripted(
+        "<!doctype html><title>Prevent</title><body>\
+         <form id=f action=\"http://example.test/out\" method=post>\
+         <button id=go name=go value=save>Save</button></form><p id=ran></p><script>\
+         var n = 0, f = document.getElementById('f');\
+         f.addEventListener('submit', function (e) {\
+           n++; document.getElementById('ran').textContent = n + ':' + (e.submitter ? e.submitter.id : 'none');\
+           e.preventDefault(); });\
+         setTimeout(function () { f.requestSubmit(); }, 0);\
+         </script></body>",
+    );
+    assert!(
+        doc.tick(std::time::Instant::now() + std::time::Duration::from_secs(1)),
+        "the script did not run"
+    );
+    assert!(
+        links.take_last_for(doc.id()).is_none(),
+        "a prevented requestSubmit still sent"
+    );
+    assert_eq!(
+        doc.get_node(node(&doc, "#ran")).unwrap().text_content(),
+        "1:go"
+    );
+}
+
+/// A form with no submit button still submits: there is no submitter to add, but the data set and
+/// the navigation are the form's own.
+#[test]
+fn request_submit_without_a_submit_button_still_queues() {
+    let (mut doc, links) = scripted(
+        "<!doctype html><title>NoButton</title><body>\
+         <form id=f action=\"http://example.test/plain\" method=get>\
+         <input name=user value=alice></form><script>\
+         setTimeout(function () { document.getElementById('f').requestSubmit(); }, 0);\
+         </script></body>",
+    );
+    let request = queued_submit(&mut doc, &links);
+    assert!(request.post.is_none(), "a GET form grew a body");
+    assert_eq!(
+        request.url.as_str(),
+        "http://example.test/plain?user=alice",
+        "the form data set did not reach the URL"
+    );
+}
+
+/// A submitter must be a submit button owned by the form: a text input, a disabled button or a
+/// button from nowhere throws TypeError and queues nothing.
+#[test]
+fn request_submit_rejects_a_submitter_it_cannot_use() {
+    let (mut doc, links) = scripted(
+        "<!doctype html><title>Bad</title><body>\
+         <form id=f action=\"http://example.test/out\" method=post>\
+         <input id=t name=t value=x>\
+         <button id=d disabled>Off</button>\
+         <button id=go name=go value=save>Go</button></form><script>\
+         var f = document.getElementById('f'), out = [];\
+         for (const el of [document.getElementById('t'), document.getElementById('d'),\
+                           document.createElement('button')]) {\
+           try { f.requestSubmit(el); out.push('no throw'); } catch (e) { out.push(e.name); }\
+         }\
+         try { f.requestSubmit(document.getElementById('go')); out.push('ok'); }\
+         catch (e) { out.push(e.name); }\
+         document.title = out.join('|');\
+         </script></body>",
+    );
+    doc.tick(std::time::Instant::now() + std::time::Duration::from_secs(1));
+    let request = links
+        .take_last_for(doc.id())
+        .expect("the valid submitter queued nothing");
+    assert_eq!(request.url.as_str(), "http://example.test/out");
+    let (_, body) = request.post.expect("the form is a POST");
+    assert_eq!(String::from_utf8_lossy(&body), "t=x&go=save");
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "{:?}",
+        doc.take_js_errors()
+    );
+    assert_eq!(
+        doc.find_title_node().unwrap().text_content(),
+        "TypeError|TypeError|TypeError|ok"
+    );
+}
