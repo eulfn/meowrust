@@ -3184,3 +3184,25 @@ image_constructor_and_the_images_collection_behave_like_a_browser` was RED first
 defined`) and GREEN after: `IMG`, detached, its resolved `src` equal to a created element's,
 width/height 10/20, two parsed images then one appended (the earlier read stays 2, the next is 3),
 and the preload absent from the collection. Date: 2026-12-14.
+
+## D257: `document.createDocumentFragment` moves its children, never itself
+
+Why: list-building scripts (`var f = document.createDocumentFragment(); …; host.appendChild(f)`)
+threw, because the factory did not exist.
+
+How: a prelude class, no native. blitz keeps no fragment node, so the fragment is a detached element
+behind the scenes: the wrapper reports `nodeType` 11 and `nodeName` "#document-fragment", holds its
+children in that element, and delegates `appendChild`, `insertBefore`, `append`, `prepend`,
+`querySelector` and `querySelectorAll` to it. On the receiving element, `appendChild`,
+`insertBefore`, `append`, `prepend`, `replaceChildren` and the new `replaceChild` detect the wrapper
+and move its children in order, before the reference where one was named. Each move is the same
+`append`/`insertBefore` native a normal insert takes, so the self/descendant check, the depth ceiling
+and the inserted-script accounting all still apply. The container is never inserted, and the fragment
+is empty afterwards. shortcut: only the list-builder surface is present — no `Range` and no
+clone/replace on the fragment itself — and the backing element is an implementation detail.
+
+Verify: `crates/meow-js/tests/document_fragment.rs` was RED first (`not a function`) and GREEN after:
+`nodeType` 11 and `#document-fragment`, three appended children arriving in order with the fragment
+empty afterwards, each child's `parentNode` the target, a second append moving nothing, the fragment
+never in the tree, and the same move through `insertBefore`, `replaceChild`, `append` and `prepend`.
+Date: 2026-12-14.
