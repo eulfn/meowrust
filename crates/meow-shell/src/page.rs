@@ -200,6 +200,20 @@ impl PageDoc {
         changed
     }
 
+    /// Say goodbye to a document that is about to be replaced or dropped (D220): its `beforeunload`
+    /// listeners run, then its `unload` listeners, once each, on the document and the window — a page's
+    /// last chance to save a draft, clear a lock or send the last beacon. A handler's returned string
+    /// prompts nothing (this build draws no dialog) and a throwing handler is logged without stopping
+    /// the rest or the navigation. Bounded by the page budget like any other script: a page that has
+    /// spent it has no time left to run a handler.
+    pub fn unload(&mut self) {
+        let Some(js) = &self.js else { return };
+        js.enter(&mut self.html, |_| {
+            js.lifecycle("beforeunload");
+            js.lifecycle("unload");
+        });
+    }
+
     /// F1: a timer, a settled `fetch()` or an event handler may have built a tree deeper than style and
     /// layout can recurse over. Measured (iteratively) before the next style pass; past a limit the document
     /// is replaced by the refusal page and the engine dropped, so nothing keeps building. P2-8: only when a
@@ -358,6 +372,14 @@ impl PageDoc {
         // tree is measured, so the tree it built is what the limits are checked against.
         self.drain_clicks();
         self.refuse_if_too_deep();
+    }
+}
+
+/// Say goodbye to the document a window is showing before the shell replaces or drops it:
+/// [`PageDoc::unload`] when it is one of ours, and nothing for any other `Document`.
+pub fn unload_document(doc: &mut dyn Document) {
+    if let Some(page) = (doc as &mut dyn std::any::Any).downcast_mut::<PageDoc>() {
+        page.unload();
     }
 }
 

@@ -799,3 +799,49 @@ fn a_scroll_fires_one_scroll_event_with_the_new_offset() {
     assert!(!doc.scroll_to(0.0), "already at the top");
     assert_eq!(text(&doc, "log"), "2@0", "a no-op scroll fired an event");
 }
+
+/// A document that is being replaced or closed hears `beforeunload`, then `unload`, once each, on the
+/// document and the window — the page's last chance to save a draft or clear a lock, in the order a
+/// browser runs them.
+#[test]
+fn leaving_a_document_runs_beforeunload_then_unload_once() {
+    let (mut doc, _) = page(
+        "<p id=log></p><script>
+          const log = document.getElementById('log');
+          const add = (s) => { log.textContent += s; };
+          window.addEventListener('beforeunload', () => add('w-before,'));
+          document.addEventListener('beforeunload', () => add('d-before,'));
+          window.addEventListener('unload', () => add('w-unload,'));
+          document.addEventListener('unload', () => add('d-unload,'));
+        </script>",
+    );
+
+    doc.unload();
+
+    assert_eq!(text(&doc, "log"), "d-before,w-before,d-unload,w-unload,");
+}
+
+/// A page with no engine has nothing to say goodbye with: the call is a no-op, not a panic.
+#[test]
+fn a_document_with_no_engine_has_nothing_to_unload() {
+    let mut doc = build_page("<p>no scripts", "http://example.com/none.html", None);
+    doc.unload();
+}
+
+/// One handler throwing is logged and the listeners after it still run: a page's failing cleanup
+/// cannot stop the navigation, and a handler returning a string prompts nothing in this build.
+#[test]
+fn a_throwing_unload_handler_does_not_stop_the_rest() {
+    let (mut doc, _) = page(
+        "<p id=log></p><script>
+          const log = document.getElementById('log');
+          window.addEventListener('beforeunload', () => { throw new Error('boom'); });
+          window.addEventListener('beforeunload', () => { log.textContent = 'after-before,'; });
+          window.addEventListener('unload', () => { log.textContent += 'unload'; return 'stay?'; });
+        </script>",
+    );
+
+    doc.unload();
+
+    assert_eq!(text(&doc, "log"), "after-before,unload");
+}

@@ -151,7 +151,7 @@
   `HTMLLinkElement`/`HTMLScriptElement` interfaces exist for `instanceof`. Absent: `createDocumentFragment`,
   `document.write`, `getRootNode`, `scrollIntoView`, `outerHTML` and shadow DOM.
   Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`,
-  `message`; `CustomEvent` carries `detail`, and `window.postMessage(data, targetOrigin)` delivers a `MessageEvent`
+  `beforeunload`, `unload`, `message`; `CustomEvent` carries `detail`, and `window.postMessage(data, targetOrigin)` delivers a `MessageEvent`
   (`data`, the page's own `origin`, the window as `source`) on a zero-delay timer, dropping a foreign `targetOrigin`
   silently. There is no capture phase (`capture` is treated as bubble), no `mousemove`/`mouseover`/`resize`/`wheel`, no touch,
   `change` only for text fields (on blur), `submit` is synthesized from a click on a submit button or Enter in a text
