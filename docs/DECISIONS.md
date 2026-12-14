@@ -2663,3 +2663,20 @@ true), `new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13})
 `new FocusEvent('focus', {relatedTarget: el})` returns the element, and bare instances read the spec
 zeros/false/""/null (`key` and `code` empty, `keyCode`/`charCode` 0). The `events`,
 `compat_interfaces` and `messaging` suites stay green. Date: 2026-12-14.
+
+## D235: the document answers `getElementsByName` and the `links`/`anchors`/`images` collections
+
+Why: an ordinary page reads `document.getElementsByName('csrf')` and `document.links.length` before
+its own code does anything; both were undefined, so the script stopped on a `TypeError` and the page
+stayed blank where a browser would have drawn it.
+
+What: `getElementsByName(name)` selects `[name]` through `querySelectorAll` and filters on the exact
+`name` attribute, so a name containing a quote cannot break a selector and the answer is in document
+order. `links` is `a[href],area[href]`, `anchors` is `a[name]` and `images` is `img`; each is an array
+in document order built by a fresh query on every read, as `scripts` already was, so the tree is the
+only state and a node the page removes leaves the next answer.
+
+Test first: `crates/meow-js/tests/document_collections.rs::
+named_lookups_and_link_collections_follow_the_tree` was RED first (`not a function`) and GREEN after;
+it pins the order (the `area` last in `links`), the counts (two named inputs, three links, one anchor,
+two images) and that a removed link is gone from the next read. Date: 2026-12-14.

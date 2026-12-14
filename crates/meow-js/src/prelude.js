@@ -678,6 +678,18 @@
       const sel = String(c).trim().split(/\s+/).filter(Boolean).map((x) => "." + x).join("");
       return sel ? document.querySelectorAll(sel) : [];
     },
+    // The elements whose `name` attribute is exactly this, in document order — a form's named
+    // controls are how a page reads its CSRF, line item and radio fields. Rebuilt on every read, so
+    // a node the page removes leaves the next answer.
+    getElementsByName(name) {
+      const key = String(name);
+      return document.querySelectorAll("[name]").filter((el) => n.getAttr(el._id, "name") === key);
+    },
+    // The document's link collections in tree order, rebuilt on every read as `scripts` is: a link or
+    // area with an `href`, an `a` with a `name` (the pre-HTML5 anchor), and every `img`.
+    get links() { return document.querySelectorAll("a[href],area[href]"); },
+    get anchors() { return document.querySelectorAll("a[name]"); },
+    get images() { return document.querySelectorAll("img"); },
     // A single-window shell is the focused window; a headless run has nothing else to focus.
     hasFocus() { return true; },
     createEvent(_type) { return new Ev(""); },
