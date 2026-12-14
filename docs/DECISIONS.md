@@ -3380,6 +3380,7 @@ delivers nothing, `onmessage` starts the port, and a closed port delivers nothin
 `e.ports.length`) and GREEN after (`0,true`), and `a_closed_port_delivers_nothing_to_a_listener` pins
 the close check on the `addEventListener` path, where dropping the handler alone would not stop it.
 `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-14.
+
 ## D264: `console.time`/`timeEnd`/`timeLog`, `count`/`countReset` and `assert`
 
 Why: pages measure themselves with `console.time`/`timeEnd` and count with `console.count`; only
@@ -3445,3 +3446,28 @@ did not compile) and GREEN after: the two markup lines come back escaped with `1
 the script tag is inert text, a 2 MiB body is cut with `source cut at … of 2097152 bytes`, nested
 `view-source:`, `file:` and `ftp:` entries are refused with the usual error page and no history entry,
 and Ctrl+U is the bound action in the help table. Date: 2026-12-15.
+
+## D267: `Node`, `Element` and `Text` are exported as globals
+
+Why: mozilla.org's bundle died on its first line with `Element is not defined` — the compat survey
+recorded that on both mozilla.org and w3.org — although the wrappers were already built on `class Node`,
+`class Element extends Node` and `class HTMLElement extends Element`. Only `g.HTMLElement` and the two
+HTML subclasses had been exported, so a site's feature detection found nothing.
+
+How: `g.Node`, `g.Element` and `g.Text` are the chain's own classes, exported beside `g.HTMLElement`;
+no class is added and no wrapper changes, so every `instanceof` answer matches the prototype chain a
+page can already reach through `document.body`. `Document` and `CharacterData` have no class in this
+prelude (the document is a plain object and `Text` extends `Node` directly), so there is nothing to
+export for them. A page-made wrapper (`new Element()`) carries an internal handle it cannot forge;
+every native refuses a stale one with a catchable error, which the test pins.
+
+Verify: `crates/meow-js/tests/interfaces.rs` was RED first (`Element is not defined`) and GREEN after:
+a created div is `instanceof` `Element`, `Node` and `HTMLElement`, a text node is `Node` and `Text` but
+not `Element`, `document.body` is an `Element`, `Object.getPrototypeOf(document.body) ===
+HTMLElement.prototype` with `Element.prototype` and `Node.prototype` above it, `Element.prototype.marker =
+7` is visible on an existing and a created element, `new Event('x')` is an `Event`, and three
+page-made wrappers throw catchable errors while the page finishes its script. `compat_interfaces` and
+`dom_members` stay green; one `scripts/compat_survey.sh --no-build` run (the debug binary, the release
+one absent) reads mozilla.org and w3.org `ok 2/2`, `mozilla.err` empty and no `Element is not defined`
+in either `.err`. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`.
+Date: 2026-12-15.
