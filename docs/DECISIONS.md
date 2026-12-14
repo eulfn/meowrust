@@ -3184,3 +3184,24 @@ image_constructor_and_the_images_collection_behave_like_a_browser` was RED first
 defined`) and GREEN after: `IMG`, detached, its resolved `src` equal to a created element's,
 width/height 10/20, two parsed images then one appended (the earlier read stays 2, the next is 3),
 and the preload absent from the collection. Date: 2026-12-14.
+
+## D257: `MessageChannel` delivers port messages on the timer list
+
+Why: YouTube stopped at `MessageChannel is not defined` (GitHub issue 8) — the globals did not exist,
+so the script threw before the player could start.
+
+How: the prelude defines `MessagePort` and `MessageChannel` beside `MessageEvent` and
+`window.postMessage`. `new MessageChannel()` builds two ports and points each at the other; a
+`postMessage(data)` on one appends a `message` `MessageEvent` to the other's queue, and if that port is
+started, schedules its delivery with `addTimer(…, 0, …)` — the path `window.postMessage` uses — so it
+never runs inside the script that posted and the post order is the timer order. A port starts by
+`start()` or by setting `onmessage`; an `addEventListener("message", …)` alone is a listener, not a
+start, so a message posted before either waits. `close()` drops the queue and refuses delivery,
+including a message already scheduled. shortcut: the data is passed unserialised, like
+`window.postMessage` today, and the optional transfer list is not implemented.
+
+Verify: `crates/meow-js/tests/messaging.rs` was RED first (all four cases: `MessageChannel is not
+defined`) and GREEN after: nothing arrives before the tick, three posts arrive in order as
+`MessageEvent`s, a message queued before `start()` arrives only on the tick after it, a listener alone
+delivers nothing, `onmessage` starts the port, and a closed port delivers nothing. `scripts/gate.sh`
+prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-14.
