@@ -537,11 +537,29 @@
       else if (!on && has) n.delAttr(this._id, key);
       return on;
     }
-    appendChild(c) { n.append(this._id, idOf(c)); return c; }
+    appendChild(c) {
+      if (c && c._fragment) { adoptFragment(this, c, null); return c; }
+      n.append(this._id, idOf(c));
+      return c;
+    }
     insertBefore(c, ref) {
+      if (c && c._fragment) { adoptFragment(this, c, ref); return c; }
       if (ref == null) { n.append(this._id, idOf(c)); return c; }
       n.insertBefore(this._id, idOf(c), idOf(ref));
       return c;
+    }
+    // `replaceChild`: a fragment's children take the old node's place in order; the old node is
+    // returned, as in a browser. The move goes through the same budget-checked natives.
+    replaceChild(c, old) {
+      if (c === old) return old;
+      if (c && c._fragment) {
+        adoptFragment(this, c, old);
+        n.remove(this._id, idOf(old));
+        return old;
+      }
+      n.insertBefore(this._id, idOf(c), idOf(old));
+      n.remove(this._id, idOf(old));
+      return old;
     }
     removeChild(c) { n.remove(this._id, idOf(c)); return c; }
     querySelector(s) { return wrap(n.queryIn(this._id, String(s))); }
@@ -553,7 +571,7 @@
     }
     append(...items) { for (const k of this._nodes(items)) this.appendChild(k); }
     // `replaceChildren` (alpha item 8): a re-render empties the parent, then appends the arguments in
-    // order. A DocumentFragment is not implemented here, so fragments wait for the fragment task.
+    // order. A DocumentFragment argument contributes its children, not the container.
     replaceChildren(...items) {
       for (const k of this.childNodes) this.removeChild(k);
       for (const k of this._nodes(items)) this.appendChild(k);
@@ -629,6 +647,47 @@
       else if (p === "beforebegin" || p === "afterend") return;
       else throw new Error("insertAdjacentText: bad position " + pos);
     }
+  }
+  // The children of a DocumentFragment, in order, moved before `ref` in `parent` (appended when
+  // `ref` is null): the fragment itself never enters the tree, and every move takes the same
+  // budget-checked `append`/`insertBefore` native a normal insert does, so the depth and node rules
+  // are not bypassed.
+  const adoptFragment = (parent, frag, ref) => {
+    for (const k of frag.childNodes.slice()) {
+      if (ref == null) n.append(parent._id, idOf(k));
+      else n.insertBefore(parent._id, idOf(k), idOf(ref));
+    }
+  };
+  // `document.createDocumentFragment()`: the detached container a page builds a list in before moving
+  // it in. shortcut: only what list builders use is here — no `Range`, no clone/replace on the
+  // fragment itself, and the container is a detached element behind the scenes; the children move
+  // through the normal budget-checked natives.
+  class DocumentFragment extends Node {
+    constructor(id) { super(id); this._fragment = true; }
+    get nodeType() { return 11; }
+    get nodeName() { return "#document-fragment"; }
+    get parentNode() { return null; }
+    get parentElement() { return null; }
+    get children() { return nodeList(this.childNodes.filter((k) => k.nodeType === 1)); }
+    _kids() { return nodeList(n.kids(this._id).map(wrap)); }
+    appendChild(c) {
+      if (c && c._fragment) { adoptFragment(this, c, null); return c; }
+      n.append(this._id, idOf(c));
+      return c;
+    }
+    insertBefore(c, ref) {
+      if (c && c._fragment) { adoptFragment(this, c, ref); return c; }
+      if (ref == null) { n.append(this._id, idOf(c)); return c; }
+      n.insertBefore(this._id, idOf(c), idOf(ref));
+      return c;
+    }
+    append(...items) { for (const k of this._nodes(items)) this.appendChild(k); }
+    prepend(...items) {
+      const ref = this.firstChild;
+      for (const k of this._nodes(items)) this.insertBefore(k, ref);
+    }
+    querySelector(s) { return wrap(n.queryIn(this._id, String(s))); }
+    querySelectorAll(s) { return nodeList(n.queryAllIn(this._id, String(s)).map(wrap)); }
   }
   // F011 failure 5 (D80): the DOM interface objects a bundle feature-detects (`x instanceof
   // HTMLElement`), as subclasses of Element; `wrap` builds the one the tag names.
@@ -911,6 +970,7 @@
     querySelectorAll: (s) => nodeList(n.queryAll(String(s)).map(wrap)),
     createElement: (t) => wrap(n.create(String(t), true)),
     createTextNode: (s) => wrap(n.createText(String(s))),
+    createDocumentFragment: () => new DocumentFragment(document.createElement("div")._id),
     // The window this document is shown in: the global object, which is what `window` is here.
     get defaultView() { return g; },
     get body() { return wrap(n.query("body")); },
