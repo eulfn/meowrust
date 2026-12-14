@@ -997,12 +997,77 @@
     enumerable: true,
     configurable: true,
   });
-  g.console = {
+  // Console: every level goes through the one `meow-js console:` line the engine builds, so the
+  // escaping and length rules are the same for each. The timing and counting members keep their state
+  // in this closure and report as that same line; a missing label means "default", and the clock is
+  // performance.now(), so a page measures its own time.
+  const console = {
     log: (...a) => n.log("log", fmt(a)),
     info: (...a) => n.log("log", fmt(a)),
     warn: (...a) => n.log("warn", fmt(a)),
     error: (...a) => n.log("error", fmt(a)),
   };
+  const consoleLabel = (label) => (label === undefined ? "default" : String(label));
+  // A page can name labels without end, so each table keeps the newest thousand and drops the oldest;
+  // a dropped label behaves like one that was never timed.
+  const MAX_CONSOLE_LABELS = 1000;
+  const remember = (map, key, value) => {
+    if (!map.has(key) && map.size >= MAX_CONSOLE_LABELS) map.delete(map.keys().next().value);
+    map.set(key, value);
+  };
+  const consoleTimers = new Map();
+  const consoleCounts = new Map();
+  Object.defineProperties(console, {
+    time: {
+      value: (label) => { remember(consoleTimers, consoleLabel(label), n.now()); },
+      writable: true,
+      configurable: true,
+    },
+    timeLog: {
+      value: (label) => {
+        const key = consoleLabel(label);
+        if (!consoleTimers.has(key)) { console.warn("timer '" + key + "' does not exist"); return; }
+        console.log(key + ": " + (n.now() - consoleTimers.get(key)) + " ms");
+      },
+      writable: true,
+      configurable: true,
+    },
+    timeEnd: {
+      value: (label) => {
+        const key = consoleLabel(label);
+        if (!consoleTimers.has(key)) { console.warn("timer '" + key + "' does not exist"); return; }
+        const ms = n.now() - consoleTimers.get(key);
+        consoleTimers.delete(key);
+        console.log(key + ": " + ms + " ms");
+      },
+      writable: true,
+      configurable: true,
+    },
+    count: {
+      value: (label) => {
+        const key = consoleLabel(label);
+        const next = (consoleCounts.get(key) || 0) + 1;
+        remember(consoleCounts, key, next);
+        console.log(key + ": " + next);
+      },
+      writable: true,
+      configurable: true,
+    },
+    countReset: {
+      value: (label) => { consoleCounts.delete(consoleLabel(label)); },
+      writable: true,
+      configurable: true,
+    },
+    assert: {
+      value: (ok, ...a) => {
+        if (ok) return;
+        console.error("Assertion failed: " + fmt(a));
+      },
+      writable: true,
+      configurable: true,
+    },
+  });
+  g.console = console;
   Object.defineProperty(g, "_l", { value: {}, writable: true });
   for (const k of Object.keys(ET)) g[k] = (...a) => ET[k].apply(g, a);
 
