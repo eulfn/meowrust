@@ -870,7 +870,7 @@ fn a_window_name_is_per_tab_and_survives_a_navigation_and_a_reload() {
         "a tab starts with the empty string"
     );
     assert_eq!(
-        first.borrow().as_str(),
+        first.name.borrow().as_str(),
         "flow-2",
         "the write did not reach the tab"
     );
@@ -907,20 +907,58 @@ fn a_window_name_is_per_tab_and_survives_a_navigation_and_a_reload() {
         "",
         "a second tab is not born empty"
     );
-    assert_eq!(second.borrow().as_str(), "checkout-3");
+    assert_eq!(second.name.borrow().as_str(), "checkout-3");
     let i = tabs.open_named(nav_at("nav_b.html"), other, "B".into(), second);
     assert_eq!((i, tabs.len()), (1, 2));
     assert_eq!(
-        first.borrow().as_str(),
+        first.name.borrow().as_str(),
         "flow-2",
         "the second tab changed the first tab's name"
     );
-    assert_eq!(tabs.tab().window_name.borrow().as_str(), "flow-2");
+    assert_eq!(tabs.tab().window_name.name.borrow().as_str(), "flow-2");
     tabs.switch(i, |d| std::mem::replace(&mut view, d));
     assert_eq!(
         text_of(&view, "seen"),
         "",
         "the second tab's document read the first tab's name"
+    );
+}
+
+/// A name belongs to the site that wrote it: the next origin in the same tab starts empty, because a
+/// page must not leave a value the following site can read; same-origin navigation keeps it, and
+/// coming back does not bring it back.
+#[test]
+fn a_window_name_does_not_cross_an_origin() {
+    let cell = new_window_name();
+    let seen = "<!doctype html><p id=seen></p>\
+                <script>document.getElementById('seen').textContent = window.name;</script>";
+    let (doc, _) = named_doc(
+        "<!doctype html><p id=seen></p>\
+         <script>document.getElementById('seen').textContent = window.name; window.name = 'flow-2';</script>",
+        "http://example.com/",
+        cell.clone(),
+    );
+    assert_eq!(text_of(&doc, "seen"), "", "a fresh cell starts empty");
+
+    let (same, _) = named_doc(seen, "http://example.com/next", cell.clone());
+    assert_eq!(
+        text_of(&same, "seen"),
+        "flow-2",
+        "a same-origin navigation lost the name"
+    );
+
+    let (other, _) = named_doc(seen, "http://other.test/", cell.clone());
+    assert_eq!(
+        text_of(&other, "seen"),
+        "",
+        "a cross-origin document read the previous site's name"
+    );
+
+    let (back, _) = named_doc(seen, "http://example.com/back", cell.clone());
+    assert_eq!(
+        text_of(&back, "seen"),
+        "",
+        "the name came back on returning to its origin"
     );
 }
 

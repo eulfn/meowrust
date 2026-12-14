@@ -2799,3 +2799,20 @@ only the origin, the strict https-to-http hop sending none, the header's last kn
 policy; `crates/meow-shell/tests/navigation.rs::
 a_pages_referrer_policy_travels_to_the_next_links_request` proves a response's `Referrer-Policy: origin`
 reaches the next link's request (RED first: `Page.referrer_policy` did not exist). Date: 2026-12-14.
+## D241: `window.name` is cleared when the tab crosses an origin
+
+Why: the tab's name cell outlived every navigation, so a page on one site could leave a tracking
+value that the next, cross-origin site read (`window.name` is a well-known fallback for state a
+browser does not hand across sites). Browsers reset the name on a cross-origin navigation.
+
+What: `WindowName` (`Rc<meow_js::WindowName>`) now holds the value and the origin of the document that
+last wrote it; the `setWindowName` native records `url`'s origin beside the value it truncates and
+stores. `start_with_policy_and_name` compares the new document's `base` origin with the stored one and
+clears the name when they differ. Same-origin navigation and a reload keep it, a new tab starts empty,
+and a document with no address — or one whose address does not parse — leaves the cell as it was.
+
+Test first: `crates/meow-shell/tests/tabs_forms.rs::a_window_name_does_not_cross_an_origin` was RED
+first (a document at `http://other.test/` read `flow-2`, the previous site's value) and GREEN after:
+`http://example.com/` writes `flow-2`, `http://example.com/next` reads it, `http://other.test/` reads
+`""`, and returning to the first origin still reads `""`. The per-tab/navigation/reload, truncation
+and empty-string tests stay green. Date: 2026-12-14.
