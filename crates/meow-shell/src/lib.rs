@@ -589,7 +589,11 @@ fn build_page_with_policy_and_budget(
     if main_budgeted {
         adjust_main_budget(&budget, main_reserved, &doc);
     }
-    keeps_config(page::PageDoc::new(doc, js).with_pending_navigation(queued))
+    keeps_config(
+        page::PageDoc::new(doc, js)
+            .with_pending_navigation(queued)
+            .with_script_policy(effective),
+    )
 }
 
 /// Redraw requests for resources requested while the document is parsed, which is before any
@@ -658,8 +662,13 @@ pub fn page_refresh(doc: &blitz_dom::BaseDocument, base: &str) -> Option<meow_na
 /// S13: drop the document's own inline style that the policy refuses, before Blitz's first style pass:
 /// a `<style>` block's text is removed (the element stays, as a browser keeps it while ignoring the
 /// sheet) and a refused `style=` attribute is deleted. Linked stylesheets are loaded by Blitz's net
-/// provider and are not covered here.
-fn refuse_inline_styles(doc: &mut blitz_dom::BaseDocument, policy: &meow_net::ScriptPolicy) {
+/// provider and are not covered here. The build calls this once, before the scripts run;
+/// [`page::PageDoc::refuse_if_too_deep`] calls it again when a script has changed the tree, so a style
+/// added after the parse is held to the same rule.
+pub(crate) fn refuse_inline_styles(
+    doc: &mut blitz_dom::BaseDocument,
+    policy: &meow_net::ScriptPolicy,
+) {
     let style_name = QualName::new(None, ns!(), LocalName::from("style"));
     let refused: Vec<_> = doc
         .query_selector_all("style")

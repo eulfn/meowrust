@@ -2877,9 +2877,12 @@ scrubs the parsed document before scripts and the first style pass: a refused `<
 and loses its text, a refused `style=` attribute is deleted; linked stylesheets stay with Blitz's net
 provider. Merged with the hash-source work: the script list keeps its decoded `HashSource`s and the
 `has_hash` suppression while the style list is parsed from the same header text, so `script-src` and
-`style-src` can be stated together. Ceiling: `style-src-elem`/`style-src-attr` are not parsed yet
-(their own fallback chains), and a style a page's script adds after parsing (`innerHTML`, `appendChild`,
-`setAttribute('style')`) is not checked.
+`style-src` can be stated together. The build runs that scrub once, before the scripts;
+`PageDoc::refuse_if_too_deep` runs it again whenever a script has changed the tree (the same change
+signal that gates the depth measure), so a `style=` attribute or a `<style>` element a script adds with
+`setAttribute('style')`, `innerHTML` or `appendChild` is refused before the next style pass — one extra
+O(nodes) pass on a changed tick, which is the bound the depth measure already pays. Ceiling:
+`style-src-elem`/`style-src-attr` are not parsed yet (their own fallback chains).
 
 Test first: `crates/meow-shell/tests/csp.rs` was RED (three refusal cases saw a 123px box) and GREEN
 after; the five style cases cover `'none'`, `'unsafe-inline'`, the `default-src` fallback, a nonce and a
@@ -2887,7 +2890,13 @@ after; the five style cases cover `'none'`, `'unsafe-inline'`, the `default-src`
 `crates/meow-net/tests/csp_policy.rs::a_style_hash_or_nonce_makes_unsafe_inline_inert`, was RED first
 (`a style hash did not suppress 'unsafe-inline'`) and GREEN after: `'sha256-…' 'unsafe-inline'` and a
 hash-only list refuse an unhashed style, a nonce suppresses `'unsafe-inline'` and a matching nonce still
-runs its style. The script cases stay green. Date: 2026-12-14.
+runs its style. The script cases stay green. A later test,
+`crates/meow-shell/tests/csp.rs::a_style_a_script_adds_is_held_to_the_policy`, was RED first
+(`style-src 'none': a style the script added to #box set 123px`) and GREEN after: under `'none'` a
+timer's `setAttribute('style', …)`, its `innerHTML` markup and the `<style>` element it appends all
+apply nothing, and under `'unsafe-inline'` all three still apply; `a_nonce_lets_a_script_add_its_style_block`
+pins that a nonce a script sets on the element it builds still admits the sheet. Date: 2026-12-14.
+
 ## D244: `form.reset()` restores every control from its markup default
 
 Why: a page that calls `form.reset()` after a failed validation threw, because a form had no
