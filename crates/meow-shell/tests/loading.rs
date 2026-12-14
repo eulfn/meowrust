@@ -363,3 +363,111 @@ fn a_url_over_the_cap_is_refused_however_the_navigation_was_asked_for() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A loopback server whose attachment body arrives one chunk at a time: after the headers it sends
+/// `CHUNKS` pieces of `CHUNK` bytes with `pause` between them, and signals once the first is out, so a
+/// test can stop a download while it is being written.
+fn dribble(on_first_chunk: Sender<()>, pause: Duration) -> String {
+    const CHUNK: usize = 16 * 1024;
+    const CHUNKS: usize = 80;
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut socket) = stream else { continue };
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"big.bin\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                CHUNK * CHUNKS
+            );
+            if socket.write_all(head.as_bytes()).is_err() {
+                continue;
+            }
+            let piece = vec![b'x'; CHUNK];
+            let mut signalled = false;
+            for _ in 0..CHUNKS {
+                if socket.write_all(&piece).is_err() || socket.flush().is_err() {
+                    break;
+                }
+                if !signalled {
+                    let _ = on_first_chunk.send(());
+                    signalled = true;
+                }
+                thread::sleep(pause);
+            }
+        }
+    });
+    base
+}
+
+/// A stop while the body is still arriving ends the stream at the next chunk: the worker gives its
+/// abandoned slot back, and the temporary file the download was filling is removed (review of
+/// 43634cb: before this, Esc only stopped the shell's side and the transfer ran to the timeout).
+#[test]
+fn a_stopped_download_ends_the_stream_and_leaves_no_temporary_file() {
+    let (chunk_tx, chunk_rx) = channel();
+    let base = dribble(chunk_tx, Duration::from_millis(40));
+    let dir = temp_dir();
+    let mut nav = navigator(&dir);
+    let url = format!("{base}/big.bin");
+
+    let Next::Load(load) = nav.enter_next(&url) else {
+        panic!("a URL entry is a load");
+    };
+    let abandoned = Abandoned::default();
+    let pending = Loading::start(load, || {}, abandoned.clone()).expect("a load thread");
+    chunk_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the body started");
+
+    pending.stop();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while abandoned.count() > 0 && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        abandoned.count(),
+        0,
+        "a stopped stream kept its worker past the deadline"
+    );
+    assert!(pending.poll().is_none(), "a stopped load never lands");
+    let leftover: Vec<String> = std::fs::read_dir(&dir)
+        .expect("the downloads directory")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".meow-"))
+        .collect();
+    assert!(
+        leftover.is_empty(),
+        "a stopped download left its temporary file: {leftover:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same slow request without a stop still lands and saves its file.
+#[test]
+fn an_unstopped_download_still_completes() {
+    let (chunk_tx, _chunk_rx) = channel();
+    let base = dribble(chunk_tx, Duration::ZERO);
+    let dir = temp_dir();
+    let mut nav = navigator(&dir);
+    let url = format!("{base}/big.bin");
+
+    let Next::Load(load) = nav.enter_next(&url) else {
+        panic!("a URL entry is a load");
+    };
+    let pending = Loading::start(load, || {}, Abandoned::default()).expect("a load thread");
+    let mut done = pending.poll();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while done.is_none() && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+        done = pending.poll();
+    }
+    assert!(done.is_some(), "the download never finished");
+    assert!(
+        dir.join("big.bin").is_file(),
+        "the unstopped download was not saved"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

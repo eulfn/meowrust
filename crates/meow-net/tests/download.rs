@@ -3,6 +3,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::atomic::AtomicBool;
 use std::thread;
 
 const CHUNK: usize = 4096;
@@ -89,7 +90,9 @@ fn the_headers_are_read_before_the_body_and_the_body_streams_to_a_writer() {
     );
 
     let mut out = Vec::new();
-    let written = fetched.stream(&mut out).expect("the stream");
+    let written = fetched
+        .stream(&mut out, &AtomicBool::new(false))
+        .expect("the stream");
     assert_eq!(written, 64 * 1024);
     assert_eq!(out.len(), 64 * 1024);
     assert!(out.iter().all(|byte| *byte == b'x'));
@@ -101,7 +104,7 @@ fn a_body_past_the_limit_is_body_too_large() {
     let mut out = Vec::new();
     let err = meow_net::document_from_with_limit(None, &url, CHUNK)
         .expect("the headers")
-        .stream(&mut out)
+        .stream(&mut out, &AtomicBool::new(false))
         .expect_err("a body past the cap must be refused");
     match err {
         meow_net::StreamError::Net(meow_net::NetError::BodyTooLarge { limit: CHUNK, .. }) => {}
@@ -120,5 +123,10 @@ fn the_stream_follows_a_redirect_and_reports_the_final_url() {
         fetched.final_url
     );
     let mut out = Vec::new();
-    assert_eq!(fetched.stream(&mut out).expect("the stream"), 16 * 1024);
+    assert_eq!(
+        fetched
+            .stream(&mut out, &AtomicBool::new(false))
+            .expect("the stream"),
+        16 * 1024
+    );
 }
