@@ -1254,6 +1254,38 @@ fn scroll_into_view_after_freeing_the_ancestor_of_a_moved_inline_does_not_panic(
     assert_eq!(doc.viewport_scroll().y, 0.0);
 }
 
+/// A non-atomic inline has no box of its own: Blitz unions its fragments from the inline root's cached
+/// text layout, whose span ids a script can free inside the same paragraph (`innerHTML`), and one of
+/// those ids is indexed with a panicking unwrap. `scrollIntoView` must scroll the inline root's own box
+/// instead, so the page survives and lands on the paragraph.
+#[test]
+fn scroll_into_view_of_an_inline_after_freeing_its_paragraphs_text_does_not_panic() {
+    let (mut doc, _) = page(
+        "<!doctype html><body style=\"margin:0\"><div style=\"height:2000px\"></div>\
+         <p id=r style=\"margin:0\"><span id=t>x</span><span id=c><b>yy</b></span></p>\
+         <div style=\"height:2000px\"></div>\
+         <script>setTimeout(function () {\
+           document.getElementById('c').innerHTML = '';\
+           document.getElementById('t').scrollIntoView();\
+           document.title = 'ran';\
+         }, 0);</script></body>",
+    );
+    let r = doc.get_element_by_id("r").expect("the paragraph");
+    let rect = doc.get_client_bounding_rect(r).expect("a laid out box");
+    doc.tick(Instant::now());
+    assert!(
+        doc.find_title_node()
+            .is_some_and(|n| n.text_content() == "ran"),
+        "the page did not finish its script"
+    );
+    assert!(
+        (doc.viewport_scroll().y - rect.y).abs() < 1.0,
+        "an inline target should scroll its paragraph's top: {} instead of {}",
+        doc.viewport_scroll().y,
+        rect.y
+    );
+}
+
 /// Run the next timer the engine names (its due instant is on the engine's clock, not this test's).
 fn tick_next(doc: &mut PageDoc) -> bool {
     let due = doc.next_timer().expect("a timer") + Duration::from_millis(1);
