@@ -229,7 +229,7 @@
     get previousSibling() { return this._sib(-1); }
     get textContent() { return n.getText(this._id); }
     set textContent(v) { n.setText(this._id, String(v)); }
-    _kids() { return this.nodeType === 1 ? n.kids(this._id).map(wrap) : []; }
+    _kids() { return nodeList(this.nodeType === 1 ? n.kids(this._id).map(wrap) : []); }
     _sib(d) {
       const p = this.parentElement;
       if (!p) return null;
@@ -500,7 +500,7 @@
     }
     get innerHTML() { return n.getHtml(this._id); }
     set innerHTML(v) { n.setHtml(this._id, String(v)); }
-    get children() { return this.childNodes.filter((k) => k.nodeType === 1); }
+    get children() { return nodeList(this.childNodes.filter((k) => k.nodeType === 1)); }
     getAttribute(name) { return n.getAttr(this._id, String(name)) ?? null; }
     setAttribute(name, v) { n.setAttr(this._id, String(name), String(v)); }
     // `toggleAttribute` (alpha item 8): a boolean attribute as a switch; `force` pins the presence,
@@ -520,7 +520,7 @@
     }
     removeChild(c) { n.remove(this._id, idOf(c)); return c; }
     querySelector(s) { return wrap(n.queryIn(this._id, String(s))); }
-    querySelectorAll(s) { return n.queryAllIn(this._id, String(s)).map(wrap); }
+    querySelectorAll(s) { return nodeList(n.queryAllIn(this._id, String(s)).map(wrap)); }
     // ParentNode (D101).
     prepend(...items) {
       const ref = this.firstChild;
@@ -828,12 +828,21 @@
     list[Symbol.iterator] = () => items[Symbol.iterator]();
     return list;
   };
+  // A list a page reads by index, iterates or calls `item(i)` on, as a browser's NodeList: the array
+  // these reads already build, plus `item` — the node at `i`, or null past either end.
+  const nodeList = (items) => {
+    items.item = (i) => {
+      const k = Math.trunc(Number(i));
+      return k >= 0 && k < items.length ? items[k] : null;
+    };
+    return items;
+  };
   const document = watch({
     nodeType: 9,
     _l: {},
     getElementById: (id) => wrap(n.byId(String(id))),
     querySelector: (s) => wrap(n.query(String(s))),
-    querySelectorAll: (s) => n.queryAll(String(s)).map(wrap),
+    querySelectorAll: (s) => nodeList(n.queryAll(String(s)).map(wrap)),
     createElement: (t) => wrap(n.create(String(t), true)),
     createTextNode: (s) => wrap(n.createText(String(s))),
     // The window this document is shown in: the global object, which is what `window` is here.
@@ -869,7 +878,7 @@
     getElementsByTagName(t) { return document.querySelectorAll(String(t)); },
     getElementsByClassName(c) {
       const sel = String(c).trim().split(/\s+/).filter(Boolean).map((x) => "." + x).join("");
-      return sel ? document.querySelectorAll(sel) : [];
+      return sel ? document.querySelectorAll(sel) : nodeList([]);
     },
     // The elements whose `name` attribute is exactly this, in document order — a form's named
     // controls are how a page reads its CSRF, line item and radio fields. Rebuilt on every read, so
