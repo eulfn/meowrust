@@ -2944,13 +2944,17 @@ How: `defaultView` is a getter on the document object answering the global objec
 `window` exposes. `ownerDocument` is a getter on `Node.prototype` answering the document for every
 element and text node. The document here is a plain object rather than a `Node` wrapper, so there is no
 document node for a node's tree walk to end at and no per-node owner to look up: the same document is
-the answer for the whole tree, and the document itself has no `ownerDocument` (a browser's is null).
+the answer for the whole tree, and the document object itself answers `ownerDocument` as `null`, as a
+browser's document does (there is no parent document here to point at).
 
 Verify: `crates/meow-js/tests/node_identity.rs` was RED first (the script threw on
 `document.defaultView.document`: "cannot read property 'document' of undefined") and GREEN after:
 `document.defaultView === window`, `el.ownerDocument === document`, a text node's `ownerDocument` is
 `document`, `document.defaultView.document === document` and `el.ownerDocument.defaultView === window`.
-The `dom_members` and `dom` suites stay green. Date: 2026-12-14.
+A later test, `the_document_has_no_owner_document`, was RED first (`false,undefined`: the document's
+member did not exist) and GREEN after (`true,null`): the document object answers `null`, so code that
+spots a Document by `ownerDocument === null` reads right. The `dom_members` and `dom` suites stay
+green. Date: 2026-12-14.
 
 ## D247: `item(i)` on every node list the prelude returns
 
@@ -2961,9 +2965,10 @@ indices and iteration but no `item`, so the call threw.
 How: one `nodeList(items)` helper beside `collection` tags the array those reads already build with
 `item(i)`, which truncates the index and answers the entry at `0 <= i < length`, null past either end
 (so `-1` and `9` are null rather than undefined). It wraps the document's and an element's
-`querySelectorAll`, `Node._kids`, `Element.children` and the empty list `getElementsByClassName`
-answers for an empty class name; `document.scripts`/`links`/`anchors`/`images` and
-`getElementsByTagName`/`getElementsByClassName` reach it through `querySelectorAll`. The result stays
+`querySelectorAll`, `Node._kids`, `Element.children`, the `getElementsByName` filter's fresh array and
+the empty list `getElementsByClassName` answers for an empty class name;
+`document.scripts`/`links`/`anchors`/`images` and `getElementsByTagName`/`getElementsByClassName`
+reach it through `querySelectorAll`. The result stays
 a real array, so `.find`, `.filter`, `.forEach`, `indexOf` and spread keep working, and `collection`
 (the forms/`namedItem` surface) is untouched.
 
@@ -2971,7 +2976,9 @@ Verify: `crates/meow-js/tests/node_list.rs` was RED first ("not a function" on
 `querySelectorAll('p').item(1)`) and GREEN after: the second p by `item(1)`, null for `item(9)` and
 `item(-1)`, `childNodes.item(0)` is `firstChild`, `children.item(0)`, `getElementsByTagName('p').item(0)`,
 `document.scripts.item(0)`, `getElementsByClassName('k').item(0)` and null from an empty class match.
-`dom_members`, `document_collections` and `dom` stay green. Date: 2026-12-14.
+A later test, `a_named_collection_answers_item`, was RED first ("not a function" on
+`getElementsByName('n').item(0)`) and GREEN after (`one,two,null`). `dom_members`,
+`document_collections` and `dom` stay green. Date: 2026-12-14.
 
 ## D248: the hash setter marks its request, so a fragment move never loads
 

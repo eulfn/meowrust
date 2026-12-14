@@ -717,10 +717,10 @@ mod tests {
     }
 
     /// The internal targets are not documents to fetch: `meow://start` and its siblings must get no
-    /// base, or the page is built with a file origin under the working directory. A plain path still
-    /// becomes a file URL.
+    /// base, or the page is built with a file origin under the working directory. A `file:` URL is
+    /// taken as it is, and a plain path still becomes a file URL.
     #[test]
-    fn base_url_takes_only_http_https_or_a_plain_path() {
+    fn base_url_takes_http_https_file_or_a_plain_path() {
         for target in [
             "meow://start",
             "meow://history",
@@ -729,6 +729,8 @@ mod tests {
         ] {
             assert_eq!(super::base_url(target), None, "{target}");
         }
+        let file = "file:///tmp/page.html";
+        assert_eq!(super::base_url(file).as_deref(), Some(file));
         let local = super::base_url("bench/pages/small.html").expect("a file URL");
         assert!(local.starts_with("file://"), "{local}");
         assert!(local.ends_with("/bench/pages/small.html"), "{local}");
