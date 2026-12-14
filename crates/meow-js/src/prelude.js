@@ -1737,6 +1737,21 @@
       return Promise.resolve(t);
     }
     json() { return this.text().then((t) => JSON.parse(t)); }
+    // `bodyUsed` and `clone()`: a wrapper clones a response before parsing, so it can keep one copy
+    // for a cache and read the other. The clone carries the body string and its own copy of the
+    // headers, not the right to read the body once — each copy consumes its own, and no second
+    // request is sent. `clone()` throws once the body was used, as a browser's `TypeError` does.
+    get bodyUsed() { return this._body === null; }
+    clone() {
+      if (this._body === null) throw new TypeError("body already used");
+      return new Response(
+        this.status,
+        new Headers(this.headers),
+        this._body,
+        this.url,
+        this.redirected,
+      );
+    }
   }
   const FETCHES = new Map();
   let fetchSeq = 0;

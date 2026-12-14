@@ -379,3 +379,45 @@ fn a_refused_request_rejects_and_sends_nothing() {
     );
     assert!(seen.try_recv().is_err(), "nothing was sent");
 }
+
+/// `Response.clone()` and `bodyUsed`: a wrapper clones a response before parsing and reads the copy, so
+/// the original stays readable too. The clone takes the body string and headers, sends no second
+/// request, and throws a `TypeError` once the body it would copy has been used.
+#[test]
+fn a_response_clones_before_its_body_is_used() {
+    let (base, seen) = serve(|_| ok_json("{\"n\":7}"));
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          fetch("/data.json").then(function (r) {
+            var copy = r.clone();
+            var out = [String(r.bodyUsed), String(copy.bodyUsed), String(copy.url === r.url),
+                       String(copy.redirected === r.redirected), String(copy.status === r.status)];
+            return Promise.all([r.text(), copy.text()]).then(function (b) {
+              out.push(String(b[0] === b[1]), String(r.bodyUsed), String(copy.bodyUsed),
+                       String(copy.headers.get("Content-Type") === r.headers.get("Content-Type")));
+              var threw = "no error";
+              try { r.clone(); } catch (e) { threw = e instanceof TypeError ? "TypeError" : String(e); }
+              var late = "no error";
+              try { copy.clone(); } catch (e) { late = e instanceof TypeError ? "TypeError" : String(e); }
+              out.push(threw, late);
+              document.getElementById("o").textContent = out.join("|");
+            });
+          }).catch(function (e) { document.getElementById("o").textContent = "ERR " + e; });
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+
+    settle(&mut doc, &js);
+
+    assert_eq!(
+        text(&doc, "o"),
+        "false|false|true|true|true|true|true|true|true|TypeError|TypeError",
+        "both bodies read the same text, then either one is spent and its clone throws"
+    );
+    let request = seen.recv().unwrap();
+    assert!(request.starts_with("GET /data.json "), "{request}");
+    assert!(
+        seen.try_recv().is_err(),
+        "a clone sent a request of its own"
+    );
+}
