@@ -699,3 +699,68 @@ fn a_prevented_reset_leaves_every_control_alone() {
         doc.take_js_errors()
     );
 }
+
+/// A `reset` listener that calls `form.reset()` again must not re-enter the reset it is already
+/// inside: a browser's "locked for reset" flag makes the inner call a no-op, and without it the
+/// recursion runs until the engine runs out of stack.
+#[test]
+fn a_reset_listener_cannot_reenter_the_reset() {
+    let (mut doc, _links) = scripted(
+        "<!doctype html><title>Reset</title><body><form id=f><input id=user name=user value=alice></form>\
+         <p id=log></p><p id=seen></p><script>\
+         setTimeout(function () {\
+           var f = document.getElementById('f'), n = 0;\
+           f.addEventListener('reset', function () { n += 1; f.reset(); });\
+           f.reset();\
+           document.getElementById('log').textContent = String(n);\
+           document.getElementById('seen').textContent = document.getElementById('user').value;\
+         }, 0);</script></body>",
+    );
+    assert!(
+        doc.tick(std::time::Instant::now() + std::time::Duration::from_secs(1)),
+        "the timer did not run"
+    );
+    assert_eq!(
+        text_of(&doc, "#log"),
+        "1",
+        "the listener re-entered the reset it was inside"
+    );
+    assert_eq!(text_of(&doc, "#seen"), "alice");
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "{:?}",
+        doc.take_js_errors()
+    );
+}
+
+/// `input.value = 'bob'` from script must not overwrite the markup default: `defaultValue` and
+/// `form.reset()` still restore the `value` attribute the page was parsed with.
+#[test]
+fn a_script_value_write_keeps_the_markup_default() {
+    let (mut doc, _links) = scripted(
+        "<!doctype html><title>Reset</title><body><form id=f><input id=user name=user value=alice></form>\
+         <p id=seen></p><script>\
+         setTimeout(function () {\
+           var u = document.getElementById('user');\
+           u.value = 'bob';\
+           var after = [u.value, u.defaultValue].join('|');\
+           document.getElementById('f').reset();\
+           document.getElementById('seen').textContent =\
+             after + '|' + [u.value, u.defaultValue].join('|');\
+         }, 0);</script></body>",
+    );
+    assert!(
+        doc.tick(std::time::Instant::now() + std::time::Duration::from_secs(1)),
+        "the timer did not run"
+    );
+    assert_eq!(
+        text_of(&doc, "#seen"),
+        "bob|alice|alice|alice",
+        "a script write became the markup default"
+    );
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "{:?}",
+        doc.take_js_errors()
+    );
+}

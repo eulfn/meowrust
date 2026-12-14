@@ -400,3 +400,32 @@ fn strict_dynamic_admits_a_script_the_page_itself_added() {
     let host = ScriptPolicy::parse("script-src https://cdn.example");
     assert!(host.allows_added_external(DOC, "https://cdn.example/x.js", None));
 }
+
+/// CSP3: a nonce or hash source makes `'unsafe-inline'` inert for styles too, so a policy that pins
+/// its styles with a hash does not fall open to every inline style. This build cannot match a style's
+/// text to its hash, so only a nonced `<style>` still runs then.
+#[test]
+fn a_style_hash_or_nonce_makes_unsafe_inline_inert() {
+    let style =
+        |policy: &str, nonce: Option<&str>| ScriptPolicy::parse(policy).allows_inline_style(nonce);
+    assert!(
+        style("style-src 'unsafe-inline'", None),
+        "'unsafe-inline' alone was refused"
+    );
+    assert!(
+        !style("style-src 'sha256-AAAA' 'unsafe-inline'", None),
+        "a style hash did not suppress 'unsafe-inline'"
+    );
+    assert!(
+        !style("style-src 'sha256-AAAA'", None),
+        "a hash-only style list allowed every inline style"
+    );
+    assert!(
+        !style("style-src 'nonce-R' 'unsafe-inline'", None),
+        "a style nonce did not suppress 'unsafe-inline'"
+    );
+    assert!(
+        style("style-src 'nonce-R' 'unsafe-inline'", Some("R")),
+        "a matching nonce must still run its style"
+    );
+}

@@ -347,15 +347,19 @@
           continue;
         }
         let text = child.data;
-        for (let next = child.nextSibling; next && next.nodeType === 3; next = child.nextSibling) {
+        const merged = [];
+        for (let next = child.nextSibling; next && next.nodeType === 3; next = next.nextSibling) {
           text += next.data;
-          n.remove(this._id, next._id);
+          merged.push(next._id);
         }
         if (text === "") {
           n.remove(this._id, child._id);
           continue;
         }
+        // The write can be refused (merged text over the budget), so the siblings it replaces are
+        // removed only after it: an earlier removal lost their text from the page.
         if (text !== child.data) child.textContent = text;
+        for (const id of merged) n.remove(this._id, id);
         i += 1;
       }
     }
@@ -471,7 +475,13 @@
       return n.getValue(this._id) ?? "";
     }
     set value(v) {
-      if (n.tag(this._id) !== "select") { n.setValue(this._id, String(v)); return; }
+      if (n.tag(this._id) !== "select") {
+        // A script write changes the value the page shows, not the markup default `reset()` and
+        // `defaultValue` restore, so the attribute it replaces is kept the first time.
+        if (this._defaultValue === undefined) this._defaultValue = n.getAttr(this._id, "value") ?? "";
+        n.setValue(this._id, String(v));
+        return;
+      }
       // No option with that value leaves nothing marked, as in a browser.
       let hit = false;
       for (const o of this.querySelectorAll("option")) {
@@ -678,11 +688,15 @@
     // text, which its editor keeps apart from the typed value.
     get defaultValue() {
       if (n.tag(this._id) === "textarea") return this.textContent;
-      return n.tag(this._id) === "input" ? n.getAttr(this._id, "value") ?? "" : undefined;
+      if (n.tag(this._id) !== "input") return undefined;
+      return this._defaultValue ?? (n.getAttr(this._id, "value") ?? "");
     }
     set defaultValue(v) {
       if (n.tag(this._id) === "textarea") this.textContent = String(v);
-      else if (n.tag(this._id) === "input") n.setAttr(this._id, "value", String(v));
+      else if (n.tag(this._id) === "input") {
+        this._defaultValue = String(v);
+        n.setAttr(this._id, "value", this._defaultValue);
+      }
     }
     get disabled() { return n.getAttr(this._id, "disabled") != null; }
     set disabled(v) { if (v) n.setAttr(this._id, "disabled", ""); else n.delAttr(this._id, "disabled"); }
@@ -731,24 +745,32 @@
     // goes back to its markup default. A prevented reset changes nothing.
     reset() {
       if (n.tag(this._id) !== "form") return;
-      if (!this.dispatchEvent(new Ev("reset", { bubbles: true, cancelable: true }))) return;
-      for (const c of this.elements) {
-        const tag = n.tag(c._id);
-        if (tag === "input") {
-          const type = (n.getAttr(c._id, "type") || "text").toLowerCase();
-          if (type === "checkbox" || type === "radio") {
-            n.setChecked(c._id, n.getAttr(c._id, "checked") != null);
-          } else if (type !== "file") {
-            // A file input's value is the user's choice; script cannot set or clear it here.
-            n.setValue(c._id, n.getAttr(c._id, "value") ?? "");
-          }
-        } else if (tag === "textarea") {
-          n.setValue(c._id, c.defaultValue);
-        } else if (tag === "select") {
-          for (const o of c.querySelectorAll("option")) {
-            o._mark(o._defaultSelected ?? (n.getAttr(o._id, "selected") != null));
+      // A listener cannot re-enter the reset it is already inside: the spec's "locked for reset"
+      // flag, which keeps a `reset` handler that calls `form.reset()` from recursing.
+      if (this._resetting) return;
+      this._resetting = true;
+      try {
+        if (!this.dispatchEvent(new Ev("reset", { bubbles: true, cancelable: true }))) return;
+        for (const c of this.elements) {
+          const tag = n.tag(c._id);
+          if (tag === "input") {
+            const type = (n.getAttr(c._id, "type") || "text").toLowerCase();
+            if (type === "checkbox" || type === "radio") {
+              n.setChecked(c._id, n.getAttr(c._id, "checked") != null);
+            } else if (type !== "file") {
+              // A file input's value is the user's choice; script cannot set or clear it here.
+              n.setValue(c._id, c.defaultValue);
+            }
+          } else if (tag === "textarea") {
+            n.setValue(c._id, c.defaultValue);
+          } else if (tag === "select") {
+            for (const o of c.querySelectorAll("option")) {
+              o._mark(o._defaultSelected ?? (n.getAttr(o._id, "selected") != null));
+            }
           }
         }
+      } finally {
+        this._resetting = false;
       }
     }
     get options() { return n.tag(this._id) === "select" ? this.querySelectorAll("option") : undefined; }

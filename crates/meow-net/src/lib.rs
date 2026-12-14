@@ -1977,13 +1977,23 @@ impl Policy {
     }
 
     /// Whether a `<style>` block or a `style=` attribute runs under this policy: a nonce on the style
-    /// element, or `'unsafe-inline'`. `style_sources` is `None` for a list with only hashes or tokens
-    /// this build cannot judge, so such a policy refuses nothing, as the script side does.
+    /// element (or, in a browser, its text's hash), or `'unsafe-inline'` when no nonce or hash is
+    /// listed. `style_sources` is `None` for a list with only tokens this build cannot judge, so such
+    /// a policy refuses nothing, as the script side does.
     fn allows_inline_style(&self, nonce: Option<&str>) -> bool {
         let Some(sources) = &self.style_sources else {
             return true;
         };
-        nonce_matches(sources, nonce) || sources.contains(&Source::Inline)
+        if nonce_matches(sources, nonce) {
+            return true;
+        }
+        // CSP3: a nonce or hash source makes `'unsafe-inline'` inert here too (the hash was dropped
+        // from the list by `style_sources`, which is what makes a hashed style refuse rather than let
+        // every inline style through).
+        let ignored = sources
+            .iter()
+            .any(|source| matches!(source, Source::Nonce(_)));
+        !ignored && sources.contains(&Source::Inline)
     }
 
     fn allows_external(&self, document: &str, url: &str, nonce: Option<&str>) -> bool {
@@ -2031,18 +2041,26 @@ fn nonce_matches(sources: &[Source], nonce: Option<&str>) -> bool {
     })
 }
 
-/// The sources a `style-src` list names, or `None` when it names only hashes or tokens this build
-/// cannot judge: such a list stays fail-open, as the script rule's unjudgeable tokens do.
-/// `'strict-dynamic'` is a script modifier and is ignored here; an empty list is a restriction with no
-/// matching source, as it is for scripts.
+/// The sources a `style-src` list names, or `None` when it names only tokens this build cannot
+/// judge: such a list stays fail-open, as the script rule's unjudgeable tokens do. A nonce or hash
+/// source makes `'unsafe-inline'` inert (CSP3), as it does for scripts, so a list that names one of
+/// them does not carry `Inline`; this build cannot match a style's text to its hash, so a hashed
+/// inline style is refused rather than every inline style being allowed. `'strict-dynamic'` is a
+/// script modifier and is ignored here; an empty list is a restriction with no matching source, as
+/// it is for scripts.
 fn style_sources(raw: &[&str]) -> Option<Vec<Source>> {
-    let sources: Vec<Source> = raw
+    let has_hash = raw.iter().any(|token| is_hash_source(token));
+    let mut sources: Vec<Source> = raw
         .iter()
         .filter_map(|token| Source::parse(token))
         .filter(|source| !matches!(source, Source::StrictDynamic))
         .collect();
+    if has_hash {
+        sources.retain(|source| !matches!(source, Source::Inline));
+    }
     if sources.is_empty() {
-        return raw.is_empty().then_some(Vec::new());
+        // An empty list is a restriction with no source; a hash-only list is one too.
+        return (raw.is_empty() || has_hash).then_some(Vec::new());
     }
     Some(sources)
 }
