@@ -2552,3 +2552,23 @@ Verify: `crates/meow-net/src/lib.rs::one_tls_config_serves_every_connection_to_a
 (`left: 2`, two connections to one host built two configurations) and GREEN after, with a second host
 building its own; the count is the test-only `TLS_CONFIGS` thread-local, the `ORDER_PASSES` pattern.
 `crates/meow-shell/tests/certificate.rs` (11) and `hsts.rs` (2) stay green. Date: 2026-12-14.
+
+## D230: `document.URL`, `documentURI`, `baseURI` and `compatMode`
+
+Why: KNOWN_ISSUES' location entry assumed `document.URL` existed, but the document object had none of
+the four members, so a script reading `document.URL` for a canonical link or `document.compatMode` for
+a layout branch got undefined.
+
+How: `document.URL`, `document.documentURI` and `document.baseURI` return `n.getHref()`, the loaded
+address. A URL a `history.pushState` left behind belongs to `location.href`, the shortcut
+KNOWN_ISSUES and D218 already document; `baseURI` is the same string because no `<base>` handling
+exists. `compatMode` is `"CSS1Compat"`: Blitz exposes no quirks mode, so a layout branch takes that
+path every time. `characterSet`, `contentType` and `lastModified` stay absent on purpose — this engine
+carries no response metadata to answer them.
+
+Verify: `crates/meow-js/tests/document_metadata.rs::document_metadata_names_the_loaded_address_and_its_mode`
+was RED first (the URL members and `compatMode` all read empty) and GREEN after: all three equal
+`http://example.com/dir/page`, `compatMode` is `CSS1Compat`, and after
+`history.pushState(null, '', '/other')` `location.href` is `http://example.com/other` while
+`document.URL` is still the loaded address. The `history_api`, `url_spec` and `url_attributes` suites
+stay green. Date: 2026-12-14.
