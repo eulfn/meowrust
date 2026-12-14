@@ -2416,8 +2416,8 @@ a listener on the form never runs. A form no longer in the document when the tic
 nothing (`flags.is_in_document`, checked because Blitz's removal is deferred). A `file:` action is
 dropped, as Blitz drops it for a click.
 
-Ceiling: `requestSubmit()` is not added, so a page that wants the `submit` event and `preventDefault`
-still has no API for it.
+Ceiling: `submit()` names no submitter and fires no event, which is the primitive's definition; the
+event a page wants (validation, `preventDefault`, a submitter) is `requestSubmit()` (D242).
 
 Verify: `crates/meow-shell/tests/form_controls.rs` was RED first (`form.submit() queued no navigation`
 for the POST and the `target=_blank` form) and GREEN after: the whole form goes in one urlencoded POST
@@ -2816,3 +2816,22 @@ first (a document at `http://other.test/` read `flow-2`, the previous site's val
 `http://example.com/` writes `flow-2`, `http://example.com/next` reads it, `http://other.test/` reads
 `""`, and returning to the first origin still reads `""`. The per-tab/navigation/reload, truncation
 and empty-string tests stay green. Date: 2026-12-14.
+
+## D242: `requestSubmit()` runs the submit event a click would, then the click's own rules
+
+Why: a form had `submit()` (queued, no event, no submitter, D223) but no `requestSubmit(submitter?)`,
+which frameworks call to run their validation and `submit` handlers; a page that wanted the event and
+`preventDefault` had no API for it.
+
+What: the form element resolves its submitter — the one passed (a submit button this form owns and has
+enabled, else a `TypeError`), or the form's first such button — fires one bubbling cancelable `submit`
+carrying it, and when unprevented queues the form through a new `formRequestSubmit` native with that
+submitter. The queue now carries `(form, submitter)`; the shell drains it through
+`queue_form_submit`, which applies the submitter's `formaction`/`formmethod`/`formenctype`/`formtarget`
+and puts its name and value in the data set exactly as the click path does. `form.submit()` still names
+no submitter and fires no event.
+
+Test first: five cases in `crates/meow-shell/tests/form_controls.rs` were RED (no navigation queued, an
+empty listener log) and GREEN after; they cover the default button, an explicit one, a prevented event
+with one listener and the submitter name, a form with no button (GET query), and `TypeError` for a text
+input, a disabled button and a detached one. Date: 2026-12-14.

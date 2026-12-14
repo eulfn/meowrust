@@ -177,19 +177,19 @@ impl PageDoc {
         self.clicking = false;
     }
 
-    /// The `form.submit()`s the page's scripts asked for, played here on the event loop: each builds
-    /// the data set and the target a click on its submit control would — without a submitter, since
-    /// `submit()` has none, and without a `submit` event — and queues the navigation through the same
-    /// provider a click uses (D223).
+    /// The `form.submit()`/`requestSubmit()`s the page's scripts asked for, played here on the event
+    /// loop: each builds the data set and the target a click on its submit control would and queues the
+    /// navigation through the same provider a click uses (D223). `submit()` names no submitter and fires
+    /// no `submit` event; `requestSubmit()` carries the submitter its prelude event ran for.
     fn drain_form_submits(&mut self) {
         let queued = match &self.js {
             Some(js) => js.take_form_submits(),
             None => Vec::new(),
         };
-        for id in queued {
+        for (id, submitter) in queued {
             // S11: a navigation this submit causes was started by the script.
             meow_js::mark_script_navigation();
-            if !queue_form_submit(&self.inner(), id) {
+            if !queue_form_submit(&self.inner(), id, submitter) {
                 // Nothing navigated, so the mark must not reach the next, unrelated request.
                 let _ = meow_js::take_script_navigation();
             }

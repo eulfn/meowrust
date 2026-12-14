@@ -104,19 +104,27 @@ fn target_is_new_tab(target: &str) -> bool {
         && !target.eq_ignore_ascii_case("_top")
 }
 
-/// Submit `form` with no submitter: a page's `form.submit()`, queued while the engine held the
-/// document and played here on the event loop (D223). The data set and the target are a clicked submit
-/// control's, except that no control's `formaction`/`formmethod`/`formenctype`/`formtarget` applies —
-/// there is no submitter — and no `submit` event runs. Returns whether a navigation was queued: a node
-/// that has stopped being a form (removed before the tick) sends nothing.
-pub fn queue_form_submit(doc: &BaseDocument, form: NodeId) -> bool {
+/// Submit `form` with the submitter a `requestSubmit()` named, or with none for `form.submit()`: queued
+/// while the engine held the document and played here on the event loop (D223). The data set and the
+/// target are a clicked submit control's, including that control's `formaction`/`formmethod`/
+/// `formenctype`/`formtarget` when there is one; `form.submit()` names none and fires no `submit`
+/// event. Returns whether a navigation was queued: a node that has stopped being a form (removed
+/// before the tick) sends nothing, and a submitter that no longer owns it is dropped rather than error.
+pub fn queue_form_submit(doc: &BaseDocument, form: NodeId, submitter: Option<NodeId>) -> bool {
     let Some(node) = doc.get_node(form) else {
         return false;
     };
     if !node.flags.is_in_document() || !is_tag(doc, form, "form") {
         return false;
     }
-    let action = attr(doc, form, "action").unwrap_or_default();
+    let submitter =
+        submitter.filter(|id| is_submit_control(doc, *id) && form_owner(doc, *id) == Some(form));
+    let own = |name: &str, form_name: &str| {
+        submitter
+            .and_then(|id| attr(doc, id, name))
+            .or_else(|| attr(doc, form, form_name))
+    };
+    let action = own("formaction", "action").unwrap_or_default();
     let Ok(url) = doc.base_url().join(action) else {
         return false;
     };
@@ -125,10 +133,12 @@ pub fn queue_form_submit(doc: &BaseDocument, form: NodeId) -> bool {
     if url.scheme() == "file" {
         return false;
     }
-    let post = attr(doc, form, "method").is_some_and(|m| m.eq_ignore_ascii_case("post"));
-    let content_type = attr(doc, form, "enctype").unwrap_or(URLENCODED).to_owned();
-    FORM_SNAPSHOT.with(|slot| *slot.borrow_mut() = Some(form_data(doc, form, None, None)));
-    FORM_NEW_TAB.with(|slot| slot.set(attr(doc, form, "target").is_some_and(target_is_new_tab)));
+    let post = own("formmethod", "method").is_some_and(|m| m.eq_ignore_ascii_case("post"));
+    let content_type = own("formenctype", "enctype")
+        .unwrap_or(URLENCODED)
+        .to_owned();
+    FORM_SNAPSHOT.with(|slot| *slot.borrow_mut() = Some(form_data(doc, form, None, submitter)));
+    FORM_NEW_TAB.with(|slot| slot.set(own("formtarget", "target").is_some_and(target_is_new_tab)));
     let mut options = NavigationOptions::new(url, Some(content_type), doc.id());
     if post {
         options = options.set_method(Method::POST);

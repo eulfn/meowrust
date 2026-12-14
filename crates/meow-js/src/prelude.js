@@ -668,6 +668,33 @@
     // the document while this script runs, so the submit is the shell's to queue; it sends the data set
     // a submit control sends, without a submitter and without firing the `submit` event.
     submit() { n.formSubmit(this._id); }
+    // `requestSubmit` runs a submit control's own rules: the `submit` event first (a prevented one
+    // sends nothing), then the same queued navigation a click would make. A submitter must be one of
+    // this form's enabled submit buttons; with none named, the first such button is the submitter, and
+    // a form with no button still submits without one.
+    requestSubmit(submitter) {
+      const isSubmit = (el) => {
+        if (!(el instanceof Element)) return false;
+        const tag = el.tagName;
+        const type = String(el.getAttribute("type") || (tag === "BUTTON" ? "submit" : "")).toLowerCase();
+        if (tag === "BUTTON") return type === "submit";
+        return tag === "INPUT" && (type === "submit" || type === "image");
+      };
+      const owned = (el) => el.closest("form") === this && !el.hasAttribute("disabled");
+      let chosen = null;
+      if (submitter != null) {
+        if (!isSubmit(submitter) || !owned(submitter)) {
+          throw new TypeError("requestSubmit: the submitter is not a submit button of this form");
+        }
+        chosen = submitter;
+      } else {
+        chosen = this.querySelectorAll("button,input").find((el) => isSubmit(el) && owned(el)) ?? null;
+      }
+      const ev = new Ev("submit", { bubbles: true, cancelable: true, target: this, submitter: chosen });
+      this.dispatchEvent(ev);
+      if (ev.defaultPrevented) return;
+      n.formRequestSubmit(this._id, chosen ? chosen._id : -1);
+    }
     get options() { return n.tag(this._id) === "select" ? this.querySelectorAll("option") : undefined; }
     // A form's controls in tree order, rebuilt on each read (D220): the listed elements a form data
     // set knows, so a library can read or disable them without walking the tree. Only the form's own

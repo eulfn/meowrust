@@ -1076,6 +1076,10 @@ pub struct Outcome {
     pub stopped: bool,
 }
 
+/// The `form.submit()`/`requestSubmit()`s waiting for the shell's tick: the form and, for a
+/// `requestSubmit()`, the submitter its `submit` event ran for.
+type PendingForms = Rc<RefCell<Vec<(NodeId, Option<NodeId>)>>>;
+
 /// One document's JavaScript engine.
 pub struct Js {
     // Field order matters: the context drops before the runtime.
@@ -1124,10 +1128,11 @@ pub struct Js {
     /// click-in-progress flag. A `click()` on that element from its own listener is a no-op, which is
     /// what ends a handler that clicks itself (review of ac8b4f6).
     click_flag: Rc<Cell<Option<NodeId>>>,
-    /// The `form.submit()`s the page's scripts asked for, waiting for the shell's tick: the engine
-    /// holds the document while a script runs, so the data set and the navigation are the shell's to
-    /// build, as a queued `el.click()` is.
-    forms: Rc<RefCell<Vec<NodeId>>>,
+    /// The `form.submit()`/`requestSubmit()`s the page's scripts asked for, waiting for the shell's
+    /// tick: the engine holds the document while a script runs, so the data set and the navigation are
+    /// the shell's to build, as a queued `el.click()` is. The second member is the submitter a
+    /// `requestSubmit(submitter)` named, when one did.
+    forms: PendingForms,
 }
 
 impl Drop for Js {
@@ -1317,7 +1322,7 @@ impl Js {
         let storage: Rc<RefCell<Storage>> = Rc::default();
         let clicks: Rc<RefCell<Vec<NodeId>>> = Rc::default();
         let click_flag: Rc<Cell<Option<NodeId>>> = Rc::default();
-        let forms: Rc<RefCell<Vec<NodeId>>> = Rc::default();
+        let forms: PendingForms = Rc::default();
         let (tree_changes, added, inline_handlers) = ctx
             .with(|ctx| {
                 install(
@@ -1385,10 +1390,11 @@ impl Js {
         !self.clicks.borrow().is_empty()
     }
 
-    /// The `form.submit()`s the page's scripts asked for since the last call, oldest first. The shell
-    /// plays each one on the event loop, where it can build the data set and queue the navigation; the
-    /// engine holds the document while a script runs, so neither can happen inside the call.
-    pub fn take_form_submits(&self) -> Vec<NodeId> {
+    /// The `form.submit()`/`requestSubmit()`s the page's scripts asked for since the last call, oldest
+    /// first. The shell plays each one on the event loop, where it can build the data set and queue the
+    /// navigation; the engine holds the document while a script runs, so neither can happen inside the
+    /// call. The second member is the submitter a `requestSubmit()` named, if any.
+    pub fn take_form_submits(&self) -> Vec<(NodeId, Option<NodeId>)> {
         std::mem::take(&mut *self.forms.borrow_mut())
     }
 
@@ -2437,7 +2443,7 @@ fn install<'js>(
     storage: Rc<RefCell<Storage>>,
     clicks: Rc<RefCell<Vec<NodeId>>>,
     click_flag: Rc<Cell<Option<NodeId>>>,
-    forms: Rc<RefCell<Vec<NodeId>>>,
+    forms: PendingForms,
     window_name: Rc<WindowName>,
     referrer: Rc<String>,
 ) -> rquickjs::Result<Installed> {
@@ -3098,7 +3104,31 @@ fn install<'js>(
         }
         let mut queue = queued_forms.borrow_mut();
         if queue.len() < MAX_PENDING_FORMS {
-            queue.push(id);
+            queue.push((id, None));
+        }
+        Ok::<_, Error>(())
+    });
+    // `HTMLFormElement.prototype.requestSubmit`: the submit event already ran in the prelude, so this
+    // only queues the navigation; the submitter rides along so its formaction/formmethod/formenctype/
+    // formtarget apply as a click's would. A submitter a listener removed is no submitter, not an error.
+    let queued_forms = forms.clone();
+    native!("formRequestSubmit", |c, d, id: f64, submitter: f64| {
+        let id = element(&c, d, id)?;
+        let form = d
+            .get_node(id)
+            .and_then(|n| n.element_data())
+            .is_some_and(|e| &*e.name.local == "form");
+        if !form {
+            return throw(&c, "requestSubmit is only defined on a form");
+        }
+        let submitter = if submitter >= 0.0 {
+            d.get_node(unfid(submitter)).map(|node| node.id)
+        } else {
+            None
+        };
+        let mut queue = queued_forms.borrow_mut();
+        if queue.len() < MAX_PENDING_FORMS {
+            queue.push((id, submitter));
         }
         Ok::<_, Error>(())
     });
