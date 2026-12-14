@@ -2990,7 +2990,9 @@ set, so the work is bounded by the tree and a link that cycles cannot loop it; a
 scrolls exactly as before and no layout pass is forced. A non-atomic inline has no box of its own: its
 rect is the union of the inline root's cached text-layout fragments, whose span ids a script can free
 inside the same paragraph, so the native scrolls the inline root's own box instead — reached only
-through the links the guard just checked.
+through the links the guard just checked. The shell's find-in-page step (`find::match_y`) reads the
+same rects for a match's parent, so it takes the same guard and the same inline-root swap;
+`layout_links_live` is public for it.
 
 Verify: two `crates/meow-shell/tests/js_events.rs` tests were RED first — the block page panicked at
 blitz-dom `document.rs:2925` ("invalid SlotMap key used") and the inline page at `node.rs:1759`
@@ -2998,7 +3000,10 @@ blitz-dom `document.rs:2925` ("invalid SlotMap key used") and the inline page at
 ancestor with `innerHTML`, calls `scrollIntoView`, then sets `document.title = 'ran'`; the title reads
 `ran` and the viewport stays at 0. A third test was RED first (panicked at `node.rs:1904`) and GREEN
 after: a page empties a sibling inline's `innerHTML` in the same paragraph and scrolls a span, which
-now lands on the paragraph's top instead of walking the freed span id.
+now lands on the paragraph's top instead of walking the freed span id. A fourth, in
+`crates/meow-shell/tests/find_scroll.rs`, was RED first at the same `node.rs:1904` and GREEN after: a
+page frees a span inside a paragraph and a find step over a match in its sibling reads the paragraph's
+box instead of the freed id.
 `a_scripts_scroll_into_view_reaches_the_shell` stays green.
 
 Ceiling: the rect is still the last frame's (a node appended in the same script has no box yet), an

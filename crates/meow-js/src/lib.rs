@@ -1984,8 +1984,9 @@ impl Js {
 /// `containing_block()`, transitively) names a live node. A script that moves `node` and then drops
 /// its old ancestors (`innerHTML`, `textContent`) before the next layout leaves a freed key there,
 /// and `get_client_bounding_rect` indexes it and panics. The visited set bounds the walk by the tree
-/// size and survives a link that cycles.
-fn layout_links_live(doc: &BaseDocument, node: NodeId) -> bool {
+/// size and survives a link that cycles. Public so a geometry caller outside this crate (the shell's
+/// find-in-page step) can refuse the same dead link before it reads a rect.
+pub fn layout_links_live(doc: &BaseDocument, node: NodeId) -> bool {
     let mut seen = std::collections::HashSet::new();
     let mut todo = vec![node];
     while let Some(id) = todo.pop() {

@@ -121,10 +121,24 @@ pub fn match_y(doc: &BaseDocument, found: &TextMatch) -> f64 {
     let scroll = doc.viewport_scroll().y;
     let mut id = doc.get_node(found.node).and_then(|node| node.parent);
     while let Some(node) = id {
-        if let Some(rect) = doc.get_client_bounding_rect(node) {
+        id = doc.get_node(node).and_then(|node| node.parent);
+        // A node whose cached layout links a script has invalidated is skipped rather than handed to
+        // Blitz's panicking geometry walk.
+        if !meow_js::layout_links_live(doc, node) {
+            continue;
+        }
+        // A non-atomic inline has no box: Blitz unions its fragments from the inline root's cached
+        // text layout, whose span ids a script can free inside the same paragraph (a panicking
+        // unwrap). Measure the inline root's own box instead, as `scrollIntoView` does.
+        let target = match doc.get_node(node) {
+            Some(n) if n.is_non_atomic_inline() => {
+                n.inline_root_ancestor().map_or(node, |root| root.id)
+            }
+            _ => node,
+        };
+        if let Some(rect) = doc.get_client_bounding_rect(target) {
             return rect.y + scroll;
         }
-        id = doc.get_node(node).and_then(|node| node.parent);
     }
     scroll
 }

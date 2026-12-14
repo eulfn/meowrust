@@ -1,6 +1,8 @@
 //! Find in page (Alpha gap 10): the window-free step behind Ctrl+F, driven at a fixed viewport.
 //! A tall page's matches are visited in turn by feeding each returned scroll back into the next step.
 
+use std::time::Instant;
+
 use blitz_dom::Document;
 use blitz_traits::time::Timestamp;
 use meow_shell::build_page;
@@ -97,4 +99,25 @@ fn an_empty_needle_has_no_step_at_all() {
 /// The status count `run_find` shows, so the no-match case is proved as `0/0`.
 fn status(step: &FindStep) -> String {
     format!("{}/{}", step.index.unwrap_or(0), step.total_label)
+}
+
+/// A match's text lives in a non-atomic inline (`<span>`, `<a>`), whose rect Blitz reads from its
+/// paragraph's cached text layout. A script can free a span inside that paragraph (`innerHTML`) before
+/// the next layout, and one of those freed ids is indexed with a panicking unwrap, so Enter in find
+/// after such a script killed every tab.
+#[test]
+fn a_match_in_a_paragraph_whose_sibling_span_a_script_freed_does_not_panic() {
+    let mut page = page(
+        "<html><body><div style='height:100px'></div>\
+         <script>setTimeout(function () {\
+           document.getElementById('c').innerHTML = '';\
+         }, 0);</script>\
+         <p><span>needle</span><span id=c><b>yy</b></span></p></body></html>",
+    );
+    assert!(
+        page.tick(Instant::now()),
+        "the timer that frees the span did not run"
+    );
+    let step = find_step(&page.inner(), "needle", 0.0).expect("a step");
+    assert_eq!(step.index, Some(1), "{step:?}");
 }
