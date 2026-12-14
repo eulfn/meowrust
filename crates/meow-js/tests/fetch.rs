@@ -143,6 +143,38 @@ fn a_get_response_reaches_the_page() {
     assert!(request.to_ascii_lowercase().contains("host: "), "{request}");
 }
 
+/// The Fetch standard's `Response.url` (the final URL) and `redirected`: a fetch wrapper checks them
+/// before trusting a body, and a redirect to another page path must show the hop.
+#[test]
+fn a_response_names_its_final_url_and_whether_it_redirected() {
+    let (base, _seen) = serve(|request| {
+        if request.starts_with("GET /hop ") {
+            "HTTP/1.1 302 Found\r\nLocation: /a\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_owned()
+        } else {
+            ok_json(r#"{"ok":true}"#)
+        }
+    });
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          (async function () {
+            var out = [];
+            try {
+              var a = await fetch("/a");
+              out.push(String(a.url).endsWith("/a"), String(a.redirected));
+              var hop = await fetch("/hop");
+              out.push(String(hop.url).endsWith("/a"), String(hop.redirected));
+              out.push((await hop.json()).ok);
+            } catch (e) { out.push("ERR " + e); }
+            document.getElementById("o").textContent = out.join("|");
+          })();
+        </script>"#,
+        &format!("{base}/dir/page.html"),
+    );
+    settle(&mut doc, &js);
+    assert_eq!(text(&doc, "o"), "true|false|true|true|true");
+}
+
 #[test]
 fn a_404_is_a_response_that_carries_its_body() {
     let (base, _) = serve(|_| {

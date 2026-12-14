@@ -1201,10 +1201,12 @@
     entries() { return Array.from(this._m.entries()); }
   }
   class Response {
-    constructor(status, headers, body) {
+    constructor(status, headers, body, url, redirected) {
       this.status = status;
       this.ok = status >= 200 && status < 300;
       this.headers = headers;
+      this.url = url;
+      this.redirected = redirected;
       this._body = body;
     }
     text() {
@@ -1596,7 +1598,7 @@
         if (!p) return;
         FETCHES.delete(init.id);
         if (init.error != null) p.reject(new TypeError(String(init.error)));
-        else p.resolve(new Response(init.status, new Headers(init.headers), init.body == null ? "" : String(init.body)));
+        else p.resolve(new Response(init.status, new Headers(init.headers), init.body == null ? "" : String(init.body), String(init.url), !!init.redirected));
       },
       dispatch(init) {
         const { type, bubbles, chain } = init;
