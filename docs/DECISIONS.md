@@ -2987,17 +2987,23 @@ slot with panic — the whole browser died, because no `catch_unwind` wraps a pa
 How: `scroll_into_view` refuses when any cached link Blitz's rect walk may follow (`layout_parent`
 and `containing_block()`, transitively) is dead. `layout_links_live` walks those links with a visited
 set, so the work is bounded by the tree and a link that cycles cannot loop it; a live chain still
-scrolls exactly as before and no layout pass is forced.
+scrolls exactly as before and no layout pass is forced. A non-atomic inline has no box of its own: its
+rect is the union of the inline root's cached text-layout fragments, whose span ids a script can free
+inside the same paragraph, so the native scrolls the inline root's own box instead — reached only
+through the links the guard just checked.
 
 Verify: two `crates/meow-shell/tests/js_events.rs` tests were RED first — the block page panicked at
 blitz-dom `document.rs:2925` ("invalid SlotMap key used") and the inline page at `node.rs:1759`
 (`Option::unwrap` on `None`) — and GREEN after: each page moves its target out, empties the old
 ancestor with `innerHTML`, calls `scrollIntoView`, then sets `document.title = 'ran'`; the title reads
-`ran` and the viewport stays at 0. `a_scripts_scroll_into_view_reaches_the_shell` stays green.
+`ran` and the viewport stays at 0. A third test was RED first (panicked at `node.rs:1904`) and GREEN
+after: a page empties a sibling inline's `innerHTML` in the same paragraph and scrolls a span, which
+now lands on the paragraph's top instead of walking the freed span id.
+`a_scripts_scroll_into_view_reaches_the_shell` stays green.
 
-Ceiling: the rect is still the last frame's (a node appended in the same script has no box yet), and
-`{block: "nearest"}`/`"center"` are still treated as `"start"` — the review's later items. Date:
-2026-12-14.
+Ceiling: the rect is still the last frame's (a node appended in the same script has no box yet), an
+inline target scrolls to its paragraph's top rather than its own line, and `{block: "nearest"}`/
+`"center"` are still treated as `"start"` — the review's later items. Date: 2026-12-14.
 
 ## D250: a `scroll` listener's tree is measured and refused like a timer's
 

@@ -2005,7 +2005,9 @@ fn layout_links_live(doc: &BaseDocument, node: NodeId) -> bool {
 /// the viewport bottom (`true`); `Element.scrollIntoView` asks for exactly this. The rect is the one
 /// the layout already has, so no style or layout pass runs, and a node with no box (`display:none`, or
 /// not in the document) leaves the scroll where it was. A node whose cached layout links a script has
-/// invalidated is refused rather than handed to Blitz's panicking walk.
+/// invalidated is refused rather than handed to Blitz's panicking walk; a non-atomic inline scrolls
+/// its paragraph, because its own fragments are read from a cached text layout the same script can
+/// leave naming a freed element.
 pub fn scroll_into_view(doc: &mut BaseDocument, node: NodeId, block_end: bool) {
     let Some(found) = doc.get_node(node) else {
         return;
@@ -2013,11 +2015,24 @@ pub fn scroll_into_view(doc: &mut BaseDocument, node: NodeId, block_end: bool) {
     if !found.flags.is_in_document() {
         return;
     }
+    let inline = found.is_non_atomic_inline();
     if !layout_links_live(doc, node) {
         return;
     }
+    // A non-atomic inline has no box: Blitz would union its fragments by walking the inline root's
+    // cached text layout, whose span ids a script can free before the next layout (a panicking
+    // unwrap). The root's own box is reached only through the links just checked, and the root is
+    // never a non-atomic inline, so the rect read below takes the plain geometry path.
+    let target = if inline {
+        match doc.get_node(node).and_then(|n| n.inline_root_ancestor()) {
+            Some(root) => root.id,
+            None => return,
+        }
+    } else {
+        node
+    };
     let scroll = doc.viewport_scroll().y;
-    let Some(rect) = doc.get_client_bounding_rect(node) else {
+    let Some(rect) = doc.get_client_bounding_rect(target) else {
         return;
     };
     // A `display:none` box has no size of its own, and a detached node has no layout at all: neither
