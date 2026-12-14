@@ -1758,6 +1758,8 @@
     : Number(y) || 0;
   g.scrollTo = (x, y) => n.scroll(true, wantedY(x, y));
   g.scrollBy = (x, y) => n.scroll(false, wantedY(x, y));
+  // `window.scroll` is the same function, as in a browser.
+  g.scroll = g.scrollTo;
   // A `requestIdleCallback` runs on this same list, one tick after it is asked for — never inside the
   // script that asked — and counts toward the same per-tick cap. Its deadline measures the tick's share
   // of a frame, the 4 ms the interval clamp keeps for the loop, so `timeRemaining()` is what is left of

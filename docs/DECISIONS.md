@@ -3133,26 +3133,29 @@ Why: a page's back-to-top button or scroll-restoration script called `window.scr
 threw; a page had no way to move the viewport from script.
 
 How: the prelude's two globals parse the numeric `(x, y)` form and the object `({top, left, behavior})`
-form — `left` ignored (one vertical viewport), `behavior` accepted (it scrolls at once), a missing or
-non-numeric `top` read as 0 — and call one native. The engine holds the document while a script runs,
-so the native only queues a `ScrollRequest::To(y)` or `::By(dy)`, capped like the scripted click and
-form-submit queues so a loop cannot grow it while the shell is busy. `PageDoc::tick` drains the queue
-after the timers: `To` goes through the shell's clamped `scroll_to`, `By` reads the current offset and
-adds the delta, and each fires the one `scroll` event only when the offset actually moved.
-`next_timer` gives a queued scroll its own wake-up, so an event handler's scroll is applied on the next
-tick. The offset is clamped to the document, so a huge value stops at the end and a no-op move fires
-nothing.
+form — `left` ignored, `behavior` accepted (it scrolls at once), a missing or non-numeric `top` read as
+0 — and call one native, and `window.scroll` is the same function as `window.scrollTo`, as in a
+browser. The engine holds the document while a script runs, so the native only records one pending
+`ScrollRequest`: a `To` replaces it and a `By` adds to it (`To(y)`+`By(d)` = `To(y+d)`), so a loop of
+scrolls in one tick coalesces into one move — the last request is never dropped, and the page pays one
+move and one `scroll` event per tick, not one per call. `PageDoc::tick` takes the slot after the
+timers: `To` goes through the shell's clamped `scroll_to`, `By` reads the current offset and adds the
+delta, and the one `scroll` event fires only when the offset actually moved. `next_timer` gives a
+pending scroll its own wake-up, so an event handler's scroll is applied on the next tick. The offset is
+clamped to the document, so a huge value stops at the end and a no-op move fires nothing.
 
-Ceiling: `left` is ignored; a script that queues several scrolls in one task gets one `scroll` event
-per applied move, not one per tick.
+Ceiling: `left` is ignored; `scrollY`/`pageYOffset` do not read the shell's offset yet; a page that
+queues a scroll and reads the offset in the same task sees the old value.
 
 Test first: `crates/meow-shell/tests/js_events.rs::
 window_scroll_to_and_by_move_the_viewport_and_fire_one_event_per_move` was RED first (`scrollTo` was
 undefined and the viewport stayed at 0) and GREEN after: `scrollTo(0, 500)` lands at 500 with one
 event, `scrollBy(0, -100)` at 400, `scrollTo({top: 0, behavior: 'smooth'})` at 0, a huge value at the
-document end, and the same huge value again moves nothing and fires nothing (events `1..4`).
-`a_page_cannot_flood_the_scroll_queue` proves a 500-call `scrollBy` loop moves only the bounded batch.
-`scrollIntoView`, the key scrolls and the hash-scroll test stay green. Date: 2026-12-14.
+document end, and the same huge value again moves nothing and fires nothing (events `1..4`). A later
+test, `scrolls_in_one_tick_coalesce_to_the_last_request`, was RED first (the final `scrollTo(0, 0)`
+past the old 64-request cap left the viewport at 64) and GREEN after; `a_scrolling_loop_costs_one_move_and_one_event`
+pins the 500-call loop as one 500px move with one event, and `window_scroll_aliases_scroll_to` the
+alias. `scrollIntoView`, the key scrolls and the hash-scroll test stay green. Date: 2026-12-14.
 
 ## D255: an event a script builds cannot claim to be trusted
 

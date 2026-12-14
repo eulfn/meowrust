@@ -1355,22 +1355,80 @@ fn window_scroll_to_and_by_move_the_viewport_and_fire_one_event_per_move() {
     );
 }
 
-/// A page that loops `scrollBy` cannot flood the queue: the engine keeps a bounded batch, so one
-/// tick moves the viewport a few dozen pixels instead of the hundreds the script asked for.
+/// A page that loops `scrollBy` pays one move and one `scroll` event per tick, not one per call:
+/// the pending scroll coalesces as a browser's does, and the whole distance is kept.
 #[test]
-fn a_page_cannot_flood_the_scroll_queue() {
+fn a_scrolling_loop_costs_one_move_and_one_event() {
     let (mut doc, _) = page(
         "<!doctype html><body style=\"margin:0;font:16px monospace\">\
-         <div style=\"height:20000px\"></div><script>\
+         <div style=\"height:20000px\"></div><p id=count></p><script>\
+         var count = 0;\
+         addEventListener('scroll', function () {\
+           count += 1; document.getElementById('count').textContent = String(count); });\
          setTimeout(function () { for (var i = 0; i < 500; i += 1) scrollBy(0, 1); }, 0);\
          </script></body>",
     );
     assert!(tick_next(&mut doc), "the scroll timer did not run");
-    let y = doc.viewport_scroll().y;
-    assert!(
-        y > 0.0 && y < 500.0,
-        "a 500-call scrollBy loop moved the viewport {y} px"
+    assert_eq!(
+        doc.viewport_scroll().y,
+        500.0,
+        "the loop's 500 calls did not add up"
     );
+    assert_eq!(
+        text(&doc, "count"),
+        "1",
+        "the loop fired one event per call"
+    );
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "{:?}",
+        doc.take_js_errors()
+    );
+}
+
+/// Requests queued in one tick coalesce into one move: a `scrollTo` after a loop of `scrollBy`
+/// replaces it instead of being dropped past the queue's old cap.
+#[test]
+fn scrolls_in_one_tick_coalesce_to_the_last_request() {
+    let (mut doc, _) = page(
+        "<!doctype html><body style=\"margin:0;font:16px monospace\">\
+         <div style=\"height:20000px\"></div><p id=count>0</p><script>\
+         var count = 0;\
+         addEventListener('scroll', function () {\
+           count += 1; document.getElementById('count').textContent = String(count); });\
+         setTimeout(function () {\
+           for (var i = 0; i < 500; i += 1) scrollBy(0, 1); scrollTo(0, 0); }, 0);\
+         </script></body>",
+    );
+    assert!(tick_next(&mut doc), "the scroll timer did not run");
+    assert_eq!(
+        doc.viewport_scroll().y,
+        0.0,
+        "the final scrollTo was dropped past the cap"
+    );
+    assert_eq!(
+        text(&doc, "count"),
+        "0",
+        "the coalesced no-op fired an event"
+    );
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "{:?}",
+        doc.take_js_errors()
+    );
+}
+
+/// `window.scroll` is the same function as `window.scrollTo`, as it is in a browser.
+#[test]
+fn window_scroll_aliases_scroll_to() {
+    let (mut doc, _) = page(
+        "<!doctype html><body style=\"margin:0;font:16px monospace\">\
+         <div style=\"height:20000px\"></div><script>\
+         setTimeout(function () { scroll(0, 200); }, 0);\
+         </script></body>",
+    );
+    assert!(tick_next(&mut doc), "the scroll timer did not run");
+    assert_eq!(doc.viewport_scroll().y, 200.0, "window.scroll did not move");
     assert!(
         doc.take_js_errors().is_empty(),
         "{:?}",
