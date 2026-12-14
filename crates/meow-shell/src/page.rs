@@ -65,6 +65,9 @@ pub struct PageDoc {
     /// The engine's [`Js::tree_changes`] when the tree was last measured (P2-8); `None` until the first
     /// measure, so a document built anywhere is measured once before it is trusted.
     measured: Option<u64>,
+    /// The policy this page was built with (S13), kept so a style a script adds after the build-time
+    /// scrub can be held to the same rule. `None` for a document built by hand or with no policy.
+    policy: Option<meow_net::ScriptPolicy>,
 }
 
 impl PageDoc {
@@ -78,7 +81,17 @@ impl PageDoc {
             certificate: None,
             config: None,
             measured: None,
+            policy: None,
         }
+    }
+
+    /// Hold this document's own inline styles to the policy it was built with (S13). The build-time
+    /// scrub runs once, before the scripts; [`PageDoc::refuse_if_too_deep`] re-runs it after a script
+    /// has changed the tree, so a `style=` attribute or a `<style>` element a script adds is refused
+    /// the same way. A page with no policy, or none at all, carries `None`.
+    pub fn with_script_policy(mut self, policy: Option<meow_net::ScriptPolicy>) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// Remember how to make this page's document config again (P2-12).
@@ -265,12 +278,22 @@ impl PageDoc {
     /// used to walk every node. A page with no engine is still measured: the depth guard is callable on a
     /// hand-built document (P2-12).
     pub fn refuse_if_too_deep(&mut self) {
-        if let Some(js) = &self.js {
+        let changed = if let Some(js) = &self.js {
             let changes = js.tree_changes();
             if self.measured == Some(changes) {
                 return;
             }
             self.measured = Some(changes);
+            true
+        } else {
+            false
+        };
+        // S13: a script can add a `style=` attribute or a `<style>` element after the build-time scrub;
+        // hold those to the same policy before the next style pass. Gated on the change signal above,
+        // so an idle page never walks its tree here, and the scrub can only remove nodes and attributes
+        // (it cannot deepen the tree the measure below is about).
+        if changed && let Some(policy) = self.policy.as_ref() {
+            crate::refuse_inline_styles(&mut self.html, policy);
         }
         if let Some(page) = depth::over_limit(&depth::measure(&self.html)) {
             let config = self

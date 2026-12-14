@@ -111,6 +111,82 @@ fn unsafe_inline_applies_the_style_block() {
     assert_eq!(width(&doc, "box"), 123.0, "the allowed style did not apply");
 }
 
+/// A style a script adds after the parse is held to the same policy as one the parser found: under
+/// `style-src 'none'` the timer's `style=` write, its `innerHTML` markup and the `<style>` element it
+/// appends must all apply nothing, and under `'unsafe-inline'` all three still work.
+#[test]
+fn a_style_a_script_adds_is_held_to_the_policy() {
+    let script = "<script>\
+        setTimeout(function () {\
+          document.getElementById('box').setAttribute('style', 'width:123px');\
+          document.getElementById('inner').innerHTML = '<div id=sp style=\"width:77px\">y</div>';\
+          var sheet = document.createElement('style');\
+          sheet.textContent = '#box2{width:55px}';\
+          document.head.appendChild(sheet);\
+        }, 0);</script>";
+    let body = format!(
+        "<div id=box>x</div><div id=inner></div><div id=box2>x</div><p id=log></p>{script}"
+    );
+    for (policy, applied) in [
+        ("style-src 'none'", false),
+        ("style-src 'unsafe-inline'", true),
+    ] {
+        let (base, _served) = serve(
+            &format!("Content-Security-Policy: {policy}\r\n"),
+            body.clone(),
+            String::new(),
+        );
+        let mut doc = page(&format!("{base}/page"));
+        assert!(
+            doc.tick(Instant::now() + Duration::from_millis(10)),
+            "{policy}: the timer did not run"
+        );
+        doc.resolve_frame(Timestamp::from_duration(Duration::from_millis(16)));
+        for (id, styled) in [("box", 123.0), ("sp", 77.0), ("box2", 55.0)] {
+            let got = width(&doc, id);
+            if applied {
+                assert_eq!(
+                    got, styled,
+                    "{policy}: the style the script added to #{id} did not apply"
+                );
+            } else {
+                assert!(
+                    got > 200.0,
+                    "{policy}: a style the script added to #{id} set {got}px"
+                );
+            }
+        }
+    }
+}
+
+/// A nonce still admits the `<style>` element a script builds with it under a nonce-only policy.
+#[test]
+fn a_nonce_lets_a_script_add_its_style_block() {
+    let (base, _served) = serve(
+        "Content-Security-Policy: style-src 'nonce-AbC+/123'\r\n",
+        "<div id=box>x</div><script>\
+         setTimeout(function () {\
+           var sheet = document.createElement('style');\
+           sheet.setAttribute('nonce', 'AbC+/123');\
+           sheet.textContent = '#box{width:123px}';\
+           document.head.appendChild(sheet);\
+         }, 0);</script>"
+            .to_owned(),
+        String::new(),
+    );
+    let mut doc = page(&format!("{base}/page"));
+    assert!(
+        doc.tick(Instant::now() + Duration::from_millis(10)),
+        "the timer did not run"
+    );
+    doc.resolve_frame(Timestamp::from_duration(Duration::from_millis(16)));
+    assert_eq!(
+        width(&doc, "box"),
+        123.0,
+        "a nonced <style> the script added was refused"
+    );
+}
+
 /// `default-src` is the fallback when no `style-src` is named, as it is for scripts.
 #[test]
 fn default_src_none_refuses_a_style_block() {
