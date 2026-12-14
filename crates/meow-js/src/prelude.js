@@ -607,6 +607,25 @@
       return null;
     }
     getAttributeNames() { return n.attrNames(this._id); }
+    // `el.attributes`: a named-node map of the element's attributes, built fresh on every read. It is
+    // a snapshot — a `setAttribute` after the read is not in the map the page is holding, so a loop
+    // that adds attributes cannot grow the list it is iterating. `item` past the end and
+    // `getNamedItem` of a name that is not there are null, as on a browser's map.
+    get attributes() {
+      const items = n.attrNames(this._id).map((name) => {
+        const value = n.getAttr(this._id, name) ?? "";
+        return { name, value, nodeName: name, nodeValue: value };
+      });
+      return {
+        length: items.length,
+        item: (i) => items[i] ?? null,
+        getNamedItem(name) {
+          const key = String(name);
+          return items.find((it) => it.name === key) ?? null;
+        },
+        [Symbol.iterator]: () => items[Symbol.iterator](),
+      };
+    }
     get dataset() { return datasetOf(this); }
     // No canvas backend here; a browser without one answers null and the caller must cope.
     getContext() { return null; }
