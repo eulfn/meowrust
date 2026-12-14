@@ -2202,7 +2202,7 @@ fn install<'js>(
         }
     );
     let made = added.clone();
-    native_write!("create", |c, d, b, tag: String| {
+    native_write!("create", |c, d, b, tag: String, track: bool| {
         // J3: a tag name is an atom in Blitz, outside the JS heap, so charge it and refuse an absurd one.
         capped_name(&c, &tag)?;
         // D90: the name rule is the DOM's (the XML `Name` production), not "letters and a dash".
@@ -2221,7 +2221,7 @@ fn install<'js>(
         // insert that scanned it, cost more for nothing. The count is what is waiting *plus* what it has
         // already started, so a page that has spent the cap cannot park entries and buy more passes with
         // them; the one entry over the cap is kept, so its refusal with an error stays observable.
-        if tag == "script" {
+        if track && tag == "script" {
             let mut added = made.borrow_mut();
             if added.waiting.len() + added.started <= MAX_ADDED_SCRIPTS {
                 added.waiting.push((id, None));
