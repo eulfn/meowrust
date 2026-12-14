@@ -3367,3 +3367,23 @@ delivers nothing, `onmessage` starts the port, and a closed port delivers nothin
 `e.ports.length`) and GREEN after (`0,true`), and `a_closed_port_delivers_nothing_to_a_listener` pins
 the close check on the `addEventListener` path, where dropping the handler alone would not stop it.
 `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-14.
+## D264: `console.time`/`timeEnd`/`timeLog`, `count`/`countReset` and `assert`
+
+Why: pages measure themselves with `console.time`/`timeEnd` and count with `console.count`; only
+`log`/`info`/`warn`/`error` existed, so the call threw and the rest of that script was lost.
+
+How: prelude members only, no native. Every line goes through the same console object and so the same
+`meow-js console:` stderr line (`log`, `warn`, `error`); `time` records `performance.now()` under the
+label (a missing label is "default"), `timeEnd` prints `label: <ms> ms` and forgets it, `timeLog`
+prints without forgetting, `count` prints `label: <n>`, `countReset` forgets the count, and `assert`
+prints `Assertion failed: <arguments>` at error level when the condition is falsy. A `timeEnd` or
+`timeLog` for an untimed label prints one warning line and nothing else; nothing throws. The members
+are defined with `Object.defineProperties`, so they stay non-enumerable as a platform console's are.
+
+Ceiling: a page can name labels without end, so both tables keep the newest thousand and drop the
+oldest; a dropped label behaves like one that was never timed.
+
+Verify: `crates/meow-js/tests/console.rs` was RED first (`not a function`) and GREEN after:
+`default: 1`, `default: 2`, `t: <number> ms`, `default: 1` after `countReset`, `Assertion failed: m`
+with `assert(true)` silent, the stray `timeEnd('x')` warning, the timing members absent from
+`Object.keys(console)`, and a 1200-label flood dropping only the oldest. Date: 2026-12-14.
