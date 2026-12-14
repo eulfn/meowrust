@@ -2376,3 +2376,25 @@ hostile-interval test (`a_throwing_interval_cannot_keep_unbounded_error_strings`
 `events` and `budgets` stay green, as does `scripts/gate.sh`. Rebased onto e19d952, where D216-D221 are
 taken (`requestIdleCallback` among them, whose callback reports through the same `reportError` now), so
 this is D222. Date: 2026-12-14.
+
+## D223: `document.forms` and `form.elements` are collections rebuilt on every read
+
+Why: the prelude had no `document.forms` and no `form.elements`, so `document.forms[0]` threw and a
+library that walks a form's controls lost the rest of its script (`cannot read property 'length' of
+undefined`).
+
+How: a small `collection(items)` helper in the prelude builds a plain object with a numeric index for
+each element, `length`, `namedItem` (a `name` or `id` match, null when nothing matches) and
+`Symbol.iterator`. `document.forms` returns `collection(document.querySelectorAll("form"))` and
+`form.elements` returns the form's `input,select,textarea,button,fieldset,output,object` descendants —
+rebuilt on each read, so the list is live at the next read rather than a stale snapshot, and no new
+native call or per-node bookkeeping is needed. Only the form's own subtree is listed: a control
+associated by `form=` elsewhere is not included (smallest choice; the task asks for the outside control
+to be absent).
+
+Verify: `crates/meow-js/tests/dom_members.rs::document_forms_and_a_forms_elements` was RED first
+(`cannot read property 'length' of undefined`) and GREEN after: `length` counts the forms, `[0]` is the
+first in tree order, `namedItem` finds a form by name and by id, a missing name is null, a form's
+control count and index (a `SELECT`) are right, a control outside the form is absent from `elements`,
+the iterator spreads both, and a form the script adds after the first read is in the next read.
+Date: 2026-12-14.

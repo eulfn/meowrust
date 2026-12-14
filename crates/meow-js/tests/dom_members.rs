@@ -111,3 +111,39 @@ fn a_cloned_script_never_runs() {
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(text(&doc, "out"), "1,window.ran = (window.ran || 0) + 1;");
 }
+
+/// D220: `document.forms` and a form's `elements` are the lists a library walks to find its forms and
+/// controls; without them the page threw on the first read and lost the rest of its script.
+#[test]
+fn document_forms_and_a_forms_elements() {
+    let (doc, errs) = run(r#"<form id=f name=f action="/a">
+          <input name=q id=qi value=1>
+          <select name=s><option>o</option></select>
+          <textarea name=t></textarea>
+          <button name=b>go</button>
+        </form>
+        <form name=second><input name=z></form>
+        <input name=outside>
+        <p id=out></p>
+        <script>
+          var r = [];
+          var forms = document.forms;
+          r.push(forms.length, forms[0].id);
+          r.push(forms.namedItem("second") === forms[1]);
+          r.push(forms.namedItem("f") === forms[0]);
+          r.push(String(forms.namedItem("nope")));
+          var f = forms[0];
+          r.push(f.elements.length);
+          r.push(f.elements[1].tagName);
+          r.push(f.elements.namedItem("q").value);
+          r.push(String(f.elements.namedItem("outside")));
+          r.push([...document.forms].length);
+          var late = document.createElement("form");
+          late.setAttribute("name", "late");
+          document.body.insertBefore(late, document.getElementById("out"));
+          r.push(document.forms.length);
+          document.getElementById("out").textContent = r.join(",");
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "out"), "2,f,true,true,null,4,SELECT,1,null,2,3");
+}

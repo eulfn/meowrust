@@ -481,6 +481,15 @@
       n.click(this._id);
     }
     get options() { return n.tag(this._id) === "select" ? this.querySelectorAll("option") : undefined; }
+    // A form's controls in tree order, rebuilt on each read (D220): the listed elements a form data
+    // set knows, so a library can read or disable them without walking the tree. Only the form's own
+    // subtree — a control associated by `form=` elsewhere is not in this list.
+    get elements() {
+      if (n.tag(this._id) !== "form") return undefined;
+      return collection(
+        this.querySelectorAll("input,select,textarea,button,fieldset,output,object"),
+      );
+    }
     get selectedOptions() { return n.tag(this._id) === "select" ? this._chosen() : undefined; }
     get selectedIndex() {
       if (n.tag(this._id) !== "select") return undefined;
@@ -528,6 +537,21 @@
   g.HTMLElement = HTMLElement;
   g.HTMLLinkElement = HTMLLinkElement;
   g.HTMLScriptElement = HTMLScriptElement;
+  // A live-ish list: built from a fresh query on every read, so a form the page adds shows up on the
+  // next read, with the members the HTMLCollection surface offers — numeric index, `length`,
+  // `namedItem` (a `name` or `id` match), and an iterator (D220).
+  const collection = (items) => {
+    const list = { length: items.length };
+    for (let i = 0; i < items.length; i += 1) list[i] = items[i];
+    list.namedItem = (name) => {
+      const key = String(name);
+      return items.find(
+        (item) => n.getAttr(item._id, "name") === key || n.getAttr(item._id, "id") === key,
+      ) ?? null;
+    };
+    list[Symbol.iterator] = () => items[Symbol.iterator]();
+    return list;
+  };
   const document = watch({
     nodeType: 9,
     _l: {},
@@ -543,6 +567,9 @@
     set title(v) { n.setTitle(String(v)); },
     // F011 failure 5 (D80): what the survey's pages asked the document for.
     get scripts() { return document.querySelectorAll("script"); },
+    // The document's forms in tree order, rebuilt on each read (D220); `namedItem` answers to a
+    // form's `name` or `id`, and a name that matches nothing is null rather than a throw.
+    get forms() { return collection(document.querySelectorAll("form")); },
     get currentScript() { const id = n.currentScript(); return id == null ? null : wrap(id); },
     get readyState() { return "complete"; },
     get hidden() { return false; },
