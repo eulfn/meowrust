@@ -613,6 +613,15 @@
   g.onerror = null;
   // F011 failure 4 (D77): a bundle feature-detects `self` on its first line; it is the global object.
   g.self = g;
+  // `window.name` is the tab's, not the document's: the shell hands every document built in a tab the
+  // same cell, so a name a page writes survives navigation and reload, and a new tab starts with "".
+  // The native caps it (truncating rather than refusing) and charges no page budget for the write.
+  Object.defineProperty(g, "name", {
+    get: () => n.windowName(),
+    set: (v) => { n.setWindowName(String(v)); },
+    enumerable: true,
+    configurable: true,
+  });
   g.console = {
     log: (...a) => n.log("log", fmt(a)),
     info: (...a) => n.log("log", fmt(a)),

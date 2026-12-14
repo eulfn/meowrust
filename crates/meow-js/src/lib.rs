@@ -64,6 +64,17 @@ pub const DOM_NODES: usize = 200_000;
 /// so an uncharged name is native memory a script could grow without limit. Far past any real name.
 const MAX_NAME_BYTES: usize = 1 << 10;
 
+/// The most a page may keep in `window.name`, in bytes (2 KiB). Browsers have no formal limit; this
+/// is the whole cost a page can add to its tab — a write is a plain native, not `native_write!`, so
+/// it charges no DOM budget, and a value past the cap is truncated at a character boundary rather
+/// than refused (`setWindowName` below).
+pub const MAX_WINDOW_NAME_BYTES: usize = 2 << 10;
+
+/// `name` cut to [`MAX_WINDOW_NAME_BYTES`] on a character boundary, the value `window.name` stores.
+fn truncate_window_name(name: &str) -> &str {
+    &name[..name.floor_char_boundary(MAX_WINDOW_NAME_BYTES)]
+}
+
 /// Largest buffer one random-source native call fills: the Web Crypto `getRandomValues` quota, so a
 /// page cannot ask for an unbounded read. A bigger request is refused with a `QuotaExceededError`.
 pub const RANDOM_MAX: usize = 65536;
@@ -1179,6 +1190,12 @@ impl Js {
     /// prelude's map for as long as the document does and never touches the disk
     /// ([`store_file`]). An opaque origin is refused from the URL itself.
     pub fn new(doc: Doc, persistent: bool) -> Result<Js, String> {
+        Self::named(doc, persistent, Rc::new(RefCell::new(String::new())))
+    }
+
+    /// [`new`](Self::new) with the browsing context's `window.name` cell (the shell's tab hands the
+    /// same cell to every document built there).
+    fn named(doc: Doc, persistent: bool, window_name: Rc<RefCell<String>>) -> Result<Js, String> {
         let rt = Runtime::new().map_err(|e| e.to_string())?;
         rt.set_memory_limit(MEMORY_LIMIT);
         let deadline = Rc::new(Cell::new(Instant::now() + SCRIPT_BUDGET));
@@ -1210,6 +1227,7 @@ impl Js {
                     clicks.clone(),
                     click_flag.clone(),
                     forms.clone(),
+                    window_name.clone(),
                 )
             })
             .map_err(|e| e.to_string())?;
@@ -2242,6 +2260,7 @@ fn install<'js>(
     clicks: Rc<RefCell<Vec<NodeId>>>,
     click_flag: Rc<Cell<Option<NodeId>>>,
     forms: Rc<RefCell<Vec<NodeId>>>,
+    window_name: Rc<RefCell<String>>,
 ) -> rquickjs::Result<Installed> {
     let n = Object::new(ctx.clone())?;
     let budget: Rc<RefCell<DomBudget>> = Rc::default();
@@ -2731,6 +2750,18 @@ fn install<'js>(
         Ok(())
     });
     native!("getHref", |_c, d| Ok::<_, Error>(d.url().to_string()));
+    // `window.name` is the tab's, not the document's: the prelude's accessor reads and writes this
+    // cell, which the shell's tab shares with every document built in it. A plain native — writing
+    // a name changes no document — so it charges no DOM budget; the cap is the whole cost, and a
+    // value past it is truncated instead of refused.
+    let read_name = window_name.clone();
+    native!("windowName", |_c, _d| Ok::<_, Error>(
+        read_name.borrow().clone()
+    ));
+    native!("setWindowName", |_c, _d, value: String| {
+        *window_name.borrow_mut() = truncate_window_name(&value).to_owned();
+        Ok::<_, Error>(())
+    });
     // The one string every request sends is the one `navigator.userAgent` reports (D52), read from
     // the same constant so the page and the wire cannot disagree (F011 failure 4, D77).
     native!("userAgent", |_c, _d| Ok::<_, Error>(meow_net::USER_AGENT));
@@ -3634,6 +3665,20 @@ pub fn start_with_policy(
     base: Option<&str>,
     policy: Option<&meow_net::ScriptPolicy>,
 ) -> (Option<Js>, Vec<String>) {
+    start_with_policy_and_name(doc, base, policy, Rc::new(RefCell::new(String::new())))
+}
+
+/// [`start_with_policy`] with the browsing context's `window.name`, in the tab's own cell: the shell
+/// hands the same cell to every document it builds in a tab, so the name survives navigation and
+/// reload. The value is cut to [`MAX_WINDOW_NAME_BYTES`] before any script reads it.
+pub fn start_with_policy_and_name(
+    doc: &mut BaseDocument,
+    base: Option<&str>,
+    policy: Option<&meow_net::ScriptPolicy>,
+    window_name: Rc<RefCell<String>>,
+) -> (Option<Js>, Vec<String>) {
+    let initial = truncate_window_name(&window_name.borrow()).to_owned();
+    *window_name.borrow_mut() = initial;
     let scripts = collect(doc, base, policy);
     if scripts.is_empty() && !has_inline_handlers(doc) {
         return (None, vec![]);
@@ -3645,7 +3690,7 @@ pub fn start_with_policy(
     let mut errors = vec![];
     // A page built with no usable address of its own has no store to persist to (01-opaque-document-store).
     let persistent = base.is_some_and(|base| url::Url::parse(base).is_ok());
-    let js = match Js::new(shared, persistent) {
+    let js = match Js::named(shared, persistent, window_name) {
         Err(e) => {
             errors.push(format!("meow-js: cannot start: {e}"));
             None

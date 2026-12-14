@@ -24,6 +24,16 @@ use blitz_shell::{BlitzShellEvent, BlitzShellProxy};
 use blitz_traits::shell::ShellProvider;
 use meow_net::MeowNetProvider;
 
+/// The cell a tab's `window.name` lives in (`window-name` task). The shell creates one per tab and
+/// hands the same cell to every document it builds in that tab, so a name a page writes survives a
+/// navigation or a reload, a new tab starts with the empty string, and two tabs never share one.
+pub type WindowName = std::rc::Rc<std::cell::RefCell<String>>;
+
+/// A new tab's name: the empty string until a page writes it.
+pub fn new_window_name() -> WindowName {
+    std::rc::Rc::new(std::cell::RefCell::new(String::new()))
+}
+
 /// R32: the URL relative references in the page resolve against. http(s) targets are their own
 /// base; a target with any other scheme (the internal `meow://…` pages) is not a document to fetch
 /// and has none; anything else is a local path, made absolute.
@@ -379,7 +389,27 @@ pub fn build_page_with_policy(
     shell: Option<Arc<dyn ShellProvider>>,
     policy: Option<&meow_net::ScriptPolicy>,
 ) -> page::PageDoc {
-    build_page_with_policy_and_budget(html, target, shell, policy, depth::MAX_NODES)
+    build_page_with_policy_and_budget(
+        html,
+        target,
+        shell,
+        policy,
+        depth::MAX_NODES,
+        new_window_name(),
+    )
+}
+
+/// [`build_page_with_policy`] with the tab's `window.name` cell: the engine reads the cell at load
+/// (before the first script) and writes every `window.name = …` back into it, so the shell can hand
+/// the same cell to the next document this tab shows.
+pub fn build_page_named(
+    html: &str,
+    target: &str,
+    shell: Option<Arc<dyn ShellProvider>>,
+    policy: Option<&meow_net::ScriptPolicy>,
+    window_name: WindowName,
+) -> page::PageDoc {
+    build_page_with_policy_and_budget(html, target, shell, policy, depth::MAX_NODES, window_name)
 }
 
 /// Build a document with a small iframe node budget. A test seam, not a browser path: production pages
@@ -391,7 +421,8 @@ pub fn build_document_with_node_budget(
     shell: Option<Arc<dyn ShellProvider>>,
     node_limit: usize,
 ) -> HtmlDocument {
-    build_page_with_policy_and_budget(html, target, shell, None, node_limit).into_html()
+    build_page_with_policy_and_budget(html, target, shell, None, node_limit, new_window_name())
+        .into_html()
 }
 
 fn build_page_with_policy_and_budget(
@@ -400,6 +431,7 @@ fn build_page_with_policy_and_budget(
     shell: Option<Arc<dyn ShellProvider>>,
     policy: Option<&meow_net::ScriptPolicy>,
     node_limit: usize,
+    window_name: WindowName,
 ) -> page::PageDoc {
     // D218: a scripting browser has a `<noscript>`'s content as text, while blitz parses it as elements
     // and even fetches an `<img>` in it; the content is made text before the parse, so no element or
@@ -468,7 +500,12 @@ fn build_page_with_policy_and_budget(
     // once the window's is in place (KNOWN_ISSUES, M6).
     let queue = crate::interact::LinkNav::new(|| {});
     doc.set_navigation_provider(Arc::new(queue.clone()));
-    let (js, _errors) = meow_js::start_with_policy(&mut doc, base.as_deref(), effective.as_ref());
+    let (js, _errors) = meow_js::start_with_policy_and_name(
+        &mut doc,
+        base.as_deref(),
+        effective.as_ref(),
+        window_name,
+    );
     let queued = queue.take();
     // F1: scripts build DOM through natives that do not check depth, so the tree is measured again now they
     // have run, before the first style pass. A page past a limit is replaced and its engine dropped.

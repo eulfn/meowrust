@@ -10,10 +10,12 @@ use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
 use blitz_traits::time::Timestamp;
 use meow_shell::build_document;
 use meow_shell::build_page;
+use meow_shell::build_page_named;
 use meow_shell::interact::{
     Activation, LinkNav, activate, link_at, new_tab_link_at, page_wants_keys, snapshot_form,
 };
 use meow_shell::nav::{Action, Navigator, Next, Tabs, key_action};
+use meow_shell::new_window_name;
 use meow_shell::page::{PageDoc, unload_document};
 use meow_shell::session::MAX_OPEN_TABS;
 use url::Url;
@@ -828,6 +830,97 @@ fn a_form_target_is_consumed_by_the_navigation_that_follows_it() {
     assert!(
         !request.new_tab,
         "a form target must not leak into a later submit"
+    );
+}
+
+/// A page whose `window.name` lives in `name` — the cell a tab keeps — with its navigation queue and
+/// layout, the way the window builds one before showing it.
+fn named_doc(html: &str, base: &str, name: meow_shell::WindowName) -> (PageDoc, LinkNav) {
+    let mut doc = build_page_named(html, base, None, None, name);
+    let links = LinkNav::new(|| {});
+    doc.set_navigation_provider(Arc::new(links.clone()));
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(Timestamp::ZERO);
+    (doc, links)
+}
+
+fn text_of(doc: &PageDoc, id: &str) -> String {
+    let n = doc.get_element_by_id(id).unwrap();
+    doc.get_node(n).unwrap().text_content()
+}
+
+#[test]
+fn a_window_name_is_per_tab_and_survives_a_navigation_and_a_reload() {
+    let mut tabs: Tabs<PageDoc> = Tabs::new(nav_at("nav_a.html"), "A".into());
+    let first = tabs.tab().window_name.clone();
+
+    // The first document in the tab is built with the tab's cell: it reads the empty string, writes
+    // its own value, and the write lands on the tab.
+    let (mut doc, links) = named_doc(
+        "<!doctype html><title>one</title>\
+         <a id=go href=next.html style=\"display:block;height:40px\">next</a>\
+         <p id=seen></p><script>\
+         document.getElementById('seen').textContent = window.name; window.name = 'flow-2';</script>",
+        "http://example.com/dir/one.html",
+        first.clone(),
+    );
+    assert_eq!(
+        text_of(&doc, "seen"),
+        "",
+        "a tab starts with the empty string"
+    );
+    assert_eq!(
+        first.borrow().as_str(),
+        "flow-2",
+        "the write did not reach the tab"
+    );
+
+    // Follow the link: the shell builds the next document in this tab with the same cell, and its
+    // scripts read the name the previous page wrote.
+    click(&mut doc, "#go");
+    let request = links.take_last().expect("the link is queued");
+    assert_eq!(request.url.path(), "/dir/next.html");
+    let next_html = "<!doctype html><title>two</title><p id=seen></p>\
+                     <script>document.getElementById('seen').textContent = window.name;</script>";
+    let mut view = named_doc(next_html, request.url.as_str(), first.clone()).0;
+    assert_eq!(
+        text_of(&view, "seen"),
+        "flow-2",
+        "the next document lost it"
+    );
+
+    // A reload is a fresh document in the same tab, born with the same name.
+    view = named_doc(next_html, request.url.as_str(), first.clone()).0;
+    assert_eq!(text_of(&view, "seen"), "flow-2", "a reload lost it");
+
+    // A second tab has a cell of its own: it starts empty, a write stays there, and it never
+    // touches the first tab's value.
+    let second = new_window_name();
+    let (other, _) = named_doc(
+        "<!doctype html><title>two</title><p id=seen></p><script>\
+         document.getElementById('seen').textContent = window.name; window.name = 'checkout-3';</script>",
+        "http://example.com/dir/second.html",
+        second.clone(),
+    );
+    assert_eq!(
+        text_of(&other, "seen"),
+        "",
+        "a second tab is not born empty"
+    );
+    assert_eq!(second.borrow().as_str(), "checkout-3");
+    let i = tabs.open_named(nav_at("nav_b.html"), other, "B".into(), second);
+    assert_eq!((i, tabs.len()), (1, 2));
+    assert_eq!(
+        first.borrow().as_str(),
+        "flow-2",
+        "the second tab changed the first tab's name"
+    );
+    assert_eq!(tabs.tab().window_name.borrow().as_str(), "flow-2");
+    tabs.switch(i, |d| std::mem::replace(&mut view, d));
+    assert_eq!(
+        text_of(&view, "seen"),
+        "",
+        "the second tab's document read the first tab's name"
     );
 }
 
