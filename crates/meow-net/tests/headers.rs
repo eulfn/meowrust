@@ -259,3 +259,57 @@ fn a_cache_revalidation_request_carries_the_same_headers() {
         "the second request did not revalidate: {revalidated}"
     );
 }
+
+/// A sub-resource carries the page's own URL in `Referer`, so a hotlink rule, a CSRF check or an
+/// analytics gate sees the document that asked.
+#[test]
+fn a_subresource_from_a_page_carries_the_full_page_url() {
+    let (base, seen) = serve();
+    let page = format!("{base}/dir/page.html");
+    let provider = MeowNetProvider::new_for(&page);
+    provider_get(&provider, &format!("{base}/img.png"), None);
+    let head = seen.recv().unwrap();
+    assert_common(&head);
+    assert_eq!(header(&head, "referer"), Some(page.as_str()), "{head}");
+}
+
+/// A request to another origin carries only the page's origin: the scheme, host and port with a
+/// trailing slash, never the path or query.
+#[test]
+fn a_cross_origin_request_carries_only_the_page_origin() {
+    let (page_base, _page_seen) = serve();
+    let (other_base, other_seen) = serve();
+    let provider = MeowNetProvider::new_for(&format!("{page_base}/deep/page.html?q=1"));
+    provider_get(&provider, &format!("{other_base}/pixel.png"), None);
+    let head = other_seen.recv().unwrap();
+    assert_eq!(
+        header(&head, "referer"),
+        Some(format!("{page_base}/").as_str()),
+        "{head}"
+    );
+}
+
+/// An https page asking for http sends no `Referer` at all: the downgrade would leak the address to a
+/// plain connection. This is the top-level route, the one Blitz lets leave the document's origin.
+#[test]
+fn an_https_page_asking_for_http_sends_no_referer() {
+    let (base, seen) = serve();
+    meow_net::document_download_from(
+        Some("https://page.example/dir/page.html"),
+        &format!("{base}/x"),
+    )
+    .unwrap();
+    let head = seen.recv().unwrap();
+    assert_common(&head);
+    assert_eq!(header(&head, "referer"), None, "{head}");
+}
+
+/// A typed address has no initiating page, so its request carries no `Referer`.
+#[test]
+fn a_typed_load_sends_no_referer() {
+    let (base, seen) = serve();
+    meow_net::load(&base).unwrap();
+    let head = seen.recv().unwrap();
+    assert_common(&head);
+    assert_eq!(header(&head, "referer"), None, "{head}");
+}

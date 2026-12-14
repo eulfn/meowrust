@@ -2613,3 +2613,33 @@ was RED first (the URL members and `compatMode` all read empty) and GREEN after:
 `history.pushState(null, '', '/other')` `location.href` is `http://example.com/other` while
 `document.URL` is still the loaded address. The `history_api`, `url_spec` and `url_attributes` suites
 stay green. Date: 2026-12-14.
+## D233: `Referer` is sent from the page's URL, and `document.referrer` reads it back
+
+Why: the browser sent no `Referer` at all, and `document.referrer` did not exist, so a site's hotlink
+rule, POST-CSRF check or analytics gate took the wrong branch. Browsers send a `Referer` by default;
+matching their policy is what makes those checks answer the way the site expects.
+
+What: `meow-net`'s one request funnel (`send_start` → `request`) now adds `Referer` from the request's
+initiating document, never from a page's script. `Route` grew a `referrer` field beside `initiator`:
+the two agree for a link, but a sub-resource, a form POST and a `fetch()` name their page while their
+`initiator` stays `None`, so `SameSite=Strict` withholding (the `initiator`'s other job) is untouched.
+The value follows the default browser rule (`referer_for`): the full page URL when the request is on
+the page's own origin, only `scheme://host[:port]/` when it crosses origins, and no header at all on
+an https-to-http downgrade. The fragment and any userinfo are dropped, and the redirect chain keeps
+the original page, because the initiating document never changes per hop. A typed load, a bookmark, a
+history move and a restored tab have no initiating document and send none.
+
+What: the initiating document also reaches the page itself. `Page` carries `referrer` (filled by
+`Navigator::land` from the load's initiator; `None` for a generated page, a move or a restored tab).
+`build_page_with_referrer` hands it to `meow_js::start_with_policy_and_name`, which takes the tab's
+`window.name` cell (D227) and the referrer into the same engine build, and a new `referrer` native
+answers `document.referrer` — the same string, so the page and the wire cannot disagree. The two
+per-document facts share one builder and one engine entry rather than a constructor per combination.
+
+Test first: `crates/meow-net/tests/headers.rs` pins the four wire cases (`a_subresource_from_a_page_…`
+`carries_the_full_page_url`, `a_cross_origin_request_carries_only_the_page_origin`,
+`an_https_page_asking_for_http_sends_no_referer`, `a_typed_load_sends_no_referer`), all RED before the
+funnel changed; `crates/meow-shell/tests/js_events.rs::
+document_referrer_names_the_page_a_link_came_from` reads "" for a typed page and the previous URL for a
+page a link reached, RED first (`"undefined"`). The header, cookie, navigation, tab, scroll-into-view,
+`window.name`, hashchange, dialog, form-reflection and loading suites stay green. Date: 2026-12-14.
