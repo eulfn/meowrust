@@ -908,6 +908,11 @@
     get head() { return wrap(n.query("head")); },
     get documentElement() { return wrap(n.query("html")); },
     get title() { return n.getTitle(); },
+    // The encoding the response declared (uppercased, `UTF-8` when it named none) and the MIME type
+    // the shell decided: a page reads them to pick a parser or a charset. The shell hands both in
+    // when the document is built; a script never chooses them.
+    get characterSet() { return n.characterSet(); },
+    get contentType() { return n.contentType(); },
     set title(v) { n.setTitle(String(v)); },
     // F011 failure 5 (D80): what the survey's pages asked the document for.
     get scripts() { return document.querySelectorAll("script"); },

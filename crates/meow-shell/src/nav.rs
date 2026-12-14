@@ -137,6 +137,8 @@ struct LoadedHttp {
     script_policy: Option<meow_net::ScriptPolicy>,
     refresh: Option<meow_nav::Refresh>,
     referrer_policy: ReferrerPolicy,
+    charset: Option<String>,
+    content_type: String,
 }
 #[allow(clippy::too_many_arguments)]
 fn load_http(
@@ -174,6 +176,10 @@ fn load_http(
         pending.content_type.as_deref(),
         pending.content_disposition.as_deref(),
     );
+    // `document.characterSet` and `document.contentType`: the response's own label and type, kept
+    // whether the body is shown as a page or replaced by the download or status page.
+    let charset = pending.charset().map(str::to_ascii_uppercase);
+    let content_type = document_type(Some(&final_parsed), pending.content_type.as_deref());
     match top_level_view(
         &final_parsed,
         pending.content_type.as_deref(),
@@ -199,6 +205,8 @@ fn load_http(
                 script_policy: policy,
                 refresh,
                 referrer_policy: response_policy,
+                charset,
+                content_type,
             })
         }
         // An image or a text file: `page_html` draws it on a page of this browser's own.
@@ -215,6 +223,8 @@ fn load_http(
                 script_policy: policy,
                 refresh,
                 referrer_policy: response_policy,
+                charset,
+                content_type,
             })
         }
         TopLevel::StatusPage => Err(LoadError::Status {
@@ -235,6 +245,8 @@ fn load_http(
                     script_policy: policy,
                     refresh: None,
                     referrer_policy: response_policy,
+                    charset: charset.clone(),
+                    content_type: content_type.clone(),
                 });
             }
             // S1: with no downloads directory (no `HOME`, or one that is not absolute) there is nowhere the
@@ -270,6 +282,8 @@ fn load_http(
                 script_policy: policy,
                 refresh: None,
                 referrer_policy: response_policy,
+                charset,
+                content_type,
             })
         }
     }
@@ -309,6 +323,10 @@ pub struct Fetched {
     /// The URL the body came from after redirects, or the file's own `file:///…` URL for a file. The
     /// page's base URL and origin are this, never the address that was asked for (F3).
     pub final_url: String,
+    /// The encoding label the response declared, uppercased, and the MIME type the shell decided:
+    /// what the document's scripts read as `document.characterSet` and `document.contentType`.
+    pub charset: Option<String>,
+    pub content_type: String,
     pub script_policy: Option<meow_net::ScriptPolicy>,
     /// The final response's `Referrer-Policy`: what the next navigation from this page may send.
     pub referrer_policy: ReferrerPolicy,
@@ -393,13 +411,47 @@ pub fn fetch_page(target: &str) -> Result<Fetched, String> {
         html,
         page,
         final_url,
+        charset: loaded.charset.as_deref().map(str::to_ascii_uppercase),
+        content_type: document_type(url.as_ref(), loaded.content_type.as_deref()),
         script_policy: response.loaded.script_policy(),
         referrer_policy: response.loaded.referrer_policy,
         refresh,
     })
 }
 
-/// The URL that names `target` for the view choice: the final URL after redirects, the target itself
+/// The type `document.contentType` reports: the response's `Content-Type` without its parameters,
+/// lowercased, or — without one, as for a file — the type its name stands in for, the same choice
+/// [`view::kind`] makes.
+fn document_type(url: Option<&Url>, content_type: Option<&str>) -> String {
+    if let Some(essence) = content_type {
+        let essence = essence
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if !essence.is_empty() {
+            return essence;
+        }
+    }
+    url.map_or("text/html", file_content_type).to_owned()
+}
+
+/// The MIME type a file's name stands in for: the response never named one. The extensions are the
+/// ones [`view::kind`] decides the view with — an HTML page, text, or one of the four images.
+fn file_content_type(url: &Url) -> &'static str {
+    let name = url.path().rsplit('.').next().unwrap_or("");
+    match name.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "txt" | "text" | "md" => "text/plain",
+        _ => "text/html",
+    }
+}
+
+/// The one URL that names `target` for the view choice: the final URL after redirects, the target itself
 /// when it is a URL, or the target as a file URL — a file read from disk has no `Content-Type`, so its
 /// name's extension has to decide. `None` when none of the three parse.
 fn view_url(target: &str, final_url: &str) -> Option<Url> {
@@ -495,6 +547,11 @@ pub struct Page {
     /// The response's `Referrer-Policy`: what the next navigation this page starts may send as
     /// `Referer`. A generated page, a file and a cache hit carry the browser default.
     pub referrer_policy: ReferrerPolicy,
+    /// The encoding label the response declared, uppercased, and the MIME type the shell decided:
+    /// what the document's scripts read as `document.characterSet` and `document.contentType`. A
+    /// generated page carries no label; a file's type is the one its name stands for.
+    pub charset: Option<String>,
+    pub content_type: String,
 }
 
 impl Page {
@@ -514,6 +571,8 @@ impl Page {
             refresh: None,
             referrer: None,
             referrer_policy: ReferrerPolicy::default(),
+            charset: None,
+            content_type: "text/html".to_owned(),
         }
     }
 
@@ -547,6 +606,7 @@ pub struct CertPage {
 
 /// What the shell must do for the next page (D94): show one that needed no network, or run a GET or
 /// POST on its own thread so the window keeps painting while a server stalls.
+#[allow(clippy::large_enum_variant)]
 pub enum Next {
     Page(Page),
     Load(Load),
@@ -1273,6 +1333,8 @@ fn load(
             refresh: None,
             referrer: None,
             referrer_policy: ReferrerPolicy::default(),
+            charset: None,
+            content_type: "text/html".to_owned(),
         };
     }
     if shown.scheme() == "file" {
@@ -1295,6 +1357,8 @@ fn load(
                 refresh: None,
                 referrer: None,
                 referrer_policy: ReferrerPolicy::default(),
+                charset: loaded.charset.as_deref().map(str::to_ascii_uppercase),
+                content_type: document_type(Some(&shown), loaded.content_type.as_deref()),
             },
             Err(e) => error_page(shown.as_str(), &clean_error(e.into())),
         };
@@ -1319,6 +1383,8 @@ fn load(
             refresh: page.refresh,
             referrer: None,
             referrer_policy: page.referrer_policy,
+            charset: page.charset,
+            content_type: page.content_type,
         },
         Err(e) => error_page(shown.as_str(), &e),
     }
@@ -1392,6 +1458,11 @@ fn post_http(
                 refresh,
                 referrer: None,
                 referrer_policy: loaded.referrer_policy,
+                charset: loaded.charset.as_deref().map(str::to_ascii_uppercase),
+                content_type: document_type(
+                    Url::parse(url.as_str()).ok().as_ref(),
+                    loaded.content_type.as_deref(),
+                ),
             }
         }
         Err(e) => error_page(
@@ -1447,6 +1518,8 @@ pub fn error_page(target: &str, error: &LoadError) -> Page {
         refresh: None,
         referrer: None,
         referrer_policy: ReferrerPolicy::default(),
+        charset: None,
+        content_type: "text/html".to_owned(),
     }
 }
 
