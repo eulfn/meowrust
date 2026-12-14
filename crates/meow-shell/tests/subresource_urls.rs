@@ -1,7 +1,9 @@
 //! A stylesheet whose `@font-face` names an absolute URL as a root path — the form BBC's CSS ships
 //! (`url(/https://static.files.bbci.co.uk/…/Freight_Disp_Light.woff2)`). Joined against the page it
-//! becomes `https://www.bbc.com/https://static…` and 404s; the resource must be fetched from the host
-//! the URL names, and the same holds for an absolute `<link rel=preload as=font>`.
+//! becomes `https://www.bbc.com/https://static…`, which BBC's own server answers with 404, so the
+//! resource must be retried from the host the URL names. A path proxy that answers keeps its request:
+//! `https://proxy/https://target/…` is how a site routes a resource on purpose, and only a 404 from
+//! the proxy falls back to the target.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -49,6 +51,10 @@ fn ok(content_type: &str, body: &str) -> String {
     )
 }
 
+fn not_found() -> String {
+    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+}
+
 fn drain(seen: &Receiver<String>) -> Vec<String> {
     let mut lines = Vec::new();
     while let Ok(line) = seen.try_recv() {
@@ -57,8 +63,10 @@ fn drain(seen: &Receiver<String>) -> Vec<String> {
     lines
 }
 
+/// The page server 404s the nested path, as BBC's does: the first request goes to the host the page
+/// named, and only its 404 falls back to the host the URL inside the path names.
 #[test]
-fn a_root_path_absolute_resource_url_is_fetched_from_its_own_host() {
+fn a_root_path_absolute_resource_url_falls_back_from_its_404() {
     let (cdn, cdn_seen) = serve(|_| ok("font/woff2", "not really a font"));
     // The stylesheet's own text, exactly as the site ships it: an absolute URL behind a leading `/`.
     let nested = format!("/{cdn}/f.woff2");
@@ -69,6 +77,8 @@ fn a_root_path_absolute_resource_url_is_fetched_from_its_own_host() {
     let (page, page_seen) = serve(move |path| {
         if path == "/x.css" {
             ok("text/css", &css)
+        } else if path.contains("://") {
+            not_found()
         } else {
             ok("text/html", "<!doctype html><title>t</title>")
         }
@@ -76,7 +86,6 @@ fn a_root_path_absolute_resource_url_is_fetched_from_its_own_host() {
     let html = format!(
         "<!doctype html><title>t</title>\
          <link rel=stylesheet href=\"{page}/x.css\">\
-         <link rel=preload as=font href=\"{cdn}/f.woff2\">\
          <p>x</p>"
     );
 
@@ -98,8 +107,70 @@ fn a_root_path_absolute_resource_url_is_fetched_from_its_own_host() {
         Some("GET /f.woff2 HTTP/1.1"),
         "the font was not fetched from the host its URL names; the page saw {page_lines:?}"
     );
+    let probes: Vec<&String> = page_lines
+        .iter()
+        .filter(|line| line.starts_with("GET /http"))
+        .collect();
+    assert_eq!(
+        probes.len(),
+        1,
+        "the page host did not see exactly one probe of the nested path: {page_lines:?}"
+    );
+}
+
+/// A path proxy that answers keeps the request: `https://proxy/https://target/…` is how a page routes
+/// a resource on purpose (to hide the user's address, or to reach a host it cannot reach), so the
+/// browser must not go to the target behind the proxy's back.
+#[test]
+fn a_path_proxy_that_answers_is_not_bypassed() {
+    let (cdn, cdn_seen) = serve(|_| ok("font/woff2", "not really a font"));
+    let proxy_path = format!("/{cdn}/f.woff2");
+    let css = format!(
+        "@font-face {{ font-family: Proxied; src: url({proxy_path}) format(\"woff2\"); }}\n\
+         body {{ font-family: Proxied; }}"
+    );
+    let (page, page_seen) = serve(move |path| {
+        if path == "/x.css" {
+            ok("text/css", &css)
+        } else if path.contains("://") {
+            // The proxy answers for the nested path: the target is never asked.
+            ok("font/woff2", "proxied bytes")
+        } else {
+            ok("text/html", "<!doctype html><title>t</title>")
+        }
+    });
+    let html = format!(
+        "<!doctype html><title>t</title>\
+         <link rel=stylesheet href=\"{page}/x.css\">\
+         <p>x</p>"
+    );
+
+    let mut doc = build_document(&html, &format!("{page}/page.html"), None);
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(15);
+    let mut page_lines: Vec<String> = Vec::new();
+    while Instant::now() < deadline && !page_lines.iter().any(|line| line.starts_with("GET /http"))
+    {
+        doc.resolve_frame(Timestamp::from_duration(start.elapsed()));
+        thread::sleep(Duration::from_millis(20));
+        page_lines.extend(drain(&page_seen));
+    }
+    // The proxy answered; give a bypassed request time to arrive at the target before checking.
+    let quiet = Instant::now() + Duration::from_secs(2);
+    let mut cdn_lines = Vec::new();
+    while Instant::now() < quiet {
+        doc.resolve_frame(Timestamp::from_duration(start.elapsed()));
+        thread::sleep(Duration::from_millis(20));
+        cdn_lines.extend(drain(&cdn_seen));
+        page_lines.extend(drain(&page_seen));
+    }
+
     assert!(
-        !page_lines.iter().any(|line| line.contains("http://")),
-        "a request went to the page's host with the URL appended: {page_lines:?}"
+        page_lines.iter().any(|line| line.starts_with("GET /http")),
+        "the proxy was never asked: {page_lines:?} / {cdn_lines:?}"
+    );
+    assert!(
+        cdn_lines.is_empty(),
+        "the browser went to the target behind the proxy's back: {cdn_lines:?}"
     );
 }

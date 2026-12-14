@@ -129,7 +129,21 @@ impl NetProvider for MeowNetProvider {
                 let Ok(handler) = rx.recv() else { return };
                 // Held until the handler has the bytes, so the cap covers the body in memory too.
                 let _slot = Slots::acquire(&slots);
-                match fetch_one(&request, limit, allow_file, doc_url.as_deref()) {
+                // The URL the page named is what gets fetched, so a path proxy keeps its request. A
+                // stylesheet's root-path absolute URL — `url(/https://static.files.bbci.co.uk/…/x.woff2)`
+                // — reaches BBC's server as `https://www.bbc.com/https://static…` and 404s there, so a
+                // 404 from the named URL retries the URL inside its path. The fallback is a compatibility
+                // repair, not a policy: it grants nothing the page could not ask for by naming that URL
+                // outright, and every later step (cookies, mixed content, HSTS, redirects) runs on
+                // whichever URL the request it answers went to.
+                let mut result =
+                    fetch_one(&request, &request.url, limit, allow_file, doc_url.as_deref());
+                if matches!(result, Err(NetError::Status { status: 404, .. }))
+                    && let Some(inner) = repair_root_absolute(&request.url)
+                {
+                    result = fetch_one(&request, &inner, limit, allow_file, doc_url.as_deref());
+                }
+                match result {
                     Ok((final_url, bytes)) => match image_size(&bytes) {
                         Some((w, h)) => {
                             let pixels = u64::from(w) * u64::from(h);
@@ -354,19 +368,11 @@ fn request_accept<'a>(request: &'a Request, url: &'a str) -> &'a str {
 /// Returns the URL the bytes came from (the final one after redirects) and the bytes.
 fn fetch_one(
     request: &Request,
+    url: &Url,
     limit: usize,
     allow_file: bool,
     doc_url: Option<&str>,
 ) -> Result<(String, Vec<u8>), NetError> {
-    // A stylesheet may name an absolute URL as a root path — `url(/https://static.files.bbci.co.uk/
-    // …/Freight_Disp_Light.woff2)`, which BBC's CSS ships. Joined against the page, as `url::Url::join`
-    // and every browser do, that becomes `https://www.bbc.com/https://static…`, so the font is asked of
-    // the wrong host and 404s. Repair the shape here, where sub-resources enter this crate, so the
-    // request goes to the host the site meant. It is a compatibility repair, not a policy: it grants
-    // nothing a page could not ask for by naming that URL outright, and every later step (cookies,
-    // mixed content, HSTS, redirects) sees the repaired URL.
-    let repaired = repair_root_absolute(&request.url);
-    let url = repaired.as_ref().unwrap_or(&request.url);
     // shortcut: only GET with no body or abort signal (the one header read is `Accept`, which Blitz
     // sets for the kinds it knows); forms and fetch() arrive in M5.
     if request.method != Method::GET {
