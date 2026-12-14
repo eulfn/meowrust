@@ -2933,3 +2933,23 @@ Verify: `crates/meow-js/tests/node_list.rs` was RED first ("not a function" on
 `item(-1)`, `childNodes.item(0)` is `firstChild`, `children.item(0)`, `getElementsByTagName('p').item(0)`,
 `document.scripts.item(0)`, `getElementsByClassName('k').item(0)` and null from an empty class match.
 `dom_members`, `document_collections` and `dom` stay green. Date: 2026-12-14.
+
+## D249: `rangeCount` and `isCollapsed` are read from the selection's ranges, not its text
+
+Why: both properties called `selectedText`, which builds the whole selected string just to test it for
+null. After Ctrl+A on a big page that is O(page text) per property read, and a page's timer can run it
+again and again, so a hostile page could make every tick pay it. It also answered `0`/`true` for a
+selection made only of inline boxes (a control, an image), where a browser has one range that is not
+collapsed.
+
+What: a new `hasSelection` native answers `!get_text_selection_ranges().is_empty()` — a field read —
+and both properties use it; `toString` still builds the text, which is what Ctrl+C copies. The
+quadratic inline-box scan inside blitz-dom's selected-text read is upstream and stays, now named in
+KNOWN_ISSUES: a selection covering many inline boxes still pays it on `toString`/Ctrl+C, but the two
+properties no longer reach it. A gate check (`SEAM ok`) fails when a crate's `src/` calls
+`with_page_budget`, the test seam that raises the page budget a call into JS is clamped to.
+
+Test first: `crates/meow-shell/tests/selection.rs::a_selection_of_an_inline_box_alone_is_a_range` was
+RED first (`selected:0|true`) and GREEN after: a paragraph whose text is one `<input>` box is selected,
+and the page's timer reads `rangeCount`/`isCollapsed` as 1/false. The drag, Ctrl+A and clear tests stay
+green. The gate check was proven red with a planted `src/` caller and green without. Date: 2026-12-14.

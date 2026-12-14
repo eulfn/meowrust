@@ -2763,6 +2763,12 @@ fn install<'js>(
     native!("selectedText", |_c, d| Ok::<_, Error>(
         d.get_selected_text()
     ));
+    // `window.getSelection()`'s `rangeCount`/`isCollapsed`: whether the document holds a text selection
+    // at all. The ranges are a field read; `selectedText` above builds the whole selected string, so a
+    // page reading these two in a timer must not be made to pay O(page text) per read.
+    native!("hasSelection", |_c, d| Ok::<_, Error>(
+        !d.get_text_selection_ranges().is_empty()
+    ));
     native!("clearSelection", |_c, d| {
         d.clear_text_selection();
         d.shell_provider.request_redraw();

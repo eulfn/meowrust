@@ -152,11 +152,16 @@
   `selectedIndex` with an option's `selected`/`value` (`form_state.rs`; a change by script fires no event and a
   radio is exclusive within its form); globally there is `getComputedStyle` (D128: the inline style, then the
   initial `display`/`visibility`, `""` for the rest, because no style pass has run while scripts do),
-  `getSelection` (D49: `toString` reads the text Ctrl+C copies, `rangeCount`, `isCollapsed`, and
+  `getSelection` (D49: `toString` reads the text Ctrl+C copies, `rangeCount`/`isCollapsed` count the
+  selection's ranges without building it — a selection made only of inline boxes is still a range — and
   `removeAllRanges` clears it; no `anchorNode`/`focusNode`/`getRangeAt`) and
   `customElements` (D100; the class constructor never runs, only `connectedCallback`), and the `HTMLElement`/
   `HTMLLinkElement`/`HTMLScriptElement` interfaces exist for `instanceof`. Absent: `createDocumentFragment`,
-  `document.write`, `getRootNode`, `outerHTML` and shadow DOM.
+  `document.write`, `getRootNode`, `outerHTML` and shadow DOM. blitz-dom's selected-text read stays
+  quadratic in one hostile shape: it scans every inline box of a root for each object-replacement
+  character the selection covers, inside one native call the script deadline cannot interrupt, so one
+  `toString()` or Ctrl+C over a big page with many inline boxes pays it; `rangeCount`/`isCollapsed` no
+  longer reach that path.
   Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`,
   `beforeunload`, `unload`, `message`; `CustomEvent` carries `detail`, and `window.postMessage(data, targetOrigin)` delivers a `MessageEvent`
   (`data`, the page's own `origin`, the window as `source`) on a zero-delay timer, dropping a foreign `targetOrigin`
