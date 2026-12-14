@@ -337,3 +337,96 @@ fn an_unreadable_byte_does_not_stop_the_history_trim() {
         "the newest record was trimmed away"
     );
 }
+
+/// The rewrite drops every line the reader skips, so the file that held one is copied aside first:
+/// the damaged bytes are still there for the user to recover from, under a name the rewrite never
+/// touches.
+#[test]
+fn a_damaged_line_is_backed_up_before_the_rewrite() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let home = Home::new();
+    let file = home.file("bookmarks.tsv");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let original = "https://a.test/\tA\t1700000000\t0\n\
+                    half\ta cell\n\
+                    https://b.test/\tB\t1700000001\t1\n";
+    fs::write(&file, original).unwrap();
+
+    home.store().bookmark("https://c.test/", "C");
+
+    let urls: Vec<String> = rows(&file).into_iter().map(|row| row[0].clone()).collect();
+    assert_eq!(
+        urls,
+        ["https://a.test/", "https://b.test/", "https://c.test/"],
+        "the two valid records and the new one survive the write"
+    );
+    let backup = home.file("bookmarks.tsv.bak");
+    assert_eq!(
+        fs::read(&backup).expect("the backup"),
+        original.as_bytes(),
+        "the backup is not the file's own bytes"
+    );
+    let mode = fs::metadata(&backup).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "the backup is not private");
+}
+
+/// Nothing was lost, so nothing is kept: a clean file writes no backup at all.
+#[test]
+fn a_clean_bookmarks_file_writes_no_backup() {
+    let home = Home::new();
+    let store = home.store();
+    store.bookmark("https://a.test/", "A");
+    store.bookmark("https://b.test/", "B");
+
+    assert!(
+        !home.file("bookmarks.tsv.bak").exists(),
+        "a clean file wrote a backup"
+    );
+}
+
+/// The first damaged write keeps what it lost; a later one must not replace that copy with its own
+/// (by then the damage of the first write is no longer anywhere else on disk).
+#[test]
+fn a_second_damaged_write_keeps_the_first_backup() {
+    let home = Home::new();
+    let file = home.file("bookmarks.tsv");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let first = "https://a.test/\tA\t1700000000\t0\nbroken\n";
+    fs::write(&file, first).unwrap();
+    home.store().bookmark("https://b.test/", "B");
+    let backup = home.file("bookmarks.tsv.bak");
+    assert_eq!(fs::read(&backup).unwrap(), first.as_bytes());
+
+    let second = "https://c.test/\tC\t1700000002\t0\nalso broken\n";
+    fs::write(&file, second).unwrap();
+    home.store().bookmark("https://d.test/", "D");
+    assert_eq!(
+        fs::read(&backup).unwrap(),
+        first.as_bytes(),
+        "the first backup was replaced"
+    );
+}
+
+/// A byte that is not UTF-8 decodes lossily, so the rewrite would write the replacement character in
+/// place of it; the backup is the raw bytes, not the lossy string.
+#[test]
+fn a_byte_that_does_not_decode_is_backed_up_verbatim() {
+    let home = Home::new();
+    let file = home.file("bookmarks.tsv");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let mut original = Vec::new();
+    original.extend_from_slice(b"https://a.test/\tA\t1700000000\t0\n");
+    original.extend_from_slice(b"\xff\xfe\n");
+    fs::write(&file, &original).unwrap();
+
+    home.store().bookmark("https://b.test/", "B");
+
+    assert_eq!(
+        fs::read(home.file("bookmarks.tsv.bak")).unwrap(),
+        original,
+        "the backup is not the file's own bytes"
+    );
+    let saved = fs::read_to_string(&file).expect("the rewritten file is valid UTF-8");
+    assert!(saved.contains("https://a.test/"), "{saved}");
+}
