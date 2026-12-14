@@ -3497,3 +3497,30 @@ Verify: `crates/meow-shell/tests/form_controls.rs::default_mode_inputs_reset_to_
 was RED first (`x,x|alice,alice|zed,zed`) and GREEN after (`y,y|alice,alice|written,written`), with
 `a_form_reset_restores_every_control_from_its_markup_default`, the prevented reset and the other reset
 cases (26 tests in the file) staying green. Date: 2026-12-15.
+## D270: `window.focus`/`blur` are no-ops and `attachShadow` gives a component a root to fill
+
+Why: two real-site handlers died on a missing member and took the rest of their scripts with them. On
+man7.org and w3.org, statcounter's `load` handler calls `window.focus()` before it registers its
+`blur` listener, so the whole handler threw `not a function`; on docs.rs, `RustdocTopBarElement`'s
+`connectedCallback` calls `this.attachShadow({mode: 'open'})` and fills the root, so the top bar's
+component threw at the same point (`MEOW_JS_TRACE_MISSING=1` on the theme: `missing
+Document.webkitVisibilityState` then the throw, and `missing RustdocTopBarElement.attachShadow`).
+
+How: `window.focus` and `window.blur` are functions that do nothing — this shell has one window, and
+the call is the only thing a handler needs from them. `Element.attachShadow(init)` refuses a missing
+init, a mode other than `open`/`closed` (TypeError) and a second root on one element
+(DOMException `NotSupportedError`), then makes a `DocumentFragment` over a detached div (the same
+container `createDocumentFragment` uses, so the node budget counts it), records `mode`/`host` and
+returns it; `element.shadowRoot` answers it in `open` mode and null in `closed`, as a browser does.
+`DocumentFragment` also gained an `innerHTML` accessor through the element's detached setter, so the
+root can be filled; the parser keeps a `<script>` in it inert and the 16 KiB/depth caps apply.
+Ceiling: nothing in a shadow root is styled or laid out — the DOM is real and script-readable, the
+render is not — and the element kinds a browser refuses as hosts (`<a>`, `<img>`, …) are accepted
+here; `attachShadow` on one element in a loop throws after the first, so it cannot grow the tree.
+
+Test first: `crates/meow-js/tests/custom_elements.rs::a_component_that_attaches_a_shadow_root_can_fill_it`
+was RED first (`connectedCallback: TypeError: not a function`) and GREEN after (`shadow text,true`),
+`attach_shadow_refuses_a_bad_init_and_a_second_root` pins `TypeError,TypeError,null:closed,NotSupportedError`,
+and `crates/meow-js/tests/compat_globals.rs::window_focus_and_blur_exist_and_do_nothing` was RED first
+(`load handler: TypeError: not a function`) and GREEN after (`focused,function,undefined`). The
+`document_fragment`, `dom` and `custom_elements` suites stay green. Date: 2026-12-15.

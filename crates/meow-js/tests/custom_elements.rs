@@ -87,3 +87,54 @@ fn invalid_names_still_throw_a_syntax_error() {
         "SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError"
     );
 }
+
+/// docs.rs's rustdoc top bar attaches a shadow root from its `connectedCallback` and fills it; this
+/// build renders no shadow DOM, but the call and the root's ordinary DOM reads must still work, or the
+/// whole script after it dies.
+#[test]
+fn a_component_that_attaches_a_shadow_root_can_fill_it() {
+    let (doc, errs) = run(r#"<x-bar id=b></x-bar><i id=out></i>
+        <script>
+          var log = [];
+          class XB extends HTMLElement {
+            connectedCallback() {
+              var root = this.attachShadow({ mode: 'open' });
+              root.innerHTML = '<p id=in>shadow text</p>';
+              log.push(root.querySelector('#in').textContent);
+              log.push(String(this.shadowRoot === root));
+            }
+          }
+          customElements.define('x-bar', XB);
+          document.getElementById('out').textContent = log.join(',');
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "shadow text,true",
+        "a component that attached a shadow root could not fill it"
+    );
+}
+
+/// `attachShadow` refuses what a browser refuses: a missing init, a mode that is neither `open` nor
+/// `closed`, and a second root on the same element; a `closed` root is not exposed through the host.
+#[test]
+fn attach_shadow_refuses_a_bad_init_and_a_second_root() {
+    let (doc, errs) = run(r#"<div id=d></div><i id=out></i>
+        <script>
+          var log = [];
+          var d = document.getElementById('d');
+          function t(f) { try { f(); log.push('no error'); } catch (e) { log.push(e.name); } }
+          t(function () { d.attachShadow(); });
+          t(function () { d.attachShadow({ mode: 'nope' }); });
+          var closed = d.attachShadow({ mode: 'closed' });
+          log.push(String(d.shadowRoot) + ':' + closed.mode);
+          t(function () { d.attachShadow({ mode: 'open' }); });
+          document.getElementById('out').textContent = log.join(',');
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "TypeError,TypeError,null:closed,NotSupportedError",
+        "attachShadow accepted a shape a browser refuses"
+    );
+}
