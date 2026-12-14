@@ -2613,3 +2613,20 @@ was RED first (the URL members and `compatMode` all read empty) and GREEN after:
 `history.pushState(null, '', '/other')` `location.href` is `http://example.com/other` while
 `document.URL` is still the loaded address. The `history_api`, `url_spec` and `url_attributes` suites
 stay green. Date: 2026-12-14.
+
+## D233: the document answers `getElementsByName` and the `links`/`anchors`/`images` collections
+
+Why: an ordinary page reads `document.getElementsByName('csrf')` and `document.links.length` before
+its own code does anything; both were undefined, so the script stopped on a `TypeError` and the page
+stayed blank where a browser would have drawn it.
+
+What: `getElementsByName(name)` selects `[name]` through `querySelectorAll` and filters on the exact
+`name` attribute, so a name containing a quote cannot break a selector and the answer is in document
+order. `links` is `a[href],area[href]`, `anchors` is `a[name]` and `images` is `img`; each is an array
+in document order built by a fresh query on every read, as `scripts` already was, so the tree is the
+only state and a node the page removes leaves the next answer.
+
+Test first: `crates/meow-js/tests/document_collections.rs::
+named_lookups_and_link_collections_follow_the_tree` was RED first (`not a function`) and GREEN after;
+it pins the order (the `area` last in `links`), the counts (two named inputs, three links, one anchor,
+two images) and that a removed link is gone from the next read. Date: 2026-12-14.

@@ -130,8 +130,9 @@
   modules; classic scripts honour `async` and `defer` (D185), and every parsed script still runs before the
   first paint. The DOM matches `prelude.js` today: the document has
   `getElementById`, `querySelector`/`querySelectorAll`, `getElementsByTagName`/`getElementsByClassName`,
-  `createElement`, `createTextNode`, `body`/`head`/`documentElement`, `title`, `scripts`/`currentScript`,
-  `readyState`, `hidden`, `fonts`, `hasFocus`, `createEvent` and `location` (`cookie` is the stub its own entry
+  `getElementsByName`, `createElement`, `createTextNode`, `body`/`head`/`documentElement`, `title`,
+  `scripts`/`currentScript`, `links`/`anchors`/`images`, `readyState`, `hidden`, `fonts`, `hasFocus`,
+  `createEvent` and `location` (`cookie` is the stub its own entry
   describes); a node has `parentNode`/`parentElement`, `childNodes`/`children`, `firstChild`/`lastChild`,
   `firstElementChild`/`lastElementChild`, `nextSibling`/`previousSibling`/`nextElementSibling`/
   `previousElementSibling`, `nodeType`/`nodeName`/`tagName`, `textContent`/`innerText`/`innerHTML`, `cloneNode`
