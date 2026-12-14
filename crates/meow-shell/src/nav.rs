@@ -146,10 +146,11 @@ fn load_http(
     // The full URL goes to meow-net: ureq reads its userinfo and sends `Authorization: Basic`, which
     // is the only way to reach a Basic-auth site in this browser (fbe57fd review blocker 1). The
     // response is fetched under the download cap, because whether it is a page (read with the page
-    // cap) or a file (streamed) is the decision below.
-    let pending =
-        meow_net::document_from_with_limit(initiator, url.as_str(), meow_net::MAX_DOWNLOAD_BYTES)
-            .map_err(|e| clean_error(e.into()))?;
+    // cap) or a file (streamed) is the decision below; the request runs under the download budget
+    // (no 30 s global, a 30 min body budget, D213), so a page read from this response is bounded by
+    // its cap and that budget rather than the agent's global.
+    let pending = meow_net::document_download_from(initiator, url.as_str())
+        .map_err(|e| clean_error(e.into()))?;
     let policy = pending.script_policy();
     let status = pending.status;
     let final_url = clean_final_url(&pending.final_url);

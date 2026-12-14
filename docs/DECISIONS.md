@@ -2124,6 +2124,29 @@ tests in `crates/meow-net/tests/cookies.rs` stay green. Rebased on 5d5d2be, wher
 fix, so this is D210; the `lib.rs` conflict kept staging's two-part cost test and passed `None` for the
 freshest agent's walk. Date: 2026-12-14.
 
+## D213: the request that may stream a download runs without the agent's 30 s global
+
+Why: every request ran on the shared agent, whose `timeout_global(30 s)` covers the body, and the
+top-level fetch that may be saved already used the 256 MiB download cap: any file slower than about
+8 MiB/s was cut and its temporary file removed — the file the user asked for was lost, and a cap that
+cannot survive its own timeout is self-contradictory.
+
+How: `document_download_from` starts the top-level fetch on the shared agent with a request-level budget
+(ureq's `RequestBuilder::config`): no `timeout_global`, `timeout_connect` kept, and `timeout_recv_body` at
+`DOWNLOAD_BODY_TIMEOUT` (30 minutes — 256 MiB at about 146 KiB/s). A transfer that keeps making progress
+finishes; a body that stops arriving still ends at that bound. The agent is still the shared one, so the
+cookie jar — the session a download has to carry — is the same. A dedicated download agent was the first
+choice, but ureq keeps the jar on the agent and offers no way to share one: a second agent would send no
+cookie on a logged-in download and file the response's `Set-Cookie` into a jar that dies with the request.
+A page read from this same response is bounded by its 32 MiB cap and the body budget instead of the 30 s
+global; every other page path keeps the agent's global untouched. The shell's Esc stop is the separate
+stop task's business.
+
+Verify: `crates/meow-net/src/lib.rs::a_streamed_download_runs_without_the_agents_global_budget` was RED
+first (a 1.2 s dribbled body cut at a 500 ms global, and the download budget did not let it finish) and
+GREEN after: the same body completes under the download budget, and a server that promises two chunks and
+sends one is ended by a 600 ms body budget. Date: 2026-12-14.
+
 ## D212: a hop's response cookies are filed by header, never copied back from the hop's jar
 
 Why: `file_hop_cookies` copied the hop's jar back into the jar that outlives it and skipped the copies

@@ -92,6 +92,12 @@ pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 /// apply — this cap only stops a server filling the disk a page chose to save into.
 pub const MAX_DOWNLOAD_BYTES: usize = 256 * 1024 * 1024;
 
+/// How long one streamed download may spend receiving its body. The download request clears the agent's
+/// `timeout_global` — 30 s cut every file slower than about 8 MiB/s — and this total body budget takes
+/// its place: [`MAX_DOWNLOAD_BYTES`] in 30 minutes is about 146 KiB/s, slow but real, so a transfer that
+/// keeps making progress finishes. A body that stops arriving still ends, at this bound.
+const DOWNLOAD_BODY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
 // R23 fixes the cap in a 16-64 MiB window; assert it at compile time so an out-of-range edit fails
 // the build rather than only a test.
 const _: () = assert!(MAX_BODY_BYTES >= 16 << 20 && MAX_BODY_BYTES <= 64 << 20);
@@ -1147,25 +1153,47 @@ pub fn document_from_with_limit(
     target: &str,
     limit: usize,
 ) -> Result<FetchedDocument, NetError> {
-    document_start(initiator, target, limit, Some(true), true)
+    document_start(agent(), initiator, target, limit, Some(true), true, None)
+}
+
+/// [`document_from`] for a top-level response that is streamed to a file if it turns out to be one: the
+/// body cap is [`MAX_DOWNLOAD_BYTES`], and the request runs without the agent's `timeout_global` under
+/// [`DOWNLOAD_BODY_TIMEOUT`] for its body, so a file slower than about 8 MiB/s still saves. The agent is
+/// the shared one: its jar is the session the download has to carry.
+pub fn document_download_from(
+    initiator: Option<&str>,
+    target: &str,
+) -> Result<FetchedDocument, NetError> {
+    document_start(
+        agent(),
+        initiator,
+        target,
+        MAX_DOWNLOAD_BYTES,
+        Some(true),
+        true,
+        Some(DOWNLOAD_BODY_TIMEOUT),
+    )
 }
 
 /// [`document_from_with_limit`], where `retry` says whether a revalidated entry that has since gone
 /// may be asked for again (P2-13, the same rule [`send_once`] follows).
 fn document_start(
+    agent: &ureq::Agent,
     initiator: Option<&str>,
     target: &str,
     limit: usize,
     cache: Option<bool>,
     retry: bool,
+    save: Option<Duration>,
 ) -> Result<FetchedDocument, NetError> {
     let started = match send_start(
-        agent(),
+        agent,
         target,
         Shape::get(),
         cache,
         Accept::Document.value(),
         Route::top_from(initiator),
+        save,
     )? {
         Start::Cached(hit) => return fetched_from_hit(hit, target, limit),
         Start::Live(started) => started,
@@ -1178,7 +1206,7 @@ fn document_start(
             return fetched_from_hit(hit, target, limit);
         }
         if retry {
-            return document_start(initiator, target, limit, cache, false);
+            return document_start(agent, initiator, target, limit, cache, false, save);
         }
     }
     let meta = started
@@ -2631,6 +2659,7 @@ fn send_start(
     cache: Option<bool>,
     accept: &str,
     route: Route<'_>,
+    save: Option<Duration>,
 ) -> Result<Start, NetError> {
     // F011 (1): everything below runs inside the network — DNS, the TLS handshake, the body — and a
     // process that tears down here aborts in aws-lc-rs, so the exit path counts on this guard.
@@ -2803,11 +2832,12 @@ fn send_start(
         if navigation_hop {
             carry_same_site_none(&hop, &saved);
         }
-        let resp = request(&hop, &current, &shape, accept, validators.as_ref()).map_err(|err| {
-            // A hop that never got an answer must still give the withheld cookies back.
-            restore_withheld_cookies(&hop, &withheld, &[]);
-            transport_error(&current, err)
-        })?;
+        let resp =
+            request(&hop, &current, &shape, accept, validators.as_ref(), save).map_err(|err| {
+                // A hop that never got an answer must still give the withheld cookies back.
+                restore_withheld_cookies(&hop, &withheld, &[]);
+                transport_error(&current, err)
+            })?;
         restore_withheld_cookies(&hop, &withheld, &set_cookie_keys(resp.headers(), &current));
         // A navigation's hop ran on a fresh agent whose jar dies with it; what its response filed —
         // or deleted — is applied to the jar that outlives it before the rules below run there (D177).
@@ -2943,7 +2973,7 @@ fn send_once(
     route: Route<'_>,
     retry: bool,
 ) -> Result<Raw, NetError> {
-    let started = match send_start(agent, url, shape, cache, accept, route)? {
+    let started = match send_start(agent, url, shape, cache, accept, route, None)? {
         Start::Cached(hit) => return cached_response(hit, url, limit),
         Start::Live(started) => started,
     };
@@ -3034,6 +3064,7 @@ fn request(
     shape: &Shape<'_>,
     accept: &str,
     validators: Option<&(Option<String>, Option<String>)>,
+    save: Option<Duration>,
 ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
     match shape.post {
         None => {
@@ -3047,7 +3078,16 @@ fn request(
                     request = request.header("If-Modified-Since", last_modified.as_str());
                 }
             }
-            request.config().http_status_as_error(false).build().call()
+            let config = request.config().http_status_as_error(false);
+            // A request whose body may be streamed to a file runs under the download budget instead: the
+            // agent's `timeout_global` would cut a 256 MiB file at about 8 MiB/s, so it is cleared for
+            // this request and a total body budget takes its place. ureq merges the request-level config
+            // over the agent's, so the agent's jar — the session the download carries — is untouched.
+            let config = match save {
+                Some(body) => config.timeout_global(None).timeout_recv_body(Some(body)),
+                None => config,
+            };
+            config.build().call()
         }
         Some((content_type, body)) => with_common_headers(
             with_headers(agent.post(url).content_type(content_type), shape.headers),
@@ -3304,6 +3344,89 @@ mod tests {
         assert_eq!(connect, Duration::from_secs(10));
         assert_eq!(total, Duration::from_secs(30));
         assert!(total >= connect);
+    }
+
+    /// A top-level response whose body may be saved to a file streams under its own budget: the agent's
+    /// `timeout_global` (30 s in production) cut every download slower than about 8 MiB/s, so the
+    /// download request clears it and a total body budget takes its place. A body dribbled past a short
+    /// global finishes there, the same body is cut without it, and a body that stops arriving ends.
+    #[test]
+    fn a_streamed_download_runs_without_the_agents_global_budget() {
+        // Three chunks 400 ms apart: 1.2 s of body after the headers.
+        let base = dribble_server(Duration::from_millis(400), 3, 3, Duration::ZERO);
+        let url = format!("{base}/file.bin");
+        // The page request's budget, short here instead of 30 s: the dribbled body is cut at 500 ms.
+        let page = build_agent(Duration::from_secs(5), Duration::from_millis(500));
+        assert!(
+            stream_with(&page, &url, None).is_err(),
+            "the agent's global budget must cut a body that outlives it"
+        );
+        assert_eq!(
+            stream_with(&page, &url, Some(Duration::from_secs(5))).unwrap(),
+            3 * CHUNK.len() as u64,
+            "the download budget must let the same body finish"
+        );
+        // A body that stops arriving: two chunks promised, one sent, then the connection held open, so
+        // only the body budget can end the read.
+        let base = dribble_server(Duration::from_millis(100), 1, 2, Duration::from_secs(20));
+        let url = format!("{base}/stall.bin");
+        assert!(
+            stream_with(&page, &url, Some(Duration::from_millis(600))).is_err(),
+            "a body that stops arriving must end at the body budget"
+        );
+    }
+
+    /// One chunk of body the dribble server writes; its length is the `Content-Length` unit.
+    const CHUNK: &[u8] = b"0123456789abcdef";
+
+    /// A loopback server that answers every request with `announce` chunks promised in its
+    /// `Content-Length` and `send` of them written `gap` apart, holding the connection open for `hold`
+    /// after the last — a body that stops arriving, as a read sees it when `send` is short of
+    /// `announce`. Serves until the test process ends.
+    fn dribble_server(gap: Duration, send: usize, announce: usize, hold: Duration) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => raw.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let len = announce * CHUNK.len();
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+                );
+                if stream.write_all(head.as_bytes()).is_err() {
+                    continue;
+                }
+                for _ in 0..send {
+                    thread::sleep(gap);
+                    if stream.write_all(CHUNK).is_err() {
+                        break;
+                    }
+                }
+                thread::sleep(hold);
+            }
+        });
+        base
+    }
+
+    /// Read `url` the way a top-level document is started, streaming its body: under `save`'s budget
+    /// when the caller may save it (the download request), and the agent's own when it may not.
+    fn stream_with(
+        agent: &ureq::Agent,
+        url: &str,
+        save: Option<Duration>,
+    ) -> Result<u64, StreamError> {
+        let mut out = Vec::new();
+        document_start(agent, None, url, MAX_DOWNLOAD_BYTES, None, true, save)
+            .map_err(StreamError::Net)?
+            .stream(&mut out)
     }
 
     /// An agent that reaches its targets through `proxy`, so a test can name a host that only the
