@@ -925,9 +925,10 @@ fn a_window_name_is_per_tab_and_survives_a_navigation_and_a_reload() {
     );
 }
 
-/// A name belongs to the site that wrote it: the next origin in the same tab starts empty, because a
-/// page must not leave a value the following site can read; same-origin navigation keeps it, and
-/// coming back does not bring it back.
+/// A name belongs to the origin that wrote it: a document at another origin in the same tab starts
+/// empty, because a page must not leave a value the following site can read; same-origin navigation
+/// keeps it, coming back does not bring it back, and a document with an origin of its own to share
+/// (`file:`, `data:`) starts empty too.
 #[test]
 fn a_window_name_does_not_cross_an_origin() {
     let cell = new_window_name();
@@ -960,6 +961,13 @@ fn a_window_name_does_not_cross_an_origin() {
         text_of(&back, "seen"),
         "",
         "the name came back on returning to its origin"
+    );
+
+    let (file, _) = named_doc(seen, "file:///tmp/x.html", cell.clone());
+    assert_eq!(
+        text_of(&file, "seen"),
+        "",
+        "a document with no origin to share read the name"
     );
 }
 

@@ -2492,8 +2492,13 @@ How: the prelude defines `window.name` as an accessor over two plain natives (`w
 `setWindowName`) that read and write one `Rc<RefCell<String>>` cell. The cell is the tab's: `Tab` in
 `nav.rs` owns it (`window_name`), `build_page_named` hands it to the engine before the first script
 runs, and every document the shell builds in that tab — a click, a history move, a reload — gets the
-same cell, so a write survives the navigation and the next page is born with the name already set. A
-new tab (Ctrl+T, Ctrl+Shift+T, a `target=_blank` link or form, a restored tab) creates a fresh empty
+same cell, so a write survives a same-origin navigation and the next page is born with the name
+already set. The cell is kept only within the origin that wrote it: a document whose own address is
+another origin — a typed address, a link, a redirect — starts with the name cleared, because a page
+must not leave a value the following site reads (the later "window.name is cleared when the tab
+crosses an origin" decision; it compares origins, so a move to another subdomain also starts empty,
+and a document with no origin to share, `file:` or `data:`, starts empty). A new tab (Ctrl+T,
+Ctrl+Shift+T, a `target=_blank` link or form, a restored tab) creates a fresh empty
 cell and never shares it. The write is a plain native, not `native_write!`: it changes no document,
 so it charges no DOM budget. The value is capped at `MAX_WINDOW_NAME_BYTES` (2 KiB, documented beside
 the native in meow-js) and a longer value is truncated at a character boundary rather than refused.
