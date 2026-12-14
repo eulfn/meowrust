@@ -3135,3 +3135,25 @@ Verify: `crates/meow-js/tests/event_constructors.rs::an_event_cannot_claim_to_be
 first (`true,true,true`: the field written directly and through `MouseEvent`/`FocusEvent` init) and
 GREEN after (`false,false,false`); `mouse_keyboard_and_focus_events_carry_their_init_fields` stays
 green. Date: 2026-12-14.
+
+## D256: `window.Image` and an img's `width`/`height` for preloaders
+
+Why: the preloader older pages open with (`var i = new Image(); i.src = "/next.png"`) threw, taking
+the rest of that script with it. `document.images` already existed from the document-collections
+task, but an `img` had no `width`/`height` IDL members, so a sized preloader could not be made.
+
+How: `Image` is a constructor over the document's own `createElement("img")`, so the element is a
+real detached `img` (`parentNode` null, `src` resolved by the same `urlAttr` rule as any created
+image) and is in `document.images` only once the page appends it. The optional `(w, h)` arguments go
+through new img-gated `width`/`height` reflectors: the content attribute as a non-negative integer,
+0 when absent, with an own property on any other tag as the other reflectors do. `document.images`
+stays the array-backed snapshot `querySelectorAll("img")` builds on each read; its comment now says
+so, and that `naturalWidth`, `complete`, `decode()` and loading are out of scope (this build loads
+no page images). The constructor adds no capability `createElement` did not have, so the DOM-node
+and script budgets still bound a page that makes them in a loop.
+
+Test first: `crates/meow-js/tests/images.rs::
+image_constructor_and_the_images_collection_behave_like_a_browser` was RED first (`Image is not
+defined`) and GREEN after: `IMG`, detached, its resolved `src` equal to a created element's,
+width/height 10/20, two parsed images then one appended (the earlier read stays 2, the next is 3),
+and the preload absent from the collection. Date: 2026-12-14.
