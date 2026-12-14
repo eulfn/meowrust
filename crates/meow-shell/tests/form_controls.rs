@@ -11,6 +11,7 @@ use blitz_dom::{BaseDocument, Document, DocumentConfig, NodeId};
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent, UiEventData};
 use blitz_traits::shell::{ColorScheme, Viewport};
+use keyboard_types::Modifiers;
 use meow_shell::interact::{LinkNav, NavRequest};
 use meow_shell::page::PageDoc;
 
@@ -566,5 +567,135 @@ fn request_submit_rejects_a_submitter_it_cannot_use() {
     assert_eq!(
         doc.find_title_node().unwrap().text_content(),
         "TypeError|TypeError|TypeError|ok"
+    );
+}
+
+/// Press one character as Blitz's text editing expects it: the key carries its text.
+fn type_char(doc: &mut PageDoc, c: char) {
+    let key = c.to_string();
+    let code = if c == ' ' {
+        "Space".to_owned()
+    } else {
+        format!("Key{}", c.to_ascii_uppercase())
+    };
+    let text = (key.chars().count() == 1).then(|| key.as_str().into());
+    let event = |state| BlitzKeyEvent {
+        key: key.parse().unwrap(),
+        code: code.parse().unwrap(),
+        modifiers: Modifiers::empty(),
+        location: Default::default(),
+        is_auto_repeating: false,
+        is_composing: false,
+        state,
+        text: text.clone(),
+    };
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::KeyDown(event(
+        KeyState::Pressed,
+    ))));
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::KeyUp(event(
+        KeyState::Released,
+    ))));
+}
+
+fn text_of(doc: &BaseDocument, selector: &str) -> String {
+    doc.get_node(node(doc, selector))
+        .map(|n| n.text_content())
+        .unwrap_or_default()
+}
+
+/// A page whose controls are changed, then `form.reset()` runs from a second timer and records what
+/// every control reads afterwards, along with the event's shape and the default members.
+#[test]
+fn a_form_reset_restores_every_control_from_its_markup_default() {
+    let (mut doc, _links) = scripted(
+        "<!doctype html><title>Reset</title><body>\
+         <form id=f>\
+         <input id=user name=user value=alice>\
+         <input type=checkbox id=cc name=cc checked>\
+         <input type=radio id=free name=plan value=free>\
+         <input type=radio id=pro name=plan value=pro checked>\
+         <select id=size name=size><option value=s selected>Small</option>\
+           <option value=m>Medium</option><option value=l>Large</option></select>\
+         <textarea id=note name=note>hello world</textarea></form>\
+         <p id=event></p><p id=seen></p><script>\
+         setTimeout(function () { document.getElementById('size').value = 'l'; }, 0);\
+         setTimeout(function () {\
+           var f = document.getElementById('f');\
+           f.addEventListener('reset', function (e) {\
+             document.getElementById('event').textContent = e.bubbles + ',' + e.cancelable; });\
+           f.reset();\
+           document.getElementById('seen').textContent = [\
+             document.getElementById('user').value,\
+             document.getElementById('cc').checked,\
+             document.getElementById('free').checked,\
+             document.getElementById('pro').checked,\
+             document.getElementById('size').value,\
+             document.getElementById('note').value,\
+             document.getElementById('user').defaultValue,\
+             document.getElementById('cc').defaultChecked].join('|');\
+         }, 2000);</script></body>",
+    );
+    let t0 = std::time::Instant::now();
+    assert!(
+        doc.tick(t0 + std::time::Duration::from_secs(1)),
+        "the first timer did not run"
+    );
+    click(&mut doc, "#user");
+    type_char(&mut doc, 'x');
+    click(&mut doc, "#note");
+    type_char(&mut doc, 'y');
+    click(&mut doc, "#cc");
+    click(&mut doc, "#free");
+    assert!(
+        doc.tick(t0 + std::time::Duration::from_secs(3)),
+        "the reset timer did not run"
+    );
+    assert_eq!(
+        text_of(&doc, "#seen"),
+        "alice|true|false|true|s|hello world|alice|true",
+        "every control must be back at its markup default"
+    );
+    assert_eq!(text_of(&doc, "#event"), "true,true");
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "{:?}",
+        doc.take_js_errors()
+    );
+}
+
+/// A `reset` listener that calls `preventDefault` stops the reset: the typed value, the unchecked box
+/// and the chosen option all stay as they were.
+#[test]
+fn a_prevented_reset_leaves_every_control_alone() {
+    let (mut doc, _links) = scripted(
+        "<!doctype html><title>Cancel</title><body>\
+         <form id=f>\
+         <input id=user name=user value=alice>\
+         <input type=checkbox id=cc name=cc checked>\
+         <select id=size name=size><option value=s selected>Small</option>\
+           <option value=l>Large</option></select></form><p id=seen></p><script>\
+         setTimeout(function () {\
+           var f = document.getElementById('f');\
+           document.getElementById('size').value = 'l';\
+           f.addEventListener('reset', function (e) { e.preventDefault(); });\
+           f.reset();\
+           document.getElementById('seen').textContent = [\
+             document.getElementById('user').value,\
+             document.getElementById('cc').checked,\
+             document.getElementById('size').value].join('|');\
+         }, 1000);</script></body>",
+    );
+    click(&mut doc, "#user");
+    type_char(&mut doc, 'x');
+    click(&mut doc, "#cc");
+    assert!(
+        doc.tick(std::time::Instant::now() + std::time::Duration::from_secs(2)),
+        "the reset timer did not run"
+    );
+    assert_eq!(text_of(&doc, "#seen"), "alicex|false|l");
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "{:?}",
+        doc.take_js_errors()
     );
 }
