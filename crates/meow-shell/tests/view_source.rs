@@ -102,6 +102,20 @@ fn credentials_in_a_view_source_address_stay_off_the_error_page() {
 }
 
 #[test]
+fn credentials_in_a_refused_view_source_entry_stay_off_the_error_page() {
+    let mut nav = nav();
+    for input in [
+        "view-source:ftp://user:secret@127.0.0.1/",
+        "view-source:http://user:secret@127.0.0.1:99999/",
+    ] {
+        let page = nav.enter(input);
+        assert!(page.failed, "{input} loaded: {}", page.html);
+        assert!(!page.html.contains("secret"), "{}", page.html);
+        assert!(!page.url.contains("secret"), "{}", page.url);
+    }
+}
+
+#[test]
 fn nested_and_file_schemes_are_refused_before_any_request() {
     // A non-blocking listener the refused entries must never reach: `accept` answering WouldBlock at
     // the end is the proof that nothing was connected to.

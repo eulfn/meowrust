@@ -151,11 +151,17 @@ pub fn parse_entry(input: &str, cwd: &Path) -> Result<Url, EntryError> {
     // a bad entry (the error page), so a typed entry cannot turn a web page into a local file read.
     if lower.starts_with("view-source:") {
         let rest = &s["view-source:".len()..];
-        let inner = Url::parse(rest)
-            .ok()
+        let parsed = Url::parse(rest).ok();
+        let inner = parsed
+            .clone()
             .filter(|u| matches!(u.scheme(), "http" | "https") && u.host().is_some());
         let Some(inner) = inner else {
-            return Err(bad());
+            // A refused view-source address is named without the userinfo its inner URL may carry:
+            // the error page must not echo a password back. Text that does not parse is not echoed.
+            return Err(EntryError::BadUrl(match parsed {
+                Some(url) => format!("view-source:{}", without_userinfo(url)),
+                None => "view-source:".to_owned(),
+            }));
         };
         return Url::parse(&format!("view-source:{}", inner.as_str())).map_err(|_| bad());
     }

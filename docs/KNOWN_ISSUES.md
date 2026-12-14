@@ -128,7 +128,9 @@
   open
 - JavaScript (M6, D25/D26) gaps: `TextDecoder` is utf-8 only, `structuredClone` copies plain data (no
   `Blob`/`File`/`ImageData`/transfer), `FormData` holds strings only and reads a form by its markup
-  (`checked`/`selected` attributes, no files; and `fetch` still stringifies a `FormData` body);
+  (`checked`/`selected` attributes, no files; `fetch`, `sendBeacon` and XHR send a `FormData` body as
+  `application/x-www-form-urlencoded`, so a multipart-only endpoint sees no fields until File/Blob
+  support brings multipart);
   `XMLHttpRequest` is asynchronous and text-only (D125), no `IndexedDB`, no
   modules; classic scripts honour `async` and `defer` (D185), and every parsed script still runs before the
   first paint. The DOM matches `prelude.js` today: the document has

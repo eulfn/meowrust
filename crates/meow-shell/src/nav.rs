@@ -880,7 +880,16 @@ impl Navigator {
     /// run off the UI thread.
     pub fn enter_next(&mut self, input: &str) -> Next {
         match parse_entry(input, &self.cwd) {
-            Err(e) => Next::Page(error_page(input.trim(), &e.into())),
+            Err(e) => {
+                // The error's own name, not the raw typed text: a refused view-source address has its
+                // userinfo stripped before it gets here, and that cleaned name is what the page, its
+                // retry link and the tab must show.
+                let named = match &e {
+                    meow_nav::EntryError::BadUrl(s) => s.clone(),
+                    meow_nav::EntryError::Empty => input.trim().to_owned(),
+                };
+                Next::Page(error_page(&named, &e.into()))
+            }
             Ok(url) => Next::Load(self.get(url, Download::Allow, Step::Push, None)),
         }
     }
@@ -1318,6 +1327,18 @@ pub fn view_source_inner(url: &Url) -> Option<Url> {
         .filter(|u| matches!(u.scheme(), "http" | "https") && u.host().is_some())
 }
 
+/// The name a `view-source:` URL is shown by, without any userinfo its inner address carries. A part
+/// that does not parse is not echoed, so a password cannot reach the error page through it.
+pub fn view_source_name(url: &Url) -> String {
+    let Some(rest) = url.as_str().strip_prefix("view-source:") else {
+        return url.to_string();
+    };
+    match Url::parse(rest) {
+        Ok(inner) => format!("view-source:{}", without_userinfo(inner)),
+        Err(_) => "view-source:".to_owned(),
+    }
+}
+
 /// The `view-source:` page: the inner address is fetched through the navigation's own request
 /// (redirects, cookie jar, certificate trust and body cap — never a download), its bytes decoded with
 /// the response's charset and shown escaped and line-numbered. Nothing in the response is parsed or
@@ -1329,8 +1350,13 @@ fn view_source_page(
     referrer_policy: ReferrerPolicy,
 ) -> Page {
     let Some(inner) = view_source_inner(url) else {
-        let input = url.to_string();
-        return error_page(url.as_str(), &LoadError::BadUrl { input });
+        let named = view_source_name(url);
+        return error_page(
+            &named,
+            &LoadError::BadUrl {
+                input: named.clone(),
+            },
+        );
     };
     // The address a failure names: the `view-source:` wrapper around the inner URL without its
     // userinfo, as every other failure names a cleaned URL. A password must not reach the error page,

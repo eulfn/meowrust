@@ -3456,7 +3456,7 @@ Why: the BBC survey logged `meow-net: dropped https://www.bbc.com/https://static
 
 How: the URL the page named is always fetched first, so a path proxy keeps its request — `https://proxy/https://target/…` is how a site routes a resource on purpose, and every browser asks the proxy. A request whose path's first segment is itself an absolute `http(s)` URL is repaired (`/https://host/x` → `https://host/x`, with the outer query moved over when the inner URL has none) and tried only when the named URL answers **404**, which is where BBC's server lands for the doubled form. Every other answer, error included, is the named URL's: only that one status can mean "this path is not a proxy, it is the doubled URL". It is a compatibility fallback, not a policy: it grants nothing a page could not ask for by naming that URL outright, it never leaves `http(s)`, and every later step (same-site cookies, mixed content, HSTS, redirects) runs on whichever URL the request that answered went to. Navigation URLs do not pass through it, so a typed address keeps its meaning.
 
-Verify: `crates/meow-shell/tests/subresource_urls.rs::a_root_path_absolute_resource_url_falls_back_from_its_404` was RED first (the page's host saw no probe of the nested path: the font went straight to the host inside it) and GREEN after: the page host logs exactly one `GET /http://…/f.woff2`, answers 404, and the font's own host then serves `GET /f.woff2`. `a_path_proxy_that_answers_is_not_bypassed` was RED first (the proxy was never asked; the target got `GET /f.woff2`) and GREEN after: the page host that answers the nested path keeps the request and the target host sees nothing. `crates/meow-net/src/provider.rs::tests::a_root_path_naming_an_absolute_url_is_repaired` pins the repair and its refusals (a plain path, `xx:https://…`, a non-http(s) scheme, an inner URL that does not parse). The BBC shape is what the 404 fallback models; the earlier claim that the page's absolute `<link rel=preload>` is repaired too is dropped — the test could not prove it and Blitz may not fetch preloads at all. Date: 2026-12-15.
+Verify: `crates/meow-shell/tests/subresource_urls.rs::a_root_path_absolute_resource_url_falls_back_from_its_404` was RED first (the page's host saw no probe of the nested path: the font went straight to the host inside it) and GREEN after: the page host logs exactly one `GET /http://…/f.woff2`, answers 404, and the font's own host then serves `GET /f.woff2`. `a_path_proxy_that_answers_is_not_bypassed` was RED first (the proxy was never asked; the target got `GET /f.woff2`) and GREEN after: the page host that answers the nested path keeps the request and the target host sees nothing. `crates/meow-net/src/provider.rs::tests::a_root_path_naming_an_absolute_url_is_repaired` pins the repair and its refusals (a plain path, `xx:https://…`, a non-http(s) scheme, an inner URL that does not parse). The BBC shape is what the 404 fallback models; the earlier claim that the page's absolute `<link rel=preload>` is repaired too is dropped — the test could not prove it and Blitz may not fetch preloads at all. Known limit: when the nested URL answers 404 and the repaired direct URL is fetched, the target sees the browser's own address for that one request — the fallback trades the proxy's hiding for the resource, and only when the resource is missing anyway. Date: 2026-12-15.
 
 ## D268: `Node`, `Element` and `Text` are exported as globals
 
@@ -3547,7 +3547,9 @@ was RED first (the viewport read NaN) and GREEN after: the Infinity pair leaves 
 no event, a later `scrollTo(0, 200)` lands exactly on 200, ten further ticks fire none,
 `scrollTo({top: Infinity})` and `scrollTo(0, NaN)` move nothing, two `scrollBy(0, 1e308)` leave a
 finite offset, and `scrollTo(0, 400)` still gives 400. The other scroll tests stay green.
-Date: 2026-12-15.
+Browser note: CSSOM View normalizes a non-finite value to 0 (a scroll to the top); this build drops it
+instead, so `scrollTo(0, NaN)` moves nothing. The difference is a compat edge for a page passing
+NaN/Infinity, and dropping is what makes the NaN poisoning impossible. Date: 2026-12-15.
 ## D272: a `view-source:` failure names the cleaned inner URL
 
 Why: `view_source_page` passed the requested `view-source:` URL to `error_page`. `without_userinfo`
@@ -3557,12 +3559,18 @@ page's URL, its base and the shell's tab state with the password in it.
 
 How: the failure name is built once as `view-source:` plus `without_userinfo(inner)`, and both the
 request failure and the read failure use it, so the error page, its retry link, the page URL and its
-base name no credentials — the request itself still carries them, as a normal navigation's does.
+base name no credentials — the request itself still carries them, as a normal navigation's does. A
+refused `view-source:` entry is named the same way: `parse_entry` strips the userinfo of a parseable
+inner URL before it builds the `BadUrl` name (text that does not parse is not echoed), and the shell
+names the error page from that string instead of the raw typed input, so `view-source:ftp://u:pw@h/`
+does not show the password on the entry error page either.
 
 Verify: `crates/meow-shell/tests/view_source.rs::
 credentials_in_a_view_source_address_stay_off_the_error_page` was RED first (the page URL held
 `secret`) and GREEN after (a closed-port address fails with neither the body nor the URL containing
-it). The refusal test now also binds a non-blocking listener and asserts the refused `view-source:`,
+it); `credentials_in_a_refused_view_source_entry_stay_off_the_error_page` was RED first (the `ftp:`
+entry's error page showed `secret`) and GREEN after, for both a refused scheme and an unparsable port.
+The refusal test now also binds a non-blocking listener and asserts the refused `view-source:`,
 `file:` and `ftp:` entries made no connection at all. Date: 2026-12-15.
 
 ## D273: `new Response(body, init)` takes the spec shape
@@ -3615,3 +3623,17 @@ Verify: new tests, each RED first and GREEN after:
 `a_beacon_form_data_body_is_sent_urlencoded`; `xhr.rs::a_post_sends_a_form_data_body_urlencoded`;
 `encoding.rs::a_streamed_character_survives_the_chunk_boundary` (`é😀x|3,3`); and
 `messaging.rs::a_window_message_event_carries_an_empty_ports_sequence`. Date: 2026-12-15.
+
+## D275: a stream strips a UTF-8 BOM only at its start
+
+Why: `TextDecoder.decode` stripped `EF BB BF` at the start of every `stream: true` chunk, so a later
+chunk that legitimately began with those three bytes lost a real U+FEFF — page data, not a marker.
+
+How: the decoder keeps `_bomDone`: the BOM is stripped only while it is false, it becomes true once a
+chunk with bytes left no held tail behind, and a non-stream decode ends the stream and resets it. A
+BOM split across chunks is still stripped because the held tail keeps `_bomDone` false until the
+sequence completes.
+
+Verify: `crates/meow-js/tests/encoding.rs::a_stream_reports_a_bom_only_at_the_start` was RED first
+(`ab|a`) and GREEN after (`a\u{FEFF}b|a`): a streamed `a` then `EF BB BF b` keeps the U+FEFF, while a
+fresh decoder still strips a leading BOM. Date: 2026-12-15.
