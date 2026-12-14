@@ -153,3 +153,35 @@ fn the_intersection_stub_reports_one_initial_visible_record() {
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(text(&doc, "out"), "1:true:1");
 }
+
+/// A `DocumentFragment` moved into the page reports its children arriving (one record per child), not
+/// the now-empty fragment itself, and `replaceChild` also reports the old child removed.
+#[test]
+fn a_fragments_move_reports_its_children_not_the_fragment() {
+    let (doc, errs) = run(r#"
+        var host = document.getElementById('host');
+        var seen = [];
+        var obs = new MutationObserver(function (records) {
+            for (var i = 0; i < records.length; i++) {
+                var r = records[i];
+                seen.push(r.addedNodes.map(function (n) { return n.id; }).join('') + '/' +
+                          r.removedNodes.map(function (n) { return n.id; }).join(''));
+            }
+            document.getElementById('out').textContent = seen.join('|');
+        });
+        obs.observe(host, { childList: true });
+        var f = document.createDocumentFragment();
+        var a = document.createElement('i'); a.id = 'a'; f.appendChild(a);
+        var b = document.createElement('i'); b.id = 'b'; f.appendChild(b);
+        host.appendChild(f);
+        var g = document.createDocumentFragment();
+        var c = document.createElement('i'); c.id = 'c'; g.appendChild(c);
+        host.replaceChild(g, a);
+    "#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "a/|b/|c/|/a",
+        "the moved children are reported, not the fragment, and replaceChild reports the old child"
+    );
+}

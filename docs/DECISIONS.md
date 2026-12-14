@@ -3615,3 +3615,33 @@ Verify: new tests, each RED first and GREEN after:
 `a_beacon_form_data_body_is_sent_urlencoded`; `xhr.rs::a_post_sends_a_form_data_body_urlencoded`;
 `encoding.rs::a_streamed_character_survives_the_chunk_boundary` (`é😀x|3,3`); and
 `messaging.rs::a_window_message_event_carries_an_empty_ports_sequence`. Date: 2026-12-15.
+## D275: a later review pass: attribute default writes, the fragment's parent, observer records and performance entries
+
+Why: four review items were crash or data-loss in practice. After a script's first `value` write saved
+the markup default, `setAttribute('value', …)`/`removeAttribute('value')` left it stale, so
+`defaultValue` and a reset restored the old attribute value. A fragment's children read `parentNode`
+as the ordinary `<div>` wrapper that backs the fragment, so appending that "parent" put the container
+itself into the page, and `DocumentFragment` was not a global, so `x instanceof DocumentFragment`
+threw. Moving a fragment into the page reported `addedNodes: [frag]` (empty) to a MutationObserver,
+`replaceChild` reported nothing, and `performance.mark('x').startTime` threw because `mark`/`measure`
+returned `undefined`; `getEntries`, `navigation` and `toJSON` were absent.
+
+How: the `value` attribute writes update a saved `_defaultValue` (to the new text, or `""` on removal),
+when one is saved. `createDocumentFragment` creates the backing element without a wrapper and puts the
+fragment itself in the wrapper cache, so children name it as their parent and the container cannot be
+reached; `DocumentFragment` is on the global object. `adoptFragment` records one childList entry per
+moved child, the patched `appendChild`/`insertBefore` skip fragments, and the newly patched
+`replaceChild` records the old child (and a plain new child) once. `performance.mark`/`measure` return
+the spec's entry objects with the same no-storage rule; `getEntries()` is `[]`, `navigation` is
+`{type: 0, redirectCount: 0}` and `toJSON()` names the time origin.
+
+Ceiling: `mark`/`measure` still store nothing; the entries are fresh objects each call. Coalesced
+`To`+`By` requests still sum before the shell clamps, so `scrollTo(0,-500); scrollBy(0,100)` is not a
+browser's per-call clamp — the minor item was left as a documented limitation, not a crash.
+
+Verify: each test was RED first and GREEN after —
+`form_controls.rs::writing_the_value_attribute_updates_the_saved_default` (`a,a` before),
+`document_fragment.rs::a_fragments_children_name_it_as_parent_and_it_is_a_global` (`DocumentFragment
+is not defined`), `observers.rs::a_fragments_move_reports_its_children_not_the_fragment`, and
+`performance_timing.rs::performance_names_a_time_origin_and_a_navigation_timing` (`undefined` before).
+Date: 2026-12-15.

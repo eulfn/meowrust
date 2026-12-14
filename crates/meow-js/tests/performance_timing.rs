@@ -50,13 +50,19 @@ fn performance_names_a_time_origin_and_a_navigation_timing() {
           performance.clearMarks();
           performance.clearMeasures();
           out.push(performance.getEntriesByName('m1').length, 'no throw');
+          var mk = performance.mark('x');
+          var ms = performance.measure('y');
+          out.push(typeof mk.startTime, mk.startTime > 0, mk.entryType,
+                   ms.entryType, performance.getEntries().length,
+                   performance.navigation.type, performance.navigation.redirectCount,
+                   performance.toJSON().timeOrigin === performance.timeOrigin);
           document.getElementById('out').textContent = out.join('|');
         </script></body>"#,
     );
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(
         text(&doc, "out"),
-        "true|number|true|true|true|0|0|0|no throw",
-        "the timing, the origin, a rising now, empty entries and inert marks"
+        "true|number|true|true|true|0|0|0|no throw|number|true|mark|measure|0|0|0|true",
+        "the timing, the origin, a rising now, empty entries, inert marks that still return entries"
     );
 }

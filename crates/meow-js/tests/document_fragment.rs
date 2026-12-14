@@ -23,6 +23,30 @@ fn text(doc: &BaseDocument, id: &str) -> String {
 }
 
 #[test]
+fn a_fragments_children_name_it_as_parent_and_it_is_a_global() {
+    let (doc, errs) = run(
+        r#"<!doctype html><title>frag</title><body><p id=out></p><script>
+          var f = document.createDocumentFragment();
+          var x = document.createElement('b');
+          f.appendChild(x);
+          var parent = x.parentNode;
+          var host = document.createElement('div');
+          host.appendChild(parent);
+          document.getElementById('out').textContent = [
+            String(parent === f), String(x.parentNode === host),
+            String(host.childNodes[0] === x), String(host.childNodes.length),
+            String(f instanceof DocumentFragment), typeof DocumentFragment].join('|');
+        </script></body>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "true|true|true|1|true|function",
+        "a child's parentNode is the fragment, appending it moves the child (not the container), and the class is global"
+    );
+}
+
+#[test]
 fn a_document_fragment_moves_its_children_and_never_itself() {
     let (doc, errs) = run(r#"<!doctype html><title>fragment</title><body>
         <div id="host"><i id="start"></i></div><p id="out"></p>
