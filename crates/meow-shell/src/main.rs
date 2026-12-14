@@ -1343,6 +1343,22 @@ impl Shell {
                 self.new_tab(window_id, None);
                 return true;
             }
+            Action::ViewSource => {
+                // Ctrl+U: the current page's source in a new tab. A generated page (`meow://…`) has no
+                // response behind it, so the key does nothing there.
+                let Some(url) = self.tabs.tab().nav.current().map(|u| u.to_string()) else {
+                    return true;
+                };
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    return true;
+                }
+                if self.tabs.is_full() {
+                    self.set_title(window_id, &Self::tab_limit_message());
+                    return true;
+                }
+                self.new_tab(window_id, Some(format!("view-source:{url}")));
+                return true;
+            }
             Action::ReopenTab => {
                 // Keep staging's cap: a refused reopen must not consume the URL in the stack.
                 if self.tabs.is_full() {

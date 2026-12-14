@@ -146,6 +146,19 @@ pub fn parse_entry(input: &str, cwd: &Path) -> Result<Url, EntryError> {
     if lower == "about:blank" {
         return Ok(Url::parse("about:blank").expect("about:blank is a valid URL"));
     }
+    // `view-source:http(s)://…`: the response of that address shown as text. The inner address must
+    // be absolute http(s) — a nested `view-source:`, a `file:` URL or any other scheme is refused as
+    // a bad entry (the error page), so a typed entry cannot turn a web page into a local file read.
+    if lower.starts_with("view-source:") {
+        let rest = &s["view-source:".len()..];
+        let inner = Url::parse(rest)
+            .ok()
+            .filter(|u| matches!(u.scheme(), "http" | "https") && u.host().is_some());
+        let Some(inner) = inner else {
+            return Err(bad());
+        };
+        return Url::parse(&format!("view-source:{}", inner.as_str())).map_err(|_| bad());
+    }
     // A path that exists wins over a search reading ("notes", "my notes.txt"), but not over a host
     // reading: an entry with a dot and no space or separator is a host even if a file of that name is
     // here (D159), so the file needs `./` or an absolute path.
