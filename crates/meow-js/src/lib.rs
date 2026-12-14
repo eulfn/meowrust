@@ -1166,6 +1166,8 @@ struct InFlight {
 struct Fetched {
     status: u16,
     headers: Vec<(String, String)>,
+    final_url: String,
+    redirected: bool,
     body: Option<String>,
     error: Option<String>,
 }
@@ -1610,6 +1612,8 @@ impl Js {
                     .flat_map(|(name, value)| [name.clone(), value.clone()])
                     .collect();
                 init.set("headers", headers)?;
+                init.set("url", result.final_url.as_str())?;
+                init.set("redirected", result.redirected)?;
                 match (&result.error, &result.body) {
                     (Some(error), _) => init.set("error", error.as_str())?,
                     (None, Some(body)) => init.set("body", body.as_str())?,
@@ -3294,6 +3298,8 @@ fn install<'js>(
                                     Ok(response) => Fetched {
                                         status: response.status,
                                         headers: response.headers,
+                                        final_url: response.final_url,
+                                        redirected: response.redirected,
                                         body: Some(
                                             meow_net::decode(
                                                 &response.body,
@@ -3306,6 +3312,8 @@ fn install<'js>(
                                     Err(err) => Fetched {
                                         status: 0,
                                         headers: Vec::new(),
+                                        final_url: String::new(),
+                                        redirected: false,
                                         body: None,
                                         error: Some(err.to_string()),
                                     },

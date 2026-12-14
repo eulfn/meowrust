@@ -1501,6 +1501,7 @@ fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<Raw, NetE
             refresh: None,
         },
         final_url: hit.final_url,
+        redirects: 0,
     })
 }
 
@@ -3113,6 +3114,7 @@ fn send_once(
             refresh: started.refresh,
         },
         final_url: started.final_url,
+        redirects: started.redirects,
     })
 }
 
@@ -3203,6 +3205,8 @@ pub struct PageResponse {
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub charset: Option<String>,
+    pub final_url: String,
+    pub redirected: bool,
 }
 
 /// `fetch()` for the page at `doc_url`: the agent for that page's site (so the same cookies as the
@@ -3260,6 +3264,8 @@ pub fn fetch_page(doc_url: &str, request: PageRequest<'_>) -> Result<PageRespons
         headers: raw.headers,
         body: raw.body.bytes,
         charset: raw.body.charset,
+        final_url: raw.final_url,
+        redirected: raw.redirects > 0,
     })
 }
 
@@ -3315,6 +3321,7 @@ struct Raw {
     headers: Vec<(String, String)>,
     body: Loaded,
     final_url: String,
+    redirects: usize,
 }
 
 impl Raw {
