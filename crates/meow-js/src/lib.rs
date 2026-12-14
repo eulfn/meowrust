@@ -2783,6 +2783,25 @@ fn install<'js>(
                 .unwrap_or_default(),
         )
     });
+    // Every attribute as a flat `[name, value, name, value, …]` list, in document order and with the
+    // name's stored case (an SVG `viewBox` is not lowercased like `getAttr` does). One native call
+    // serves the whole `el.attributes` map, so reading it is one walk, not one lookup per attribute.
+    native!("attrPairs", |c, d, id: f64| {
+        let id = element(&c, d, id)?;
+        Ok::<_, Error>(
+            d.get_node(id)
+                .and_then(|n| n.attrs())
+                .map(|a| {
+                    let mut out = Vec::with_capacity(a.len() * 2);
+                    for x in a.iter() {
+                        out.push(x.name.local.to_string());
+                        out.push(x.value.clone());
+                    }
+                    out
+                })
+                .unwrap_or_default(),
+        )
+    });
     native_write!("setAttr", |c, d, b, id: f64, name: String, v: String| {
         capped_name(&c, &name)?;
         b.capped_text(&c, v.len())?;

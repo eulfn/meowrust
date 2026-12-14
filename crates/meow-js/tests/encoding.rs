@@ -144,3 +144,27 @@ fn structured_clone_refuses_a_structure_nested_past_its_bound() {
     );
     assert_eq!(text(&doc, "o"), "RangeError");
 }
+
+/// A multi-byte character split across two `decode` calls with `stream: true` comes back whole, and the
+/// non-fatal decoder gives the spec's replacement count for an overlong lead and a surrogate.
+#[test]
+fn a_streamed_character_survives_the_chunk_boundary() {
+    let (doc, _js) = start(
+        r#"<p id=o></p><script>
+          var enc = new TextEncoder().encode("é😀x");
+          var d = new TextDecoder();
+          var first = d.decode(enc.slice(0, 1), { stream: true });
+          var rest = d.decode(enc.slice(1), { stream: true });
+          var flush = d.decode();
+          var overlong = new TextDecoder().decode(new Uint8Array([0xe0, 0x80, 0x80]));
+          var surrogate = new TextDecoder().decode(new Uint8Array([0xed, 0xa0, 0x80]));
+          document.getElementById("o").textContent = first + rest + flush + "|" +
+            overlong.length + "," + surrogate.length;
+        </script>"#,
+    );
+    assert_eq!(
+        text(&doc, "o"),
+        "é😀x|3,3",
+        "a streamed character must survive the split, and each malformed lead is one replacement"
+    );
+}

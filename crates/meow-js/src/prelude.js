@@ -649,19 +649,31 @@
     // that adds attributes cannot grow the list it is iterating. `item` past the end and
     // `getNamedItem` of a name that is not there are null, as on a browser's map.
     get attributes() {
-      const items = n.attrNames(this._id).map((name) => {
-        const value = n.getAttr(this._id, name) ?? "";
-        return { name, value, nodeName: name, nodeValue: value };
-      });
-      return {
+      // One native walk gives every name and value in document order (an SVG `viewBox` keeps its case,
+      // which `getAttr` would lowercase). The entries are own indexed properties as well as `item`,
+      // because a page's common loop is `attributes[i]`; `item` answers only a real index, so
+      // `item('length')` and `item('__proto__')` are null rather than the array's own members.
+      const flat = n.attrPairs(this._id);
+      const items = [];
+      for (let i = 0; i + 1 < flat.length; i += 2) {
+        items.push({
+          name: flat[i],
+          value: flat[i + 1],
+          nodeName: flat[i],
+          nodeValue: flat[i + 1],
+        });
+      }
+      const map = {
         length: items.length,
-        item: (i) => items[i] ?? null,
+        item: (i) => items[Number(i)] ?? null,
         getNamedItem(name) {
           const key = String(name);
           return items.find((it) => it.name === key) ?? null;
         },
         [Symbol.iterator]: () => items[Symbol.iterator](),
       };
+      items.forEach((it, i) => { map[i] = it; });
+      return map;
     }
     get dataset() { return datasetOf(this); }
     // No canvas backend here; a browser without one answers null and the caller must cope.
@@ -1557,11 +1569,16 @@
     // woken as if a response had arrived. The native's own in-flight entry is what bounds the request,
     // and the document going away does not abort it.
     sendBeacon(url, data) {
-      const body = data == null ? null : String(data);
+      // A FormData body is the URL-encoded pairs a form submission sends; anything else is the
+      // `text/plain` body this beacon has always sent.
+      const form = data instanceof FormData;
+      const body = form
+        ? Array.from(data).map(([k, v]) => formEnc(k) + "=" + formEnc(v)).join("&")
+        : data == null ? null : String(data);
       if (body !== null && utf8Bytes(body) > 64 * 1024) return false;
       const refused = n.fetchStart(++fetchSeq, String(url), "POST", [
         "Content-Type",
-        "text/plain;charset=UTF-8",
+        form ? "application/x-www-form-urlencoded" : "text/plain;charset=UTF-8",
       ], body, true);
       return refused == null;
     },
@@ -1837,7 +1854,15 @@
     const pairs = [];
     if (o.headers && typeof o.headers.forEach === "function") o.headers.forEach((v, k) => pairs.push(String(k), String(v)));
     else if (o.headers) for (const k of Object.keys(o.headers)) pairs.push(k, String(o.headers[k]));
-    const body = o.body == null ? null : String(o.body);
+    let body = o.body == null ? null : String(o.body);
+    if (o.body instanceof FormData) {
+      // A FormData body is the URL-encoded pairs a form submission sends, not its string form; the
+      // page's own content type still wins over the one this adds.
+      body = Array.from(o.body).map(([k, v]) => formEnc(k) + "=" + formEnc(v)).join("&");
+      if (!pairs.some((k, i) => i % 2 === 0 && String(k).toLowerCase() === "content-type")) {
+        pairs.push("content-type", "application/x-www-form-urlencoded");
+      }
+    }
     return new Promise((resolve, reject) => {
       const id = ++fetchSeq;
       let refused;
@@ -1941,7 +1966,11 @@
         const k = this._h[i];
         init.headers[k] = init.headers[k] === undefined ? this._h[i + 1] : init.headers[k] + ", " + this._h[i + 1];
       }
-      if (body != null && this._m !== "GET" && this._m !== "HEAD") init.body = String(body);
+      if (body != null && this._m !== "GET" && this._m !== "HEAD") {
+        // A FormData body stays a FormData, so fetch sends it as a form submission; anything else is
+        // the text XHR sends.
+        init.body = body instanceof FormData ? body : String(body);
+      }
       this._fire("loadstart");
       g.fetch(this._u, init).then(
         (r) => r.text().then((t) => {
@@ -2509,6 +2538,7 @@
       data,
       origin,
       source: g,
+      ports: [],
       cancelable: false,
     });
     addTimer(() => g.dispatchEvent(ev), 0, false, []);
@@ -2657,12 +2687,22 @@
       }
       this._fatal = !!(options && options.fatal);
       this._bom = !!(options && options.ignoreBOM);
+      // The unfinished UTF-8 sequence held between `decode(…, { stream: true })` calls.
+      this._tail = null;
     }
     get encoding() { return "utf-8"; }
     get fatal() { return this._fatal; }
     get ignoreBOM() { return this._bom; }
-    decode(input) {
-      const b = toBytes(input);
+    decode(input, options) {
+      const more = !!(options && options.stream);
+      let b = toBytes(input);
+      if (this._tail) {
+        const joined = new Uint8Array(this._tail.length + b.length);
+        joined.set(this._tail);
+        joined.set(b, this._tail.length);
+        b = joined;
+        this._tail = null;
+      }
       let out = "";
       let i = 0;
       if (!this._bom && b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) i = 3;
@@ -2678,11 +2718,32 @@
         else if (c >= 0xe0 && c <= 0xef) { need = 2; cp = c & 0x0f; min = 0x800; }
         else if (c >= 0xf0 && c <= 0xf4) { need = 3; cp = c & 0x07; min = 0x10000; }
         else { bad(); i++; continue; }
+        // The second byte has its own range: E0 needs A0–BF, ED 80–9F, F0 90–BF and F4 80–8F. A byte
+        // outside it is one malformed byte (one replacement), and the bytes after it are read again as
+        // their own, which is the spec's maximal-subpart rule.
+        const second = b[i + 1];
+        if (second === undefined) {
+          if (more) { this._tail = b.slice(i); break; }
+          bad();
+          i++;
+          continue;
+        }
+        const secondOk =
+          (c !== 0xe0 || (second >= 0xa0 && second <= 0xbf)) &&
+          (c !== 0xed || (second >= 0x80 && second <= 0x9f)) &&
+          (c !== 0xf0 || (second >= 0x90 && second <= 0xbf)) &&
+          (c !== 0xf4 || (second >= 0x80 && second <= 0x8f));
+        if (!secondOk) { bad(); i++; continue; }
         let j = 1;
         for (; j <= need; j++) {
           const d = b[i + j];
           if (d === undefined || (d & 0xc0) !== 0x80) break;
           cp = (cp << 6) | (d & 0x3f);
+        }
+        // A sequence cut off by the end of this chunk is held, not replaced, while the stream goes on.
+        if (j <= need && b[i + j] === undefined && more) {
+          this._tail = b.slice(i);
+          break;
         }
         if (j <= need || cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
           bad();

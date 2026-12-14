@@ -145,6 +145,41 @@ fn a_beacon_posts_through_the_fetch_thread_and_stays_out_of_the_pages_fetches() 
     }
 }
 
+/// A beacon with a `FormData` body sends the URL-encoded pairs the way a form submission would, not
+/// the string `[object Object]`.
+#[test]
+fn a_beacon_form_data_body_is_sent_urlencoded() {
+    let (base, seen) = serve(|_| ok_json("{}"));
+    let (mut doc, js) = page(
+        r#"<p id=o></p><script>
+          var fd = new FormData();
+          fd.append("a", "1");
+          fd.append("b", "x y");
+          document.getElementById("o").textContent = String(navigator.sendBeacon("/beacon", fd));
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+    assert_eq!(text(&doc, "o"), "true");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while js.has_pending_fetches() {
+        js.enter(&mut doc, |_| js.poll_fetches());
+        assert!(Instant::now() < deadline, "the beacon never settled");
+        thread::sleep(Duration::from_millis(2));
+    }
+    let request = seen
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the beacon POST");
+    let lower = request.to_ascii_lowercase();
+    assert!(request.starts_with("POST /beacon "), "{request}");
+    assert!(!request.contains("[object Object]"), "{request}");
+    assert!(
+        lower.contains("\r\ncontent-type: application/x-www-form-urlencoded"),
+        "{request}"
+    );
+    assert!(request.ends_with("\r\n\r\na=1&b=x+y"), "{request}");
+}
+
 #[test]
 fn fetches_past_the_in_flight_cap_are_rejected() {
     // F4: each in-flight fetch is a thread holding up to 32 MiB; a loop must not start hundreds.
@@ -260,6 +295,36 @@ fn json_parses_the_body() {
     settle(&mut doc, &js);
 
     assert_eq!(text(&doc, "o"), "n=7");
+}
+
+/// A `FormData` body is sent as the URL-encoded pairs a form submission sends, not as the string
+/// `[object FormData]`; the page's own content type wins when it set one.
+#[test]
+fn a_form_data_body_is_sent_urlencoded_not_stringified() {
+    let (base, seen) = serve(|_| ok_json("{}"));
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          var fd = new FormData();
+          fd.append("a", "1");
+          fd.append("b", "x y");
+          fetch("/submit", { method: "post", body: fd }).then(function (r) {
+            document.getElementById("o").textContent = "status " + r.status;
+          }).catch(function (e) { document.getElementById("o").textContent = "ERR " + e; });
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+
+    settle(&mut doc, &js);
+
+    assert_eq!(text(&doc, "o"), "status 200");
+    let request = seen.recv().unwrap();
+    let lower = request.to_ascii_lowercase();
+    assert!(!request.contains("[object FormData]"), "{request}");
+    assert!(
+        lower.contains("\r\ncontent-type: application/x-www-form-urlencoded"),
+        "{request}"
+    );
+    assert!(request.ends_with("\r\n\r\na=1&b=x+y"), "{request}");
 }
 
 #[test]

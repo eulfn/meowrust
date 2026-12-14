@@ -3331,12 +3331,15 @@ Why: framework code iterating `el.attributes` or calling `el.attributes.getNamed
 element had `getAttributeNames` and `getAttribute` but no `attributes`, so a script that walks a
 control's attributes (a form library copying them onto a clone) broke on `undefined.length`.
 
-How: the element's `attributes` is a getter that builds the map on each read from `n.attrNames` and
-`n.getAttr`: `length`, `item(i)` (`null` past the end), `getNamedItem(name)` (`null` when absent) and
-an iterator over `{name, value, nodeName, nodeValue}`. It is a snapshot, not a live map — a
+How: the element's `attributes` is a getter that builds the map on each read from `n.attrPairs`, one
+native walk that returns `[name, value, …]` with each name's stored case (so an SVG `viewBox` keeps its
+name and value): `length`, `item(i)` (`null` for a non-index or out-of-range argument), the entries as
+own indexed properties for the common `attributes[i]` loop, `getNamedItem(name)` (`null` when absent)
+and an iterator over `{name, value, nodeName, nodeValue}`. It is a snapshot, not a live map — a
 `setAttribute` after the read is not in a map the page already holds, so a loop that adds attributes
-cannot grow the list it iterates, and a read costs one array of the element's own attributes, which the
-attribute setters already cap.
+cannot grow the list it iterates. A read is linear in the element's attributes; the setters cap the
+names and values a script sets, but the parser's attributes are not bounded by those setters, so the
+walk costs the document's own attribute count rather than a fixed ceiling.
 
 Verify: `crates/meow-js/tests/element_attributes.rs::an_elements_attributes_are_a_snapshot_named_node_map`
 was RED first (`cannot read property 'length' of undefined`) and GREEN after: `id`, `class` and
@@ -3580,3 +3583,35 @@ a_response_built_by_script_has_the_spec_shape_and_keeps_its_body` was RED first 
 true`, i.e. status/ok, real `Headers`, the body read, the clone's headers independent, and
 `new Response()` at 200 with an empty body; the existing fetch/clone tests stay green. Date:
 2026-12-15.
+
+## D274: a later review pass: attribute indexing, FormData bodies, streamed UTF-8, window message ports
+
+Why: four review items were crash, data-loss or security in practice. The attributes map had no
+indexed access (the common `attributes[i]` loop threw), answered `item('length')` with the array's
+`length` and `item('__proto__')` with `Array.prototype`, and read an SVG `viewBox` as `""`;
+`fetch`/`sendBeacon`/XHR turned a `FormData` body into its string form, so a script-posted form reached
+the server as junk; `TextDecoder.decode(…, {stream: true})` ignored the stream flag and replaced a
+multi-byte character split at the chunk boundary, and reported one U+FFFD for an overlong or surrogate
+form where the spec gives three; and `window.postMessage`'s event had no `ports`, so `e.ports.length`
+threw there.
+
+How: `el.attributes` is built from one `n.attrPairs` walk (stored case, one call), exposes the entries
+as own indexed properties, and `item` answers only a finite non-negative integer index. `fetch` encodes
+a `FormData` body with `formEnc` into `application/x-www-form-urlencoded` pairs unless the page set its
+own content type; XHR passes the `FormData` through (it used to stringify it first) and `sendBeacon`
+encodes it the same way. `TextDecoder` holds an unfinished sequence on itself between `stream` calls
+and checks the second byte's range (E0 A0–BF, ED 80–9F, F0 90–BF, F4 80–8F) so each malformed lead is
+one replacement. `window.postMessage`'s init carries `ports: []`, like the port dispatch.
+
+Ceiling: the decoder holds at most one incomplete UTF-8 sequence (≤ 3 bytes) on the instance; the
+attribute walk and the FormData pair list are linear in what the page or the parser already bounds
+(DOM attributes; script budget), and the encoded body goes through the same `fetchStart` size checks a
+string body does.
+
+Verify: new tests, each RED first and GREEN after:
+`element_attributes.rs::attributes_index_like_a_browser_and_keep_attribute_case` (indexed loop,
+`item('length')`/`item('__proto__')` null, `getNamedItem('viewBox').value` is `0 0 1 1`);
+`fetch.rs` `a_form_data_body_is_sent_urlencoded_not_stringified` and
+`a_beacon_form_data_body_is_sent_urlencoded`; `xhr.rs::a_post_sends_a_form_data_body_urlencoded`;
+`encoding.rs::a_streamed_character_survives_the_chunk_boundary` (`é😀x|3,3`); and
+`messaging.rs::a_window_message_event_carries_an_empty_ports_sequence`. Date: 2026-12-15.

@@ -19,6 +19,33 @@ fn text(doc: &BaseDocument, id: &str) -> String {
     doc.get_node(n).unwrap().text_content()
 }
 
+/// `el.attributes` also answers the two ways a page reads it that the first test did not: the common
+/// `attributes[i]` indexed loop, and a string key handed to `item` (which must answer null, not the
+/// array's own `length` or prototype). An SVG attribute keeps its camelCase name and value.
+#[test]
+fn attributes_index_like_a_browser_and_keep_attribute_case() {
+    let (doc, errs) = run(r#"<!doctype html><title>attrs</title><body>
+        <div id=box class=c data-x=1></div>
+        <svg id=icon viewBox="0 0 1 1"></svg>
+        <p id=out></p><script>
+          var a = document.getElementById('box').attributes;
+          var out = [String(a[0].name === a.item(0).name)];
+          out.push(a.item('length'), String(a.item('__proto__') === null));
+          var names = [];
+          for (var i = 0; i < a.length; i++) names.push(a[i].name);
+          out.push(names.sort().join(','));
+          var icon = document.getElementById('icon').attributes;
+          out.push(icon.getNamedItem('viewBox').value);
+          document.getElementById('out').textContent = out.join('|');
+        </script></body>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "true||true|class,data-x,id|0 0 1 1",
+        "the map is indexed like a named-node map, a non-index item is null, and an SVG attribute keeps its case"
+    );
+}
+
 /// `el.attributes` is a named-node map: `length`, `item`, `getNamedItem` and iteration. It is a
 /// snapshot taken on the read, so a later `setAttribute` is not reflected in the map a page holds.
 #[test]
