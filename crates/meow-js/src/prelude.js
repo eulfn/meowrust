@@ -424,6 +424,10 @@
       if (n.tag(this._id) === "input" && String(n.getAttr(this._id, "type") || "").toLowerCase() === "file") return;
       n.click(this._id);
     }
+    // A page that submits its own form from script (`form.submit()`). Like `click()`, the engine holds
+    // the document while this script runs, so the submit is the shell's to queue; it sends the data set
+    // a submit control sends, without a submitter and without firing the `submit` event.
+    submit() { n.formSubmit(this._id); }
     get options() { return n.tag(this._id) === "select" ? this.querySelectorAll("option") : undefined; }
     get selectedOptions() { return n.tag(this._id) === "select" ? this._chosen() : undefined; }
     get selectedIndex() {
