@@ -163,3 +163,55 @@ fn a_focused_text_field_keeps_ctrl_a_for_itself() {
         "the page's own selection is not what a focused field is selecting"
     );
 }
+
+/// `window.getSelection()` reads the selection blitz-dom keeps for the shell: the text Ctrl+C copies,
+/// one range while it is not empty, and collapsed when nothing is selected; `removeAllRanges()` clears
+/// it through the document. Nodes and offsets are out of scope, so the object has none.
+#[test]
+fn a_script_reads_and_clears_the_pages_selection() {
+    let mut page = build_page(
+        "<!doctype html><meta charset=utf-8>\
+         <body style=\"margin:0;font:16px monospace\">\
+         <p id=\"one\">alpha beta</p><p id=\"two\">gamma delta</p><p id=\"out\"></p>\
+         <script>\
+           function report(tag) {\
+             var s = window.getSelection();\
+             document.getElementById('out').textContent =\
+               tag + ':' + s.toString() + '|' + s.rangeCount + '|' + s.isCollapsed;\
+           }\
+           setTimeout(function () { report('first'); }, 0);\
+           setTimeout(function () { report('second'); }, 1000);\
+           setTimeout(function () { window.getSelection().removeAllRanges(); report('third'); }, 2000);\
+         </script></body>",
+        "file:///tmp/selection.html",
+        None,
+    );
+    page.viewport_mut().window_size = (320, 200);
+    page.resolve_frame(Timestamp::ZERO);
+    let out = |page: &PageDoc| {
+        let id = page.get_element_by_id("out").expect("out");
+        page.get_node(id).expect("out").text_content()
+    };
+    let start = std::time::Instant::now();
+    page.tick(start);
+    assert_eq!(
+        out(&page),
+        "first:|0|true",
+        "a fresh document selects nothing"
+    );
+
+    let one = page.get_element_by_id("one").expect("one");
+    let two = page.get_element_by_id("two").expect("two");
+    let from = point_for(&page, one, 0);
+    let to = point_for(&page, two, "gamma delta".len());
+    drag(&mut page, from, to);
+
+    // The script reads the same text the shell's copy would, as one range that is not collapsed.
+    page.tick(start + std::time::Duration::from_secs(1));
+    assert_eq!(out(&page), format!("second:{TEXT}|1|false"));
+
+    // `removeAllRanges` empties the document's selection, not just the object the script holds.
+    page.tick(start + std::time::Duration::from_secs(2));
+    assert_eq!(out(&page), "third:|0|true");
+    assert_eq!(page.get_selected_text(), None);
+}
