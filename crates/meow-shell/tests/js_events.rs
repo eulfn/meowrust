@@ -1096,6 +1096,29 @@ fn a_scroll_fires_one_scroll_event_with_the_new_offset() {
     assert_eq!(text(&doc, "log"), "2@0", "a no-op scroll fired an event");
 }
 
+/// A `scroll` listener gets the same re-check a timer or a click handler does: text it builds past
+/// the layout cap is refused before the next style pass, not left for layout to freeze on.
+#[test]
+fn a_scroll_listeners_text_past_the_layout_cap_is_refused() {
+    let (mut doc, _) = page(
+        "<!doctype html><body style=\"height:5000px\"><script>\
+         window.addEventListener('scroll', function () {\
+           for (var i = 0; i < 3; i++) {\
+             var p = document.createElement('p');\
+             p.textContent = 'x'.repeat(900000);\
+             document.body.appendChild(p);\
+           }\
+         });\
+         </script></body>",
+    );
+    let down = scroll_for_key(KeyCode::ArrowDown, false).expect("a scroll key");
+    assert!(doc.scroll(down, 600.0), "the page is long enough to scroll");
+    assert!(
+        doc.query_selector("#reason").unwrap().is_some(),
+        "a scroll listener's text past the layout cap is refused"
+    );
+}
+
 /// A document that is being replaced or closed hears `beforeunload`, then `unload`, once each, on the
 /// document and the window — the page's last chance to save a draft or clear a lock, in the order a
 /// browser runs them.
