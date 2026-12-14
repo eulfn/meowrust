@@ -2835,3 +2835,24 @@ Test first: five cases in `crates/meow-shell/tests/form_controls.rs` were RED (n
 empty listener log) and GREEN after; they cover the default button, an explicit one, a prevented event
 with one listener and the submitter name, a form with no button (GET query), and `TypeError` for a text
 input, a disabled button and a detached one. Date: 2026-12-14.
+
+## D243: `item(i)` on every node list the prelude returns
+
+Why: a page or framework indexes a list with `nodes.item(0)`; the arrays `querySelectorAll`,
+`getElementsByTagName`/`getElementsByClassName`, `childNodes` and `children` returned had length,
+indices and iteration but no `item`, so the call threw.
+
+How: one `nodeList(items)` helper beside `collection` tags the array those reads already build with
+`item(i)`, which truncates the index and answers the entry at `0 <= i < length`, null past either end
+(so `-1` and `9` are null rather than undefined). It wraps the document's and an element's
+`querySelectorAll`, `Node._kids`, `Element.children` and the empty list `getElementsByClassName`
+answers for an empty class name; `document.scripts`/`links`/`anchors`/`images` and
+`getElementsByTagName`/`getElementsByClassName` reach it through `querySelectorAll`. The result stays
+a real array, so `.find`, `.filter`, `.forEach`, `indexOf` and spread keep working, and `collection`
+(the forms/`namedItem` surface) is untouched.
+
+Verify: `crates/meow-js/tests/node_list.rs` was RED first ("not a function" on
+`querySelectorAll('p').item(1)`) and GREEN after: the second p by `item(1)`, null for `item(9)` and
+`item(-1)`, `childNodes.item(0)` is `firstChild`, `children.item(0)`, `getElementsByTagName('p').item(0)`,
+`document.scripts.item(0)`, `getElementsByClassName('k').item(0)` and null from an empty class match.
+`dom_members`, `document_collections` and `dom` stay green. Date: 2026-12-14.
