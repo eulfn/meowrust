@@ -349,6 +349,12 @@
     set id(v) { n.setAttr(this._id, "id", String(v)); }
     get className() { return n.getAttr(this._id, "class") ?? ""; }
     set className(v) { n.setAttr(this._id, "class", String(v)); }
+    // The HTML `hidden` attribute: a present attribute (whatever its value) hides the element.
+    get hidden() { return n.getAttr(this._id, "hidden") != null; }
+    set hidden(v) {
+      if (v) n.setAttr(this._id, "hidden", "");
+      else n.delAttr(this._id, "hidden");
+    }
     get value() {
       if (n.tag(this._id) === "select") return this._chosen()[0]?.value ?? "";
       if (n.tag(this._id) === "option") return n.getAttr(this._id, "value") ?? this.textContent;
