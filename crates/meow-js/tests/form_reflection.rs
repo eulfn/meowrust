@@ -1,6 +1,8 @@
 //! Alpha item 7, script side: the form IDL attributes a page branches on — an `input`'s `type`,
 //! the constraint members, and a `form`'s submission fields — reflected from their attributes with
-//! the HTML defaults, and `undefined` on another tag, where a browser has no such property.
+//! the HTML defaults, and `undefined` on another tag, where a browser has no such property. A write
+//! on such a tag stores an ordinary own property, as a browser does, so a custom element can keep
+//! state it assigns in `connectedCallback`.
 
 use blitz_dom::{BaseDocument, DocumentConfig};
 use blitz_html::HtmlDocument;
@@ -31,7 +33,9 @@ fn form_and_input_idl_attributes_reflect_their_attributes() {
         <form id=f method=POST enctype=text/plain action=/go novalidate></form>
         <form id=bare></form>
         <div id=d action=/no></div>
+        <button id=btn>go</button><x-y id=xy></x-y>
         <p id=in></p><p id=def></p><p id=form></p><p id=bare></p><p id=other></p><p id=set></p>
+        <p id=exp></p>
         <script>
           var out = function (id) { return document.getElementById(id); };
           var cb = document.getElementById('cb');
@@ -51,6 +55,12 @@ fn form_and_input_idl_attributes_reflect_their_attributes() {
           d.action = '/set';
           out('set').textContent = [cb.required, cb.hasAttribute('required'), cb.name,
             d.getAttribute('action'), String(d.action)].join(',');
+          document.getElementById('btn').name = 'b';
+          customElements.define('x-y', class extends HTMLElement {
+            connectedCallback() { this.type = 'k'; }
+          });
+          out('exp').textContent = [String(document.getElementById('btn').name),
+            String(document.getElementById('xy').type)].join(',');
         </script></body>"#);
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(
@@ -80,7 +90,12 @@ fn form_and_input_idl_attributes_reflect_their_attributes() {
     );
     assert_eq!(
         text(&doc, "set"),
-        "false,false,renamed,/no,undefined",
-        "a boolean setter removes its attribute, a string setter sets it, and a div's setter is ignored"
+        "false,false,renamed,/no,/set",
+        "a boolean setter removes its attribute, a string setter sets it, and a div keeps its write"
+    );
+    assert_eq!(
+        text(&doc, "exp"),
+        "b,k",
+        "a button and a custom element keep the writes their unused IDL interfaces do not cover"
     );
 }

@@ -2566,7 +2566,9 @@ document through `new URL(value, n.getHref())`, "" when absent). Inputs reflect 
 `text`, lowercased), `name`, `placeholder`, `required`, `multiple`, `min`, `max`, `step` and
 `pattern`; forms reflect `action`, `method` (lowercased, default `get`), `enctype` (default
 `application/x-www-form-urlencoded`), `target` (default "") and `noValidate`. Every getter returns
-`undefined` on a tag its interface does not cover, and a setter on such a tag changes nothing.
+`undefined` on a tag its interface does not cover, and a setter there stores an ordinary own property
+instead of dropping the write, which is what a browser does and what a custom element's
+`connectedCallback` relies on to keep state.
 
 Verify: `crates/meow-js/tests/form_reflection.rs::form_and_input_idl_attributes_reflect_their_attributes`
 was RED first (every read came back empty: `,,,,,,,,`) and GREEN after: the checkbox input reads
@@ -2574,7 +2576,9 @@ was RED first (every read came back empty: `,,,,,,,,`) and GREEN after: the chec
 `post,text/plain,http://example.com/go,true`, a bare form reads
 `get,application/x-www-form-urlencoded,,`, a div reads `undefined` for action/type/method/required,
 `required = false` removes the attribute, `name = "renamed"` sets it, and a div's `action = …` leaves
-its own attribute untouched. `dom_members.rs` and the rest of the suite stay green, and
+its own attribute untouched while the property reads `/set` back, and a custom element's
+`connectedCallback` write and a button's `name` survive the same way. `dom_members.rs` and the rest
+of the suite stay green, and
 `scripts/gate.sh` prints `GATE ok`. Date: 2026-12-14.
 ## D231: `alert`, `confirm` and `prompt` answer with the safe value and draw nothing
 
