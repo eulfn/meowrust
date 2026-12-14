@@ -340,6 +340,9 @@ impl PageDoc {
             // see the empty placeholder (a handler's `getElementById` would return null).
             js.enter(&mut self.html, |_| js.scrolled(y));
         }
+        // As `drive`: a listener may queue a click or build past the limits before the next style pass.
+        self.drain_clicks();
+        self.refuse_if_too_deep();
         true
     }
 

@@ -2962,3 +2962,20 @@ while the unmarked rule still answers false for the same URL; and a `pushState` 
 followed by `location.hash = 'x'` marks a request for `/hash/inbox#x`, scrolls it, counts 0 and keeps
 `location.pathname` at `/hash/inbox`. `setting_location_hash_scrolls_the_page_without_a_request` was
 updated to the new signature without loosening an assertion. Date: 2026-12-14.
+
+## D249: a `scroll` listener's tree is measured and refused like a timer's
+
+Why: `PageDoc::scrolled` ran the page's `scroll` listeners and returned, while `tick` and `drive`
+both end by playing queued clicks and re-measuring the tree. A listener could therefore build text
+past the shell's layout cap (2 MiB) and keep it up to the JS text budget (64 MiB); the next style
+and layout pass on the window thread then froze every tab — the limiter every other page path
+enforces was bypassed through the new scroll event.
+
+How: `scrolled` now calls `drain_clicks` (bounded by the one-second click window) and
+`refuse_if_too_deep` (measures only when the engine's tree-changes counter moved) after the listener
+block, the same two lines `drive` has, before it answers `true`. No limit moves.
+
+Verify: `crates/meow-shell/tests/js_events.rs::a_scroll_listeners_text_past_the_layout_cap_is_refused`
+was RED first (the listener appended 3 × 900 000 characters and the page kept them, with no
+`#reason`) and GREEN after: one Down key scrolls and the refusal document is what the page shows. The
+scroll-event and scrollIntoView tests and `script_depth` stay green. Date: 2026-12-14.
