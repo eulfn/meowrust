@@ -1008,6 +1008,16 @@
   // F011 failure 4 (D77): a browser's `navigator`, so a bundle that feature-detects it (or reads
   // `userAgent`) runs. `userAgent` is exactly the string every request sends (D52), from one native.
   const userAgent = n.userAgent();
+  // A beacon's cap is 64 KiB of the body's UTF-8 bytes, so a non-ASCII string is measured by what it
+  // encodes to, not by its UTF-16 length.
+  const utf8Bytes = (s) => {
+    let bytes = 0;
+    for (const ch of s) {
+      const cp = ch.codePointAt(0);
+      bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+    }
+    return bytes;
+  };
   g.navigator = {
     userAgent,
     appName: "Netscape",
@@ -1019,6 +1029,21 @@
     cookieEnabled: true,
     doNotTrack: null,
     permissions,
+    // A page's fire-and-forget POST — what an unload hook has only this one way to send (D220) — as a
+    // `text/plain` body over the existing fetch thread. Same-origin targets only: this build's fetch
+    // refuses a cross-origin request, and that refusal answers false. Over 64 KiB, or refused by
+    // `fetchStart`, nothing is sent. The page keeps no id in `FETCHES`, so no response is ever
+    // delivered; the native's own in-flight entry is what bounds the request, and the document going
+    // away does not abort it.
+    sendBeacon(url, data) {
+      const body = data == null ? null : String(data);
+      if (body !== null && utf8Bytes(body) > 64 * 1024) return false;
+      const refused = n.fetchStart(++fetchSeq, String(url), "POST", [
+        "Content-Type",
+        "text/plain;charset=UTF-8",
+      ], body);
+      return refused == null;
+    },
   };
 
   // F013 (D90): `URL` and `URLSearchParams`, which mozilla.org's bundles build and did not find. The
