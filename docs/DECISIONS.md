@@ -2962,3 +2962,24 @@ while the unmarked rule still answers false for the same URL; and a `pushState` 
 followed by `location.hash = 'x'` marks a request for `/hash/inbox#x`, scrolls it, counts 0 and keeps
 `location.pathname` at `/hash/inbox`. `setting_location_hash_scrolls_the_page_without_a_request` was
 updated to the new signature without loosening an assertion. Date: 2026-12-14.
+## D249: the `scrollIntoView` rect walk refuses a stale layout link
+
+Why: `Element.scrollIntoView` read Blitz's cached layout links through `get_client_bounding_rect`.
+A page that moves a node out and then frees the ancestors it was laid out under (`innerHTML`,
+`textContent`) before the next layout leaves those links naming a freed slot, and Blitz indexes the
+slot with panic — the whole browser died, because no `catch_unwind` wraps a page native.
+
+How: `scroll_into_view` refuses when any cached link Blitz's rect walk may follow (`layout_parent`
+and `containing_block()`, transitively) is dead. `layout_links_live` walks those links with a visited
+set, so the work is bounded by the tree and a link that cycles cannot loop it; a live chain still
+scrolls exactly as before and no layout pass is forced.
+
+Verify: two `crates/meow-shell/tests/js_events.rs` tests were RED first — the block page panicked at
+blitz-dom `document.rs:2925` ("invalid SlotMap key used") and the inline page at `node.rs:1759`
+(`Option::unwrap` on `None`) — and GREEN after: each page moves its target out, empties the old
+ancestor with `innerHTML`, calls `scrollIntoView`, then sets `document.title = 'ran'`; the title reads
+`ran` and the viewport stays at 0. `a_scripts_scroll_into_view_reaches_the_shell` stays green.
+
+Ceiling: the rect is still the last frame's (a node appended in the same script has no box yet), and
+`{block: "nearest"}`/`"center"` are still treated as `"start"` — the review's later items. Date:
+2026-12-14.
