@@ -790,6 +790,16 @@
     }
     return histParts;
   };
+  // The fragment `href` names, without its `#`; no fragment and the bare `#` both read "" (as
+  // `location.hash` reads them), so a move between those two fires no `hashchange`.
+  const fragmentOf = (href) => {
+    const at = String(href).indexOf("#");
+    return at < 0 ? "" : String(href).slice(at + 1);
+  };
+  // One `hashchange` event on the window, carrying the absolute URLs the fragment moved between.
+  const hashChange = (oldURL, newURL) => new Ev("hashchange", {
+    cancelable: false, bubbles: false, target: g, oldURL, newURL,
+  });
   const loc = {
     get href() { return hrefNow(); },
     set href(v) { n.navigate(String(v), false); },
@@ -819,9 +829,13 @@
       const hash = text === "" ? "" : "#" + text.replace(/^#/, "");
       const now = partsNow()[7] === "#" ? "" : partsNow()[7];
       if (hash === now) return;
-      const href = hrefNow().split("#")[0] + (hash === "" ? "#" : hash);
+      const oldURL = hrefNow();
+      const href = oldURL.split("#")[0] + (hash === "" ? "#" : hash);
       history.pushState(null, "", href);
       n.navigate(href, false);
+      // One `hashchange`, on the timer list so it runs after this script, as a browser fires it; an
+      // equal value returned above and fires nothing.
+      addTimer(() => walk(hashChange(oldURL, href), [g]), 0, false, []);
     },
     get origin() { return partsNow()[8]; },
     toString() { return hrefNow(); },
@@ -1675,10 +1689,17 @@
     go(delta) {
       const to = histAt + (Math.trunc(Number(delta)) || 0);
       if (to === histAt || to < 0 || to >= histEntries.length) return;
+      const oldURL = histEntries[histAt].href ?? n.getHref();
+      const newURL = histEntries[to].href ?? n.getHref();
       histAt = to;
       const state = histEntries[to].state;
       Promise.resolve().then(() => {
         walk(new Ev("popstate", { cancelable: false, state, target: g }), [g]);
+        // A traversal that changes the fragment fires `hashchange` in the same step, after
+        // `popstate`; one that only changes the state fires none.
+        if (fragmentOf(oldURL) !== fragmentOf(newURL)) {
+          walk(hashChange(oldURL, newURL), [g]);
+        }
       });
     },
     back() { history.go(-1); },
