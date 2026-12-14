@@ -111,13 +111,38 @@ fn hosts_schemes_and_wildcards() {
     ));
     assert!(allows("script-src cdn.example", "https://cdn.example/a.js"));
     assert!(allows("script-src *.example", "https://a.example/a.js"));
-    assert!(allows("script-src *.example", "https://example/a.js"));
+    // CSP3 6.7.2.10: the `*.` form prepends a dot to the remainder, so the bare host is not a
+    // wildcard match (the old assertion here pinned the fail-open).
+    assert!(!allows("script-src *.example", "https://example/a.js"));
     assert!(!allows("script-src *.example", "https://notexample/a.js"));
     assert!(allows("script-src https:", "https://anywhere.test/a.js"));
     assert!(!allows("script-src https:", "http://anywhere.test/a.js"));
     assert!(allows("script-src *", "https://anywhere.test/a.js"));
     assert!(!allows("script-src *", "data:text/javascript,alert(1)"));
     assert!(allows("script-src data:", "data:text/javascript,alert(1)"));
+}
+
+#[test]
+fn a_wildcard_host_source_matches_subdomains_only() {
+    // CSP3 6.7.2.10: `*.example.com` becomes the suffix `.example.com`, so the apex is not a match.
+    assert!(
+        !allows("script-src *.example.com", "https://example.com/x.js"),
+        "the wildcard source admitted the bare host"
+    );
+    assert!(allows(
+        "script-src *.example.com",
+        "https://a.example.com/x.js"
+    ));
+    assert!(allows(
+        "script-src *.example.com",
+        "https://a.b.example.com/x.js"
+    ));
+    // A non-wildcard host source still names exactly that host.
+    assert!(allows("script-src example.com", "https://example.com/x.js"));
+    assert!(
+        !allows("script-src example.com", "https://a.example.com/x.js"),
+        "a bare host source matched a subdomain"
+    );
 }
 
 /// A host source keeps its port: `https://cdn.example:8443` names one origin, not the whole host.
