@@ -2265,7 +2265,7 @@ calls `interact::scroll_to_fragment` before it starts a load: when the request i
 with a different fragment, it scrolls that document to the fragment (or to the top for an empty one) and
 fetches nothing, the move a clicked `#link` already makes inside Blitz. The fragments must differ, or a
 reload — `location.reload()` now asks for the document's own address, not a pushed-history URL — would be
-turned into a scroll (D243: the setter marks its request, so the shell does not compare URLs).
+turned into a scroll (D248: the setter marks its request, so the shell does not compare URLs).
 `location.hash` reads a bare `#` back as "".
 
 Ceiling: the shell's own history (Alt+Left, Back/Forward) does not see the pushes; the page's
@@ -2497,7 +2497,8 @@ already set. The cell is kept only within the origin that wrote it: a document w
 another origin — a typed address, a link, a redirect — starts with the name cleared, because a page
 must not leave a value the following site reads (the later "window.name is cleared when the tab
 crosses an origin" decision; it compares origins, so a move to another subdomain also starts empty,
-and a document with no origin to share, `file:` or `data:`, starts empty). A new tab (Ctrl+T,
+and a document with no origin to share, `file:` or `data:`, starts empty — against any other such
+document too, since every opaque origin serialises as "null"). A new tab (Ctrl+T,
 Ctrl+Shift+T, a `target=_blank` link or form, a restored tab) creates a fresh empty
 cell and never shares it. The write is a plain native, not `native_write!`: it changes no document,
 so it charges no DOM budget. The value is capped at `MAX_WINDOW_NAME_BYTES` (2 KiB, documented beside

@@ -927,8 +927,9 @@ fn a_window_name_is_per_tab_and_survives_a_navigation_and_a_reload() {
 
 /// A name belongs to the origin that wrote it: a document at another origin in the same tab starts
 /// empty, because a page must not leave a value the following site can read; same-origin navigation
-/// keeps it, coming back does not bring it back, and a document with an origin of its own to share
-/// (`file:`, `data:`) starts empty too.
+/// keeps it, coming back does not bring it back, and a document with no origin to share (`file:`,
+/// `data:`) starts empty too — including against another such document, whose opaque origins all
+/// serialise as "null".
 #[test]
 fn a_window_name_does_not_cross_an_origin() {
     let cell = new_window_name();
@@ -963,11 +964,33 @@ fn a_window_name_does_not_cross_an_origin() {
         "the name came back on returning to its origin"
     );
 
+    // A name written on an http page is not read by a `file:` document.
+    let (writer, _) = named_doc(
+        "<!doctype html><p id=seen></p><script>window.name = 'flow-3';</script>",
+        "http://example.com/again",
+        cell.clone(),
+    );
+    drop(writer);
     let (file, _) = named_doc(seen, "file:///tmp/x.html", cell.clone());
     assert_eq!(
         text_of(&file, "seen"),
         "",
         "a document with no origin to share read the name"
+    );
+
+    // Nor is one `file:` document's name read by the next: both origins serialise as "null", so the
+    // origin string alone would call them the same site.
+    let (local_writer, _) = named_doc(
+        "<!doctype html><p id=seen></p><script>window.name = 'local-1';</script>",
+        "file:///tmp/a.html",
+        cell.clone(),
+    );
+    drop(local_writer);
+    let (local_reader, _) = named_doc(seen, "file:///tmp/b.html", cell.clone());
+    assert_eq!(
+        text_of(&local_reader, "seen"),
+        "",
+        "a second file: document read the first one's name"
     );
 }
 
