@@ -2429,3 +2429,29 @@ e19d952; at commit time staging was aa357a3, where D217-D222 are taken by the sc
 `location.hash`, the withheld cookie's expiry, `beforeunload`/`unload`, the blank-link mark and the
 throw report, so this is D223. Date: 2026-12-14.
 
+## D225: a `<noscript>`'s content is text before the parse and one text node after it
+
+Why: blitz parses with scripting off, so a `<noscript>`'s content is built as real elements — queryable,
+and an `<img>` in it is fetched — where a scripting browser keeps the whole content as one text node.
+Hiding them with the UA sheet is not enough: a page that reads `noscript.textContent` or queries inside it
+sees elements.
+
+How: the content is made text on both sides of the parse. Before it, `noscript_text_markup` walks the
+markup (skipping comments and the raw-text elements, so a `<noscript>` in a script string is left alone)
+and turns each `<noscript>`'s inner markup into an HTML comment of the escaped markup; the element and
+its attributes stay. After it, `noscript_text` walks the tree and replaces every `<noscript>`'s children
+with one text node holding the unescaped markup. The comment is what makes the head work: html5ever's
+in-head noscript mode drops character tokens but keeps comments, and a body `<noscript>` could keep plain
+escaped text — one carrier for both is simpler than two rules. Pre-parse rather than only post-parse
+because blitz starts an `<img src>` fetch while it parses the element (`set_attribute` → `load_image`),
+so a post-parse pass drops the nodes but not the request. The escape leaves no literal `-->`, so the
+comment cannot end early; the unescape is one pass, so `&amp;lt;` in the page comes back as `&amp;lt;`.
+
+Ceiling: the rewrite uses the same `outer_html`/`text_content` blitz's serializer does, so the text holds
+the markup as serialized, not the page's exact bytes; a `</noscript>` inside the content ends it at the
+first one, as the tokenizer would with scripting off.
+
+Verify: `crates/meow-shell/tests/noscript.rs` was RED first (`the noscript kept its elements: [(true,
+"x"), (true, "")]`) and GREEN after: `<noscript><p>x</p><img src=/a.png></noscript>` has one text child
+holding the markup, `querySelector("noscript img")` is null, the loopback server never sees `/a.png`, and
+a `<noscript>` in `<head>` reads the same; the depth and find tests stay green. Date: 2026-12-14.
