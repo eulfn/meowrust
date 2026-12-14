@@ -208,6 +208,9 @@
 
   class Node {
     constructor(id) { this._id = id; this._l = {}; }
+    // The document every node here belongs to. It is a plain object, not a Node wrapper, so there is
+    // no document node to walk up to and both elements and text nodes answer with it directly.
+    get ownerDocument() { return document; }
     get parentNode() {
       const p = n.parent(this._id);
       if (p != null) return wrap(p);
@@ -764,6 +767,8 @@
     querySelectorAll: (s) => n.queryAll(String(s)).map(wrap),
     createElement: (t) => wrap(n.create(String(t), true)),
     createTextNode: (s) => wrap(n.createText(String(s))),
+    // The window this document is shown in: the global object, which is what `window` is here.
+    get defaultView() { return g; },
     get body() { return wrap(n.query("body")); },
     get head() { return wrap(n.query("head")); },
     get documentElement() { return wrap(n.query("html")); },
