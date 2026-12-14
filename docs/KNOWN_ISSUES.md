@@ -157,7 +157,10 @@
   selection's ranges without building it — a selection made only of inline boxes is still a range — and
   `removeAllRanges` clears it; no `anchorNode`/`focusNode`/`getRangeAt`) and
   `customElements` (D100; the class constructor never runs, only `connectedCallback`), and the `HTMLElement`/
-  `HTMLLinkElement`/`HTMLScriptElement` interfaces exist for `instanceof`. Absent: `createDocumentFragment`,
+  `HTMLLinkElement`/`HTMLScriptElement` interfaces exist for `instanceof`. `DOMParser` parses `text/html`
+  into a fragment-backed object whose `documentElement` is its body (no `head`, `createElement` or
+  `importNode`), and one parse is held to the same 16 KiB `innerHTML` cap, so a whole fetched page
+  cannot be parsed through it. Absent: `createDocumentFragment`,
   `document.write`, `getRootNode`, `outerHTML` and shadow DOM. blitz-dom's selected-text read stays
   quadratic in one hostile shape: it scans every inline box of a root for each object-replacement
   character the selection covers, inside one native call the script deadline cannot interrupt, so one
