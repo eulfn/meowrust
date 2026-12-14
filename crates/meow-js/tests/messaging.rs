@@ -115,3 +115,119 @@ fn the_default_slash_options_and_path_forms_all_reach_this_window() {
         "a form the spec delivers was dropped"
     );
 }
+
+/// GitHub issue 8: youtube.com stopped at `MessageChannel is not defined`. The two ports of a channel
+/// are entangled, a message arrives as a later task and never inside the script that posted it, and
+/// the post order holds.
+#[test]
+fn a_port_message_arrives_after_the_script_in_post_order() {
+    let (mut doc, js) = page(
+        "<p id=o></p><script>
+          var o = document.getElementById('o');
+          var ch = new MessageChannel();
+          ch.port1.onmessage = function (e) {
+            o.textContent += '|' + e.data + ':' + (e instanceof MessageEvent);
+          };
+          o.textContent = 'before';
+          ch.port2.postMessage('a');
+          ch.port2.postMessage('b');
+          ch.port2.postMessage('c');
+          o.textContent += '|after';
+        </script>",
+    );
+    assert_eq!(
+        text(&doc, "o"),
+        "before|after",
+        "a port message must wait for the script to end"
+    );
+    js.enter(&mut doc, |_| {
+        js.tick(Instant::now() + Duration::from_millis(1))
+    });
+    assert_eq!(
+        text(&doc, "o"),
+        "before|after|a:true|b:true|c:true",
+        "a port's messages arrived out of order"
+    );
+}
+
+#[test]
+fn queued_messages_wait_for_start_and_a_listener_alone_does_not_start_the_port() {
+    let (mut doc, js) = page(
+        "<p id=o></p><script>
+          var o = document.getElementById('o');
+          var ch = new MessageChannel();
+          window.p = ch.port1;
+          ch.port1.addEventListener('message', function (e) { o.textContent += '|' + e.data; });
+          ch.port2.postMessage('early');
+          o.textContent = 'quiet';
+        </script>",
+    );
+    js.enter(&mut doc, |_| {
+        js.tick(Instant::now() + Duration::from_millis(1))
+    });
+    assert_eq!(
+        text(&doc, "o"),
+        "quiet",
+        "addEventListener alone must not start a port"
+    );
+    js.enter(&mut doc, |_| js.eval("start", "window.p.start();"))
+        .expect("start");
+    assert_eq!(
+        text(&doc, "o"),
+        "quiet",
+        "start delivered a message synchronously"
+    );
+    js.enter(&mut doc, |_| {
+        js.tick(Instant::now() + Duration::from_millis(2))
+    });
+    assert_eq!(
+        text(&doc, "o"),
+        "quiet|early",
+        "a message queued before start never arrived"
+    );
+}
+
+#[test]
+fn setting_onmessage_starts_the_port() {
+    let (mut doc, js) = page(
+        "<p id=o></p><script>
+          var o = document.getElementById('o');
+          var ch = new MessageChannel();
+          ch.port2.postMessage('queued');
+          ch.port1.onmessage = function (e) { o.textContent += '|' + e.data; };
+          o.textContent = 'set';
+        </script>",
+    );
+    assert_eq!(text(&doc, "o"), "set", "onmessage delivered synchronously");
+    js.enter(&mut doc, |_| {
+        js.tick(Instant::now() + Duration::from_millis(1))
+    });
+    assert_eq!(
+        text(&doc, "o"),
+        "set|queued",
+        "onmessage did not start the port"
+    );
+}
+
+#[test]
+fn a_closed_port_delivers_nothing() {
+    let (mut doc, js) = page(
+        "<p id=o></p><script>
+          var o = document.getElementById('o');
+          var ch = new MessageChannel();
+          ch.port1.onmessage = function (e) { o.textContent += '|' + e.data; };
+          ch.port2.postMessage('scheduled');
+          ch.port1.close();
+          ch.port2.postMessage('after');
+          o.textContent = 'closed';
+        </script>",
+    );
+    js.enter(&mut doc, |_| {
+        js.tick(Instant::now() + Duration::from_millis(1))
+    });
+    assert_eq!(
+        text(&doc, "o"),
+        "closed",
+        "a closed port delivered a message"
+    );
+}

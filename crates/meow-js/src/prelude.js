@@ -2234,6 +2234,67 @@
     addTimer(() => g.dispatchEvent(ev), 0, false, []);
   };
 
+  // GitHub issue 8: `MessageChannel`. The two ports are entangled; `postMessage` hands the data to the
+  // other port and schedules one later task per message on the same timer list `window.postMessage`
+  // uses, so nothing runs inside the script that posted it and the post order survives. A port that has
+  // not started holds its messages until `start()` or an `onmessage` handler arrives — an
+  // `addEventListener` alone is a listener, not a start — and `close()` stops delivery.
+  // shortcut: the data is passed unserialised, as `window.postMessage` does here, and the optional
+  // transfer list is not implemented.
+  class MessagePort {
+    constructor() {
+      this._peer = null;
+      this._queue = [];
+      this._started = false;
+      this._closed = false;
+      this._h = null;
+      // The dispatcher reads an `on<type>` handler from the target's own property, so the handler is an
+      // own accessor and its setter is the start the spec's `onmessage` performs.
+      Object.defineProperty(this, "onmessage", {
+        configurable: true,
+        enumerable: true,
+        get() { return this._h; },
+        set(f) {
+          this._h = typeof f === "function" ? f : null;
+          if (this._h) this.start();
+        },
+      });
+    }
+    addEventListener(t, f, o) { ET.addEventListener.call(this, t, f, o); }
+    removeEventListener(t, f) { ET.removeEventListener.call(this, t, f); }
+    dispatchEvent(ev) { return ET.dispatchEvent.call(this, ev); }
+    start() {
+      if (this._started || this._closed) return;
+      this._started = true;
+      const queued = this._queue;
+      this._queue = [];
+      for (const ev of queued) addTimer(() => this._deliver(ev), 0, false, []);
+    }
+    close() {
+      this._closed = true;
+      this._queue = [];
+      this._h = null;
+    }
+    postMessage(data) {
+      const to = this._peer;
+      if (this._closed || !to || to._closed) return;
+      const ev = new MessageEvent("message", { data, cancelable: false });
+      if (!to._started) to._queue.push(ev);
+      else addTimer(() => to._deliver(ev), 0, false, []);
+    }
+    _deliver(ev) { if (!this._closed) this.dispatchEvent(ev); }
+  }
+  g.MessagePort = MessagePort;
+  class MessageChannel {
+    constructor() {
+      this.port1 = new MessagePort();
+      this.port2 = new MessagePort();
+      this.port1._peer = this.port2;
+      this.port2._peer = this.port1;
+    }
+  }
+  g.MessageChannel = MessageChannel;
+
   // Alpha item 8: the legacy dialog calls a page still makes in a submit handler or before a
   // destructive action. This shell draws no dialogs — there is no user here to ask — so each answers
   // with the safe value and the rest of the handler runs: `confirm` says no, `prompt` says nothing was
