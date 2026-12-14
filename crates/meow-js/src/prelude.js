@@ -285,6 +285,77 @@
       if (deep) for (const k of this.childNodes) copy.appendChild(k.cloneNode(true));
       return copy;
     }
+    // `compareDocumentPosition` (DOM): the bits of `other` relative to this node. DISCONNECTED (1)
+    // when they are not in one tree, other PRECEDING (2) or FOLLOWING (4) this, and CONTAINS (8) when
+    // other is this node's ancestor / CONTAINED_BY (16) when it is a descendant.
+    compareDocumentPosition(other) {
+      if (!(other instanceof Node)) throw new TypeError("compareDocumentPosition: argument is not a Node");
+      if (other._id === this._id) return 0;
+      const mine = pathOf(this);
+      const theirs = pathOf(other);
+      if (mine[mine.length - 1] !== theirs[theirs.length - 1]) return 1;
+      if (mine.includes(other)) return 2 | 8;
+      if (theirs.includes(this)) return 4 | 16;
+      // Distinct branches of one tree: the child of the common ancestor on each path decides.
+      let i = mine.length - 1;
+      let j = theirs.length - 1;
+      while (mine[i - 1] === theirs[j - 1]) {
+        i -= 1;
+        j -= 1;
+      }
+      const children = mine[i].childNodes;
+      return children.indexOf(theirs[j - 1]) > children.indexOf(mine[i - 1]) ? 4 : 2;
+    }
+    // `isEqualNode`: node type, tag (case-insensitive), every attribute name/value and the children,
+    // recursively; text nodes by data. A null, document or other non-node argument is false.
+    isEqualNode(other) {
+      if (!(other instanceof Node)) return false;
+      if (other._id === this._id) return true;
+      if (this.nodeType !== other.nodeType) return false;
+      const a = this._id;
+      const b = other._id;
+      if (this.nodeType === 3) return n.getText(a) === n.getText(b);
+      if (this.nodeType !== 1) return false;
+      if (n.tag(a).toLowerCase() !== n.tag(b).toLowerCase()) return false;
+      const names = n.attrNames(a);
+      if (names.length !== n.attrNames(b).length) return false;
+      for (const name of names) if (n.getAttr(a, name) !== n.getAttr(b, name)) return false;
+      const ak = n.kids(a);
+      const bk = n.kids(b);
+      if (ak.length !== bk.length) return false;
+      for (let i = 0; i < ak.length; i += 1) {
+        if (!wrap(ak[i]).isEqualNode(wrap(bk[i]))) return false;
+      }
+      return true;
+    }
+    // `normalize()`: each run of adjacent text children becomes one text node (the first keeps the
+    // concatenation), an empty text node goes, and element children keep their place. Text is read
+    // and written through the same natives `data`/`textContent` use, and nodes leave through `n.remove`.
+    normalize() {
+      for (let i = 0; i < this.childNodes.length; ) {
+        const child = this.childNodes[i];
+        if (child.nodeType === 1) {
+          child.normalize();
+          i += 1;
+          continue;
+        }
+        if (child.nodeType !== 3) {
+          i += 1;
+          continue;
+        }
+        let text = child.data;
+        for (let next = child.nextSibling; next && next.nodeType === 3; next = child.nextSibling) {
+          text += next.data;
+          n.remove(this._id, next._id);
+        }
+        if (text === "") {
+          n.remove(this._id, child._id);
+          continue;
+        }
+        if (text !== child.data) child.textContent = text;
+        i += 1;
+      }
+    }
   }
   Object.assign(Node.prototype, ET);
   class Text extends Node {
