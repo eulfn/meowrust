@@ -1853,7 +1853,7 @@ impl Js {
         let loaded = match source {
             Ok(text) => {
                 CURRENT_SCRIPT.with(|c| c.set(Some(id)));
-                let r = self.eval(label, &text);
+                let r = self.eval_script(label, &text, external);
                 CURRENT_SCRIPT.with(|c| c.set(None));
                 if let Err(e) = r {
                     self.log_error(e);
@@ -1873,8 +1873,18 @@ impl Js {
 
     /// Run one script, then its microtasks. A throw is reported to the page first — `window.onerror`,
     /// then the window's `error` event — and a throw a handler took is not an error here. One no
-    /// handler took is `meow-js: <label>:<line>: <message>` (D166's bounded line).
+    /// handler took is the bounded `meow-js: <label>:<line>: <message>` line.
     pub fn eval(&self, label: &str, src: &str) -> Result<(), String> {
+        self.eval_script(label, src, false)
+    }
+
+    /// [`eval`](Self::eval) with the page-facing report it wants. `muted` is a `src` script: its bytes
+    /// come from a URL the page did not author — another origin, a cookie-carrying same-site URL, a
+    /// `file:` sibling — and QuickJS puts the source text in its message (`x is not defined`), so the
+    /// page hears the browser's `"Script error."` with no source and line 0 while the engine's own log
+    /// line keeps the real message for the user. Every `src` script is muted: a same-origin `src` can
+    /// redirect cross-origin and the final URL is not kept.
+    fn eval_script(&self, label: &str, src: &str, muted: bool) -> Result<(), String> {
         let start = self.reset_budget();
         let timed_out = || Instant::now() > self.deadline.get();
         let _active = Active::set(&self.handles);
@@ -1897,7 +1907,12 @@ impl Js {
         let Err(raw) = r else { return Ok(()) };
         let timed_out = timed_out();
         let (line, first) = describe_parts(label, &raw);
-        if self.report_exception(label, &line, first) {
+        let heard = if muted {
+            self.report_exception("", "0", "Script error.")
+        } else {
+            self.report_exception(label, &line, first)
+        };
+        if heard {
             return Ok(());
         }
         Err(describe(label, &raw, timed_out))
@@ -3477,6 +3492,8 @@ struct Script {
     id: NodeId,
     label: String,
     source: Result<String, String>,
+    /// A `src` script: its error is muted for the page, as a non-CORS external script's is.
+    external: bool,
 }
 
 /// When a classic external script runs: with the parser's own scripts in document order, after them
@@ -3738,6 +3755,7 @@ fn collect(
     let mut scripts = Vec::with_capacity(order.len());
     for index in order {
         let (id, label, source) = planned[index].take().expect("a script was ordered twice");
+        let external = matches!(source, ScriptSource::External { .. });
         scripts.push(Script {
             id,
             label,
@@ -3747,6 +3765,7 @@ fn collect(
                     .take()
                     .unwrap_or_else(|| Err("script was not fetched".into())),
             },
+            external,
         });
     }
     scripts
@@ -4008,7 +4027,7 @@ pub fn start_with_policy_and_name(
                 for s in scripts {
                     CURRENT_SCRIPT.with(|c| c.set(Some(s.id)));
                     let (r, refused) = match s.source {
-                        Ok(src) => (js.eval(&s.label, &src), false),
+                        Ok(src) => (js.eval_script(&s.label, &src, s.external), false),
                         Err(e) => (Err(format!("meow-js: {}:0: {e}", s.label)), true),
                     };
                     // S-sri: a script the loader would not run — a digest that does not match, a fetch
