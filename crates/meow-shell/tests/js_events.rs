@@ -620,6 +620,39 @@ setTimeout(function () { location.hash = ''; \
     assert_eq!(requests.load(Ordering::SeqCst), 0, "a fragment fetched");
 }
 
+/// The fragment setter and a history move each fire exactly one `hashchange` on `window`, queued
+/// after the calling script: the setter for every real change, the traversal only when the fragment
+/// differs, with absolute `oldURL`/`newURL`. An equal assignment fires nothing.
+#[test]
+fn location_hash_and_history_moves_fire_one_hashchange_each() {
+    const PAGE: &str = r#"<!doctype html><title>Hashchange</title><body>
+<p id=log></p><script>
+var log = document.getElementById('log');
+var frag = function (url) { return String(url).split('#')[1] || ''; };
+window.addEventListener('hashchange', function (e) {
+  log.textContent += frag(e.oldURL) + '>' + frag(e.newURL) + '|';
+});
+setTimeout(function () { location.hash = '#one'; }, 0);
+setTimeout(function () { location.hash = '#two'; }, 60);
+setTimeout(function () { location.hash = '#two'; }, 120);
+setTimeout(function () { history.back(); }, 180);
+</script></body>"#;
+    let (mut doc, _links) = page(PAGE);
+    let start = Instant::now();
+    for at in [10u64, 70, 130, 190] {
+        assert!(
+            doc.tick(start + Duration::from_millis(at)),
+            "a timer due at {at} ms did not run"
+        );
+    }
+    assert_eq!(
+        text(&doc, "log"),
+        ">one|one>two|two>one|",
+        "the hashchange log"
+    );
+    assert!(doc.take_js_errors().is_empty(), "the page logged an error");
+}
+
 fn focus(doc: &mut PageDoc, selector: &str) {
     let id = doc.query_selector(selector).unwrap().unwrap();
     assert!(doc.set_focus_to(id), "{selector} takes focus");
