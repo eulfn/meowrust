@@ -9,9 +9,13 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
+use std::time::{Duration, Instant};
 
+use blitz_dom::Document;
 use blitz_traits::net::{Entry, EntryValue, FormData};
-use meow_shell::interact::encode_form;
+use blitz_traits::time::Timestamp;
+use meow_shell::build_page;
+use meow_shell::interact::{LinkNav, encode_form};
 use meow_shell::nav::Navigator;
 
 /// The login page: a form that posts `user` and `pass` to `/login`.
@@ -341,5 +345,47 @@ fn a_cross_site_form_post_sends_no_cookies_and_names_the_submitting_origin() {
         header(head, "origin").as_deref(),
         Some(origin_a.as_str()),
         "a form POST names its origin: {head}"
+    );
+}
+
+/// A page's own script submitting its form reaches the server: `form.submit()` queues the submit, the
+/// shell's tick plays it, and the body is the one a clicked control would send — the login server
+/// accepts it.
+#[test]
+fn a_scripted_form_submit_reaches_the_server() {
+    let (base, seen, posts) = serve_login();
+    let page = format!(
+        "<!doctype html><title>Scripted</title><body>\
+         <form id=f action=\"{base}login\" method=\"post\">\
+         <input name=\"user\" value=\"a\"><input type=\"password\" name=\"pass\" value=\"b\">\
+         </form><script>\
+         setTimeout(function () {{ document.getElementById('f').submit(); }}, 0);</script></body>"
+    );
+    let doc_url = format!("{base}page");
+    let mut doc = build_page(&page, &doc_url, None);
+    let links = LinkNav::new(|| {});
+    doc.set_navigation_provider(Arc::new(links.clone()));
+    doc.deliver_pending_navigation(&links);
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(Timestamp::ZERO);
+    assert!(
+        doc.tick(Instant::now() + Duration::from_secs(1)),
+        "the script did not run"
+    );
+    let request = links
+        .take_last_for(doc.id())
+        .expect("form.submit() queued no navigation");
+    let (content_type, body) = request.post.expect("a submit is a POST");
+
+    let mut nav = Navigator::new(PathBuf::from("."));
+    let answer = nav.submit(&doc_url, request.url, &content_type, &body);
+    assert!(!answer.failed, "{}", answer.html);
+    assert!(answer.html.contains("logged in"), "{}", answer.html);
+    assert_eq!(posts.load(Ordering::SeqCst), 1, "one POST");
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen.iter()
+            .any(|line| line.starts_with("POST /login ") && line.contains(" body=user=a&pass=b")),
+        "{seen:?}"
     );
 }

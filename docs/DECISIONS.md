@@ -2398,3 +2398,34 @@ first in tree order, `namedItem` finds a form by name and by id, a missing name 
 control count and index (a `SELECT`) are right, a control outside the form is absent from `elements`,
 the iterator spreads both, and a form the script adds after the first read is in the next read.
 Date: 2026-12-14.
+## D224: a script's `form.submit()` is queued and played on the event loop
+
+Why: the prelude had no `HTMLFormElement.submit`, so `form.submit()` — the call a page makes to submit
+without its submit button, and the fallback path many routers use — threw a `TypeError` and took the
+rest of the script with it. A click on a submit control reaches the form data set, but the engine holds
+the document while a script runs, so a script cannot run that path itself.
+
+How: `Element.prototype.submit()` calls `n.formSubmit`, which records the form's node id in the engine
+(the way `el.click()` records itself, bounded by `MAX_PENDING_FORMS`); `PageDoc::tick` drains the queue
+and plays each id through `interact::queue_form_submit`, which builds the data set `form_data` builds
+for a click — with no submitter, since `submit()` has none, so no control's
+`formaction`/`formmethod`/`formenctype`/`formtarget` applies and no submit control's name goes out —
+sets the form's own `target` as the new-tab mark, and queues the navigation through the same provider a
+click uses. `submit()` fires no `submit` event; the primitive is defined that way, and the test asserts
+a listener on the form never runs. A form no longer in the document when the tick plays the queue sends
+nothing (`flags.is_in_document`, checked because Blitz's removal is deferred). A `file:` action is
+dropped, as Blitz drops it for a click.
+
+Ceiling: `requestSubmit()` is not added, so a page that wants the `submit` event and `preventDefault`
+still has no API for it.
+
+Verify: `crates/meow-shell/tests/form_controls.rs` was RED first (`form.submit() queued no navigation`
+for the POST and the `target=_blank` form) and GREEN after: the whole form goes in one urlencoded POST
+(disabled, unnamed and the unclicked submit button excluded), the form's `submit` listener never runs,
+`target=_blank` opens a background tab with the page keeping its document, and a form removed before
+the tick sends nothing; `crates/meow-shell/tests/post_forms.rs::a_scripted_form_submit_reaches_the_server`
+drives the same queue into the login server and sees `POST /login body=user=a&pass=b`. Rebased onto
+e19d952; at commit time staging was aa357a3, where D217-D222 are taken by the scroll event,
+`location.hash`, the withheld cookie's expiry, `beforeunload`/`unload`, the blank-link mark and the
+throw report, so this is D223. Date: 2026-12-14.
+

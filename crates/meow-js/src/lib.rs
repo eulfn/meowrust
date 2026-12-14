@@ -83,6 +83,11 @@ pub const STORAGE_TOTAL_QUOTA: usize = 10 << 20;
 /// bound a page could grow the queue while the window thread is busy (review of ac8b4f6, blocker 2).
 const MAX_PENDING_CLICKS: usize = 16;
 
+/// Most `form.submit()`s that may wait in the engine's queue, for the same reason as
+/// [`MAX_PENDING_CLICKS`]: a submit navigates, so a handful is all that can matter, and a page that
+/// submits in a loop must not grow it while the shell is busy.
+const MAX_PENDING_FORMS: usize = 16;
+
 /// Most scripts a page may add by script and have run (M6): a script that adds a script that adds a script
 /// would otherwise run until the page's JS budget ran out, every pass.
 pub const MAX_ADDED_SCRIPTS: usize = 256;
@@ -1014,6 +1019,10 @@ pub struct Js {
     /// click-in-progress flag. A `click()` on that element from its own listener is a no-op, which is
     /// what ends a handler that clicks itself (review of ac8b4f6).
     click_flag: Rc<Cell<Option<NodeId>>>,
+    /// The `form.submit()`s the page's scripts asked for, waiting for the shell's tick: the engine
+    /// holds the document while a script runs, so the data set and the navigation are the shell's to
+    /// build, as a queued `el.click()` is.
+    forms: Rc<RefCell<Vec<NodeId>>>,
 }
 
 impl Drop for Js {
@@ -1185,6 +1194,7 @@ impl Js {
         let storage: Rc<RefCell<Storage>> = Rc::default();
         let clicks: Rc<RefCell<Vec<NodeId>>> = Rc::default();
         let click_flag: Rc<Cell<Option<NodeId>>> = Rc::default();
+        let forms: Rc<RefCell<Vec<NodeId>>> = Rc::default();
         let (tree_changes, added, inline_handlers) = ctx
             .with(|ctx| {
                 install(
@@ -1199,6 +1209,7 @@ impl Js {
                     storage.clone(),
                     clicks.clone(),
                     click_flag.clone(),
+                    forms.clone(),
                 )
             })
             .map_err(|e| e.to_string())?;
@@ -1225,6 +1236,7 @@ impl Js {
             inline_handlers,
             clicks,
             click_flag,
+            forms,
         })
     }
 
@@ -1246,6 +1258,19 @@ impl Js {
     /// batch per tick, so the loop must wake for the next one even when no timer is due.
     pub fn has_pending_clicks(&self) -> bool {
         !self.clicks.borrow().is_empty()
+    }
+
+    /// The `form.submit()`s the page's scripts asked for since the last call, oldest first. The shell
+    /// plays each one on the event loop, where it can build the data set and queue the navigation; the
+    /// engine holds the document while a script runs, so neither can happen inside the call.
+    pub fn take_form_submits(&self) -> Vec<NodeId> {
+        std::mem::take(&mut *self.forms.borrow_mut())
+    }
+
+    /// Whether a `form.submit()` is waiting for the shell to play it: the loop must wake for it even
+    /// when no timer is due.
+    pub fn has_pending_form_submits(&self) -> bool {
+        !self.forms.borrow().is_empty()
     }
 
     /// Give the engine the document's `Content-Security-Policy` (S13). Called once, right after the
@@ -2181,6 +2206,7 @@ fn install<'js>(
     storage: Rc<RefCell<Storage>>,
     clicks: Rc<RefCell<Vec<NodeId>>>,
     click_flag: Rc<Cell<Option<NodeId>>>,
+    forms: Rc<RefCell<Vec<NodeId>>>,
 ) -> rquickjs::Result<Installed> {
     let n = Object::new(ctx.clone())?;
     let budget: Rc<RefCell<DomBudget>> = Rc::default();
@@ -2783,6 +2809,25 @@ fn install<'js>(
         // A page that clicks other elements from a listener is bounded per tick by the shell; this
         // bound keeps the queue itself from growing while the window thread is busy.
         if queue.len() < MAX_PENDING_CLICKS {
+            queue.push(id);
+        }
+        Ok::<_, Error>(())
+    });
+    // `HTMLFormElement.prototype.submit`: the primitive that submits with no submitter and fires no
+    // `submit` event. Like `click()`, the shell plays it once this script has returned — it builds the
+    // data set and queues the navigation, neither of which can run here.
+    let queued_forms = forms.clone();
+    native!("formSubmit", |c, d, id: f64| {
+        let id = element(&c, d, id)?;
+        let form = d
+            .get_node(id)
+            .and_then(|n| n.element_data())
+            .is_some_and(|e| &*e.name.local == "form");
+        if !form {
+            return throw(&c, "submit is only defined on a form");
+        }
+        let mut queue = queued_forms.borrow_mut();
+        if queue.len() < MAX_PENDING_FORMS {
             queue.push(id);
         }
         Ok::<_, Error>(())

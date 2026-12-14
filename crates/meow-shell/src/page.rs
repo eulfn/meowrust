@@ -18,8 +18,8 @@ use meow_js::{Js, Val};
 use crate::depth;
 use crate::interact::{
     Activation, LinkNav, NavRequest, Planned, Scroll, apply_scroll, blank_click,
-    clear_form_snapshot, new_tab_link_at, plan_activation, queue_file_form, scroll_to,
-    snapshot_form, submit_image, toggles,
+    clear_form_snapshot, new_tab_link_at, plan_activation, queue_file_form, queue_form_submit,
+    scroll_to, snapshot_form, submit_image, toggles,
 };
 use crate::nav::CertPage;
 
@@ -177,6 +177,25 @@ impl PageDoc {
         self.clicking = false;
     }
 
+    /// The `form.submit()`s the page's scripts asked for, played here on the event loop: each builds
+    /// the data set and the target a click on its submit control would — without a submitter, since
+    /// `submit()` has none, and without a `submit` event — and queues the navigation through the same
+    /// provider a click uses (D223).
+    fn drain_form_submits(&mut self) {
+        let queued = match &self.js {
+            Some(js) => js.take_form_submits(),
+            None => Vec::new(),
+        };
+        for id in queued {
+            // S11: a navigation this submit causes was started by the script.
+            meow_js::mark_script_navigation();
+            if !queue_form_submit(&self.inner(), id) {
+                // Nothing navigated, so the mark must not reach the next, unrelated request.
+                let _ = meow_js::take_script_navigation();
+            }
+        }
+    }
+
     /// D129: tell this page's engine whether it is the active tab, so a background tab's idle
     /// refill drops to a tenth of the visible rate. No engine (or a refused page) ignores it.
     pub fn set_visible(&mut self, visible: bool) {
@@ -193,6 +212,9 @@ impl PageDoc {
         let (settled, ran) = js.enter(&mut self.html, |_| (js.poll_fetches(), js.tick(now)));
         // A timer may have asked for a click; it is played here, on the event loop, as a user's is.
         self.drain_clicks();
+        // A script's `form.submit()` is played the same way: the data set and the navigation are built
+        // here, not while the engine held the document.
+        self.drain_form_submits();
         let changed = settled > 0 || ran > 0;
         if changed {
             self.refuse_if_too_deep();
@@ -354,7 +376,12 @@ impl PageDoc {
         // `drain_clicks` plays one batch per tick, so a click a listener queued is a deadline of its
         // own: the loop must wake to play it even when nothing else is due (review of ac8b4f6).
         let click = js.has_pending_clicks().then(Instant::now);
-        [js.next_due(), fetch, click].into_iter().flatten().min()
+        // A queued `form.submit()` is the same: it is played on the next tick.
+        let submit = js.has_pending_form_submits().then(Instant::now);
+        [js.next_due(), fetch, click, submit]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Errors logged by listeners and timers since the last call.

@@ -342,3 +342,102 @@ fn a_textarea_line_break_is_posted_as_crlf() {
     let request = links.take_last().expect("the form submitted");
     assert_eq!(post_body(&request), "t=a%0D%0Ab&go=g");
 }
+
+/// A page with a script engine, laid out: `build` makes a document with no engine, and a
+/// `form.submit()` can only be queued by a script.
+fn scripted(html: &str) -> (PageDoc, LinkNav) {
+    let mut doc = meow_shell::build_page(html, "http://example.test/page.html", None);
+    let links = LinkNav::new(|| {});
+    doc.set_navigation_provider(Arc::new(links.clone()));
+    doc.deliver_pending_navigation(&links);
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
+    (doc, links)
+}
+
+/// The submit the page's script queued, played by the shell's tick.
+fn queued_submit(doc: &mut PageDoc, links: &LinkNav) -> NavRequest {
+    assert!(
+        doc.tick(std::time::Instant::now() + std::time::Duration::from_secs(1)),
+        "the script did not run"
+    );
+    links
+        .take_last_for(doc.id())
+        .expect("form.submit() queued no navigation")
+}
+
+/// `form.submit()` submits with no submitter: every successful control goes, the submit button's own
+/// name/value does not, and the `submit` event this primitive does not fire never reaches the form.
+#[test]
+fn a_scripted_form_submit_sends_the_whole_form_and_fires_no_submit_event() {
+    let (mut doc, links) = scripted(
+        "<!doctype html><title>Script</title><body>\
+         <form id=f action=\"http://example.test/out\" method=post>\
+         <input type=hidden name=hid value=h><input name=user value=alice>\
+         <input type=checkbox name=cc value=yes checked>\
+         <input name=skip value=x disabled><input value=unnamed>\
+         <select name=size><option value=s selected>Small</option></select>\
+         <textarea name=note>hello world</textarea>\
+         <button type=submit id=go name=go value=save>Save</button></form><p id=ran></p><script>\
+         document.getElementById('f').addEventListener('submit', function () {\
+           document.getElementById('ran').textContent = 'ran'; });\
+         setTimeout(function () { document.getElementById('f').submit(); }, 0);\
+         </script></body>",
+    );
+    let request = queued_submit(&mut doc, &links);
+    let (content_type, body) = request.post.expect("a submit is a POST");
+    assert_eq!(content_type, "application/x-www-form-urlencoded");
+    assert_eq!(
+        String::from_utf8_lossy(&body),
+        "hid=h&user=alice&cc=yes&size=s&note=hello+world"
+    );
+    assert!(!request.new_tab);
+    let ran = doc.get_node(node(&doc, "#ran")).unwrap().text_content();
+    assert_eq!(ran, "", "submit() fired the form's submit event");
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "{:?}",
+        doc.take_js_errors()
+    );
+}
+
+/// The form's own `target` decides where a scripted submit goes: `_blank` opens a background tab, and
+/// the page on screen keeps its document.
+#[test]
+fn a_scripted_submit_to_a_blank_target_opens_a_background_tab() {
+    let (mut doc, links) = scripted(
+        "<!doctype html><title>Blank</title><body>\
+         <form id=f action=\"http://example.test/out\" method=post target=_blank>\
+         <input name=user value=alice></form><script>\
+         setTimeout(function () { document.getElementById('f').submit(); }, 0);</script></body>",
+    );
+    let id = doc.id();
+    let request = queued_submit(&mut doc, &links);
+    assert!(
+        request.new_tab,
+        "the form's target=_blank must open a background tab"
+    );
+    assert_eq!(doc.id(), id, "the page on screen was replaced");
+    assert!(doc.get_element_by_id("f").is_some());
+}
+
+/// A form that is gone by the time the tick plays the queue sends nothing: the node no longer
+/// resolves, so there is no data set and no navigation.
+#[test]
+fn a_scripted_submit_of_a_form_removed_before_the_tick_sends_nothing() {
+    let (mut doc, links) = scripted(
+        "<!doctype html><title>Gone</title><body>\
+         <form id=f action=\"http://example.test/out\" method=post>\
+         <input name=user value=alice></form><script>\
+         setTimeout(function () { const f = document.getElementById('f');\
+           f.submit(); f.remove(); }, 0);</script></body>",
+    );
+    assert!(
+        doc.tick(std::time::Instant::now() + std::time::Duration::from_secs(1)),
+        "the script did not run"
+    );
+    assert!(
+        links.take_last_for(doc.id()).is_none(),
+        "a form removed before the tick still sent"
+    );
+}

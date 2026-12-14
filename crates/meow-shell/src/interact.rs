@@ -92,12 +92,49 @@ fn form_targets_new_tab(doc: &BaseDocument, submitter: NodeId) -> bool {
     control
         .and_then(|id| attr(doc, id, "formtarget"))
         .or_else(|| attr(doc, form, "target"))
-        .is_some_and(|target| {
-            let target = target.trim();
-            !target.is_empty()
-                && !target.eq_ignore_ascii_case("_self")
-                && !target.eq_ignore_ascii_case("_top")
-        })
+        .is_some_and(target_is_new_tab)
+}
+
+/// Whether a `target` asks for a background tab: anything that is not `_self` or `_top` (trimmed,
+/// case-insensitively, as a link's target is) does. An empty target or none stays in place.
+fn target_is_new_tab(target: &str) -> bool {
+    let target = target.trim();
+    !target.is_empty()
+        && !target.eq_ignore_ascii_case("_self")
+        && !target.eq_ignore_ascii_case("_top")
+}
+
+/// Submit `form` with no submitter: a page's `form.submit()`, queued while the engine held the
+/// document and played here on the event loop (D223). The data set and the target are a clicked submit
+/// control's, except that no control's `formaction`/`formmethod`/`formenctype`/`formtarget` applies —
+/// there is no submitter — and no `submit` event runs. Returns whether a navigation was queued: a node
+/// that has stopped being a form (removed before the tick) sends nothing.
+pub fn queue_form_submit(doc: &BaseDocument, form: NodeId) -> bool {
+    let Some(node) = doc.get_node(form) else {
+        return false;
+    };
+    if !node.flags.is_in_document() || !is_tag(doc, form, "form") {
+        return false;
+    }
+    let action = attr(doc, form, "action").unwrap_or_default();
+    let Ok(url) = doc.base_url().join(action) else {
+        return false;
+    };
+    // Blitz's own submit drops a form whose action is a `file:` URL (it sends http(s), data and mailto
+    // only); a scripted submit to one behaves the same, as `queue_file_form` does for a click.
+    if url.scheme() == "file" {
+        return false;
+    }
+    let post = attr(doc, form, "method").is_some_and(|m| m.eq_ignore_ascii_case("post"));
+    let content_type = attr(doc, form, "enctype").unwrap_or(URLENCODED).to_owned();
+    FORM_SNAPSHOT.with(|slot| *slot.borrow_mut() = Some(form_data(doc, form, None, None)));
+    FORM_NEW_TAB.with(|slot| slot.set(attr(doc, form, "target").is_some_and(target_is_new_tab)));
+    let mut options = NavigationOptions::new(url, Some(content_type), doc.id());
+    if post {
+        options = options.set_method(Method::POST);
+    }
+    doc.navigation_provider.navigate_to(options);
+    true
 }
 
 /// Whether `node` is a control whose click submits its form: a `<button>` of type submit (or none), an
@@ -333,6 +370,17 @@ fn form_entries(
     click: Option<(f32, f32)>,
 ) -> Option<FormData> {
     let form = form_owner(doc, submitter)?;
+    Some(form_data(doc, form, click, Some(submitter)))
+}
+
+/// The data set of `form` for a submit from `submitter`; `None` for a submit with no submitter (a
+/// page's `form.submit()`), which sends every successful control and no submit control's name.
+fn form_data(
+    doc: &BaseDocument,
+    form: NodeId,
+    click: Option<(f32, f32)>,
+    submitter: Option<NodeId>,
+) -> FormData {
     let mut entries = FormData::new();
     let mut push = |name: &str, value: &str| {
         entries.0.push(Entry {
@@ -406,7 +454,7 @@ fn form_entries(
                     // An image button reports where it was clicked: `name=x.y` plus the integer
                     // fields `name.x` and `name.y` (M5). A keyboard activation has no position, and
                     // an image the click did not reach contributes nothing.
-                    if id == submitter
+                    if Some(id) == submitter
                         && let Some((x, y)) = click.and_then(|at| image_position(doc, id, at))
                     {
                         push(name, &format!("{x}.{y}"));
@@ -416,7 +464,7 @@ fn form_entries(
                 }
                 "submit" | "button" | "reset" => {
                     // Only the submit control that was clicked contributes its name=value.
-                    if id == submitter && kind != "reset" {
+                    if Some(id) == submitter && kind != "reset" {
                         push(name, attr(doc, id, "value").unwrap_or_default());
                     }
                 }
@@ -443,11 +491,11 @@ fn form_entries(
             continue;
         }
 
-        if tag == "button" && id == submitter && el.is_submit_button() {
+        if tag == "button" && Some(id) == submitter && el.is_submit_button() {
             push(name, attr(doc, id, "value").unwrap_or_default());
         }
     }
-    Some(entries)
+    entries
 }
 
 /// A navigation the page asked for: a URL (a link or a GET form), or a form POST with its body
