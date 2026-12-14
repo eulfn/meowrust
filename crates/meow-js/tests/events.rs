@@ -35,6 +35,20 @@ fn start_under(policy: &meow_net::ScriptPolicy, html: &str) -> (BaseDocument, Js
     (doc, js.expect("engine"))
 }
 
+/// [`start`], keeping the errors the page's scripts raised (a test that expects one).
+fn start_keeping_errors(html: &str) -> (BaseDocument, Js, Vec<String>) {
+    let mut doc = HtmlDocument::from_html(
+        html,
+        DocumentConfig {
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let (js, errs) = meow_js::start(&mut doc, None);
+    (doc, js.expect("engine"), errs)
+}
+
 fn text(doc: &BaseDocument, id: &str) -> String {
     let n = doc.get_element_by_id(id).expect("element");
     doc.get_node(n).unwrap().text_content()
@@ -128,6 +142,58 @@ fn a_timer_that_throws_is_logged_and_the_rest_still_run() {
         errs.iter()
             .any(|e| e.contains("timer callback") && e.contains("tick boom")),
         "{errs:?}"
+    );
+}
+
+#[test]
+fn a_script_throw_calls_the_pages_window_onerror() {
+    let (doc, _js, errs) = start_keeping_errors(
+        "<p id=o>0</p><script>
+           window.onerror = function (message) {
+             document.getElementById('o').textContent = message;
+           };
+         </script><script>throw new Error('boom');</script>",
+    );
+    let seen = text(&doc, "o");
+    assert!(seen.contains("boom"), "window.onerror saw {seen:?}");
+    assert!(
+        !errs.is_empty(),
+        "the handler returned nothing, so the log line stays"
+    );
+}
+
+#[test]
+fn an_error_listener_sees_a_script_throw_and_prevent_default_keeps_the_log_empty() {
+    let (doc, _js, errs) = start_keeping_errors(
+        "<p id=o>0</p><script>
+           window.addEventListener('error', function (e) {
+             document.getElementById('o').textContent = e.message;
+             e.preventDefault();
+           });
+         </script><script>throw new Error('boom');</script>",
+    );
+    let seen = text(&doc, "o");
+    assert!(seen.contains("boom"), "the error event carried {seen:?}");
+    assert!(errs.is_empty(), "the listener handled it: {errs:?}");
+}
+
+#[test]
+fn a_timer_throw_calls_the_pages_window_onerror() {
+    let (mut doc, js) = start(
+        "<p id=o>0</p><script>
+           window.onerror = function (message) {
+             document.getElementById('o').textContent = message;
+             return true;
+           };
+           setTimeout(function () { throw new Error('tick boom'); }, 0);
+         </script>",
+    );
+    tick(&mut doc, &js, 10);
+    let seen = text(&doc, "o");
+    assert!(seen.contains("tick boom"), "window.onerror saw {seen:?}");
+    assert!(
+        js.take_errors().is_empty(),
+        "returning true handled the throw"
     );
 }
 

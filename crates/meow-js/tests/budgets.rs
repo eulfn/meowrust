@@ -36,6 +36,14 @@ fn caught(doc: &BaseDocument) -> String {
         .unwrap_or_default()
 }
 
+/// A script throw no handler took still reaches the engine's own log, as one bounded line (D166).
+#[test]
+fn a_script_throw_with_no_handler_leaves_one_log_line() {
+    let (_doc, errs, _) = run("<title>t</title><script>throw new Error('boom');</script>");
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(errs[0].contains("boom"), "{errs:?}");
+}
+
 /// A spent node budget must refuse an `innerHTML` before it is parsed, and a call that goes over must
 /// not leave the nodes it built: the charge is recorded before it fails (S8), so without a precheck
 /// every later call rebuilt the same formatting reconstruction, and without the removal the tree kept
