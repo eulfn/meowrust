@@ -2289,7 +2289,8 @@
     postMessage(data) {
       const to = this._peer;
       if (this._closed || !to || to._closed) return;
-      const ev = new MessageEvent("message", { data, cancelable: false });
+      // `ports` is the spec's empty sequence: a page that reads `e.ports.length` gets 0, not a throw.
+      const ev = new MessageEvent("message", { data, cancelable: false, ports: [] });
       if (!to._started) to._queue.push(ev);
       else addTimer(() => to._deliver(ev), 0, false, []);
     }

@@ -231,3 +231,52 @@ fn a_closed_port_delivers_nothing() {
         "a closed port delivered a message"
     );
 }
+
+/// The closed check is the delivery guard, not `close()` dropping the `onmessage` handler: a listener
+/// registered with `addEventListener` must not run for a message the port closed before its tick.
+#[test]
+fn a_closed_port_delivers_nothing_to_a_listener() {
+    let (mut doc, js) = page(
+        "<p id=o></p><script>
+          var o = document.getElementById('o');
+          var ch = new MessageChannel();
+          ch.port1.addEventListener('message', function (e) { o.textContent += '|' + e.data; });
+          ch.port1.start();
+          ch.port2.postMessage('scheduled');
+          ch.port1.close();
+          o.textContent = 'closed';
+        </script>",
+    );
+    js.enter(&mut doc, |_| {
+        js.tick(Instant::now() + Duration::from_millis(1))
+    });
+    assert_eq!(
+        text(&doc, "o"),
+        "closed",
+        "a closed port delivered to a listener"
+    );
+}
+
+/// A message event carries the spec's empty `ports` sequence, so a page that reads `e.ports.length`
+/// takes the shape a browser gives it instead of throwing.
+#[test]
+fn a_message_event_carries_an_empty_ports_sequence() {
+    let (mut doc, js) = page(
+        "<p id=o></p><script>
+          var o = document.getElementById('o');
+          var ch = new MessageChannel();
+          ch.port1.onmessage = function (e) {
+            o.textContent = e.ports.length + ',' + Array.isArray(e.ports);
+          };
+          ch.port2.postMessage('x');
+        </script>",
+    );
+    js.enter(&mut doc, |_| {
+        js.tick(Instant::now() + Duration::from_millis(1))
+    });
+    assert_eq!(
+        text(&doc, "o"),
+        "0,true",
+        "a message event had no ports sequence"
+    );
+}

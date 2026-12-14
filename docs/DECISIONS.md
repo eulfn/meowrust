@@ -3232,7 +3232,9 @@ comment sits on the class.
 
 Ceiling: the parsed nodes are charged to the same per-document node budget as `innerHTML`, so a page
 that parses in a loop is bounded like one that assigns `innerHTML` in a loop; the depth precheck
-refuses deep markup before Blitz parses it.
+refuses deep markup before Blitz parses it, but markup deep enough to reach it is over the 16 KiB
+`setHtml` cap first (one 3-byte tag per level, so 8195 levels take 24 KiB), which makes the size cap
+the refusal a `parseFromString` caller actually sees.
 
 Test first: `crates/meow-js/tests/domparser.rs::
 a_parsed_fragment_answers_lookups_and_runs_no_scripts` was RED first (`DOMParser is not defined`) and
@@ -3251,12 +3253,16 @@ How: the prelude defines `MessagePort` and `MessageChannel` beside `MessageEvent
 started, schedules its delivery with `addTimer(…, 0, …)` — the path `window.postMessage` uses — so it
 never runs inside the script that posted and the post order is the timer order. A port starts by
 `start()` or by setting `onmessage`; an `addEventListener("message", …)` alone is a listener, not a
-start, so a message posted before either waits. `close()` drops the queue and refuses delivery,
-including a message already scheduled. shortcut: the data is passed unserialised, like
+start, so a message posted before either waits. The event carries the spec's empty `ports` sequence,
+so a page that reads `e.ports.length` gets 0 rather than a throw. `close()` drops the queue and refuses
+delivery, including a message already scheduled. shortcut: the data is passed unserialised, like
 `window.postMessage` today, and the optional transfer list is not implemented.
 
 Verify: `crates/meow-js/tests/messaging.rs` was RED first (all four cases: `MessageChannel is not
 defined`) and GREEN after: nothing arrives before the tick, three posts arrive in order as
 `MessageEvent`s, a message queued before `start()` arrives only on the tick after it, a listener alone
-delivers nothing, `onmessage` starts the port, and a closed port delivers nothing. `scripts/gate.sh`
-prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-14.
+delivers nothing, `onmessage` starts the port, and a closed port delivers nothing. Two later tests:
+`a_message_event_carries_an_empty_ports_sequence` was RED first (`""`: the listener threw on
+`e.ports.length`) and GREEN after (`0,true`), and `a_closed_port_delivers_nothing_to_a_listener` pins
+the close check on the `addEventListener` path, where dropping the handler alone would not stop it.
+`scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-14.

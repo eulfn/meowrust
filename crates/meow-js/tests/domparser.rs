@@ -51,6 +51,6 @@ fn a_parsed_fragment_answers_lookups_and_runs_no_scripts() {
     assert_eq!(
         text(&doc, "out"),
         "hi,DIV,1,undefined,TypeError,RangeError",
-        "fragment lookups, an inert script, an unsupported type and the depth refusal"
+        "fragment lookups, an inert script, an unsupported type and a refused oversize document"
     );
 }
