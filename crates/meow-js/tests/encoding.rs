@@ -1,0 +1,146 @@
+//! `TextEncoder`, `TextDecoder`, `structuredClone` and `FormData` — globals sites assume. Window-free,
+//! straight through `Js`. Ported from the unmerged `lith/js-encoding` change; `requestIdleCallback`
+//! from that change is not ported because this tree has its own, with a deadline measured against the
+//! tick's share of a frame.
+
+use blitz_dom::{BaseDocument, DocumentConfig};
+use blitz_html::HtmlDocument;
+use meow_js::Js;
+
+fn start(html: &str) -> (BaseDocument, Js) {
+    let mut doc = HtmlDocument::from_html(
+        html,
+        DocumentConfig {
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let (js, errs) = meow_js::start(&mut doc, None);
+    assert!(errs.is_empty(), "{errs:?}");
+    (doc, js.expect("engine"))
+}
+
+fn text(doc: &BaseDocument, id: &str) -> String {
+    let n = doc.get_element_by_id(id).expect("element");
+    doc.get_node(n).unwrap().text_content()
+}
+
+#[test]
+fn a_multi_byte_string_round_trips_through_utf8() {
+    let (doc, _js) = start(
+        r#"<p id=o></p><script>
+          var s = "héllo ✓ 😀";
+          var bytes = new TextEncoder().encode(s);
+          var back = new TextDecoder().decode(bytes);
+          var viaBuffer = new TextDecoder("utf8").decode(bytes.buffer);
+          var bom = new TextDecoder().decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x41]));
+          var keep = new TextDecoder("utf-8", { ignoreBOM: true }).decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x41]));
+          var fatal = "none";
+          try { new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array([0xff])); } catch (e) { fatal = e.name; }
+          var loose = new TextDecoder().decode(new Uint8Array([0x41, 0xff, 0x42]));
+          var label = "none";
+          try { new TextDecoder("latin1"); } catch (e) { label = e.name; }
+          document.getElementById("o").textContent = [
+            bytes.length, bytes instanceof Uint8Array, back === s, viaBuffer === s, bom, keep.length,
+            fatal, loose, label, new TextEncoder().encoding
+          ].join("|");
+        </script>"#,
+    );
+    // "héllo ✓ 😀": h(1) é(2) llo(3) space(1) ✓(3) space(1) 😀(4) = 15 bytes.
+    assert_eq!(
+        text(&doc, "o"),
+        "15|true|true|true|A|2|TypeError|A\u{fffd}B|RangeError|utf-8"
+    );
+}
+
+#[test]
+fn structured_clone_keeps_a_cycle_and_is_a_different_object() {
+    let (doc, _js) = start(
+        r#"<p id=o></p><script>
+          var a = { n: 1, d: new Date(5), m: new Map([[1, { x: 2 }]]), s: new Set([3]), r: /a+/gi, t: new Uint8Array([1, 2]) };
+          a.self = a;
+          a.list = [a, 2];
+          var b = structuredClone(a);
+          document.getElementById("o").textContent = [
+            b !== a, b.self === b, b.list[0] === b, b.n, b.d.getTime(), b.d !== a.d, b.m.get(1).x, b.m.get(1) !== a.m.get(1),
+            b.s.has(3), b.r.source + b.r.flags, b.t[1], b.t !== a.t
+          ].join("|");
+        </script>"#,
+    );
+    assert_eq!(
+        text(&doc, "o"),
+        "true|true|true|1|5|true|2|true|true|a+gi|2|true"
+    );
+}
+
+#[test]
+fn structured_clone_refuses_functions_and_nodes() {
+    let (doc, _js) = start(
+        r#"<p id=o></p><script>
+          function name(f) { try { f(); return "none"; } catch (e) { return e.name; } }
+          document.getElementById("o").textContent = [
+            name(function () { structuredClone({ f: function () {} }); }),
+            name(function () { structuredClone(document.getElementById("o")); }),
+            name(function () { structuredClone(Symbol("s")); }),
+          ].join("|");
+        </script>"#,
+    );
+    assert_eq!(
+        text(&doc, "o"),
+        "DataCloneError|DataCloneError|DataCloneError"
+    );
+}
+
+/// The absent key is read through `String` because `Array.prototype.join` renders a `null` as an
+/// empty string: a bare `f.get("zz")` could not tell a correct `null` from a wrong `undefined`.
+#[test]
+fn form_data_appends_sets_and_reads_back() {
+    let (doc, _js) = start(
+        r#"<p id=o></p><script>
+          var f = new FormData();
+          f.append("a", "1"); f.append("a", "2"); f.append("b", "x");
+          var seen = [];
+          for (var pair of f) seen.push(pair[0] + "=" + pair[1]);
+          var before = f.getAll("a").join(",");
+          f.set("a", "9");
+          var after = f.getAll("a").join(",");
+          var had = f.has("b");
+          f.delete("b");
+          document.getElementById("o").textContent = [
+            f.get("a"), String(f.get("zz")), before, after, had, f.has("b"), seen.join("&"),
+            Array.from(f.keys()).join(",")
+          ].join("|");
+        </script>"#,
+    );
+    assert_eq!(text(&doc, "o"), "9|null|1,2|9|true|false|a=1&a=2&b=x|a");
+}
+
+#[test]
+fn form_data_from_a_form_reads_its_named_controls() {
+    let (doc, _js) = start(
+        r#"<form id=f><input name=q value="rust"><input type=checkbox name=c value=yes checked>
+           <input type=checkbox name=off><input type=submit name=go value=Go><input value=unnamed>
+           <textarea name=t>words</textarea></form><p id=o></p><script>
+          var d = new FormData(document.getElementById("f"));
+          document.getElementById("o").textContent = Array.from(d).map(function (p) { return p.join("="); }).join("&");
+        </script>"#,
+    );
+    assert_eq!(text(&doc, "o"), "q=rust&c=yes&t=words");
+}
+
+/// A page can build an arbitrarily deep object; the copy must stop at its own bound with a catchable
+/// error instead of walking the engine's stack to its end, and the page keeps running.
+#[test]
+fn structured_clone_refuses_a_structure_nested_past_its_bound() {
+    let (doc, _js) = start(
+        r#"<p id=o></p><script>
+          var a = {}, x = a;
+          for (var i = 0; i < 5000; i++) { x.b = {}; x = x.b; }
+          var out = "ran";
+          try { structuredClone(a); out = "cloned"; } catch (e) { out = e.name; }
+          document.getElementById("o").textContent = out;
+        </script>"#,
+    );
+    assert_eq!(text(&doc, "o"), "RangeError");
+}
