@@ -2477,3 +2477,27 @@ an 800x600 viewport, the `display:none` no-op and an in-view element still align
 `crates/meow-shell/tests/js_events.rs::a_scripts_scroll_into_view_reaches_the_shell` proves the prelude
 method and the native are wired, `{block: "end"}` included. Rebased onto aa357a3, where D211-D222 are taken,
 so this is D223. Date: 2026-12-14.
+
+## D227: form and input IDL attributes reflect their attributes
+
+Why: alpha item 7's script side — `input.type`, `input.name`/`placeholder`, the constraint members
+and a form's `action`/`method`/`enctype`/`target`/`noValidate` were undefined, so
+`input.type === "checkbox"` was false and `form.action` read undefined.
+
+How: the prelude's `HTMLElement` prototype gets tag-gated reflectors built from three small helpers:
+`textReflect` (the attribute, an HTML default, optional lowercasing), `boolReflect` (presence; the
+setter adds or removes the attribute) and `actionReflect` (the attribute resolved against the
+document through `new URL(value, n.getHref())`, "" when absent). Inputs reflect `type` (default
+`text`, lowercased), `name`, `placeholder`, `required`, `multiple`, `min`, `max`, `step` and
+`pattern`; forms reflect `action`, `method` (lowercased, default `get`), `enctype` (default
+`application/x-www-form-urlencoded`), `target` (default "") and `noValidate`. Every getter returns
+`undefined` on a tag its interface does not cover, and a setter on such a tag changes nothing.
+
+Verify: `crates/meow-js/tests/form_reflection.rs::form_and_input_idl_attributes_reflect_their_attributes`
+was RED first (every read came back empty: `,,,,,,,,`) and GREEN after: the checkbox input reads
+`checkbox,n,p,true,false,,,,`, a typeless input reads `text`, the form reads
+`post,text/plain,http://example.com/go,true`, a bare form reads
+`get,application/x-www-form-urlencoded,,`, a div reads `undefined` for action/type/method/required,
+`required = false` removes the attribute, `name = "renamed"` sets it, and a div's `action = …` leaves
+its own attribute untouched. `dom_members.rs` and the rest of the suite stay green, and
+`scripts/gate.sh` prints `GATE ok`. Date: 2026-12-14.
