@@ -2643,3 +2643,23 @@ funnel changed; `crates/meow-shell/tests/js_events.rs::
 document_referrer_names_the_page_a_link_came_from` reads "" for a typed page and the previous URL for a
 page a link reached, RED first (`"undefined"`). The header, cookie, navigation, tab, scroll-into-view,
 `window.name`, hashchange, dialog, form-reflection and loading suites stay green. Date: 2026-12-14.
+## D234: `MouseEvent`, `KeyboardEvent` and `FocusEvent` constructors
+
+Why: `window.Event` existed, but the three interfaces did not, so a page building a synthetic event
+(`new MouseEvent('click', {bubbles: true})`) threw and a feature-detection library took the wrong
+path.
+
+How: three classes beside `Event` in the prelude, each extending `Ev` (so `dispatchEvent` accepts
+them) and copying the spec's init fields with its defaults — MouseEvent's `detail`, `screenX`/`Y`,
+`clientX`/`Y`, four modifiers, `button`, `buttons`; KeyboardEvent's `key`, `code`, `location`,
+`repeat`, `isComposing`, four modifiers and the legacy `keyCode`/`charCode`; FocusEvent's
+`relatedTarget`. `type`, `bubbles` and `cancelable` stay the base's, and the base still copies every
+init member, as `Event` already does.
+
+Verify: `crates/meow-js/tests/event_constructors.rs::mouse_keyboard_and_focus_events_carry_their_init_fields`
+was RED first (`MouseEvent is not defined`) and GREEN after: `new MouseEvent('click', {bubbles: true,
+clientX: 7})` reads 7 and a div's listener sees `click,7,true` through `dispatchEvent` (which returns
+true), `new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13})` reads those,
+`new FocusEvent('focus', {relatedTarget: el})` returns the element, and bare instances read the spec
+zeros/false/""/null (`key` and `code` empty, `keyCode`/`charCode` 0). The `events`,
+`compat_interfaces` and `messaging` suites stay green. Date: 2026-12-14.

@@ -887,6 +887,50 @@
     configurable: true,
   });
   g.Event = Ev;
+  // The synthetic-event constructors a page builds to dispatch at a control (alpha item 7's script
+  // side): each is an `Ev`, so `dispatchEvent` takes it, and carries the init members and defaults
+  // the spec defines. The base copies every init member, as `Event` already does.
+  class MouseEvent extends Ev {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.detail = init.detail ?? 0;
+      this.screenX = init.screenX ?? 0;
+      this.screenY = init.screenY ?? 0;
+      this.clientX = init.clientX ?? 0;
+      this.clientY = init.clientY ?? 0;
+      this.ctrlKey = !!init.ctrlKey;
+      this.shiftKey = !!init.shiftKey;
+      this.altKey = !!init.altKey;
+      this.metaKey = !!init.metaKey;
+      this.button = init.button ?? 0;
+      this.buttons = init.buttons ?? 0;
+    }
+  }
+  class KeyboardEvent extends Ev {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.key = init.key == null ? "" : String(init.key);
+      this.code = init.code == null ? "" : String(init.code);
+      this.location = init.location ?? 0;
+      this.repeat = !!init.repeat;
+      this.isComposing = !!init.isComposing;
+      this.ctrlKey = !!init.ctrlKey;
+      this.shiftKey = !!init.shiftKey;
+      this.altKey = !!init.altKey;
+      this.metaKey = !!init.metaKey;
+      this.keyCode = init.keyCode ?? 0;
+      this.charCode = init.charCode ?? 0;
+    }
+  }
+  class FocusEvent extends Ev {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.relatedTarget = init.relatedTarget ?? null;
+    }
+  }
+  g.MouseEvent = MouseEvent;
+  g.KeyboardEvent = KeyboardEvent;
+  g.FocusEvent = FocusEvent;
   g.performance = { now: () => n.now() };
   // `window.getSelection()` (D49): the selection blitz-dom keeps is what Ctrl+C copies, so the object
   // reads the document's selected text on demand — a field read, no style or layout pass — and clears
