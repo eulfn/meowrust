@@ -2613,3 +2613,31 @@ was RED first (the URL members and `compatMode` all read empty) and GREEN after:
 `history.pushState(null, '', '/other')` `location.href` is `http://example.com/other` while
 `document.URL` is still the loaded address. The `history_api`, `url_spec` and `url_attributes` suites
 stay green. Date: 2026-12-14.
+
+## D233: `compareDocumentPosition`, `isEqualNode` and `normalize` on the node object
+
+Why: a library that sorted node handles, decided whether two handles were the same element, or relied
+on adjacent text being merged threw on the first call, and text nodes a script built stayed
+unmerged.
+
+How: three `Node.prototype` methods over the existing natives. `compareDocumentPosition` walks the
+ancestor chains with the prelude's `pathOf`: different roots give DISCONNECTED (1), another node on
+one side gives PRECEDING|CONTAINS (2|8) when it is the ancestor or FOLLOWING|CONTAINED_BY (4|16) when
+it is the descendant, and distinct branches are ordered by their children's indices at the common
+ancestor; a node against itself is 0. `isEqualNode` compares node type, tag case-insensitively, every
+attribute name and value (`n.attrNames`/`n.getAttr`), children recursively, and text by `n.getText`;
+a null, document or other non-node argument is false. `normalize` walks the child list, folds each
+run of adjacent text children into the first (concatenating `data`, removing the rest through
+`n.remove`), drops an empty text node, recurses into element children and leaves them in place.
+
+Ceiling: the implementation-specific bit (32) is not set on a disconnected pair, and the document
+object itself is not a `Node` here, so it is never an argument.
+
+Verify: `crates/meow-js/tests/node_order.rs::node_order_equality_and_normalization` was RED first
+(`not a function`) and GREEN after: `a.compareDocumentPosition(b)` is 4 with no PRECEDING bit,
+`b.compareDocumentPosition(a)` is 2, the parent/child pair is 20 (4|CONTAINED_BY) and 10
+(2|CONTAINS), a detached node is 1 from either side, a node against itself is 0, a deep clone is
+`isEqualNode` its source but a different handle, one changed attribute makes it unequal, null and the
+document read false, and three adjacent text nodes normalize to one with the same text (`3` children,
+`onetwothreefour`, element child in place). The `dom`, `dom_members` and `events` suites stay green.
+Date: 2026-12-14.
