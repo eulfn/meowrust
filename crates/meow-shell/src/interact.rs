@@ -36,25 +36,27 @@ thread_local! {
     /// `NavigationOptions` has no target, so the shell reads it from the form before the event
     /// reaches Blitz and carries it on the request.
     static FORM_NEW_TAB: Cell<bool> = const { Cell::new(false) };
-    /// The `target=_blank` link whose synthetic click is being dispatched: the navigation Blitz
-    /// queues for that click opens behind the active tab (`NavRequest::new_tab`) instead of in
-    /// place. Set only for the dispatch, so a later navigation cannot inherit it.
-    static BLANK_LINK: RefCell<Option<Url>> = const { RefCell::new(None) };
+    /// The `target=_blank` link whose click is being dispatched: the navigation that click's own
+    /// default action queues opens behind the active tab (`NavRequest::new_tab`) instead of in place.
+    /// Set only for the dispatch, and keyed to the click rather than to a URL: Blitz reads the
+    /// element's `href` when it performs the default action, after the page's listeners, so a listener
+    /// that rewrites the link still gets the tab (review of 048ecee, "the mark compares URLs"), while
+    /// a listener's own script navigation carries the script mark and never takes this one.
+    static BLANK_CLICK: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Dispatch `click` with `url` marked as the `target=_blank` link it follows. The page's listeners
-/// run inside `click` (they may `preventDefault`, which skips Blitz's default action and opens no
-/// tab), and the navigation the click queues is the background-tab one.
-pub fn blank_click(url: Url, click: impl FnOnce()) {
-    BLANK_LINK.with(|slot| *slot.borrow_mut() = Some(url));
+/// Dispatch `click` as the click of a `target=_blank` link: the one navigation Blitz's default action
+/// queues for it opens behind the active tab. The page's listeners run inside `click` (they may
+/// `preventDefault`, which skips that default action and opens no tab).
+pub fn blank_click(click: impl FnOnce()) {
+    BLANK_CLICK.with(|mark| mark.set(true));
     click();
-    BLANK_LINK.with(|slot| *slot.borrow_mut() = None);
+    BLANK_CLICK.with(|mark| mark.set(false));
 }
 
-/// Whether the click being dispatched is the one that follows `url` (see [`blank_click`]). Peeked,
-/// not taken: only [`blank_click`] decides when the mark ends.
-fn blank_link_is(url: &Url) -> bool {
-    BLANK_LINK.with(|slot| slot.borrow().as_ref().is_some_and(|blank| blank == url))
+/// Whether the click being dispatched is a `target=_blank` link's own (see [`blank_click`]).
+fn blank_click_is_active() -> bool {
+    BLANK_CLICK.with(Cell::get)
 }
 
 /// Snapshot the form that owns `node`, taken before the event reaches Blitz. A node outside a form
@@ -575,7 +577,8 @@ impl NavigationProvider for LinkNav {
         // S11/B2: the page's script marks the navigation it asks for, and this is where that request
         // becomes a `NavRequest` — so the mark is bound to its own request and cannot be inherited by
         // the next navigation (a meta refresh, an Enter-activated link).
-        let download = if meow_js::take_script_navigation() {
+        let scripted = meow_js::take_script_navigation();
+        let download = if scripted {
             Download::Refuse
         } else {
             Download::Allow
@@ -587,13 +590,14 @@ impl NavigationProvider for LinkNav {
         // entries from Blitz stand. Always take it: a link must not inherit an earlier form.
         let entries = take_form_snapshot();
         // A form is the only navigation that brings a content type (D70); a link inside a form must
-        // not inherit its target, so only a form submit uses the form's mark. The blank-link mark is
-        // the click being dispatched and names that click's URL, so a listener's own script
-        // navigation cannot take it for another. Take the form mark first either way: the URL-cap
-        // check below must not leave it for the next navigation.
+        // not inherit its target, so only a form submit uses the form's mark. The blank-click mark is
+        // the click being dispatched: the navigation that click's own default action queues is the
+        // tab, whatever URL the element holds by then, while a listener's script navigation carries
+        // the script mark above and does not take it. Take the form mark first either way: the
+        // URL-cap check below must not leave it for the next navigation.
         let form_new_tab = take_form_new_tab() && options.content_type.is_some();
-        let new_tab =
-            form_new_tab || (options.content_type.is_none() && blank_link_is(&options.url));
+        let new_tab = form_new_tab
+            || (options.content_type.is_none() && !scripted && blank_click_is_active());
         // F4: over the cap the request is dropped here, before it is queued or the loop is woken — after the
         // two marks are taken, so neither leaks into the next navigation.
         if options.url.as_str().len() > MAX_URL_BYTES {

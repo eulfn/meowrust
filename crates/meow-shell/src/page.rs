@@ -239,11 +239,11 @@ impl PageDoc {
             // Alpha item 3: a `target=_blank` link is the page's click first. Blitz queues the
             // navigation when no listener prevented the click, and the mark makes that navigation
             // the background-tab one.
-            Planned::NewTab(url, event) => (event, false, Some(url)),
-            Planned::Link(_, event) => (event, false, None),
+            Planned::NewTab(_, event) => (event, false, true),
+            Planned::Link(_, event) => (event, false, false),
             Planned::Click(id, event) => {
                 let toggle = self.js.is_some() && toggles(&self.inner(), id, space);
-                (event, toggle, None)
+                (event, toggle, false)
             }
             Planned::Nothing => return Activation::None,
         };
@@ -252,9 +252,10 @@ impl PageDoc {
             self.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
             self.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
         };
-        match blank {
-            Some(url) => blank_click(url, click),
-            None => click(),
+        if blank {
+            blank_click(click);
+        } else {
+            click();
         }
         if toggle {
             // Blitz queues `input` for the toggle but has no change event: deliver one still queued
@@ -274,9 +275,9 @@ impl PageDoc {
         let Some(id) = self.inner().get_hover_node_id() else {
             return false;
         };
-        let Some(url) = new_tab_link_at(&self.inner(), id) else {
+        if new_tab_link_at(&self.inner(), id).is_none() {
             return false;
-        };
+        }
         let Some(event) = self
             .inner()
             .get_node(id)
@@ -284,7 +285,7 @@ impl PageDoc {
         else {
             return false;
         };
-        blank_click(url, || {
+        blank_click(|| {
             self.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
             self.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
         });
