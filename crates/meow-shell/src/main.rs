@@ -20,8 +20,8 @@ use meow_shell::crash;
 use meow_shell::exit::{EXIT_WAIT, quiet_before_exit};
 use meow_shell::find::find_step;
 use meow_shell::interact::{
-    Activation, LinkNav, activate, apply_scroll, focus_step, hovered_link, hovered_new_tab_link,
-    page_wants_keys, scroll_for_key, scroll_to, select_all_text,
+    Activation, LinkNav, activate, focus_step, hovered_link, hovered_new_tab_link, page_wants_keys,
+    scroll_for_key, select_all_text,
 };
 use meow_shell::loading::{self, Loading};
 use meow_shell::nav::{
@@ -1530,13 +1530,18 @@ impl Shell {
         let Some(view) = self.inner.windows.get_mut(&window_id) else {
             return false;
         };
-        let mut doc = view.doc.inner_mut();
-        if page_wants_keys(&doc) {
+        let Some(page) = (&mut *view.doc as &mut dyn std::any::Any).downcast_mut::<PageDoc>()
+        else {
+            return false;
+        };
+        if page_wants_keys(&page.inner()) {
             return false;
         }
-        let height = f64::from(doc.viewport().window_size.1) / doc.viewport().scale_f64();
-        apply_scroll(&mut doc, scroll, height);
-        drop(doc);
+        let height = {
+            let doc = page.inner();
+            f64::from(doc.viewport().window_size.1) / doc.viewport().scale_f64()
+        };
+        page.scroll(scroll, height);
         view.request_redraw();
         true
     }
@@ -1804,10 +1809,10 @@ impl ApplicationHandler for Shell {
             // now be scrolled to its entry's offset; the repaint at that offset is the next frame.
             if let Some(offset) = self.pending_scroll.take()
                 && let Some(view) = self.inner.windows.get_mut(&window_id)
+                && let Some(page) =
+                    (&mut *view.doc as &mut dyn std::any::Any).downcast_mut::<PageDoc>()
             {
-                let mut doc = view.doc.inner_mut();
-                scroll_to(&mut doc, offset);
-                drop(doc);
+                page.scroll_to(offset);
                 view.request_redraw();
             }
             let rendered = self.frames.fetch_add(1, Ordering::Relaxed) + 1;

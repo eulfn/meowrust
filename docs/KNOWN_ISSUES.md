@@ -151,9 +151,11 @@
   Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`,
   `message`; `CustomEvent` carries `detail`, and `window.postMessage(data, targetOrigin)` delivers a `MessageEvent`
   (`data`, the page's own `origin`, the window as `source`) on a zero-delay timer, dropping a foreign `targetOrigin`
-  silently. There is no capture phase (`capture` is treated as bubble), no `mousemove`/`mouseover`/`scroll`/`resize`/`wheel`, no touch,
+  silently. There is no capture phase (`capture` is treated as bubble), no `mousemove`/`mouseover`/`resize`/`wheel`, no touch,
   `change` only for text fields (on blur), `submit` is synthesized from a click on a submit button or Enter in a text
-  field (nearest `<form>` ancestor; the `form=` attribute and implicit-submission blocking are ignored). Timers: a
+  field (nearest `<form>` ancestor; the `form=` attribute and implicit-submission blocking are ignored). `scroll` fires once
+  per viewport move through the shell's own scroll (a key, Home/End, a restored offset), at the document and window with
+  `scrollY`; the wheel path is blitz-shell's and fires none. Timers: a
   repeating timer is clamped to >= 4 ms and runs once per tick; a tick runs at most 100 callbacks; `requestAnimationFrame`
   is a 16 ms timer, not vsync. Only the active tab's timers run (a background tab's pause), and a hidden tab
   earns no idle refill of its JS budget at all (FR4/D129): whatever is still delivered to it — a settling

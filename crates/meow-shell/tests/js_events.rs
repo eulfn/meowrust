@@ -7,8 +7,9 @@ use blitz_dom::Document;
 use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent, UiEventData};
 use blitz_traits::time::Timestamp;
 use meow_shell::build_page;
-use meow_shell::interact::{Activation, LinkNav};
+use meow_shell::interact::{Activation, LinkNav, scroll_for_key};
 use meow_shell::page::PageDoc;
+use winit::keyboard::KeyCode;
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/");
 
@@ -641,4 +642,34 @@ fn a_click_chain_that_never_ends_stops_after_a_second_of_clicks() {
     }
     let n: u32 = text(&doc, "log").parse().expect("a count");
     assert!(n <= 64 + 16, "{n} clicks: the ping-pong chain was not cut");
+}
+
+/// KNOWN_ISSUES, JS events: a viewport scroll delivered no `scroll` event, so infinite scroll, sticky
+/// headers and lazy loading never woke. The shell now fires one at the document and window, with the
+/// new offset, after its own scroll (keyboard, `scroll_to`); a scroll that moves nothing fires none.
+#[test]
+fn a_scroll_fires_one_scroll_event_with_the_new_offset() {
+    let (mut doc, _) = page(
+        "<!doctype html><title>scroll</title><body style=\"height:5000px\">\
+         <p id=\"log\"></p><script>\
+           document.getElementById('log').textContent = 'ready';\
+           let n = 0;\
+           window.addEventListener('scroll', (e) => {\
+             n += 1;\
+             document.getElementById('log').textContent = n + '@' + e.scrollY;\
+           });\
+         </script></body>",
+    );
+    assert_eq!(text(&doc, "log"), "ready", "the script ran and listens");
+
+    // One Down key moves the viewport one line (LINE_PX) and fires exactly one event, at the window.
+    let down = scroll_for_key(KeyCode::ArrowDown, false).expect("a scroll key");
+    assert!(doc.scroll(down, 600.0), "the page is long enough to scroll");
+    assert_eq!(text(&doc, "log"), "1@40");
+
+    // `scroll_to` fires once when it moves the offset, and not at all when it is already there.
+    assert!(doc.scroll_to(0.0), "the offset moved back to the top");
+    assert_eq!(text(&doc, "log"), "2@0");
+    assert!(!doc.scroll_to(0.0), "already at the top");
+    assert_eq!(text(&doc, "log"), "2@0", "a no-op scroll fired an event");
 }

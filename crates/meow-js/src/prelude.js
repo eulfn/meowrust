@@ -1343,6 +1343,13 @@
         }
         walk(ev, type === "load" ? [g] : [document, g]);
       },
+      // The viewport moved through the shell's own scroll (a key, `scroll_to`): one event at the
+      // document and the window, with the new offset, and no ancestor walk — a browser fires the
+      // page's scroll there (KNOWN_ISSUES had none at all, so lazy loading never woke).
+      scrolled(y) {
+        const ev = new Ev("scroll", { cancelable: false, bubbles: false, target: document, scrollX: 0, scrollY: y });
+        walk(ev, [document, g]);
+      },
       tick(now) {
         let ran = 0;
         const began = n.now();
