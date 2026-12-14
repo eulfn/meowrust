@@ -666,6 +666,17 @@
   });
   g.Event = Ev;
   g.performance = { now: () => n.now() };
+  // `window.getSelection()` (D49): the selection blitz-dom keeps is what Ctrl+C copies, so the object
+  // reads the document's selected text on demand — a field read, no style or layout pass — and clears
+  // it through the document. Nodes and offsets are out of scope, so there is no anchorNode or
+  // getRangeAt (a caller wanting one gets `undefined`, as a member this build does not have).
+  const selection = {
+    toString: () => n.selectedText() ?? "",
+    get rangeCount() { return n.selectedText() == null ? 0 : 1; },
+    get isCollapsed() { return n.selectedText() == null; },
+    removeAllRanges() { n.clearSelection(); },
+  };
+  g.getSelection = () => selection;
   // getComputedStyle (M6). shortcut: scripts run before any style pass, so blitz-dom has no computed values to
   // read yet. The answer is the element's inline `style` attribute, then the initial value for `display`
   // (inline for phrasing tags, block for the rest) and `visibility`, and "" for every other property. The

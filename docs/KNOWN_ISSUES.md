@@ -144,7 +144,9 @@
   textarea, select, option), `checked`/`defaultChecked`/`disabled`, and a select's `options`/`selectedOptions`/
   `selectedIndex` with an option's `selected`/`value` (`form_state.rs`; a change by script fires no event and a
   radio is exclusive within its form); globally there is `getComputedStyle` (D128: the inline style, then the
-  initial `display`/`visibility`, `""` for the rest, because no style pass has run while scripts do) and
+  initial `display`/`visibility`, `""` for the rest, because no style pass has run while scripts do),
+  `getSelection` (D49: `toString` reads the text Ctrl+C copies, `rangeCount`, `isCollapsed`, and
+  `removeAllRanges` clears it; no `anchorNode`/`focusNode`/`getRangeAt`) and
   `customElements` (D100; the class constructor never runs, only `connectedCallback`), and the `HTMLElement`/
   `HTMLLinkElement`/`HTMLScriptElement` interfaces exist for `instanceof`. Absent: `createDocumentFragment`,
   `document.write`, `getRootNode`, `scrollIntoView`, `outerHTML` and shadow DOM.

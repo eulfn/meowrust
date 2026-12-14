@@ -2449,6 +2449,16 @@ fn install<'js>(
             .map(|n| n.text_content().trim().to_owned())
             .unwrap_or_default()
     ));
+    // `window.getSelection()`: the selection blitz-dom keeps for the shell (D49) — the text Ctrl+C
+    // copies. A read is a field read, so no style or layout pass runs; clearing it repaints.
+    native!("selectedText", |_c, d| Ok::<_, Error>(
+        d.get_selected_text()
+    ));
+    native!("clearSelection", |_c, d| {
+        d.clear_text_selection();
+        d.shell_provider.request_redraw();
+        Ok::<_, Error>(())
+    });
     native_write!("setTitle", |c, d, b, s: String| {
         b.text(&c, s.len())?;
         // A page with no <title> gets one in <head>, so the assignment is not silently dropped.
