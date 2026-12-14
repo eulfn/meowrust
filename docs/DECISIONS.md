@@ -3206,3 +3206,27 @@ after: a loopback page served `text/html; charset=iso-8859-2` reads `ISO-8859-2|
 own script, a page with no charset reads `UTF-8|text/html`, a `.txt` file's page reports `text/plain`,
 an `.html` file's page reads `UTF-8|text/html`, and a page assigning both values changes nothing. The
 `document_metadata`, `js_events` and `tabs_forms` suites stay green. Date: 2026-12-15.
+## D258: `DOMParser().parseFromString(…, 'text/html')` for fragments
+
+Why: template libraries and sanitizers parse markup with `new DOMParser().parseFromString(…, 'text/html')`
+before inserting it; the constructor did not exist, so their code threw.
+
+How: a prelude-only class — no native. `parseFromString` builds one detached element with the
+document's `createElement` and puts the markup through its `innerHTML` setter, so the same depth and
+node budgets as every `innerHTML` apply, the markup takes the detached path (its `<script>` elements
+never run), and lookup is delegated to that element. The result is a document-like object: `body` and
+`documentElement` are the detached element, `querySelector`/`querySelectorAll` delegate to it,
+`getElementById` filters its `[id]` elements by the exact attribute (no selector escaping), and
+`title` reads the first parsed `<title>`. Any other type string throws a `TypeError`. shortcut: this
+is not a full Document — no head/body split, no live document and only `text/html`; the shortcut
+comment sits on the class.
+
+Ceiling: the parsed nodes are charged to the same per-document node budget as `innerHTML`, so a page
+that parses in a loop is bounded like one that assigns `innerHTML` in a loop; the depth precheck
+refuses deep markup before Blitz parses it.
+
+Test first: `crates/meow-js/tests/domparser.rs::
+a_parsed_fragment_answers_lookups_and_runs_no_scripts` was RED first (`DOMParser is not defined`) and
+GREEN after: `#b` reads `hi`, `getElementById('a')` is a `DIV`, one `p` is found, the parsed script
+left `window.ran` undefined, `text/xml` answered `TypeError`, and `<div>` repeated 5000 times was
+refused with `RangeError` instead of crashing. Date: 2026-12-14.
