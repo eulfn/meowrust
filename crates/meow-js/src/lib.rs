@@ -75,6 +75,16 @@ fn truncate_window_name(name: &str) -> &str {
     &name[..name.floor_char_boundary(MAX_WINDOW_NAME_BYTES)]
 }
 
+/// A browsing context's `window.name` and the origin of the document that wrote it. The shell hands
+/// one cell to every document a tab builds, so the name outlives a navigation — but a page on one
+/// site must not leave a value the next site reads, so the origin travels beside the value and a
+/// cross-origin navigation starts the name over.
+#[derive(Default)]
+pub struct WindowName {
+    pub name: RefCell<String>,
+    pub origin: RefCell<Option<String>>,
+}
+
 /// Largest buffer one random-source native call fills: the Web Crypto `getRandomValues` quota, so a
 /// page cannot ask for an unbounded read. A bigger request is refused with a `QuotaExceededError`.
 pub const RANDOM_MAX: usize = 65536;
@@ -1279,7 +1289,7 @@ impl Js {
         Self::named(
             doc,
             persistent,
-            Rc::new(RefCell::new(String::new())),
+            Rc::new(WindowName::default()),
             Rc::new(String::new()),
         )
     }
@@ -1289,7 +1299,7 @@ impl Js {
     fn named(
         doc: Doc,
         persistent: bool,
-        window_name: Rc<RefCell<String>>,
+        window_name: Rc<WindowName>,
         referrer: Rc<String>,
     ) -> Result<Js, String> {
         let rt = Runtime::new().map_err(|e| e.to_string())?;
@@ -2428,7 +2438,7 @@ fn install<'js>(
     clicks: Rc<RefCell<Vec<NodeId>>>,
     click_flag: Rc<Cell<Option<NodeId>>>,
     forms: Rc<RefCell<Vec<NodeId>>>,
-    window_name: Rc<RefCell<String>>,
+    window_name: Rc<WindowName>,
     referrer: Rc<String>,
 ) -> rquickjs::Result<Installed> {
     let n = Object::new(ctx.clone())?;
@@ -2933,10 +2943,13 @@ fn install<'js>(
     // value past it is truncated instead of refused.
     let read_name = window_name.clone();
     native!("windowName", |_c, _d| Ok::<_, Error>(
-        read_name.borrow().clone()
+        read_name.name.borrow().clone()
     ));
-    native!("setWindowName", |_c, _d, value: String| {
-        *window_name.borrow_mut() = truncate_window_name(&value).to_owned();
+    // The write records which site made it beside the value: `start_with_policy_and_name` compares
+    // that origin with the next document's and clears the name when they differ.
+    native!("setWindowName", |_c, d, value: String| {
+        *window_name.name.borrow_mut() = truncate_window_name(&value).to_owned();
+        *window_name.origin.borrow_mut() = Some(d.url().origin().ascii_serialization());
         Ok::<_, Error>(())
     });
     // The one string every request sends is the one `navigator.userAgent` reports (D52), read from
@@ -3855,7 +3868,7 @@ pub fn start_with_policy(
     base: Option<&str>,
     policy: Option<&meow_net::ScriptPolicy>,
 ) -> (Option<Js>, Vec<String>) {
-    start_with_policy_and_name(doc, base, policy, Rc::new(RefCell::new(String::new())), "")
+    start_with_policy_and_name(doc, base, policy, Rc::new(WindowName::default()), "")
 }
 
 /// [`start_with_policy`] with the browsing context's `window.name`, in the tab's own cell: the shell
@@ -3867,11 +3880,21 @@ pub fn start_with_policy_and_name(
     doc: &mut BaseDocument,
     base: Option<&str>,
     policy: Option<&meow_net::ScriptPolicy>,
-    window_name: Rc<RefCell<String>>,
+    window_name: Rc<WindowName>,
     referrer: &str,
 ) -> (Option<Js>, Vec<String>) {
-    let initial = truncate_window_name(&window_name.borrow()).to_owned();
-    *window_name.borrow_mut() = initial;
+    let initial = truncate_window_name(&window_name.name.borrow()).to_owned();
+    *window_name.name.borrow_mut() = initial;
+    // A cross-origin navigation starts the name over: a page on one site must not leave a value the
+    // next site reads. Same-origin navigation and a reload keep it, and a document with no address of
+    // its own — or one whose address does not parse — leaves it as it was.
+    let stored = window_name.origin.borrow().clone();
+    if let (Some(base), Some(stored)) = (base, stored)
+        && let Ok(url) = url::Url::parse(base)
+        && url.origin().ascii_serialization() != stored
+    {
+        window_name.name.borrow_mut().clear();
+    }
     let scripts = collect(doc, base, policy);
     if scripts.is_empty() && !has_inline_handlers(doc) {
         return (None, vec![]);

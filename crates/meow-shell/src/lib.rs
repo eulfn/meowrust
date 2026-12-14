@@ -26,12 +26,13 @@ use meow_net::MeowNetProvider;
 
 /// The cell a tab's `window.name` lives in (`window-name` task). The shell creates one per tab and
 /// hands the same cell to every document it builds in that tab, so a name a page writes survives a
-/// navigation or a reload, a new tab starts with the empty string, and two tabs never share one.
-pub type WindowName = std::rc::Rc<std::cell::RefCell<String>>;
+/// navigation or a reload, a new tab starts with the empty string, and two tabs never share one. The
+/// cell also remembers the site that wrote the name, so the next origin starts without it.
+pub type WindowName = std::rc::Rc<meow_js::WindowName>;
 
 /// A new tab's name: the empty string until a page writes it.
 pub fn new_window_name() -> WindowName {
-    std::rc::Rc::new(std::cell::RefCell::new(String::new()))
+    std::rc::Rc::new(meow_js::WindowName::default())
 }
 
 /// R32: the URL relative references in the page resolve against. http(s) targets are their own

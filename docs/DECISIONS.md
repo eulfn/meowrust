@@ -2768,3 +2768,21 @@ was RED first (`the backup: NotFound`) and GREEN after; `a_second_damaged_write_
 and `a_byte_that_does_not_decode_is_backed_up_verbatim` pin the keep-first and verbatim-bytes rules,
 and `a_clean_bookmarks_file_writes_no_backup` the negative half. The duplicate, ceiling, trim and
 `one_unreadable_byte_does_not_cost_every_saved_bookmark` tests stay green. Date: 2026-12-14.
+
+## D240: `window.name` is cleared when the tab crosses an origin
+
+Why: the tab's name cell outlived every navigation, so a page on one site could leave a tracking
+value that the next, cross-origin site read (`window.name` is a well-known fallback for state a
+browser does not hand across sites). Browsers reset the name on a cross-origin navigation.
+
+What: `WindowName` (`Rc<meow_js::WindowName>`) now holds the value and the origin of the document that
+last wrote it; the `setWindowName` native records `url`'s origin beside the value it truncates and
+stores. `start_with_policy_and_name` compares the new document's `base` origin with the stored one and
+clears the name when they differ. Same-origin navigation and a reload keep it, a new tab starts empty,
+and a document with no address — or one whose address does not parse — leaves the cell as it was.
+
+Test first: `crates/meow-shell/tests/tabs_forms.rs::a_window_name_does_not_cross_an_origin` was RED
+first (a document at `http://other.test/` read `flow-2`, the previous site's value) and GREEN after:
+`http://example.com/` writes `flow-2`, `http://example.com/next` reads it, `http://other.test/` reads
+`""`, and returning to the first origin still reads `""`. The per-tab/navigation/reload, truncation
+and empty-string tests stay green. Date: 2026-12-14.

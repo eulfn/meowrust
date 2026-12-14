@@ -892,7 +892,7 @@ fn a_window_name_belongs_to_the_tab_and_the_next_document_is_born_with_it() {
         name.clone(),
     );
     assert_eq!(
-        name.borrow().as_str(),
+        name.name.borrow().as_str(),
         "flow-2",
         "the write did not reach the tab"
     );
@@ -945,7 +945,7 @@ fn a_window_name_over_the_cap_is_truncated_not_refused() {
         "the write was refused: {:?}",
         doc.take_js_errors()
     );
-    assert_eq!(name.borrow().len(), meow_js::MAX_WINDOW_NAME_BYTES);
+    assert_eq!(name.name.borrow().len(), meow_js::MAX_WINDOW_NAME_BYTES);
     assert_eq!(
         doc.find_title_node()
             .map(|n| n.text_content())
