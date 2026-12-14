@@ -334,6 +334,27 @@
           return on;
         },
         get length() { return this._l().length; },
+        item(i) {
+          const tokens = this._l();
+          const at = Math.trunc(Number(i));
+          return at >= 0 && at < tokens.length ? tokens[at] : null;
+        },
+        get value() { return n.getAttr(id, "class") || ""; },
+        set value(v) {
+          const text = String(v);
+          if (text === "") n.delAttr(id, "class");
+          else n.setAttr(id, "class", text);
+        },
+        // A token present at all is replaced in place; this list keeps no token validation, so an
+        // empty or whitespace-bearing argument is accepted where a browser would throw.
+        replace(oldToken, newToken) {
+          const tokens = this._l();
+          const at = tokens.indexOf(String(oldToken));
+          if (at < 0) throw new DOMException("the token is not in the list", "NotFoundError");
+          tokens[at] = String(newToken);
+          this._s(tokens);
+          return true;
+        },
         toString() { return n.getAttr(id, "class") || ""; },
       };
     }
