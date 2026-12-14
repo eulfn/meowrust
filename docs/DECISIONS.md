@@ -3409,3 +3409,30 @@ Verify: `crates/meow-js/tests/fetch.rs::a_response_clones_before_its_body_is_use
 equal `text()` results and equal `url`/`redirected`/`status`/`Content-Type`, `bodyUsed` is false and
 false before the read and true and true after, `clone()` on either spent body throws a `TypeError`, and
 the server saw one request. The other fetch, text, JSON and header cases stay green. Date: 2026-12-15.
+
+## D266: `view-source:` URLs and Ctrl+U
+
+Why: a typed `view-source:http://…` was read as a search (or refused as an unknown scheme), so there
+was no way to see a page's markup — the standard step before deciding whether a page is safe to show.
+
+How: `parse_entry` (meow-nav) recognizes the `view-source:` prefix and accepts only an absolute
+http(s) inner URL; a nested `view-source:`, a `file:` URL or any other scheme is a bad entry and gets
+the error page before any request. `nav::load` branches on the scheme: the inner URL is fetched with
+the same navigation request (`document_download_from_with_referrer` — the cookie jar, redirects,
+certificate trust and the navigator's body cap; never a download), decoded with the response's
+charset, and rendered by `source.rs` with `BUILT_IN_STYLE` and `meow_nav::view::escape` over every
+line, each prefixed with a line number. The generated page carries no script, no sub-resource and no
+script policy; nothing from the response is parsed. Its URL and title are `view-source:<final URL>`, so
+Back and Reload go through the same branch. Ctrl+U is a binding (`KeyCode::KeyU` plus Ctrl, listed in
+the help table) that opens `view-source:<current URL>` in a new tab through the typed-entry path; it
+does nothing on a generated `meow://` page and respects the tab cap.
+
+Ceiling: the shown text is capped at `source::SOURCE_BYTES` (1 MiB) under the navigation's own body
+cap; past it the page prints how many bytes were cut. The escaping is linear in the shown bytes, and
+the page's lines are the only loop.
+
+Verify: `crates/meow-shell/tests/view_source.rs` was RED first (the action was missing, so the test
+did not compile) and GREEN after: the two markup lines come back escaped with `1`/`2` line numbers and
+the script tag is inert text, a 2 MiB body is cut with `source cut at … of 2097152 bytes`, nested
+`view-source:`, `file:` and `ftp:` entries are refused with the usual error page and no history entry,
+and Ctrl+U is the bound action in the help table. Date: 2026-12-15.

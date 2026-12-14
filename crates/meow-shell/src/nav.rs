@@ -1309,6 +1309,58 @@ impl Navigator {
     }
 }
 
+/// The inner http(s) address of a `view-source:` URL. `None` for a nested `view-source:`, a `file:`
+/// URL or another scheme — what a typed entry refuses before any request.
+pub fn view_source_inner(url: &Url) -> Option<Url> {
+    let rest = url.as_str().strip_prefix("view-source:")?;
+    Url::parse(rest)
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https") && u.host().is_some())
+}
+
+/// The `view-source:` page: the inner address is fetched through the navigation's own request
+/// (redirects, cookie jar, certificate trust and body cap — never a download), its bytes decoded with
+/// the response's charset and shown escaped and line-numbered. Nothing in the response is parsed or
+/// runs, and the generated page itself has no scripts and fetches no sub-resources.
+fn view_source_page(
+    url: &Url,
+    initiator: Option<&str>,
+    limit: usize,
+    referrer_policy: ReferrerPolicy,
+) -> Page {
+    let Some(inner) = view_source_inner(url) else {
+        let input = url.to_string();
+        return error_page(url.as_str(), &LoadError::BadUrl { input });
+    };
+    let pending = match meow_net::document_download_from_with_referrer(
+        initiator,
+        inner.as_str(),
+        referrer_policy,
+    ) {
+        Ok(pending) => pending,
+        Err(e) => return error_page(url.as_str(), &clean_error(e.into())),
+    };
+    let final_url = clean_final_url(&pending.final_url);
+    let charset = pending.charset().map(str::to_ascii_uppercase);
+    match pending.with_limit(limit).read() {
+        Ok(loaded) => Page {
+            target: final_url.clone(),
+            url: format!("view-source:{final_url}"),
+            html: crate::source::source_page(&final_url, &loaded.bytes, loaded.charset.as_deref()),
+            failed: false,
+            downloaded: false,
+            certificate: None,
+            script_policy: None,
+            refresh: None,
+            referrer: None,
+            referrer_policy,
+            charset,
+            content_type: "text/html".to_owned(),
+        },
+        Err(e) => error_page(url.as_str(), &clean_error(e.into())),
+    }
+}
+
 fn load(
     url: &Url,
     downloads: Option<&Path>,
@@ -1336,6 +1388,9 @@ fn load(
             charset: None,
             content_type: "text/html".to_owned(),
         };
+    }
+    if shown.scheme() == "view-source" {
+        return view_source_page(&shown, initiator, limit, referrer_policy);
     }
     if shown.scheme() == "file" {
         let target = match shown.to_file_path() {
@@ -1569,6 +1624,8 @@ pub enum Action {
     Back,
     Forward,
     Reload,
+    /// Ctrl+U: open the current page's source in a new tab.
+    ViewSource,
     /// Alt+Home: back to the page the window opened with.
     Home,
     /// Ctrl+= / Ctrl+-: page zoom for this tab.
@@ -1627,6 +1684,7 @@ pub fn key_action(
         KeyCode::KeyD if ctrl && !alt => Bookmark,
         KeyCode::KeyB if ctrl && !alt => ShowBookmarks,
         KeyCode::KeyH if ctrl && !alt => ShowHistory,
+        KeyCode::KeyU if ctrl && !alt => ViewSource,
         KeyCode::KeyA if ctrl && !alt => SelectAllPage,
         // Shift, so plain Ctrl+S stays the page's (a browser's "save this page" is a different thing
         // from a screenshot of the viewport, and this key is not the page's to lose).
@@ -1770,6 +1828,14 @@ pub fn bindings() -> Vec<Binding> {
             KeyCode::KeyH,
             CTRL,
             ShowHistory,
+        ),
+        row(
+            "Ctrl+U",
+            "View the page source",
+            false,
+            KeyCode::KeyU,
+            CTRL,
+            ViewSource,
         ),
         row("F1", "Show this help", false, KeyCode::F1, 0, ShowHelp),
         row("Ctrl+T", "New tab", false, KeyCode::KeyT, CTRL, NewTab),

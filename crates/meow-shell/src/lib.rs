@@ -16,6 +16,7 @@ pub mod scheme;
 pub mod screenshot;
 pub mod session;
 pub mod settings;
+pub mod source;
 pub mod store;
 
 use blitz_dom::{DocumentConfig, LocalName, QualName, UserAgentStylesheet, ns};
