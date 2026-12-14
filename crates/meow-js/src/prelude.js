@@ -519,7 +519,12 @@
       }
     }
     hasAttribute(name) { return n.getAttr(this._id, String(name)) != null; }
-    removeAttribute(name) { n.delAttr(this._id, String(name)); }
+    removeAttribute(name) {
+      const key = String(name);
+      n.delAttr(this._id, key);
+      // A removed value attribute is an empty markup default, not the last value a reset would restore.
+      if (key.toLowerCase() === "value" && this._defaultValue !== undefined) this._defaultValue = "";
+    }
     // A select's selected options by the rule the form data set uses (D70): blitz-dom keeps no option
     // selectedness, so the `selected` attribute is the state: every marked option of a `multiple`
     // select, the last marked one otherwise, and the first option when none is marked.
@@ -542,7 +547,14 @@
     set innerHTML(v) { n.setHtml(this._id, String(v)); }
     get children() { return nodeList(this.childNodes.filter((k) => k.nodeType === 1)); }
     getAttribute(name) { return n.getAttr(this._id, String(name)) ?? null; }
-    setAttribute(name, v) { n.setAttr(this._id, String(name), String(v)); }
+    setAttribute(name, v) {
+      const key = String(name);
+      const text = String(v);
+      n.setAttr(this._id, key, text);
+      // The value attribute is the markup default `reset()` restores: once a script has saved one, a
+      // direct attribute write is the new default, as `defaultValue` reads the attribute in a browser.
+      if (key.toLowerCase() === "value" && this._defaultValue !== undefined) this._defaultValue = text;
+    }
     // `toggleAttribute` (alpha item 8): a boolean attribute as a switch; `force` pins the presence,
     // and a present attribute keeps its value under force=true rather than being rewritten.
     toggleAttribute(name, force) {
@@ -718,6 +730,9 @@
     for (const k of frag.childNodes.slice()) {
       if (ref == null) n.append(parent._id, idOf(k));
       else n.insertBefore(parent._id, idOf(k), idOf(ref));
+      // The observer sees the child that arrived, not the fragment that carried it (which is empty
+      // once the loop is done).
+      moRecord("childList", parent._id, { addedNodes: [k] });
     }
   };
   // `document.createDocumentFragment()`: the detached container a page builds a list in before moving
@@ -755,6 +770,8 @@
     get innerHTML() { return n.getHtml(this._id); }
     set innerHTML(v) { n.setHtml(this._id, String(v)); }
   }
+  // The class itself, so `x instanceof DocumentFragment` is a feature test a page can make.
+  g.DocumentFragment = DocumentFragment;
   // F011 failure 5 (D80): the DOM interface objects a bundle feature-detects (`x instanceof
   // HTMLElement`), as subclasses of Element; `wrap` builds the one the tag names.
   // The URL-valued IDL attributes a loader reads back (`link.href.endsWith(...)`, `img.src`): the
@@ -1049,7 +1066,14 @@
     querySelectorAll: (s) => nodeList(n.queryAll(String(s)).map(wrap)),
     createElement: (t) => wrap(n.create(String(t), true)),
     createTextNode: (s) => wrap(n.createText(String(s))),
-    createDocumentFragment: () => new DocumentFragment(document.createElement("div")._id),
+    createDocumentFragment: () => {
+      // The backing element gets no wrapper of its own: the fragment is what its children's
+      // `parentNode` reads, so the container cannot be reached and inserted as an ordinary element.
+      const id = n.create("div", false);
+      const fragment = new DocumentFragment(id);
+      cache.set(id, fragment);
+      return fragment;
+    },
     // The window this document is shown in: the global object, which is what `window` is here.
     get defaultView() { return g; },
     get body() { return wrap(n.query("body")); },
@@ -1456,8 +1480,27 @@
     },
     getEntriesByType: () => [],
     getEntriesByName: () => [],
-    mark() {},
-    measure() {},
+    getEntries: () => [],
+    navigation: { type: 0, redirectCount: 0 },
+    // The spec's entry objects: this build stores nothing, but the call still returns the entry a page
+    // reads (`performance.mark('x').startTime` is a number instead of a throw).
+    mark(name) {
+      return {
+        name: String(name === undefined ? "" : name),
+        entryType: "mark",
+        startTime: n.now(),
+        duration: 0,
+      };
+    },
+    measure(name) {
+      return {
+        name: String(name === undefined ? "" : name),
+        entryType: "measure",
+        startTime: 0,
+        duration: 0,
+      };
+    },
+    toJSON() { return { timeOrigin }; },
     clearMarks() {},
     clearMeasures() {},
   };
@@ -2141,12 +2184,22 @@
       return r;
     };
   };
-  moPatch(Element.prototype, "appendChild", (el, a) =>
-    moRecord("childList", el._id, { addedNodes: [a[0]] }));
-  moPatch(Element.prototype, "insertBefore", (el, a) =>
-    moRecord("childList", el._id, { addedNodes: [a[0]] }));
+  moPatch(Element.prototype, "appendChild", (el, a) => {
+    // A fragment's children are recorded one by one where they move; the fragment itself has no
+    // childList entry.
+    if (!(a[0] && a[0]._fragment)) moRecord("childList", el._id, { addedNodes: [a[0]] });
+  });
+  moPatch(Element.prototype, "insertBefore", (el, a) => {
+    if (!(a[0] && a[0]._fragment)) moRecord("childList", el._id, { addedNodes: [a[0]] });
+  });
   moPatch(Element.prototype, "removeChild", (el, a) =>
     moRecord("childList", el._id, { removedNodes: [a[0]] }));
+  moPatch(Element.prototype, "replaceChild", (el, a) => {
+    // A fragment's arriving children were recorded by the move; a plain new child is added here. The
+    // old child is always one removedNodes entry.
+    const added = a[0] && a[0]._fragment ? [] : [a[0]];
+    moRecord("childList", el._id, { addedNodes: added, removedNodes: [a[1]] });
+  });
   moPatch(Element.prototype, "setAttribute", (el, a) =>
     moRecord("attributes", el._id, { attributeName: String(a[0]) }));
   moPatch(Element.prototype, "removeAttribute", (el, a) =>

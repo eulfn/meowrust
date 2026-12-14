@@ -797,6 +797,37 @@ fn a_script_write_to_a_default_mode_input_survives_a_reset() {
     );
 }
 
+/// `setAttribute('value', …)` and `removeAttribute('value')` are the markup default once a script has
+/// saved one: `defaultValue` and a reset must follow the attribute, not the stale saved value.
+#[test]
+fn writing_the_value_attribute_updates_the_saved_default() {
+    let (doc, _links) = scripted(
+        "<!doctype html><title>Reset</title><body><form id=f>\
+         <input id=t name=t value=a></form><p id=seen></p><script>\
+         var f = document.getElementById('f');\
+         var t = document.getElementById('t');\
+         t.value = 'typed';\
+         t.setAttribute('value', 'c');\
+         f.reset();\
+         var set = t.value + ',' + t.defaultValue;\
+         t.value = 'typed2';\
+         t.removeAttribute('value');\
+         f.reset();\
+         document.getElementById('seen').textContent = set + '|' + t.value + ',' + t.defaultValue;\
+         </script></body>",
+    );
+    assert_eq!(
+        text_of(&doc, "#seen"),
+        "c,c|,",
+        "setAttribute/removeAttribute('value') must update the saved markup default a reset restores"
+    );
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "{:?}",
+        doc.take_js_errors()
+    );
+}
+
 /// A default-mode input (`hidden`, `submit`, …) keeps its state in the `value` attribute, so
 /// `defaultValue` and `value` must agree after a reset: a `defaultValue` write first must not leave a
 /// stash a later `value` write overtakes, and a text input's stale stash must not be restored once the
