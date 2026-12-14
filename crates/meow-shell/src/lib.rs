@@ -35,12 +35,13 @@ pub fn new_window_name() -> WindowName {
     std::rc::Rc::new(meow_js::WindowName::default())
 }
 
-/// R32: the URL relative references in the page resolve against. http(s) targets are their own
-/// base; a target with any other scheme (the internal `meow://…` pages) is not a document to fetch
-/// and has none; anything else is a local path, made absolute.
+/// R32: the URL relative references in the page resolve against. http(s) and `file` targets are a
+/// document this browser loads, so they are their own base; a target with any other scheme (the
+/// internal `meow://…` pages) is not a document to fetch and has none; anything else is a local path,
+/// made absolute.
 pub fn base_url(target: &str) -> Option<String> {
     if let Ok(url) = url::Url::parse(target) {
-        return matches!(url.scheme(), "http" | "https").then(|| target.to_owned());
+        return matches!(url.scheme(), "http" | "https" | "file").then(|| target.to_owned());
     }
     let path = std::path::absolute(target).ok()?;
     url::Url::from_file_path(&path).ok().map(String::from)

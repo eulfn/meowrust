@@ -2835,3 +2835,23 @@ Test first: five cases in `crates/meow-shell/tests/form_controls.rs` were RED (n
 empty listener log) and GREEN after; they cover the default button, an explicit one, a prevented event
 with one listener and the submitter name, a form with no button (GET query), and `TypeError` for a text
 input, a disabled button and a detached one. Date: 2026-12-14.
+
+## D243: `window.isSecureContext` reads the document's URL, and a `file:` target is its own base
+
+Why: `window.isSecureContext` did not exist, so a page gating crypto, clipboard or service-worker code
+on it read `undefined` and took the wrong branch. `base_url` also gave a `file:` target no base — only
+a plain path became a file URL — so the document reported blitz's default `data:` URL, not the file it
+came from.
+
+What: the prelude defines `isSecureContext` as an accessor over the document's URL: https, `file` and
+`http` on the loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) are secure, plain `http` elsewhere and
+an address that does not parse are not. It is an accessor, not a value, because the prelude is
+evaluated against the placeholder document before the real one is swapped in (`Js::enter`).
+`base_url` now returns a `file:` target as its own base, as it already did for a plain path, so the
+document knows the file it was loaded from — which is what makes the `file` rule answer true, and fixes
+`document.URL`/`baseURI` for such a page — while an internal `meow://` page still has none.
+
+Test first: `crates/meow-shell/tests/secure_context.rs::is_secure_context_follows_the_document_url` was
+RED first (`undefined`, then `false` for the file page) and GREEN after; it pins https, plain http,
+`localhost:8080`, `127.0.0.1`, `[::1]:8080` and `file:///tmp/x.html`. The compat_globals,
+compat_interfaces and file-page suites stay green. Date: 2026-12-14.

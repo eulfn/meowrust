@@ -1293,6 +1293,23 @@
   }
   g.URL = URL;
   g.URLSearchParams = URLSearchParams;
+  // `window.isSecureContext`: the trustworthy-origin gate a page puts in front of its crypto,
+  // clipboard and service-worker code. https, file and the loopback hosts are potentially
+  // trustworthy; plain http elsewhere is not, and an address that does not parse has no origin to
+  // trust. An accessor, not a value: the prelude is evaluated against the placeholder document,
+  // before the real one is swapped in (`Js::enter`), so the URL is read when the page asks.
+  const isSecureHref = (href) => {
+    let u;
+    try { u = new URL(href); } catch (_) { return false; }
+    if (u.protocol === "https:" || u.protocol === "file:") return true;
+    if (u.protocol !== "http:") return false;
+    return ["localhost", "127.0.0.1", "[::1]", "::1"].includes(u.hostname);
+  };
+  Object.defineProperty(g, "isSecureContext", {
+    get: () => isSecureHref(n.getHref()),
+    enumerable: true,
+    configurable: true,
+  });
 
   // D100: `customElements`. Defining a name makes every element with that tag, now or created later, take the
   // class's prototype, and calls `connectedCallback` once on those already in the document. The class's
