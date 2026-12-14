@@ -4049,11 +4049,13 @@ pub fn start_with_policy_and_name(
     *window_name.name.borrow_mut() = initial;
     // A cross-origin navigation starts the name over: a page on one site must not leave a value the
     // next site reads. Same-origin navigation and a reload keep it, and a document with no address of
-    // its own — or one whose address does not parse — leaves it as it was.
+    // its own — or one whose address does not parse — leaves it as it was. A document with an opaque
+    // origin (`file:`, `data:`) starts empty even against another one: they all serialise as "null",
+    // so the origin string alone would call two different files the same site.
     let stored = window_name.origin.borrow().clone();
     if let (Some(base), Some(stored)) = (base, stored)
         && let Ok(url) = url::Url::parse(base)
-        && url.origin().ascii_serialization() != stored
+        && (url.origin().ascii_serialization() != stored || !url.origin().is_tuple())
     {
         window_name.name.borrow_mut().clear();
     }
