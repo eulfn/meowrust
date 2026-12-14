@@ -3033,3 +3033,34 @@ now expects the false answer, which the spec and every browser give.
 Test first: `crates/meow-js/tests/classlist.rs::replace_of_a_token_that_is_not_there_answers_false` was
 RED first (`Error: the token is not in the list`) and GREEN after; the item/value test follows the new
 answer, and `dom_members`/`dom` stay green. Date: 2026-12-14.
+
+## D253: One feature set for gate and headless builds
+
+Why: `scripts/gate.sh` builds with `cargo test --workspace`, but `scripts/headless_window.sh` built with
+`cargo build -p meow-shell` and the gate's conformance step ran `-p meow-conformance`. A `-p` selection
+resolves features for that crate alone: `markup5ever` and `web_atoms` lose the `serde` feature a workspace
+member enables, so every crate above them gets a new artifact hash. `cargo tree --format '{p} {f}'` names
+`serde` on both under `--workspace` and on neither under either `-p`. A gate followed by the headless proof
+therefore compiled the browser stack three times.
+
+How: the headless build is `cargo build --workspace --bin meow-shell`, the gate's conformance run is
+`cargo run --locked --bin meow-conformance`, and every failure message prints what ran. Without `-p` the
+selection resolves for all members, so the headless build asks for the artifacts the gate just made:
+`cargo build --workspace --bin meow-shell --message-format=json` names `libmarkup5ever-f6fc13cd77f8647d`,
+`libweb_atoms-91fcdad84a34e898` and `libblitz_dom-92570e9c4a9a0c69` — the same three that
+`cargo test --workspace --no-run` names — where `-p meow-shell` asks for `bd362b81`, `a65a4b75` and
+`4417d122`, and `-p meow-conformance` for `5dc659de`, `532c65a2` and `6bc51d0a`.
+
+Ceiling: the conformance run is not one too. `--bin meow-conformance` keeps the members' feature
+resolution (`markup5ever` still has `serde`) but its unit graph is not `cargo test --workspace`'s: it names
+`libblitz_dom-0cc757983b5aba55`, and `--workspace --bin meow-conformance` names that same file, so adding
+the flag would not change it. The gate therefore builds two copies of the browser stack on a cold target,
+not one — down from three across a gate plus the headless proof. The conformance counts are unchanged:
+1161/1973 and 6793/6824.
+
+Proof: with the change, `ls target/debug/deps/libblitz_dom-*.rlib | wc -l` was 9 after `scripts/gate.sh`, 9
+after `cargo build --workspace --bin meow-shell` (0 `Compiling` lines; `Finished ... in 0.88s`) and 9 after
+`scripts/headless_window.sh` (`PROVED rendered=2`, Intel Iris Xe): the headless proof adds no copy. Before
+the change the count read 8 and also held across the same two commands, because an older run had already
+left both selectors' copies on disk — on a warm tree the cost is a rebuild, which is what the three hashes
+above record. Gate line: `GATE ok tests=1065/1065 perf=skipped`. Date: 2026-12-14.
