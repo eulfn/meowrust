@@ -613,6 +613,9 @@ pub struct Completed {
     /// The initiator of the load that finished (S-samesite), kept for the reload rule: a reload counts
     /// as same-site only if the reloaded page was itself reached by a same-site request (RFC 6265bis 5.2).
     initiator: Option<String>,
+    /// The `Referrer-Policy` the load started under: what cut the `document.referrer` the landed page
+    /// exposes, before `land` overwrites the navigator's policy with the new page's.
+    referrer_policy: ReferrerPolicy,
 }
 
 impl Load {
@@ -634,7 +637,7 @@ impl Load {
     /// Perform the request on this thread (the shell runs it on a worker). It touches no shared state:
     /// history is changed only by [`Navigator::land`], on the UI thread.
     pub fn run(self) -> Completed {
-        let (requested, page, initiator) = match self.job {
+        let (requested, page, initiator, referrer_policy) = match self.job {
             Job::Get {
                 url,
                 downloads,
@@ -653,7 +656,7 @@ impl Load {
                     limit,
                     referrer_policy,
                 );
-                (url, page, initiator)
+                (url, page, initiator, referrer_policy)
             }
             Job::Post {
                 doc_url,
@@ -663,7 +666,7 @@ impl Load {
                 referrer_policy,
             } => {
                 let page = post_http(&doc_url, &url, &content_type, &body, referrer_policy);
-                (url, page, None)
+                (url, page, None, referrer_policy)
             }
         };
         Completed {
@@ -671,6 +674,7 @@ impl Load {
             requested,
             step: self.step,
             initiator,
+            referrer_policy,
         }
     }
 }
@@ -1133,22 +1137,30 @@ impl Navigator {
     pub fn land(&mut self, done: Completed) -> Page {
         self.reload_initiator.replace(done.initiator.clone());
         let mut page = done.page;
+        // D234 blocker: `document.referrer` must see the same cut the `Referer` header sends, under
+        // the policy the load started with — not the raw initiator and not the new page's policy,
+        // which the next line makes current.
+        let referrer = meow_net::referrer_value(
+            done.initiator.as_deref(),
+            done.requested.as_str(),
+            done.referrer_policy,
+        );
         self.referrer_policy = page.referrer_policy;
         match done.step {
             Step::Push => {
                 self.push_loaded(done.requested, &page);
                 self.restore.set(None);
-                page.referrer = done.initiator;
+                page.referrer = referrer;
             }
             Step::Post => {
                 self.push_posted(done.requested, &page);
                 self.restore.set(None);
-                page.referrer = done.initiator;
+                page.referrer = referrer;
             }
             Step::Replace => {
                 self.replace_loaded(done.requested, &page);
                 self.restore.set(None);
-                page.referrer = done.initiator;
+                page.referrer = referrer;
             }
             Step::Move(by) => {
                 self.history.go(by);
@@ -2343,6 +2355,54 @@ fn shorten(label: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Land one page the way `Load::run` hands it over, so the referrer rule can be checked without a
+    /// server.
+    fn landed(requested: &str, initiator: Option<&str>, policy: ReferrerPolicy) -> Page {
+        let mut nav = Navigator::new(PathBuf::from("/"));
+        nav.land(Completed {
+            page: Page::generated(requested, "<title>x</title>".to_owned()),
+            requested: Url::parse(requested).unwrap(),
+            step: Step::Push,
+            initiator: initiator.map(str::to_owned),
+            referrer_policy: policy,
+        })
+    }
+
+    /// The blocker: a landed page's `document.referrer` was the raw initiator URL, so a destination
+    /// script read the previous page's query and fragment across origins, whatever the policy.
+    #[test]
+    fn a_landed_pages_referrer_is_cut_by_the_referrer_policy() {
+        let initiator = Some("https://a.test/reset?token=s3cret#x");
+        assert_eq!(
+            landed("https://b.test/", initiator, ReferrerPolicy::default())
+                .referrer
+                .as_deref(),
+            Some("https://a.test/"),
+            "a cross-origin page must see only the initiator's origin"
+        );
+        assert_eq!(
+            landed("http://b.test/", initiator, ReferrerPolicy::default()).referrer,
+            None,
+            "an https-to-http hop must send no referrer"
+        );
+        assert_eq!(
+            landed("https://b.test/", initiator, ReferrerPolicy::NoReferrer).referrer,
+            None,
+            "no-referrer must expose nothing"
+        );
+        assert_eq!(
+            landed(
+                "https://a.test/next",
+                Some("https://a.test/prev?q=1#frag"),
+                ReferrerPolicy::default()
+            )
+            .referrer
+            .as_deref(),
+            Some("https://a.test/prev?q=1"),
+            "a same-origin page gets the URL without its fragment"
+        );
+    }
 
     fn tabs(labels: &[&str], active: usize) -> Tabs<()> {
         let mut tabs = Tabs::new(Navigator::new(PathBuf::from("/")), labels[0].to_owned());

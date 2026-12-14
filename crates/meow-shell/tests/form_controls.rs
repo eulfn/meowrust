@@ -401,10 +401,10 @@ fn a_scripted_form_submit_sends_the_whole_form_and_fires_no_submit_event() {
     );
 }
 
-/// The form's own `target` decides where a scripted submit goes: `_blank` opens a background tab, and
-/// the page on screen keeps its document.
+/// A scripted submit stays in place even when the form's own `target` is `_blank`: tabs are the user's
+/// action, as they are for `location.href`, so a timer cannot open background tabs.
 #[test]
-fn a_scripted_submit_to_a_blank_target_opens_a_background_tab() {
+fn a_scripted_submit_to_a_blank_target_stays_in_place() {
     let (mut doc, links) = scripted(
         "<!doctype html><title>Blank</title><body>\
          <form id=f action=\"http://example.test/out\" method=post target=_blank>\
@@ -414,8 +414,8 @@ fn a_scripted_submit_to_a_blank_target_opens_a_background_tab() {
     let id = doc.id();
     let request = queued_submit(&mut doc, &links);
     assert!(
-        request.new_tab,
-        "the form's target=_blank must open a background tab"
+        !request.new_tab,
+        "a scripted submit opened a background tab"
     );
     assert_eq!(doc.id(), id, "the page on screen was replaced");
     assert!(doc.get_element_by_id("f").is_some());

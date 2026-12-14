@@ -653,7 +653,7 @@ impl NavigationProvider for LinkNav {
         // tab, whatever URL the element holds by then, while a listener's script navigation carries
         // the script mark above and does not take it. Take the form mark first either way: the
         // URL-cap check below must not leave it for the next navigation.
-        let form_new_tab = take_form_new_tab() && options.content_type.is_some();
+        let form_new_tab = take_form_new_tab() && options.content_type.is_some() && !scripted;
         let new_tab = form_new_tab
             || (options.content_type.is_none() && !scripted && blank_click_is_active());
         // F4: over the cap the request is dropped here, before it is queued or the loop is woken — after the
