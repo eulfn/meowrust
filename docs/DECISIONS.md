@@ -2277,3 +2277,27 @@ with no request counted by a loopback server, `location.hash` reads back `#two`,
 nothing and moves nothing, `""` returns to the top (and reads back ""), and the page keeps its document.
 Rebased onto b28ee30, where D214-D217 are taken by the cache tail, `requestIdleCallback` and the
 scroll event, so this is D218. Date: 2026-12-14.
+## D219: a withheld cookie keeps its expiry, because it goes back as the jar's object
+
+Why: `withhold_strict_cookies` took a `SameSite=Strict` cookie out of the jar for a cross-site
+navigation and `restore_withheld_cookies` parsed its `Set-Cookie` text again to put it back.
+`cookie_store` sets `expires = now + Max-Age` when it parses, so the lifetime restarted from the
+restore: a `Max-Age=3` cookie 1.5 s into its life came back with a full 3 s after a slow hop, and the
+page after the navigation was sent a cookie whose own expiry had already passed
+(`a_cross_site_navigation_does_not_restart_a_strict_cookies_max_age` was RED first). The hop's
+`SameSite=None` copies and a response's own cookies are parsed within the same request too — the
+copy in a jar that is fresh every hop, and D212 files a response's headers once — so the Strict path
+is the one that holds a cookie across time, and the one this fixes.
+
+How: `ureq::CookieJar::remove` hands out the owned cookie with the absolute expiry the jar stored, and
+`insert` stores that expiry, so the withheld list carries the cookies themselves and
+`restore_withheld_cookies` inserts them back unchanged. A cookie that expired while the hop was out
+stays expired; the newer-value check still compares the jar's current rendering with the withheld
+cookie's, and a key the response itself set still drops the old one. No domain, path or cross-site
+rule changes: the keys, the public-suffix and prefix drops, the cap and the Strict check run as
+before.
+
+Verify: `crates/meow-net/tests/cookies.rs::a_cross_site_navigation_does_not_restart_a_strict_cookies_max_age`
+was RED first (`a cross-site navigation restarted the Strict cookie's Max-Age: ["ss_max_age=1"]`) and
+GREEN after; the slow-hop rotation case and the whole `--test cookies` suite stay green, as does
+`scripts/gate.sh`. Date: 2026-12-14.

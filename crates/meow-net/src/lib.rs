@@ -2154,16 +2154,15 @@ fn restore_uri(domain: &str, path: &str) -> Option<ureq::http::Uri> {
 /// OIDC `form_post` or a SAML POST binding needs its correlation cookie on the cross-site POST
 /// itself, and `SameSite=None` is a site saying "send me on exactly such a request" — so that one
 /// setting is the hop's to carry. Nothing else moves: a `Lax` or `Strict` cookie stays behind (the
-/// hop is cross-site), no other site's cookie comes along, and the copy lives in the hop's jar,
-/// which dies with the hop, so D60 keeps its rule for every request but the POST.
+/// hop is cross-site), no other site's cookie comes along, and the copies live only in the hop's jar,
+/// which dies with the hop; `file_hop_cookies` files the response's own headers, so they are never
+/// refiled under the navigation's URL.
 ///
 /// Each cookie is filed again under its own key's domain and path ([`restore_uri`]), never the
 /// destination's: the snapshot probes a parent domain's cookies too, and a host-only one carries no
 /// `Domain=` in its text, so parsing it against the destination's URL made it host-only for the
 /// *destination* — sent to a subdomain with no claim to it, and filed there for good by
-/// [`file_hop_cookies`] (review of ae55e9c). The copies live only in the hop's jar, which dies with
-/// the hop; `file_hop_cookies` files the response's own headers, so they are never refiled under the
-/// navigation's URL.
+/// [`file_hop_cookies`] (review of ae55e9c).
 fn carry_same_site_none(agent: &ureq::Agent, cookies: &[((String, String, String), String)]) {
     let mut jar = agent.cookie_jar_lock();
     for (key, raw) in cookies {
@@ -2184,19 +2183,23 @@ fn carry_same_site_none(agent: &ureq::Agent, cookies: &[((String, String, String
 /// Remove this hop's `SameSite=Strict` cookies before a cross-site navigation sends it — the one cookie
 /// rule `cookie_store` 0.22.1 does not apply itself (S-samesite) — and hand them back so the hop that
 /// follows can put them back. `snapshot` is the pre-request jar ([`hop_cookie_snapshot`]), whose text
-/// still names each cookie's setting because [`keep_cookie_attributes`] filed it again.
+/// still names each cookie's setting because [`keep_cookie_attributes`] filed it again. Each cookie
+/// leaves as the object the jar holds: its `Set-Cookie` text says `Max-Age` from when it was set, and
+/// parsing that text again would restart the lifetime.
 fn withhold_strict_cookies(
     agent: &ureq::Agent,
     snapshot: &[((String, String, String), String)],
-) -> Vec<((String, String, String), String)> {
+) -> Vec<((String, String, String), ureq::Cookie<'static>)> {
     let mut jar = agent.cookie_jar_lock();
     let mut withheld = Vec::new();
     for (key, raw) in snapshot {
         let strict = cookie::Cookie::parse(raw.as_str())
             .is_ok_and(|cookie| cookie.same_site() == Some(cookie::SameSite::Strict));
-        if strict && jar.get(&key.1, &key.2, &key.0).is_some() {
-            jar.remove(&key.1, &key.2, &key.0);
-            withheld.push((key.clone(), raw.clone()));
+        if !strict {
+            continue;
+        }
+        if let Some(cookie) = jar.remove(&key.1, &key.2, &key.0) {
+            withheld.push((key.clone(), cookie));
         }
     }
     withheld
@@ -2205,18 +2208,20 @@ fn withhold_strict_cookies(
 /// Put the withheld cookies back once this hop's response has been filed, except a key the response
 /// itself set (`named`): the newer value from this response stands, and the ordinary prefix, suffix and
 /// cap rules have already had their say on it. The error path calls this with no names, so a hop that
-/// never answered still puts every withheld cookie back.
+/// never answered still puts every withheld cookie back. They go back as the objects taken out, so a
+/// cookie that expired while the hop was out stays expired instead of coming back with a full
+/// `Max-Age`.
 fn restore_withheld_cookies(
     agent: &ureq::Agent,
-    withheld: &[((String, String, String), String)],
+    withheld: &mut Vec<((String, String, String), ureq::Cookie<'static>)>,
     named: &[(String, String, String)],
 ) {
     if withheld.is_empty() {
         return;
     }
     let mut jar = agent.cookie_jar_lock();
-    for (key, raw) in withheld {
-        if named.contains(key) {
+    for (key, cookie) in std::mem::take(withheld) {
+        if named.contains(&key) {
             continue;
         }
         let Some(target) = restore_uri(&key.1, &key.2) else {
@@ -2226,13 +2231,11 @@ fn restore_withheld_cookies(
         // value stands; putting this hop's older one back would undo the rotation (ede5347 item 1).
         if jar
             .get(&key.1, &key.2, &key.0)
-            .is_some_and(|cookie| cookie.to_string() != *raw)
+            .is_some_and(|current| current.to_string() != cookie.to_string())
         {
             continue;
         }
-        if let Ok(cookie) = ureq::Cookie::parse(raw.clone(), &target) {
-            let _ = jar.insert(cookie, &target);
-        }
+        let _ = jar.insert(cookie, &target);
     }
 }
 
@@ -2833,7 +2836,7 @@ fn send_start(
         cross_site_chain |= route
             .initiator
             .is_some_and(|initiator| !site::same_site(Some(initiator), &current));
-        let withheld = if cross_site_chain {
+        let mut withheld = if cross_site_chain {
             withhold_strict_cookies(&hop, &saved)
         } else {
             Vec::new()
@@ -2849,10 +2852,14 @@ fn send_start(
         let resp =
             request(&hop, &current, &shape, accept, validators.as_ref(), save).map_err(|err| {
                 // A hop that never got an answer must still give the withheld cookies back.
-                restore_withheld_cookies(&hop, &withheld, &[]);
+                restore_withheld_cookies(&hop, &mut withheld, &[]);
                 transport_error(&current, err)
             })?;
-        restore_withheld_cookies(&hop, &withheld, &set_cookie_keys(resp.headers(), &current));
+        restore_withheld_cookies(
+            &hop,
+            &mut withheld,
+            &set_cookie_keys(resp.headers(), &current),
+        );
         // A navigation's hop ran on a fresh agent whose jar dies with it; what its response filed —
         // or deleted — is applied to the jar that outlives it before the rules below run there (D177).
         if navigation_hop {
