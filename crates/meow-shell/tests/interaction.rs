@@ -341,3 +341,69 @@ fn two_fast_clicks_keep_only_the_last() {
     );
     assert!(links.take_last().is_none());
 }
+
+/// A page taller than the 800x600 viewport: a line at the top, 2000 px of filler, the target below
+/// the fold, a `display:none` sibling, and enough after it that the target can reach the top.
+const TALL: &str = "<!doctype html><body style=\"margin:0;font:16px monospace\">\
+<p id=top>top</p><div style=\"height:2000px\"></div><p id=below>below</p>\
+<p id=hidden style=\"display:none\">gone</p><div style=\"height:800px\"></div></body>";
+
+fn tall() -> HtmlDocument {
+    let mut doc = build_document(TALL, "file:///tmp/scroll-into.html", None);
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
+    doc
+}
+
+/// The element's page-space top: its client rect plus the scroll, as `find.rs::match_y` reads it.
+fn page_top(doc: &HtmlDocument, id: blitz_dom::NodeId) -> f64 {
+    doc.get_client_bounding_rect(id).expect("a laid out box").y + doc.viewport_scroll().y
+}
+
+/// `Element.scrollIntoView`'s geometry, the function the native calls: the top goes to the viewport
+/// top, `block_end` puts the bottom at the bottom, a boxless element is a no-op, and an element
+/// already in view is still aligned.
+#[test]
+fn scroll_into_view_aligns_the_element_and_skips_a_boxless_one() {
+    let mut doc = tall();
+    let top = doc.get_element_by_id("top").expect("top");
+    let below = doc.get_element_by_id("below").expect("below");
+    let hidden = doc.get_element_by_id("hidden").expect("hidden");
+    let below_top = page_top(&doc, below);
+    let below_height = doc
+        .get_client_bounding_rect(below)
+        .expect("a laid out box")
+        .height;
+    assert!(below_top > 600.0, "the target starts below the fold");
+
+    meow_js::scroll_into_view(&mut doc, below, false);
+    assert!(
+        (doc.viewport_scroll().y - below_top).abs() < 1.0,
+        "start alignment put the viewport at {} instead of {below_top}",
+        doc.viewport_scroll().y
+    );
+
+    meow_js::scroll_into_view(&mut doc, below, true);
+    let wanted = below_top + below_height - 600.0;
+    assert!(
+        (doc.viewport_scroll().y - wanted).abs() < 1.0,
+        "end alignment put the viewport at {} instead of {wanted}",
+        doc.viewport_scroll().y
+    );
+
+    let before = doc.viewport_scroll().y;
+    meow_js::scroll_into_view(&mut doc, hidden, false);
+    assert_eq!(
+        doc.viewport_scroll().y,
+        before,
+        "a display:none element moved the page"
+    );
+
+    meow_js::scroll_into_view(&mut doc, top, false);
+    let top_line = page_top(&doc, top);
+    assert!(
+        (doc.viewport_scroll().y - top_line).abs() < 1.0,
+        "a visible element was not aligned: {} instead of {top_line}",
+        doc.viewport_scroll().y
+    );
+}

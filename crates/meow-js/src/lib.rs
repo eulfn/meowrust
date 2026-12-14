@@ -1790,6 +1790,41 @@ impl Js {
     }
 }
 
+/// Scroll the viewport so `node`'s top sits at the viewport top (`block_end` false) or its bottom at
+/// the viewport bottom (`true`); `Element.scrollIntoView` asks for exactly this. The rect is the one
+/// the layout already has, so no style or layout pass runs, and a node with no box (`display:none`, or
+/// not in the document) leaves the scroll where it was.
+pub fn scroll_into_view(doc: &mut BaseDocument, node: NodeId, block_end: bool) {
+    let Some(found) = doc.get_node(node) else {
+        return;
+    };
+    if !found.flags.is_in_document() {
+        return;
+    }
+    let scroll = doc.viewport_scroll().y;
+    let Some(rect) = doc.get_client_bounding_rect(node) else {
+        return;
+    };
+    // A `display:none` box has no size of its own, and a detached node has no layout at all: neither
+    // is scrolled to.
+    if rect.width <= 0.0 && rect.height <= 0.0 {
+        return;
+    }
+    let top = rect.y + scroll;
+    let viewport_h = f64::from(doc.viewport().window_size.1) / doc.viewport().scale_f64();
+    let wanted = if block_end {
+        (top + rect.height - viewport_h).max(0.0)
+    } else {
+        top
+    };
+    // `scroll_viewport_by`'s y is inverted, as `interact::apply_scroll` and `scroll_to` write it.
+    let delta = (wanted - scroll).clamp(-1e9, 1e9);
+    if delta != 0.0 {
+        doc.scroll_viewport_by(0.0, -delta);
+        doc.shell_provider.request_redraw();
+    }
+}
+
 /// `s` with control characters escaped (`\u{1b}`), except `\n` and `\t`. Page text reaches the terminal
 /// through stderr, and a raw ESC from a page runs as an escape sequence (OSC 52 sets the clipboard, OSC 8
 /// a hyperlink, `[2J` clears the screen), so every page-controlled string is printed through [`to_stderr`].
@@ -2519,6 +2554,13 @@ fn install<'js>(
     native!("clearSelection", |_c, d| {
         d.clear_text_selection();
         d.shell_provider.request_redraw();
+        Ok::<_, Error>(())
+    });
+    // `Element.scrollIntoView`: the box the layout already has, then a viewport scroll, the same read
+    // `find.rs::match_y` and the shell's scroll keys use. No style or layout pass runs.
+    native!("scrollIntoView", |c, d, id: f64, block_end: bool| {
+        let id = node(&c, d, id)?;
+        scroll_into_view(d, id, block_end);
         Ok::<_, Error>(())
     });
     native_write!("setTitle", |c, d, b, s: String| {
