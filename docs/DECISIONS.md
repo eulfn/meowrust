@@ -2983,3 +2983,30 @@ ancestor with `innerHTML`, calls `scrollIntoView`, then sets `document.title = '
 Ceiling: the rect is still the last frame's (a node appended in the same script has no box yet), and
 `{block: "nearest"}`/`"center"` are still treated as `"start"` — the review's later items. Date:
 2026-12-14.
+
+## D250: `window.scrollTo`/`scrollBy` queue a viewport move for the shell's tick
+
+Why: a page's back-to-top button or scroll-restoration script called `window.scrollTo`/`scrollBy` and
+threw; a page had no way to move the viewport from script.
+
+How: the prelude's two globals parse the numeric `(x, y)` form and the object `({top, left, behavior})`
+form — `left` ignored (one vertical viewport), `behavior` accepted (it scrolls at once), a missing or
+non-numeric `top` read as 0 — and call one native. The engine holds the document while a script runs,
+so the native only queues a `ScrollRequest::To(y)` or `::By(dy)`, capped like the scripted click and
+form-submit queues so a loop cannot grow it while the shell is busy. `PageDoc::tick` drains the queue
+after the timers: `To` goes through the shell's clamped `scroll_to`, `By` reads the current offset and
+adds the delta, and each fires the one `scroll` event only when the offset actually moved.
+`next_timer` gives a queued scroll its own wake-up, so an event handler's scroll is applied on the next
+tick. The offset is clamped to the document, so a huge value stops at the end and a no-op move fires
+nothing.
+
+Ceiling: `left` is ignored; a script that queues several scrolls in one task gets one `scroll` event
+per applied move, not one per tick.
+
+Test first: `crates/meow-shell/tests/js_events.rs::
+window_scroll_to_and_by_move_the_viewport_and_fire_one_event_per_move` was RED first (`scrollTo` was
+undefined and the viewport stayed at 0) and GREEN after: `scrollTo(0, 500)` lands at 500 with one
+event, `scrollBy(0, -100)` at 400, `scrollTo({top: 0, behavior: 'smooth'})` at 0, a huge value at the
+document end, and the same huge value again moves nothing and fires nothing (events `1..4`).
+`a_page_cannot_flood_the_scroll_queue` proves a 500-call `scrollBy` loop moves only the bounded batch.
+`scrollIntoView`, the key scrolls and the hash-scroll test stay green. Date: 2026-12-14.

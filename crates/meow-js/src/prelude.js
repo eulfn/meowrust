@@ -1660,6 +1660,14 @@
   g.setInterval = (fn, d, ...a) => addTimer(fn, d, true, a);
   g.clearTimeout = g.clearInterval = g.cancelAnimationFrame = clear;
   g.requestAnimationFrame = (fn) => addTimer((...a) => fn(n.now()), 16, false, []);
+  // A back-to-top button or a scroll-restoration script calls these; the shell applies the y offset
+  // on the next tick and clamps it to the document there. `left` is ignored (one vertical viewport)
+  // and `behavior` is accepted but scrolls at once.
+  const wantedY = (arg, y) => typeof arg === "object" && arg !== null
+    ? Number(arg.top) || 0
+    : Number(y) || 0;
+  g.scrollTo = (x, y) => n.scroll(true, wantedY(x, y));
+  g.scrollBy = (x, y) => n.scroll(false, wantedY(x, y));
   // A `requestIdleCallback` runs on this same list, one tick after it is asked for — never inside the
   // script that asked — and counts toward the same per-tick cap. Its deadline measures the tick's share
   // of a frame, the 4 ms the interval clamp keeps for the loop, so `timeRemaining()` is what is left of

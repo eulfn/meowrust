@@ -1231,6 +1231,90 @@ fn scroll_into_view_after_freeing_the_ancestor_of_a_moved_inline_does_not_panic(
     assert_eq!(doc.viewport_scroll().y, 0.0);
 }
 
+/// Run the next timer the engine names (its due instant is on the engine's clock, not this test's).
+fn tick_next(doc: &mut PageDoc) -> bool {
+    let due = doc.next_timer().expect("a timer") + Duration::from_millis(1);
+    doc.tick(due)
+}
+
+/// `window.scrollTo`/`scrollBy` queue like a script's `form.submit()`: the tick applies each one to
+/// the viewport through the shell's clamp, and one `scroll` event fires per move that changed it.
+#[test]
+fn window_scroll_to_and_by_move_the_viewport_and_fire_one_event_per_move() {
+    let (mut doc, _) = page(
+        "<!doctype html><body style=\"margin:0;font:16px monospace\"><p id=top>top</p>\
+         <div style=\"height:2400px\"></div><p id=below>below</p><p id=count></p><script>\
+         var count = 0;\
+         addEventListener('scroll', function () {\
+           count += 1; document.getElementById('count').textContent = String(count); });\
+         setTimeout(function () { scrollTo(0, 500); }, 0);\
+         setTimeout(function () { scrollBy(0, -100); }, 100);\
+         setTimeout(function () { scrollTo({ top: 0, behavior: 'smooth' }); }, 200);\
+         setTimeout(function () { scrollTo(0, 99999); }, 300);\
+         setTimeout(function () { scrollTo(0, 99999); }, 400);\
+         </script></body>",
+    );
+    assert!(tick_next(&mut doc), "the first timer did not run");
+    assert_eq!(doc.viewport_scroll().y, 500.0);
+    assert_eq!(text(&doc, "count"), "1");
+
+    assert!(tick_next(&mut doc), "the second timer did not run");
+    assert_eq!(doc.viewport_scroll().y, 400.0);
+    assert_eq!(text(&doc, "count"), "2");
+
+    assert!(tick_next(&mut doc), "the third timer did not run");
+    assert_eq!(doc.viewport_scroll().y, 0.0);
+    assert_eq!(text(&doc, "count"), "3");
+
+    assert!(tick_next(&mut doc), "the fourth timer did not run");
+    let end = doc.viewport_scroll().y;
+    assert!(
+        end > 1000.0,
+        "a huge offset stopped at {end}, not the document end"
+    );
+    assert_eq!(text(&doc, "count"), "4");
+
+    assert!(tick_next(&mut doc), "the fifth timer did not run");
+    assert_eq!(
+        doc.viewport_scroll().y,
+        end,
+        "a no-op scrollTo moved the viewport"
+    );
+    assert_eq!(
+        text(&doc, "count"),
+        "4",
+        "a no-op scrollTo fired a scroll event"
+    );
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "{:?}",
+        doc.take_js_errors()
+    );
+}
+
+/// A page that loops `scrollBy` cannot flood the queue: the engine keeps a bounded batch, so one
+/// tick moves the viewport a few dozen pixels instead of the hundreds the script asked for.
+#[test]
+fn a_page_cannot_flood_the_scroll_queue() {
+    let (mut doc, _) = page(
+        "<!doctype html><body style=\"margin:0;font:16px monospace\">\
+         <div style=\"height:20000px\"></div><script>\
+         setTimeout(function () { for (var i = 0; i < 500; i += 1) scrollBy(0, 1); }, 0);\
+         </script></body>",
+    );
+    assert!(tick_next(&mut doc), "the scroll timer did not run");
+    let y = doc.viewport_scroll().y;
+    assert!(
+        y > 0.0 && y < 500.0,
+        "a 500-call scrollBy loop moved the viewport {y} px"
+    );
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "{:?}",
+        doc.take_js_errors()
+    );
+}
+
 /// `document.referrer` is the URL of the page whose link led here, and empty when the address was
 /// typed (a bookmark, a history move and a restored tab read empty too).
 #[test]

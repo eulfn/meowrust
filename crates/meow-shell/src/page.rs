@@ -13,7 +13,7 @@ use blitz_traits::events::{
     BlitzPointerEvent, DomEvent, DomEventData, EventState, MouseEventButton, UiEvent, UiEventData,
 };
 use blitz_traits::node_id::NodeId;
-use meow_js::{Js, Val};
+use meow_js::{Js, ScrollRequest, Val};
 
 use crate::depth;
 use crate::interact::{
@@ -196,6 +196,28 @@ impl PageDoc {
         }
     }
 
+    /// The `window.scrollTo`/`scrollBy`s the page's scripts asked for, applied here on the event loop
+    /// through the same clamped viewport scroll the keys and history restore use. A move that does not
+    /// change the offset fires no `scroll` event, so a script at the top or the bottom of a page does
+    /// nothing at all.
+    fn drain_scrolls(&mut self) {
+        let queued = match &self.js {
+            Some(js) => js.take_scrolls(),
+            None => Vec::new(),
+        };
+        for request in queued {
+            match request {
+                ScrollRequest::To(y) => {
+                    self.scroll_to(y);
+                }
+                ScrollRequest::By(dy) => {
+                    let y = self.inner().viewport_scroll().y;
+                    self.scroll_to(y + dy);
+                }
+            }
+        }
+    }
+
     /// D129: tell this page's engine whether it is the active tab, so a background tab's idle
     /// refill drops to a tenth of the visible rate. No engine (or a refused page) ignores it.
     pub fn set_visible(&mut self, visible: bool) {
@@ -215,6 +237,9 @@ impl PageDoc {
         // A script's `form.submit()` is played the same way: the data set and the navigation are built
         // here, not while the engine held the document.
         self.drain_form_submits();
+        // A script's `window.scrollTo`/`scrollBy` moves the viewport here, clamped, so the `scroll`
+        // event fires from the shell and a no-op move fires nothing.
+        self.drain_scrolls();
         let changed = settled > 0 || ran > 0;
         if changed {
             self.refuse_if_too_deep();
@@ -378,7 +403,9 @@ impl PageDoc {
         let click = js.has_pending_clicks().then(Instant::now);
         // A queued `form.submit()` is the same: it is played on the next tick.
         let submit = js.has_pending_form_submits().then(Instant::now);
-        [js.next_due(), fetch, click, submit]
+        // A queued `scrollTo`/`scrollBy` too: it is applied on the next tick.
+        let scroll = js.has_pending_scrolls().then(Instant::now);
+        [js.next_due(), fetch, click, submit, scroll]
             .into_iter()
             .flatten()
             .min()
