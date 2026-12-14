@@ -4088,7 +4088,8 @@ pub fn start_with_policy_and_name(
     let initial = truncate_window_name(&window_name.name.borrow()).to_owned();
     *window_name.name.borrow_mut() = initial;
     // A cross-origin navigation starts the name over: a page on one site must not leave a value the
-    // next site reads. Same-origin navigation and a reload keep it, and a document with no address of
+    // next site reads. Same-origin navigation and a reload keep it — a `file:`/`data:` reload is a
+    // navigation to an opaque origin, so it starts empty instead. A document with no address of
     // its own — or one whose address does not parse — leaves it as it was. A document with an opaque
     // origin (`file:`, `data:`) starts empty even against another one: they all serialise as "null",
     // so the origin string alone would call two different files the same site.
