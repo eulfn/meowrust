@@ -222,6 +222,16 @@ impl ReferrerPolicy {
     }
 }
 
+/// The `Referer` a request made from the page at `initiator` carries under `policy`: the value the
+/// `Referer` header sends and `document.referrer` exposes. See [`referer_for`] for the rules.
+pub fn referrer_value(
+    initiator: Option<&str>,
+    target: &str,
+    policy: ReferrerPolicy,
+) -> Option<String> {
+    referer_for(initiator, target, policy)
+}
+
 /// The `Referer` a request made from the page at `initiator` carries under `policy`: the full page URL
 /// when the request stays on the page's own origin, the origin alone (`https://host/`) when it crosses
 /// origins, and nothing when the policy says so — the default `strict-origin-when-cross-origin` also
@@ -375,6 +385,7 @@ pub fn accept_certificate(host: &str, port: u16, fingerprint: &[u8; 32]) {
 /// asks for https only, the user has no recourse to its certificate error, even one accepted before
 /// the entry was learned. Called by [`hsts`] when it inserts or widens an entry.
 pub(crate) fn forget_certificates_under(host: &str, include_subdomains: bool) {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
     let suffix = format!(".{host}");
     let mut accepted = ACCEPTED_CERTIFICATES
         .lock()
@@ -385,6 +396,19 @@ pub(crate) fn forget_certificates_under(host: &str, include_subdomains: bool) {
                 && entry.host.len() > suffix.len()
                 && entry.host.ends_with(&suffix)))
     });
+    drop(accepted);
+    // A configuration cached for a forgotten host may hold the session made under the accepted
+    // certificate; drop it so the next connection builds a fresh one.
+    if let Some(cache) = TLS_CONFIG_CACHE.get() {
+        let mut known = cache.lock().unwrap_or_else(|e| e.into_inner());
+        known.retain(|(entry_host, _), _| {
+            let entry_host = entry_host.to_ascii_lowercase();
+            !(entry_host == host
+                || (include_subdomains
+                    && entry_host.len() > suffix.len()
+                    && entry_host.ends_with(&suffix)))
+        });
+    }
 }
 
 /// Whether the certificate error of `host`:`port` is accepted for this run. What that accepts is the
@@ -737,9 +761,14 @@ fn client_config(
     port: u16,
     tls: &ureq::tls::TlsConfig,
 ) -> Result<Arc<ClientConfig>, ureq::Error> {
+    // A certificate the user accepted is a session this run must not resume: rustls does not run the
+    // verifier again on resumption, so a MITM session stored while the pin was accepted would carry
+    // the verified jar's cookies after the pin is revoked. That host gets a fresh, uncached config
+    // with resumption off; every other host keeps the shared cache.
+    let accepted = certificate_accepted(host, port);
     let cache = TLS_CONFIG_CACHE.get_or_init(Mutex::default);
     let key = (host.to_owned(), port);
-    {
+    if !accepted {
         let known = cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(config) = known.get(&key) {
             return Ok(config.clone());
@@ -767,7 +796,13 @@ fn client_config(
         }))
         .with_no_client_auth();
     config.enable_sni = tls.use_sni();
+    if accepted {
+        config.resumption = rustls::client::Resumption::disabled();
+    }
     let config = Arc::new(config);
+    if accepted {
+        return Ok(config);
+    }
     let mut known = cache.lock().unwrap_or_else(|e| e.into_inner());
     // The build ran outside the lock, so another thread may have stored this key meanwhile: its entry is
     // as good as this one, and keeping it is what makes both threads' connections resume.
@@ -3454,10 +3489,19 @@ fn request(
             let config = request.config().http_status_as_error(false);
             // A request whose body may be streamed to a file runs under the download budget instead: the
             // agent's `timeout_global` would cut a 256 MiB file at about 8 MiB/s, so it is cleared for
-            // this request and a total body budget takes its place. ureq merges the request-level config
-            // over the agent's, so the agent's jar — the session the download carries — is untouched.
+            // this request and a total body budget takes its place. Only the body gets that budget: the
+            // header phases keep the agent's own global (or the 30 s policy), or a server that accepts
+            // and never answers holds the load and its worker thread for ever.
             let config = match save {
-                Some(body) => config.timeout_global(None).timeout_recv_body(Some(body)),
+                Some(body) => {
+                    let pre_body = agent.config().timeouts().global.unwrap_or(TOTAL_TIMEOUT);
+                    config
+                        .timeout_global(None)
+                        .timeout_resolve(Some(pre_body))
+                        .timeout_send_request(Some(pre_body))
+                        .timeout_recv_response(Some(pre_body))
+                        .timeout_recv_body(Some(body))
+                }
                 None => config,
             };
             config.build().call()
@@ -3718,6 +3762,7 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
     use std::thread;
+    use std::time::Instant;
 
     use super::*;
 
@@ -3761,6 +3806,34 @@ mod tests {
         );
     }
 
+    /// A saved request clears the agent's global budget so a 256 MiB body can finish; before this it
+    /// also cleared every header-phase budget, so a server that accepted and never answered held the
+    /// load (and its worker thread) for ever. The pre-body phases keep the agent's own budget.
+    #[test]
+    fn a_streamed_download_still_times_out_before_the_headers() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/slow", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                thread::sleep(Duration::from_secs(20));
+            }
+        });
+        let started = Instant::now();
+        let page = build_agent(Duration::from_secs(5), Duration::from_millis(500));
+        assert!(
+            stream_with(&page, &url, Some(Duration::from_secs(5))).is_err(),
+            "a server that never answers must not hold the stream"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the header phase ignored the agent's budget: {:?}",
+            started.elapsed()
+        );
+    }
+
     /// One chunk of body the dribble server writes; its length is the `Content-Length` unit.
     const CHUNK: &[u8] = b"0123456789abcdef";
 
@@ -3774,28 +3847,33 @@ mod tests {
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
-                let mut raw = Vec::new();
-                let mut buf = [0u8; 1024];
-                while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
-                    match stream.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => raw.extend_from_slice(&buf[..n]),
+                // One thread per connection: a test that abandons one body must not stop the next
+                // connection from being accepted, because the header phase now has its own budget.
+                let (gap, send, announce, hold) = (gap, send, announce, hold);
+                thread::spawn(move || {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => raw.extend_from_slice(&buf[..n]),
+                        }
                     }
-                }
-                let len = announce * CHUNK.len();
-                let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
-                );
-                if stream.write_all(head.as_bytes()).is_err() {
-                    continue;
-                }
-                for _ in 0..send {
-                    thread::sleep(gap);
-                    if stream.write_all(CHUNK).is_err() {
-                        break;
+                    let len = announce * CHUNK.len();
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+                    );
+                    if stream.write_all(head.as_bytes()).is_err() {
+                        return;
                     }
-                }
-                thread::sleep(hold);
+                    for _ in 0..send {
+                        thread::sleep(gap);
+                        if stream.write_all(CHUNK).is_err() {
+                            break;
+                        }
+                    }
+                    thread::sleep(hold);
+                });
             }
         });
         base
@@ -3868,6 +3946,54 @@ mod tests {
             2,
             "a second host reused the first host's configuration"
         );
+    }
+
+    /// A certificate exception is not a session a later, verified connection may resume: the accepted
+    /// host gets an uncached configuration with resumption disabled, and forgetting the exception's
+    /// host drops any cached entry for it, so a MITM session cannot outlive the pin.
+    #[test]
+    fn an_accepted_certificate_gets_no_cached_session() {
+        let agent = build_agent(Duration::from_secs(5), Duration::from_secs(5));
+        let tls = agent.config().tls_config();
+        let host = "accepted-config.invalid";
+        let port = 8443;
+        accept_certificate(host, port, &[7u8; 32]);
+        let built = || TLS_CONFIGS.with(std::cell::Cell::get);
+        let before = built();
+        let one = client_config(host, port, tls).expect("a configuration");
+        let two = client_config(host, port, tls).expect("a configuration");
+        assert!(
+            !Arc::ptr_eq(&one, &two) && built() - before >= 2,
+            "an accepted certificate reused a cached configuration"
+        );
+        assert!(
+            !config_cached(host, port),
+            "an accepted certificate's configuration was cached"
+        );
+
+        // A verified host is cached, and forget drops its entry.
+        let verified = "cached-config.invalid";
+        let a = client_config(verified, 443, tls).expect("a configuration");
+        let b = client_config(verified, 443, tls).expect("a configuration");
+        assert!(
+            Arc::ptr_eq(&a, &b),
+            "a verified host built two configurations"
+        );
+        assert!(config_cached(verified, 443));
+        forget_certificates_under(verified, false);
+        assert!(
+            !config_cached(verified, 443),
+            "forget left the cached configuration behind"
+        );
+    }
+
+    fn config_cached(host: &str, port: u16) -> bool {
+        TLS_CONFIG_CACHE.get().is_some_and(|cache| {
+            cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&(host.to_owned(), port))
+        })
     }
 
     /// An agent that reaches its targets through `proxy`, so a test can name a host that only the

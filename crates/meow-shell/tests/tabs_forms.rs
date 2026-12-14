@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use blitz_dom::{Document, NodeId};
 use blitz_html::HtmlDocument;
@@ -1001,4 +1002,32 @@ fn zoom_is_per_tab_and_kept_across_switching_and_navigation() {
     assert!(!page.failed && page.html.contains("page b"));
     tabs.zoom_by(2);
     assert_eq!(tabs.zoom(), 1.4, "navigation did not reset the zoom");
+}
+
+/// A scripted submit stays in place even when the form says `target=_blank`: a tab is the user's
+/// action, as it is for `location.href`, and a timer submitting a blank-target form must not open up
+/// to `MAX_OPEN_TABS` background tabs.
+#[test]
+fn a_scripted_submit_to_a_blank_target_stays_in_place() {
+    let (mut doc, links) = named_doc(
+        "<!doctype html><title>Blank</title><body>\
+         <form id=f action=\"http://example.test/out\" method=post target=_blank>\
+         <input name=user value=alice></form><script>\
+         setTimeout(function () { document.getElementById('f').submit(); }, 0);\
+         </script></body>",
+        "http://example.test/page.html",
+        new_window_name(),
+    );
+    let id = doc.id();
+    assert!(
+        doc.tick(Instant::now() + Duration::from_secs(1)),
+        "the script did not run"
+    );
+    let request = links
+        .take_last_for(id)
+        .expect("the scripted submit queued nothing");
+    assert!(
+        !request.new_tab,
+        "a scripted submit to target=_blank opened a background tab"
+    );
 }

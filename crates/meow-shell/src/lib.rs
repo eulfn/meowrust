@@ -199,8 +199,11 @@ fn unescape_markup(markup: &str) -> String {
 /// scripting browser has there: the element keeps its attributes, its first child is text holding the
 /// markup, so `noscript.textContent` reads markup and a query inside one finds no element (D218).
 fn noscript_text(doc: &mut blitz_dom::BaseDocument) {
+    let Some(root) = doc.try_root_element() else {
+        return;
+    };
     let found: Vec<blitz_dom::NodeId> =
-        blitz_dom::traversal::TreeTraverser::new_with_root(doc, doc.root_element().id)
+        blitz_dom::traversal::TreeTraverser::new_with_root(doc, root.id)
             .filter(|&id| {
                 doc.get_node(id)
                     .and_then(|n| n.element_data())
@@ -698,5 +701,22 @@ mod tests {
             !policy.allows_external("https://e.test/", "https://cdn.test/x.js", None),
             "the second meta's `script-src 'none'` was ignored"
         );
+    }
+
+    /// A document Blitz parses as XML has no root when it declares no element, and `noscript_text` runs
+    /// for any markup containing `<noscript`, even inside a comment. It used to unwrap the missing root
+    /// and panic the window thread.
+    #[test]
+    fn a_noscript_scan_does_not_unwrap_a_missing_root() {
+        let html = "<?xml version=\"1.0\"><!--<noscript>-->";
+        let doc = super::build_page(html, "https://e.test/", None);
+        assert!(
+            doc.try_root_element().is_none(),
+            "this payload built a root; switch the test to the XHTML doctype"
+        );
+        // The same payload as an iframe srcdoc takes the same parse path.
+        let nested = "<!doctype html><iframe srcdoc=\"&lt;?xml version='1.0'&gt;\
+                      &lt;!--&lt;noscript&gt;--&gt;\"></iframe>";
+        let _ = super::build_page(nested, "https://e.test/", None);
     }
 }
