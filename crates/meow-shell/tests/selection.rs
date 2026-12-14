@@ -128,6 +128,53 @@ fn ctrl_a_on_a_page_without_text_selects_nothing() {
     assert_eq!(page.get_selected_text(), None);
 }
 
+/// A selection made only of an inline box — a control, an image — is a selection: `rangeCount` is 1
+/// and `isCollapsed` false, as a browser reads them. The two properties must not build the selected
+/// text to find that out: a page's timer could make that O(page text) per read.
+#[test]
+fn a_selection_of_an_inline_box_alone_is_a_range() {
+    let mut page = build_page(
+        "<!doctype html><meta charset=utf-8>\
+         <body style=\"margin:0;font:16px monospace\"><p id=pic><input id=box></p><p id=out></p>\
+         <script>\
+           function report(tag) {\
+             var s = window.getSelection();\
+             document.getElementById('out').textContent = tag + ':' + s.rangeCount + '|' + s.isCollapsed;\
+           }\
+           setTimeout(function () { report('empty'); }, 0);\
+           setTimeout(function () { report('selected'); }, 1000);\
+         </script></body>",
+        "file:///tmp/selection-box.html",
+        None,
+    );
+    page.viewport_mut().window_size = (320, 200);
+    page.resolve_frame(Timestamp::ZERO);
+    let out = |page: &PageDoc| {
+        let id = page.get_element_by_id("out").expect("out");
+        page.get_node(id).expect("out").text_content()
+    };
+    let start = std::time::Instant::now();
+    page.tick(start);
+    assert_eq!(
+        out(&page),
+        "empty:0|true",
+        "a fresh document selects nothing"
+    );
+
+    assert!(select_all_text(&mut page), "the page has one box to select");
+    assert_eq!(
+        page.get_selected_text(),
+        None,
+        "a selection of inline boxes carries no text"
+    );
+    page.tick(start + std::time::Duration::from_secs(1));
+    assert_eq!(
+        out(&page),
+        "selected:1|false",
+        "an inline box alone is still a range"
+    );
+}
+
 #[test]
 fn a_focused_text_field_keeps_ctrl_a_for_itself() {
     let mut page = build_page(

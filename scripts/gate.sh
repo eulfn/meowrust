@@ -178,6 +178,15 @@ if [ -f "$ROOT/docs/MILESTONES.md" ] || [ -f "$ROOT/docs/ALPHA.md" ]; then
   bash "$SCRIPT_DIR/check_doc_tests.sh" "$ROOT"
 fi
 
+# A test seam that raises a security limit stays a test's. `with_page_budget` climbs the page budget a
+# call into JS is clamped to, so a production path that called it could hide real work past the cap;
+# only its own definition in meow-js may name a call. Reads text, needs no cargo.
+if grep -rn 'with_page_budget(' "$ROOT"/crates/*/src --include='*.rs' | grep -v 'pub fn with_page_budget'; then
+  echo "SEAM fail: with_page_budget is called from a crate's src/ (it raises the page budget past its cap)"
+  exit 1
+fi
+echo "SEAM ok"
+
 perf=skipped
 if [ "$PERF" = 1 ]; then
   # No load guard: peak_kib is the only judged metric (R10) and it holds within +/-2% under load, so

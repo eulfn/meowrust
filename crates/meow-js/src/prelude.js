@@ -1148,12 +1148,15 @@
   g.performance = { now: () => n.now() };
   // `window.getSelection()` (D49): the selection blitz-dom keeps is what Ctrl+C copies, so the object
   // reads the document's selected text on demand — a field read, no style or layout pass — and clears
-  // it through the document. Nodes and offsets are out of scope, so there is no anchorNode or
-  // getRangeAt (a caller wanting one gets `undefined`, as a member this build does not have).
+  // it through the document. `rangeCount` and `isCollapsed` count the selection's ranges, not its
+  // text: a selection made only of inline boxes (a control, an image) is still one range, and a page
+  // reading them in a timer cannot be made to pay for building the text per read. Nodes and offsets
+  // are out of scope, so there is no anchorNode or getRangeAt (a caller wanting one gets `undefined`,
+  // as a member this build does not have).
   const selection = {
     toString: () => n.selectedText() ?? "",
-    get rangeCount() { return n.selectedText() == null ? 0 : 1; },
-    get isCollapsed() { return n.selectedText() == null; },
+    get rangeCount() { return n.hasSelection() ? 1 : 0; },
+    get isCollapsed() { return !n.hasSelection(); },
     removeAllRanges() { n.clearSelection(); },
   };
   g.getSelection = () => selection;
