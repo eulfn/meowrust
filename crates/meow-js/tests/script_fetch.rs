@@ -281,6 +281,61 @@ fn a_failing_src_fires_error_and_the_page_goes_on() {
     );
 }
 
+/// A loopback server that answers every request with `body`, for the muting test below.
+fn serve_body(body: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).ok();
+        }
+    });
+    base
+}
+
+/// A browser mutes a non-CORS external script's error as `"Script error."` with no source and line 0:
+/// the bytes come from a URL the page did not author, and QuickJS puts the source text in its message
+/// (`x is not defined`), so a page could read a token file or another origin through `window.onerror`.
+/// The engine's own log line still names the message for the user.
+#[test]
+fn a_src_scripts_error_text_does_not_reach_the_page() {
+    let base = serve_body("topsecret42");
+    // The page is on `localhost`, the script on `127.0.0.1`: cross-origin, like the attack.
+    let page = format!("{}/page.html", base.replace("127.0.0.1", "localhost"));
+    let mut doc = document(
+        &format!(
+            "<p id=o></p><script>\
+             window.onerror = function (m, s, l) {{\
+               document.getElementById('o').textContent = m + '|' + s + '|' + l;\
+             }};</script>\
+             <script src=\"{base}/secret.js\"></script>"
+        ),
+        &page,
+    );
+    let (js, errors) = start(&mut doc, Some(&page));
+    drop(js);
+
+    let id = doc.get_element_by_id("o").expect("the onerror sink");
+    let heard = doc.get_node(id).expect("node").text_content();
+    assert_eq!(
+        heard, "Script error.||0",
+        "the script's message reached the page: {heard}"
+    );
+    assert!(!heard.contains("topsecret42"), "{heard}");
+    assert!(
+        errors.iter().any(|e| e.contains("topsecret42")),
+        "the engine's own log line lost the message: {errors:?}"
+    );
+}
+
 #[test]
 fn a_page_that_adds_many_scripts_at_once_does_not_stall_the_pass() {
     let (base, _seen) = serve(Duration::ZERO);

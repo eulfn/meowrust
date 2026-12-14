@@ -2367,6 +2367,10 @@ the label and line the engine named (`describe_parts`) and a null `error`; a han
 throw carries the message and the thrown value. Two guards keep the report from becoming another
 throw: a handler that throws while reporting is logged, never reported again, and a page with no
 budget left (or a disposed engine) skips the dispatch and logs, since no listener could run there.
+A `src` script is the one exception: the page hears `"Script error."` with no source and line 0,
+because QuickJS puts source text in its messages and the bytes may come from another origin, a
+cookie-bearing URL or a `file:` sibling — the engine's own log line keeps the real message, and every
+`src` script is muted since the final URL after redirects is not kept.
 
 Verify: `crates/meow-js/tests/events.rs::a_script_throw_calls_the_pages_window_onerror`,
 `an_error_listener_sees_a_script_throw_and_prevent_default_keeps_the_log_empty` and
