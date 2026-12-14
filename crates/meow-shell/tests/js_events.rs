@@ -1,13 +1,18 @@
 //! M6 part 2 (D27): clicks reach page listeners through Blitz's own event dispatch, timers are driven by
 //! `PageDoc::tick`, and `preventDefault` stops our navigation. Window-free: synthetic events like M4/M5.
 
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use blitz_dom::Document;
 use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent, UiEventData};
 use blitz_traits::time::Timestamp;
 use meow_shell::build_page;
-use meow_shell::interact::{Activation, LinkNav, scroll_for_key};
+use meow_shell::interact::{Activation, LinkNav, scroll_for_key, scroll_to_fragment};
 use meow_shell::page::PageDoc;
 use winit::keyboard::KeyCode;
 
@@ -27,6 +32,37 @@ fn page(html: &str) -> (PageDoc, LinkNav) {
 
 fn fixture() -> (PageDoc, LinkNav) {
     page(&std::fs::read_to_string(format!("{DIR}js_events.html")).unwrap())
+}
+
+/// A loopback server that counts the requests it answers and serves `html` to each; the page is built
+/// from the same string, so any request at all shows in the counter.
+fn serving(html: &'static str) -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = count.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            seen.fetch_add(1, Ordering::SeqCst);
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => raw.extend_from_slice(&buf[..n]),
+                }
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n",
+                html.len()
+            );
+            stream.write_all(head.as_bytes()).ok();
+            stream.write_all(html.as_bytes()).ok();
+        }
+    });
+    (base, count)
 }
 
 fn click(doc: &mut PageDoc, selector: &str) {
@@ -428,6 +464,96 @@ fn location_replace_reload_and_document_location_navigate() {
         assert_eq!(sent.len(), 1, "{script} queued no navigation");
         assert_eq!(sent[0].url.path(), path, "{script}");
     }
+}
+
+/// `location.hash = …` is the fragment move a clicked `#link` makes: it queues the same-document
+/// navigation `location.href` queues, and the shell scrolls the document it has to that element — no
+/// fetch, same document — and clears back to the top with `""`. An equal value changes neither the
+/// scroll nor the queue, and `location.hash` reads back what was set.
+#[test]
+fn setting_location_hash_scrolls_the_page_without_a_request() {
+    const HASH_PAGE: &str = "<!doctype html><title>Hash</title><body>\
+<div id=one>one</div><div style=\"height:2400px\"></div><div id=two>two</div>\
+<p id=seen></p><p id=again></p><p id=top></p><script>\
+setTimeout(function () { location.hash = '#two'; \
+  document.getElementById('seen').textContent = location.hash; }, 0);\
+setTimeout(function () { location.hash = '#two'; \
+  document.getElementById('again').textContent = location.hash; }, 60);\
+setTimeout(function () { location.hash = ''; \
+  document.getElementById('top').textContent = String(location.hash); }, 120);\
+</script></body>";
+    let (base, requests) = serving(HASH_PAGE);
+    let mut doc = build_page(HASH_PAGE, &format!("{base}/hash.html"), None);
+    let links = LinkNav::new(|| {});
+    doc.set_navigation_provider(std::sync::Arc::new(links.clone()));
+    doc.deliver_pending_navigation(&links);
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(Timestamp::ZERO);
+    let id = doc.id();
+    let start = Instant::now();
+
+    // The first timer sets `#two` and reads it back.
+    assert!(
+        doc.tick(start + Duration::from_millis(10)),
+        "the timer did not run"
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        0,
+        "setting the hash fetched"
+    );
+    let request = links
+        .take_last_for(id)
+        .expect("location.hash = '#two' queued no navigation");
+    assert_eq!(request.url.fragment(), Some("two"));
+    assert!(
+        scroll_to_fragment(&mut doc, &request.url),
+        "a fragment of the page on screen must scroll it, not load another"
+    );
+    assert!(
+        doc.viewport_scroll().y > 1000.0,
+        "{:?}",
+        doc.viewport_scroll()
+    );
+    assert_eq!(text(&doc, "seen"), "#two");
+    assert!(
+        doc.get_element_by_id("two").is_some(),
+        "the page lost its document"
+    );
+
+    // The same value again: nothing is queued and nothing moves.
+    let scrolled = doc.viewport_scroll().y;
+    assert!(
+        doc.tick(start + Duration::from_millis(70)),
+        "the timer did not run"
+    );
+    assert!(
+        links.take_last_for(id).is_none(),
+        "an equal hash queued a navigation"
+    );
+    assert_eq!(doc.viewport_scroll().y, scrolled);
+    assert_eq!(text(&doc, "again"), "#two");
+
+    // An empty value clears the fragment and returns to the top.
+    assert!(
+        doc.tick(start + Duration::from_millis(140)),
+        "the timer did not run"
+    );
+    let request = links
+        .take_last_for(id)
+        .expect("location.hash = '' queued no navigation");
+    // A clear leaves the bare `#` a browser leaves: an empty fragment, not no fragment.
+    assert_eq!(request.url.fragment(), Some(""));
+    assert!(scroll_to_fragment(&mut doc, &request.url));
+    assert_eq!(doc.viewport_scroll().y, 0.0);
+    assert_eq!(text(&doc, "top"), "");
+    assert_eq!(doc.id(), id, "the page kept its document");
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "{:?}",
+        doc.take_js_errors()
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 0, "a fragment fetched");
 }
 
 fn focus(doc: &mut PageDoc, selector: &str) {
