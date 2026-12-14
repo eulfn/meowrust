@@ -2983,3 +2983,18 @@ ancestor with `innerHTML`, calls `scrollIntoView`, then sets `document.title = '
 Ceiling: the rect is still the last frame's (a node appended in the same script has no box yet), and
 `{block: "nearest"}`/`"center"` are still treated as `"start"` — the review's later items. Date:
 2026-12-14.
+
+## D250: `classList.replace` answers false for a token that is not there
+
+Why: `replace` threw `NotFoundError` when the old token was absent. Every browser returns false, so the
+guard idiom a page writes — `if (!el.classList.replace(a, b)) el.classList.add(b)` — threw instead and
+stopped the rest of the script.
+
+What: a missing token answers false and leaves the list alone; a present one is replaced in place and
+answers true, as before. No token validation is added: an empty or whitespace-bearing argument is still
+accepted where a browser would throw (a named gap, not a crash). The existing test pinned the throw and
+now expects the false answer, which the spec and every browser give.
+
+Test first: `crates/meow-js/tests/classlist.rs::replace_of_a_token_that_is_not_there_answers_false` was
+RED first (`Error: the token is not in the list`) and GREEN after; the item/value test follows the new
+answer, and `dom_members`/`dom` stay green. Date: 2026-12-14.

@@ -433,11 +433,13 @@
           else n.setAttr(id, "class", text);
         },
         // A token present at all is replaced in place; this list keeps no token validation, so an
-        // empty or whitespace-bearing argument is accepted where a browser would throw.
+        // empty or whitespace-bearing argument is accepted where a browser would throw. A token that is
+        // not in the list is not an error: the answer is false, as every browser's is, so the guard
+        // idiom a page writes (`if (!c.replace(a, b)) c.add(b)`) runs on.
         replace(oldToken, newToken) {
           const tokens = this._l();
           const at = tokens.indexOf(String(oldToken));
-          if (at < 0) throw new DOMException("the token is not in the list", "NotFoundError");
+          if (at < 0) return false;
           tokens[at] = String(newToken);
           this._s(tokens);
           return true;

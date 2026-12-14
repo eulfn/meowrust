@@ -31,6 +31,25 @@ fn item_value_and_replace_follow_the_token_list() {
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(
         doc.find_title_node().unwrap().text_content(),
-        "a|null|a b|true|a c|NotFoundError|x y|x y|false|0|null"
+        "a|null|a b|true|a c|no throw|x y|x y|false|0|null"
+    );
+}
+
+/// `replace` answers false when the old token is not in the list, as every browser's does: the guard
+/// idiom a page writes (`if (!el.classList.replace(a, b)) el.classList.add(b)`) must not throw and
+/// stop the rest of the script.
+#[test]
+fn replace_of_a_token_that_is_not_there_answers_false() {
+    let (doc, errs) = run(r#"<title>t</title><div id=d class="a"></div><script>
+        var el = document.getElementById('d');
+        var c = el.classList;
+        var swapped = c.replace('missing', 'x');
+        if (!swapped) c.add('fallback');
+        document.title = String(swapped) + '|' + c.value;
+      </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        doc.find_title_node().unwrap().text_content(),
+        "false|a fallback"
     );
 }
