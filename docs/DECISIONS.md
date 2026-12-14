@@ -2896,3 +2896,19 @@ Test first: `crates/meow-shell/tests/secure_context.rs::is_secure_context_follow
 RED first (`undefined`, then `false` for the file page) and GREEN after; it pins https, plain http,
 `localhost:8080`, `127.0.0.1`, `[::1]:8080` and `file:///tmp/x.html`. The compat_globals,
 compat_interfaces and file-page suites stay green. Date: 2026-12-14.
+## D246: `document.defaultView` and `node.ownerDocument`
+
+Why: framework code reaches the window from any element with `el.ownerDocument.defaultView`, and both
+steps were missing, so the read was `undefined` and the next property access threw.
+
+How: `defaultView` is a getter on the document object answering the global object `g`, the same object
+`window` exposes. `ownerDocument` is a getter on `Node.prototype` answering the document for every
+element and text node. The document here is a plain object rather than a `Node` wrapper, so there is no
+document node for a node's tree walk to end at and no per-node owner to look up: the same document is
+the answer for the whole tree, and the document itself has no `ownerDocument` (a browser's is null).
+
+Verify: `crates/meow-js/tests/node_identity.rs` was RED first (the script threw on
+`document.defaultView.document`: "cannot read property 'document' of undefined") and GREEN after:
+`document.defaultView === window`, `el.ownerDocument === document`, a text node's `ownerDocument` is
+`document`, `document.defaultView.document === document` and `el.ownerDocument.defaultView === window`.
+The `dom_members` and `dom` suites stay green. Date: 2026-12-14.
