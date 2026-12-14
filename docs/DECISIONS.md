@@ -3302,3 +3302,21 @@ was RED first (`cannot read property 'responseStart' of undefined`) and GREEN af
 is a finite number above zero, every mark equals `timeOrigin`, `now()` rises across a busy loop, both
 entry lookups answer 0, and 1000 `mark` calls followed by a lookup still answer 0 — nothing is
 stored. Date: 2026-12-15.
+
+## D264: `Response.clone()` and `bodyUsed` copy the body string, not a stream
+
+Why: a wrapper that clones a response before parsing it threw — `Response` had `text()`/`json()` but
+no `clone()` and no `bodyUsed`, so a caching or retry wrapper died on `r.clone` exactly when it had a
+response in hand.
+
+How: `bodyUsed` is true once `text()` (and so `json()`) consumed `_body`, which this build holds whole.
+`clone()` returns a new `Response` with the same status, its own copy of the headers, the same body
+string, `url` and `redirected`; each copy consumes its own body, so the clone and the original read
+independently and no second request is sent. A clone taken after the body was used throws a
+`TypeError`, as a browser's does — the body is not re-fetched to satisfy it.
+
+Verify: `crates/meow-js/tests/fetch.rs::a_response_clones_before_its_body_is_used` was RED first
+(`ERR TypeError: not a function`) and GREEN after: a loopback response cloned before reading gives two
+equal `text()` results and equal `url`/`redirected`/`status`/`Content-Type`, `bodyUsed` is false and
+false before the read and true and true after, `clone()` on either spent body throws a `TypeError`, and
+the server saw one request. The other fetch, text, JSON and header cases stay green. Date: 2026-12-15.
