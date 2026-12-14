@@ -42,11 +42,15 @@ fn caught(doc: &BaseDocument) -> String {
 /// all of them. 900 `<b>`s closed by one `</div>` and reopened by each repeated `<div>x</div>` build
 /// ~270 000 elements from a 13 KiB string; a bigger construction does not fit the 16 KiB
 /// `MAX_HTML_BYTES` cap, and one that takes over the page budget would leave no script time for the
-/// refusal below.
+/// refusal below — so the run is given [`PROBE_PAGE_BUDGET`] rather than the 5 s default, which a
+/// loaded machine can spend on the parse alone.
+const PROBE_PAGE_BUDGET: Duration = Duration::from_secs(60);
+
 #[test]
 fn a_spent_node_budget_refuses_inner_html_before_the_parse() {
-    let (doc, errs, took) = run(
-        r#"<title>t</title><div id=d></div><div id=e><span id=keep></span></div><script>
+    let (doc, errs, took) = meow_js::with_page_budget(PROBE_PAGE_BUDGET, || {
+        run(
+            r#"<title>t</title><div id=d></div><div id=e><span id=keep></span></div><script>
           const s = (()=>{let h='<div>';for(let i=0;i<900;i++)h+='<b id='+i+'>';return h+'</div>'+'<div>x</div>'.repeat(300)})();
           for (let k=0;k<3;k++){ try{ document.getElementById('d').innerHTML = s; }catch(e){} }
         </script><script>
@@ -58,7 +62,8 @@ fn a_spent_node_budget_refuses_inner_html_before_the_parse() {
           const kept = document.getElementById('keep') ? 'kept' : 'lost';
           document.getElementById('e').setAttribute('data-r', threw + ',' + (before === after) + ',' + kept);
         </script>"#,
-    );
+        )
+    });
     let nodes = doc.tree().len();
     let out = doc
         .get_element_by_id("e")

@@ -85,6 +85,34 @@ fn a_runaway_interval_cannot_freeze_a_tick() {
     assert!(js.next_due().is_some());
 }
 
+/// The schedulers that only use `requestIdleCallback` (no `setTimeout` fallback) must be able to defer
+/// their work: the callback is queued on the timer machinery, so it runs on a later tick, counts toward
+/// the per-tick cap, and gets a deadline whose `timeRemaining()` is never negative and whose `didTimeout`
+/// says whether its `timeout` had already passed. `cancelIdleCallback` drops a handle for good.
+#[test]
+fn idle_callbacks_run_on_a_later_tick_with_a_deadline() {
+    let (mut doc, js) = start(
+        "<p id=o></p><script>
+          var out = [];
+          var write = function () { document.getElementById('o').textContent = out.join(','); };
+          requestIdleCallback(function (d) {
+            out.push('a', d.didTimeout, typeof d.timeRemaining(), d.timeRemaining() >= 0);
+            write();
+          });
+          requestIdleCallback(function (d) { out.push('b', d.didTimeout); write(); }, { timeout: 1 });
+          var dead = requestIdleCallback(function () { out.push('cancelled'); write(); });
+          cancelIdleCallback(dead);
+        </script>",
+    );
+    assert_eq!(text(&doc, "o"), "", "an idle callback ran during the load");
+    assert_eq!(
+        tick(&mut doc, &js, 1),
+        2,
+        "the two live callbacks run on the next tick"
+    );
+    assert_eq!(text(&doc, "o"), "a,false,number,true,b,true");
+}
+
 #[test]
 fn a_timer_that_throws_is_logged_and_the_rest_still_run() {
     let (mut doc, js) = start(

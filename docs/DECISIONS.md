@@ -2168,7 +2168,7 @@ Verify: `crates/meow-net/src/lib.rs::a_response_cookie_with_a_carried_cookies_te
 was RED first (`the response's own cookie was dropped with the carried copy`) and GREEN after;
 `a_carried_cookie_keeps_its_own_domain_and_is_not_filed_at_the_destination` and the Strict-withholding
 tests in `crates/meow-net/tests/cookies.rs` stay green. Date: 2026-12-14.
-## D213: an automatic-refresh chain that closes a short loop is dropped
+## D215: an automatic-refresh chain that closes a short loop is dropped
 
 Why: two pages that refresh to each other (A to B to A, by `<meta http-equiv=refresh>` or an HTTP
 `Refresh` header) looped forever at the refresh delay: only a refresh to the page itself was filtered, so
@@ -2214,3 +2214,22 @@ Verify: `crates/meow-net/tests/http_cache.rs::a_top_level_page_is_stored_and_ser
 `a_failed_top_level_read_removes_the_cached_copy` were RED first (two loads made two requests, and the
 second load carried no `If-None-Match`), and the existing subresource cache tests stay green, as does
 `scripts/gate.sh`. Date: 2026-12-14.
+
+## D216: `requestIdleCallback` runs on the timer list, one tick later
+
+Why: `requestIdleCallback`/`cancelIdleCallback` did not exist, so the schedulers that use them without a
+`setTimeout` fallback — several analytics and framework builds — threw on the page's first line instead of
+deferring their work.
+
+How: the prelude puts each idle callback on the timer list the shell ticks, due one millisecond after it is
+asked for, so it never runs inside the asking script and counts toward the same `MAX_TIMERS_PER_TICK` cap.
+Its deadline's `timeRemaining()` is what is left of the tick's 4 ms share — the same 4 ms the interval clamp
+keeps — and never goes negative, and `didTimeout` is true when the tick that ran the callback was already
+past its `timeout`, which schedules nothing by itself here because a tick always comes. `cancelIdleCallback`
+shares `clearTimeout`'s list filter.
+
+Verify: `crates/meow-js/tests/events.rs::idle_callbacks_run_on_a_later_tick_with_a_deadline` was RED first
+(`requestIdleCallback is not defined`) and GREEN after: nothing runs during the load, both live callbacks run
+on the next tick (`timeRemaining()` a non-negative number, `didTimeout` false without a timeout and true with
+`timeout: 1`), and the cancelled handle never runs. The timer-order and per-tick-cap tests stay green.
+Date: 2026-12-14.

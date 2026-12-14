@@ -1268,7 +1268,8 @@ impl Js {
     fn reset_budget(&self) -> Instant {
         let now = Instant::now();
         self.refill(now);
-        let left = PAGE_BUDGET.saturating_sub(self.spent.get());
+        let budget = PAGE_BUDGET_OVERRIDE.with(Cell::get).unwrap_or(PAGE_BUDGET);
+        let left = budget.saturating_sub(self.spent.get());
         self.page_deadline.set(now + left);
         self.deadline.set((now + SCRIPT_BUDGET).min(now + left));
         now
@@ -2038,6 +2039,30 @@ pub fn with_measured_depth_limit<T>(limit: usize, f: impl FnOnce() -> T) -> T {
         }
     }
     let previous = MEASURED_DEPTH.with(|cell| cell.replace(limit));
+    let _restore = Restore(previous);
+    f()
+}
+
+thread_local! {
+    /// The page budget a call is clamped to: [`PAGE_BUDGET`], or the value [`with_page_budget`] set.
+    static PAGE_BUDGET_OVERRIDE: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
+/// Run `f` with the page budget set to `budget` instead of [`PAGE_BUDGET`]. The page budget charges the
+/// wall time a call into JS takes, and a test that spends the node budget has to build ~200 000
+/// elements in one native call: how much of the default 5 s that eats is a machine-speed bet, and on a
+/// loaded laptop it is all of it, which leaves the next script cut before it can record anything. This
+/// is a test seam, not a setting; every other caller keeps [`PAGE_BUDGET`].
+#[doc(hidden)]
+pub fn with_page_budget<T>(budget: Duration, f: impl FnOnce() -> T) -> T {
+    /// Puts the previous budget back even when `f` panics.
+    struct Restore(Option<Duration>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PAGE_BUDGET_OVERRIDE.with(|cell| cell.set(self.0));
+        }
+    }
+    let previous = PAGE_BUDGET_OVERRIDE.with(|cell| cell.replace(Some(budget)));
     let _restore = Restore(previous);
     f()
 }
