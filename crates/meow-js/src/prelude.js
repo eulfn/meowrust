@@ -956,6 +956,13 @@
     }
     set src(v) { n.setAttr(this._id, "src", String(v)); }
   }
+  // The interface constructors a site feature-detects — `Element` is the first line mozilla.org's
+  // bundle touches — are the very classes every wrapper's prototype chain is built on, so the globals
+  // add no capability and change no behaviour. `Document` and `CharacterData` have no class here (the
+  // document is a plain object), so only the chain's own three are exported.
+  g.Node = Node;
+  g.Element = Element;
+  g.Text = Text;
   g.HTMLElement = HTMLElement;
   g.HTMLLinkElement = HTMLLinkElement;
   g.HTMLScriptElement = HTMLScriptElement;

@@ -3380,6 +3380,7 @@ delivers nothing, `onmessage` starts the port, and a closed port delivers nothin
 `e.ports.length`) and GREEN after (`0,true`), and `a_closed_port_delivers_nothing_to_a_listener` pins
 the close check on the `addEventListener` path, where dropping the handler alone would not stop it.
 `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-14.
+
 ## D264: `console.time`/`timeEnd`/`timeLog`, `count`/`countReset` and `assert`
 
 Why: pages measure themselves with `console.time`/`timeEnd` and count with `console.count`; only
@@ -3453,3 +3454,27 @@ Why: the BBC survey logged `meow-net: dropped https://www.bbc.com/https://static
 How: where sub-resources enter this crate (`MeowNetProvider::fetch_one`, the one funnel for CSS, fonts, images and scripts), a request whose path's first segment is itself an absolute `http(s)` URL is rewritten to that URL — `/https://host/x` → `https://host/x` — with the outer query moved over when the inner URL has none. It is a compatibility repair for sites that ship that shape, not a policy: it grants nothing a page could not ask for by naming the URL outright, it never leaves `http(s)`, and every later step (same-site cookies, mixed content, HSTS, redirects) runs on the repaired URL. Navigation URLs do not pass through it, so a typed address keeps its meaning.
 
 Verify: `crates/meow-shell/tests/subresource_urls.rs::a_root_path_absolute_resource_url_is_fetched_from_its_own_host` was RED first — the page's server logged `GET /http://127.0.0.1:42529/f.woff2` and the font's host saw nothing — and GREEN after: the font is fetched as `GET /f.woff2` from its own host, no request to the page's host carries a URL in its path, and the page's absolute `<link rel=preload as=font>` is not doubled either. `crates/meow-net/src/provider.rs::tests::a_root_path_naming_an_absolute_url_is_repaired` pins the repair and its refusals (a plain path, `xx:https://…`, a non-http(s) scheme, an inner URL that does not parse). The survey rerun on this tree has no `meow-net: dropped` line and no `https://www.bbc.com/https://` in `bbc-news.err` (BBC News: 2/2 frames, 0 sub-resource errors). Date: 2026-12-15.
+## D268: `Node`, `Element` and `Text` are exported as globals
+
+Why: mozilla.org's bundle died on its first line with `Element is not defined` — the compat survey
+recorded that on both mozilla.org and w3.org — although the wrappers were already built on `class Node`,
+`class Element extends Node` and `class HTMLElement extends Element`. Only `g.HTMLElement` and the two
+HTML subclasses had been exported, so a site's feature detection found nothing.
+
+How: `g.Node`, `g.Element` and `g.Text` are the chain's own classes, exported beside `g.HTMLElement`;
+no class is added and no wrapper changes, so every `instanceof` answer matches the prototype chain a
+page can already reach through `document.body`. `Document` and `CharacterData` have no class in this
+prelude (the document is a plain object and `Text` extends `Node` directly), so there is nothing to
+export for them. A page-made wrapper (`new Element()`) carries an internal handle it cannot forge;
+every native refuses a stale one with a catchable error, which the test pins.
+
+Verify: `crates/meow-js/tests/interfaces.rs` was RED first (`Element is not defined`) and GREEN after:
+a created div is `instanceof` `Element`, `Node` and `HTMLElement`, a text node is `Node` and `Text` but
+not `Element`, `document.body` is an `Element`, `Object.getPrototypeOf(document.body) ===
+HTMLElement.prototype` with `Element.prototype` and `Node.prototype` above it, `Element.prototype.marker =
+7` is visible on an existing and a created element, `new Event('x')` is an `Event`, and three
+page-made wrappers throw catchable errors while the page finishes its script. `compat_interfaces` and
+`dom_members` stay green; one `scripts/compat_survey.sh --no-build` run (the debug binary, the release
+one absent) reads mozilla.org and w3.org `ok 2/2`, `mozilla.err` empty and no `Element is not defined`
+in either `.err`. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`.
+Date: 2026-12-15.
