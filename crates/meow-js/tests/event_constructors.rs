@@ -114,3 +114,26 @@ fn an_event_cannot_claim_to_be_trusted() {
         "a script forged a trusted event"
     );
 }
+
+/// Redefining a property that already exists keeps its other attributes, so an init member named
+/// `isTrusted` used to leave the flag writable and deletable: a script could claim trust after the
+/// constructor had run. The flag is own, enumerable and neither writable nor configurable.
+#[test]
+fn an_is_trusted_init_member_cannot_be_reclaimed() {
+    let (doc, errs) = run(
+        r#"<!doctype html><title>events</title><body><p id=out></p><script>
+          var m = new MouseEvent('click', { isTrusted: true });
+          m.isTrusted = true;
+          delete m.isTrusted;
+          var c = new CustomEvent('x', { isTrusted: true });
+          c.isTrusted = true;
+          document.getElementById('out').textContent = [m.isTrusted, c.isTrusted].join(',');
+        </script></body>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "false,false",
+        "a script forged a trusted event after the init member"
+    );
+}

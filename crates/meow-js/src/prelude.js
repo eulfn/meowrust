@@ -146,9 +146,15 @@
       this.timeStamp = n.now();
       Object.assign(this, init);
       // `isTrusted` is the flag security code uses to tell the user's own event from a script's: a
-      // browser's is read-only and false for anything a script builds, so neither an init member nor
-      // a later write may claim otherwise.
-      Object.defineProperty(this, "isTrusted", { value: false });
+      // browser's is an own, enumerable, unforgeable `false`, so neither an init member nor a later
+      // write nor `delete` may claim otherwise. (Redefining a property that the init copy already
+      // made keeps its attributes, so they are all named here.)
+      Object.defineProperty(this, "isTrusted", {
+        value: false,
+        writable: false,
+        enumerable: true,
+        configurable: false,
+      });
       this._stop = this._imm = false;
     }
     preventDefault() { if (this.cancelable) this.defaultPrevented = true; }

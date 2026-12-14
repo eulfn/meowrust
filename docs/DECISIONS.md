@@ -2832,7 +2832,8 @@ browser does not hand across sites). Browsers reset the name on a cross-origin n
 What: `WindowName` (`Rc<meow_js::WindowName>`) now holds the value and the origin of the document that
 last wrote it; the `setWindowName` native records `url`'s origin beside the value it truncates and
 stores. `start_with_policy_and_name` compares the new document's `base` origin with the stored one and
-clears the name when they differ. Same-origin navigation and a reload keep it, a new tab starts empty,
+clears the name when they differ. Same-origin navigation and a reload keep it — a `file:`/`data:`
+reload is a navigation to an opaque origin, so it starts empty instead; a new tab starts empty,
 and a document with no address — or one whose address does not parse — leaves the cell as it was.
 
 Test first: `crates/meow-shell/tests/tabs_forms.rs::a_window_name_does_not_cross_an_origin` was RED
@@ -3155,14 +3156,19 @@ included, and the field stayed writable afterwards. `isTrusted` is the flag in-p
 to tell the user's own event from a script's, so a page could hand a dispatched event a trusted-looking
 click — the one check an ad or payment library has against scripted engagement.
 
-How: after the init copy, `Ev` defines `isTrusted` as a non-writable, non-configurable own `false`.
-An init member is overwritten and a later assignment is refused. A native event still reads false,
-as it did before (nothing sets it true), so no page that branched on it changes answer.
+How: after the init copy, `Ev` defines `isTrusted` as an own, enumerable `false` that is neither
+writable nor configurable. A property the init copy already made writable and configurable keeps those
+attributes when it is only redefined (ValidateAndApplyPropertyDescriptor), so all four attributes are
+named: an init member is overwritten in place, and a later assignment or `delete` changes nothing. A
+native event still reads false, as it did before (nothing sets it true), so no page that branched on it
+changes answer.
 
 Verify: `crates/meow-js/tests/event_constructors.rs::an_event_cannot_claim_to_be_trusted` was RED
 first (`true,true,true`: the field written directly and through `MouseEvent`/`FocusEvent` init) and
-GREEN after (`false,false,false`); `mouse_keyboard_and_focus_events_carry_their_init_fields` stays
-green. Date: 2026-12-14.
+GREEN after (`false,false,false`). A later test, `an_is_trusted_init_member_cannot_be_reclaimed`, was
+RED first (`",true"`: an init member named `isTrusted` left the flag writable, so a later write took and
+`delete` removed it) and GREEN after (`false,false`);
+`mouse_keyboard_and_focus_events_carry_their_init_fields` stays green. Date: 2026-12-14.
 
 ## D256: `window.Image` and an img's `width`/`height` for preloaders
 
