@@ -2332,4 +2332,185 @@
       };
     }
   };
+
+  // `TextEncoder`, `TextDecoder`, `structuredClone` and `FormData`: globals sites assume, so a bundle
+  // that touches one no longer throws and loses the rest of its script. Ported from the unmerged
+  // `lith/js-encoding` change; its `requestIdleCallback` is not here because this tree has its own.
+  const dce = (msg) => {
+    const e = new Error(msg);
+    e.name = "DataCloneError";
+    e.code = 25;
+    return e;
+  };
+  const toBytes = (input) => {
+    if (input === undefined) return new Uint8Array(0);
+    if (input instanceof ArrayBuffer) return new Uint8Array(input);
+    if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+    throw new TypeError("the input is not an ArrayBuffer or a view");
+  };
+  class TextEncoder {
+    get encoding() { return "utf-8"; }
+    encode(str) {
+      str = String(str === undefined ? "" : str);
+      const out = [];
+      for (let i = 0; i < str.length; i++) {
+        let c = str.charCodeAt(i);
+        if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+          const d = str.charCodeAt(i + 1);
+          if (d >= 0xdc00 && d <= 0xdfff) { c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00); i++; }
+        }
+        if (c >= 0xd800 && c <= 0xdfff) c = 0xfffd; // a lone surrogate
+        if (c < 0x80) out.push(c);
+        else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+        else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+        else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      }
+      return Uint8Array.from(out);
+    }
+  }
+  class TextDecoder {
+    constructor(label, options) {
+      const l = String(label === undefined ? "utf-8" : label).trim().toLowerCase();
+      if (l !== "utf-8" && l !== "utf8" && l !== "unicode-1-1-utf-8") {
+        throw new RangeError("the encoding label " + l + " is not supported (utf-8 only)");
+      }
+      this._fatal = !!(options && options.fatal);
+      this._bom = !!(options && options.ignoreBOM);
+    }
+    get encoding() { return "utf-8"; }
+    get fatal() { return this._fatal; }
+    get ignoreBOM() { return this._bom; }
+    decode(input) {
+      const b = toBytes(input);
+      let out = "";
+      let i = 0;
+      if (!this._bom && b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) i = 3;
+      const bad = () => {
+        if (this._fatal) throw new TypeError("the bytes are not valid utf-8");
+        out += "\ufffd";
+      };
+      while (i < b.length) {
+        const c = b[i];
+        let need = 0, cp = 0, min = 0;
+        if (c < 0x80) { out += String.fromCharCode(c); i++; continue; }
+        if (c >= 0xc2 && c <= 0xdf) { need = 1; cp = c & 0x1f; min = 0x80; }
+        else if (c >= 0xe0 && c <= 0xef) { need = 2; cp = c & 0x0f; min = 0x800; }
+        else if (c >= 0xf0 && c <= 0xf4) { need = 3; cp = c & 0x07; min = 0x10000; }
+        else { bad(); i++; continue; }
+        let j = 1;
+        for (; j <= need; j++) {
+          const d = b[i + j];
+          if (d === undefined || (d & 0xc0) !== 0x80) break;
+          cp = (cp << 6) | (d & 0x3f);
+        }
+        if (j <= need || cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+          bad();
+          i += Math.max(j, 1); // the maximal valid prefix is one replacement
+          continue;
+        }
+        out += String.fromCodePoint(cp);
+        i += need + 1;
+      }
+      return out;
+    }
+  }
+  g.TextEncoder = TextEncoder;
+  g.TextDecoder = TextDecoder;
+
+  const isNodeLike = (v) => v === g || v === document || (typeof v.nodeType === "number" && v._id !== undefined);
+  g.structuredClone = (value) => {
+    const seen = new Map();
+    const clone = (v) => {
+      if (v === null || (typeof v !== "object" && typeof v !== "function")) {
+        if (typeof v === "symbol") throw dce("a Symbol cannot be cloned");
+        return v;
+      }
+      if (typeof v === "function") throw dce("a function cannot be cloned");
+      if (isNodeLike(v)) throw dce("a DOM node cannot be cloned");
+      if (seen.has(v)) return seen.get(v);
+      let out;
+      if (v instanceof Date) out = new Date(v.getTime());
+      else if (v instanceof RegExp) out = new RegExp(v.source, v.flags);
+      else if (v instanceof ArrayBuffer) out = v.slice(0);
+      else if (ArrayBuffer.isView(v)) {
+        const buf = clone(v.buffer);
+        out = v instanceof DataView ? new DataView(buf, v.byteOffset, v.byteLength)
+          : new v.constructor(buf, v.byteOffset, v.length);
+      } else if (v instanceof Map) {
+        out = new Map();
+        seen.set(v, out);
+        for (const [k, x] of v) out.set(clone(k), clone(x));
+      } else if (v instanceof Set) {
+        out = new Set();
+        seen.set(v, out);
+        for (const x of v) out.add(clone(x));
+      } else if (v instanceof Error) {
+        out = new Error(v.message);
+        out.name = v.name;
+      } else if (Array.isArray(v)) {
+        out = new Array(v.length);
+        seen.set(v, out);
+        for (const k of Object.keys(v)) out[k] = clone(v[k]);
+      } else {
+        out = {};
+        seen.set(v, out);
+        for (const k of Object.keys(v)) out[k] = clone(v[k]);
+      }
+      seen.set(v, out);
+      return out;
+    };
+    return clone(value);
+  };
+
+  // shortcut: a form's data set is its named, enabled text-like controls, checked checkboxes/radios (by
+  // the `checked` attribute, not the live state) and the first or `selected` option of each `<select>`;
+  // the shell's own submit data set (`interact::encode_form`) is not reachable from the prelude. No
+  // files, no submitter. Upgrade by adding a native that returns that data set.
+  const formPairs = (form) => {
+    const out = [];
+    for (const el of form.querySelectorAll("input,textarea,select")) {
+      const name = el.getAttribute("name");
+      if (!name || el.getAttribute("disabled") !== null) continue;
+      const tag = el.tagName.toLowerCase();
+      if (tag === "select") {
+        const opts = el.querySelectorAll("option");
+        const pick = opts.find((o) => o.getAttribute("selected") !== null) || opts[0];
+        if (pick) out.push([name, pick.getAttribute("value") ?? pick.textContent]);
+      } else if (tag === "textarea") {
+        out.push([name, el.value]);
+      } else {
+        const type = (el.getAttribute("type") || "text").toLowerCase();
+        if (["submit", "button", "reset", "image", "file"].includes(type)) continue;
+        if (type === "checkbox" || type === "radio") {
+          if (el.getAttribute("checked") !== null) out.push([name, el.getAttribute("value") ?? "on"]);
+        } else {
+          out.push([name, el.value]);
+        }
+      }
+    }
+    return out;
+  };
+  class FormData {
+    constructor(form) {
+      this._p = form === undefined || form === null ? [] : formPairs(form);
+    }
+    append(k, v) { this._p.push([String(k), String(v)]); }
+    set(k, v) {
+      k = String(k);
+      const i = this._p.findIndex((e) => e[0] === k);
+      if (i < 0) { this._p.push([k, String(v)]); return; }
+      this._p[i][1] = String(v);
+      this._p = this._p.filter((e, j) => j <= i || e[0] !== k);
+    }
+    get(k) { const e = this._p.find((x) => x[0] === String(k)); return e ? e[1] : null; }
+    getAll(k) { return this._p.filter((x) => x[0] === String(k)).map((x) => x[1]); }
+    has(k) { return this._p.some((x) => x[0] === String(k)); }
+    delete(k) { this._p = this._p.filter((x) => x[0] !== String(k)); }
+    forEach(fn, self) { for (const [k, v] of this._p) fn.call(self, v, k, this); }
+    entries() { return this._p.map((e) => [e[0], e[1]])[Symbol.iterator](); }
+    keys() { return this._p.map((e) => e[0])[Symbol.iterator](); }
+    values() { return this._p.map((e) => e[1])[Symbol.iterator](); }
+    [Symbol.iterator]() { return this.entries(); }
+  }
+  g.FormData = FormData;
 })

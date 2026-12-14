@@ -3185,6 +3185,7 @@ image_constructor_and_the_images_collection_behave_like_a_browser` was RED first
 defined`) and GREEN after: `IMG`, detached, its resolved `src` equal to a created element's,
 width/height 10/20, two parsed images then one appended (the earlier read stays 2, the next is 3),
 and the preload absent from the collection. Date: 2026-12-14.
+
 ## D257: `document.characterSet` and `document.contentType` come from the response
 
 Why: a page that picks a parser or a charset branch read `undefined` from both, so every such branch
@@ -3251,3 +3252,36 @@ defined`) and GREEN after: nothing arrives before the tick, three posts arrive i
 `MessageEvent`s, a message queued before `start()` arrives only on the tick after it, a listener alone
 delivers nothing, `onmessage` starts the port, and a closed port delivers nothing. `scripts/gate.sh`
 prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-14.
+
+## D260: `TextEncoder`, `TextDecoder`, `structuredClone` and `FormData` in the prelude
+
+Why: sites assume these four globals; a bundle that touches one threw and the rest of its script never
+ran. They were written once on `lith/js-encoding` (its decision number there was D129) and never
+merged: its gate was red on `form_data_appends_sets_and_reads_back`, and the prelude has moved far
+since.
+
+How: one block at the end of `prelude.js`, no native. `TextEncoder`/`TextDecoder` are utf-8 only
+(labels `utf-8`, `utf8`, `unicode-1-1-utf-8`, any other a `RangeError`), with `fatal`, `ignoreBOM`, and
+`ArrayBuffer`/view input; a bad sequence is one U+FFFD. `structuredClone` handles primitives, plain
+objects and arrays, `Date`, `RegExp`, `Map`, `Set`, `ArrayBuffer`, typed arrays and `Error`, keeps cycles
+and shared references, and throws `DataCloneError` for functions, symbols and DOM nodes. `FormData` has
+the usual string methods and iteration; built from a form it reads named, enabled controls by their
+attributes (the `shortcut:` comment says the shell's own data set is not reachable).
+
+Ceiling: the old change also carried `requestIdleCallback` and a `fetch` body of `multipart/form-data`;
+neither is here — this tree's `requestIdleCallback` is its own (a deadline measured against the tick's
+share of a frame) and the fetch body path is untouched, so `FormData` holds strings only and nothing
+serialises it yet. `TextDecoder` is utf-8 only and `structuredClone` copies plain data (no `Blob`/`File`/
+`ImageData`/transfer).
+
+Root cause of the old red test: `f.get("zz")` inside `[…].join("|")`. `Array.prototype.join` renders a
+`null` as the empty string, so the assertion's `null` field required `get()` to return the string
+`"null"`; a spec-correct `get()` returns `null` and joins as `""`. The ported code keeps the spec's
+return value, and the assertion reads the key through `String(...)`, which still pins `null` (a wrong
+`undefined` would print `undefined`).
+
+Verify: `crates/meow-js/tests/encoding.rs` was RED first (`TextEncoder`/`FormData`/`structuredClone`
+not defined) and GREEN after, six cases: the utf-8 round trip, the clone's cycle and shared-reference
+identity, the three `DataCloneError` refusals, the FormData method set, a form's named controls, and a
+hostile 5 000-deep object refused with a catchable `RangeError` while the page keeps running.
+`scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-14.
