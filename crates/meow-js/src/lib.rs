@@ -1709,29 +1709,59 @@ impl Js {
         }
     }
 
-    /// Run one script, then its microtasks. The error is `meow-js: <label>:<line>: <message>`.
+    /// Run one script, then its microtasks. A throw is reported to the page first — `window.onerror`,
+    /// then the window's `error` event — and a throw a handler took is not an error here. One no
+    /// handler took is `meow-js: <label>:<line>: <message>` (D166's bounded line).
     pub fn eval(&self, label: &str, src: &str) -> Result<(), String> {
         let start = self.reset_budget();
         let timed_out = || Instant::now() > self.deadline.get();
         let _active = Active::set(&self.handles);
-        let r = self.ctx.with(|ctx| {
+        let r = self.ctx.with(|ctx| -> Result<(), String> {
             let mut opts = rquickjs::context::EvalOptions::default();
             opts.strict = false;
             opts.filename = Some(label.to_owned());
             if let Err(e) = ctx.eval_with_options::<(), _>(src, opts).catch(&ctx) {
-                return Err(describe(label, &e.to_string(), timed_out()));
+                return Err(e.to_string());
             }
             if let Err(job) = ctx.drain_jobs() {
-                let msg = job
+                return Err(job
                     .into_value(&ctx)
                     .map(|v| coerce(&v))
-                    .unwrap_or_else(|e| e.to_string());
-                return Err(describe(label, &msg, timed_out()));
+                    .unwrap_or_else(|e| e.to_string()));
             }
             Ok(())
         });
         self.charge(start);
-        r
+        let Err(raw) = r else { return Ok(()) };
+        let timed_out = timed_out();
+        let (line, first) = describe_parts(label, &raw);
+        if self.report_exception(label, &line, first) {
+            return Ok(());
+        }
+        Err(describe(label, &raw, timed_out))
+    }
+
+    /// Report a throw that unwound to Rust (a `<script>`'s) to the page: the legacy
+    /// `window.onerror(message, source, line, col, error)` first, then the window's `error` event,
+    /// both through the prelude. Returns whether a handler took it. The thrown value is gone by the
+    /// time the engine returns, so the event carries the message and the script's name and line, and
+    /// a null `error`.
+    fn report_exception(&self, label: &str, line: &str, message: &str) -> bool {
+        // A page whose budget is gone cannot run a handler, and calling into it would only throw:
+        // the caller's log line is the report then.
+        if Instant::now() >= self.page_deadline.get() {
+            return false;
+        }
+        let line = line.parse::<u64>().unwrap_or(0);
+        let handled: Option<bool> = self.host("error", |ctx| {
+            let o = Object::new(ctx.clone())?;
+            o.set("message", message)?;
+            o.set("source", label)?;
+            o.set("line", line)?;
+            o.set("col", 0)?;
+            Ok(o.into_value())
+        });
+        handled.unwrap_or(false)
     }
 }
 
@@ -1914,6 +1944,18 @@ fn coerce(v: &rquickjs::Value<'_>) -> String {
 
 /// `msg` is "Name: message\n    at <eval> (label:LINE:COL)..." (rquickjs CaughtError's Display, or `coerce`).
 fn describe(label: &str, msg: &str, timed_out: bool) -> String {
+    let (line, first) = describe_parts(label, msg);
+    let note = if timed_out {
+        " (script budget exceeded)"
+    } else {
+        ""
+    };
+    format!("meow-js: {label}:{line}: {first}{note}")
+}
+
+/// The place the engine named and the first line of its message: `(<label>:<line>)` in `msg`, and the
+/// text before the first newline.
+fn describe_parts<'a>(label: &str, msg: &'a str) -> (String, &'a str) {
     let line = msg
         .split_once(&format!("({label}:"))
         .map(|(_, rest)| {
@@ -1923,13 +1965,7 @@ fn describe(label: &str, msg: &str, timed_out: bool) -> String {
         })
         .filter(|l| !l.is_empty())
         .unwrap_or_else(|| "?".into());
-    let first = msg.lines().next().unwrap_or("").trim();
-    let note = if timed_out {
-        " (script budget exceeded)"
-    } else {
-        ""
-    };
-    format!("meow-js: {label}:{line}: {first}{note}")
+    (line, msg.lines().next().unwrap_or("").trim())
 }
 
 fn throw<T>(ctx: &Ctx<'_>, msg: &str) -> rquickjs::Result<T> {
@@ -2879,6 +2915,14 @@ fn install<'js>(
         Function::new(ctx.clone(), move || {
             budget_deadline.set((Instant::now() + SCRIPT_BUDGET).min(page_deadline.get()))
         })?,
+    )?;
+    // What the prelude asks before it reports a throw to the page: past the deadline not even the
+    // error event could run, so the engine's log line is the report (D166) and the report must not
+    // become another throw.
+    let report_deadline = deadline.clone();
+    n.set(
+        "hasBudget",
+        Function::new(ctx.clone(), move || Instant::now() < report_deadline.get())?,
     )?;
     n.set(
         "err",

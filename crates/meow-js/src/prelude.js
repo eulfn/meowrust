@@ -63,6 +63,60 @@
   };
   const errText = (e) => { try { return String(e); } catch (_) { return "unprintable exception"; } };
 
+  // --- the window's `error` event (D166's bounded log line is what no page handler took) ---
+  // A throw from a script (the Rust side calls `__meow.error`), a handler or a timer callback is
+  // reported to the page: the legacy `window.onerror(message, source, line, col, error)` first — it
+  // is not an event listener, and returning true handles the error, per HTML's legacy handling — then
+  // the `error` event on window, cancelable, whose `preventDefault` handles it too. A handler that
+  // throws while reporting is logged, never reported again: a page's own crash reporter cannot
+  // recurse.
+  let inError = false;
+  const handleError = (message, source, line, col, error) => {
+    inError = true;
+    try {
+      const h = g.onerror;
+      if (typeof h === "function") {
+        try {
+          if (h.call(g, message, source, line, col, error) === true) return true;
+        } catch (e) {
+          n.err("onerror handler", errText(e));
+        }
+      }
+      const ev = new Ev("error", {
+        cancelable: true,
+        target: g,
+        message,
+        filename: source,
+        lineno: line,
+        colno: col,
+        error,
+      });
+      walk(ev, [g]);
+      return ev.defaultPrevented;
+    } catch (_) {
+      // A spent budget can throw from any call above; no listener could run, so the caller's log
+      // line is the report.
+      return false;
+    } finally {
+      inError = false;
+    }
+  };
+  const reportError = (what, message, source, line, error) => {
+    // A page with no budget left cannot run a handler: the log line is the report, without a call
+    // the interrupt could cut (a spent timer budget is exactly when an interval keeps throwing).
+    if (inError || !n.hasBudget()) {
+      n.err(what, message);
+      return;
+    }
+    let handled = false;
+    try {
+      handled = handleError(message, source, line, 0, error);
+    } catch (_) {
+      handled = false;
+    }
+    if (!handled) n.err(what, message);
+  };
+
   // --- listeners (shared by elements, document, window) ---
   const ET = {
     addEventListener(t, f, o) {
@@ -121,6 +175,8 @@
     const calls = [];
     // `hasOwnProperty` so the read-watch proxy does not report a missing `onX` handler (D78).
     let h = Object.prototype.hasOwnProperty.call(t, "on" + ev.type) ? t["on" + ev.type] : undefined;
+    // `window.onerror` is not this event's handler: `handleError` calls it with its own arguments.
+    if (t === g && ev.type === "error") h = undefined;
     if (typeof h !== "function" && t instanceof Element) h = attrHandler(t, ev.type);
     if (typeof h === "function") calls.push({ f: h, prop: true });
     const a = t._l && t._l[ev.type];
@@ -133,7 +189,7 @@
         const r = typeof c.f === "function" ? c.f.call(t, ev) : c.f.handleEvent(ev);
         if (c.prop && r === false) ev.preventDefault();
       } catch (e) {
-        n.err(ev.type + " handler", errText(e));
+        reportError(ev.type + " handler", errText(e), undefined, undefined, e);
       }
     }
   };
@@ -512,6 +568,9 @@
   const fmt = (a) => a.map((x) => { try { return String(x); } catch (_) { return "?"; } }).join(" ");
   g.document = document;
   g.window = g;
+  // The legacy `OnErrorEventHandler` (HTML): set, called with five arguments; returning true handles
+  // the throw. `null` is what a browser reads before a page sets one.
+  g.onerror = null;
   // F011 failure 4 (D77): a bundle feature-detects `self` on its first line; it is the global object.
   g.self = g;
   g.console = {
@@ -1331,6 +1390,17 @@
 
   Object.defineProperty(g, "__meow", {
     value: {
+      // A throw the engine caught after JS unwound (a `<script>`'s): report it to the page, and say
+      // whether a handler took it.
+      error(init) {
+        return handleError(
+          String(init.message),
+          init.source,
+          init.line,
+          init.col,
+          null,
+        );
+      },
       fetchDone(init) {
         const p = FETCHES.get(init.id);
         if (!p) return;
@@ -1365,7 +1435,7 @@
             const b = n.query("body");
             const f = b == null ? null : attrHandler(wrap(b), "load");
             if (f) {
-              try { f.call(g, ev); } catch (e) { n.err("onload attribute", errText(e)); }
+              try { f.call(g, ev); } catch (e) { reportError("onload attribute", errText(e), undefined, undefined, e); }
             }
           } catch (_) { /* budget spent: no onload runs */ }
         }
@@ -1394,10 +1464,10 @@
               didTimeout: t.timeoutAt != null && now >= t.timeoutAt,
               timeRemaining: () => Math.max(0, IDLE_SHARE - (n.now() - began)),
             };
-            try { t.fn(deadline); } catch (e) { n.err("idle callback", errText(e)); }
+            try { t.fn(deadline); } catch (e) { reportError("idle callback", errText(e), undefined, undefined, e); }
             continue;
           }
-          try { t.fn(...t.args); } catch (e) { n.err("timer callback", errText(e)); }
+          try { t.fn(...t.args); } catch (e) { reportError("timer callback", errText(e), undefined, undefined, e); }
         }
         return ran;
       },

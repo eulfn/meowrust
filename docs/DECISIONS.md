@@ -2350,3 +2350,29 @@ was RED first (`the rewritten blank link was queued in place`) and GREEN after, 
 `crates/meow-shell/tests/tabs_forms.rs::a_rewritten_blank_link_opens_a_tab_at_the_new_url` drives the
 same request through the tab model; the existing blank-link, Ctrl-click and mouse-press tests stay
 green. Date: 2026-12-14.
+
+## D222: a throw reaches the page before the engine's log line
+
+Why: a script, handler or timer callback that threw only reached `log_error`'s bounded line (D166).
+`window.onerror` did not exist and no `error` event was dispatched, so a page's crash reporter — which
+real sites install first — never learned about its own errors (review of D166).
+
+How: the prelude reports every uncaught throw. `window.onerror(message, source, line, col, error)` is
+called first when one is set; it is not an event listener, and returning `true` handles the error, per
+HTML's legacy handling. Then the cancelable `error` event fires on window with `message`, `filename`,
+`lineno`, `colno` and `error`; `preventDefault` handles it too. The engine's `meow-js: …` line is
+written only when neither took it. A script's throw is caught after JS unwound (`eval`), so it carries
+the label and line the engine named (`describe_parts`) and a null `error`; a handler's or timer's
+throw carries the message and the thrown value. Two guards keep the report from becoming another
+throw: a handler that throws while reporting is logged, never reported again, and a page with no
+budget left (or a disposed engine) skips the dispatch and logs, since no listener could run there.
+
+Verify: `crates/meow-js/tests/events.rs::a_script_throw_calls_the_pages_window_onerror`,
+`an_error_listener_sees_a_script_throw_and_prevent_default_keeps_the_log_empty` and
+`a_timer_throw_calls_the_pages_window_onerror` were RED first (`window.onerror saw "0"` — the handler
+was never called) and GREEN after, as is
+`crates/meow-js/tests/budgets.rs::a_script_throw_with_no_handler_leaves_one_log_line`; the existing
+hostile-interval test (`a_throwing_interval_cannot_keep_unbounded_error_strings`) and the rest of
+`events` and `budgets` stay green, as does `scripts/gate.sh`. Rebased onto e19d952, where D216-D221 are
+taken (`requestIdleCallback` among them, whose callback reports through the same `reportError` now), so
+this is D222. Date: 2026-12-14.
