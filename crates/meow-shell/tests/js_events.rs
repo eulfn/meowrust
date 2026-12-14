@@ -568,13 +568,12 @@ setTimeout(function () { location.hash = ''; \
     doc.viewport_mut().window_size = (800, 600);
     doc.resolve_frame(Timestamp::ZERO);
     let id = doc.id();
-    let start = Instant::now();
 
-    // The first timer sets `#two` and reads it back.
-    assert!(
-        doc.tick(start + Duration::from_millis(10)),
-        "the timer did not run"
-    );
+    // The first timer sets `#two` and reads it back. Timers run on the engine's clock, from the
+    // moment the engine was built; a tick a fixed time after this line lands past the next timer on a
+    // loaded machine, so ask the engine when its next timer is due and tick just past that.
+    let due = doc.next_timer().expect("the first timer") + Duration::from_millis(1);
+    assert!(doc.tick(due), "the timer did not run");
     assert_eq!(
         requests.load(Ordering::SeqCst),
         0,
@@ -599,12 +598,16 @@ setTimeout(function () { location.hash = ''; \
         "the page lost its document"
     );
 
-    // The same value again: nothing is queued and nothing moves.
+    // The same value again: nothing is queued and nothing moves. The first setter also queued a
+    // 0 ms `hashchange`, so tick timer by timer until the second setter has run.
     let scrolled = doc.viewport_scroll().y;
-    assert!(
-        doc.tick(start + Duration::from_millis(70)),
-        "the timer did not run"
-    );
+    for _ in 0..4 {
+        let due = doc.next_timer().expect("a timer") + Duration::from_millis(1);
+        assert!(doc.tick(due), "the timer did not run");
+        if text(&doc, "again") == "#two" {
+            break;
+        }
+    }
     assert!(
         links.take_last_for(id).is_none(),
         "an equal hash queued a navigation"
@@ -613,13 +616,16 @@ setTimeout(function () { location.hash = ''; \
     assert_eq!(text(&doc, "again"), "#two");
 
     // An empty value clears the fragment and returns to the top.
-    assert!(
-        doc.tick(start + Duration::from_millis(140)),
-        "the timer did not run"
-    );
-    let request = links
-        .take_last_for(id)
-        .expect("location.hash = '' queued no navigation");
+    let mut cleared = None;
+    for _ in 0..3 {
+        let due = doc.next_timer().expect("a timer") + Duration::from_millis(1);
+        assert!(doc.tick(due), "the timer did not run");
+        if let Some(request) = links.take_last_for(id) {
+            cleared = Some(request);
+            break;
+        }
+    }
+    let request = cleared.expect("location.hash = '' queued no navigation");
     // A clear leaves the bare `#` a browser leaves: an empty fragment, not no fragment.
     assert_eq!(request.url.fragment(), Some(""));
     assert!(scroll_to_fragment(&mut doc, &request.url));

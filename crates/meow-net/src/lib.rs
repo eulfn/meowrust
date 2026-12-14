@@ -1740,6 +1740,11 @@ struct Policy {
     /// `None` when this policy names neither `script-src` nor `default-src`, or names only sources
     /// this build cannot judge: either way it says nothing about scripts.
     sources: Option<Vec<Source>>,
+    /// The same for `style-src`, falling back to `default-src`: whether the document's own `<style>`
+    /// blocks and `style=` attributes run. `None` also covers a list naming only hashes or tokens this
+    /// build cannot judge: those are not judged and do not restrict, as the script rule's unjudgeable
+    /// tokens do not.
+    style_sources: Option<Vec<Source>>,
     /// The hash sources this policy names, with their decoded digests. A hash allows exactly the inline
     /// script whose text digests to it (CSP3).
     hashes: Vec<HashSource>,
@@ -1786,7 +1791,7 @@ impl ScriptPolicy {
         let policies = header
             .split(',')
             .map(Policy::parse)
-            .filter(|policy| policy.sources.is_some())
+            .filter(|policy| policy.sources.is_some() || policy.style_sources.is_some())
             .collect();
         Self { policies }
     }
@@ -1828,6 +1833,15 @@ impl ScriptPolicy {
             .all(|policy| policy.allows_inline_script(text, nonce))
     }
 
+    /// Whether the document's own inline style runs under every policy: a `<style>` block or a `style=`
+    /// attribute. `nonce` is the `<style>` element's `nonce` attribute, when it has one. Linked
+    /// stylesheets are not covered here; Blitz's net provider loads those.
+    pub fn allows_inline_style(&self, nonce: Option<&str>) -> bool {
+        self.policies
+            .iter()
+            .all(|policy| policy.allows_inline_style(nonce))
+    }
+
     /// Whether a script at `url` may be fetched and run by the document at `document`, under every
     /// policy. `nonce` is the element's `nonce` attribute, when it has one: a nonce the policy names
     /// authorises the script on its own, whatever its URL (CSP3), and under `'strict-dynamic'` it is the
@@ -1853,6 +1867,7 @@ impl ScriptPolicy {
 impl Policy {
     fn parse(text: &str) -> Self {
         let mut list: Option<Vec<&str>> = None;
+        let mut style: Option<Vec<&str>> = None;
         let mut fallback: Option<Vec<&str>> = None;
         for directive in text.split(';') {
             let mut parts = directive.split_whitespace();
@@ -1864,22 +1879,19 @@ impl Policy {
                 // CSP3: a directive that appears more than once uses the first occurrence, so a later
                 // `script-src *` cannot reopen what `script-src 'none'` closed. `script-src` wins over
                 // `default-src`, and an empty one is a directive with no source at all: nothing matches,
-                // rather than "not mentioned".
+                // rather than "not mentioned". `style-src` has the same shape over `default-src`.
                 "script-src" if list.is_none() => list = Some(rest),
+                "style-src" if style.is_none() => style = Some(rest),
                 "default-src" if fallback.is_none() => fallback = Some(rest),
                 _ => {}
             }
         }
-        let Some(raw) = list.or(fallback) else {
+        let script_raw = list.or(fallback.clone());
+        let style_raw = style.or(fallback);
+        if script_raw.is_none() && style_raw.is_none() {
             return Self {
                 sources: None,
-                hashes: Vec::new(),
-                has_hash: false,
-            };
-        };
-        if raw.is_empty() {
-            return Self {
-                sources: Some(Vec::new()),
+                style_sources: None,
                 hashes: Vec::new(),
                 has_hash: false,
             };
@@ -1887,27 +1899,37 @@ impl Policy {
         let mut has_hash = false;
         let mut hashes = Vec::new();
         let mut recognised: Vec<Source> = Vec::new();
-        for token in &raw {
-            // A hash source allows exactly the inline script whose text digests to it. One whose value
-            // is not base64 is that source ignored; it still suppresses `'unsafe-inline'` (CSP3).
-            if let Some(hash) = HashSource::parse(token) {
-                has_hash = true;
-                hashes.push(hash);
-                continue;
-            }
-            if is_hash_source(token) {
-                has_hash = true;
-                continue;
-            }
-            if let Some(source) = Source::parse(token) {
-                recognised.push(source);
+        if let Some(raw) = &script_raw {
+            for token in raw {
+                // A hash source allows exactly the inline script whose text digests to it. One whose
+                // value is not base64 is that source ignored; it still suppresses `'unsafe-inline'`
+                // (CSP3).
+                if let Some(hash) = HashSource::parse(token) {
+                    has_hash = true;
+                    hashes.push(hash);
+                    continue;
+                }
+                if is_hash_source(token) {
+                    has_hash = true;
+                    continue;
+                }
+                if let Some(source) = Source::parse(token) {
+                    recognised.push(source);
+                }
             }
         }
-        // Nothing in the list this build can judge, and no hash, is no restriction: an unjudgeable
-        // policy is not a page that loses every script. A hash-only list is a restriction all the same:
-        // it admits only the scripts it hashes and refuses external scripts, so `sources` is `Some`.
+        // An empty list is a restriction with no matching source. Nothing in a non-empty list this
+        // build can judge, and no hash, is no restriction: an unjudgeable policy is not a page that
+        // loses every script. A hash-only list is a restriction all the same: it admits only the
+        // scripts it hashes and refuses external scripts, so `sources` is `Some`.
+        let sources = match &script_raw {
+            Some(raw) if raw.is_empty() => Some(Vec::new()),
+            Some(_) => (!recognised.is_empty() || has_hash).then_some(recognised),
+            None => None,
+        };
         Self {
-            sources: (!recognised.is_empty() || has_hash).then_some(recognised),
+            sources,
+            style_sources: style_raw.as_deref().and_then(style_sources),
             hashes,
             has_hash,
         }
@@ -1954,6 +1976,16 @@ impl Policy {
         !ignored && sources.contains(&Source::Inline)
     }
 
+    /// Whether a `<style>` block or a `style=` attribute runs under this policy: a nonce on the style
+    /// element, or `'unsafe-inline'`. `style_sources` is `None` for a list with only hashes or tokens
+    /// this build cannot judge, so such a policy refuses nothing, as the script side does.
+    fn allows_inline_style(&self, nonce: Option<&str>) -> bool {
+        let Some(sources) = &self.style_sources else {
+            return true;
+        };
+        nonce_matches(sources, nonce) || sources.contains(&Source::Inline)
+    }
+
     fn allows_external(&self, document: &str, url: &str, nonce: Option<&str>) -> bool {
         let Some(sources) = &self.sources else {
             return true;
@@ -1997,6 +2029,22 @@ fn nonce_matches(sources: &[Source], nonce: Option<&str>) -> bool {
             .iter()
             .any(|source| matches!(source, Source::Nonce(listed) if listed == nonce))
     })
+}
+
+/// The sources a `style-src` list names, or `None` when it names only hashes or tokens this build
+/// cannot judge: such a list stays fail-open, as the script rule's unjudgeable tokens do.
+/// `'strict-dynamic'` is a script modifier and is ignored here; an empty list is a restriction with no
+/// matching source, as it is for scripts.
+fn style_sources(raw: &[&str]) -> Option<Vec<Source>> {
+    let sources: Vec<Source> = raw
+        .iter()
+        .filter_map(|token| Source::parse(token))
+        .filter(|source| !matches!(source, Source::StrictDynamic))
+        .collect();
+    if sources.is_empty() {
+        return raw.is_empty().then_some(Vec::new());
+    }
+    Some(sources)
 }
 
 /// Whether `token` is a `'sha256-…'`, `'sha384-…'` or `'sha512-…'` hash source. The algorithm keyword is

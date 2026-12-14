@@ -2835,3 +2835,22 @@ Test first: five cases in `crates/meow-shell/tests/form_controls.rs` were RED (n
 empty listener log) and GREEN after; they cover the default button, an explicit one, a prevented event
 with one listener and the submitter name, a form with no button (GET query), and `TypeError` for a text
 input, a disabled button and a detached one. Date: 2026-12-14.
+## D243: `style-src` holds a page's own inline CSS before the style pass
+
+Why: `Content-Security-Policy` was enforced for scripts only, so a page whose header said
+`style-src 'none'` still applied its `<style>` blocks and `style=` attributes — the policy answered for
+every script and for no style.
+
+What: `Policy` keeps a second source list, `style_sources`, from `style-src` (else `default-src`, first
+occurrence only, `'strict-dynamic'` ignored, an empty list a restriction with no matching source), and
+`allows_inline_style` answers on a nonce or `'unsafe-inline'`. A list naming only hashes or tokens this
+build cannot judge stays fail-open, as the script rule's unjudgeable tokens do. The shell scrubs the
+parsed document before scripts and the first style pass: a refused `<style>` keeps its node and loses
+its text, a refused `style=` attribute is deleted; linked stylesheets stay with Blitz's net provider.
+Merged with the hash-source work: the script list keeps its decoded `HashSource`s and the `has_hash`
+suppression while the style list is parsed from the same header text, so `script-src` and `style-src`
+can be stated together.
+
+Test first: `crates/meow-shell/tests/csp.rs` was RED (three refusal cases saw a 123px box) and GREEN
+after; the five style cases cover `'none'`, `'unsafe-inline'`, the `default-src` fallback, a nonce and a
+`style=` attribute, and the script cases stay green. Date: 2026-12-14.

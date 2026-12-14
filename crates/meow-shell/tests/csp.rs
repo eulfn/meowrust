@@ -17,11 +17,12 @@ type Log = Arc<Mutex<Vec<String>>>;
 /// A loopback server: every `*.js` path answers with `script`, everything else with `body`, both under
 /// `headers`. It records the paths it was asked for, so a `<script src>` the policy refused is a request
 /// that never happened rather than an error the page could hide.
-fn serve(headers: &'static str, body: String, script: String) -> (String, Log) {
+fn serve(headers: &str, body: String, script: String) -> (String, Log) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let base = format!("http://{}", listener.local_addr().expect("addr"));
     let log: Log = Arc::default();
     let record = log.clone();
+    let headers = headers.to_owned();
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
@@ -71,6 +72,101 @@ fn asked(log: &Log, path: &str) -> bool {
 }
 
 const INLINE: &str = "<script>document.getElementById('log').textContent += 'inline;';</script>";
+
+fn width(doc: &PageDoc, id: &str) -> f64 {
+    let node = doc.get_element_by_id(id).expect("the element");
+    doc.get_client_bounding_rect(node)
+        .expect("a laid out box")
+        .width
+}
+
+/// A page whose own `<style>` asks for a 123px box; without the sheet a block fills the viewport.
+const STYLED_BOX: &str = "<style>#box{width:123px}</style><div id=box>x</div>";
+
+/// `style-src` is enforced for the document's own `<style>` blocks: a header that refuses inline style
+/// must leave the block without effect, where a script-only policy used to let it through.
+#[test]
+fn style_src_none_refuses_a_style_block() {
+    let (base, _log) = serve(
+        "Content-Security-Policy: style-src 'none'\r\n",
+        STYLED_BOX.to_owned(),
+        String::new(),
+    );
+    let doc = page(&format!("{base}/page"));
+    let got = width(&doc, "box");
+    assert!(
+        got > 200.0,
+        "a <style> under style-src 'none' set the box to {got}px"
+    );
+}
+
+#[test]
+fn unsafe_inline_applies_the_style_block() {
+    let (base, _log) = serve(
+        "Content-Security-Policy: style-src 'unsafe-inline'\r\n",
+        STYLED_BOX.to_owned(),
+        String::new(),
+    );
+    let doc = page(&format!("{base}/page"));
+    assert_eq!(width(&doc, "box"), 123.0, "the allowed style did not apply");
+}
+
+/// `default-src` is the fallback when no `style-src` is named, as it is for scripts.
+#[test]
+fn default_src_none_refuses_a_style_block() {
+    let (base, _log) = serve(
+        "Content-Security-Policy: default-src 'none'\r\n",
+        STYLED_BOX.to_owned(),
+        String::new(),
+    );
+    let doc = page(&format!("{base}/page"));
+    let got = width(&doc, "box");
+    assert!(
+        got > 200.0,
+        "default-src 'none' let a <style> set the box to {got}px"
+    );
+}
+
+/// A nonce on the `<style>` element authorises it, the way it does for an inline script.
+#[test]
+fn a_nonce_allows_its_style_block() {
+    let (base, _log) = serve(
+        "Content-Security-Policy: style-src 'nonce-AbC+/123'\r\n",
+        "<style nonce=\"AbC+/123\">#box{width:123px}</style><div id=box>x</div>".to_owned(),
+        String::new(),
+    );
+    let doc = page(&format!("{base}/page"));
+    assert_eq!(width(&doc, "box"), 123.0, "the nonced style did not apply");
+}
+
+/// A `style=` attribute is inline style too: refused it is removed, allowed it applies.
+#[test]
+fn a_style_attribute_follows_the_policy() {
+    let body = "<div id=box style=\"width:123px\">x</div>".to_owned();
+    for (policy, expected) in [
+        ("style-src 'none'", false),
+        ("style-src 'unsafe-inline'", true),
+    ] {
+        let (base, _log) = serve(
+            &format!("Content-Security-Policy: {policy}\r\n"),
+            body.clone(),
+            String::new(),
+        );
+        let doc = page(&format!("{base}/page"));
+        let got = width(&doc, "box");
+        if expected {
+            assert_eq!(
+                got, 123.0,
+                "{policy}: the allowed style attribute did not apply"
+            );
+        } else {
+            assert!(
+                got > 200.0,
+                "{policy}: a refused style attribute set {got}px"
+            );
+        }
+    }
+}
 
 #[test]
 fn an_inline_script_does_not_run_under_script_src_none() {

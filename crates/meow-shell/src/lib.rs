@@ -18,7 +18,7 @@ pub mod session;
 pub mod settings;
 pub mod store;
 
-use blitz_dom::{DocumentConfig, UserAgentStylesheet};
+use blitz_dom::{DocumentConfig, LocalName, QualName, UserAgentStylesheet, ns};
 use blitz_html::HtmlDocument;
 use blitz_shell::{BlitzShellEvent, BlitzShellProxy};
 use blitz_traits::shell::ShellProvider;
@@ -523,6 +523,11 @@ fn build_page_with_policy_and_budget(
         (None, Some(meta)) => Some(meta.clone()),
         (None, None) => None,
     };
+    // S13: the page's own `<style>` blocks and `style=` attributes are ours to hold to `style-src`
+    // (or its `default-src` fallback) before the first style pass; linked sheets are Blitz's provider.
+    if let Some(policy) = effective.as_ref() {
+        refuse_inline_styles(&mut doc, policy);
+    }
     // S11/B2: a load-time script that asks to navigate runs before the window installs its own
     // `LinkNav`, so the request has no queue to land in. Build against one of ours: it binds the
     // script's marks to the request exactly as the window's does, and `PageDoc` hands the queue over
@@ -615,6 +620,46 @@ pub fn page_refresh(doc: &blitz_dom::BaseDocument, base: &str) -> Option<meow_na
 /// policy its scripts must also satisfy (CSP3 enforces all of them, not just the first). A missing
 /// `content`, or a meta whose every source this crate cannot judge, adds no restriction; no meta at
 /// all leaves today's behaviour: no policy from the document.
+/// S13: drop the document's own inline style that the policy refuses, before Blitz's first style pass:
+/// a `<style>` block's text is removed (the element stays, as a browser keeps it while ignoring the
+/// sheet) and a refused `style=` attribute is deleted. Linked stylesheets are loaded by Blitz's net
+/// provider and are not covered here.
+fn refuse_inline_styles(doc: &mut blitz_dom::BaseDocument, policy: &meow_net::ScriptPolicy) {
+    let style_name = QualName::new(None, ns!(), LocalName::from("style"));
+    let refused: Vec<_> = doc
+        .query_selector_all("style")
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|id| {
+            let nonce = doc
+                .get_node(*id)
+                .and_then(|node| node.attr(LocalName::from("nonce")).map(str::to_owned));
+            !policy.allows_inline_style(nonce.as_deref())
+        })
+        .collect();
+    let drop_attributes = !policy.allows_inline_style(None);
+    let styled: Vec<_> = if drop_attributes {
+        doc.query_selector_all("[style]")
+            .unwrap_or_default()
+            .into_iter()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if refused.is_empty() && styled.is_empty() {
+        return;
+    }
+    let mut m = doc.mutate();
+    for id in refused {
+        m.remove_and_drop_all_children(id);
+    }
+    if drop_attributes {
+        for id in styled {
+            m.clear_attribute(id, style_name.clone());
+        }
+    }
+}
+
 fn page_script_policy(doc: &blitz_dom::BaseDocument) -> Option<meow_net::ScriptPolicy> {
     let mut combined: Option<meow_net::ScriptPolicy> = None;
     for meta in doc
