@@ -2644,7 +2644,9 @@ the original page, because the initiating document never changes per hop. A type
 history move and a restored tab have no initiating document and send none.
 
 What: the initiating document also reaches the page itself. `Page` carries `referrer` (filled by
-`Navigator::land` from the load's initiator; `None` for a generated page, a move or a restored tab).
+`Navigator::land` from the load's initiator, cut by the policy and against the final URL after
+redirects — the URL the destination actually has, so a same-origin exit link that lands cross-origin
+exposes only its origin; `None` for a generated page, a move or a restored tab).
 `build_page_with_referrer` hands it to `meow_js::start_with_policy_and_name`, which takes the tab's
 `window.name` cell (D227) and the referrer into the same engine build, and a new `referrer` native
 answers `document.referrer` — the same string, so the page and the wire cannot disagree. The two
