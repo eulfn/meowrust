@@ -2329,3 +2329,24 @@ still runs; `a_document_with_no_engine_has_nothing_to_unload` covers a page with
 closure main.rs uses and sees `before,unload` before the drop. Rebased onto c4ce2ec: the `js_events.rs`
 conflict kept both the scroll test and the unload tests, and D216-D217 are the idle callback and the
 scroll event, so this is D220. Date: 2026-12-14.
+## D221: a `target=_blank` click is marked by the click, not by the URL it resolved to
+
+Why: the shell marked a blank link's navigation by the URL it resolved at the pointer press, and the
+navigation provider compared that URL with the one Blitz queued. A listener that rewrote the link's
+`href` during its own click made Blitz queue the new URL, so the comparison failed and the click
+navigated in place instead of opening the tab the link asked for (review of 048ecee).
+
+How: `blank_click` sets a flag for the dispatch instead of storing a URL. `LinkNav::navigate_to` marks
+the request as a tab when that flag is set, the navigation carries no content type (a form's does, and
+has its own mark) and it is not a script navigation — a listener's own `location` navigation carries
+the script mark, so it never takes the click's. No URL is compared: Blitz reads the element's `href`
+when it performs the click's default action, after the listeners, so the tab opens at the rewritten
+URL, and `preventDefault` skips the default action, so the click queues nothing.
+
+Verify: `crates/meow-shell/tests/js_events.rs::a_listener_that_rewrites_a_blank_links_href_still_opens_a_tab`
+was RED first (`the rewritten blank link was queued in place`) and GREEN after, the request carrying
+`http://example.com/other`; `a_prevented_rewrite_of_a_blank_link_queues_no_tab` and
+`a_listener_that_rewrites_a_plain_links_href_navigates_in_place` pin the other sides, and
+`crates/meow-shell/tests/tabs_forms.rs::a_rewritten_blank_link_opens_a_tab_at_the_new_url` drives the
+same request through the tab model; the existing blank-link, Ctrl-click and mouse-press tests stay
+green. Date: 2026-12-14.

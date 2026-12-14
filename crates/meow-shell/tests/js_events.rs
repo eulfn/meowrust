@@ -274,6 +274,70 @@ fn a_prevented_pointer_press_queues_no_tab() {
     );
 }
 
+/// A listener that rewrites the link's `href` during its own click decides where the click goes, and
+/// the tab still opens: the URL is the one the element holds when the click's own navigation is
+/// queued, not the one the press was dispatched with (review of 048ecee, "the mark compares URLs").
+#[test]
+fn a_listener_that_rewrites_a_blank_links_href_still_opens_a_tab() {
+    let (mut doc, links) = page(&blank_page("this.setAttribute('href', '/other');"));
+    let id = doc.query_selector("#blank").unwrap().unwrap();
+    let event = doc
+        .get_node(id)
+        .unwrap()
+        .synthetic_click_event_data(Default::default());
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerMove(event)));
+    assert!(
+        doc.blank_link_click(),
+        "the press was not on the blank link"
+    );
+
+    let request = links.take_last().expect("the blank link was not queued");
+    assert_eq!(request.url.as_str(), "http://example.com/other");
+    assert!(
+        request.new_tab,
+        "the rewritten blank link was queued in place"
+    );
+}
+
+/// The same listener with `preventDefault` keeps the tab shut, whatever it did to the `href`.
+#[test]
+fn a_prevented_rewrite_of_a_blank_link_queues_no_tab() {
+    let (mut doc, links) = page(&blank_page(
+        "event.preventDefault(); this.setAttribute('href', '/other');",
+    ));
+    let id = doc.query_selector("#blank").unwrap().unwrap();
+    let event = doc
+        .get_node(id)
+        .unwrap()
+        .synthetic_click_event_data(Default::default());
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerMove(event)));
+    assert!(doc.blank_link_click());
+    assert!(
+        links.take().is_empty(),
+        "a prevented blank press queued a tab"
+    );
+}
+
+/// A link with no `target` is still the tab's own navigation when its listener rewrites the `href`:
+/// the blank mark belongs to the click, not to a URL resolved before the listeners ran.
+#[test]
+fn a_listener_that_rewrites_a_plain_links_href_navigates_in_place() {
+    let (mut doc, links) = page(
+        "<a id=plain href='/one' style=\"display:block;height:40px\">go</a><script>
+          document.getElementById('plain').addEventListener('click', function () {
+            this.setAttribute('href', '/other');
+          });
+        </script>",
+    );
+    let id = doc.query_selector("#plain").unwrap().unwrap();
+    assert!(doc.set_focus_to(id));
+    doc.activate(false);
+
+    let request = links.take_last().expect("the plain link was not queued");
+    assert_eq!(request.url.as_str(), "http://example.com/other");
+    assert!(!request.new_tab, "a plain link opened a tab");
+}
+
 #[test]
 fn prevent_default_on_a_form_submit_stops_navigation() {
     let form = |script: &str| {

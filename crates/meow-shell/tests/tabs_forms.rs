@@ -613,6 +613,23 @@ fn a_target_blank_link_runs_its_listener_and_only_an_unprevented_click_opens_a_t
     assert_eq!((tabs.len(), tabs.active()), (2, 0), "the tab count moved");
 }
 
+/// A listener may rewrite the `href` during its own click: the tab still opens, and its navigation
+/// is the URL the element holds when the click's own navigation is queued (review of 048ecee).
+#[test]
+fn a_rewritten_blank_link_opens_a_tab_at_the_new_url() {
+    let (mut doc, links) = scripted_blank("this.setAttribute('href', '/other');");
+    let blank = at(&doc, "#blank");
+    assert!(doc.set_focus_to(blank));
+    doc.activate(false);
+
+    let request = links.take_last().expect("the blank link was not queued");
+    assert!(
+        request.new_tab,
+        "the rewritten blank link was queued in place"
+    );
+    assert_eq!(request.url.as_str(), "http://example.com/other");
+}
+
 #[test]
 fn a_target_blank_form_opens_a_background_tab_and_leaves_this_one() {
     // The model above is a link; a form has no `target` in blitz-dom's NavigationOptions, so the
