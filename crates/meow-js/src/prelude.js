@@ -486,7 +486,15 @@
       if (n.getAttr(this._id, "multiple") != null) return marked;
       return marked.length ? [marked[marked.length - 1]] : all.slice(0, 1);
     }
-    _mark(on) { if (on) n.setAttr(this._id, "selected", ""); else n.delAttr(this._id, "selected"); }
+    _mark(on) {
+      // The state this option had before anything changed it is its markup default; `form.reset()`
+      // replays it. An option nothing touched still carries its `selected` attribute.
+      if (this._defaultSelected === undefined) {
+        this._defaultSelected = n.getAttr(this._id, "selected") != null;
+      }
+      if (on) n.setAttr(this._id, "selected", "");
+      else n.delAttr(this._id, "selected");
+    }
     get innerHTML() { return n.getHtml(this._id); }
     set innerHTML(v) { n.setHtml(this._id, String(v)); }
     get children() { return this.childNodes.filter((k) => k.nodeType === 1); }
@@ -652,6 +660,16 @@
     }
     get defaultChecked() { return n.getAttr(this._id, "checked") != null; }
     set defaultChecked(v) { if (v) n.setAttr(this._id, "checked", ""); else n.delAttr(this._id, "checked"); }
+    // The markup default `form.reset()` restores: the `value` attribute, or a textarea's original
+    // text, which its editor keeps apart from the typed value.
+    get defaultValue() {
+      if (n.tag(this._id) === "textarea") return this.textContent;
+      return n.tag(this._id) === "input" ? n.getAttr(this._id, "value") ?? "" : undefined;
+    }
+    set defaultValue(v) {
+      if (n.tag(this._id) === "textarea") this.textContent = String(v);
+      else if (n.tag(this._id) === "input") n.setAttr(this._id, "value", String(v));
+    }
     get disabled() { return n.getAttr(this._id, "disabled") != null; }
     set disabled(v) { if (v) n.setAttr(this._id, "disabled", ""); else n.delAttr(this._id, "disabled"); }
     // A page that activates its own control from script. The engine holds the document while this
@@ -694,6 +712,30 @@
       this.dispatchEvent(ev);
       if (ev.defaultPrevented) return;
       n.formRequestSubmit(this._id, chosen ? chosen._id : -1);
+    }
+    // `form.reset()`: one bubbling cancelable `reset` at the form, then every control the form owns
+    // goes back to its markup default. A prevented reset changes nothing.
+    reset() {
+      if (n.tag(this._id) !== "form") return;
+      if (!this.dispatchEvent(new Ev("reset", { bubbles: true, cancelable: true }))) return;
+      for (const c of this.elements) {
+        const tag = n.tag(c._id);
+        if (tag === "input") {
+          const type = (n.getAttr(c._id, "type") || "text").toLowerCase();
+          if (type === "checkbox" || type === "radio") {
+            n.setChecked(c._id, n.getAttr(c._id, "checked") != null);
+          } else if (type !== "file") {
+            // A file input's value is the user's choice; script cannot set or clear it here.
+            n.setValue(c._id, n.getAttr(c._id, "value") ?? "");
+          }
+        } else if (tag === "textarea") {
+          n.setValue(c._id, c.defaultValue);
+        } else if (tag === "select") {
+          for (const o of c.querySelectorAll("option")) {
+            o._mark(o._defaultSelected ?? (n.getAttr(o._id, "selected") != null));
+          }
+        }
+      }
     }
     get options() { return n.tag(this._id) === "select" ? this.querySelectorAll("option") : undefined; }
     // A form's controls in tree order, rebuilt on each read (D220): the listed elements a form data

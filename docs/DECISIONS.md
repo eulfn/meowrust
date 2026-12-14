@@ -2854,3 +2854,25 @@ can be stated together.
 Test first: `crates/meow-shell/tests/csp.rs` was RED (three refusal cases saw a 123px box) and GREEN
 after; the five style cases cover `'none'`, `'unsafe-inline'`, the `default-src` fallback, a nonce and a
 `style=` attribute, and the script cases stay green. Date: 2026-12-14.
+## D244: `form.reset()` restores every control from its markup default
+
+Why: a page that calls `form.reset()` after a failed validation threw, because a form had no
+`reset()`, and `defaultValue` was missing too (`defaultChecked` already existed).
+
+How: `reset()` on the form element fires one bubbling cancelable `reset` through `dispatchEvent` and
+returns when the event was prevented. Otherwise it walks the form's existing `elements` collection
+(the D220 ownership walk): an input's value comes back from its `value` attribute (a file input is
+left alone — its value is the user's pick), a checkbox or radio's `checked` from its `checked`
+attribute through `n.setChecked`, a textarea's value from its original text, and a select each
+option's selected state from the `selected` attribute through `_mark`. Because the `selected`
+attribute is the engine's only selectedness state (D70) and a script's choice rewrites it, `_mark`
+now remembers the attribute an option had the first time it is changed (`_defaultSelected`), and
+`reset` replays that; an option nothing touched still carries its authored attribute. `defaultValue`
+is the `value` attribute, or a textarea's text content, with the same setters `defaultChecked` has.
+
+Test first: the two tests in `crates/meow-shell/tests/form_controls.rs` were RED first
+(`TypeError: not a function` from the timer, the reset never ran, `#seen` empty) and GREEN after:
+typing, a checkbox, a radio and another option all come back (`alice|true|false|true|s|hello world`),
+the listener sees `bubbles`/`cancelable`, `defaultValue`/`defaultChecked` read the markup, and a
+prevented reset leaves `alicex|false|l`. The other form_controls, `form_state` and POST tests stay
+green. Date: 2026-12-14.
