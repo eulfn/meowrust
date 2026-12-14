@@ -2528,3 +2528,27 @@ replaced keys in file order, 500 removed, 500 appended). The test drives the flu
 inside the script budget — each write scans the loaded map, the same O(entries) flaw in the set
 path, which this task does not change. `localstorage.rs`'s two-tabs-quota, clear-then-set and
 many-writes tests, `storage_disk.rs` and `storage_hardening.rs` stay green. Date: 2026-12-14.
+
+## D229: one TLS client configuration per (host, port), so resumption happens
+
+Why: `PinnedTlsConnector::connect` built a `ClientConfig` for every connection, and rustls keeps its session
+cache and resumption inside one, so every connection to a host was a full handshake — the review's "no TLS
+resumption (per-connection ClientConfig)".
+
+How: `client_config` looks the `(host, port)` up in `TLS_CONFIG_CACHE` (`OnceLock<Mutex<HashMap<…>>>`) and
+returns the cached `Arc<ClientConfig>`; the build (a root store copy, the verifier) runs outside the lock and
+the result is stored under `MAX_TLS_CONFIGS = 64`, an arbitrary entry going when the map is full — the map is
+a reuse cache, not a policy, so losing any one entry costs one handshake later. The verifier reads the
+accepted-certificate table during each handshake, so a cached configuration still honours an acceptance made
+after it was built; the certificate tests do exactly that retry and stay green. The refusal diagnostic moved
+out of the configuration into a thread-local ([`REFUSED`]): a cell inside a configuration shared by two
+connections would let them report each other's certificate.
+
+Ceiling: the key is (host, port) only, so two agents built with different `TlsConfig` settings would share a
+configuration; every agent here comes from `build_agent`, which sets one. A platform verifier is not a
+feature of this build.
+
+Verify: `crates/meow-net/src/lib.rs::one_tls_config_serves_every_connection_to_a_host` was RED first
+(`left: 2`, two connections to one host built two configurations) and GREEN after, with a second host
+building its own; the count is the test-only `TLS_CONFIGS` thread-local, the `ORDER_PASSES` pattern.
+`crates/meow-shell/tests/certificate.rs` (11) and `hsts.rs` (2) stay green. Date: 2026-12-14.

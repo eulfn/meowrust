@@ -70,6 +70,9 @@ thread_local! {
     /// How many jar entries one [`hop_cookie_snapshot`] visited on this thread (b98910f review: it
     /// walked every site's cookie on every hop). A count, not a wall clock.
     static JAR_ENTRIES_VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many TLS client configurations [`client_config`] built on this thread: one per (host, port)
+    /// is the point of the cache, and a test holds that count instead of a handshake log (D224).
+    static TLS_CONFIGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How long a fetch may spend establishing a connection. This is fetch policy, not a tunable.
@@ -239,9 +242,19 @@ struct Accepted {
     fingerprint: [u8; 32],
 }
 
-/// What this connection's verifier refused, once it has: the end-entity certificate the certificate
-/// page is about, which belongs to one handshake and not to the server (D170).
-type Refused = Arc<Mutex<Option<[u8; 32]>>>;
+// The certificate the handshake this thread is running refused, for the error it is about to return:
+// the end-entity certificate the certificate page is about, which belongs to one handshake and not to the
+// server (D170). Per thread rather than a field on the verifier — the client configuration is cached per
+// (host, port) (D224), so a cell inside it would let two connections to one host report each other's
+// certificate.
+thread_local! {
+    static REFUSED: std::cell::RefCell<Option<[u8; 32]>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The certificate this thread's handshake refused, taken so the next error cannot inherit it.
+fn take_refused() -> Option<[u8; 32]> {
+    REFUSED.with(|slot| slot.borrow_mut().take())
+}
 
 /// A refused handshake, with the certificate this crate's verifier refused folded in beside rustls's
 /// own failure: the certificate page names that certificate, and "Continue anyway" binds to it
@@ -581,7 +594,7 @@ impl<In: Transport> Connector<In> for PinnedTlsConnector {
         let Some((host, port)) = server_of_uri(details.uri) else {
             return Err(ureq::Error::Tls("no host to verify"));
         };
-        let (config, refused) = client_config(&host, port, details.config.tls_config())?;
+        let config = client_config(&host, port, details.config.tls_config())?;
         // rustls wants the name bare: an IPv6 literal is written `[::1]` in a URI.
         let bare = host
             .strip_prefix('[')
@@ -596,7 +609,7 @@ impl<In: Transport> Connector<In> for PinnedTlsConnector {
         // only the crate-private setter takes that origin, so this one starts a moment later.
         sock.set_timeout(details.timeout);
         if let Err(err) = conn.complete_io(&mut sock) {
-            return Err(handshake_error(err, &refused));
+            return Err(handshake_error(err, take_refused()));
         }
 
         Ok(Some(Either::B(PinnedTransport {
@@ -609,16 +622,36 @@ impl<In: Transport> Connector<In> for PinnedTlsConnector {
     }
 }
 
-/// The rustls client configuration for one server: ureq's own (Mozilla's roots, no client
-/// certificate), with [`PinnedVerifier`] in place of the stock verifier. The second value is where
-/// that verifier records the certificate it refused, for the connector to fold into the error.
-// shortcut: built per connection, where ureq's connector builds one per agent. The cost is a root
-// store copy; cache it per server if TLS setup ever shows up in a profile.
+/// Most TLS configurations kept for reuse, one per (host, port) this process talked to. Past the bound an
+/// arbitrary entry goes, so a page that names many hosts cannot grow the map without limit.
+const MAX_TLS_CONFIGS: usize = 64;
+
+/// The configurations already built, by (host, port). rustls keeps its resumption cache and session
+/// tickets inside a [`ClientConfig`], so one built per connection made every connection a full handshake
+/// (D224). The accepted-certificate table is read during each handshake, so a reused configuration still
+/// honours an acceptance made after it was built.
+type ConfigCache = Mutex<HashMap<(String, u16), Arc<ClientConfig>>>;
+
+/// The process-wide [`ConfigCache`].
+static TLS_CONFIG_CACHE: OnceLock<ConfigCache> = OnceLock::new();
+
+/// The rustls client configuration for one server: ureq's own (Mozilla's roots, no client certificate),
+/// with [`PinnedVerifier`] in place of the stock verifier, built once per (host, port) and then reused.
 fn client_config(
     host: &str,
     port: u16,
     tls: &ureq::tls::TlsConfig,
-) -> Result<(Arc<ClientConfig>, Refused), ureq::Error> {
+) -> Result<Arc<ClientConfig>, ureq::Error> {
+    let cache = TLS_CONFIG_CACHE.get_or_init(Mutex::default);
+    let key = (host.to_owned(), port);
+    {
+        let known = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(config) = known.get(&key) {
+            return Ok(config.clone());
+        }
+    }
+    #[cfg(test)]
+    TLS_CONFIGS.with(|built| built.set(built.get() + 1));
     let provider = tls
         .unversioned_rustls_crypto_provider()
         .clone()
@@ -628,7 +661,6 @@ fn client_config(
     let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
         .build()
         .map_err(|err| ureq::Error::Io(std::io::Error::other(err)))?;
-    let refused: Refused = Arc::default();
     let mut config = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(rustls::ALL_VERSIONS)
         .expect("all TLS versions")
@@ -637,17 +669,25 @@ fn client_config(
             inner: verifier,
             host: host.to_owned(),
             port,
-            refused: refused.clone(),
         }))
         .with_no_client_auth();
     config.enable_sni = tls.use_sni();
-    Ok((Arc::new(config), refused))
+    let config = Arc::new(config);
+    let mut known = cache.lock().unwrap_or_else(|e| e.into_inner());
+    // The build ran outside the lock, so another thread may have stored this key meanwhile: its entry is
+    // as good as this one, and keeping it is what makes both threads' connections resume.
+    if known.len() >= MAX_TLS_CONFIGS
+        && let Some(oldest) = known.keys().next().cloned()
+    {
+        known.remove(&oldest);
+    }
+    known.insert(key, config.clone());
+    Ok(config)
 }
 
 /// A failed handshake as the request carries it: rustls's own failure, and the certificate this
 /// connection's verifier refused when it left one (D170).
-fn handshake_error(err: std::io::Error, refused: &Refused) -> ureq::Error {
-    let fingerprint = refused.lock().unwrap_or_else(|e| e.into_inner()).take();
+fn handshake_error(err: std::io::Error, fingerprint: Option<[u8; 32]>) -> ureq::Error {
     match fingerprint {
         Some(fingerprint) => ureq::Error::Io(std::io::Error::other(HandshakeRefusal {
             fingerprint,
@@ -684,8 +724,6 @@ struct PinnedVerifier {
     inner: Arc<WebPkiServerVerifier>,
     host: String,
     port: u16,
-    /// Where the certificate this connection was refused for is left for the error (D170).
-    refused: Refused,
 }
 
 impl ServerCertVerifier for PinnedVerifier {
@@ -710,7 +748,7 @@ impl ServerCertVerifier for PinnedVerifier {
             }
             // The certificate page has to name this certificate, and the acceptance binds to it: the
             // connector puts it into the error this handshake already returns (D170).
-            *self.refused.lock().unwrap_or_else(|e| e.into_inner()) = Some(leaf);
+            REFUSED.with(|slot| *slot.borrow_mut() = Some(leaf));
             return Err(refusal);
         }
         Ok(ServerCertVerified::assertion())
@@ -3450,6 +3488,53 @@ mod tests {
         document_start(agent, None, url, MAX_DOWNLOAD_BYTES, None, true, save)
             .map_err(StreamError::Net)?
             .stream(&mut out, &AtomicBool::new(false))
+    }
+
+    /// The TLS client configuration is built once per (host, port) and reused, so rustls' resumption
+    /// cache outlives one connection; a second host gets its own. A listener that accepts and hangs up
+    /// is enough: the configuration is built before the handshake fails.
+    #[test]
+    fn one_tls_config_serves_every_connection_to_a_host() {
+        let built = || TLS_CONFIGS.with(std::cell::Cell::get);
+        let one = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = one.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for stream in one.incoming() {
+                drop(stream);
+            }
+        });
+        let second = TcpListener::bind("127.0.0.2:0").unwrap();
+        let other = second.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for stream in second.incoming() {
+                drop(stream);
+            }
+        });
+
+        let before = built();
+        let url = format!("https://127.0.0.1:{port}/");
+        assert!(
+            fetch_with_timeout(&url, Duration::from_secs(5)).is_err(),
+            "a hung-up handshake is not a page"
+        );
+        assert!(fetch_with_timeout(&url, Duration::from_secs(5)).is_err());
+        assert_eq!(
+            built() - before,
+            1,
+            "two connections to one host built two configurations"
+        );
+        assert!(
+            fetch_with_timeout(
+                &format!("https://127.0.0.2:{other}/"),
+                Duration::from_secs(5)
+            )
+            .is_err()
+        );
+        assert_eq!(
+            built() - before,
+            2,
+            "a second host reused the first host's configuration"
+        );
     }
 
     /// An agent that reaches its targets through `proxy`, so a test can name a host that only the
