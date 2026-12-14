@@ -2251,3 +2251,29 @@ the page at "ready" with no event before the fix; now one Down key logs `1@40` o
 `2@0` once, and a second `scroll_to(0)` logs nothing. Rebased onto e38dfc4: the `js_events.rs` conflict
 kept both the click-chain and the scroll tests, and D211-D213 are taken by the hop snapshot, the
 response-cookie filing and the refresh chain, so this is D214. Date: 2026-12-14.
+
+## D218: `location.hash = …` is a same-document fragment navigation
+
+Why: `location.hash` was a getter only, so the assignment every SPA router, in-page anchor, tab strip
+and carousel makes — `location.hash = "#section"` — silently did nothing.
+
+How: the setter rewrites the current href's fragment (a leading `#` added when absent, an empty value
+leaving the bare `#` a browser leaves, an equal value returning before anything else), records the new
+URL with `history.pushState` — no load follows to reset `location`, so that entry is what the getter
+reads back — and queues `n.navigate`, the same queue `location.href` uses. The shell's navigate drain
+calls `interact::scroll_to_fragment` before it starts a load: when the request is the document on screen
+with a different fragment, it scrolls that document to the fragment (or to the top for an empty one) and
+fetches nothing, the move a clicked `#link` already makes inside Blitz. The fragments must differ, or a
+reload — `location.reload()` now asks for the document's own address, not a pushed-history URL — would be
+turned into a scroll. `location.hash` reads a bare `#` back as "".
+
+Ceiling: the shell's own history (Alt+Left, Back/Forward) does not see the pushes; the page's
+`history.back()` does. `document.URL` and relative resolution still use the loaded address (M6's existing
+shortcut), because Blitz's document URL cannot be rewritten.
+
+Verify: `crates/meow-shell/tests/js_events.rs::setting_location_hash_scrolls_the_page_without_a_request`
+was RED first (`location.hash = '#two' queued no navigation`) and GREEN after: the scroll moves to `#two`
+with no request counted by a loopback server, `location.hash` reads back `#two`, an equal value queues
+nothing and moves nothing, `""` returns to the top (and reads back ""), and the page keeps its document.
+Rebased onto b28ee30, where D214-D217 are taken by the cache tail, `requestIdleCallback` and the
+scroll event, so this is D218. Date: 2026-12-14.

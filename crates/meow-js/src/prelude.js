@@ -641,18 +641,35 @@
     get href() { return hrefNow(); },
     set href(v) { n.navigate(String(v), false); },
     assign(v) { n.navigate(String(v), false); },
-    // P2-5: `replace` and `reload` navigate too. `replace` takes the current history entry's place, so
-    // a script that redirects at load time does not leave the redirecting page behind it; `reload` is
-    // a plain GET of the current address.
+    // P2-5: `replace` takes the current history entry's place, so a script that redirects at load time
+    // does not leave the redirecting page behind it.
     replace(v) { n.navigate(String(v), true); },
-    reload() { n.navigate(hrefNow(), false); },
+    // A reload is a GET of the document on screen, not of a URL a `pushState` left in the history: the
+    // entry may name a fragment or a query the shell never fetched.
+    reload() { n.navigate(n.getHref(), false); },
     get protocol() { return partsNow()[1]; },
     get hostname() { return partsNow()[2]; },
     get port() { return partsNow()[3]; },
     get host() { return partsNow()[4]; },
     get pathname() { return partsNow()[5]; },
     get search() { return partsNow()[6]; },
-    get hash() { return partsNow()[7]; },
+    // A bare `#` is an empty fragment, and a browser reads it back as "".
+    get hash() { const h = partsNow()[7]; return h === "#" ? "" : h; },
+    // The fragment setter every router, in-page anchor and tab strip assigns through. The URL change is
+    // the one a clicked `#link` makes, queued like `location.href` so the shell scrolls the document it
+    // has instead of fetching one (a fragment of the page on screen is not a load). The entry records
+    // the new URL the way `pushState` does, because no load follows to reset `location`; an empty value
+    // clears the fragment — leaving the bare `#` a browser leaves — and the value already set changes
+    // nothing.
+    set hash(v) {
+      const text = String(v);
+      const hash = text === "" ? "" : "#" + text.replace(/^#/, "");
+      const now = partsNow()[7] === "#" ? "" : partsNow()[7];
+      if (hash === now) return;
+      const href = hrefNow().split("#")[0] + (hash === "" ? "#" : hash);
+      history.pushState(null, "", href);
+      n.navigate(href, false);
+    },
     get origin() { return partsNow()[8]; },
     toString() { return hrefNow(); },
   };
