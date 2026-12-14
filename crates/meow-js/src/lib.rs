@@ -947,6 +947,19 @@ const PRELUDE: &str = include_str!("prelude.js");
 
 type Doc = Rc<RefCell<BaseDocument>>;
 
+// Counts the `setHtml` parses that reached Blitz on this thread: a test seam for the pre-parse
+// estimate, never read by the browser itself. Thread-local because each test builds its pages on
+// its own thread (the same pattern as `write_atomic_calls`).
+thread_local! {
+    static SET_INNER_HTML_CALLS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many `setHtml` calls this thread has handed to Blitz's parser; a `#[doc(hidden)]` test seam.
+#[doc(hidden)]
+pub fn set_inner_html_calls() -> usize {
+    SET_INNER_HTML_CALLS.with(Cell::get)
+}
+
 // The engine's natives need a `BaseDocument` to borrow while JS runs, but the window owns the
 // real one. That placeholder used to be built per script page, and `BaseDocument::new` scans the
 // system fonts; make one per thread and swap the real document in and out of it instead.
@@ -2072,6 +2085,71 @@ fn subtree_height(d: &BaseDocument, from: NodeId, limit: usize) -> usize {
     deepest
 }
 
+/// The nodes one `setHtml` parse can add, estimated from the markup before the parse: one per start
+/// tag plus, for each non-formatting start tag, one clone per open formatting element (the
+/// active-formatting reconstruction). An estimate, not a measurement: the list is simpler than the
+/// parser's adoption agency, and a `<` in text or an attribute over-counts; over-counting only
+/// refuses sooner. A formatting start tag itself does not reconstruct the other entries — they are
+/// still on the parser's open stack — so counting them made 4 000 nested `<i>` estimate millions
+/// and refused a real fragment (`tree_depth`); only the tags that can reopen a closed entry count.
+fn estimated_nodes(s: &str) -> usize {
+    // HTML's formatting elements: the list a block start tag reconstructs.
+    const FORMATTING: [&[u8]; 14] = [
+        b"a", b"b", b"big", b"code", b"em", b"font", b"i", b"nobr", b"s", b"small", b"strike",
+        b"strong", b"tt", b"u",
+    ];
+    let bytes = s.as_bytes();
+    let mut estimated = 0usize;
+    let mut open: Vec<&[u8]> = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] != b'<' {
+            at += 1;
+            continue;
+        }
+        let end = bytes.get(at + 1) == Some(&b'/');
+        let name_at = at + if end { 2 } else { 1 };
+        let Some(first) = bytes.get(name_at) else {
+            break;
+        };
+        if !first.is_ascii_alphabetic() {
+            at += 1;
+            continue;
+        }
+        let mut name_end = name_at + 1;
+        while bytes
+            .get(name_end)
+            .is_some_and(|byte| !matches!(*byte, b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'>'))
+        {
+            name_end += 1;
+        }
+        let name = &bytes[name_at..name_end];
+        if end {
+            // A well-formed close removes its entry; anything above stays open, which over-counts.
+            if let Some(open_at) = open
+                .iter()
+                .rposition(|open_name| open_name.eq_ignore_ascii_case(name))
+            {
+                open.remove(open_at);
+            }
+        } else {
+            let formatting = FORMATTING
+                .iter()
+                .any(|formatting| name.eq_ignore_ascii_case(formatting));
+            estimated = if formatting {
+                estimated.saturating_add(1)
+            } else {
+                estimated.saturating_add(1).saturating_add(open.len())
+            };
+            if formatting {
+                open.push(name);
+            }
+        }
+        at = name_end;
+    }
+    estimated
+}
+
 /// A `RangeError` when putting `child`'s subtree under a parent `parent_depth` levels deep would pass
 /// [`MAX_TREE_DEPTH`]. Style, layout and the tree's own drop recurse per level, so a deeper tree must never
 /// exist, not only be found after the script returns (P2-1).
@@ -2360,6 +2438,13 @@ fn install<'js>(
         // over is kept (S8), so every later `innerHTML` would otherwise rebuild the whole
         // reconstruction — 900 formatting elements reopened per `<div>` — before failing.
         b.spent(&c)?;
+        // J2 residue: the post-parse charge is too late for one native call the script budget cannot
+        // interrupt. Refuse before the parse when the start tags plus the formatting reconstruction
+        // they ask for would pass the node budget; the estimate is conservative (see
+        // `estimated_nodes`), and the post-parse charge still checks what the parse really built.
+        if b.nodes.saturating_add(estimated_nodes(&s)) > DOM_NODES {
+            return throw(&c, "DOM budget exceeded");
+        }
         let before = d.tree().len();
         // P2-1: refuse before the parse. A tree too deep must never exist, not even briefly: dropping one
         // recurses per level and overflows the stack (found in tree_depth). Blitz parses straight into the
@@ -2383,6 +2468,7 @@ fn install<'js>(
         {
             return throw_range(&c, "the tree would nest too deeply");
         }
+        SET_INNER_HTML_CALLS.with(|calls| calls.set(calls.get() + 1));
         d.mutate().set_inner_html(id, &s);
         // P2-1: the precheck above counts opening tags, but html5ever can add elements no tag wrote
         // (implied tbody/tr, reconstructed active formatting elements), so the estimate is not a proof.
