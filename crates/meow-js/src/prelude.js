@@ -458,6 +458,35 @@
     const v = n.getAttr(el._id, name);
     return v == null || v === "" ? "" : n.resolve(v);
   };
+  // The form interfaces' IDL attributes (alpha item 7's script side): the attribute, an HTML default,
+  // and `undefined` on a tag the interface does not cover, where a browser has no such property. A
+  // boolean setter adds or removes the attribute, a string setter sets it.
+  const textReflect = (tags, attr, fallback, lower) => ({
+    get() {
+      if (!tags.includes(n.tag(this._id))) return undefined;
+      const v = n.getAttr(this._id, attr) ?? fallback;
+      return lower ? v.toLowerCase() : v;
+    },
+    set(v) { if (tags.includes(n.tag(this._id))) n.setAttr(this._id, attr, String(v)); },
+  });
+  const boolReflect = (tags, attr) => ({
+    get() { return tags.includes(n.tag(this._id)) ? n.getAttr(this._id, attr) != null : undefined; },
+    set(v) {
+      if (!tags.includes(n.tag(this._id))) return;
+      if (v) n.setAttr(this._id, attr, ""); else n.delAttr(this._id, attr);
+    },
+  });
+  // `form.action` is a URL: the attribute resolved against the document, as the IDL getter does; ""
+  // when it is absent.
+  const actionReflect = (tags, attr) => ({
+    get() {
+      if (!tags.includes(n.tag(this._id))) return undefined;
+      const v = n.getAttr(this._id, attr);
+      if (v == null || v === "") return "";
+      try { return new URL(v, n.getHref()).href; } catch (_) { return v; }
+    },
+    set(v) { if (tags.includes(n.tag(this._id))) n.setAttr(this._id, attr, String(v)); },
+  });
   class HTMLElement extends Element {
     // Form state: a change by script fires no input or change event, as in a browser.
     get checked() { return n.tag(this._id) === "input" ? !!n.getChecked(this._id) : undefined; }
@@ -537,6 +566,22 @@
     get src() { return urlAttr(this, "src", ["img", "iframe", "source", "audio", "video", "embed", "track", "input"]); }
     set src(v) { n.setAttr(this._id, "src", String(v)); }
   }
+  Object.defineProperties(HTMLElement.prototype, {
+    type: textReflect(["input"], "type", "text", true),
+    name: textReflect(["input"], "name", ""),
+    placeholder: textReflect(["input"], "placeholder", ""),
+    required: boolReflect(["input"], "required"),
+    multiple: boolReflect(["input"], "multiple"),
+    min: textReflect(["input"], "min", ""),
+    max: textReflect(["input"], "max", ""),
+    step: textReflect(["input"], "step", ""),
+    pattern: textReflect(["input"], "pattern", ""),
+    action: actionReflect(["form"], "action"),
+    method: textReflect(["form"], "method", "get", true),
+    enctype: textReflect(["form"], "enctype", "application/x-www-form-urlencoded"),
+    target: textReflect(["form"], "target", ""),
+    noValidate: boolReflect(["form"], "novalidate"),
+  });
   class HTMLLinkElement extends HTMLElement {}
   class HTMLScriptElement extends HTMLElement {
     // `document.currentScript.src` is how a loader finds its own URL; an inline script reports the
