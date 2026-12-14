@@ -36,8 +36,8 @@ fi
 WESTON_VERSION=$(weston --version 2>/dev/null | head -n1)
 
 # Build if the binary is missing or stale. -q keeps the build from mixing into captured output.
-if ! cargo build -q -p meow-shell >&2; then
-  fail "cargo build -p meow-shell failed"
+if ! cargo build -q --workspace --bin meow-shell >&2; then
+  fail "cargo build --workspace --bin meow-shell failed"
 fi
 [ -x "$SHELL_BIN" ] || fail "no executable at $SHELL_BIN after cargo build"
 

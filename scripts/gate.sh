@@ -143,8 +143,8 @@ fi
 # otherwise pass without ever running the harness.
 if { [[ ${#CARGO_ARGS[@]} -eq 1 && ${CARGO_ARGS[0]} == --workspace ]] || [ "$CRATE" = meow-conformance ]; } \
    && [ -d "$ROOT/crates/meow-conformance" ]; then
-  if ! cargo run -q --locked -p meow-conformance >"$TMP/conformance.log" 2>&1; then
-    step_fail CONFORMANCE "cargo run -q --locked -p meow-conformance" "$TMP/conformance.log"
+  if ! cargo run -q --locked --bin meow-conformance >"$TMP/conformance.log" 2>&1; then
+    step_fail CONFORMANCE "cargo run -q --locked --bin meow-conformance" "$TMP/conformance.log"
   fi
   # P2-6: a suite that found no data passed nothing, so a skip fails the gate unless the caller says it knows.
   if grep -q '^SKIP CONFORMANCE' "$TMP/conformance.log"; then
@@ -158,7 +158,7 @@ if { [[ ${#CARGO_ARGS[@]} -eq 1 && ${CARGO_ARGS[0]} == --workspace ]] || [ "$CRA
   fi
   grep -E '^(CONFORMANCE ok html5lib=|SKIP CONFORMANCE)' "$TMP/conformance.log" || {
     echo "CONFORMANCE fail"
-    echo "command: cargo run -q -p meow-conformance"
+    echo "command: cargo run -q --bin meow-conformance"
     cat "$TMP/conformance.log" || true
     exit 1
   }
@@ -166,7 +166,7 @@ if { [[ ${#CARGO_ARGS[@]} -eq 1 && ${CARGO_ARGS[0]} == --workspace ]] || [ "$CRA
   # stops reporting fails here rather than quietly shrinking the output.
   grep -E '^(CONFORMANCE ok html5lib-tokenizer=|SKIP CONFORMANCE html5lib-tokenizer=)' "$TMP/conformance.log" || {
     echo "CONFORMANCE fail: no html5lib-tokenizer line"
-    echo "command: cargo run -q -p meow-conformance"
+    echo "command: cargo run -q --bin meow-conformance"
     cat "$TMP/conformance.log" || true
     exit 1
   }
