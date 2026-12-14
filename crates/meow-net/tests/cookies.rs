@@ -49,6 +49,67 @@ fn ok(extra_headers: &str) -> String {
     format!("HTTP/1.1 200 OK\r\n{extra_headers}Content-Length: 2\r\nConnection: close\r\n\r\nok")
 }
 
+/// [`serve`] over TLS with the fixture certificate in `tests/fixtures`. A `SameSite=None` cookie must
+/// carry `Secure` (RFC 6265bis 5.6) and no jar sends a `Secure` cookie over http, so the one path that
+/// can prove such a cookie is carried cross-site has to speak https.
+fn serve_tls(
+    ip: &'static str,
+    respond: impl Fn(&str) -> String + Send + 'static,
+) -> (String, u16, Seen) {
+    let cert = rustls::pki_types::CertificateDer::from(&include_bytes!("fixtures/cert.der")[..]);
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+        &include_bytes!("fixtures/key.der")[..],
+    ));
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("protocol versions")
+    .with_no_client_auth()
+    .with_single_cert(vec![cert], key)
+    .expect("the fixture certificate and key");
+    let config = Arc::new(config);
+    let listener = TcpListener::bind(format!("{ip}:0")).expect("bind loopback");
+    let addr = listener.local_addr().expect("the loopback address");
+    let seen: Seen = Arc::default();
+    let log = seen.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(socket) = stream else { return };
+            let Ok(conn) = rustls::ServerConnection::new(config.clone()) else {
+                continue;
+            };
+            let mut tls = rustls::StreamOwned::new(conn, socket);
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                match tls.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => raw.extend_from_slice(&buf[..n]),
+                }
+            }
+            let head = String::from_utf8_lossy(&raw).into_owned();
+            let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+            let response = respond(&path);
+            log.lock().unwrap().push(head);
+            let _ = tls.write_all(response.as_bytes());
+            let _ = tls.flush();
+        }
+    });
+    (format!("https://{addr}"), addr.port(), seen)
+}
+
+/// Accept the fixture certificate for `host:port`, the way the user's "Continue anyway" does (D170).
+fn accept_fixture(host: &str, port: u16, base: &str) {
+    let refused =
+        meow_net::load_document(&format!("{base}/probe")).expect_err("a self-signed cert");
+    let fingerprint = meow_net::certificate_failure(&refused)
+        .expect("a certificate failure")
+        .fingerprint
+        .expect("the certificate the failure showed");
+    meow_net::accept_certificate(host, port, &fingerprint);
+}
+
 /// A `Set-Cookie` header line, built from its parts so a name and value are never written as one
 /// literal (and a same-site rule is set in exactly one place per cookie).
 fn set_cookie(name: &str, value: &str, attrs: &str) -> String {
@@ -334,6 +395,35 @@ fn a_prefixed_cookie_must_carry_the_attributes_its_prefix_requires() {
             "{refused} was stored and sent: {sent:?}"
         );
     }
+}
+
+/// RFC 6265bis 5.6: a `SameSite=None` cookie without `Secure` is ignored outright — it is exactly the
+/// cross-site cookie the `Secure` requirement exists to keep off an http connection. `Lax` and
+/// `Strict` without `Secure` stay deliverable.
+#[test]
+fn a_same_site_none_cookie_without_secure_is_refused() {
+    let (base, seen) = serve(|path| match path {
+        "/set" => ok(&format!(
+            "{}{}{}",
+            set_cookie("nsec_none", "1", "; SameSite=None; Path=/"),
+            set_cookie("nsec_dom", "1", "; SameSite=None; Domain=127.0.0.1; Path=/"),
+            set_cookie("nsec_lax", "1", "; SameSite=Lax; Path=/"),
+        )),
+        _ => ok(""),
+    });
+    meow_net::fetch(&format!("{base}/set")).unwrap();
+    meow_net::fetch(&format!("{base}/check")).unwrap();
+    let sent = cookies_sent(&seen, "/check");
+    for refused in ["nsec_none=", "nsec_dom="] {
+        assert!(
+            !sent.iter().any(|c| c.starts_with(refused)),
+            "a SameSite=None cookie without Secure was stored and sent: {sent:?}"
+        );
+    }
+    assert!(
+        sent.iter().any(|c| c == "nsec_lax=1"),
+        "a SameSite=Lax cookie without Secure was refused: {sent:?}"
+    );
 }
 
 /// Samesite (audit): a navigation another site started must not carry this site's `SameSite=Strict`
@@ -733,19 +823,21 @@ fn a_slow_hop_does_not_put_a_withheld_cookie_back_over_a_newer_one() {
 /// an OIDC `form_post` or a SAML POST binding needs its correlation cookie on the POST itself, and
 /// `SameSite=None` is a site saying "send me on a cross-site request". Nothing else moves: no `Lax`
 /// (let alone `Strict`) cookie rides along, and a sub-resource from the same page carries neither,
-/// because D60 still holds for every request but the POST.
+/// because D60 still holds for every request but the POST. The app answers over https: a `None` cookie
+/// must carry `Secure`, and a jar never sends a `Secure` cookie over http.
 #[test]
 fn a_cross_site_form_post_carries_only_the_same_site_none_cookies() {
     // The identity provider (A) and the app (B) are different sites.
     let (a, _) = serve_on("127.0.0.15", |_| ok(""));
-    let (b, seen) = serve_on("127.0.0.16", |path| match path {
+    let (b, port, seen) = serve_tls("127.0.0.16", |path| match path {
         "/login" => ok(&format!(
             "{}{}",
-            set_cookie("ssp_none", "1", "; SameSite=None; Path=/"),
+            set_cookie("ssp_none", "1", "; SameSite=None; Secure; Path=/"),
             set_cookie("ssp_lax", "1", "; SameSite=Lax; Path=/")
         )),
         _ => ok(""),
     });
+    accept_fixture("127.0.0.16", port, &b);
     // B sets both cookies on a load of its own.
     meow_net::load_document(&format!("{b}/login")).expect("the site's own load");
 

@@ -2286,9 +2286,15 @@ fn restore_clobbered_cookies(
         };
         let refused_prefix = !prefixed_cookie_is_allowed(value);
         let refused_suffix = claims_public_suffix(value, url);
+        let refused_none = insecure_none(value);
         let secure_clobber = !https && old.secure().unwrap_or(false);
         let host_only_clobber = old.domain().is_none() && new.domain().is_some();
-        if !(refused_prefix || refused_suffix || secure_clobber || host_only_clobber) {
+        if !(refused_prefix
+            || refused_suffix
+            || refused_none
+            || secure_clobber
+            || host_only_clobber)
+        {
             continue;
         }
         let Some(target) = restore_uri(&key.1, &key.2) else {
@@ -2307,7 +2313,8 @@ fn restore_clobbered_cookies(
 /// cross-site withholding in `send_once` (S-samesite). The jar's own `Cookie::parse` — the path
 /// [`restore_clobbered_cookies`] files with — keeps both, so a kept value is filed through it here: the
 /// next hop's snapshot can then see the flag and the setting, and both rules have something to act on.
-/// A value the prefix or public-suffix rule refused is not filed again, which would undo the drop.
+/// A value one of the refusal rules turned away — a prefix the name does not satisfy, a public suffix,
+/// a `SameSite=None` without `Secure` — is not filed again, which would undo the drop.
 fn keep_cookie_attributes(agent: &ureq::Agent, headers: &ureq::http::HeaderMap, url: &str) {
     let Ok(uri) = ureq::http::Uri::try_from(url) else {
         return;
@@ -2325,7 +2332,7 @@ fn keep_cookie_attributes(agent: &ureq::Agent, headers: &ureq::http::HeaderMap, 
             continue;
         }
         let refused_suffix = claims_public_suffix(value, url);
-        if refused_suffix || !prefixed_cookie_is_allowed(value) {
+        if refused_suffix || !prefixed_cookie_is_allowed(value) || insecure_none(value) {
             continue;
         }
         if let Ok(cookie) = ureq::Cookie::parse(value.to_owned(), &uri) {
@@ -2375,6 +2382,35 @@ fn drop_prefixed_cookies(agent: &ureq::Agent, headers: &ureq::http::HeaderMap, u
         .filter_map(|value| value.to_str().ok())
     {
         if prefixed_cookie_is_allowed(value) {
+            continue;
+        }
+        let Some((name, domain, path, _)) = cap_key(value, url) else {
+            continue;
+        };
+        jar.remove(&domain, &path, &name);
+    }
+}
+
+/// Whether a `Set-Cookie` is a `SameSite=None` cookie without `Secure`. RFC 6265bis 5.6 says a browser
+/// must ignore such a header outright: `None` is the setting that asks for the cookie on a cross-site
+/// request, and `Secure` is the one thing keeping it off a plain http connection.
+fn insecure_none(set_cookie: &str) -> bool {
+    cookie::Cookie::parse(set_cookie).is_ok_and(|cookie| {
+        cookie.same_site() == Some(cookie::SameSite::None) && cookie.secure() != Some(true)
+    })
+}
+
+/// The `SameSite=None` rule: ureq stores every `Set-Cookie` inside `call()`, so a `None` cookie without
+/// `Secure` is taken back out here, before the next hop or request can send it — the same shape as the
+/// prefix and public-suffix checks. The header itself is ignored whole, so nothing it named stays.
+fn drop_insecure_none_cookies(agent: &ureq::Agent, headers: &ureq::http::HeaderMap, url: &str) {
+    let mut jar = agent.cookie_jar_lock();
+    for value in headers
+        .get_all(ureq::http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+    {
+        if !insecure_none(value) {
             continue;
         }
         let Some((name, domain, path, _)) = cap_key(value, url) else {
@@ -2784,8 +2820,11 @@ fn send_start(
         // acceptance order, which this hop's choice above already picked.
         drop_public_suffix_cookies(filing, resp.headers(), &current);
         // The prefix rules run before the cap: a `__Host-`/`__Secure-` cookie that its prefix does not
-        // allow is gone before any later hop or request can send it, and the cap never counts it.
+        // allow is gone before any later hop or request can send it, and the cap never counts it. The
+        // `SameSite=None` rule runs beside it for the same reason: a `None` cookie without `Secure` is
+        // ignored whole (RFC 6265bis 5.6), so nothing it named is stored.
         drop_prefixed_cookies(filing, resp.headers(), &current);
+        drop_insecure_none_cookies(filing, resp.headers(), &current);
         // ureq's own store dropped the `Secure` and `SameSite` attributes on the way into the jar; file
         // those values again through the jar's `Cookie::parse`, before the restore, the cap and the next
         // hop's cross-site check look at them.
