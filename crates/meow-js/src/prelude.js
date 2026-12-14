@@ -1223,7 +1223,31 @@
   g.MouseEvent = MouseEvent;
   g.KeyboardEvent = KeyboardEvent;
   g.FocusEvent = FocusEvent;
-  g.performance = { now: () => n.now() };
+  // No network timings exist for a page loaded by this build, so `timeOrigin` is the epoch millisecond
+  // this engine started — the prelude is evaluated once, when the document's engine is created — and
+  // every `timing` mark is that origin. A load-time beacon reading `performance.timing.responseStart`
+  // (issue #8) gets a number instead of throwing. No entry is recorded: a page that marks a thousand
+  // times stores nothing and reads empty arrays back.
+  const timeOrigin = Date.now();
+  g.performance = {
+    now: () => n.now(),
+    timeOrigin,
+    timing: {
+      navigationStart: timeOrigin,
+      fetchStart: timeOrigin,
+      requestStart: timeOrigin,
+      responseStart: timeOrigin,
+      responseEnd: timeOrigin,
+      domContentLoadedEventEnd: timeOrigin,
+      loadEventEnd: timeOrigin,
+    },
+    getEntriesByType: () => [],
+    getEntriesByName: () => [],
+    mark() {},
+    measure() {},
+    clearMarks() {},
+    clearMeasures() {},
+  };
   // `window.getSelection()` (D49): the selection blitz-dom keeps is what Ctrl+C copies, so the object
   // reads the document's selected text on demand — a field read, no style or layout pass — and clears
   // it through the document. `rangeCount` and `isCollapsed` count the selection's ranges, not its
