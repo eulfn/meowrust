@@ -79,3 +79,25 @@ fn node_order_equality_and_normalization() {
         "adjacent text nodes merge, the empty one goes, and the element child stays"
     );
 }
+
+/// `normalize` merges adjacent text; when the merged string is over the text budget the write is
+/// refused. The siblings must still be there then: removing them first lost their text from the page.
+#[test]
+fn a_normalize_that_cannot_write_the_merge_keeps_the_text() {
+    let (doc, errs) = run(r#"<!doctype html><title>norm</title><body><p id=out></p>
+        <script>
+          var d = document.createElement('div');
+          d.appendChild(document.createTextNode('a'.repeat(600000)));
+          d.appendChild(document.createTextNode('b'.repeat(600000)));
+          var threw = false;
+          try { d.normalize(); } catch (e) { threw = true; }
+          document.getElementById('out').textContent =
+            threw + ',' + d.childNodes.length + ',' + d.textContent.length;
+        </script></body>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "true,2,1200000",
+        "the merge removed the siblings before the write that it could not make"
+    );
+}

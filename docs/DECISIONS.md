@@ -2713,8 +2713,10 @@ it is the descendant, and distinct branches are ordered by their children's indi
 ancestor; a node against itself is 0. `isEqualNode` compares node type, tag case-insensitively, every
 attribute name and value (`n.attrNames`/`n.getAttr`), children recursively, and text by `n.getText`;
 a null, document or other non-node argument is false. `normalize` walks the child list, folds each
-run of adjacent text children into the first (concatenating `data`, removing the rest through
-`n.remove`), drops an empty text node, recurses into element children and leaves them in place.
+run of adjacent text children into the first (concatenating `data`), drops an empty text node,
+recurses into element children and leaves them in place; the siblings are removed only after the
+merged text is written, because that write can be refused (merged text over the text budget) and an
+earlier removal lost their text from the page.
 
 Ceiling: the implementation-specific bit (32) is not set on a disconnected pair, and the document
 object itself is not a `Node` here, so it is never an argument.
@@ -2725,8 +2727,10 @@ Verify: `crates/meow-js/tests/node_order.rs::node_order_equality_and_normalizati
 (2|CONTAINS), a detached node is 1 from either side, a node against itself is 0, a deep clone is
 `isEqualNode` its source but a different handle, one changed attribute makes it unequal, null and the
 document read false, and three adjacent text nodes normalize to one with the same text (`3` children,
-`onetwothreefour`, element child in place). The `dom`, `dom_members` and `events` suites stay green.
-Date: 2026-12-14.
+`onetwothreefour`, element child in place). A later test,
+`a_normalize_that_cannot_write_the_merge_keeps_the_text`, was RED first (`true,1,600000`: the
+sibling's text was gone after the refused write) and GREEN after (`true,2,1200000`). The `dom`,
+`dom_members` and `events` suites stay green. Date: 2026-12-14.
 ## D237: `navigator.sendBeacon` is a same-origin POST the document going away cannot abort
 
 Why: a page's unload hook (`beforeunload`/`unload`, D220) has no other way to send its analytics or
@@ -2862,39 +2866,55 @@ every script and for no style.
 
 What: `Policy` keeps a second source list, `style_sources`, from `style-src` (else `default-src`, first
 occurrence only, `'strict-dynamic'` ignored, an empty list a restriction with no matching source), and
-`allows_inline_style` answers on a nonce or `'unsafe-inline'`. A list naming only hashes or tokens this
-build cannot judge stays fail-open, as the script rule's unjudgeable tokens do. The shell scrubs the
-parsed document before scripts and the first style pass: a refused `<style>` keeps its node and loses
-its text, a refused `style=` attribute is deleted; linked stylesheets stay with Blitz's net provider.
-Merged with the hash-source work: the script list keeps its decoded `HashSource`s and the `has_hash`
-suppression while the style list is parsed from the same header text, so `script-src` and `style-src`
-can be stated together.
+`allows_inline_style` answers on a nonce or `'unsafe-inline'`. A nonce or hash source makes
+`'unsafe-inline'` inert here too (CSP3): the hash is dropped from the list and a hash-only list is a
+restriction with no matching source, so a page that pins its styles with a hash refuses every inline
+style rather than falling open (this build cannot match a style's text to its hash). A list naming only
+tokens this build cannot judge stays fail-open, as the script rule's unjudgeable tokens do. The shell
+scrubs the parsed document before scripts and the first style pass: a refused `<style>` keeps its node
+and loses its text, a refused `style=` attribute is deleted; linked stylesheets stay with Blitz's net
+provider. Merged with the hash-source work: the script list keeps its decoded `HashSource`s and the
+`has_hash` suppression while the style list is parsed from the same header text, so `script-src` and
+`style-src` can be stated together. Ceiling: `style-src-elem`/`style-src-attr` are not parsed yet
+(their own fallback chains), and a style a page's script adds after parsing (`innerHTML`, `appendChild`,
+`setAttribute('style')`) is not checked.
 
 Test first: `crates/meow-shell/tests/csp.rs` was RED (three refusal cases saw a 123px box) and GREEN
 after; the five style cases cover `'none'`, `'unsafe-inline'`, the `default-src` fallback, a nonce and a
-`style=` attribute, and the script cases stay green. Date: 2026-12-14.
+`style=` attribute. A later test,
+`crates/meow-net/tests/csp_policy.rs::a_style_hash_or_nonce_makes_unsafe_inline_inert`, was RED first
+(`a style hash did not suppress 'unsafe-inline'`) and GREEN after: `'sha256-…' 'unsafe-inline'` and a
+hash-only list refuse an unhashed style, a nonce suppresses `'unsafe-inline'` and a matching nonce still
+runs its style. The script cases stay green. Date: 2026-12-14.
 ## D244: `form.reset()` restores every control from its markup default
 
 Why: a page that calls `form.reset()` after a failed validation threw, because a form had no
 `reset()`, and `defaultValue` was missing too (`defaultChecked` already existed).
 
 How: `reset()` on the form element fires one bubbling cancelable `reset` through `dispatchEvent` and
-returns when the event was prevented. Otherwise it walks the form's existing `elements` collection
-(the D220 ownership walk): an input's value comes back from its `value` attribute (a file input is
-left alone — its value is the user's pick), a checkbox or radio's `checked` from its `checked`
-attribute through `n.setChecked`, a textarea's value from its original text, and a select each
-option's selected state from the `selected` attribute through `_mark`. Because the `selected`
-attribute is the engine's only selectedness state (D70) and a script's choice rewrites it, `_mark`
-now remembers the attribute an option had the first time it is changed (`_defaultSelected`), and
-`reset` replays that; an option nothing touched still carries its authored attribute. `defaultValue`
-is the `value` attribute, or a textarea's text content, with the same setters `defaultChecked` has.
+returns when the event was prevented; a `_resetting` flag held across the body in a `try`/`finally`
+makes a listener that calls `reset()` again a no-op, as a browser's "locked for reset" does. Otherwise
+it walks the form's existing `elements` collection (the D220 ownership walk): an input's value comes
+back from its markup default (a file input is left alone — its value is the user's pick), a checkbox
+or radio's `checked` from its `checked` attribute through `n.setChecked`, a textarea's value from its
+original text, and a select each option's selected state from the `selected` attribute through `_mark`.
+Because the `selected` attribute is the engine's only selectedness state (D70) and a script's choice
+rewrites it, `_mark` now remembers the attribute an option had the first time it is changed
+(`_defaultSelected`), and `reset` replays that; an option nothing touched still carries its authored
+attribute. The `value` attribute is the value state the same way, so the `value` setter remembers the
+attribute it replaces the first time a script writes (`_defaultValue`), and `defaultValue` and `reset`
+read that instead of the rewritten attribute. `defaultValue` is that remembered `value` attribute, or
+a textarea's text content, with the same setters `defaultChecked` has.
 
 Test first: the two tests in `crates/meow-shell/tests/form_controls.rs` were RED first
 (`TypeError: not a function` from the timer, the reset never ran, `#seen` empty) and GREEN after:
 typing, a checkbox, a radio and another option all come back (`alice|true|false|true|s|hello world`),
 the listener sees `bubbles`/`cancelable`, `defaultValue`/`defaultChecked` read the markup, and a
-prevented reset leaves `alicex|false|l`. The other form_controls, `form_state` and POST tests stay
-green. Date: 2026-12-14.
+prevented reset leaves `alicex|false|l`. Two later tests were RED first and GREEN after: a `reset`
+listener that calls `f.reset()` ran 54 times (`54` instead of `1`) and now runs once with no error, and
+`input.value = 'bob'` after a `value=alice` markup read `bob|bob` before the reset and now reads
+`bob|alice`, with the reset restoring `alice`. The other form_controls, `form_state` and POST tests
+stay green. Date: 2026-12-14.
 
 ## D245: `window.isSecureContext` reads the document's URL, and a `file:` target is its own base
 
