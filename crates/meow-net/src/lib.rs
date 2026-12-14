@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use blitz_traits::net::Url;
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -181,6 +182,32 @@ pub(crate) fn refused(url: &str, why: String) -> NetError {
         path: url.to_owned(),
         source: std::io::Error::other(why),
     }
+}
+
+/// The `Referer` a request made from the page at `initiator` carries: the full page URL when the
+/// request stays on the page's own origin, the origin alone (`https://host/`) when it crosses
+/// origins, and nothing when an https page asks for http — the default a modern browser sends, so a
+/// hotlink rule, a POST-CSRF check or an analytics gate sees the branch it expects. The fragment and
+/// any userinfo never travel.
+fn referer_for(initiator: Option<&str>, target: &str) -> Option<String> {
+    let initiator = initiator?;
+    let from = Url::parse(initiator).ok()?;
+    let to = Url::parse(target).ok()?;
+    // A downgrade from https to anything else would hand the address to a plain connection.
+    if from.scheme() == "https" && to.scheme() != "https" {
+        return None;
+    }
+    let page_origin = site::origin(initiator)?;
+    if site::origin(target).as_deref() != Some(page_origin.as_str()) {
+        return Some(format!("{page_origin}/"));
+    }
+    let mut url = from;
+    url.set_fragment(None);
+    if !url.username().is_empty() {
+        let _ = url.set_username("");
+        let _ = url.set_password(None);
+    }
+    Some(url.to_string())
 }
 
 /// The shared agent. Built once so later fetches skip TLS setup.
@@ -453,6 +480,9 @@ struct Route<'a> {
     /// The page that started the navigation, if one did. A hop cross-site to it withholds that hop's
     /// `SameSite=Strict` cookies (S-samesite); `None` for a typed URL, a bookmark or a history move.
     initiator: Option<&'a str>,
+    /// The document whose request this is, if any: what its `Referer` is taken from. `None` for a
+    /// typed URL; a sub-resource, a form POST and a `fetch()` all name their page.
+    referrer: Option<&'a str>,
     /// A form POST the document made: a top-level navigation, not a sub-resource. A cross-site hop runs
     /// on a fresh agent, and what its response sets is copied into the shared jar (RFC 6265bis 4.1.2.7:
     /// cookies "can be set along with any top-level navigation, cross-site or otherwise"); a
@@ -473,6 +503,7 @@ impl<'a> Route<'a> {
             jar: Jar::TopLevel,
             same_origin: false,
             initiator,
+            referrer: initiator,
             navigation: false,
         }
     }
@@ -483,6 +514,7 @@ impl<'a> Route<'a> {
             jar: Jar::ForDocument(doc),
             same_origin: false,
             initiator: None,
+            referrer: Some(doc),
             navigation: false,
         }
     }
@@ -494,6 +526,7 @@ impl<'a> Route<'a> {
             jar: Jar::ForDocument(doc),
             same_origin: false,
             initiator: None,
+            referrer: Some(doc),
             navigation: true,
         }
     }
@@ -504,6 +537,7 @@ impl<'a> Route<'a> {
             jar: Jar::ForDocument(doc),
             same_origin: true,
             initiator: None,
+            referrer: Some(doc),
             navigation: false,
         }
     }
@@ -514,6 +548,7 @@ impl<'a> Route<'a> {
             jar: Jar::Isolated,
             same_origin: false,
             initiator: None,
+            referrer: None,
             navigation: false,
         }
     }
@@ -2889,12 +2924,25 @@ fn send_start(
         if navigation_hop {
             carry_same_site_none(&hop, &saved);
         }
-        let resp =
-            request(&hop, &current, &shape, accept, validators.as_ref(), save).map_err(|err| {
-                // A hop that never got an answer must still give the withheld cookies back.
-                restore_withheld_cookies(&hop, &mut withheld, &[]);
-                transport_error(&current, err)
-            })?;
+        // The `Referer` this hop sends: taken from the page that made the request, never from a
+        // script — the full URL on the page's own origin, only the origin across origins, and
+        // nothing on an https-to-http downgrade, the default a modern browser sends. A redirect
+        // chain keeps the page it started from, because the initiator never changes.
+        let referer = referer_for(route.referrer, &current);
+        let resp = request(
+            &hop,
+            &current,
+            &shape,
+            accept,
+            validators.as_ref(),
+            referer.as_deref(),
+            save,
+        )
+        .map_err(|err| {
+            // A hop that never got an answer must still give the withheld cookies back.
+            restore_withheld_cookies(&hop, &mut withheld, &[]);
+            transport_error(&current, err)
+        })?;
         restore_withheld_cookies(
             &hop,
             &mut withheld,
@@ -3125,12 +3173,16 @@ fn request(
     shape: &Shape<'_>,
     accept: &str,
     validators: Option<&(Option<String>, Option<String>)>,
+    referer: Option<&str>,
     save: Option<Duration>,
 ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
     match shape.post {
         None => {
             let mut request =
                 with_common_headers(with_headers(agent.get(url), shape.headers), accept);
+            if let Some(referer) = referer {
+                request = request.header("Referer", referer);
+            }
             if let Some((etag, last_modified)) = validators {
                 if let Some(etag) = etag {
                     request = request.header("If-None-Match", etag.as_str());
@@ -3150,14 +3202,21 @@ fn request(
             };
             config.build().call()
         }
-        Some((content_type, body)) => with_common_headers(
-            with_headers(agent.post(url).content_type(content_type), shape.headers),
-            accept,
-        )
-        .config()
-        .http_status_as_error(false)
-        .build()
-        .send(body),
+        Some((content_type, body)) => {
+            let request = with_common_headers(
+                with_headers(agent.post(url).content_type(content_type), shape.headers),
+                accept,
+            );
+            let request = match referer {
+                Some(referer) => request.header("Referer", referer),
+                None => request,
+            };
+            request
+                .config()
+                .http_status_as_error(false)
+                .build()
+                .send(body)
+        }
     }
 }
 

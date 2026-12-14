@@ -33,7 +33,10 @@ use meow_shell::scheme;
 use meow_shell::screenshot;
 use meow_shell::session::Session;
 use meow_shell::store::{BOOKMARKS_URL, HELP_URL, HISTORY_URL, START_URL, Store};
-use meow_shell::{EarlyRedraw, build_document, build_page_named, page_label, page_refresh};
+use meow_shell::{
+    EarlyRedraw, build_document, build_page_named, build_page_with_referrer, page_label,
+    page_refresh,
+};
 use url::Url;
 use winit::application::ApplicationHandler;
 use winit::data_transfer::TypeHint;
@@ -771,11 +774,12 @@ impl Shell {
 
     fn make_doc(&self, page: &Page, window_name: meow_shell::WindowName) -> PageDoc {
         let early = EarlyRedraw::new(self.proxy.clone());
-        let mut doc = build_page_named(
+        let mut doc = build_page_with_referrer(
             &page.html,
             &page.target,
             Some(early.clone()),
             page.script_policy.as_ref(),
+            page.referrer.as_deref(),
             window_name,
         );
         doc.set_navigation_provider(Arc::new(self.links.clone()));
@@ -1030,6 +1034,7 @@ impl Shell {
             certificate: None,
             script_policy,
             refresh,
+            referrer: None,
         };
         // The start page has no history entry yet, so the first saved page takes its place; every later
         // one is a tab of its own, and that tab's history starts at the URL it shows.

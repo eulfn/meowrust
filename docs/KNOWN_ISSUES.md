@@ -132,7 +132,8 @@
   `getElementById`, `querySelector`/`querySelectorAll`, `getElementsByTagName`/`getElementsByClassName`,
   `createElement`, `createTextNode`, `body`/`head`/`documentElement`, `title`, `scripts`/`currentScript`,
   `readyState`, `hidden`, `fonts`, `hasFocus`, `createEvent` and `location` (`cookie` is the stub its own entry
-  describes); a node has `parentNode`/`parentElement`, `childNodes`/`children`, `firstChild`/`lastChild`,
+  describes; `referrer` is the initiating page's URL, empty for a typed address, a bookmark, a history
+  move or a restored tab); a node has `parentNode`/`parentElement`, `childNodes`/`children`, `firstChild`/`lastChild`,
   `firstElementChild`/`lastElementChild`, `nextSibling`/`previousSibling`/`nextElementSibling`/
   `previousElementSibling`, `nodeType`/`nodeName`/`tagName`, `textContent`/`innerText`/`innerHTML`, `cloneNode`
   (a deep clone copies the children in document order, and a cloned `<script>` never runs), and

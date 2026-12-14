@@ -475,6 +475,10 @@ pub struct Page {
     /// The final response's `Refresh` header, parsed against the page's URL (B2). The shell queues it
     /// through the meta-refresh route; a generated page has none.
     pub refresh: Option<meow_nav::Refresh>,
+    /// The page whose link led here — the load's initiator — which the document's scripts read as
+    /// `document.referrer`. `None` for a typed address, a bookmark, a history move or a restored tab,
+    /// and for every page this browser generates itself.
+    pub referrer: Option<String>,
 }
 
 impl Page {
@@ -492,6 +496,7 @@ impl Page {
             certificate: None,
             script_policy: None,
             refresh: None,
+            referrer: None,
         }
     }
 
@@ -1088,18 +1093,22 @@ impl Navigator {
     /// reload also arm the offset the new document must scroll to (D143); a fresh page arms none.
     pub fn land(&mut self, done: Completed) -> Page {
         self.reload_initiator.replace(done.initiator.clone());
+        let mut page = done.page;
         match done.step {
             Step::Push => {
-                self.push_loaded(done.requested, &done.page);
+                self.push_loaded(done.requested, &page);
                 self.restore.set(None);
+                page.referrer = done.initiator;
             }
             Step::Post => {
-                self.push_posted(done.requested, &done.page);
+                self.push_posted(done.requested, &page);
                 self.restore.set(None);
+                page.referrer = done.initiator;
             }
             Step::Replace => {
-                self.replace_loaded(done.requested, &done.page);
+                self.replace_loaded(done.requested, &page);
                 self.restore.set(None);
+                page.referrer = done.initiator;
             }
             Step::Move(by) => {
                 self.history.go(by);
@@ -1108,7 +1117,7 @@ impl Navigator {
             Step::None => self.restore.set(Some(self.history.scroll())),
         }
         self.heading.set(0);
-        done.page
+        page
     }
 
     /// The synchronous form of a [`Next`] (the tests, and any caller with no event loop): a request
@@ -1207,6 +1216,7 @@ fn load(
             certificate: None,
             script_policy: None,
             refresh: None,
+            referrer: None,
         };
     }
     if shown.scheme() == "file" {
@@ -1227,6 +1237,7 @@ fn load(
                 certificate: None,
                 script_policy: None,
                 refresh: None,
+                referrer: None,
             },
             Err(e) => error_page(shown.as_str(), &clean_error(e.into())),
         };
@@ -1241,6 +1252,7 @@ fn load(
             certificate: None,
             script_policy: page.script_policy,
             refresh: page.refresh,
+            referrer: None,
         },
         Err(e) => error_page(shown.as_str(), &e),
     }
@@ -1300,6 +1312,7 @@ fn post_http(doc_url: &str, url: &Url, content_type: &str, body: &[u8]) -> Page 
                 certificate: None,
                 script_policy: loaded.script_policy(),
                 refresh,
+                referrer: None,
             }
         }
         Err(e) => error_page(
@@ -1353,6 +1366,7 @@ pub fn error_page(target: &str, error: &LoadError) -> Page {
         certificate,
         script_policy: None,
         refresh: None,
+        referrer: None,
     }
 }
 

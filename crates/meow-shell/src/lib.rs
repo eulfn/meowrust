@@ -389,14 +389,7 @@ pub fn build_page_with_policy(
     shell: Option<Arc<dyn ShellProvider>>,
     policy: Option<&meow_net::ScriptPolicy>,
 ) -> page::PageDoc {
-    build_page_with_policy_and_budget(
-        html,
-        target,
-        shell,
-        policy,
-        depth::MAX_NODES,
-        new_window_name(),
-    )
+    build_page_with_referrer(html, target, shell, policy, None, new_window_name())
 }
 
 /// [`build_page_with_policy`] with the tab's `window.name` cell: the engine reads the cell at load
@@ -409,7 +402,30 @@ pub fn build_page_named(
     policy: Option<&meow_net::ScriptPolicy>,
     window_name: WindowName,
 ) -> page::PageDoc {
-    build_page_with_policy_and_budget(html, target, shell, policy, depth::MAX_NODES, window_name)
+    build_page_with_referrer(html, target, shell, policy, None, window_name)
+}
+
+/// [`build_page_with_policy`], with the URL of the page whose link led here: the document's scripts
+/// read it as `document.referrer`. `None` for a typed address, a bookmark, a history move or a
+/// restored tab, all of which read "". A script never chooses it; the shell passes in the navigation's
+/// initiator. `window_name` is the tab's cell ([`build_page_named`]).
+pub fn build_page_with_referrer(
+    html: &str,
+    target: &str,
+    shell: Option<Arc<dyn ShellProvider>>,
+    policy: Option<&meow_net::ScriptPolicy>,
+    referrer: Option<&str>,
+    window_name: WindowName,
+) -> page::PageDoc {
+    build_page_with_policy_and_budget(
+        html,
+        target,
+        shell,
+        policy,
+        referrer,
+        depth::MAX_NODES,
+        window_name,
+    )
 }
 
 /// Build a document with a small iframe node budget. A test seam, not a browser path: production pages
@@ -421,8 +437,16 @@ pub fn build_document_with_node_budget(
     shell: Option<Arc<dyn ShellProvider>>,
     node_limit: usize,
 ) -> HtmlDocument {
-    build_page_with_policy_and_budget(html, target, shell, None, node_limit, new_window_name())
-        .into_html()
+    build_page_with_policy_and_budget(
+        html,
+        target,
+        shell,
+        None,
+        None,
+        node_limit,
+        new_window_name(),
+    )
+    .into_html()
 }
 
 fn build_page_with_policy_and_budget(
@@ -430,6 +454,7 @@ fn build_page_with_policy_and_budget(
     target: &str,
     shell: Option<Arc<dyn ShellProvider>>,
     policy: Option<&meow_net::ScriptPolicy>,
+    referrer: Option<&str>,
     node_limit: usize,
     window_name: WindowName,
 ) -> page::PageDoc {
@@ -505,6 +530,7 @@ fn build_page_with_policy_and_budget(
         base.as_deref(),
         effective.as_ref(),
         window_name,
+        referrer.unwrap_or(""),
     );
     let queued = queue.take();
     // F1: scripts build DOM through natives that do not check depth, so the tree is measured again now they

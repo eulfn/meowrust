@@ -633,6 +633,9 @@
     get hidden() { return false; },
     get cookie() { return ""; },
     set cookie(_v) {},
+    // The page whose link led here; empty for a typed address, a bookmark, a history move or a
+    // restored tab. The shell hands it in at build time — a script never chooses it.
+    get referrer() { return n.referrer(); },
     get all() { return undefined; },
     get fonts() { return { ready: Promise.resolve() }; },
     getElementsByTagName(t) { return document.querySelectorAll(String(t)); },

@@ -1274,12 +1274,22 @@ impl Js {
     /// prelude's map for as long as the document does and never touches the disk
     /// ([`store_file`]). An opaque origin is refused from the URL itself.
     pub fn new(doc: Doc, persistent: bool) -> Result<Js, String> {
-        Self::named(doc, persistent, Rc::new(RefCell::new(String::new())))
+        Self::named(
+            doc,
+            persistent,
+            Rc::new(RefCell::new(String::new())),
+            Rc::new(String::new()),
+        )
     }
 
     /// [`new`](Self::new) with the browsing context's `window.name` cell (the shell's tab hands the
-    /// same cell to every document built there).
-    fn named(doc: Doc, persistent: bool, window_name: Rc<RefCell<String>>) -> Result<Js, String> {
+    /// same cell to every document built there) and the URL of the page whose link led here.
+    fn named(
+        doc: Doc,
+        persistent: bool,
+        window_name: Rc<RefCell<String>>,
+        referrer: Rc<String>,
+    ) -> Result<Js, String> {
         let rt = Runtime::new().map_err(|e| e.to_string())?;
         rt.set_memory_limit(MEMORY_LIMIT);
         let deadline = Rc::new(Cell::new(Instant::now() + SCRIPT_BUDGET));
@@ -1312,6 +1322,7 @@ impl Js {
                     click_flag.clone(),
                     forms.clone(),
                     window_name.clone(),
+                    referrer,
                 )
             })
             .map_err(|e| e.to_string())?;
@@ -2410,6 +2421,7 @@ fn install<'js>(
     click_flag: Rc<Cell<Option<NodeId>>>,
     forms: Rc<RefCell<Vec<NodeId>>>,
     window_name: Rc<RefCell<String>>,
+    referrer: Rc<String>,
 ) -> rquickjs::Result<Installed> {
     let n = Object::new(ctx.clone())?;
     let budget: Rc<RefCell<DomBudget>> = Rc::default();
@@ -2929,6 +2941,13 @@ fn install<'js>(
     let allowed = inline_handlers.clone();
     native!("inlineHandlersAllowed", |_c, _d| Ok::<_, Error>(
         allowed.get()
+    ));
+    // `document.referrer`: the URL of the page whose link led here, empty for a typed address, a
+    // bookmark, a history move or a restored tab. The shell hands it in when the document is built;
+    // a script never chooses it.
+    let page_referrer = referrer.clone();
+    native!("referrer", |_c, _d| Ok::<_, Error>(
+        (*page_referrer).clone()
     ));
     // F011 failure 5: `document.currentScript` is the `<script>` whose code is running; `start`
     // sets it around each eval, and it is empty for an inline handler or a timer, as a browser reports.
@@ -3822,17 +3841,20 @@ pub fn start_with_policy(
     base: Option<&str>,
     policy: Option<&meow_net::ScriptPolicy>,
 ) -> (Option<Js>, Vec<String>) {
-    start_with_policy_and_name(doc, base, policy, Rc::new(RefCell::new(String::new())))
+    start_with_policy_and_name(doc, base, policy, Rc::new(RefCell::new(String::new())), "")
 }
 
 /// [`start_with_policy`] with the browsing context's `window.name`, in the tab's own cell: the shell
 /// hands the same cell to every document it builds in a tab, so the name survives navigation and
-/// reload. The value is cut to [`MAX_WINDOW_NAME_BYTES`] before any script reads it.
+/// reload. The value is cut to [`MAX_WINDOW_NAME_BYTES`] before any script reads it. `referrer` is
+/// the URL of the page whose link led to this document; a typed address, a bookmark, a history move
+/// and a restored tab pass "".
 pub fn start_with_policy_and_name(
     doc: &mut BaseDocument,
     base: Option<&str>,
     policy: Option<&meow_net::ScriptPolicy>,
     window_name: Rc<RefCell<String>>,
+    referrer: &str,
 ) -> (Option<Js>, Vec<String>) {
     let initial = truncate_window_name(&window_name.borrow()).to_owned();
     *window_name.borrow_mut() = initial;
@@ -3847,7 +3869,12 @@ pub fn start_with_policy_and_name(
     let mut errors = vec![];
     // A page built with no usable address of its own has no store to persist to (01-opaque-document-store).
     let persistent = base.is_some_and(|base| url::Url::parse(base).is_ok());
-    let js = match Js::named(shared, persistent, window_name) {
+    let js = match Js::named(
+        shared,
+        persistent,
+        window_name,
+        Rc::new(referrer.to_owned()),
+    ) {
         Err(e) => {
             errors.push(format!("meow-js: cannot start: {e}"));
             None

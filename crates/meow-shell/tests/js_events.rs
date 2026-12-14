@@ -1066,3 +1066,43 @@ fn a_scripts_scroll_into_view_reaches_the_shell() {
         "a display:none element moved the page"
     );
 }
+
+/// `document.referrer` is the URL of the page whose link led here, and empty when the address was
+/// typed (a bookmark, a history move and a restored tab read empty too).
+#[test]
+fn document_referrer_names_the_page_a_link_came_from() {
+    let (doc, _) = page(
+        "<body><p id=typed></p><script>document.getElementById('typed').textContent = \
+         JSON.stringify(String(document.referrer));</script></body>",
+    );
+    assert_eq!(text(&doc, "typed"), "\"\"");
+    // A typed load through the navigator is the startup path: same answer.
+    let (base, _hits) = serving(
+        "<body><p id=where></p><a id=next href=next.html>next</a>\
+         <script>document.getElementById('where').textContent = \
+         JSON.stringify(String(document.referrer));</script></body>",
+    );
+    let mut nav = meow_shell::nav::Navigator::new(".".into());
+    let first = nav.enter(&base);
+    assert_eq!(first.referrer, None, "a typed load had a referrer");
+    let prev = nav.current().expect("the first page").to_string();
+    let linked = nav.go(
+        url::Url::parse(&format!("{base}/next.html")).unwrap(),
+        meow_shell::nav::Download::Allow,
+    );
+    assert!(!linked.failed, "{}", linked.html);
+    assert_eq!(
+        linked.referrer.as_deref(),
+        Some(prev.as_str()),
+        "a link-reached page did not carry the page it came from"
+    );
+    let reached = meow_shell::build_page_with_referrer(
+        &linked.html,
+        &linked.target,
+        None,
+        linked.script_policy.as_ref(),
+        linked.referrer.as_deref(),
+        meow_shell::new_window_name(),
+    );
+    assert_eq!(text(&reached, "where"), format!("\"{prev}\""));
+}
