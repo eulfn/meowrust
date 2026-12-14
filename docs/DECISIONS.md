@@ -3112,3 +3112,19 @@ event, `scrollBy(0, -100)` at 400, `scrollTo({top: 0, behavior: 'smooth'})` at 0
 document end, and the same huge value again moves nothing and fires nothing (events `1..4`).
 `a_page_cannot_flood_the_scroll_queue` proves a 500-call `scrollBy` loop moves only the bounded batch.
 `scrollIntoView`, the key scrolls and the hash-scroll test stay green. Date: 2026-12-14.
+
+## D255: an event a script builds cannot claim to be trusted
+
+Why: `Event`'s constructor copied every member of the init dictionary onto the object, `isTrusted`
+included, and the field stayed writable afterwards. `isTrusted` is the flag in-page security code uses
+to tell the user's own event from a script's, so a page could hand a dispatched event a trusted-looking
+click — the one check an ad or payment library has against scripted engagement.
+
+How: after the init copy, `Ev` defines `isTrusted` as a non-writable, non-configurable own `false`.
+An init member is overwritten and a later assignment is refused. A native event still reads false,
+as it did before (nothing sets it true), so no page that branched on it changes answer.
+
+Verify: `crates/meow-js/tests/event_constructors.rs::an_event_cannot_claim_to_be_trusted` was RED
+first (`true,true,true`: the field written directly and through `MouseEvent`/`FocusEvent` init) and
+GREEN after (`false,false,false`); `mouse_keyboard_and_focus_events_carry_their_init_fields` stays
+green. Date: 2026-12-14.
