@@ -1927,15 +1927,40 @@ impl Js {
     }
 }
 
+/// Whether every cached layout link Blitz's rect walk follows from `node` (`layout_parent` and
+/// `containing_block()`, transitively) names a live node. A script that moves `node` and then drops
+/// its old ancestors (`innerHTML`, `textContent`) before the next layout leaves a freed key there,
+/// and `get_client_bounding_rect` indexes it and panics. The visited set bounds the walk by the tree
+/// size and survives a link that cycles.
+fn layout_links_live(doc: &BaseDocument, node: NodeId) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut todo = vec![node];
+    while let Some(id) = todo.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(n) = doc.get_node(id) else {
+            return false;
+        };
+        todo.extend(n.layout_parent.get());
+        todo.extend(n.containing_block());
+    }
+    true
+}
+
 /// Scroll the viewport so `node`'s top sits at the viewport top (`block_end` false) or its bottom at
 /// the viewport bottom (`true`); `Element.scrollIntoView` asks for exactly this. The rect is the one
 /// the layout already has, so no style or layout pass runs, and a node with no box (`display:none`, or
-/// not in the document) leaves the scroll where it was.
+/// not in the document) leaves the scroll where it was. A node whose cached layout links a script has
+/// invalidated is refused rather than handed to Blitz's panicking walk.
 pub fn scroll_into_view(doc: &mut BaseDocument, node: NodeId, block_end: bool) {
     let Some(found) = doc.get_node(node) else {
         return;
     };
     if !found.flags.is_in_document() {
+        return;
+    }
+    if !layout_links_live(doc, node) {
         return;
     }
     let scroll = doc.viewport_scroll().y;

@@ -1073,6 +1073,55 @@ fn a_scripts_scroll_into_view_reaches_the_shell() {
     );
 }
 
+/// A page can move a node out and then free the ancestors it was laid out under (`innerHTML`), which
+/// leaves Blitz's cached layout links naming a dead slot until the next layout. `scrollIntoView` on
+/// that node must refuse rather than walk the dead link and panic the whole browser.
+#[test]
+fn scroll_into_view_after_freeing_the_ancestor_of_a_moved_block_does_not_panic() {
+    let (mut doc, _) = page(
+        "<!doctype html><body style=\"margin:0\"><div id=wrap><div id=inner><p id=t>x</p></div></div>\
+         <div style=\"height:2000px\"></div>\
+         <script>setTimeout(function () {\
+           var t = document.getElementById('t');\
+           document.body.appendChild(t);\
+           document.getElementById('wrap').innerHTML = '';\
+           t.scrollIntoView();\
+           document.title = 'ran';\
+         }, 0);</script></body>",
+    );
+    doc.tick(Instant::now());
+    assert!(
+        doc.find_title_node()
+            .is_some_and(|n| n.text_content() == "ran"),
+        "the page did not finish its script"
+    );
+    assert_eq!(doc.viewport_scroll().y, 0.0);
+}
+
+/// The same page with an inline target: Blitz reaches `inline_root_ancestor` before the block walk,
+/// so this proves that path is guarded too.
+#[test]
+fn scroll_into_view_after_freeing_the_ancestor_of_a_moved_inline_does_not_panic() {
+    let (mut doc, _) = page(
+        "<!doctype html><body style=\"margin:0\"><div id=wrap><div id=inner><span id=t>x</span></div></div>\
+         <div style=\"height:2000px\"></div>\
+         <script>setTimeout(function () {\
+           var t = document.getElementById('t');\
+           document.body.appendChild(t);\
+           document.getElementById('wrap').innerHTML = '';\
+           t.scrollIntoView();\
+           document.title = 'ran';\
+         }, 0);</script></body>",
+    );
+    doc.tick(Instant::now());
+    assert!(
+        doc.find_title_node()
+            .is_some_and(|n| n.text_content() == "ran"),
+        "the page did not finish its script"
+    );
+    assert_eq!(doc.viewport_scroll().y, 0.0);
+}
+
 /// `document.referrer` is the URL of the page whose link led here, and empty when the address was
 /// typed (a bookmark, a history move and a restored tab read empty too).
 #[test]
