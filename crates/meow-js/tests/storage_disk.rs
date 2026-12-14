@@ -51,6 +51,15 @@ fn names(dir: &Path) -> Vec<String> {
     names
 }
 
+/// The items JSON `json_object` writes for this file's alphanumeric keys and values.
+fn json(items: &[(String, String)]) -> String {
+    let list: Vec<String> = items
+        .iter()
+        .map(|(k, v)| format!("\"{k}\":\"{v}\""))
+        .collect();
+    format!("{{{}}}", list.join(","))
+}
+
 /// P8: a chain of script navigations across origins cannot fill the disk past the total cap. The
 /// probe's 2 700-document loop takes about 100 s in debug, so this seeds the directory to the cap at
 /// the per-file floor (the same state the loop reaches) and asserts one more origin is refused. A
@@ -289,6 +298,61 @@ fn a_document_with_no_url_still_has_a_store() {
         names.is_empty(),
         "a document with no URL wrote a store: {names:?}"
     );
+}
+
+/// b98910f review: `merge_with_file` scanned the local map and the file once per touched key, so a
+/// tab that touched 20 000 keys over a 20 000-entry file paid about 4 x 10^8 key comparisons on the
+/// window tick. The indexed pass makes two lookups per key and writes the same file.
+#[test]
+fn a_twenty_thousand_key_merge_is_indexed_and_writes_the_old_file() {
+    let dir = storage("merge-index");
+    let origin = "https://a.example";
+    let path = dir.join("https%3A%2F%2Fa.example.json");
+    let file: Vec<(String, String)> = (0..20_000)
+        .map(|i| (format!("k{i}"), format!("v{i}")))
+        .collect();
+    std::fs::write(&path, format!("{origin}\n{}", json(&file))).unwrap();
+
+    // The batch: 19 000 replaced keys, 500 appended keys and 500 removed keys — 20 000 touched
+    // keys over a 20 000-entry file, through all three branches of the merge.
+    let mut entries = Vec::new();
+    let mut touched = Vec::new();
+    for i in 0..19_000 {
+        let key = format!("k{i}");
+        entries.push((key.clone(), format!("new{i}")));
+        touched.push(key);
+    }
+    for i in 0..500 {
+        let key = format!("n{i}");
+        entries.push((key.clone(), format!("n{i}")));
+        touched.push(key);
+    }
+    for i in 19_000..19_500 {
+        touched.push(format!("k{i}"));
+    }
+    for i in 19_500..20_000 {
+        entries.push((format!("k{i}"), format!("v{i}")));
+    }
+
+    let before = meow_js::merge_comparisons();
+    meow_js::flush_store_for_test(origin, &path, entries, touched).expect("flush");
+    let comparisons = meow_js::merge_comparisons() - before;
+
+    let written = std::fs::read_to_string(&path).unwrap();
+    let items = written.split_once('\n').expect("origin line").1;
+
+    let expected: Vec<(String, String)> = (0..19_000)
+        .map(|i| (format!("k{i}"), format!("new{i}")))
+        .chain((19_500..20_000).map(|i| (format!("k{i}"), format!("v{i}"))))
+        .chain((0..500).map(|i| (format!("n{i}"), format!("n{i}"))))
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(
+        comparisons < 100_000,
+        "the merge made {comparisons} key comparisons"
+    );
+    assert_eq!(items, json(&expected), "the indexed merge changed the file");
 }
 
 /// A document with an opaque origin is an origin of its own: `about:` and `blob:` pages, and a page
