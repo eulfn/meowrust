@@ -49,3 +49,28 @@ fn named_lookups_and_link_collections_follow_the_tree() {
          and a removed link gone from the next read"
     );
 }
+
+/// Every element with the `name`, non-form ones included, in document order; the name is compared
+/// as a string, so a quote in it is no selector syntax to escape.
+#[test]
+fn get_elements_by_name_includes_every_named_element_and_copes_with_an_odd_name() {
+    let (doc, errs) = run(r#"<!doctype html><title>names</title><body>
+        <input id=a name=choice><div id=d name=choice></div><input id=b name=choice>
+        <input id=o name=other><input id=q name='a"b'>
+        <p id=out></p>
+        <script>
+          var out = document.getElementById('out');
+          var named = document.getElementsByName('choice');
+          var quoted = document.getElementsByName('a"b');
+          out.textContent = [named.length, named[0].id, named[1].id, named[2].id,
+            document.getElementsByName('other').length,
+            quoted.length, quoted[0].id,
+            document.getElementsByName('missing').length].join(',');
+        </script></body>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "3,a,d,b,1,1,q,0",
+        "both inputs and the div in document order, the odd name matched exactly, a miss empty"
+    );
+}
