@@ -59,6 +59,167 @@ fn inert_text_ua_sheet() -> UserAgentStylesheet {
     SHEET.clone()
 }
 
+/// Blitz parses with scripting off, so a `<noscript>`'s content is built as real elements — hidden by
+/// [`inert_text_ua_sheet`], but there to query and to fetch — where a browser with scripting on keeps it as
+/// raw text. It also starts an `<img src>` fetch while it parses the element, so an after-parse pass can
+/// only drop the nodes, not the request. The content is therefore made text before the parse: the inner
+/// markup of every `<noscript>` is HTML-escaped here, and the parser then builds the one text node a
+/// scripting browser has, with the element and its attributes kept (D218). Comments and the raw-text
+/// elements are skipped, so a `<noscript>` in a script string or a comment is left as it was.
+fn noscript_text_markup(html: &str) -> std::borrow::Cow<'_, str> {
+    let lower = html.to_ascii_lowercase();
+    if !lower.contains("<noscript") {
+        return std::borrow::Cow::Borrowed(html);
+    }
+    let mut out = String::with_capacity(html.len());
+    let mut i = 0;
+    while let Some(at) = lower[i..].find('<').map(|at| at + i) {
+        out.push_str(&html[i..at]);
+        if lower[at..].starts_with("<!--") {
+            let stop = lower[at..]
+                .find("-->")
+                .map_or(html.len(), |end| at + end + 3);
+            out.push_str(&html[at..stop]);
+            i = stop;
+            continue;
+        }
+        let Some(end) = tag_end(&lower, at) else {
+            i = at;
+            break;
+        };
+        let inner = &lower[at + 1..end];
+        let name = inner
+            .trim_end_matches('/')
+            .trim()
+            .split(|c: char| c.is_ascii_whitespace())
+            .next()
+            .unwrap_or_default();
+        if matches!(name, "script" | "style" | "textarea" | "title") {
+            let close = format!("</{name}");
+            let stop = lower[end..]
+                .find(&close)
+                .and_then(|close| tag_end(&lower, end + close))
+                .map_or(html.len(), |at| at + 1);
+            out.push_str(&html[at..stop]);
+            i = stop;
+            continue;
+        }
+        if name == "noscript" {
+            out.push_str(&html[at..=end]);
+            // The content travels as a comment: html5ever's in-head noscript mode drops text but keeps
+            // comments, and `noscript_text` turns the comment's data into the text node on the other side.
+            // The escaping leaves no literal `-->`, so the comment cannot end before its own marker.
+            out.push_str("<!--");
+            let close = lower[end..].find("</noscript").map(|at| at + end);
+            let Some(close) = close else {
+                escape_markup(&html[end + 1..], &mut out);
+                out.push_str("-->");
+                return std::borrow::Cow::Owned(out);
+            };
+            escape_markup(&html[end + 1..close], &mut out);
+            out.push_str("-->");
+            let stop = tag_end(&lower, close).map_or(html.len(), |at| at + 1);
+            out.push_str(&html[close..stop]);
+            i = stop;
+            continue;
+        }
+        out.push_str(&html[at..=end]);
+        i = end + 1;
+    }
+    out.push_str(&html[i..]);
+    std::borrow::Cow::Owned(out)
+}
+
+/// The `>` that ends the tag starting at `at`, skipping one inside a quoted attribute value, or `None` when
+/// the tag never ends (the rest of the markup is then text, as the parser sees it).
+fn tag_end(lower: &str, at: usize) -> Option<usize> {
+    let mut quote = None;
+    for (offset, c) in lower[at..].char_indices() {
+        match (quote, c) {
+            (Some(open), c) if c == open => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '>') => return Some(at + offset),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `markup` as text: escaped, so the parser holds it as one text node and `innerHTML` shows it back as the
+/// markup it came from.
+fn escape_markup(markup: &str, out: &mut String) {
+    for c in markup.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(c),
+        }
+    }
+}
+
+/// [`escape_markup`]'s inverse, one pass so a `&amp;lt;` in the page comes back as `&amp;lt;` and not as
+/// `<` — the comment carrier holds the escaped markup, the text node a scripting browser has holds the
+/// markup itself.
+fn unescape_markup(markup: &str) -> String {
+    let mut out = String::with_capacity(markup.len());
+    let mut rest = markup;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let (text, len) = if rest.starts_with("&lt;") {
+            ("<", 4)
+        } else if rest.starts_with("&gt;") {
+            (">", 4)
+        } else if rest.starts_with("&amp;") {
+            ("&", 5)
+        } else {
+            ("&", 1)
+        };
+        out.push_str(text);
+        rest = &rest[len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The comment carrier [`noscript_text_markup`] left inside each `<noscript>` becomes the one text node a
+/// scripting browser has there: the element keeps its attributes, its first child is text holding the
+/// markup, so `noscript.textContent` reads markup and a query inside one finds no element (D218).
+fn noscript_text(doc: &mut blitz_dom::BaseDocument) {
+    let found: Vec<blitz_dom::NodeId> =
+        blitz_dom::traversal::TreeTraverser::new_with_root(doc, doc.root_element().id)
+            .filter(|&id| {
+                doc.get_node(id)
+                    .and_then(|n| n.element_data())
+                    .is_some_and(|el| &*el.name.local == "noscript")
+            })
+            .collect();
+    for id in found {
+        let markup = {
+            let Some(node) = doc.get_node(id) else {
+                continue;
+            };
+            node.children
+                .iter()
+                .filter_map(|&child| doc.get_node(child))
+                .map(|child| match &child.data {
+                    blitz_dom::NodeData::Text(data) => data.content.clone(),
+                    blitz_dom::NodeData::Comment { contents } => unescape_markup(contents),
+                    _ => child.outer_html(),
+                })
+                .collect::<String>()
+        };
+        if markup.is_empty() {
+            continue;
+        }
+        let text = doc.mutate().create_text_node(&markup);
+        doc.mutate().remove_and_drop_all_children(id);
+        doc.mutate().append_children(id, &[text]);
+    }
+}
+
 /// One iframe budget for the whole page: every sub-document reserves its nodes and adds its rendered
 /// text here, so nested frames cannot each spend the full per-document cap. The main document keeps
 /// its own caps; a frame that would pass the page budget stays empty instead.
@@ -142,6 +303,10 @@ impl blitz_dom::HtmlParserProvider for GuardedHtmlProvider {
         html: &str,
         mut config: DocumentConfig,
     ) -> Box<dyn blitz_dom::Document> {
+        // D218: a frame's `<noscript>` is text before the parse, as the page's is.
+        let prepared = noscript_text_markup(html);
+        let has_noscript = matches!(prepared, std::borrow::Cow::Owned(_));
+        let html = prepared.as_ref();
         config.ua_stylesheets.push(inert_text_ua_sheet());
         let scanned = depth::scan(html);
         if scanned.depth > depth::MAX_DEPTH || scanned.nodes > depth::MAX_NODES {
@@ -154,7 +319,11 @@ impl blitz_dom::HtmlParserProvider for GuardedHtmlProvider {
         if !self.budget.reserve_nodes(reserved) {
             return Box::new(HtmlDocument::from_html("", config));
         }
-        let doc = HtmlDocument::from_html(html, config);
+        let mut doc = HtmlDocument::from_html(html, config);
+        // The comment carrier the pre-pass left becomes the text node a scripting browser has.
+        if has_noscript {
+            noscript_text(&mut doc);
+        }
         let built = depth::measure(&doc);
         if depth::over_limit(&built).is_some() || !self.budget.take_text(built.text) {
             self.budget.release_nodes(reserved);
@@ -232,6 +401,13 @@ fn build_page_with_policy_and_budget(
     policy: Option<&meow_net::ScriptPolicy>,
     node_limit: usize,
 ) -> page::PageDoc {
+    // D218: a scripting browser has a `<noscript>`'s content as text, while blitz parses it as elements
+    // and even fetches an `<img>` in it; the content is made text before the parse, so no element or
+    // request is ever built for it. The borrow is unchanged when the page has no `<noscript>`, and the
+    // tree walk below is skipped then.
+    let prepared = noscript_text_markup(html);
+    let has_noscript = matches!(prepared, std::borrow::Cow::Owned(_));
+    let html = prepared.as_ref();
     let base = base_url(target);
     // One budget for the page: the main tree reserves into it before parsing, and every frame shares the
     // rest through the provider the document config hands to Blitz.
@@ -269,6 +445,11 @@ fn build_page_with_policy_and_budget(
     // touches it — and a page past either limit is replaced by the refusal page.
     if let Some(page) = depth::over_limit(&depth::measure(&doc)) {
         doc = HtmlDocument::from_html(&page, config());
+    }
+    // The comment the pre-pass left in each `<noscript>` becomes the text node a scripting browser has,
+    // before the policy is read, the scripts run and the first layout (D218).
+    if has_noscript {
+        noscript_text(&mut doc);
     }
     // M6/D25: the one place JavaScript runs: after parse, before the first paint, fresh per document
     // (every navigation and tab builds its document here). Errors are logged by meow-js, the page shows.
