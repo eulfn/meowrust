@@ -418,6 +418,14 @@
       return true;
     },
   };
+  // The input types whose value mode is "default": the `value` attribute is the value and the markup
+  // default both, so the `_defaultValue` stash that keeps a text field's authored default aside does
+  // not apply to them.
+  const defaultValueMode = (id) =>
+    n.tag(id) === "input" &&
+    ["hidden", "submit", "image", "reset", "button", "checkbox", "radio", "file"].includes(
+      (n.getAttr(id, "type") || "text").toLowerCase(),
+    );
   class Element extends Node {
     constructor(id) {
       super(id);
@@ -491,11 +499,12 @@
         // value mode is "default" — hidden, submit, image, reset, button, checkbox, radio, file — have
         // no value state of their own: the write sets the attribute itself, so remembering it would
         // make a reset throw the write away.
-        const type = (n.getAttr(this._id, "type") || "text").toLowerCase();
-        const defaultMode =
-          n.tag(this._id) === "input" &&
-          ["hidden", "submit", "image", "reset", "button", "checkbox", "radio", "file"].includes(type);
-        if (!defaultMode && this._defaultValue === undefined) {
+        const defaultMode = defaultValueMode(this._id);
+        if (defaultMode) {
+          // The attribute is the only state of a default-mode input, so a stash saved while it was a
+          // text field (or by `defaultValue`) must not outlive this write.
+          this._defaultValue = undefined;
+        } else if (this._defaultValue === undefined) {
           this._defaultValue = n.getAttr(this._id, "value") ?? "";
         }
         n.setValue(this._id, String(v));
@@ -800,13 +809,19 @@
     get defaultValue() {
       if (n.tag(this._id) === "textarea") return this.textContent;
       if (n.tag(this._id) !== "input") return undefined;
+      // A default-mode input's attribute is both its value and its default, so a stash saved while it
+      // was a text field must not be restored into it.
+      if (defaultValueMode(this._id)) return n.getAttr(this._id, "value") ?? "";
       return this._defaultValue ?? (n.getAttr(this._id, "value") ?? "");
     }
     set defaultValue(v) {
       if (n.tag(this._id) === "textarea") this.textContent = String(v);
       else if (n.tag(this._id) === "input") {
-        this._defaultValue = String(v);
-        n.setAttr(this._id, "value", this._defaultValue);
+        const text = String(v);
+        n.setAttr(this._id, "value", text);
+        // In default mode the attribute is the only state; a `defaultValue` write must not leave a
+        // stash that a later `value` write has to overtake.
+        if (!defaultValueMode(this._id)) this._defaultValue = text;
       }
     }
     get disabled() { return n.getAttr(this._id, "disabled") != null; }

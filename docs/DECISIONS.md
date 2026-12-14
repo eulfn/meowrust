@@ -3409,3 +3409,23 @@ Verify: `crates/meow-js/tests/fetch.rs::a_response_clones_before_its_body_is_use
 equal `text()` results and equal `url`/`redirected`/`status`/`Content-Type`, `bodyUsed` is false and
 false before the read and true and true after, `clone()` on either spent body throws a `TypeError`, and
 the server saw one request. The other fetch, text, JSON and header cases stay green. Date: 2026-12-15.
+
+## D266: a default-mode input's `defaultValue` is its `value` attribute, not a stash
+
+Why: `defaultValue`'s setter stashed `_defaultValue` for every input, including the value-mode-
+"default" types (hidden, submit, image, reset, button, checkbox, radio, file) where the `value`
+attribute is the only state. `h.defaultValue = 'x'; h.value = 'y'` then left the stash at `x`, so
+`defaultValue` read `x` and `form.reset()` wrote `x` back — the token the page had just written was
+lost. A stash saved while an input was `type=text` also survived a switch to `type=hidden`, and the
+next reset restored the old text default into the hidden field.
+
+How: one prelude helper names the default-mode input types. In default mode `set defaultValue` writes
+only the attribute and leaves the stash untouched; `set value` clears any stash, while the non-default
+path keeps today's save; and `defaultValue`'s getter reads the attribute directly in default mode, so a
+stash saved before the switch to `type=hidden` is unreachable. A text field's behavior is unchanged:
+the first `value` write saves the authored attribute and `reset()` restores it.
+
+Verify: `crates/meow-shell/tests/form_controls.rs::default_mode_inputs_reset_to_the_last_written_value`
+was RED first (`x,x|alice,alice|zed,zed`) and GREEN after (`y,y|alice,alice|written,written`), with
+`a_form_reset_restores_every_control_from_its_markup_default`, the prevented reset and the other reset
+cases (26 tests in the file) staying green. Date: 2026-12-15.
