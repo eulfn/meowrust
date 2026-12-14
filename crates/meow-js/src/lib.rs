@@ -70,6 +70,11 @@ const MAX_NAME_BYTES: usize = 1 << 10;
 /// than refused (`setWindowName` below).
 pub const MAX_WINDOW_NAME_BYTES: usize = 2 << 10;
 
+/// The largest viewport offset a script's scroll request may name, and the bound a coalesced sum is
+/// held to: the same `1e9` the shell clamps a scroll offset to. Nothing past it can be a real offset,
+/// and it is what keeps two finite requests from summing to an infinity before the shell sees them.
+pub const MAX_SCROLL_OFFSET: f64 = 1e9;
+
 /// `name` cut to [`MAX_WINDOW_NAME_BYTES`] on a character boundary, the value `window.name` stores.
 fn truncate_window_name(name: &str) -> &str {
     &name[..name.floor_char_boundary(MAX_WINDOW_NAME_BYTES)]
@@ -3195,11 +3200,26 @@ fn install<'js>(
     // it and a `By` adds to it, so a loop of scrolls costs one move and one `scroll` event per tick,
     // and the last request is never dropped.
     let queued_scrolls = scrolls.clone();
+    // A page can name a coordinate the shell's clamp cannot undo: `scrollBy(0, Infinity)` followed by
+    // `scrollBy(0, -Infinity)` sums to NaN in this one slot, and a NaN offset survives `clamp` for the
+    // life of the document — every later key, Home and `scrollTo` then computes from it, and the
+    // shell's "the offset moved" compare sees a change on every tick, so a scroll listener runs
+    // forever. A non-finite request is dropped before it reaches the slot, and every coalesced sum is
+    // held to the same ±1e9 the shell clamps to, so two finite requests cannot reach an infinity
+    // either.
     native!("scroll", |_c, _d, absolute: bool, y: f64| {
+        if !y.is_finite() {
+            return Ok::<_, Error>(());
+        }
+        let y = y.clamp(-MAX_SCROLL_OFFSET, MAX_SCROLL_OFFSET);
         let mut slot = queued_scrolls.borrow_mut();
         *slot = Some(match (*slot, absolute) {
-            (Some(ScrollRequest::To(y0)), false) => ScrollRequest::To(y0 + y),
-            (Some(ScrollRequest::By(d0)), false) => ScrollRequest::By(d0 + y),
+            (Some(ScrollRequest::To(y0)), false) => {
+                ScrollRequest::To((y0 + y).clamp(-MAX_SCROLL_OFFSET, MAX_SCROLL_OFFSET))
+            }
+            (Some(ScrollRequest::By(d0)), false) => {
+                ScrollRequest::By((d0 + y).clamp(-MAX_SCROLL_OFFSET, MAX_SCROLL_OFFSET))
+            }
             (_, true) => ScrollRequest::To(y),
             (None, false) => ScrollRequest::By(y),
         });

@@ -3524,3 +3524,23 @@ was RED first (`connectedCallback: TypeError: not a function`) and GREEN after (
 and `crates/meow-js/tests/compat_globals.rs::window_focus_and_blur_exist_and_do_nothing` was RED first
 (`load handler: TypeError: not a function`) and GREEN after (`focused,function,undefined`). The
 `document_fragment`, `dom` and `custom_elements` suites stay green. Date: 2026-12-15.
+## D271: a non-finite scroll request cannot poison the viewport
+
+Why: `scrollBy(0, Infinity); scrollBy(0, -Infinity)` in one tick summed to `By(NaN)` in the single
+coalescing slot, and `NaN.clamp(0, 1e9)` is NaN, which blitz kept: every later key, Home and
+`scrollTo` then computed from NaN, and the shell's "the offset moved" compare read a change on every
+tick, so the page's own `scroll` listener ran forever — a page could keep its tab busy for good.
+
+How: `window.scrollTo`/`scrollBy` pass a number through as it is (a missing or unparsable coordinate
+is still 0), so `scrollTo(0, NaN)` reaches the native instead of a `|| 0` quietly making it a scroll
+to the top; the native drops a non-finite request before it can touch the slot. Every coalesced sum is
+held to `MAX_SCROLL_OFFSET` (±1e9, the range the shell clamps to), so two finite requests cannot reach
+an infinity either. The single slot and the one-move-per-tick behaviour are unchanged, and
+`interact::scroll_to` clamps to the same constant rather than its own literal.
+
+Verify: `crates/meow-shell/tests/js_events.rs::a_non_finite_scroll_request_cannot_poison_the_viewport`
+was RED first (the viewport read NaN) and GREEN after: the Infinity pair leaves `y` at 0.0 and fires
+no event, a later `scrollTo(0, 200)` lands exactly on 200, ten further ticks fire none,
+`scrollTo({top: Infinity})` and `scrollTo(0, NaN)` move nothing, two `scrollBy(0, 1e308)` leave a
+finite offset, and `scrollTo(0, 400)` still gives 400. The other scroll tests stay green.
+Date: 2026-12-15.

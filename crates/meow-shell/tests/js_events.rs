@@ -1529,3 +1529,77 @@ fn document_referrer_is_cut_like_the_referer_header() {
     );
     assert!(!referrer.contains('#'), "{referrer}");
 }
+
+/// A page can name a coordinate the clamp cannot undo: `Infinity` passes `Number(...) || 0`, two
+/// coalescing calls sum to NaN inside the slot, and a NaN offset is one `clamp` keeps alive — every
+/// later key, Home and `scrollTo` computes from it, and the shell's `y == before` compare then sees a
+/// change on every tick, so a scroll listener runs forever. A non-finite request must move nothing.
+#[test]
+fn a_non_finite_scroll_request_cannot_poison_the_viewport() {
+    let (mut doc, _) = page(
+        "<!doctype html><title>scroll</title><body style=\"height:20000px\">\
+         <p id=count></p><script>\
+           var seen = 0;\
+           var shot = function () { document.getElementById('count').textContent = String(seen); };\
+           shot();\
+           window.addEventListener('scroll', function () { seen += 1; shot(); });\
+           setTimeout(function () { scrollBy(0, Infinity); scrollBy(0, -Infinity); }, 0);\
+           setTimeout(function () { scrollTo(0, 200); }, 1000);\
+           setTimeout(function () { scrollTo({ top: Infinity }); scrollTo(0, NaN); }, 13000);\
+           setTimeout(function () { scrollBy(0, 1e308); scrollBy(0, 1e308); }, 14000);\
+           setTimeout(function () { scrollTo(0, 400); }, 15000);\
+         </script></body>",
+    );
+    let at = |ms: u64| Instant::now() + Duration::from_millis(ms);
+
+    assert!(doc.tick(at(1)), "the first timer ran");
+    assert_eq!(
+        doc.viewport_scroll().y,
+        0.0,
+        "the Infinity pair poisoned the viewport"
+    );
+    assert_eq!(text(&doc, "count"), "0", "the Infinity pair fired an event");
+
+    doc.tick(at(1001));
+    assert_eq!(
+        doc.viewport_scroll().y,
+        200.0,
+        "a later scrollTo(0, 200) did not land exactly"
+    );
+
+    for ms in (2000..=11000).step_by(1000) {
+        doc.tick(at(ms));
+    }
+    assert_eq!(doc.viewport_scroll().y, 200.0);
+    assert_eq!(
+        text(&doc, "count"),
+        "1",
+        "a still viewport fired scroll events on its own"
+    );
+
+    doc.tick(at(13001));
+    assert_eq!(
+        doc.viewport_scroll().y,
+        200.0,
+        "a hostile non-finite scrollTo moved the page"
+    );
+    assert_eq!(
+        text(&doc, "count"),
+        "1",
+        "a hostile scrollTo fired an event"
+    );
+
+    doc.tick(at(14001));
+    assert!(
+        doc.viewport_scroll().y.is_finite(),
+        "two finite requests summed to an infinity: {}",
+        doc.viewport_scroll().y
+    );
+
+    doc.tick(at(15001));
+    assert_eq!(
+        doc.viewport_scroll().y,
+        400.0,
+        "the viewport is not usable after the poison attempts"
+    );
+}
