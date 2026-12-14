@@ -854,6 +854,10 @@
   };
   const document = watch({
     nodeType: 9,
+    // The document is not a document node here, so there is no parent document to point at; the
+    // spec answers null all the same, and code that spots a Document by `ownerDocument === null`
+    // needs that. A node's `ownerDocument` is the document (see `Node`).
+    ownerDocument: null,
     _l: {},
     getElementById: (id) => wrap(n.byId(String(id))),
     querySelector: (s) => wrap(n.query(String(s))),
@@ -900,7 +904,11 @@
     // a node the page removes leaves the next answer.
     getElementsByName(name) {
       const key = String(name);
-      return document.querySelectorAll("[name]").filter((el) => n.getAttr(el._id, "name") === key);
+      // A node list like the query collections: `filter` builds a fresh array, so the list's
+      // `item(i)` is put back on it.
+      return nodeList(
+        document.querySelectorAll("[name]").filter((el) => n.getAttr(el._id, "name") === key),
+      );
     },
     // The document's link collections in tree order, rebuilt on every read as `scripts` is: a link or
     // area with an `href`, an `a` with a `name` (the pre-HTML5 anchor), and every `img`.

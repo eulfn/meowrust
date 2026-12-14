@@ -39,3 +39,16 @@ fn document_and_node_point_at_each_other() {
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(text(&doc, "out"), "true,true,true,true,true");
 }
+
+/// The document itself is not a document node here, but the spec still answers `null` for its
+/// `ownerDocument`, and code that checks `x.ownerDocument === null` to spot a Document relies on it.
+#[test]
+fn the_document_has_no_owner_document() {
+    let (doc, errs) = run(r#"<!doctype html><body><p id=out></p>
+        <script>
+          document.getElementById('out').textContent =
+            String(document.ownerDocument === null) + ',' + String(document.ownerDocument);
+        </script></body>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "out"), "true,null");
+}

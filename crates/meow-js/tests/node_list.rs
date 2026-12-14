@@ -44,3 +44,17 @@ fn item_answers_a_query_child_list_and_a_document_collection() {
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(text(&doc, "out"), "b,null,null,true,first,a,s1,a,null");
 }
+
+/// `getElementsByName` is one of the document's node lists too, so it answers `item(i)` like the
+/// query, child, class and tag lists: a page that walks named controls with `item(0)` must not throw.
+#[test]
+fn a_named_collection_answers_item() {
+    let (doc, errs) = run(r#"<input name=n id=one><input name=n id=two><p id=out></p>
+        <script>
+          var named = document.getElementsByName('n');
+          document.getElementById('out').textContent =
+            named.item(0).id + ',' + named.item(1).id + ',' + String(named.item(5));
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "out"), "one,two,null");
+}
