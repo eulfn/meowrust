@@ -21,7 +21,7 @@ use meow_shell::exit::{EXIT_WAIT, quiet_before_exit};
 use meow_shell::find::find_step;
 use meow_shell::interact::{
     Activation, LinkNav, activate, focus_step, hovered_link, hovered_new_tab_link, page_wants_keys,
-    scroll_for_key, select_all_text,
+    scroll_for_key, scroll_to_fragment, select_all_text,
 };
 use meow_shell::loading::{self, Loading};
 use meow_shell::nav::{
@@ -765,6 +765,23 @@ impl Shell {
         doc.set_certificate_page(page.certificate.clone());
         early.bind(doc.id());
         doc
+    }
+
+    /// A same-document fragment navigation: `url` is the page on screen with another fragment, so the
+    /// page is scrolled to it — or to the top for an empty one — and keeps its document. This is the
+    /// move a clicked `#link` makes (Blitz scrolls it itself) and what `location.hash = …` asks for;
+    /// `false` for any other URL, which then loads as usual.
+    fn fragment_navigation(&mut self, window_id: WindowId, url: &meow_nav::Url) -> bool {
+        let Some(view) = self.inner.windows.get_mut(&window_id) else {
+            return false;
+        };
+        let mut doc = view.doc.inner_mut();
+        let done = scroll_to_fragment(&mut doc, url);
+        drop(doc);
+        if done {
+            view.request_redraw();
+        }
+        done
     }
 
     /// The certificate page the window is showing, when the document on screen is one (D81). It is
@@ -1682,6 +1699,12 @@ impl ApplicationHandler for Shell {
                         .tab()
                         .nav
                         .submit_next(&doc_url, request.url, &content_type, &body)
+                }
+                // A same-document fragment navigation — `location.hash = …`, or a fragment link that
+                // reached the queue — moves the page on screen instead of loading it: no fetch, same
+                // document.
+                None if self.fragment_navigation(window_id, &request.url) => {
+                    return self.inner.proxy_wake_up(event_loop);
                 }
                 // `location.replace` loads in the current entry's place; every other GET pushes.
                 None if replace => self

@@ -801,6 +801,26 @@ pub fn scroll_to(doc: &mut BaseDocument, offset: f64) {
     doc.scroll_viewport_by(0.0, -(wanted - y).clamp(-1e9, 1e9));
 }
 
+/// Whether `url` is the document on screen with a different fragment, and if so scrolls it to that
+/// fragment — or to the top for an empty one — and returns `true`. This is the move a clicked `#link`
+/// makes (Blitz scrolls it itself) and what `location.hash = …` asks for: the page keeps its document
+/// and nothing is fetched. `false` for any other URL, the same address with the same fragment
+/// included — that one is a reload — and the caller loads it.
+pub fn scroll_to_fragment(doc: &mut BaseDocument, url: &Url) -> bool {
+    let mut wanted = url.clone();
+    let mut current = doc.url().clone();
+    if wanted.fragment() == current.fragment() {
+        return false;
+    }
+    wanted.set_fragment(None);
+    current.set_fragment(None);
+    if wanted != current {
+        return false;
+    }
+    doc.scroll_to_fragment(url.fragment().unwrap_or_default());
+    true
+}
+
 /// The `<a href>` that is `node` or its nearest such ancestor.
 fn anchor_at(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
     let mut id = Some(node);
