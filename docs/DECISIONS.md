@@ -3544,3 +3544,38 @@ no event, a later `scrollTo(0, 200)` lands exactly on 200, ten further ticks fir
 `scrollTo({top: Infinity})` and `scrollTo(0, NaN)` move nothing, two `scrollBy(0, 1e308)` leave a
 finite offset, and `scrollTo(0, 400)` still gives 400. The other scroll tests stay green.
 Date: 2026-12-15.
+## D272: a `view-source:` failure names the cleaned inner URL
+
+Why: `view_source_page` passed the requested `view-source:` URL to `error_page`. `without_userinfo`
+only strips the authority userinfo of a URL with a host, and a `view-source:` URL keeps its inner
+address in an opaque path, so a typed `view-source:http://user:secret@host/` that failed reached the
+page's URL, its base and the shell's tab state with the password in it.
+
+How: the failure name is built once as `view-source:` plus `without_userinfo(inner)`, and both the
+request failure and the read failure use it, so the error page, its retry link, the page URL and its
+base name no credentials — the request itself still carries them, as a normal navigation's does.
+
+Verify: `crates/meow-shell/tests/view_source.rs::
+credentials_in_a_view_source_address_stay_off_the_error_page` was RED first (the page URL held
+`secret`) and GREEN after (a closed-port address fails with neither the body nor the URL containing
+it). The refusal test now also binds a non-blocking listener and asserts the refused `view-source:`,
+`file:` and `ftp:` entries made no connection at all. Date: 2026-12-15.
+
+## D273: `new Response(body, init)` takes the spec shape
+
+Why: the global exposed the internal five-argument constructor `(status, headers, body, url,
+redirected)`, so a page's spec call `new Response("x", {status: 201})` built a Response whose status
+was `"x"`, whose headers were a plain object and whose body was dropped (`text()` resolved
+`undefined`) — page data lost, and page code touching `headers.get` threw.
+
+How: the class takes `(body, init)` and fills status 200, an empty `Headers`, `body` as a string
+(`""` when null) and empty `url`/`redirected` by default; `clone()` goes through the same shape, so
+each copy gets its own `Headers`. The fetch thread builds its answer with a private
+`responseFromNetwork` factory, which fills the network fields after a normal construction.
+
+Verify: `crates/meow-js/tests/fetch.rs::
+a_response_built_by_script_has_the_spec_shape_and_keeps_its_body` was RED first (the title stayed
+`waiting`: the plain headers object had no `get`) and GREEN after: `201|true|true|1|201|2|x|200|true|
+true`, i.e. status/ok, real `Headers`, the body read, the clone's headers independent, and
+`new Response()` at 200 with an empty body; the existing fetch/clone tests stay green. Date:
+2026-12-15.
