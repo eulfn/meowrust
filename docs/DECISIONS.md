@@ -2708,3 +2708,21 @@ Verify: `crates/meow-js/tests/node_order.rs::node_order_equality_and_normalizati
 document read false, and three adjacent text nodes normalize to one with the same text (`3` children,
 `onetwothreefour`, element child in place). The `dom`, `dom_members` and `events` suites stay green.
 Date: 2026-12-14.
+## D237: `navigator.sendBeacon` is a same-origin POST the document going away cannot abort
+
+Why: a page's unload hook (`beforeunload`/`unload`, D220) has no other way to send its analytics or
+logout ping, and `navigator.sendBeacon` did not exist: the one call the handler makes threw as the
+document went away, so the ping was lost exactly when it was needed.
+
+What: `sendBeacon(url, data)` sends a POST with a `text/plain;charset=UTF-8` body through the existing
+`fetchStart`, on the fetch thread, and answers true; the page keeps no id in `FETCHES` and never sees a
+response — the native's own in-flight entry is what bounds the request, so the document being replaced
+does not abort it. It answers false, and sends nothing, for a body over 64 KiB of UTF-8 bytes, for a
+target refused by `fetchStart`, and for a cross-origin URL: this build's fetch is same-origin only, so
+a cross-origin beacon is not sent at all rather than half-sent.
+
+Test first: `crates/meow-js/tests/beacon.rs::a_beacon_posts_its_body_and_the_page_never_sees_a_response`
+was RED first (`not a function`) and GREEN after: the loopback server reads `POST /beacon` carrying
+`x=1` under the beacon content type, and the page read true. `a_beacon_over_the_cap_or_off_origin_sends_nothing`
+pins 64 KiB + 1 and the cross-origin false with nothing reaching the wire. The fetch, XHR and abort
+suites stay green. Date: 2026-12-14.
