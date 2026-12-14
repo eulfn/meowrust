@@ -1943,9 +1943,13 @@
   // A back-to-top button or a scroll-restoration script calls these; the shell applies the y offset
   // on the next tick and clamps it to the document there. `left` is ignored (one vertical viewport)
   // and `behavior` is accepted but scrolls at once.
-  const wantedY = (arg, y) => typeof arg === "object" && arg !== null
-    ? Number(arg.top) || 0
-    : Number(y) || 0;
+  // A coordinate the page named: a missing or unparsable one is 0 (a browser's "normalize none"), but a
+  // number is passed as it is — NaN and ±Infinity included, so the native refuses them rather than a
+  // `|| 0` quietly turning `scrollTo(0, NaN)` into a scroll to the top.
+  const wantedY = (arg, y) => {
+    const raw = typeof arg === "object" && arg !== null ? arg.top : y;
+    return typeof raw === "number" ? raw : Number(raw) || 0;
+  };
   g.scrollTo = (x, y) => n.scroll(true, wantedY(x, y));
   g.scrollBy = (x, y) => n.scroll(false, wantedY(x, y));
   // `window.scroll` is the same function, as in a browser.

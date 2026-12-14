@@ -869,8 +869,9 @@ pub fn apply_scroll(doc: &mut BaseDocument, scroll: Scroll, viewport_h: f64) {
 /// history restore larger than the page now is stops at the page's end (D143).
 pub fn scroll_to(doc: &mut BaseDocument, offset: f64) {
     let y = doc.viewport_scroll().y;
-    let wanted = offset.clamp(0.0, 1e9);
-    doc.scroll_viewport_by(0.0, -(wanted - y).clamp(-1e9, 1e9));
+    let bound = meow_js::MAX_SCROLL_OFFSET;
+    let wanted = offset.clamp(0.0, bound);
+    doc.scroll_viewport_by(0.0, -(wanted - y).clamp(-bound, bound));
 }
 
 /// Whether `url` is a same-document fragment navigation, and if so scrolls the document on screen to
