@@ -2726,3 +2726,23 @@ was RED first (`not a function`) and GREEN after: the loopback server reads `POS
 `x=1` under the beacon content type, and the page read true. `a_beacon_over_the_cap_or_off_origin_sends_nothing`
 pins 64 KiB + 1 and the cross-origin false with nothing reaching the wire. The fetch, XHR and abort
 suites stay green. Date: 2026-12-14.
+
+## D238: a damaged bookmarks file is copied aside before the rewrite that drops its lines
+
+Why: `Store::bookmark` rewrites `bookmarks.tsv` whole, and the reader skips a line whose cells are
+missing, so one Ctrl+D deleted that line for good — the rewrite's own comment said a malformed line is
+not copied. A byte that is not UTF-8 fared no better: the lossy read kept the readable records but the
+rewrite then wrote the replacement character in its place.
+
+What: before the rewrite, `bookmark` reads the file once and, when a line would be skipped or the bytes
+do not decode, copies the original bytes to `bookmarks.tsv.bak` through the same atomic, 0600
+`rewrite_bytes` the file itself uses. An existing `.bak` is kept rather than replaced: after the first
+damaged write it is the only copy of what that write lost. A clean file writes no backup; a file that
+cannot be read still refuses the write, and so does a backup that cannot be written — the rewrite now
+waits for it rather than dropping the lines it holds.
+
+Test first: `crates/meow-shell/tests/bookmarks.rs::a_damaged_line_is_backed_up_before_the_rewrite`
+was RED first (`the backup: NotFound`) and GREEN after; `a_second_damaged_write_keeps_the_first_backup`
+and `a_byte_that_does_not_decode_is_backed_up_verbatim` pin the keep-first and verbatim-bytes rules,
+and `a_clean_bookmarks_file_writes_no_backup` the negative half. The duplicate, ceiling, trim and
+`one_unreadable_byte_does_not_cost_every_saved_bookmark` tests stay green. Date: 2026-12-14.

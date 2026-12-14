@@ -25,6 +25,8 @@ pub const HISTORY_LIMIT: usize = 500;
 pub const START_BOOKMARKS: usize = 8;
 
 const BOOKMARKS_FILE: &str = "bookmarks.tsv";
+/// The bookmarks file as it was before the first rewrite that would lose a line of it.
+const BACKUP_FILE: &str = "bookmarks.tsv.bak";
 const HISTORY_FILE: &str = "history.tsv";
 /// The history file's ceiling (T7, batch 6): the address bar reads and parses it on every keystroke, and
 /// a page can add a record per navigation (script and refresh chains), so past this the oldest records
@@ -304,6 +306,19 @@ pub struct Suggestion {
     pub known: Known,
 }
 
+/// True when a rewrite of `bytes` would lose something the file holds: a byte that is not UTF-8 (the
+/// read is lossy, so a replacement character would take its place) or a line the reader skips for
+/// having fewer cells than a record. It splits exactly as [`Store::read_flagged`] does, so a line it
+/// calls damaged is a line the rewrite would not copy.
+fn damaged(bytes: &[u8]) -> bool {
+    if std::str::from_utf8(bytes).is_err() {
+        return true;
+    }
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .any(|line| line.splitn(4, '\t').count() < 3)
+}
+
 /// Files under one data home. `new` uses the process environment; tests pass a temp data home. A
 /// store with no data home is inert: nothing is written and every read is empty (S1).
 pub struct Store {
@@ -348,27 +363,37 @@ impl Store {
 
     /// Bookmark `url`: a record for the same URL is replaced (one line, the newest title and time, moved to
     /// the end), and past [`BOOKMARKS_MAX`] records or 1 MiB the oldest are dropped. The
-    /// whole file is rewritten through [`Store::rewrite`]; a malformed line is not copied.
+    /// whole file is rewritten through [`Store::rewrite`]; a malformed line is not copied, so a file
+    /// holding one is kept beside the new one first ([`damaged`]).
     pub fn bookmark(&self, url: &str, title: &str) {
         if url.len() > RECORD_URL_MAX {
             return;
         }
-        if self.dir.is_none() {
+        let Some(dir) = &self.dir else {
             return;
-        }
+        };
         // A bookmarks file that exists but cannot be read at all — a directory in its place, a permission
         // or disk error — is not an empty one, and the rewrite below would replace it with the one new
-        // record. Say so and keep what is there. (A byte that is not UTF-8 no longer reaches this: the
-        // read decodes lossily.)
-        if let Some(dir) = &self.dir {
-            match fs::read(dir.join(BOOKMARKS_FILE)) {
-                Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    eprintln!("meow-shell: cannot read {BOOKMARKS_FILE}: {e}");
-                    return;
-                }
+        // record. Say so and keep what is there. (A byte that is not UTF-8 no longer stops this: the
+        // read decodes lossily, and such a file is copied aside below.)
+        let bytes = match fs::read(dir.join(BOOKMARKS_FILE)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => {
+                eprintln!("meow-shell: cannot read {BOOKMARKS_FILE}: {e}");
+                return;
             }
+        };
+        // What the rewrite cannot copy is kept first, once: the first damaged write writes the backup,
+        // and a later one leaves it alone, because by then that backup is the only copy of what the
+        // first write lost. A backup that cannot be written stops the rewrite rather than dropping the
+        // lines it holds.
+        if damaged(&bytes)
+            && !dir.join(BACKUP_FILE).exists()
+            && let Err(e) = self.rewrite_bytes(BACKUP_FILE, &bytes)
+        {
+            eprintln!("meow-shell: cannot write {BACKUP_FILE}: {e}");
+            return;
         }
         let url = cell(url);
         let mut records: Vec<Entry> = self
@@ -403,12 +428,18 @@ impl Store {
     /// mode, and the rename keeps it — so a replace gives the new mode even to a file an older build left
     /// 0644 (nothing migrates existing files on its own).
     fn rewrite(&self, file: &str, body: &str) -> std::io::Result<()> {
+        self.rewrite_bytes(file, body.as_bytes())
+    }
+
+    /// [`Store::rewrite`] with the body as bytes, for what cannot go through a `&str`: the backup of a
+    /// bookmarks file that is not UTF-8 must keep the bytes it has.
+    fn rewrite_bytes(&self, file: &str, body: &[u8]) -> std::io::Result<()> {
         let Some(dir) = &self.dir else {
             return Ok(());
         };
         ensure_dir(dir)?;
         let tmp = dir.join(format!("{file}.tmp"));
-        write_private(&tmp, body.as_bytes())?;
+        write_private(&tmp, body)?;
         // A temp file left behind by an older build was created under the process umask: force ours.
         #[cfg(unix)]
         set_mode_best_effort(&tmp, FILE_MODE);
