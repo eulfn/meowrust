@@ -256,6 +256,19 @@
       const p = this.parentElement;
       if (p) p.removeChild(this);
     }
+    // `contains` (alpha item 8): true for the node itself and every ancestor's match; a detached
+    // subtree only contains itself.
+    contains(node) {
+      for (let e = node; e; e = e.parentNode) if (e === this) return true;
+      return false;
+    }
+    hasChildNodes() { return this.childNodes.length > 0; }
+    getRootNode() {
+      let root = this;
+      for (let p = root.parentNode; p; p = p.parentNode) root = p;
+      return root;
+    }
+    get isConnected() { return this.getRootNode() === document; }
     // `cloneNode` (KNOWN_ISSUES): a shallow clone is the element's tag and every attribute — class,
     // style and data-* live there — or a text node's data; a deep one adds the children in document
     // order, so its `innerHTML` reads the same. The clone has no parent, and a script made this way
@@ -408,6 +421,15 @@
     get children() { return this.childNodes.filter((k) => k.nodeType === 1); }
     getAttribute(name) { return n.getAttr(this._id, String(name)) ?? null; }
     setAttribute(name, v) { n.setAttr(this._id, String(name), String(v)); }
+    // `toggleAttribute` (alpha item 8): a boolean attribute as a switch; `force` pins the presence,
+    // and a present attribute keeps its value under force=true rather than being rewritten.
+    toggleAttribute(name, force) {
+      const key = String(name), has = n.getAttr(this._id, key) != null;
+      const on = force === undefined ? !has : !!force;
+      if (on && !has) n.setAttr(this._id, key, "");
+      else if (!on && has) n.delAttr(this._id, key);
+      return on;
+    }
     appendChild(c) { n.append(this._id, idOf(c)); return c; }
     insertBefore(c, ref) {
       if (ref == null) { n.append(this._id, idOf(c)); return c; }
@@ -423,6 +445,12 @@
       for (const k of this._nodes(items)) this.insertBefore(k, ref);
     }
     append(...items) { for (const k of this._nodes(items)) this.appendChild(k); }
+    // `replaceChildren` (alpha item 8): a re-render empties the parent, then appends the arguments in
+    // order. A DocumentFragment is not implemented here, so fragments wait for the fragment task.
+    replaceChildren(...items) {
+      for (const k of this.childNodes) this.removeChild(k);
+      for (const k of this._nodes(items)) this.appendChild(k);
+    }
     // shortcut: runs the document-wide query (so an ancestor in the selector is matched, which a query scoped
     // to the parent might not) and looks for this node: O(page) per call, and false for an element that is not
     // in the document. A native selector match would fix both.
@@ -473,6 +501,26 @@
       else if (p === "beforebegin" && this.parentNode) kids.forEach((k) => this.parentNode.insertBefore(k, this));
       else if (p === "afterend" && this.parentNode) { const ref = this.nextSibling; kids.forEach((k) => this.parentNode.insertBefore(k, ref)); }
       else throw new Error("insertAdjacentHTML: bad position " + pos);
+    }
+    insertAdjacentElement(pos, el) {
+      const p = String(pos).toLowerCase();
+      if (p === "beforeend") this.appendChild(el);
+      else if (p === "afterbegin") this.insertBefore(el, this.firstChild);
+      else if (p === "beforebegin" && this.parentNode) this.parentNode.insertBefore(el, this);
+      else if (p === "afterend" && this.parentNode) this.parentNode.insertBefore(el, this.nextSibling);
+      else if (p === "beforebegin" || p === "afterend") return null;
+      else throw new Error("insertAdjacentElement: bad position " + pos);
+      return el;
+    }
+    insertAdjacentText(pos, text) {
+      const t = document.createTextNode(String(text));
+      const p = String(pos).toLowerCase();
+      if (p === "beforeend") this.appendChild(t);
+      else if (p === "afterbegin") this.insertBefore(t, this.firstChild);
+      else if (p === "beforebegin" && this.parentNode) this.parentNode.insertBefore(t, this);
+      else if (p === "afterend" && this.parentNode) this.parentNode.insertBefore(t, this.nextSibling);
+      else if (p === "beforebegin" || p === "afterend") return;
+      else throw new Error("insertAdjacentText: bad position " + pos);
     }
   }
   // F011 failure 5 (D80): the DOM interface objects a bundle feature-detects (`x instanceof
