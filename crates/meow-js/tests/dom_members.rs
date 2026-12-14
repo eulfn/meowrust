@@ -57,3 +57,57 @@ fn matches_and_closest() {
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(text(&doc, "out"), "true,true,false,p,o,true");
 }
+
+/// `Node.cloneNode`: a shallow element clone is the tag and every attribute on a detached node, a deep
+/// one adds the children in document order and reads back the same `innerHTML`, a text clone copies
+/// its data, and appending the clone moves only the clone.
+#[test]
+fn clone_node_copies_markup_attributes_and_stays_detached() {
+    let (doc, errs) = run(
+        r#"<div id=row class="k" data-n="1" style="color:red"><b id=one>one</b><i>two</i></div>
+        <p id=t>hello</p><p id=out></p>
+        <script>
+          var row = document.getElementById('row');
+          var deep = row.cloneNode(true);
+          var shallow = row.cloneNode(false);
+          var textNode = document.getElementById('t').firstChild;
+          var text = textNode.cloneNode(true);
+          var r = [
+            deep !== row, deep.parentNode === null, deep.innerHTML === row.innerHTML,
+            deep.className, deep.dataset.n, deep.style.color,
+            shallow.childNodes.length, text.data,
+            text !== textNode,
+            document.cloneNode(true) === null,
+          ];
+          var host = document.createElement('section');
+          host.appendChild(deep);
+          deep.firstChild.textContent = 'changed';
+          r.push(row.children.length, row.textContent, host.childNodes.length);
+          document.getElementById('out').textContent = r.join(',');
+        </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "true,true,true,k,1,red,0,hello,true,true,2,onetwo,1"
+    );
+    assert_eq!(text(&doc, "row"), "onetwo");
+}
+
+/// A `<script>` a page makes by cloning never runs, as one parsed from `innerHTML` never runs: the
+/// page's own parsed script is the only one that did.
+#[test]
+fn a_cloned_script_never_runs() {
+    let (doc, errs) = run(
+        r#"<script id=s>window.ran = (window.ran || 0) + 1;</script><p id=out></p>
+        <script>
+          var s = document.getElementById('s');
+          var c = s.cloneNode(true);
+          document.body.appendChild(c);
+          document.getElementById('out').textContent =
+            String(window.ran) + ',' + String(c.textContent);
+        </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "out"), "1,window.ran = (window.ran || 0) + 1;");
+}

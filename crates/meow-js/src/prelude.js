@@ -200,6 +200,22 @@
       const p = this.parentElement;
       if (p) p.removeChild(this);
     }
+    // `cloneNode` (KNOWN_ISSUES): a shallow clone is the element's tag and every attribute — class,
+    // style and data-* live there — or a text node's data; a deep one adds the children in document
+    // order, so its `innerHTML` reads the same. The clone has no parent, and a script made this way
+    // is created untracked, so it never runs (a script from `innerHTML` never runs either). A
+    // document clone is out of scope and answers null.
+    cloneNode(deep) {
+      if (this.nodeType === 3) return document.createTextNode(this.data);
+      if (this.nodeType !== 1) return null;
+      const copy = wrap(n.create(n.tag(this._id), false));
+      for (const name of n.attrNames(this._id)) {
+        const value = n.getAttr(this._id, name);
+        copy.setAttribute(name, value == null ? "" : value);
+      }
+      if (deep) for (const k of this.childNodes) copy.appendChild(k.cloneNode(true));
+      return copy;
+    }
   }
   Object.assign(Node.prototype, ET);
   class Text extends Node {
@@ -462,7 +478,7 @@
     getElementById: (id) => wrap(n.byId(String(id))),
     querySelector: (s) => wrap(n.query(String(s))),
     querySelectorAll: (s) => n.queryAll(String(s)).map(wrap),
-    createElement: (t) => wrap(n.create(String(t))),
+    createElement: (t) => wrap(n.create(String(t), true)),
     createTextNode: (s) => wrap(n.createText(String(s))),
     get body() { return wrap(n.query("body")); },
     get head() { return wrap(n.query("head")); },
@@ -486,6 +502,9 @@
     // A single-window shell is the focused window; a headless run has nothing else to focus.
     hasFocus() { return true; },
     createEvent(_type) { return new Ev(""); },
+    // A second document is out of scope: the member exists so a page's `cloneNode` call answers
+    // null instead of throwing (KNOWN_ISSUES).
+    cloneNode() { return null; },
     get location() { return g.location; },
     set location(v) { g.location = v; },
   }, "Document");

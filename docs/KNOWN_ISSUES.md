@@ -134,7 +134,8 @@
   `readyState`, `hidden`, `fonts`, `hasFocus`, `createEvent` and `location` (`cookie` is the stub its own entry
   describes); a node has `parentNode`/`parentElement`, `childNodes`/`children`, `firstChild`/`lastChild`,
   `firstElementChild`/`lastElementChild`, `nextSibling`/`previousSibling`/`nextElementSibling`/
-  `previousElementSibling`, `nodeType`/`nodeName`/`tagName`, `textContent`/`innerText`/`innerHTML`, and
+  `previousElementSibling`, `nodeType`/`nodeName`/`tagName`, `textContent`/`innerText`/`innerHTML`, `cloneNode`
+  (a deep clone copies the children in document order, and a cloned `<script>` never runs), and
   `data`/`nodeValue` on text nodes; an element has `id`, `className`, `classList`, `style` (property reads and
   writes, `setProperty`, `removeProperty`, `getPropertyValue`, `cssText`), `dataset`, `getAttribute`/
   `setAttribute`/`hasAttribute`/`removeAttribute`/`getAttributeNames`, `appendChild`/`insertBefore`/
@@ -146,7 +147,7 @@
   initial `display`/`visibility`, `""` for the rest, because no style pass has run while scripts do) and
   `customElements` (D100; the class constructor never runs, only `connectedCallback`), and the `HTMLElement`/
   `HTMLLinkElement`/`HTMLScriptElement` interfaces exist for `instanceof`. Absent: `createDocumentFragment`,
-  `document.write`, `getRootNode`, `cloneNode`, `scrollIntoView`, `outerHTML` and shadow DOM.
+  `document.write`, `getRootNode`, `scrollIntoView`, `outerHTML` and shadow DOM.
   Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`,
   `message`; `CustomEvent` carries `detail`, and `window.postMessage(data, targetOrigin)` delivers a `MessageEvent`
   (`data`, the page's own `origin`, the window as `source`) on a zero-delay timer, dropping a foreign `targetOrigin`
