@@ -2251,3 +2251,32 @@ the page at "ready" with no event before the fix; now one Down key logs `1@40` o
 `2@0` once, and a second `scroll_to(0)` logs nothing. Rebased onto e38dfc4: the `js_events.rs` conflict
 kept both the click-chain and the scroll tests, and D211-D213 are taken by the hop snapshot, the
 response-cookie filing and the refresh chain, so this is D214. Date: 2026-12-14.
+
+## D220: a document hears `beforeunload` then `unload` before the shell replaces or drops it
+
+Why: neither event was ever dispatched, so a page's cleanup — saving a draft, clearing a lock, sending
+the last beacon — never ran when the window navigated or a tab closed, and a site that branches on the
+`beforeunload` handshake took the wrong path.
+
+How: `PageDoc::unload` sends both lifecycle events through the engine, `beforeunload` first and `unload`
+second, each on the document and then the window (the prelude's `lifecycle` walk), inside `Js::enter`,
+so the page budget bounds them like any other script. `unload_document` downcasts the `dyn Document` a
+window holds and calls it when the document is a `PageDoc`. The shell calls it from `show` — before the
+new page is built, so the old one is still the one on screen — and from the `Ctrl+W` close closure,
+before `Tabs::close` drops the closed tab's document. A handler's returned string prompts nothing (this
+build draws no dialog) and a throwing handler is logged by the event dispatch without stopping the rest
+or the navigation.
+
+Ceiling: quitting the window drops the documents without this, `Tabs::switch` keeps a document and so
+fires nothing (as a browser does), and a page that has spent its page budget has nothing left to run a
+handler.
+
+Verify: `crates/meow-shell/tests/js_events.rs::leaving_a_document_runs_beforeunload_then_unload_once`
+was RED first (the method did not exist; with `PageDoc` stashed the test failed to compile, `method not
+found in PageDoc`) and GREEN after, writing `d-before,w-before,d-unload,w-unload,` in that order;
+`a_throwing_unload_handler_does_not_stop_the_rest` proves the throw is logged and the listener after it
+still runs; `a_document_with_no_engine_has_nothing_to_unload` covers a page with no scripts; and
+`crates/meow-shell/tests/tabs_forms.rs::closing_a_tab_unloads_the_document_it_drops` runs the same close
+closure main.rs uses and sees `before,unload` before the drop. Rebased onto c4ce2ec: the `js_events.rs`
+conflict kept both the scroll test and the unload tests, and D216-D217 are the idle callback and the
+scroll event, so this is D220. Date: 2026-12-14.

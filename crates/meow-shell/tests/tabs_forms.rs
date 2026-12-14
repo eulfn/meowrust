@@ -14,7 +14,7 @@ use meow_shell::interact::{
     Activation, LinkNav, activate, link_at, new_tab_link_at, page_wants_keys, snapshot_form,
 };
 use meow_shell::nav::{Action, Navigator, Next, Tabs, key_action};
-use meow_shell::page::PageDoc;
+use meow_shell::page::{PageDoc, unload_document};
 use meow_shell::session::MAX_OPEN_TABS;
 use url::Url;
 use winit::keyboard::KeyCode;
@@ -79,6 +79,46 @@ fn tabs_open_switch_and_close() {
     assert_eq!(tabs.title(), "[2/2] C - meow | next: A");
     assert!(tabs.close(|new| std::mem::replace(&mut view, new)));
     assert_eq!((view.as_str(), tabs.len(), tabs.active()), ("doc-a", 1, 0));
+}
+
+/// Ctrl+W drops the closed tab's document; the shell's close closure says goodbye to it first, and
+/// the downcast from `&mut dyn Document` finds the page there (main.rs's `Action::CloseTab`).
+#[test]
+fn closing_a_tab_unloads_the_document_it_drops() {
+    let closing = build_page(
+        "<p id=log></p><script>
+          const log = document.getElementById('log');
+          window.addEventListener('beforeunload', () => { log.textContent += 'before,'; });
+          window.addEventListener('unload', () => { log.textContent += 'unload'; });
+        </script>",
+        "http://example.com/closing.html",
+        None,
+    );
+    let staying = build_page("<p>stays", "http://example.com/staying.html", None);
+    let mut view = Some(closing);
+    let mut tabs: Tabs<PageDoc> = Tabs::new(nav_at("nav_a.html"), "A".into());
+    tabs.open(nav_at("nav_b.html"), staying, "B".into());
+    let seen = std::cell::RefCell::new(String::new());
+
+    assert!(tabs.close(|new| {
+        let mut old = view.replace(new).expect("the window held the closed tab");
+        unload_document(&mut old);
+        *seen.borrow_mut() = old
+            .get_element_by_id("log")
+            .map(|id| {
+                old.get_node(id)
+                    .map(|n| n.text_content())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        old
+    }));
+
+    assert_eq!(
+        seen.borrow().as_str(),
+        "before,unload",
+        "the closed tab's document was dropped without its handlers"
+    );
 }
 
 /// A navigator at a GET web URL, so its page is one a reopen can offer.

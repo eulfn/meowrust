@@ -28,7 +28,7 @@ use meow_shell::nav::{
     Action, CertPage, Download, Fetched, Navigator, Next, Page, Tabs, UrlEntry, certificate_click,
     fetch_page, key_action, mouse_action,
 };
-use meow_shell::page::PageDoc;
+use meow_shell::page::{PageDoc, unload_document};
 use meow_shell::scheme;
 use meow_shell::screenshot;
 use meow_shell::session::Session;
@@ -666,6 +666,11 @@ impl Shell {
     fn show(&mut self, window_id: WindowId, page: Page, typed: bool) {
         // A page that is shown supersedes any request still in flight (D94).
         self.stop_pending();
+        // The page it supersedes says goodbye before its engine is dropped (D220): a draft is saved, a
+        // lock cleared, the last beacon sent. The first page of a window has nothing to say.
+        if let Some(view) = self.inner.windows.get_mut(&window_id) {
+            unload_document(&mut *view.doc);
+        }
         let doc = self.make_doc(&page);
         let label = page_label(&doc, &page.url);
         // T4: only an address the user typed is recorded as such; everything else — a link, a script,
@@ -1257,7 +1262,12 @@ impl Shell {
                 // Closing the active tab abandons its pending navigation (D94).
                 self.cancel_current_load(window_id);
                 let windows = &mut self.inner.windows;
-                if self.tabs.close(|new| swap_doc(windows, window_id, new)) {
+                if self.tabs.close(|new| {
+                    let mut old = swap_doc(windows, window_id, new);
+                    // The closed tab's document is dropped here; say goodbye to it first (D220).
+                    unload_document(&mut *old);
+                    old
+                }) {
                     self.refresh = None;
                     self.report_tabs();
                     // The neighbour that took the closed tab's place has its own zoom.
