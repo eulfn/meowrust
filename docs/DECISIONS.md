@@ -2726,3 +2726,25 @@ was RED first (`not a function`) and GREEN after: the loopback server reads `POS
 `x=1` under the beacon content type, and the page read true. `a_beacon_over_the_cap_or_off_origin_sends_nothing`
 pins 64 KiB + 1 and the cross-origin false with nothing reaching the wire. The fetch, XHR and abort
 suites stay green. Date: 2026-12-14.
+## D238: find-in-page folds Unicode case when either side needs it
+
+Why: `find_matches` lowered the needle and every text node with `to_ascii_lowercase`, so `ångström`
+never matched `ÅNGSTRÖM`, and the `TextMatch.offset` it returned indexed the lowered copy rather
+than the page's text.
+
+How: the needle is folded once with `char::to_lowercase`. An ASCII text node keeps the fast path
+(`to_ascii_lowercase`, whose offsets are the original's). A non-ASCII text node is folded with
+`char::to_lowercase` into one string plus a per-character table of the source byte offset of each
+folded character (a lowercase that expands to several characters maps all of them to the same
+source); each match's folded offset is walked forward a character at a time to that source offset,
+so `TextMatch.offset` points into the original `text.content`. No new dependency (std only);
+`MAX_MATCHES`, document order and the skipped head/script/style/noscript/template text are
+unchanged.
+
+Ceiling: the table is per folded character, so a text node still stores one `usize` per produced
+character (not per byte); matching remains non-overlapping and within one text node.
+
+Verify: `crates/meow-shell/tests/find_case.rs` was RED first (`ångström` found nothing) and GREEN
+after: `ångström` finds `x ÅNGSTRÖM` once at offset 2, `ÄRGER` finds `ärger` at 0, ASCII offsets
+stay 0 and 8, a non-ASCII miss is empty, and style/script text is still skipped. `find_scroll.rs`,
+`find_cap.rs` and the find unit tests stay green. Date: 2026-12-14.

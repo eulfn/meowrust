@@ -1,12 +1,13 @@
 //! Window-free find-in-page: text matches in DOM order and which one is next after a scroll offset.
 //! `main.rs` only turns a match into a viewport scroll and a title.
 //!
-//! One text node per match, ASCII-case-insensitive, non-overlapping; Enter cycles from the
-//! viewport top and wraps to the first match, so no extra find bar or selection state is needed.
+//! One text node per match, case-insensitive (Unicode when either side is non-ASCII), non-overlapping;
+//! Enter cycles from the viewport top and wraps to the first match, so no extra find bar or selection
+//! state is needed.
 
 use blitz_dom::{BaseDocument, NodeData, NodeId};
 
-/// One match inside a single text node. `offset` is a byte offset into that node's text.
+/// One match inside a single text node. `offset` is a byte offset into that node's original text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextMatch {
     pub node: NodeId,
@@ -41,7 +42,7 @@ pub fn find_matches(doc: &BaseDocument, needle: &str) -> Vec<TextMatch> {
     let Some(root) = doc.try_root_element() else {
         return Vec::new();
     };
-    let needle = needle.to_ascii_lowercase();
+    let needle = fold_lower(needle);
     let mut out = Vec::new();
     let mut stack = vec![root.id];
     while let Some(id) = stack.pop() {
@@ -57,12 +58,35 @@ pub fn find_matches(doc: &BaseDocument, needle: &str) -> Vec<TextMatch> {
             continue;
         }
         if let NodeData::Text(text) = &node.data {
-            let hay = text.content.to_ascii_lowercase();
-            for (offset, _) in hay.match_indices(&needle) {
-                if out.len() >= MAX_MATCHES {
-                    return out;
+            if text.content.is_ascii() {
+                // The ASCII fast path: every ASCII character folds to its ASCII lowercase and keeps
+                // its byte offset, so no per-character table is needed.
+                let hay = text.content.to_ascii_lowercase();
+                for (offset, _) in hay.match_indices(&needle) {
+                    if out.len() >= MAX_MATCHES {
+                        return out;
+                    }
+                    out.push(TextMatch { node: id, offset });
                 }
-                out.push(TextMatch { node: id, offset });
+            } else {
+                // Either side is non-ASCII: fold both through Unicode, and map the folded start back
+                // to the character it came from (a lowercase can be several chars, all one source).
+                let (hay, orig) = fold_with_offsets(&text.content);
+                let mut char_at = 0;
+                let mut byte_at = 0;
+                for (offset, _) in hay.match_indices(&needle) {
+                    while byte_at < offset {
+                        byte_at += hay[byte_at..].chars().next().map_or(0, char::len_utf8);
+                        char_at += 1;
+                    }
+                    if out.len() >= MAX_MATCHES {
+                        return out;
+                    }
+                    out.push(TextMatch {
+                        node: id,
+                        offset: orig[char_at],
+                    });
+                }
             }
         }
         for &child in node.children.iter().rev() {
@@ -70,6 +94,26 @@ pub fn find_matches(doc: &BaseDocument, needle: &str) -> Vec<TextMatch> {
         }
     }
     out
+}
+
+/// `s` lowercased by Unicode character (`char::to_lowercase`).
+fn fold_lower(s: &str) -> String {
+    s.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// `s` folded with [`char::to_lowercase`], and for each folded character the byte offset in `s` of the
+/// character it came from. A character whose lowercase is several characters maps all of them to the
+/// same offset, so the table is per character, not per byte.
+fn fold_with_offsets(s: &str) -> (String, Vec<usize>) {
+    let mut folded = String::with_capacity(s.len());
+    let mut orig = Vec::with_capacity(s.len());
+    for (offset, ch) in s.char_indices() {
+        for lower in ch.to_lowercase() {
+            folded.push(lower);
+            orig.push(offset);
+        }
+    }
+    (folded, orig)
 }
 
 /// Document-space `y` of the box containing a match: client rect plus the current page scroll.
