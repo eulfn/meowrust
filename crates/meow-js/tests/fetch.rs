@@ -98,6 +98,53 @@ fn text(doc: &BaseDocument, id: &str) -> String {
     doc.get_node(node).unwrap().text_content()
 }
 
+/// `navigator.sendBeacon` — "a same-origin POST the document going away cannot abort" — is the
+/// fire-and-forget POST an unload hook has only this one way to send. It runs on this same fetch
+/// thread, but the page must never see it settle, and a target that is another origin — or a scheme
+/// the page cannot fetch — answers false and sends nothing.
+#[test]
+fn a_beacon_posts_through_the_fetch_thread_and_stays_out_of_the_pages_fetches() {
+    let (base, seen) = serve(|_| ok_json("{}"));
+    let (mut doc, js) = page(
+        r#"<p id=o></p><script>
+          var ok = navigator.sendBeacon("/beacon", "a=1");
+          var away = navigator.sendBeacon("http://other.test/x", "a=1");
+          var file = navigator.sendBeacon("file:///tmp/x", "a=1");
+          var script = navigator.sendBeacon("javascript:void 0", "a=1");
+          document.getElementById("o").textContent = [ok, away, file, script].join(",");
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+    assert_eq!(text(&doc, "o"), "true,false,false,false");
+
+    // The request runs on the fetch thread, but its result is the beacon's to drop: the poller must
+    // report no settled fetch, so a beacon cannot wake the page as a response it has to handle.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut settled = 0;
+    while js.has_pending_fetches() {
+        settled += js.enter(&mut doc, |_| js.poll_fetches());
+        assert!(Instant::now() < deadline, "the beacon never settled");
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(settled, 0, "the beacon was delivered as a settled fetch");
+
+    let request = seen
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the POST");
+    assert!(request.starts_with("POST /beacon "), "{request}");
+    assert!(
+        request
+            .to_ascii_lowercase()
+            .contains("content-type: text/plain;charset=utf-8"),
+        "{request}"
+    );
+    assert!(request.ends_with("a=1"), "{request}");
+    match seen.recv_timeout(Duration::from_millis(300)) {
+        Err(_) => {}
+        Ok(request) => panic!("a refused beacon reached the server: {request}"),
+    }
+}
+
 #[test]
 fn fetches_past_the_in_flight_cap_are_rejected() {
     // F4: each in-flight fetch is a thread holding up to 32 MiB; a loop must not start hundreds.

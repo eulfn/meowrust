@@ -1324,16 +1324,17 @@
     // A page's fire-and-forget POST — what an unload hook has only this one way to send (D220) — as a
     // `text/plain` body over the existing fetch thread. Same-origin targets only: this build's fetch
     // refuses a cross-origin request, and that refusal answers false. Over 64 KiB, or refused by
-    // `fetchStart`, nothing is sent. The page keeps no id in `FETCHES`, so no response is ever
-    // delivered; the native's own in-flight entry is what bounds the request, and the document going
-    // away does not abort it.
+    // `fetchStart`, nothing is sent. The last argument tells the thread to ignore the response: the
+    // thread skips decoding it and the poller drops it, so the page keeps no id in `FETCHES` and is not
+    // woken as if a response had arrived. The native's own in-flight entry is what bounds the request,
+    // and the document going away does not abort it.
     sendBeacon(url, data) {
       const body = data == null ? null : String(data);
       if (body !== null && utf8Bytes(body) > 64 * 1024) return false;
       const refused = n.fetchStart(++fetchSeq, String(url), "POST", [
         "Content-Type",
         "text/plain;charset=UTF-8",
-      ], body);
+      ], body, true);
       return refused == null;
     },
   };
@@ -1581,7 +1582,7 @@
     return new Promise((resolve, reject) => {
       const id = ++fetchSeq;
       let refused;
-      try { refused = n.fetchStart(id, String(input), method, pairs, body); }
+      try { refused = n.fetchStart(id, String(input), method, pairs, body, false); }
       catch (e) { reject(e); return; }
       if (refused != null) { reject(new TypeError(String(refused))); return; }
       FETCHES.set(id, { resolve, reject });
