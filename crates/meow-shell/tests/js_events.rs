@@ -584,7 +584,7 @@ setTimeout(function () { location.hash = ''; \
         .expect("location.hash = '#two' queued no navigation");
     assert_eq!(request.url.fragment(), Some("two"));
     assert!(
-        scroll_to_fragment(&mut doc, &request.url),
+        scroll_to_fragment(&mut doc, &request.url, request.fragment),
         "a fragment of the page on screen must scroll it, not load another"
     );
     assert!(
@@ -628,7 +628,7 @@ setTimeout(function () { location.hash = ''; \
     let request = cleared.expect("location.hash = '' queued no navigation");
     // A clear leaves the bare `#` a browser leaves: an empty fragment, not no fragment.
     assert_eq!(request.url.fragment(), Some(""));
-    assert!(scroll_to_fragment(&mut doc, &request.url));
+    assert!(scroll_to_fragment(&mut doc, &request.url, request.fragment));
     assert_eq!(doc.viewport_scroll().y, 0.0);
     assert_eq!(text(&doc, "top"), "");
     assert_eq!(doc.id(), id, "the page kept its document");
@@ -638,6 +638,115 @@ setTimeout(function () { location.hash = ''; \
         doc.take_js_errors()
     );
     assert_eq!(requests.load(Ordering::SeqCst), 0, "a fragment fetched");
+}
+
+/// A page loaded at `#one` that sets `#two` and then back to `#one` scrolls both ways and fetches
+/// nothing: the second request names the loaded address with the loaded fragment, so the URL rule
+/// alone would have called it a reload. The mark is what makes it a scroll.
+#[test]
+fn hash_assignments_never_reload_not_even_back_to_the_loaded_fragment() {
+    const HASH_PAGE: &str = "<!doctype html><title>Hash</title><body>\
+<div id=one>one</div><div style=\"height:2400px\"></div><div id=two>two</div>\
+<script>\
+setTimeout(function () { location.hash = '#two'; }, 0);\
+setTimeout(function () { location.hash = '#one'; }, 60);\
+</script></body>";
+    let (base, requests) = serving(HASH_PAGE);
+    let mut doc = build_page(HASH_PAGE, &format!("{base}/hash.html#one"), None);
+    let links = LinkNav::new(|| {});
+    doc.set_navigation_provider(std::sync::Arc::new(links.clone()));
+    doc.deliver_pending_navigation(&links);
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(Timestamp::ZERO);
+    let id = doc.id();
+    let start = Instant::now();
+
+    assert!(
+        doc.tick(start + Duration::from_millis(10)),
+        "the timer did not run"
+    );
+    let request = links
+        .take_last_for(id)
+        .expect("location.hash = '#two' queued no navigation");
+    assert!(request.fragment, "the setter's request lost its mark");
+    assert_eq!(request.url.fragment(), Some("two"));
+    assert!(scroll_to_fragment(&mut doc, &request.url, request.fragment));
+    assert!(
+        doc.viewport_scroll().y > 1000.0,
+        "{:?}",
+        doc.viewport_scroll()
+    );
+
+    // Back to the fragment the page was loaded at: the same address, and still no load.
+    assert!(
+        doc.tick(start + Duration::from_millis(70)),
+        "the timer did not run"
+    );
+    let request = links
+        .take_last_for(id)
+        .expect("location.hash = '#one' queued no navigation");
+    assert!(request.fragment, "the setter's request lost its mark");
+    assert_eq!(request.url.fragment(), Some("one"));
+    assert!(
+        scroll_to_fragment(&mut doc, &request.url, request.fragment),
+        "back to the loaded fragment must scroll, not load"
+    );
+    assert!(
+        doc.viewport_scroll().y < 100.0,
+        "{:?}",
+        doc.viewport_scroll()
+    );
+    // The URL rule on its own reads this request as a reload of the loaded address.
+    assert!(
+        !scroll_to_fragment(&mut doc, &request.url, false),
+        "the URL rule alone must not answer for an unmarked request"
+    );
+    assert_eq!(doc.id(), id, "the page kept its document");
+    assert_eq!(requests.load(Ordering::SeqCst), 0, "a fragment fetched");
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "{:?}",
+        doc.take_js_errors()
+    );
+}
+
+/// After `pushState` moved the entry's path, `location.hash = 'x'` is still a same-document move: the
+/// request names `/hash/inbox#x`, which the page never loaded, and the URL rule alone would fetch it.
+#[test]
+fn a_hash_after_pushstate_scrolls_instead_of_loading_the_pushed_path() {
+    const PAGE: &str = "<!doctype html><title>Hash</title><body>\
+<p id=path></p><script>\
+history.pushState(null, '', '/hash/inbox');\
+location.hash = 'x';\
+document.getElementById('path').textContent = location.pathname;\
+</script></body>";
+    let (base, requests) = serving(PAGE);
+    let mut doc = build_page(PAGE, &format!("{base}/hash.html"), None);
+    let links = LinkNav::new(|| {});
+    doc.set_navigation_provider(std::sync::Arc::new(links.clone()));
+    doc.deliver_pending_navigation(&links);
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(Timestamp::ZERO);
+    let id = doc.id();
+
+    let request = links
+        .take_last_for(id)
+        .expect("a hash after pushState queued no navigation");
+    assert!(request.fragment, "the setter's request lost its mark");
+    assert_eq!(request.url.path(), "/hash/inbox");
+    assert_eq!(request.url.fragment(), Some("x"));
+    assert!(
+        scroll_to_fragment(&mut doc, &request.url, request.fragment),
+        "a hash on a pushed path must not load the pushed path"
+    );
+    assert_eq!(text(&doc, "path"), "/hash/inbox");
+    assert_eq!(doc.id(), id, "the page kept its document");
+    assert_eq!(requests.load(Ordering::SeqCst), 0, "a fragment fetched");
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "{:?}",
+        doc.take_js_errors()
+    );
 }
 
 /// The fragment setter and a history move each fire exactly one `hashchange` on `window`, queued

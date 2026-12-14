@@ -1084,7 +1084,7 @@
       const oldURL = hrefNow();
       const href = oldURL.split("#")[0] + (hash === "" ? "#" : hash);
       history.pushState(null, "", href);
-      n.navigate(href, false);
+      n.navigateFragment(href);
       // One `hashchange`, on the timer list so it runs after this script, as a browser fires it; an
       // equal value returned above and fires nothing.
       addTimer(() => walk(hashChange(oldURL, href), [g]), 0, false, []);

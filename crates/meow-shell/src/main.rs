@@ -806,16 +806,21 @@ impl Shell {
         doc
     }
 
-    /// A same-document fragment navigation: `url` is the page on screen with another fragment, so the
-    /// page is scrolled to it — or to the top for an empty one — and keeps its document. This is the
-    /// move a clicked `#link` makes (Blitz scrolls it itself) and what `location.hash = …` asks for;
-    /// `false` for any other URL, which then loads as usual.
-    fn fragment_navigation(&mut self, window_id: WindowId, url: &meow_nav::Url) -> bool {
+    /// A same-document fragment navigation: a script's `location.hash = …` (`marked`) never loads,
+    /// and an unmarked request that is the page on screen with another fragment scrolls the way a
+    /// clicked `#link` is. Either way the page is scrolled to the fragment — or to the top for an
+    /// empty one — and keeps its document; `false` for any other URL, which then loads as usual.
+    fn fragment_navigation(
+        &mut self,
+        window_id: WindowId,
+        url: &meow_nav::Url,
+        marked: bool,
+    ) -> bool {
         let Some(view) = self.inner.windows.get_mut(&window_id) else {
             return false;
         };
         let mut doc = view.doc.inner_mut();
-        let done = scroll_to_fragment(&mut doc, url);
+        let done = scroll_to_fragment(&mut doc, url, marked);
         drop(doc);
         if done {
             view.request_redraw();
@@ -1758,8 +1763,9 @@ impl ApplicationHandler for Shell {
                 }
                 // A same-document fragment navigation — `location.hash = …`, or a fragment link that
                 // reached the queue — moves the page on screen instead of loading it: no fetch, same
-                // document.
-                None if self.fragment_navigation(window_id, &request.url) => {
+                // document. A marked request is such a move whatever URL it names; an unmarked one
+                // only when it is this page's address with another fragment.
+                None if self.fragment_navigation(window_id, &request.url, request.fragment) => {
                     return self.inner.proxy_wake_up(event_loop);
                 }
                 // `location.replace` loads in the current entry's place; every other GET pushes.
