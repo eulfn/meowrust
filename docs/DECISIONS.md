@@ -2680,3 +2680,26 @@ Test first: `crates/meow-js/tests/document_collections.rs::
 named_lookups_and_link_collections_follow_the_tree` was RED first (`not a function`) and GREEN after;
 it pins the order (the `area` last in `links`), the counts (two named inputs, three links, one anchor,
 two images) and that a removed link is gone from the next read. Date: 2026-12-14.
+
+## D236: find-in-page folds Unicode case when either side needs it
+
+Why: `find_matches` lowered the needle and every text node with `to_ascii_lowercase`, so `ångström`
+never matched `ÅNGSTRÖM`, and the `TextMatch.offset` it returned indexed the lowered copy rather
+than the page's text.
+
+How: the needle is folded once with `char::to_lowercase`. An ASCII text node keeps the fast path
+(`to_ascii_lowercase`, whose offsets are the original's). A non-ASCII text node is folded with
+`char::to_lowercase` into one string plus a per-character table of the source byte offset of each
+folded character (a lowercase that expands to several characters maps all of them to the same
+source); each match's folded offset is walked forward a character at a time to that source offset,
+so `TextMatch.offset` points into the original `text.content`. No new dependency (std only);
+`MAX_MATCHES`, document order and the skipped head/script/style/noscript/template text are
+unchanged.
+
+Ceiling: the table is per folded character, so a text node still stores one `usize` per produced
+character (not per byte); matching remains non-overlapping and within one text node.
+
+Verify: `crates/meow-shell/tests/find_case.rs` was RED first (`ångström` found nothing) and GREEN
+after: `ångström` finds `x ÅNGSTRÖM` once at offset 2, `ÄRGER` finds `ärger` at 0, ASCII offsets
+stay 0 and 8, a non-ASCII miss is empty, and style/script text is still skipped. `find_scroll.rs`,
+`find_cap.rs` and the find unit tests stay green. Date: 2026-12-14.
