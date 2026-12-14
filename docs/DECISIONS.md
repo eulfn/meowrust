@@ -3019,3 +3019,17 @@ Test first: `crates/meow-shell/tests/selection.rs::a_selection_of_an_inline_box_
 RED first (`selected:0|true`) and GREEN after: a paragraph whose text is one `<input>` box is selected,
 and the page's timer reads `rangeCount`/`isCollapsed` as 1/false. The drag, Ctrl+A and clear tests stay
 green. The gate check was proven red with a planted `src/` caller and green without. Date: 2026-12-14.
+## D252: `classList.replace` answers false for a token that is not there
+
+Why: `replace` threw `NotFoundError` when the old token was absent. Every browser returns false, so the
+guard idiom a page writes — `if (!el.classList.replace(a, b)) el.classList.add(b)` — threw instead and
+stopped the rest of the script.
+
+What: a missing token answers false and leaves the list alone; a present one is replaced in place and
+answers true, as before. No token validation is added: an empty or whitespace-bearing argument is still
+accepted where a browser would throw (a named gap, not a crash). The existing test pinned the throw and
+now expects the false answer, which the spec and every browser give.
+
+Test first: `crates/meow-js/tests/classlist.rs::replace_of_a_token_that_is_not_there_answers_false` was
+RED first (`Error: the token is not in the list`) and GREEN after; the item/value test follows the new
+answer, and `dom_members`/`dom` stay green. Date: 2026-12-14.
