@@ -3260,3 +3260,23 @@ defined`) and GREEN after: nothing arrives before the tick, three posts arrive i
 `MessageEvent`s, a message queued before `start()` arrives only on the tick after it, a listener alone
 delivers nothing, `onmessage` starts the port, and a closed port delivers nothing. `scripts/gate.sh`
 prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-14.
+
+## D262: `el.attributes` is a snapshot named-node map
+
+Why: framework code iterating `el.attributes` or calling `el.attributes.getNamedItem` threw — the
+element had `getAttributeNames` and `getAttribute` but no `attributes`, so a script that walks a
+control's attributes (a form library copying them onto a clone) broke on `undefined.length`.
+
+How: the element's `attributes` is a getter that builds the map on each read from `n.attrNames` and
+`n.getAttr`: `length`, `item(i)` (`null` past the end), `getNamedItem(name)` (`null` when absent) and
+an iterator over `{name, value, nodeName, nodeValue}`. It is a snapshot, not a live map — a
+`setAttribute` after the read is not in a map the page already holds, so a loop that adds attributes
+cannot grow the list it iterates, and a read costs one array of the element's own attributes, which the
+attribute setters already cap.
+
+Verify: `crates/meow-js/tests/element_attributes.rs::an_elements_attributes_are_a_snapshot_named_node_map`
+was RED first (`cannot read property 'length' of undefined`) and GREEN after: `id`, `class` and
+`data-x` give length 3, `item(0)`'s name and value agree with `getAttribute`, `getNamedItem('class').value`
+is `c`, a missing name and item 9 are `null`, `for…of` visits all three with `nodeName`/`nodeValue`
+equal to name/value, and after `setAttribute('title')` the held map still has 3 while a fresh read has
+4. The `dom_members` classList/getAttribute cases stay green. Date: 2026-12-15.
