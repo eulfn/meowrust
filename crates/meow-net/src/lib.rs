@@ -9,6 +9,7 @@ mod hsts;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -1051,8 +1052,10 @@ impl FetchedDocument {
 
     /// The body into `out`, chunk by chunk, at most the limit, returning the bytes written. A body
     /// past the limit stops with [`NetError::BodyTooLarge`]; the chunks already written stay written.
-    /// A download is not the page a cached copy holds, so streaming it drops that copy.
-    pub fn stream(self, out: &mut dyn Write) -> Result<u64, StreamError> {
+    /// A set `stop` ends the stream at the next chunk with [`StreamError::Stopped`], so a shell's Esc
+    /// reaches a transfer already in flight. A download is not the page a cached copy holds, so
+    /// streaming it drops that copy.
+    pub fn stream(self, out: &mut dyn Write, stop: &AtomicBool) -> Result<u64, StreamError> {
         let FetchedDocument {
             url,
             limit,
@@ -1070,7 +1073,7 @@ impl FetchedDocument {
             }
             FetchedBody::Live(body) => {
                 let mut reader = body.into_with_config().limit(limit as u64).reader();
-                copy_body(&url, limit, &mut reader, out)
+                copy_body(&url, limit, &mut reader, out, stop)
             }
         };
         if let Some(key) = &key {
@@ -1086,6 +1089,9 @@ impl FetchedDocument {
 pub enum StreamError {
     Net(NetError),
     Write(std::io::Error),
+    /// The caller's stop flag was set while the body was still arriving: the stream ended at the
+    /// next chunk, not as a failure of the transfer.
+    Stopped,
 }
 
 impl std::fmt::Display for StreamError {
@@ -1093,6 +1099,7 @@ impl std::fmt::Display for StreamError {
         match self {
             StreamError::Net(err) => write!(f, "{err}"),
             StreamError::Write(err) => write!(f, "failed to write the download: {err}"),
+            StreamError::Stopped => write!(f, "the download was stopped"),
         }
     }
 }
@@ -1102,6 +1109,7 @@ impl std::error::Error for StreamError {
         match self {
             StreamError::Net(err) => Some(err),
             StreamError::Write(err) => Some(err),
+            StreamError::Stopped => None,
         }
     }
 }
@@ -1114,11 +1122,17 @@ fn copy_body(
     limit: usize,
     reader: &mut dyn Read,
     out: &mut dyn Write,
+    stop: &AtomicBool,
 ) -> Result<u64, StreamError> {
     const CHUNK: usize = 16 * 1024;
     let mut buf = [0u8; CHUNK];
     let mut total = 0u64;
     loop {
+        // Esc while the body is still arriving ends the stream at the next chunk; the temp file is
+        // the download path's to remove (review of 43634cb).
+        if stop.load(Ordering::Relaxed) {
+            return Err(StreamError::Stopped);
+        }
         let read = match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(read) => read,
@@ -3426,7 +3440,7 @@ mod tests {
         let mut out = Vec::new();
         document_start(agent, None, url, MAX_DOWNLOAD_BYTES, None, true, save)
             .map_err(StreamError::Net)?
-            .stream(&mut out)
+            .stream(&mut out, &AtomicBool::new(false))
     }
 
     /// An agent that reaches its targets through `proxy`, so a test can name a host that only the

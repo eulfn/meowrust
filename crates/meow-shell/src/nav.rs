@@ -247,11 +247,12 @@ fn load_http(
             }
             // The body is written into a temporary file beside the target as it arrives, so a file
             // larger than the page cap saves without ever being held in memory whole.
-            let path = download::save_stream(dir, &name, |file| pending.stream(file).map(|_| ()))
-                .map_err(|err| LoadError::Download {
-                path: dir.to_string_lossy().into_owned(),
-                detail: err.to_string(),
-            })?;
+            let path =
+                download::save_stream(dir, &name, |file| pending.stream(file, stop).map(|_| ()))
+                    .map_err(|err| LoadError::Download {
+                        path: dir.to_string_lossy().into_owned(),
+                        detail: err.to_string(),
+                    })?;
             Ok(LoadedHttp {
                 final_url,
                 html: downloaded_html(&path),
