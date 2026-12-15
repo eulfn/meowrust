@@ -657,7 +657,7 @@ fn hash_assignments_never_reload_not_even_back_to_the_loaded_fragment() {
 <div id=one>one</div><div style=\"height:2400px\"></div><div id=two>two</div>\
 <script>\
 setTimeout(function () { location.hash = '#two'; }, 0);\
-setTimeout(function () { location.hash = '#one'; }, 60);\
+setTimeout(function () { location.hash = '#one'; }, 5000);\
 </script></body>";
     let (base, requests) = serving(HASH_PAGE);
     let mut doc = build_page(HASH_PAGE, &format!("{base}/hash.html#one"), None);
@@ -685,9 +685,11 @@ setTimeout(function () { location.hash = '#one'; }, 60);\
         doc.viewport_scroll()
     );
 
-    // Back to the fragment the page was loaded at: the same address, and still no load.
+    // Back to the fragment the page was loaded at: the same address, and still no load. Both timers
+    // count from the page's clock, which started before `start`: 5 s keeps the second one past any
+    // build time, so the first tick cannot run it too (a loaded laptop made the old 60 ms one do so).
     assert!(
-        doc.tick(start + Duration::from_millis(70)),
+        doc.tick(start + Duration::from_millis(5100)),
         "the timer did not run"
     );
     let request = links
@@ -770,13 +772,15 @@ window.addEventListener('hashchange', function (e) {
   log.textContent += frag(e.oldURL) + '>' + frag(e.newURL) + '|';
 });
 setTimeout(function () { location.hash = '#one'; }, 0);
-setTimeout(function () { location.hash = '#two'; }, 60);
-setTimeout(function () { location.hash = '#two'; }, 120);
-setTimeout(function () { history.back(); }, 180);
+setTimeout(function () { location.hash = '#two'; }, 5000);
+setTimeout(function () { location.hash = '#two'; }, 10000);
+setTimeout(function () { history.back(); }, 15000);
 </script></body>"#;
     let (mut doc, _links) = page(PAGE);
     let start = Instant::now();
-    for at in [10u64, 70, 130, 190] {
+    // The timers count from the page's clock, which started before `start`; the 5 s steps keep each
+    // tick to its own timer however slow the build was.
+    for at in [10u64, 5100, 10100, 15100] {
         assert!(
             doc.tick(start + Duration::from_millis(at)),
             "a timer due at {at} ms did not run"
@@ -1183,12 +1187,14 @@ fn a_scripts_scroll_into_view_reaches_the_shell() {
          <p id=hidden style=\"display:none\">gone</p><div style=\"height:800px\"></div>\
          <script>\
            setTimeout(function () { document.getElementById('below').scrollIntoView(); }, 0);\
-           setTimeout(function () { document.getElementById('below').scrollIntoView({ block: 'end' }); }, 1000);\
-           setTimeout(function () { document.getElementById('hidden').scrollIntoView(); }, 2000);\
+           setTimeout(function () { document.getElementById('below').scrollIntoView({ block: 'end' }); }, 5000);\
+           setTimeout(function () { document.getElementById('hidden').scrollIntoView(); }, 10000);\
          </script></body>",
     );
     let below = doc.get_element_by_id("below").expect("below");
     let rect = doc.get_client_bounding_rect(below).expect("a laid out box");
+    // The timers count from the page's clock, which started before `start`; the 5 s steps keep each
+    // tick to its own timer however slow the build was.
     let start = Instant::now();
     doc.tick(start);
     assert!(
@@ -1198,14 +1204,14 @@ fn a_scripts_scroll_into_view_reaches_the_shell() {
         rect.y
     );
     let wanted = rect.y + rect.height - 600.0;
-    doc.tick(start + Duration::from_secs(1));
+    doc.tick(start + Duration::from_secs(5));
     assert!(
         (doc.viewport_scroll().y - wanted).abs() < 1.0,
         "block: end put the viewport at {} instead of {wanted}",
         doc.viewport_scroll().y
     );
     let before = doc.viewport_scroll().y;
-    doc.tick(start + Duration::from_secs(2));
+    doc.tick(start + Duration::from_secs(10));
     assert_eq!(
         doc.viewport_scroll().y,
         before,
@@ -1596,12 +1602,15 @@ fn a_non_finite_scroll_request_cannot_poison_the_viewport() {
            shot();\
            window.addEventListener('scroll', function () { seen += 1; shot(); });\
            setTimeout(function () { scrollBy(0, Infinity); scrollBy(0, -Infinity); }, 0);\
-           setTimeout(function () { scrollTo(0, 200); }, 1000);\
-           setTimeout(function () { scrollTo({ top: Infinity }); scrollTo(0, NaN); }, 13000);\
-           setTimeout(function () { scrollBy(0, 1e308); scrollBy(0, 1e308); }, 14000);\
-           setTimeout(function () { scrollTo(0, 400); }, 15000);\
+           setTimeout(function () { scrollTo(0, 200); }, 5000);\
+           setTimeout(function () { scrollTo({ top: Infinity }); scrollTo(0, NaN); }, 20000);\
+           setTimeout(function () { scrollBy(0, 1e308); scrollBy(0, 1e308); }, 25000);\
+           setTimeout(function () { scrollTo(0, 400); }, 30000);\
          </script></body>",
     );
+    // Timers count from the page's clock, which started before the first tick; the 5 s steps keep
+    // each tick to its own timer however slow the build was, and the stillness loop stays well short
+    // of the next one.
     let at = |ms: u64| Instant::now() + Duration::from_millis(ms);
 
     assert!(doc.tick(at(1)), "the first timer ran");
@@ -1612,14 +1621,14 @@ fn a_non_finite_scroll_request_cannot_poison_the_viewport() {
     );
     assert_eq!(text(&doc, "count"), "0", "the Infinity pair fired an event");
 
-    doc.tick(at(1001));
+    doc.tick(at(5001));
     assert_eq!(
         doc.viewport_scroll().y,
         200.0,
         "a later scrollTo(0, 200) did not land exactly"
     );
 
-    for ms in (2000..=11000).step_by(1000) {
+    for ms in (6000..=16000).step_by(1000) {
         doc.tick(at(ms));
     }
     assert_eq!(doc.viewport_scroll().y, 200.0);
@@ -1629,7 +1638,7 @@ fn a_non_finite_scroll_request_cannot_poison_the_viewport() {
         "a still viewport fired scroll events on its own"
     );
 
-    doc.tick(at(13001));
+    doc.tick(at(20001));
     assert_eq!(
         doc.viewport_scroll().y,
         200.0,
@@ -1641,14 +1650,14 @@ fn a_non_finite_scroll_request_cannot_poison_the_viewport() {
         "a hostile scrollTo fired an event"
     );
 
-    doc.tick(at(14001));
+    doc.tick(at(25001));
     assert!(
         doc.viewport_scroll().y.is_finite(),
         "two finite requests summed to an infinity: {}",
         doc.viewport_scroll().y
     );
 
-    doc.tick(at(15001));
+    doc.tick(at(30001));
     assert_eq!(
         doc.viewport_scroll().y,
         400.0,
