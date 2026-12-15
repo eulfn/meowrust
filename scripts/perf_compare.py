@@ -18,7 +18,9 @@ The other wall_ms keys are recorded by bench.sh and not judged, for the same sta
 peak_kib keys are not.
 
 A baseline key the current run did not measure is still a failure (a stage that stopped being measured
-is a lost claim, not a pass), and that applies to the reported keys too.
+is a lost claim, not a pass), and that applies to the reported keys too. A judged key the baseline does
+not carry is a failure as well: the comparison walks the baseline, so `parse/large` or a judged `wall_ms`
+key that vanished from it would silently stop being judged.
 """
 
 import json
@@ -69,6 +71,12 @@ def main():
     current = read_current(sys.argv[2])
 
     bad = False
+    # The loop below walks the baseline, so a judged key missing from it would never be judged and the
+    # gate would still print ok: a vanished guard is a failure, like a vanished stage.
+    for key in (JUDGED_KEY, *JUDGED_WALL):
+        if key not in entries:
+            print(f"baseline missing: {key}")
+            bad = True
     for key in sorted(entries):
         if key not in current:
             # A stage that stopped being measured is a lost claim, not a pass -- reported keys too.

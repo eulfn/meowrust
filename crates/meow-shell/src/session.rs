@@ -384,8 +384,9 @@ fn bounded_file(urls: &[String]) -> String {
 
 /// The session file's bytes, at most [`SESSION_MAX_BYTES`] of them: a file a hand edit or another
 /// program left far larger is not read whole at startup. Over the cap the read stops at the last
-/// complete line inside it, so a cut cannot leave half a URL that `load` would restore as a
-/// different address.
+/// complete line inside it, so a cut cannot leave half a URL that `load` would restore as a different
+/// address; a file with no line break in its first [`SESSION_MAX_BYTES`] is refused, and the caller
+/// keeps it as a file it cannot use rather than keep half a URL.
 fn read_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
@@ -393,9 +394,10 @@ fn read_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
         .read_to_end(&mut bytes)?;
     if bytes.len() > SESSION_MAX_BYTES {
         bytes.truncate(SESSION_MAX_BYTES);
-        if let Some(end) = bytes.iter().rposition(|byte| *byte == b'\n') {
-            bytes.truncate(end + 1);
-        }
+        let Some(end) = bytes.iter().rposition(|byte| *byte == b'\n') else {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        };
+        bytes.truncate(end + 1);
     }
     Ok(bytes)
 }
@@ -610,6 +612,28 @@ mod tests {
                 .expect("a data home")
                 .with_extension("unclean")
                 .exists()
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// An oversized session whose first [`SESSION_MAX_BYTES`] hold no line break would be restored as
+    /// the cut itself — half a URL — and that over-long URL is what the next save skips, so saving would
+    /// delete the file with the tabs it still held. It is set aside as `session.unclean` instead.
+    #[test]
+    fn an_oversized_session_with_no_line_break_is_set_aside() {
+        let home = home("oversized-no-line-break");
+        let session = Session::for_data_home(&home);
+        let path = session.path().expect("a data home");
+        std::fs::create_dir_all(home.join("meowrust")).unwrap();
+        let mut text = String::from("https://a.example/");
+        text.push_str(&"x".repeat(SESSION_MAX_BYTES));
+        text.push_str("\nhttps://b.example/\n");
+        std::fs::write(path, &text).unwrap();
+
+        assert!(session.load().is_empty(), "half a URL is not a tab");
+        assert!(
+            path.with_extension("unclean").exists(),
+            "the file is kept as session.unclean"
         );
         let _ = std::fs::remove_dir_all(&home);
     }
