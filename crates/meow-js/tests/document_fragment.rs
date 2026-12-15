@@ -47,6 +47,29 @@ fn a_fragments_children_name_it_as_parent_and_it_is_a_global() {
 }
 
 #[test]
+fn a_fragments_child_can_be_removed_or_replaced() {
+    let (doc, errs) = run(
+        r#"<!doctype html><title>frag</title><body><p id=out></p><script>
+          var f = document.createDocumentFragment();
+          var a = document.createElement('b'), b = document.createElement('i'),
+              c = document.createElement('u'), d = document.createElement('s');
+          f.append(a, b, c);
+          a.remove();
+          b.parentNode.removeChild(b);
+          c.replaceWith(d);
+          document.getElementById('out').textContent =
+            f.childNodes.length + '|' + (f.firstChild === d);
+        </script></body>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "1|true",
+        "a child still in a fragment answers remove(), parentNode.removeChild() and replaceWith()"
+    );
+}
+
+#[test]
 fn a_document_fragment_moves_its_children_and_never_itself() {
     let (doc, errs) = run(r#"<!doctype html><title>fragment</title><body>
         <div id="host"><i id="start"></i></div><p id="out"></p>
