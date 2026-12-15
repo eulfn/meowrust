@@ -163,6 +163,11 @@ pub fn parse_entry(input: &str, cwd: &Path) -> Result<Url, EntryError> {
     if lower == "about:blank" {
         return Ok(Url::parse("about:blank").expect("about:blank is a valid URL"));
     }
+    // A `data:` URL is a document of its own, decoded in-process: the typed entry is a URL, not a
+    // search for its text. `Url::parse` is what percent-encodes the payload it does not want raw.
+    if lower.starts_with("data:") {
+        return Url::parse(s).map_err(|_| bad());
+    }
     // `view-source:http(s)://…`: the response of that address shown as text. The inner address must
     // be absolute http(s) — a nested `view-source:`, a `file:` URL or any other scheme is refused as
     // a bad entry (the error page), so a typed entry cannot turn a web page into a local file read.

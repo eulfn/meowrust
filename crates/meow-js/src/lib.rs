@@ -239,12 +239,11 @@ fn prune_asides(path: &Path) {
 /// escaped origin (or, for a very long one, a prefix and a hash of it), so this is what makes a
 /// collision, a renamed file or a planted one unreadable rather than another origin's data.
 /// The store file this document may write — its origin and path — or `None` when it must not have one:
-/// no data directory, an opaque origin (`about:`, `blob:`; [`OPAQUE_ORIGIN`]), or a document the caller
-/// built with no address of its own (`persistent` false). A document with no store keeps its
+/// no data directory, an opaque origin (`about:`, `blob:`, `data:`; [`OPAQUE_ORIGIN`]), or a document
+/// the caller built with no address of its own (`persistent` false). A document with no store keeps its
 /// `localStorage` in the prelude's map for as long as it lives, which is what a browser does for an
 /// opaque origin: it starts empty, cannot read another document's keys, and nothing reaches the disk
-/// (01-opaque-document-store). A `data:` document is the documented exception — it is keyed by its whole
-/// URL, so it keeps its keys across runs (S13).
+/// (01-opaque-document-store).
 fn store_file(url: &url::Url, persistent: bool) -> Option<(String, PathBuf)> {
     if !persistent {
         return None;
@@ -910,17 +909,14 @@ fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
 
 /// The origin a page's storage belongs to: `scheme://host[:port]`, or for a `file://` page the file's
 /// own path (`file:///home/me/a.html`), so one local page, such as a downloaded attachment, cannot read
-/// another's storage (query and fragment are not part of it). A `data:` document's origin is opaque and
-/// [`url::Url::origin`] serializes *every* opaque origin as the string `null`, so two different `data:`
-/// pages would share one store and could read and overwrite each other's keys (S13); a `data:` document
-/// is therefore keyed by its whole URL, hashed so the key — which is also the store file's first line —
-/// stays short even when the URL carries a page's worth of bytes. The same URL gives the same key on the
-/// next run, so a `data:` page keeps its keys when it is opened again.
-/// Every other opaque origin (`about:`, `blob:`), and a document the caller built with no address of its
-/// own, has no store file at all: [`store_file`] refuses it, so its `localStorage` lives in the prelude's
-/// map for as long as the document does (01-opaque-document-store). A `null` store file written before
-/// that change stays on disk and is read by nobody.
-/// The origin [`url::Url::origin`] serializes for every opaque origin: an `about:` or `blob:`
+/// another's storage (query and fragment are not part of it).
+/// Every other opaque origin (`about:`, `blob:`, `data:`), and a document the caller built with no
+/// address of its own, has no store file at all: [`store_file`] refuses it, so its `localStorage`
+/// lives in the prelude's map for as long as the document does (01-opaque-document-store). A `data:`
+/// URL names no site, so two `data:` documents — the same URL included — never see each other's keys,
+/// and nothing a `data:` page stores outlives the tab. A `null` store file written before that change
+/// stays on disk and is read by nobody.
+/// The origin [`url::Url::origin`] serializes for every opaque origin: an `about:`, `blob:` or `data:`
 /// document, and a document with no address of its own. Such a document has no persistent storage —
 /// each one keeps its own `localStorage` for as long as it lives (01-opaque-document-store).
 const OPAQUE_ORIGIN: &str = "null";
@@ -928,11 +924,6 @@ const OPAQUE_ORIGIN: &str = "null";
 fn storage_origin(url: &url::Url) -> String {
     match url.scheme() {
         "file" => format!("file://{}", url.path()),
-        "data" => format!(
-            "data~{:016x}{:016x}",
-            fnv(url.as_str(), FNV_BASIS),
-            fnv(url.as_str(), FNV_BASIS_SECOND)
-        ),
         _ => url.origin().ascii_serialization(),
     }
 }

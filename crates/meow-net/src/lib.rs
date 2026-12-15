@@ -34,7 +34,7 @@ mod site;
 
 pub use error::NetError;
 pub use inflight::{inflight, wait_until_quiet};
-pub use provider::{MeowNetProvider, oversized_image};
+pub use provider::{MeowNetProvider, decode_data_url, oversized_image};
 
 /// How many cookies one site (one host) may leave in the jar, and how many bytes of names and values
 /// they may add up to. The count is the smallest of Chrome's per-domain limits (180) and the byte budget

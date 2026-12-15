@@ -173,14 +173,15 @@ proptest! {
     }
 
     /// Whatever comes back is something this browser can load: `http`, `https`, `file`, `about:blank`,
-    /// or the search page. Anywhere on the search host must be the search URL for this very input.
+    /// a `data:` document, or the search page. Anywhere on the search host must be the search URL for
+    /// this very input.
     #[test]
     fn a_parsed_entry_is_a_url_the_shell_can_load(input in text()) {
         let cwd = Cwd::new("loadable");
         let Ok(url) = parse_entry(&input, cwd.path()) else { return Ok(()) };
         let scheme = url.scheme();
         prop_assert!(
-            matches!(scheme, "http" | "https" | "file" | "about"),
+            matches!(scheme, "http" | "https" | "file" | "about" | "data"),
             "{:?} -> {} (scheme {:?})",
             input,
             url,
@@ -236,7 +237,7 @@ fn parse_entry_survives_megabyte_inputs() {
         let huge = chunk.repeat(bytes / chunk.len());
         match parse_entry(&huge, cwd.path()) {
             Ok(url) => assert!(
-                matches!(url.scheme(), "http" | "https" | "file" | "about"),
+                matches!(url.scheme(), "http" | "https" | "file" | "about" | "data"),
                 "{chunk:?} x {bytes} -> {} (scheme {:?})",
                 url,
                 url.scheme()
