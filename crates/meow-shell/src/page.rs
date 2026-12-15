@@ -789,9 +789,12 @@ impl EventHandler for JsHandler<'_> {
                     if is_enter {
                         // Blitz would submit the nearest ancestor form; the owner may be the one the
                         // field names, so the shell queues the implicit submission itself and takes
-                        // the default action away from Blitz.
-                        state.prevent_default();
-                        queue_enter_submit(&doc.inner(), chain[0], self.policy.as_ref());
+                        // the default action away from Blitz. Only a control with a form owner
+                        // submits: Enter in a `<textarea>` is a newline, as on a page with no script.
+                        if enter_form(&doc.inner(), chain[0]).is_some() {
+                            state.prevent_default();
+                            queue_enter_submit(&doc.inner(), chain[0], self.policy.as_ref());
+                        }
                     } else {
                         // P2-4: the snapshot taken before this event reached the page is stale once its listeners
                         // have run (a token filled in on click, a normalised field), so it is taken again now,

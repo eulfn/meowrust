@@ -1055,3 +1055,34 @@ fn default_mode_inputs_reset_to_the_last_written_value() {
         doc.take_js_errors()
     );
 }
+
+/// What a `<textarea>` holds, as the editor keeps it.
+fn textarea_text(doc: &PageDoc, selector: &str) -> String {
+    doc.get_node(node(doc, selector))
+        .and_then(|n| n.element_data())
+        .and_then(|el| el.text_input_data())
+        .map(|input| input.editor.text().to_string())
+        .expect("a textarea")
+}
+
+/// Enter in a `<textarea>` is a newline, not an implicit submission — even with a script engine on
+/// the page, the case where the engine's handler used to take every Enter nobody had prevented.
+#[test]
+fn enter_in_a_textarea_on_a_scripted_page_types_a_newline_and_submits_nothing() {
+    let (mut doc, links) = scripted(
+        "<!doctype html><title>Textarea</title><body>\
+         <form action=\"http://example.test/t\" method=post>\
+         <textarea id=ta name=t></textarea></form>\
+         <textarea id=free></textarea><script></script></body>",
+    );
+    click(&mut doc, "#ta");
+    press_enter(&mut doc);
+    assert!(
+        links.take_last().is_none(),
+        "Enter in a textarea submitted its form"
+    );
+    assert_eq!(textarea_text(&doc, "#ta"), "\n");
+    click(&mut doc, "#free");
+    press_enter(&mut doc);
+    assert_eq!(textarea_text(&doc, "#free"), "\n");
+}
