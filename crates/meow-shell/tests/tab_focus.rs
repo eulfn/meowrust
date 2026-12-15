@@ -8,6 +8,7 @@ use blitz_dom::NodeId;
 use blitz_html::HtmlDocument;
 use meow_shell::build_document;
 use meow_shell::interact::{Activation, LinkNav, activate, focus_step, focusables};
+use meow_shell::page::PageDoc;
 
 const PAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/focus.html");
 
@@ -317,4 +318,117 @@ fn nothing_focused_or_a_text_field_activates_nothing() {
     doc.set_focus_to(q);
     assert_eq!(activate(&mut doc, false), Activation::None);
     assert_eq!(activate(&mut doc, true), Activation::None);
+}
+
+/// A page built with an engine, laid out like the fixture's tests: `document.activeElement` is the
+/// engine's own state, so reading it needs a script engine where the fixture tests need none.
+fn reporting_page(html: &str) -> (PageDoc, LinkNav) {
+    let mut doc = meow_shell::build_page(html, URL, None);
+    let links = LinkNav::new(|| {});
+    doc.set_navigation_provider(Arc::new(links.clone()));
+    doc.deliver_pending_navigation(&links);
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
+    (doc, links)
+}
+
+fn tick(doc: &mut PageDoc, ms: u64) {
+    assert!(
+        doc.tick(std::time::Instant::now() + std::time::Duration::from_millis(ms)),
+        "the reporting timer did not run"
+    );
+}
+
+fn page_text(doc: &PageDoc, id: &str) -> String {
+    let node = doc.get_element_by_id(id).expect("the reporting element");
+    doc.get_node(node).expect("node").text_content()
+}
+
+fn tag_of(doc: &blitz_dom::BaseDocument, id: NodeId) -> String {
+    doc.get_node(id)
+        .and_then(|node| node.element_data())
+        .map(|el| el.name.local.to_string().to_uppercase())
+        .unwrap_or_default()
+}
+
+/// `document.activeElement` follows the Tab walk: the body while nothing is focused, then the node Tab
+/// lands on, then whatever the next Tab or Shift+Tab reaches.
+#[test]
+fn document_active_element_follows_the_tab_walk() {
+    let fixture = std::fs::read_to_string(PAGE).unwrap();
+    let html = format!(
+        "{fixture}<p id=active></p><script>\
+         setInterval(function () {{\
+           var a = document.activeElement;\
+           document.getElementById('active').textContent = a === document.body ? 'body'\
+             : (a === null ? 'null' : a.id + ':' + a.tagName);\
+         }}, 0);</script>"
+    );
+    let (mut doc, _links) = reporting_page(&html);
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "the reporting script threw: {:?}",
+        doc.take_js_errors()
+    );
+
+    tick(&mut doc, 10);
+    assert_eq!(page_text(&doc, "active"), "body", "nothing is focused yet");
+
+    let first = focus_step(&mut doc, false).expect("a first focusable");
+    assert_eq!(doc.get_focussed_node_id(), Some(first));
+    tick(&mut doc, 30);
+    let named = page_text(&doc, "active");
+    let first_id = id_of(&doc, first);
+    assert_eq!(
+        named,
+        format!("{first_id}:{}", tag_of(&doc, first)),
+        "activeElement did not name the node Tab focused"
+    );
+
+    let second = focus_step(&mut doc, false).expect("a second focusable");
+    tick(&mut doc, 50);
+    assert_eq!(
+        page_text(&doc, "active"),
+        format!("{}:{}", id_of(&doc, second), tag_of(&doc, second)),
+        "activeElement did not follow Tab"
+    );
+
+    assert_eq!(
+        focus_step(&mut doc, true),
+        Some(first),
+        "Shift+Tab stepped back"
+    );
+    tick(&mut doc, 70);
+    assert_eq!(
+        page_text(&doc, "active"),
+        format!("{first_id}:{}", tag_of(&doc, first)),
+        "activeElement did not follow Shift+Tab"
+    );
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "{:?}",
+        doc.take_js_errors()
+    );
+}
+
+/// A document whose body is gone reads `null` and does not throw: the getter falls back to the body only
+/// when there is one.
+#[test]
+fn document_active_element_is_null_when_there_is_no_body() {
+    let (doc, _links) = reporting_page(
+        "<!doctype html><title>t</title><script>\
+         document.documentElement.removeChild(document.body);\
+         document.title = String(document.activeElement);</script>",
+    );
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "reading activeElement without a body threw: {:?}",
+        doc.take_js_errors()
+    );
+    assert_eq!(
+        doc.find_title_node()
+            .map(|node| node.text_content())
+            .unwrap_or_default(),
+        "null"
+    );
 }
