@@ -1,4 +1,7 @@
-# Project overview
+# Project overview (archived 2026-12-15)
+
+The M1-era overview (scope of the M1 research run). It is no longer maintained: what meowrust is now is in README.md, its state in docs/ALPHA.md.
+
 
 ## What it is
 `meowrust` is a web browser written in Rust on top of existing engine crates rather than new engine code of

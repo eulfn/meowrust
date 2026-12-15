@@ -68,3 +68,36 @@ T30–T32 are M2 work; T33 is M3 (R32). Ids T22 and T27–T29 were taken; these 
 - [x] T32 perf gate (needs nothing; amends R10): `scripts/perf_compare.py` judges only `parse/large` — every other key stays measured and reported, because the start-up keys move ~2 MiB with the toolchain build itself (D10) — with a selftest case for a regressed `parse/large` and an ignored `load/*` | role: developer | files: scripts/perf_compare.py, scripts/tests/** | reqs: R10 | skills: shell-script-patterns | check: `bash scripts/tests/workflow_selftest.sh`
 - [x] T34 R28's no-adapter branch, made reachable and exercised (ORCH's T24; `T24` above is the bench): the adapter probe runs before the event loop, so `--frames` on a machine with no usable adapter exits non-zero with a message naming the cause instead of being masked by winit's no-compositor error; plus the R28/R29 failure paths proven by tests that need no display (a target that 404s on a loopback server and one over `MAX_BODY_BYTES` exit 1 naming it with no window) | role: developer | files: crates/meow-shell/** | reqs: R28,R29 | skills: anti-slop-coding,test-driven-development | check: `scripts/gate.sh -p meow-shell`
 - [x] T35 the M2 code review's open findings on `b3a990c` (CHANGES REQUESTED): the probe selects the adapter the way the renderer does (`wgpu::util::initialize_adapter_from_env_or_default(&instance, None)`), a process-wide `std::panic::set_hook` prints `meow-shell: <payload>` and exits 1 so no path exits 101 (covers the compositor killed mid-run, F008 §5's other `expect` sites), `--frames N` exits 1 when fewer than N frames were rendered, the wrong first-paint comment is corrected, and a display-free `WGPU_ADAPTER_NAME=nope` test pins the panic path | role: developer | files: crates/meow-shell/** | reqs: R28,R29 | skills: anti-slop-coding,test-driven-development | check: `scripts/gate.sh -p meow-shell`
+
+## Archived 2026-12-15: the last docs/IMPLEMENTATION_PLAN.md
+
+It described the retired /team two-lane workflow and is no longer maintained. Current state: docs/ALPHA.md; open problems: docs/KNOWN_ISSUES.md.
+
+### Implementation plan
+
+The completed M0, M1 and M2 task lines are kept verbatim in
+docs/archive/IMPLEMENTATION_PLAN-history.md; what remains follows.
+
+#### M2 — a real window with a page
+Route: docs/DECISIONS.md D16 (window first) and D12 (Blitz); the window crate set is pinned from a finding
+(R27) before it enters `Cargo.toml`. Sequence: T27 (finding) -> T28 (the decoder reachable from the window) ->
+T22 (the crate) -> T23 (headless proof) -> T24 (staged bench needs the crate) -> T25 (tests) -> T26 (review).
+T23 and T24 both touch `scripts/`, so they are ordered, never parallel.
+T28 was added after F008: `crates/meow-cli/src/encoding.rs` is private to the CLI crate, so the window could not
+decode a page without a second decoder or depending on `meow-cli`. Moving it into `meow-net` (which already
+carries the response's `charset` label) keeps R22 in one place, as D15 says.
+
+- [ ] T26 review (needs T25): a fresh Reviewer checks the M2 tree and the window proof against R26–R31, re-runs `scripts/headless_window.sh`, and names any claim without a source | role: reviewer | reqs: R26,R27,R28,R29,R30,R31 | skills: requesting-code-review | check: `scripts/gate.sh`
+
+- [ ] T33 **LANE B (ORCH task L1) — do not run in this lane**: `crates/meow-net` is owned by the second developer until ORCH says the merge landed. sub-resources (needs T22): implement `blitz_traits::net::NetProvider` on `meow-net` (a GET through the `MAX_BODY_BYTES` cap, the same error naming, `base_url` set on the document) and install it on `DocumentConfig.net_provider` in `meow-shell`; a fixture page with an external stylesheet and an image loads both (M3, R32) | role: developer | files: crates/meow-net/**, crates/meow-shell/**, Cargo.toml, Cargo.lock | reqs: R32 | skills: anti-slop-coding | check: `scripts/gate.sh`
+
+Requirement coverage: M2 delivers R26–R31 and R33 (R31 on T24, R33 on T30). R1–R22 stay on their M0 tasks
+(T1–T13; R16 and R18 are the Orchestrator's own documents — MILESTONES/FINDINGS/PROGRESS and WORKFLOW_LOG —
+reviewed by T13); R23 on T14; R24 and R25 on T20. R32 is delivered in M3 (T33). Every requirement R1–R33
+appears on at least one task line.
+
+Notes for the build phase:
+- T19's check builds a large dependency tree (stylo, taffy, parley, vello, wgpu). Run it with `--timeout 3600` so the
+  role's own `--run-budget` is not the thing that kills a legitimate cold build.
+- The researcher briefs must say explicitly that `ref/` is gitignored and may be written (clone, spike inputs), while
+  every tracked file stays untouched.
