@@ -448,6 +448,19 @@ fn handler(policy: &str) -> bool {
     ScriptPolicy::parse(policy).allows_inline_handler()
 }
 
+#[test]
+fn strict_dynamic_makes_unsafe_inline_inert_for_handlers() {
+    assert!(!handler(
+        "script-src 'strict-dynamic' 'unsafe-inline' https:"
+    ));
+    assert!(!handler("script-src-attr 'strict-dynamic' 'unsafe-inline'"));
+    assert!(!handler("default-src 'strict-dynamic' 'unsafe-inline'"));
+    assert!(
+        handler("script-src 'unsafe-inline' https:"),
+        "control: no strict-dynamic still allows"
+    );
+}
+
 /// CSP3 splits the script directive three ways: `script-src-elem` is what a `<script>` element is
 /// judged by, `script-src-attr` what an inline `on…=` handler is judged by, and each falls back to
 /// `script-src` and then to `default-src` when it is absent.

@@ -2041,8 +2041,8 @@ impl Policy {
     }
 
     /// Whether the document's inline `on…=` handlers run under this policy: CSP3 judges a handler by the
-    /// `script-src-attr` list alone, where a nonce or a hash makes `'unsafe-inline'` inert as it does
-    /// for an element, and a list this build cannot judge restricts nothing.
+    /// `script-src-attr` list alone, where a nonce, a hash or `'strict-dynamic'` makes `'unsafe-inline'`
+    /// inert as it does for an element, and a list this build cannot judge restricts nothing.
     fn allows_inline_handler(&self) -> bool {
         let Some(sources) = &self.attr_sources else {
             return true;
@@ -2050,7 +2050,7 @@ impl Policy {
         let ignored = self.attr_has_hash
             || sources
                 .iter()
-                .any(|source| matches!(source, Source::Nonce(_)));
+                .any(|source| matches!(source, Source::Nonce(_) | Source::StrictDynamic));
         !ignored && sources.contains(&Source::Inline)
     }
 

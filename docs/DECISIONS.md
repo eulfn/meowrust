@@ -1086,7 +1086,9 @@ names. The element list resolves `script-src-elem`, then `script-src`, then `def
 list resolves `script-src-attr`, then `script-src`, then `default-src`. `allows_inline`,
 `allows_inline_script`, `allows_external` and `allows_added_external` keep reading the element list, and
 the new `allows_inline_handler` reads the attribute list; the engine's inline-handler gate now calls it, so
-a page that pins its handlers loses them and keeps its scripts. Both lists count in the parse filter, so a
+a page that pins its handlers loses them and keeps its scripts. In that list a nonce, a hash or
+`'strict-dynamic'` makes `'unsafe-inline'` inert for a handler, as CSP3 has it for an element. Both
+lists count in the parse filter, so a
 header naming only a variant is a policy rather than nothing. Nothing about matching, the caps or the
 script budget changes: the lists are read once, at build time.
 
@@ -1097,7 +1099,9 @@ refuses handlers while the element list still runs the inline `<script>`, and ea
 `script-src` then `default-src`. `crates/meow-shell/tests/csp.rs::
 script_src_attr_holds_the_pages_handlers_and_elem_its_scripts` was RED for the same reason and proves end
 to end that a click runs no `onclick=` handler under `script-src-attr 'none'` and that the same handler runs
-under `script-src 'none'; script-src-attr 'unsafe-inline'`. Date: 2026-12-15.
+under `script-src 'none'; script-src-attr 'unsafe-inline'`. `crates/meow-net/tests/csp_policy.rs::
+strict_dynamic_makes_unsafe_inline_inert_for_handlers` was RED first (all three strict-dynamic cases
+allowed the handler) and GREEN after. Date: 2026-12-15.
 
 ## D289: `form-action` covers a click inside a control, Enter in a field and a scriptless page
 
