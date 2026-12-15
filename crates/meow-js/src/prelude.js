@@ -300,6 +300,13 @@
       // A comment clones by data; without this, a deep clone's `appendChild(null)` threw and took a
       // template library's whole subtree with it.
       if (this.nodeType === 8) return document.createComment(this.data);
+      // A fragment clones into a fresh fragment with its children copied; without this, importNode
+      // answered null and the copy was lost.
+      if (this.nodeType === 11) {
+        const copy = document.createDocumentFragment();
+        if (deep) for (const k of this.childNodes) copy.appendChild(k.cloneNode(true));
+        return copy;
+      }
       if (this.nodeType !== 1) return null;
       const copy = wrap(n.create(n.tag(this._id), false));
       for (const name of n.attrNames(this._id)) {

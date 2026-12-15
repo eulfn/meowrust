@@ -1099,3 +1099,40 @@ refuses handlers while the element list still runs the inline `<script>`, and ea
 script_src_attr_holds_the_pages_handlers_and_elem_its_scripts` was RED for the same reason and proves end
 to end that a click runs no `onclick=` handler under `script-src-attr 'none'` and that the same handler runs
 under `script-src 'none'; script-src-attr 'unsafe-inline'`. Date: 2026-12-15.
+
+## D289: `form-action` covers a click inside a control, Enter in a field and a scriptless page
+
+Why: the check looked only at the clicked node and only on the engine's event path. A click on
+`<button><span>Go</span></button>` and every Enter in a text field found no submit control, so Blitz
+submitted unchecked; a page with no script handed the event straight to Blitz, so the policy was not
+consulted at all. An injected child span or a scriptless form could POST past `form-action 'none'`.
+
+How: `click_submit_action` now walks the clicked node and its ancestors for a submit control (the same
+walk `queue_file_form` uses), `enter_submit_action` resolves a single-line text field's form action, and
+`JsHandler` picks the one matching the event. The scriptless path in `PageDoc::handle_ui_event` asks
+the same helpers with the hovered node (a click) or the focused field (Enter) and never reaches Blitz
+when the policy refuses. The ancestor walk is bounded by the DOM depth cap that already limits a page's
+tree, and the checks run before any snapshot or queue, so a refused submit still sends and queues
+nothing.
+
+Verify: `crates/meow-shell/tests/csp.rs` was RED first (both new tests queued a submit under
+`form-action 'none'`) and GREEN after: a click on a span inside a submit button, Enter in a lone text
+field, and an image button each queue nothing under `'none'` and queue the document's own action under
+`'self'`, on a page with scripts and on a page with none; the original `form.submit()` policy test
+stays green. Date: 2026-12-15.
+
+## D290: `cloneNode` and `importNode` copy a `DocumentFragment` and its children
+
+Why: `cloneNode` answered null for every node type but an element, text and comment, so
+`document.importNode(fragment, true)` — the second half of the turbo/htmx pattern — returned null and
+the parsed markup was lost with no error.
+
+How: a fragment clones into a fresh `document.createDocumentFragment()` and, when deep, appends each
+child's own deep clone, so the copy is charged the same node and text budgets and refused by the same
+depth check as any script-built tree; a shallow copy is an empty fragment. Other node types still
+answer null, because no native hands a page a node this build cannot clone.
+
+Verify: `crates/meow-js/tests/import_node.rs::an_imported_fragment_copies_its_children` was RED first
+(the import read `null`) and GREEN after: a fragment holding a comment and a paragraph imports as
+nodeType 11 with two children, the first a comment (8) and the second reading `a`; the existing deep
+import test stays green. Date: 2026-12-15.
