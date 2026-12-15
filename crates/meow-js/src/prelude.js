@@ -1923,6 +1923,33 @@
   let fetchSeq = 0;
   g.Headers = Headers;
   g.Response = Response;
+  g.CSS = {
+    // CSSOM's "serialize an identifier": every code point is kept, hex-escaped (a control, or a digit
+    // that would make the identifier invalid) or backslash-escaped, so the answer always parses as one
+    // identifier. `String(value)` comes first, and a value whose conversion throws answers "" rather
+    // than throwing: a selector builder must not lose the rest of its script here.
+    escape(value) {
+      let s;
+      try { s = String(value); } catch (_) { s = ""; }
+      if (s === "-") return "\\-";
+      let out = "";
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if (c === 0) { out += "\ufffd"; continue; }
+        const hex = "\\" + c.toString(16) + " ";
+        if ((c >= 1 && c <= 0x1f) || c === 0x7f) { out += hex; continue; }
+        if (i === 0 && c >= 0x30 && c <= 0x39) { out += hex; continue; }
+        if (i === 1 && s.charCodeAt(0) === 0x2d && c >= 0x30 && c <= 0x39) { out += hex; continue; }
+        if (c >= 0x80 || c === 0x2d || c === 0x5f || (c >= 0x30 && c <= 0x39)
+            || (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a)) {
+          out += s[i];
+          continue;
+        }
+        out += "\\" + s[i];
+      }
+      return out;
+    },
+  };
   g.fetch = (input, init) => {
     const o = init || {};
     // `init.signal` (the AbortSignal block at the end): an aborted one sends nothing; an abort while in flight
