@@ -126,19 +126,27 @@ pub fn form_action_allowed(
     false
 }
 
-/// The submit control a click at `node` activates: the clicked node or an ancestor first, the order
-/// Blitz's own submit walks — a click on `<button><span>Go</span></button>` submits the button, and a
-/// text field's own click submits nothing — then the control a `<label>` stands for, since a label's
-/// activation is its control's (R7). A submit control that itself sits inside a label is the clicked
-/// node, so the label's first labelable descendant (which may be a text field) never hides it.
-/// `None` for every other click.
+/// The submit control Blitz's `handle_click` activates for a click at `node`: walking up from the node,
+/// the first submit control wins; the first `<label>` with a bound input hands the click to that input
+/// (Blitz's `label_bound_input_element`) and the walk restarts there once. A second label hop is Blitz's
+/// own endless recursion, so it is not followed.
 fn clicked_submit_control(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
-    let up = |from: NodeId| {
-        std::iter::once(from)
-            .chain(AncestorTraverser::new(doc, from))
-            .find(|id| is_submit_control(doc, *id))
-    };
-    up(node).or_else(|| label_control(doc, node).and_then(up))
+    submit_walk(doc, node, true)
+}
+
+fn submit_walk(doc: &BaseDocument, from: NodeId, follow_label: bool) -> Option<NodeId> {
+    for id in std::iter::once(from).chain(AncestorTraverser::new(doc, from)) {
+        if is_submit_control(doc, id) {
+            return Some(id);
+        }
+        if follow_label
+            && is_tag(doc, id, "label")
+            && let Some(bound) = doc.label_bound_input_element(id).map(|node| node.id)
+        {
+            return submit_walk(doc, bound, false);
+        }
+    }
+    None
 }
 
 /// The action a click on `node` would submit to, resolved, when `node` is inside a submit control in a
