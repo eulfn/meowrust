@@ -7,7 +7,7 @@ use std::future::Future;
 use std::pin::pin;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
@@ -59,6 +59,9 @@ const TITLE_HOLD: Duration = Duration::from_secs(3);
 /// `main` is a thin launcher so every Blitz call runs on [`STACK`]. Keeping the event loop on that
 /// worker also covers the first paint and every later resolve, not just the initial document build.
 fn main() -> ExitCode {
+    // Time to first paint is what a person feels, so the clock starts here, before the window thread
+    // exists: `--frames N` reports this offset rather than the whole run's wall time.
+    let started = Instant::now();
     #[cfg(target_os = "linux")]
     {
         // winit refuses an event loop off the main thread unless the backend opts in (R28 still
@@ -66,7 +69,7 @@ fn main() -> ExitCode {
         let worker = std::thread::Builder::new()
             .name("meow-shell".to_owned())
             .stack_size(STACK)
-            .spawn(run);
+            .spawn(move || run(started));
         match worker {
             Ok(handle) => handle.join().unwrap_or(ExitCode::FAILURE),
             Err(error) => {
@@ -79,11 +82,11 @@ fn main() -> ExitCode {
     // thread; the large-stack worker is a Linux fix for the stack depth we measured here.
     #[cfg(not(target_os = "linux"))]
     {
-        run()
+        run(started)
     }
 }
 
-fn run() -> ExitCode {
+fn run(started: Instant) -> ExitCode {
     // R28/T35: every failure on the window path inside blitz-shell/anyrender_vello is a panic, not
     // a `Result` (F008 §5 — a compositor that dies mid-run, plus six more `expect`/`unwrap` sites),
     // and neither the probe nor the event-loop mapping can catch them. This hook is the backstop: it
@@ -270,7 +273,7 @@ fn run() -> ExitCode {
     event_loop.set_control_flow(ControlFlow::Wait);
 
     let (proxy, receiver) = BlitzShellProxy::new(event_loop.create_proxy());
-    let rendered = Arc::new(AtomicUsize::new(0));
+    let clock = Arc::new(FrameClock::new(started));
     // R32: built after the loop so sub-resource arrivals have an event loop to wake.
     let early = EarlyRedraw::new(proxy.clone());
     // S1: the profile's storage directory, before any document is built — a page's scripts write
@@ -331,7 +334,7 @@ fn run() -> ExitCode {
         proxy,
         receiver,
         frames,
-        Arc::clone(&rendered),
+        Arc::clone(&clock),
         tabs,
         links,
         scheme,
@@ -361,8 +364,14 @@ fn run() -> ExitCode {
         eprintln!("meow-shell: exiting with {in_flight} requests still in flight");
     }
 
-    let rendered_count = rendered.load(Ordering::Relaxed);
+    let rendered_count = clock.frames.load(Ordering::Relaxed);
     if frames.is_some() {
+        // What a person feels: the first paint, printed before the count and only when a frame was
+        // painted (a run that reached none has nothing to report).
+        let first = clock.first_ms.load(Ordering::Relaxed);
+        if first > 0 {
+            println!("first frame {first} ms");
+        }
         println!("rendered {rendered_count} frames");
     }
     // R30: name the adapter the probe selected, after the frame count, so the headless proof can
@@ -571,6 +580,25 @@ impl RefreshChain {
     }
 }
 
+/// The frame bookkeeping a `--frames N` run reports: how many frames have been painted, and the time
+/// to the first one in whole ms (0 until that frame is counted). `main` starts it at the process
+/// start and reads it after the loop; a page has no say in either number.
+struct FrameClock {
+    started: Instant,
+    frames: AtomicUsize,
+    first_ms: AtomicU64,
+}
+
+impl FrameClock {
+    fn new(started: Instant) -> Self {
+        Self {
+            started,
+            frames: AtomicUsize::new(0),
+            first_ms: AtomicU64::new(0),
+        }
+    }
+}
+
 /// Wraps `BlitzApplication` to count frames and stop the loop once `--frames N` is reached.
 ///
 /// "N frames" means N redraws: blitz-shell 0.3.0-beta.7 emits no post-frame callback, so the
@@ -579,7 +607,7 @@ impl RefreshChain {
 /// `RedrawRequested` enters `View::redraw`, which calls `complete_resume` and paints the frame.
 struct Shell {
     inner: BlitzApplication<VelloWindowRenderer>,
-    frames: Arc<AtomicUsize>,
+    clock: Arc<FrameClock>,
     target: Option<u32>,
     proxy: BlitzShellProxy,
     tabs: Tabs<Box<dyn Document>>,
@@ -670,14 +698,14 @@ impl Shell {
         proxy: BlitzShellProxy,
         receiver: Receiver<BlitzShellEvent>,
         target: Option<u32>,
-        frames: Arc<AtomicUsize>,
+        clock: Arc<FrameClock>,
         tabs: Tabs<Box<dyn Document>>,
         links: LinkNav,
         scheme: ColorScheme,
     ) -> Self {
         Self {
             inner: BlitzApplication::new(proxy.clone(), receiver),
-            frames,
+            clock,
             target,
             proxy,
             tabs,
@@ -1681,7 +1709,7 @@ impl Shell {
 
     fn more_frames(&self) -> bool {
         self.target
-            .is_some_and(|target| self.frames.load(Ordering::Relaxed) < target as usize)
+            .is_some_and(|target| self.clock.frames.load(Ordering::Relaxed) < target as usize)
     }
 }
 
@@ -1945,7 +1973,13 @@ impl ApplicationHandler for Shell {
                 page.scroll_to(offset);
                 view.request_redraw();
             }
-            let rendered = self.frames.fetch_add(1, Ordering::Relaxed) + 1;
+            let rendered = self.clock.frames.fetch_add(1, Ordering::Relaxed) + 1;
+            if rendered == 1 {
+                // Time to first paint: the count went 0 -> 1 above, after the inner `window_event`
+                // painted this frame. Whole ms, and never 0, so `--frames` reports a number.
+                let ms = self.clock.started.elapsed().as_millis().max(1) as u64;
+                self.clock.first_ms.store(ms, Ordering::Relaxed);
+            }
             if self
                 .target
                 .is_some_and(|target| rendered >= target as usize)
