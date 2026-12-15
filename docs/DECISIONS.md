@@ -905,11 +905,13 @@ is read. The prelude refuses a control the markup disables — its own `disabled
 value, or an ancestor `<fieldset disabled>`'s except inside that fieldset's first `<legend>` — and the
 native focuses only what the Tab order stops on (blitz's `is_focussable`: a `<div>` with no `tabindex`,
 the body and anything else the walk skips take nothing), so a page's stray `container.focus()` cannot
-pull the caret out of the field the user is typing in. `blur()` clears the focus with blitz's
-`clear_focus`, which queues the same `blur`/`focusout` and drops `:focus-within`, and
-`document.activeElement` answers the body when blitz answers its root element (`<html>`) because nothing
-is focused. A focus handler that calls `focus()` on the element that already holds it queues nothing, so
-it cannot repeat its own event.
+pull the caret out of the field the user is typing in. `document.activeElement` answers the focused node
+only while it is still in the document — blitz clears the focus when the focused subtree leaves it, and
+the native repeats the membership check so the contract does not rest on that — and answers the body
+when blitz names its root element (`<html>`) because nothing is focused. `blur()` clears the focus with
+blitz's `clear_focus`, which queues the same `blur`/`focusout` and drops `:focus-within`. A focus handler
+that calls `focus()` on the element that already holds it queues nothing, so it cannot repeat its own
+event.
 
 Verify: `crates/meow-js/tests/focus_api.rs` was RED first (`document.activeElement` undefined) and GREEN
 after: `focus()` on a text input makes `activeElement` that input and fires one `focus`, the previous
@@ -917,8 +919,12 @@ element gets one `blur`, `blur()` leaves `activeElement` on the body, a fresh pa
 the body, a `disabled` input and a detached element take no focus, and a `focus` handler that calls
 `focus()` again fires no second event. `only_a_focusable_element_can_take_the_focus` was RED first (the
 `<div>` and the body took the focus) and `a_control_in_a_disabled_fieldset_is_not_focused` likewise (the
-control inside the fieldset took it). The `tab_focus`, `interaction`, `events`, `js_events` and
-`text_editing` suites stay green.
+control inside the fieldset took it). `removing_the_focused_node_leaves_the_body_active`,
+`active_element_never_throws_after_the_body_is_removed` and (in the shell's `tab_focus`)
+`tab_after_the_focused_element_is_removed_moves_on` pin the removed-node, removed-body and next-Tab
+cases; they were green against this pin, because blitz's own removal steps already clear the focus —
+the native's membership check keeps the getter's contract independent of that. The `tab_focus`,
+`interaction`, `events`, `js_events` and `text_editing` suites stay green.
 Date: 2026-12-15.
 ## D280: the Tab walk skips a `disabled` attribute Blitz cannot read
 

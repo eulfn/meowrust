@@ -209,3 +209,55 @@ fn a_control_in_a_disabled_fieldset_is_not_focused() {
         "a control a disabled fieldset disables took the focus"
     );
 }
+
+/// `document.activeElement` answers the body once the focused node is removed from the document, not a
+/// wrapper for the node blitz may still name — a focus trap or an `activeElement === field` check must
+/// not keep reading a removed field that no keystroke can reach.
+#[test]
+fn removing_the_focused_node_leaves_the_body_active() {
+    let (mut doc, js) = page(
+        r#"<!doctype html><title>focus</title><body><p id=log></p><input id=gone><input id=next>
+        <script>
+          var log = [];
+          var note = function (what) {
+            var active = document.activeElement;
+            log.push(what + '@' + (active === null ? 'null' : (active.id || active.tagName)));
+            document.getElementById('log').textContent = log.join(',');
+          };
+          setTimeout(function () {
+            document.getElementById('gone').focus();
+            note('focused');
+            document.getElementById('gone').remove();
+            note('removed');
+          }, 0);
+        </script></body>"#,
+    );
+    run_and_deliver(&mut doc, &js, Duration::from_millis(1));
+    assert_eq!(
+        text(&doc, "log"),
+        "focused@gone,removed@BODY",
+        "activeElement answered a wrapper for the removed node"
+    );
+}
+
+/// Reading `activeElement` never throws when the body itself is removed: the getter's fallback is
+/// `document.body`, which is now null, so it answers null. The title lives in the head the removal
+/// leaves, so it records what the getter said.
+#[test]
+fn active_element_never_throws_after_the_body_is_removed() {
+    let (mut doc, js) = page(
+        r#"<!doctype html><title id=t>unread</title><body><p id=log></p>
+        <script>
+          setTimeout(function () {
+            document.body.remove();
+            document.title = String(document.activeElement);
+          }, 0);
+        </script></body>"#,
+    );
+    run_and_deliver(&mut doc, &js, Duration::from_millis(1));
+    assert_eq!(
+        text(&doc, "t"),
+        "null",
+        "activeElement threw or answered the removed body"
+    );
+}
