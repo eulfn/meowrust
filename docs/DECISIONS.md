@@ -1414,6 +1414,11 @@ why the method says so. `set_visible` runs no page script in this build (no `vis
 dispatched), so it has nothing to check. No cap, budget or limit changed, and a measurement is still
 gated on the engine's tree-change signal, so a path that ran nothing costs a compare.
 
+One order moved with the funnel: `tick` used to play the clicks a listener queued before the form
+submits and scrolls it queued, and now those run first and the clicks last, in `after_js` — so a
+`form.submit()` that a played click makes waits one tick (`next_timer` wakes the loop at once through
+`has_pending_form_submits`), and a click a scroll listener queues is played in the same tick.
+
 Verify: `crates/meow-shell/tests/js_entry_points.rs` runs a listener for each entry point that puts
 the document past the shell's 2 MiB text cap — the one cap a script can cross, since nesting is
 refused by the natives one level under the shell's threshold — and expects the refusal page; all five

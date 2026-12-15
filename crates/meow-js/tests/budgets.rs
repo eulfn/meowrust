@@ -147,3 +147,37 @@ fn a_16_kib_inner_html_stays_inside_the_script_budget() {
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(caught(&doc), "2340");
 }
+
+/// A timer callback gets the budget its call was given, not the 2 s default: `with_script_budget`
+/// sets the override the call into JS reads, and every callback then resets its own deadline — that
+/// reset read the default, so a callback under a 50 ms override ran to two seconds regardless.
+#[test]
+fn a_callback_is_cut_at_the_budget_the_call_was_given() {
+    let mut doc = HtmlDocument::from_html(
+        "<title>t</title><p id=o>no</p><script>\
+         setTimeout(function () { var end = Date.now() + 400; while (Date.now() < end) {} \
+         document.getElementById('o').textContent = 'ran'; }, 0);</script>",
+        DocumentConfig {
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let (js, errors) = meow_js::start(&mut doc, None);
+    let js = js.expect("an engine");
+    assert!(errors.is_empty(), "{errors:?}");
+    meow_js::with_script_budget(Duration::from_millis(50), || {
+        js.enter(&mut doc, |_| {
+            js.tick(Instant::now() + Duration::from_millis(1))
+        })
+    });
+    let out = doc
+        .get_element_by_id("o")
+        .and_then(|id| doc.get_node(id))
+        .map(|node| node.text_content())
+        .unwrap_or_default();
+    assert_eq!(
+        out, "no",
+        "the callback ran past the budget the call was given"
+    );
+}

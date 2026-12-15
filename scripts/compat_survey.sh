@@ -228,12 +228,32 @@ env.update(
     XDG_CACHE_HOME=cache,
 )
 with open(out, "wb") as stdout, open(err, "wb") as stderr:
-    rc = subprocess.run(
-        ["timeout", timeout_s, shell, "--frames", str(frames), url],
-        env=env,
-        stdout=stdout,
-        stderr=stderr,
-    ).returncode
+    try:
+        # `-k 5`: a shell that ignored SIGTERM would otherwise hold the survey open past its timeout.
+        proc = subprocess.Popen(
+            ["timeout", "-k", "5", timeout_s, shell, "--frames", str(frames), url],
+            env=env,
+            stdout=stdout,
+            stderr=stderr,
+        )
+        try:
+            rc = proc.wait()
+        except KeyboardInterrupt:
+            # Ctrl+C: ask `timeout` to stop its shell and wait for it, so the survey's EXIT trap kills
+            # weston only once the run is gone; subprocess.run would SIGKILL `timeout` after 0.25 s and
+            # leave meow-shell running with no watchdog.
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            raise
+    except OSError as e:
+        # The run never started (`timeout` missing, say): the reason goes into this site's .err, not
+        # only the survey's stderr, so the table's note and the kept file agree.
+        stderr.write(f"compat_survey: could not start the run: {e}\n".encode())
+        rc = 1
 with open(peak_file, "w") as peak:
     peak.write(str(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss))
 # A child killed by a signal comes back negative; report it as $? would have.
