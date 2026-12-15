@@ -1011,7 +1011,6 @@ and text whose `ownerDocument` is the document while the parsed node keeps its p
 the copy appends and queries like any node; and an imported fragment carrying a `<script>` inserts it
 without running it. The DOM and DOMParser suites stay green. `scripts/gate.sh` prints `GATE ok` and
 `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-15.
-
 ## D285: `document.createElementNS` builds HTML and SVG, and refuses everything else
 
 Why: libraries build SVG icons, ads and inline charts through `createElementNS`; the member was absent, so
@@ -1136,3 +1135,24 @@ Verify: `crates/meow-js/tests/import_node.rs::an_imported_fragment_copies_its_ch
 (the import read `null`) and GREEN after: a fragment holding a comment and a paragraph imports as
 nodeType 11 with two children, the first a comment (8) and the second reading `a`; the existing deep
 import test stays green. Date: 2026-12-15.
+## D291: `img-src` holds the images a page names
+
+Why: a page under `img-src 'none'` still had every image fetched through the sub-resource loader, so a
+tracking pixel learned the page's address and carried the site's cookies: the policy named the list but
+nothing judged it, and the request left the browser anyway.
+
+How: `ScriptPolicy` parses `img-src` with the `default-src` fallback and keeps it as a list of its own
+(`image_sources`, beside `script-src` with its elem/attr variants, `style-src` and `form-action`),
+answering `allows_image` under every policy; the shell hands the response's policy to
+`MeowNetProvider`, which refuses a disallowed image before its request thread is spawned, so no request,
+no cookies and no page address leave the browser. The helper that judged a `style-src` list is
+`url_sources` now that an `img-src` list is judged by the same URL rules; a `default-src`-only policy
+still restricts images as it restricts scripts, and a policy naming none of them still restricts nothing
+(`restricts`).
+
+Verify: `crates/meow-net/tests/csp_policy.rs` pins parsing, the `default-src` fallback and the judging of
+every URL a page may name (`img_src` cases, 20 tests); `crates/meow-shell/tests/csp.rs::img_src_none_never_fetches_the_pages_images`
+proves the provider refuses the request itself, so a hostile page cannot make a disallowed image fetch,
+and `img_src_judges_every_image_url_including_data` keeps `data:` images honest (24 tests). The
+`form-action` cases from the other side of the rebase stay green in the same runs, and the gate prints
+`GATE ok tests=1188/1188` with the headless proof `PROVED`. Date: 2026-12-15.

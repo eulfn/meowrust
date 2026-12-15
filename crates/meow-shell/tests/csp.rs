@@ -221,6 +221,68 @@ fn clearing_a_style_through_cssom_removes_the_declaration() {
     }
 }
 
+/// Wait up to `wait` for the server to have been asked for `path`, so a refused request and a
+/// slow one are told apart without a blind sleep.
+fn asked_within(log: &Log, path: &str, wait: Duration) -> bool {
+    let deadline = Instant::now() + wait;
+    while Instant::now() < deadline {
+        if asked(log, path) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    asked(log, path)
+}
+
+/// `img-src` (falling back to `default-src`) holds the images a page names: a refused one is never
+/// fetched, so a tracking pixel cannot report the visit.
+#[test]
+fn img_src_none_never_fetches_the_pages_images() {
+    for (policy, fetched) in [
+        ("img-src 'none'", false),
+        ("img-src 'self'", true),
+        ("default-src 'none'", false),
+    ] {
+        let (base, log) = serve(
+            &format!("Content-Security-Policy: {policy}\r\n"),
+            "<img src=\"/i.png\"><div id=box>x</div>".to_owned(),
+            String::new(),
+        );
+        let doc = page(&format!("{base}/page"));
+        let seen = asked_within(&log, "/i.png", Duration::from_millis(500));
+        assert_eq!(seen, fetched, "{policy}: /i.png was requested={seen}");
+        assert!(
+            width(&doc, "box") > 200.0,
+            "{policy}: the page did not lay out"
+        );
+    }
+}
+
+/// The directive decides every image URL, including a `data:` one (decoded, never fetched), and a
+/// policy for another resource kind says nothing about images.
+#[test]
+fn img_src_judges_every_image_url_including_data() {
+    let doc = "https://example.test/page";
+    let none = meow_net::ScriptPolicy::parse("img-src 'none'");
+    assert!(!none.allows_image(doc, "data:image/png;base64,AA"));
+    assert!(!none.allows_image(doc, "https://example.test/i.png"));
+    let data = meow_net::ScriptPolicy::parse("img-src data:");
+    assert!(data.allows_image(doc, "data:image/png;base64,AA"));
+    assert!(!data.allows_image(doc, "https://example.test/i.png"));
+    let own = meow_net::ScriptPolicy::parse("img-src 'self'");
+    assert!(own.allows_image(doc, "https://example.test/i.png"));
+    assert!(!own.allows_image(doc, "https://other.test/i.png"));
+    assert!(
+        !meow_net::ScriptPolicy::parse("default-src 'none'")
+            .allows_image(doc, "https://example.test/i.png")
+    );
+    assert!(
+        meow_net::ScriptPolicy::parse("script-src 'none'")
+            .allows_image(doc, "https://example.test/i.png")
+    );
+    assert!(meow_net::ScriptPolicy::parse("").allows_image(doc, "https://example.test/i.png"));
+}
+
 /// A nonce still admits the `<style>` element a script builds with it under a nonce-only policy.
 #[test]
 fn a_nonce_lets_a_script_add_its_style_block() {

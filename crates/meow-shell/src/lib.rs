@@ -362,10 +362,14 @@ fn page_config(
     base: Option<&str>,
     shell: Option<Arc<dyn ShellProvider>>,
     budget: Arc<PageBudget>,
+    policy: Option<meow_net::ScriptPolicy>,
 ) -> DocumentConfig {
     DocumentConfig {
         // file:// sub-resources are served only when the document itself is a local file.
-        net_provider: Some(Arc::new(MeowNetProvider::new_for(base.unwrap_or_default()))),
+        net_provider: Some(Arc::new(MeowNetProvider::with_policy(
+            base.unwrap_or_default(),
+            policy,
+        ))),
         base_url: base.map(str::to_owned),
         shell_provider: shell,
         // Without it `innerHTML = ...` parses nothing; sub-documents share this page's iframe budget.
@@ -508,14 +512,33 @@ fn build_page_with_policy_and_budget(
     // rest through the provider the document config hands to Blitz.
     let budget = Arc::new(PageBudget::with_node_limit(node_limit));
     // The document config is built twice on the refusal path (the page, then the refusal page), so it is
-    // made in one place: the same providers, the same base, the same shell.
-    let config = || page_config(base.as_deref(), shell.clone(), budget.clone());
+    // made in one place: the same providers, the same base, the same shell. The response's policy goes to
+    // the net provider too, because `img-src` holds the images the document's markup names.
+    let net_policy = policy.cloned();
+    let config = || {
+        page_config(
+            base.as_deref(),
+            shell.clone(),
+            budget.clone(),
+            net_policy.clone(),
+        )
+    };
     // P2-12: the page keeps a way to make the same config again, for the refusal page a timer or an event
     // may later swap in; without it that page had no base, provider or shell.
     let keeps_config = |page: page::PageDoc| {
-        let (base, shell, budget) = (base.clone(), shell.clone(), budget.clone());
+        let (base, shell, budget, net_policy) = (
+            base.clone(),
+            shell.clone(),
+            budget.clone(),
+            net_policy.clone(),
+        );
         page.with_config(Box::new(move || {
-            page_config(base.as_deref(), shell.clone(), budget.clone())
+            page_config(
+                base.as_deref(),
+                shell.clone(),
+                budget.clone(),
+                net_policy.clone(),
+            )
         }))
     };
 

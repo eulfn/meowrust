@@ -8,7 +8,7 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
-use crate::{MAX_BODY_BYTES, NetError};
+use crate::{MAX_BODY_BYTES, NetError, ScriptPolicy};
 
 /// Most sub-resource requests one document runs at the same time (F4). The rest wait for a slot, so a
 /// page with hundreds of `<img>` tags holds at most this many bodies of up to `MAX_BODY_BYTES` at once.
@@ -66,6 +66,9 @@ pub struct MeowNetProvider {
     allow_file: bool,
     /// The document's URL: sub-resources on its site use the cookie jar, others do not (D30).
     doc_url: Option<String>,
+    /// The response's `Content-Security-Policy`, when it carried one: `img-src` holds the images the
+    /// document names, so a tracking pixel under `img-src 'none'` is refused before the request.
+    policy: Option<ScriptPolicy>,
     /// The concurrency cap for this document's requests.
     slots: Arc<Slots>,
 }
@@ -80,7 +83,17 @@ impl MeowNetProvider {
             image_budget: MAX_IMAGE_PIXELS_PER_DOCUMENT,
             allow_file: has_scheme(doc_url, "file"),
             doc_url: Some(doc_url.to_owned()),
+            policy: None,
             slots: Arc::default(),
+        }
+    }
+
+    /// [`new_for`](Self::new_for) under the document's `Content-Security-Policy`: `img-src` (falling
+    /// back to `default-src`) then decides which images the document may fetch.
+    pub fn with_policy(doc_url: &str, policy: Option<ScriptPolicy>) -> Self {
+        Self {
+            policy,
+            ..Self::new_for(doc_url)
         }
     }
 
@@ -114,6 +127,15 @@ impl NetProvider for MeowNetProvider {
         let (limit, allow_file) = (self.limit, self.allow_file);
         let doc_url = self.doc_url.clone();
         let url = request.url.to_string();
+        // `img-src`: a refused image is answered here, before a thread or a request, so a tracking
+        // pixel never learns the page's address and never carries the site's cookies.
+        if let Some(policy) = self.policy.as_ref()
+            && is_image_request(&request, &url)
+            && !policy.allows_image(self.doc_url.as_deref().unwrap_or_default(), &url)
+        {
+            fail(handler, url, "refused by the page's img-src".into());
+            return;
+        }
         let slots = Arc::clone(&self.slots);
         let image_pixels = Arc::clone(&self.image_pixels);
         let image_budget = self.image_budget;
@@ -349,6 +371,12 @@ fn jpeg_size(b: &[u8]) -> Option<(u32, u32)> {
 fn fail(handler: Box<dyn NetHandler>, url: String, why: String) {
     eprintln!("meow-net: dropped {url}: {why}");
     handler.error(url, why);
+}
+
+/// Whether a sub-resource request is an image: Blitz sets no `Accept` on an image request, so the
+/// extension does, through the same `request_accept` the request itself is sent with.
+fn is_image_request(request: &Request, url: &str) -> bool {
+    request_accept(request, url).starts_with("image/")
 }
 
 /// The `Accept` for a sub-resource. A value the caller already put on the request is what it can do
