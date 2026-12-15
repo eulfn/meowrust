@@ -3683,7 +3683,7 @@ is not defined`), `observers.rs::a_fragments_move_reports_its_children_not_the_f
 `performance_timing.rs::performance_names_a_time_origin_and_a_navigation_timing` (`undefined` before).
 Date: 2026-12-15.
 
-## D276: a stream strips a UTF-8 BOM only at its start
+## D278: a stream strips a UTF-8 BOM only at its start
 
 Why: `TextDecoder.decode` stripped `EF BB BF` at the start of every `stream: true` chunk, so a later
 chunk that legitimately began with those three bytes lost a real U+FEFF — page data, not a marker.
@@ -3713,3 +3713,25 @@ Verify: `crates/meow-js/tests/css_escape.rs::css_escape_serializes_an_identifier
 first (`CSS is not defined`) and GREEN after: `a\ b`, `\30 x`, `\-`, `-\31 a`, `--foo`, `\1 `, `\7f `,
 `é`, the empty string, `\31 23` for the number 123, a throwing `toString` answers without throwing, and
 `querySelector('#' + CSS.escape(id))` matches the element whose id holds a space. Date: 2026-12-15.
+## D279: `element.focus()`, `blur()` and `document.activeElement` are blitz's focus state
+
+Why: a page that autofocuses a field on load (`input.focus()`), or a focus manager that reads
+`document.activeElement`, threw or read `undefined`: the element prototype had no `focus`/`blur` and the
+document no `activeElement`, although blitz already keeps the focus state that Tab moves.
+
+How: two natives beside the DOM natives answer blitz's own state — `set_focus_to`, which queues the
+`focus`/`blur`/`focusin`/`focusout` events the Tab path fires, refuses a node that is not in the
+document, and only marks the two elements' state plus requests the redraw the `:focus` rule needs (no
+style or layout pass, no tree change); and `get_focussed_node_id`, from which `document.activeElement`
+is read. The prelude refuses a control the markup marks `disabled` (the attribute is present,
+whatever its value) before the native is reached, `blur()` hands the focus to the body only when this
+element holds it, and `document.activeElement` answers the body when blitz answers its root element
+(`<html>`) because nothing is focused. A focus handler that calls `focus()` on the element that already
+holds it queues nothing, so it cannot repeat its own event.
+
+Verify: `crates/meow-js/tests/focus_api.rs` was RED first (`document.activeElement` undefined) and GREEN
+after: `focus()` on a text input makes `activeElement` that input and fires one `focus`, the previous
+element gets one `blur`, `blur()` moves the focus to the body, a fresh page's `activeElement` is the
+body, a `disabled` input and a detached element take no focus, and a `focus` handler that calls
+`focus()` again fires no second event. The `tab_focus` and `text_editing` suites stay green.
+Date: 2026-12-15.

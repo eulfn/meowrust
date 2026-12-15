@@ -138,6 +138,7 @@
   `getElementsByName`, `createElement`, `createTextNode`, `body`/`head`/`documentElement`, `title`,
   `scripts`/`currentScript`, `links`/`anchors`/`images`, `readyState`, `hidden`, `fonts`, `hasFocus`,
   `characterSet`/`contentType` (the response's encoding label, uppercased, and MIME type),
+  `activeElement` (the focused element, else the body),
   `createEvent` and `location` (`cookie` is the stub its own entry
   describes; `referrer` is the initiating page's URL, empty for a typed address, a bookmark, a history
   move or a restored tab); a node has `parentNode`/`parentElement`, `childNodes`/`children`, `firstChild`/`lastChild`,
@@ -148,7 +149,8 @@
   writes, `setProperty`, `removeProperty`, `getPropertyValue`, `cssText`), `dataset`, `getAttribute`/
   `setAttribute`/`hasAttribute`/`removeAttribute`/`getAttributeNames`, `appendChild`/`insertBefore`/
   `removeChild`, `prepend`/`append`/`before`/`after`/`replaceWith`/`remove()`, `matches`/`closest`,
-  `insertAdjacentHTML`, and URL-valued `href`/`src` on the tags that have them; `scrollIntoView` puts
+  `insertAdjacentHTML`, `focus`/`blur` (blitz's own focus state: a `disabled` control and a detached
+  node are refused), and URL-valued `href`/`src` on the tags that have them; `scrollIntoView` puts
   the element's top at the viewport top (or, with `false`/`{block: "end"}`, its bottom at the bottom;
   `behavior: "smooth"` scrolls at once, and a `display:none` element does nothing); form state is `value` (input,
   textarea, select, option), `checked`/`defaultChecked`/`disabled`, and a select's `options`/`selectedOptions`/

@@ -923,6 +923,20 @@
     }
     get disabled() { return n.getAttr(this._id, "disabled") != null; }
     set disabled(v) { if (v) n.setAttr(this._id, "disabled", ""); else n.delAttr(this._id, "disabled"); }
+    // A page that focuses its own control from script (`autofocus` on load, a focus manager, a click
+    // handler). A browser refuses a control the markup marks `disabled` — the attribute is present,
+    // whatever its value — and a node that is not in the document, which blitz's `set_focus_to` refuses
+    // itself; either way the focus stays where it was. The move queues the `focus`/`focusin` (and
+    // `blur`/`focusout`) events the Tab path fires; the shell delivers them on the event loop.
+    focus() {
+      if (this.disabled) return;
+      n.focusElement(this._id);
+    }
+    // `blur()`: handing the focus to the body is how a browser clears it, and only when this element is
+    // the one holding it.
+    blur() {
+      if (document.activeElement === this && document.body) document.body.focus();
+    }
     // A page that activates its own control from script. The engine holds the document while this
     // script runs, so the click is the shell's to play: it sends the pointer pair a user's click
     // sends, so listeners run (target, bubbling, cancelable), `preventDefault` stops the activation,
@@ -1127,6 +1141,13 @@
     get body() { return wrap(n.query("body")); },
     get head() { return wrap(n.query("head")); },
     get documentElement() { return wrap(n.query("html")); },
+    // `document.activeElement`: the element that holds the focus, and the body while nothing is focused
+    // — blitz answers its root element (`<html>`) when no node has been focused, which is not what a
+    // page reads.
+    get activeElement() {
+      const el = wrap(n.activeElement());
+      return el && el !== this.documentElement ? el : this.body;
+    },
     get title() { return n.getTitle(); },
     // The encoding the response declared (uppercased, `UTF-8` when it named none) and the MIME type
     // the shell decided: a page reads them to pick a parser or a charset. The shell hands both in
