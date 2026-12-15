@@ -1,7 +1,7 @@
 # Findings index
 
-One row per accepted finding. The full text lives in `docs/findings/NNN-<topic>.md`; the Orchestrator copies
-each accepted Researcher result there (one writer per file) and notes who wrote it.
+One row per finding. The full text lives in `docs/findings/NNN-<topic>.md`. A finding is a dated
+measurement and is never rewritten; when a later change makes it out of date, the row says so here.
 
 | id | topic | source | file | date |
 |---|---|---|---|---|
@@ -15,4 +15,19 @@ each accepted Researcher result there (one writer per file) and notes who wrote 
 | F007 | Blitz spike: cold build cost, `large.html` parse/style/layout timing and RSS, headless PNG render | T19 Developer | docs/findings/007-blitz-spike.md | 2026-12-10 |
 | F008 | the window backend: blitz-shell/anyrender_vello/vello/wgpu/winit versions and dates, the resolved window tree (exactly one wgpu 30.0.2), the blitz-shell window API, and its panic-only failure paths | T27 Researcher | docs/findings/008-window-backend.md | 2026-12-10 |
 | F009 | first load: `medium.html`'s first resolve is 513 ms, 97.4 % of it Parley inline-text construction, one fontconfig `FcFontMatch` per shaped block (a Latin document *with* a `lang` attribute can never cache its fallback in fontique 0.14 — deleting `lang="en"` drops it to 36 ms); a shared `FontContext` changes nothing | T30 Developer | docs/findings/009-first-load.md | 2026-12-10 |
+| F010 | where first load goes after the fontique fix: the M8 starting measurement | M8 measurement | docs/findings/010-m8-first-measurement.md | 2026-12-10 |
+| F011 | what 25 real pages do in meow-shell: 23 render two frames, 2 never load, and what the rest costs | compatibility survey | docs/findings/011-compat-survey.md | 2026-12-10 |
+| F012 | a public-suffix list for cookies (S3) | security fix research | docs/findings/012-public-suffix.md | 2026-12-10 |
+| F013 | the same 25 pages after F011's five fixes: 24 of 25 render, 14 JavaScript errors remain | compatibility survey re-run | docs/findings/013-compat-survey-rerun.md | 2026-12-11 |
 | F014 | the slow pages: bbc.com/news spends 12.1 s of its load fetching 50 `<script src>` tags one at a time; fetching them six at a time takes the phase to 6.4 s (`meow_js::collect`, D87) | load-speed task, Developer measurement | docs/findings/014-load-speed.md | 2026-12-11 |
+| F015 | JPEG, GIF and WebP for `<img>` (alpha gap 1) | image-formats task | docs/findings/015-image-formats.md | 2026-12-11 |
+
+## Out of date
+
+- F007, F009: the per-block fontconfig cost they measured is fixed by the vendored fontique fallback-cache
+  fix (vendor/fontique/VENDORED.md); F010 is the measurement after it.
+- F011: superseded by F013 (the same 25 pages after the fixes). The nightly survey now writes a fresh table
+  per main version (scripts/compat_survey.sh).
+- F014: its "D87" is the decision "a page's external scripts are fetched six at a time, then run in document
+  order" (D91 today); decision numbers were
+  renumbered when branches merged, so search docs/DECISIONS.md by title.

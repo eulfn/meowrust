@@ -1,5 +1,9 @@
 # Workflow log
 
+A historical record of the M0 pilot (2026-12-09), kept for its wall-clock noise numbers, which
+`scripts/perf_compare.py` and docs/REQUIREMENTS.md cite. The workflow it describes is retired (AGENTS.md has the
+current one).
+
 The point of this run was the workflow, not the browser. This file records what the pilot cost, where it
 misled us, and the changes to apply before M1. Numbers only; adjectives are not evidence.
 
