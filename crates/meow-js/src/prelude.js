@@ -748,9 +748,9 @@
     }
   };
   // `document.createDocumentFragment()`: the detached container a page builds a list in before moving
-  // it in. shortcut: only what list builders use is here — no `Range`, no clone/replace on the
-  // fragment itself, and the container is a detached element behind the scenes; the children move
-  // through the normal budget-checked natives.
+  // it in. shortcut: only what list builders use is here — no `Range` and no clone on the fragment
+  // itself, and the container is a detached element behind the scenes; the children move through the
+  // normal budget-checked natives.
   class DocumentFragment extends Node {
     constructor(id) { super(id); this._fragment = true; }
     get nodeType() { return 11; }
@@ -769,6 +769,22 @@
       if (ref == null) { n.append(this._id, idOf(c)); return c; }
       n.insertBefore(this._id, idOf(c), idOf(ref));
       return c;
+    }
+    // A child still inside a fragment has the fragment as its parent here, and jQuery's `parseHTML`
+    // leaves its nodes in one and then removes or replaces them; without these, `x.remove()`,
+    // `c.replaceWith(d)` and the `parentNode.removeChild(x)` idiom throw. The fragment's own id is the
+    // parent `n.remove` checks. A fragment's arrival goes through `adoptFragment`, as with an element.
+    removeChild(c) { n.remove(this._id, idOf(c)); return c; }
+    replaceChild(c, old) {
+      if (c === old) return old;
+      if (c && c._fragment) {
+        adoptFragment(this, c, old);
+        n.remove(this._id, idOf(old));
+        return old;
+      }
+      n.insertBefore(this._id, idOf(c), idOf(old));
+      n.remove(this._id, idOf(old));
+      return old;
     }
     append(...items) { for (const k of this._nodes(items)) this.appendChild(k); }
     prepend(...items) {
