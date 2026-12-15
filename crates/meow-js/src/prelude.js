@@ -2216,14 +2216,21 @@
     }
     json() { return this.text().then((t) => JSON.parse(t)); }
     // The body the page already holds, as a Blob of the same bytes: the spec gives it the response's
-    // Content-Type, and the body is used up, as `text()` uses it up.
+    // Content-Type, and the body is used up once the Blob is built. Over the per-blob cap the promise
+    // is rejected instead; a synchronous throw here would skip the caller's `.catch` and lose the body.
     blob() {
       if (this._body === null) return Promise.reject(new TypeError("body already used"));
       const body = this._body;
-      this._body = null;
       const header = this.headers.get("content-type") || "";
       const type = header.split(";")[0].trim().toLowerCase();
-      return Promise.resolve(new Blob([body], { type: type }));
+      let blob;
+      try {
+        blob = new Blob([body], { type: type });
+      } catch (e) {
+        return Promise.reject(e);
+      }
+      this._body = null;
+      return Promise.resolve(blob);
     }
     // `bodyUsed` and `clone()`: a wrapper clones a response before parsing, so it can keep one copy
     // for a cache and read the other. The clone carries the body string and its own copy of the

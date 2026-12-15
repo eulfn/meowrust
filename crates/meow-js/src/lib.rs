@@ -1334,7 +1334,7 @@ impl Js {
     ) -> Result<Js, String> {
         let rt = Runtime::new().map_err(|e| e.to_string())?;
         rt.set_memory_limit(MEMORY_LIMIT);
-        let deadline = Rc::new(Cell::new(Instant::now() + SCRIPT_BUDGET));
+        let deadline = Rc::new(Cell::new(Instant::now() + script_budget()));
         let d = deadline.clone();
         rt.set_interrupt_handler(Some(Box::new(move || Instant::now() > d.get())));
         let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
@@ -2817,11 +2817,14 @@ fn install<'js>(
             })
             .unwrap_or_default())
     });
-    // A Blob's bytes, charged to the document's text budget under the text natives' 1 MiB cap: the
-    // page may pin up to the budget in blobs, and a single one past the cap is refused with the
-    // RangeError a 1 MiB string gets.
-    budget_native!("blobBytes", |c, _d, b, bytes: f64| {
-        b.capped_text(&c, bytes.max(0.0) as usize)?;
+    // A Blob's bytes, held under the text natives' 1 MiB per-blob cap but not charged to the
+    // document's text budget: the bytes are JS heap, already capped by MEMORY_LIMIT, and the budget
+    // only counts up — a page making a 100 KB Blob a frame used the whole 64 MiB up after ~640 of
+    // them and every later text write threw, with every blob long since freed.
+    budget_native!("blobBytes", |c, _d, _b, bytes: f64| {
+        if bytes.max(0.0) as usize > MAX_STRING_BYTES {
+            return throw_range(&c, "string is larger than 1 MiB");
+        }
         Ok::<_, Error>(())
     });
     native_write!("setText", |c, d, b, id: f64, s: String| {
