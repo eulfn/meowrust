@@ -3278,13 +3278,21 @@ fn install<'js>(
     // `element.focus()` and `document.activeElement`: the focus state is blitz's. `set_focus_to`
     // queues the `focus`/`blur`/`focusin`/`focusout` events the Tab path fires and refuses a node that
     // is not in the document; it marks the two elements' state and asks for the redraw the `:focus`
-    // rule needs, and runs no style or layout pass of its own. Only a node the Tab order would stop on
-    // takes the focus — a `<div>` with no `tabindex`, the body — so a page's stray `container.focus()`
-    // cannot move the caret out of the field the user is typing in. The prelude refuses a `disabled`
-    // control, or one an ancestor `<fieldset disabled>` disables, before this is reached.
+    // rule needs, and runs no style or layout pass of its own. Only a focusable element takes the
+    // focus: a Tab stop, or any element with a `tabindex` at all — `-1` included, which a browser
+    // means as "focus by script, skipped by Tab" — while a `<div>` with no `tabindex` and the body do
+    // not, so a page's stray `container.focus()` cannot move the caret out of the field the user is
+    // typing in. The prelude refuses a `disabled` control, or one an ancestor `<fieldset disabled>`
+    // disables, before this is reached.
     native!("focusElement", |c, d, id: f64| {
         let id = element(&c, d, id)?;
-        if d.get_node(id).is_some_and(|node| node.is_focussable()) {
+        let focusable = d.get_node(id).is_some_and(|node| {
+            node.is_focussable()
+                || node
+                    .element_data()
+                    .is_some_and(|el| el.attr_parsed::<i32>(LocalName::from("tabindex")).is_some())
+        });
+        if focusable {
             d.set_focus_to(id);
         }
         Ok::<_, Error>(())

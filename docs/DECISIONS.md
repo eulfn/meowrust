@@ -903,9 +903,10 @@ document, and only marks the two elements' state plus requests the redraw the `:
 style or layout pass, no tree change); and `get_focussed_node_id`, from which `document.activeElement`
 is read. The prelude refuses a control the markup disables — its own `disabled` attribute, whatever its
 value, or an ancestor `<fieldset disabled>`'s except inside that fieldset's first `<legend>` — and the
-native focuses only what the Tab order stops on (blitz's `is_focussable`: a `<div>` with no `tabindex`,
-the body and anything else the walk skips take nothing), so a page's stray `container.focus()` cannot
-pull the caret out of the field the user is typing in. `blur()` clears the focus with blitz's
+native focuses only a focusable element: a Tab stop (blitz's `is_focussable`) or any element with a
+`tabindex`, `-1` included (a browser's "focus by script, skipped by Tab"), while a `<div>` with no
+`tabindex`, the body and anything else without one take nothing, so a page's stray `container.focus()`
+cannot pull the caret out of the field the user is typing in. `blur()` clears the focus with blitz's
 `clear_focus`, which queues the same `blur`/`focusout` and drops `:focus-within`, and
 `document.activeElement` answers the body when blitz answers its root element (`<html>`) because nothing
 is focused. A focus handler that calls `focus()` on the element that already holds it queues nothing, so
@@ -917,8 +918,10 @@ element gets one `blur`, `blur()` leaves `activeElement` on the body, a fresh pa
 the body, a `disabled` input and a detached element take no focus, and a `focus` handler that calls
 `focus()` again fires no second event. `only_a_focusable_element_can_take_the_focus` was RED first (the
 `<div>` and the body took the focus) and `a_control_in_a_disabled_fieldset_is_not_focused` likewise (the
-control inside the fieldset took it). The `tab_focus`, `interaction`, `events`, `js_events` and
-`text_editing` suites stay green.
+control inside the fieldset took it); `a_negative_tabindex_element_takes_script_focus` was RED first too
+(a `tabindex=-1` menu kept the input's focus) and passes: a `tabindex=-1` element takes script focus, as
+a browser's "focus by script, skipped by Tab" means it to. The `tab_focus`, `interaction`, `events`,
+`js_events` and `text_editing` suites stay green.
 Date: 2026-12-15.
 ## D280: the Tab walk skips a `disabled` attribute Blitz cannot read
 

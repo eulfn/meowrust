@@ -179,6 +179,36 @@ fn only_a_focusable_element_can_take_the_focus() {
     );
 }
 
+/// `tabindex="-1"` is "focusable by script, skipped by Tab": roving-tabindex menus, a dialog's
+/// container, a route target the page focuses after a link. Only a node with no `tabindex` at all is
+/// refused.
+#[test]
+fn a_negative_tabindex_element_takes_script_focus() {
+    let (mut doc, js) = page(
+        r#"<!doctype html><title>focus</title><body><p id=log></p><input id=a>
+        <div id=menu tabindex=-1>m</div>
+        <script>
+          var log = [];
+          var note = function (what) {
+            log.push(what + '@' + (document.activeElement.id || document.activeElement.tagName));
+            document.getElementById('log').textContent = log.join(',');
+          };
+          setTimeout(function () {
+            document.getElementById('a').focus();
+            note('a');
+            document.getElementById('menu').focus();
+            note('menu');
+          }, 0);
+        </script></body>"#,
+    );
+    run_and_deliver(&mut doc, &js, Duration::from_millis(1));
+    assert_eq!(
+        text(&doc, "log"),
+        "a@a,menu@menu",
+        "a tabindex=-1 element did not take script focus"
+    );
+}
+
 /// A control its `<fieldset disabled>` disables takes no focus either — even though its own element is
 /// focusable — except inside that fieldset's first `<legend>`, which the HTML spec exempts.
 #[test]
