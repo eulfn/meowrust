@@ -174,15 +174,31 @@ crash=0
 timeout_count=0
 peak_total=0
 mkdir -p "$OUT/profiles"
+# The Mesa shader cache a first run of a site must build costs about a second (six runs of
+# https://example.com/: 1735 ms median with an empty XDG_CACHE_HOME, 465 ms with a warm shared one), so
+# one untimed run warms a cache shared by the whole survey; HOME, CONFIG, DATA and STATE stay fresh per
+# site, so cookies, session and storage still cannot cross sites, and the shader cache holds compiled
+# programs, not page data.
+CACHE=$OUT/cache
+mkdir -p "$CACHE"
+WARM_PROFILE=$OUT/profiles/.warmup
+mkdir -p "$WARM_PROFILE/home" "$WARM_PROFILE/config" "$WARM_PROFILE/data" "$WARM_PROFILE/state"
+WARM_URL=$(printf '%s\n' "$SITES" | head -n1 | cut -f2)
+[ -n "$WARM_URL" ] || fail "no first site to warm the cache with"
+timeout "$TIMEOUT" env -u DISPLAY -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$RUNTIME_DIR" \
+  WAYLAND_DISPLAY="$SOCKET" HOME="$WARM_PROFILE/home" XDG_CONFIG_HOME="$WARM_PROFILE/config" \
+  XDG_DATA_HOME="$WARM_PROFILE/data" XDG_STATE_HOME="$WARM_PROFILE/state" \
+  XDG_CACHE_HOME="$CACHE" "$SHELL_BIN" --frames "$FRAMES" "$WARM_URL" \
+  >"$OUT/warmup.out" 2>"$OUT/warmup.err" || true
+rm -rf "$WARM_PROFILE"
 while IFS=$'\t' read -r name url; do
   [ -n "$name" ] || continue
-  # Every run gets a fresh, empty profile of its own: the shell reads HOME and the XDG dirs, so with
-  # the caller's they would restore the previous site's tabs (its session) and write history,
-  # session and localStorage into the owner's real profile. The four XDG homes are separated so a
-  # page's store, settings and cache cannot be shared between two runs either.
+  # Every run gets a fresh HOME, config, data and state dir of its own: the shell reads them, so with
+  # the caller's they would restore the previous site's tabs (its session) and write history, session
+  # and localStorage into the owner's real profile. The cache is the survey's one shared dir (above).
   PROFILE=$OUT/profiles/$name
   rm -rf "$PROFILE"
-  mkdir -p "$PROFILE/home" "$PROFILE/config" "$PROFILE/data" "$PROFILE/state" "$PROFILE/cache"
+  mkdir -p "$PROFILE/home" "$PROFILE/config" "$PROFILE/data" "$PROFILE/state"
   start=$(date +%s%N)
   rc=0
   # One python3 per site waits for `timeout` and reads its RUSAGE_CHILDREN high-water mark, which
@@ -190,15 +206,16 @@ while IFS=$'\t' read -r name url; do
   # the result and crash logic below reads what `timeout` said. `ru_maxrss` is KiB on Linux and starts
   # at the wrapper's own fork image (a few MiB), which a browser run swamps.
   python3 - "$OUT/$name.peak" "$TIMEOUT" "$SHELL_BIN" "$FRAMES" "$url" "$OUT/$name.out" \
-    "$OUT/$name.err" "$RUNTIME_DIR" "$SOCKET" "$PROFILE" <<'PY' || rc=$?
+    "$OUT/$name.err" "$RUNTIME_DIR" "$SOCKET" "$PROFILE" "$CACHE" <<'PY' || rc=$?
 import os
 import resource
 import subprocess
 import sys
 
-peak_file, timeout_s, shell, frames, url, out, err, runtime, socket, profile = sys.argv[1:11]
+peak_file, timeout_s, shell, frames, url, out, err, runtime, socket, profile, cache = sys.argv[1:12]
 env = dict(os.environ)
-# The private compositor above and the empty profile: nothing of the caller's session may leak in.
+# The private compositor above and the fresh profile: nothing of the caller's session may leak in;
+# only the shader cache is shared between the sites.
 env.pop("DISPLAY", None)
 env.pop("WAYLAND_SOCKET", None)
 env.update(
@@ -208,7 +225,7 @@ env.update(
     XDG_CONFIG_HOME=f"{profile}/config",
     XDG_DATA_HOME=f"{profile}/data",
     XDG_STATE_HOME=f"{profile}/state",
-    XDG_CACHE_HOME=f"{profile}/cache",
+    XDG_CACHE_HOME=cache,
 )
 with open(out, "wb") as stdout, open(err, "wb") as stderr:
     rc = subprocess.run(
