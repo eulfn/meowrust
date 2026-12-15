@@ -77,9 +77,10 @@ $ scripts/bench.sh --save     # record bench/baseline.json
 ```
 
 `load` is `meow-net` alone, reading the page file (no network); `parse` is the whole `meow dump` over a 1 MiB
-page. `wall_ms` is the minimum of four runs after a warm-up, `peak_kib` the peak RSS. Read
-docs/WORKFLOW_LOG.md before trusting the comparison: wall clock on this laptop swings 1.2–1.9× between runs,
-so the 10 % rule can fire on noise.
+page. `wall_ms` is the minimum of four runs after a warm-up, `peak_kib` the peak RSS. `scripts/gate.sh --perf`
+judges `parse/large` peak RSS at 10 % and the `wall_ms` of `text/medium`, `text/large`, `style/large` and
+`layout/large` at 3× (or +20 ms, whichever is larger), because wall clock on this laptop swings 1.2–1.9×
+between runs (docs/WORKFLOW_LOG.md); the other numbers are recorded, not judged.
 
 ## Layout
 
