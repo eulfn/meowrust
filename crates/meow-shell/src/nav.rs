@@ -346,6 +346,26 @@ pub struct Fetched {
 /// in-window navigation makes. A file read from disk has no `Content-Type`, so its name decides, as
 /// for a `file://` page. The error is a message: startup names it, and the restore skips that tab.
 pub fn fetch_page(target: &str) -> Result<Fetched, String> {
+    // A `data:` target is a document of its own: decoded in-process under the page body cap, with the
+    // media type choosing the view as an http response's Content-Type does. A failed decode is the
+    // message the startup names, like any other unreadable target.
+    if let Ok(url) = Url::parse(target)
+        && url.scheme() == "data"
+    {
+        let page = load_data(&url, meow_net::MAX_BODY_BYTES).map_err(|e| e.to_string())?;
+        let is_page = view::kind(&url, Some(page.content_type.as_str())) == Kind::Page;
+        return Ok(Fetched {
+            status: 200,
+            html: page.html,
+            page: is_page,
+            final_url: page.final_url,
+            charset: page.charset,
+            content_type: page.content_type,
+            script_policy: page.script_policy,
+            referrer_policy: page.referrer_policy,
+            refresh: page.refresh,
+        });
+    }
     // The startup target and a restored tab may carry userinfo: keep it on the request, because ureq
     // turns it into `Authorization: Basic`. The page and the error string name the cleaned URL.
     let response =
@@ -1070,7 +1090,7 @@ impl Navigator {
             ));
         }
         let refusal = match url.scheme() {
-            "http" | "https" => None,
+            "http" | "https" | "data" => None,
             "file" if from_file => None,
             "file" => Some("a web page cannot open a local file".to_owned()),
             s => Some(format!("unsupported link scheme {s}")),
@@ -1463,6 +1483,12 @@ fn load(
             Err(e) => error_page(shown.as_str(), &clean_error(e.into())),
         };
     }
+    if shown.scheme() == "data" {
+        return match load_data(&shown, limit) {
+            Ok(page) => page_from(page),
+            Err(e) => error_page(shown.as_str(), &e),
+        };
+    }
     match load_http(
         url,
         downloads,
@@ -1472,22 +1498,112 @@ fn load(
         limit,
         referrer_policy,
     ) {
-        Ok(page) => Page {
-            target: page.final_url.clone(),
-            url: page.final_url,
-            html: page.html,
-            failed: false,
-            downloaded: page.downloaded,
-            certificate: None,
-            script_policy: page.script_policy,
-            refresh: page.refresh,
-            referrer: None,
-            referrer_policy: page.referrer_policy,
-            charset: page.charset,
-            content_type: page.content_type,
-        },
+        Ok(page) => page_from(page),
         Err(e) => error_page(shown.as_str(), &e),
     }
+}
+
+/// The [`Page`] a loaded response becomes: what an http(s) and a `data:` load share.
+fn page_from(loaded: LoadedHttp) -> Page {
+    Page {
+        target: loaded.final_url.clone(),
+        url: loaded.final_url,
+        html: loaded.html,
+        failed: false,
+        downloaded: loaded.downloaded,
+        certificate: None,
+        script_policy: loaded.script_policy,
+        refresh: loaded.refresh,
+        referrer: None,
+        referrer_policy: loaded.referrer_policy,
+        charset: loaded.charset,
+        content_type: loaded.content_type,
+    }
+}
+
+/// A `data:` document: the payload decoded in-process through the same decoder the sub-resource path
+/// uses, under the page body cap, with its media type choosing the view the way an http response's
+/// Content-Type does. Its URL is the document's own base, so a relative link resolves to nothing and
+/// an absolute one still works; its origin is opaque, so `localStorage` lives in that document's
+/// memory and never reaches a file. An attachment type is not a page, and a data: URL has no name to
+/// save it under, so it is a named refusal rather than a download.
+fn load_data(url: &Url, limit: usize) -> Result<LoadedHttp, LoadError> {
+    let shown = url.as_str();
+    // The error page names the URL, and a data: URL carries the payload in it: name a prefix rather
+    // than a page's worth of bytes.
+    let named: String = shown.chars().take(120).collect();
+    let bytes = match meow_net::decode_data_url(shown, limit) {
+        Ok(bytes) => bytes,
+        Err(meow_net::NetError::BodyTooLarge { limit, .. }) => {
+            return Err(LoadError::TooLarge { url: named, limit });
+        }
+        Err(e) => {
+            return Err(LoadError::Refused {
+                url: named,
+                reason: e.to_string(),
+            });
+        }
+    };
+    let (content_type, charset) = data_media_type(shown);
+    if download::should_download(Some(&content_type), None) {
+        return Err(LoadError::Refused {
+            url: named,
+            reason: format!("a data: URL of type {content_type} is not a page this browser shows"),
+        });
+    }
+    let loaded = meow_net::Loaded {
+        bytes,
+        charset,
+        content_type: Some(content_type.clone()),
+        content_disposition: None,
+        csp: None,
+        referrer_policy: ReferrerPolicy::default(),
+        refresh: None,
+    };
+    let (html, charset) = page_html(url, &loaded);
+    Ok(LoadedHttp {
+        final_url: shown.to_owned(),
+        html,
+        downloaded: false,
+        script_policy: None,
+        refresh: None,
+        referrer_policy: ReferrerPolicy::default(),
+        charset,
+        content_type,
+    })
+}
+
+/// A `data:` URL's media type and charset (RFC 2397): `data:[<mediatype>][;base64],<data>`, with
+/// `text/plain;charset=US-ASCII` when neither is named. Only the essence reaches `document.contentType`
+/// and the view choice; the charset is the label the payload is decoded with, and a label the decoder
+/// does not know falls back to UTF-8.
+fn data_media_type(url: &str) -> (String, Option<String>) {
+    let rest = url.strip_prefix("data:").unwrap_or("");
+    let rest = rest.split('#').next().unwrap_or(rest);
+    let meta = rest.split_once(',').map_or("", |(meta, _)| meta);
+    // `;base64` marks the encoding rather than a parameter: strip it, whatever its case.
+    let meta = match meta.len().checked_sub(7).and_then(|at| meta.get(at..)) {
+        Some(tail) if tail.eq_ignore_ascii_case(";base64") => &meta[..meta.len() - 7],
+        _ => meta,
+    };
+    let mut parts = meta.split(';');
+    let essence = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+    let mut charset = None;
+    for part in parts {
+        let Some((key, value)) = part.split_once('=') else {
+            continue;
+        };
+        let value = value.trim().trim_matches('"');
+        if key.trim().eq_ignore_ascii_case("charset") && !value.is_empty() {
+            charset = Some(value.to_ascii_lowercase());
+        }
+    }
+    let essence = if essence.contains('/') {
+        essence
+    } else {
+        "text/plain".to_owned()
+    };
+    (essence, charset)
 }
 
 /// S11: the page a navigation the user did not start gets when the response is a file. Nothing is

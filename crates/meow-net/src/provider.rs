@@ -469,9 +469,16 @@ fn repair_root_absolute(url: &Url) -> Option<Url> {
 }
 
 /// Decodes `data:[<mediatype>][;base64],<data>` (RFC 2397): percent-decoding, then base64 if the
-/// media type ends in `;base64`. The decoded size is held to `limit`.
-fn decode_data_url(url: &str, limit: usize) -> Result<Vec<u8>, NetError> {
-    let bad = |why: &str| crate::refused(url, format!("bad data: URL: {why}"));
+/// media type ends in `;base64`. The decoded size is held to `limit`. Public because the shell's
+/// document loader reads a `data:` document through this same decoder, with the same cap.
+pub fn decode_data_url(url: &str, limit: usize) -> Result<Vec<u8>, NetError> {
+    // The error names a prefix of the URL, not the whole one: a data: URL carries its payload in it.
+    let bad = |why: &str| {
+        crate::refused(
+            &url.chars().take(64).collect::<String>(),
+            format!("bad data: URL: {why}"),
+        )
+    };
     let rest = &url["data:".len()..];
     let rest = rest.split('#').next().unwrap_or(rest);
     let (meta, data) = rest.split_once(',').ok_or_else(|| bad("no comma"))?;

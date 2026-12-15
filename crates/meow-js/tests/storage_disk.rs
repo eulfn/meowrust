@@ -227,19 +227,17 @@ fn an_origin_with_a_very_long_name_is_hashed_and_still_stored() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A `data:` document's origin is opaque, and `Url::origin` serializes every opaque origin as the
-/// string `null`, so two different `data:` pages used to share one store: each could read and
-/// overwrite the other's keys. Two `data:` URLs are two documents, so each gets a store of its own.
+/// A `data:` document's origin is opaque: it has no store file, so its `localStorage` lives in that
+/// document's memory only. Two `data:` documents — the same URL included — never see each other's
+/// keys, and nothing reaches the data directory.
 #[test]
-fn two_data_documents_do_not_share_one_store() {
-    let dir = storage("data-two");
-    let (_, errs) = run(
-        "data:text/html,<p>first</p>",
-        "<script>localStorage.setItem('k','first');</script>",
-    );
+fn a_data_document_has_no_store_file_and_no_shared_keys() {
+    let dir = storage("data");
+    let url = "data:text/html,<p>same</p>";
+    let (_, errs) = run(url, "<script>localStorage.setItem('k','first');</script>");
     assert!(errs.is_empty(), "{errs:?}");
     let (doc, errs) = run(
-        "data:text/html,<p>second</p>",
+        url,
         "<p id=o></p><script>\
            localStorage.setItem('j','second');\
            document.getElementById('o').textContent = 'seen=' + localStorage.getItem('k');\
@@ -251,28 +249,11 @@ fn two_data_documents_do_not_share_one_store() {
     assert_eq!(
         text(&doc, "o"),
         "seen=null",
-        "one data: page read the other's localStorage"
+        "one data: document read another's localStorage"
     );
-    assert_eq!(names.len(), 2, "one file per data: URL: {names:?}");
-}
-
-/// The same `data:` URL opened again keeps its keys: the key is the URL, so it must be stable.
-#[test]
-fn the_same_data_url_keeps_its_keys() {
-    let dir = storage("data-same");
-    let url = "data:text/html,<p>same</p>";
-    let (_, errs) = run(url, "<script>localStorage.setItem('k','v');</script>");
-    assert!(errs.is_empty(), "{errs:?}");
-    let (doc, errs) = run(
-        url,
-        "<p id=o></p><script>document.getElementById('o').textContent = localStorage.getItem('k');</script>",
-    );
-    assert!(errs.is_empty(), "{errs:?}");
-    let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(
-        text(&doc, "o"),
-        "v",
-        "the same data: URL must find its store"
+    assert!(
+        names.is_empty(),
+        "a data: document wrote a store file: {names:?}"
     );
 }
 

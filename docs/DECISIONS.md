@@ -1593,3 +1593,30 @@ exist before `connectedCallback` reads them; an element created after `define` h
 when inserted; a throwing constructor leaves the element usable and logs exactly one error; and
 `define`'s walk constructs one element once. `interfaces.rs`'s `new HTMLElement()` stays illegal.
 Date: 2026-12-16.
+## D308: a `data:` URL is a document of its own, decoded in-process
+
+Why: a `data:` URL worked as a sub-resource (`<img src="data:…">`) but not as a document: the typed
+entry became a search for its text, a link was refused as an unsupported scheme, and a page could not
+be built from a `data:text/html,…` payload at all.
+
+How: `parse_entry` takes a `data:` entry as a URL (`Url::parse` percent-encodes the payload), the link
+check accepts the scheme, and both the window load and the startup/restored-tab fetch decode the
+payload through the provider's own `decode_data_url` under the page body cap — no network, no request.
+The media type (RFC 2397: everything before the comma, `text/plain` when it names no type; a `charset`
+parameter picks the decoding label, `;base64` the transfer encoding) chooses the view exactly as an
+http response's Content-Type does: `text/html` renders, `text/plain` is shown as text, an image shows
+as an image (its `<img>` asks the provider for the same `data:` URL again), and an attachment type is
+refused with a page naming it — a `data:` URL has no name to save it under. The `data:` URL stays the
+document's URL and base: a relative link resolves to nothing, an absolute one still works. A `data:`
+document's origin is opaque: its `localStorage` lives in that document's memory, the same URL included
+never reaches another document's keys, and no store file is written. That drops the earlier per-URL
+hashed store (S13's exception), because a URL a page can reproduce must not let it nail keys to it.
+
+Verify: `crates/meow-shell/tests/data_urls.rs` was RED first (typed and clicked `data:` URLs searched
+or were refused; two `data:` documents read each other's keys; the too-large page named the search URL
+instead) and GREEN after, over five tests: a typed `data:text/html,<p id=x>hi</p>` builds a page whose
+`#x` reads hi with its own URL as base (a relative link does not resolve against it, an absolute one
+does), a clicked `data:` link builds the same page, a second `data:` document reads none of a first
+one's keys and no store file appears, a payload past the body cap is the named too-large page, and a
+`javascript:` link is still refused. `storage_disk.rs`'s two data: tests became one asserting no file
+and no shared keys. Date: 2026-12-16.
