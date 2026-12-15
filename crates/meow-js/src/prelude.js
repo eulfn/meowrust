@@ -297,6 +297,9 @@
     // document clone is out of scope and answers null.
     cloneNode(deep) {
       if (this.nodeType === 3) return document.createTextNode(this.data);
+      // A comment clones by data; without this, a deep clone's `appendChild(null)` threw and took a
+      // template library's whole subtree with it.
+      if (this.nodeType === 8) return document.createComment(this.data);
       if (this.nodeType !== 1) return null;
       const copy = wrap(n.create(n.tag(this._id), false));
       for (const name of n.attrNames(this._id)) {
@@ -336,6 +339,8 @@
       const a = this._id;
       const b = other._id;
       if (this.nodeType === 3) return n.getText(a) === n.getText(b);
+      // A comment is equal by its data, so two cloned subtrees that hold one still compare equal.
+      if (this.nodeType === 8) return n.getText(a) === n.getText(b);
       if (this.nodeType !== 1) return false;
       if (n.tag(a).toLowerCase() !== n.tag(b).toLowerCase()) return false;
       const names = n.attrNames(a);
