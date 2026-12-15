@@ -1970,6 +1970,8 @@
       }
       return out;
     },
+    // shortcut: no CSS feature query yet; false keeps the pre-CSS-global fallback path, a real check later.
+    supports() { return false; },
   };
   g.fetch = (input, init) => {
     const o = init || {};

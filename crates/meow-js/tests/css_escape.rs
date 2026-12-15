@@ -20,6 +20,26 @@ fn text(doc: &BaseDocument, id: &str) -> String {
     doc.get_node(n).unwrap().text_content()
 }
 
+/// The guarded idiom a defending page uses — `if (window.CSS && CSS.supports(...))` — must not now
+/// throw: with no CSS feature query it takes the same "unsupported" branch it took when the global
+/// was absent.
+#[test]
+fn css_supports_answers_false_without_a_feature_query() {
+    let (doc, errs) = run(
+        r#"<!doctype html><title>css</title><body><p id=out></p><script>
+          CSS.supports('(display: grid)');
+          document.getElementById('out').textContent =
+            (window.CSS && CSS.supports('display', 'grid')) ? 'yes' : 'no';
+        </script></body>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "no",
+        "CSS.supports must answer false, as no CSS global did before"
+    );
+}
+
 #[test]
 fn css_escape_serializes_an_identifier_like_the_spec() {
     let (doc, errs) = run(
