@@ -16,8 +16,9 @@
 # press, and this binary has no flag for it). F011 records that as a gap with a proposed task.
 #
 # Usage: scripts/compat_survey.sh [--out DIR] [--no-build]
-#   --out DIR   keep each run's stdout/stderr, the table and the summary there
-#               (default: a fresh temp dir, named in the last line so the files can be read afterwards)
+#   --out DIR   keep each run's stdout/stderr, the table, the summary and each site's browser profile
+#               there (default: a fresh temp dir, named in the last line so the files can be read
+#               afterwards; the profiles themselves are removed per site unless --out was given)
 #   --no-build  skip `cargo build --release -p meow-shell` (for a caller that just built it)
 #
 # Exit codes: 0 the survey ran; 3 weston is not on PATH; 1 the release binary is missing or the build
@@ -32,11 +33,14 @@ FRAMES=2
 TIMEOUT=${TIMEOUT:-45}
 OUT=""
 BUILD=1
+# A caller who names --out wants the files afterwards; the per-site browser profiles are files too.
+KEEP_PROFILES=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --out)
       OUT=${2:?--out needs a directory}
+      KEEP_PROFILES=1
       shift 2
       ;;
     --no-build)
@@ -166,12 +170,23 @@ ok=0
 error=0
 crash=0
 timeout_count=0
+mkdir -p "$OUT/profiles"
 while IFS=$'\t' read -r name url; do
   [ -n "$name" ] || continue
+  # Every run gets a fresh, empty profile of its own: the shell reads HOME and the XDG dirs, so with
+  # the caller's they would restore the previous site's tabs (its session) and write history,
+  # session and localStorage into the owner's real profile. The four XDG homes are separated so a
+  # page's store, settings and cache cannot be shared between two runs either.
+  PROFILE=$OUT/profiles/$name
+  rm -rf "$PROFILE"
+  mkdir -p "$PROFILE/home" "$PROFILE/config" "$PROFILE/data" "$PROFILE/state" "$PROFILE/cache"
   start=$(date +%s%N)
   rc=0
   timeout "$TIMEOUT" env -u DISPLAY -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$RUNTIME_DIR" \
-    WAYLAND_DISPLAY="$SOCKET" "$SHELL_BIN" --frames "$FRAMES" "$url" \
+    WAYLAND_DISPLAY="$SOCKET" HOME="$PROFILE/home" XDG_CONFIG_HOME="$PROFILE/config" \
+    XDG_DATA_HOME="$PROFILE/data" XDG_STATE_HOME="$PROFILE/state" \
+    XDG_CACHE_HOME="$PROFILE/cache" \
+    "$SHELL_BIN" --frames "$FRAMES" "$url" \
     >"$OUT/$name.out" 2>"$OUT/$name.err" || rc=$?
   end=$(date +%s%N)
   ms=$(( (end - start) / 1000000 ))
@@ -222,6 +237,11 @@ while IFS=$'\t' read -r name url; do
     printf '%s\n' "$note" >>"$NOTES"
   fi
   say "$name: $result in ${ms}ms (js=$js)"
+  # The profile's own files are kept only when the caller asked for the output directory; the run's
+  # stdout and stderr stay either way.
+  if [ "$KEEP_PROFILES" -eq 0 ]; then
+    rm -rf "$PROFILE"
+  fi
 done <<<"$SITES"
 
 {
