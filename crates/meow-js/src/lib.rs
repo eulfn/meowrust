@@ -1479,9 +1479,7 @@ impl Js {
         let now = Instant::now();
         self.refill(now);
         let budget = PAGE_BUDGET_OVERRIDE.with(Cell::get).unwrap_or(PAGE_BUDGET);
-        let script = SCRIPT_BUDGET_OVERRIDE
-            .with(Cell::get)
-            .unwrap_or(SCRIPT_BUDGET);
+        let script = script_budget();
         let left = budget.saturating_sub(self.spent.get());
         self.page_deadline.set(now + left);
         self.deadline.set((now + script).min(now + left));
@@ -2503,6 +2501,14 @@ thread_local! {
     static PAGE_BUDGET_OVERRIDE: Cell<Option<Duration>> = const { Cell::new(None) };
     /// The one-script budget: [`SCRIPT_BUDGET`], or the value [`with_script_budget`] set.
     static SCRIPT_BUDGET_OVERRIDE: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
+/// The one-script budget: [`SCRIPT_BUDGET`], or the value [`with_script_budget`] set. Both the call
+/// into JS and each callback's reset read it, so a test seam covers the whole call, not its entry.
+fn script_budget() -> Duration {
+    SCRIPT_BUDGET_OVERRIDE
+        .with(Cell::get)
+        .unwrap_or(SCRIPT_BUDGET)
 }
 
 /// Run `f` with the page budget set to `budget` instead of [`PAGE_BUDGET`]. The page budget charges the
@@ -3662,7 +3668,7 @@ fn install<'js>(
     n.set(
         "budget",
         Function::new(ctx.clone(), move || {
-            budget_deadline.set((Instant::now() + SCRIPT_BUDGET).min(page_deadline.get()))
+            budget_deadline.set((Instant::now() + script_budget()).min(page_deadline.get()))
         })?,
     )?;
     // What the prelude asks before it reports a throw to the page: past the deadline not even the
