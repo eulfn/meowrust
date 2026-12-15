@@ -50,11 +50,14 @@ SOCKET="mwpt-$$"
 SOCKET_PATH=$RUNTIME_DIR/$SOCKET
 WESTON_LOG=$RUNTIME_DIR/weston.log
 WESTON_PID=""
+# The page copy the loop is running, so an interrupted run does not leave it in the WPT clone.
+CURRENT_COPY=""
 cleanup() {
   if [ -n "$WESTON_PID" ] && kill -0 "$WESTON_PID" 2>/dev/null; then
     kill "$WESTON_PID" 2>/dev/null || true
     wait "$WESTON_PID" 2>/dev/null || true
   fi
+  [ -n "$CURRENT_COPY" ] && rm -f "$CURRENT_COPY"
   rm -rf "$RUNTIME_DIR"
 }
 trap cleanup EXIT
@@ -148,6 +151,7 @@ for page in "${pages[@]}"; do
     continue
   fi
   copy=$NODES/.wpt-$base
+  CURRENT_COPY=$copy
   if ! rewrite "$page" "$copy" 2>/dev/null; then
     rm -f "$copy"
     skipped=$((skipped + 1))
@@ -165,6 +169,7 @@ for page in "${pages[@]}"; do
     XDG_STATE_HOME="$profile/state" XDG_CACHE_HOME="$profile/cache" \
     "$SHELL_BIN" --frames "$FRAMES" "$copy" >"$OUT/$base.out" 2>"$OUT/$base.err" || rc=$?
   rm -f "$copy"
+  CURRENT_COPY=""
   ran=$((ran + 1))
   grep -q 'script budget exceeded' "$OUT/$base.err" && budget=$((budget + 1)) || true
 
@@ -187,7 +192,10 @@ for page in "${pages[@]}"; do
   if [ "$rc" -eq 124 ]; then
     timed_out=$((timed_out + 1))
     result="TIMEOUT"
-  elif [ "$rc" -ge 128 ] || grep -q '^meow-shell: ' "$OUT/$base.err"; then
+  # Only the panic hook's own lines are crashes; other `meow-shell:` lines (a request still in
+  # flight, a refused form action, a read-only session) are the shell talking, not dying.
+  elif [ "$rc" -ge 128 ] \
+    || grep -qE '^meow-shell: (crash report|could not write a crash report)' "$OUT/$base.err"; then
     crashed=$((crashed + 1))
     result="CRASH rc=$rc"
   elif [ "$done_line" -eq 0 ]; then

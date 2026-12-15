@@ -536,6 +536,27 @@ else
   bad "DECREF title: exit $rc, output: $(cat "$OUT")"
 fi
 
+# DECREF compares against the merge base, not the staging tip: a branch cut before staging deleted a
+# D-number line must not be blamed for the line still sitting in its own tree.
+dec_lib '// see D998'
+git -C "$DEC_DIR" add -A
+git -C "$DEC_DIR" -c user.name=selftest -c user.email=selftest@users.noreply.github.com \
+  commit -qm "dec: the branch's base carries a D-number line"
+STAGING_BASE=$(git -C "$DEC_DIR" rev-parse HEAD)
+git -C "$DEC_DIR" update-ref refs/remotes/origin/staging HEAD
+dec_lib
+git -C "$DEC_DIR" add -A
+git -C "$DEC_DIR" -c user.name=selftest -c user.email=selftest@users.noreply.github.com \
+  commit -qm "dec: staging drops the line"
+git -C "$DEC_DIR" update-ref refs/remotes/origin/staging HEAD
+git -C "$DEC_DIR" reset -q --hard "$STAGING_BASE"
+if run_gate "$DEC_DIR"; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 0 ] && grep -qx 'DECREF ok' "$OUT"; then
+  ok "DECREF: a base line staging has since deleted is not blamed on the branch"
+else
+  bad "DECREF merge base: exit $rc, output: $(cat "$OUT")"
+fi
+
 if [ "$failed" -ne 0 ]; then
   echo "selftest: FAILED"
   exit 1
