@@ -25,7 +25,7 @@ fn no_header_and_unjudgeable_directives_restrict_nothing() {
     for policy in [
         "",
         "   ",
-        "img-src 'none'",
+        "frame-src 'none'",
         "script-src /js/",
         "report-uri /csp",
     ] {
@@ -37,6 +37,20 @@ fn no_header_and_unjudgeable_directives_restrict_nothing() {
             "{policy:?}: external"
         );
     }
+}
+
+/// `img-src` is a directive this build judges now, for images only: it makes the policy restrict,
+/// and it says nothing about scripts, so a page whose only directive is `img-src` keeps its scripts.
+#[test]
+fn img_src_restricts_images_and_not_scripts() {
+    let images = ScriptPolicy::parse("img-src 'none'");
+    assert!(images.restricts(), "an img-src policy must be carried");
+    assert!(!images.allows_image(DOC, "https://site.example/i.png"));
+    assert!(images.allows_external(DOC, "https://anywhere.test/a.js", None));
+    assert!(images.allows_inline(None));
+    assert!(
+        ScriptPolicy::parse("frame-src 'none'").allows_image(DOC, "https://site.example/i.png")
+    );
 }
 
 #[test]

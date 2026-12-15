@@ -1731,7 +1731,7 @@ fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<Raw, NetE
 /// (`https://cdn.example.com/js/`) is not compared either, which can only allow more.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScriptPolicy {
-    /// One entry per policy in the header. Empty means "nothing restricts scripts here".
+    /// One entry per policy in the header. Empty means "nothing here restricts any resource".
     policies: Vec<Policy>,
 }
 
@@ -1745,6 +1745,9 @@ struct Policy {
     /// build cannot judge: those are not judged and do not restrict, as the script rule's unjudgeable
     /// tokens do not.
     style_sources: Option<Vec<Source>>,
+    /// The same for `img-src`, falling back to `default-src`: whether the images the document names
+    /// may be fetched. `None` for a list naming only tokens this build cannot judge, as `style_sources`.
+    image_sources: Option<Vec<Source>>,
     /// The same for `form-action`, which has no `default-src` fallback: whether a form may be submitted
     /// to a URL. `None` covers a policy that names neither the directive nor a source this build can
     /// judge; an empty list is a restriction with no matching source, as everywhere else.
@@ -1807,6 +1810,7 @@ impl ScriptPolicy {
                 policy.sources.is_some()
                     || policy.attr_sources.is_some()
                     || policy.style_sources.is_some()
+                    || policy.image_sources.is_some()
                     || policy.form_sources.is_some()
             })
             .collect();
@@ -1827,8 +1831,9 @@ impl ScriptPolicy {
         }
     }
 
-    /// Whether any script is restricted at all: false for an empty header and for one whose every
-    /// directive uses sources this build does not recognise.
+    /// Whether this policy names any directive this build judges at all: false for an empty header and
+    /// for one whose every directive uses sources this build does not recognise. A policy that names
+    /// only `img-src` or `form-action` answers true even though it restricts no script.
     pub fn restricts(&self) -> bool {
         !self.policies.is_empty()
     }
@@ -1867,6 +1872,16 @@ impl ScriptPolicy {
         self.policies
             .iter()
             .all(|policy| policy.allows_inline_style(nonce))
+    }
+
+    /// Whether an image the document names may be fetched under every policy: `img-src`, falling back
+    /// to `default-src`. A policy that names neither, or names only tokens this build cannot judge,
+    /// restricts nothing, as the script rule's unjudgeable tokens do not; a listed source other than
+    /// `'none'`/`'self'`/a host/scheme (an inline keyword, a nonce) matches no URL, as CSP3 has it.
+    pub fn allows_image(&self, document: &str, url: &str) -> bool {
+        self.policies
+            .iter()
+            .all(|policy| policy.allows_image(document, url))
     }
 
     /// Whether a script at `url` may be fetched and run by the document at `document`, under every
@@ -1941,6 +1956,7 @@ impl Policy {
         let mut attr: Option<Vec<&str>> = None;
         let mut style: Option<Vec<&str>> = None;
         let mut form: Option<Vec<&str>> = None;
+        let mut images: Option<Vec<&str>> = None;
         let mut fallback: Option<Vec<&str>> = None;
         for directive in text.split(';') {
             let mut parts = directive.split_whitespace();
@@ -1952,13 +1968,15 @@ impl Policy {
                 // CSP3: a directive that appears more than once uses the first occurrence, so a later
                 // `script-src *` cannot reopen what `script-src 'none'` closed. `script-src` wins over
                 // `default-src`, and an empty one is a directive with no source at all: nothing matches,
-                // rather than "not mentioned". `style-src` has the same shape over `default-src`.
+                // rather than "not mentioned". `style-src` and `img-src` have the same shape over
+                // `default-src`.
                 "script-src" if list.is_none() => list = Some(rest),
                 // CSP3's element and attribute variants: each governs its own kind of script and falls
                 // back to `script-src`, then `default-src`, when it is absent.
                 "script-src-elem" if elem.is_none() => elem = Some(rest),
                 "script-src-attr" if attr.is_none() => attr = Some(rest),
                 "style-src" if style.is_none() => style = Some(rest),
+                "img-src" if images.is_none() => images = Some(rest),
                 // `form-action` has no `default-src` fallback: a policy that names only `default-src`
                 // says nothing about a submit, as CSP3 has it.
                 "form-action" if form.is_none() => form = Some(rest),
@@ -1971,13 +1989,20 @@ impl Policy {
         // `default-src`; neither falls back to the other.
         let elem_raw = elem.or(list.clone()).or(fallback.clone());
         let attr_raw = attr.or(list).or(fallback.clone());
-        let style_raw = style.or(fallback);
-        if elem_raw.is_none() && attr_raw.is_none() && style_raw.is_none() && form.is_none() {
+        let style_raw = style.or(fallback.clone());
+        let image_raw = images.or(fallback);
+        if elem_raw.is_none()
+            && attr_raw.is_none()
+            && style_raw.is_none()
+            && image_raw.is_none()
+            && form.is_none()
+        {
             return Self {
                 sources: None,
                 attr_sources: None,
                 attr_has_hash: false,
                 style_sources: None,
+                image_sources: None,
                 form_sources: None,
                 hashes: Vec::new(),
                 has_hash: false,
@@ -1989,7 +2014,8 @@ impl Policy {
             sources,
             attr_sources,
             attr_has_hash,
-            style_sources: style_raw.as_deref().and_then(style_sources),
+            style_sources: style_raw.as_deref().and_then(url_sources),
+            image_sources: image_raw.as_deref().and_then(url_sources),
             form_sources: form.as_deref().and_then(form_sources_of),
             hashes,
             has_hash,
@@ -2071,6 +2097,18 @@ impl Policy {
         !ignored && sources.contains(&Source::Inline)
     }
 
+    /// Whether an image at `url` may be fetched by the document at `document`: `img-src`, with the
+    /// `default-src` fallback already applied at parse time. A directive naming only tokens this build
+    /// cannot judge restricts nothing, as the style list's unjudgeable tokens do not.
+    fn allows_image(&self, document: &str, url: &str) -> bool {
+        let Some(sources) = &self.image_sources else {
+            return true;
+        };
+        let document = Parts::of(document);
+        let url = Parts::of(url);
+        sources.iter().any(|source| source.matches(&document, &url))
+    }
+
     fn allows_external(&self, document: &str, url: &str, nonce: Option<&str>) -> bool {
         let Some(sources) = &self.sources else {
             return true;
@@ -2131,14 +2169,14 @@ fn nonce_matches(sources: &[Source], nonce: Option<&str>) -> bool {
     })
 }
 
-/// The sources a `style-src` list names, or `None` when it names only tokens this build cannot
-/// judge: such a list stays fail-open, as the script rule's unjudgeable tokens do. A nonce or hash
-/// source makes `'unsafe-inline'` inert (CSP3), as it does for scripts, so a list that names one of
-/// them does not carry `Inline`; this build cannot match a style's text to its hash, so a hashed
+/// The sources a `style-src` or `img-src` list names, or `None` when it names only tokens this build
+/// cannot judge: such a list stays fail-open, as the script rule's unjudgeable tokens do. A nonce or
+/// hash source makes `'unsafe-inline'` inert (CSP3), as it does for scripts, so a list that names one
+/// of them does not carry `Inline`; this build cannot match a style's text to its hash, so a hashed
 /// inline style is refused rather than every inline style being allowed. `'strict-dynamic'` is a
 /// script modifier and is ignored here; an empty list is a restriction with no matching source, as
 /// it is for scripts.
-fn style_sources(raw: &[&str]) -> Option<Vec<Source>> {
+fn url_sources(raw: &[&str]) -> Option<Vec<Source>> {
     let has_hash = raw.iter().any(|token| is_hash_source(token));
     let mut sources: Vec<Source> = raw
         .iter()
