@@ -221,6 +221,18 @@ fn focus_stops_at_each_end_and_only_one_element_holds_it() {
     assert_eq!(focused_count, 1, "more than one element holds the focus");
 }
 
+/// Removing the focused element leaves no ghost for Tab to start from: the focus goes with the subtree,
+/// and the walk moves on to the field after it rather than back to the removed link.
+#[test]
+fn tab_after_the_focused_element_is_removed_moves_on() {
+    let (mut doc, _) = page();
+    let first = select(&doc, "#first");
+    assert!(doc.set_focus_to(first), "the first link takes the focus");
+    doc.mutate().remove_node(first);
+    assert_eq!(focus_step(&mut doc, false), Some(select(&doc, "#go")));
+    assert_eq!(focused(&doc), "go");
+}
+
 #[test]
 fn the_focus_is_blitzs_own_state_so_focus_and_focus_within_style_it() {
     let (mut doc, _) = page();

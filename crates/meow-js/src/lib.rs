@@ -3310,8 +3310,16 @@ fn install<'js>(
         d.clear_focus();
         Ok::<_, Error>(())
     });
+    // `document.activeElement`: the focused node, if it is still in this document. Blitz clears the
+    // focus when the focused subtree leaves the document, but the id it keeps must never be wrapped
+    // as a live element: a page's focus trap or `activeElement === field` check would read a removed
+    // field no keystroke can reach. One membership check on the node it names.
     native!("activeElement", |_c, d| Ok::<_, Error>(
-        d.get_focussed_node_id().map(fid)
+        d.get_focussed_node_id()
+            .filter(|&id| d
+                .get_node(id)
+                .is_some_and(|node| node.flags.is_in_document()))
+            .map(fid)
     ));
     // `document.characterSet`/`document.contentType`: the encoding the response declared (uppercased,
     // UTF-8 when it named none) and the MIME type the shell decided. The shell hands both in when the

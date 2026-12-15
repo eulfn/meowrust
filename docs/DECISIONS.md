@@ -911,6 +911,15 @@ cannot pull the caret out of the field the user is typing in. `blur()` clears th
 `document.activeElement` answers the body when blitz answers its root element (`<html>`) because nothing
 is focused. A focus handler that calls `focus()` on the element that already holds it queues nothing, so
 it cannot repeat its own event.
+native focuses only what the Tab order stops on (blitz's `is_focussable`: a `<div>` with no `tabindex`,
+the body and anything else the walk skips take nothing), so a page's stray `container.focus()` cannot
+pull the caret out of the field the user is typing in. `document.activeElement` answers the focused node
+only while it is still in the document — blitz clears the focus when the focused subtree leaves it, and
+the native repeats the membership check so the contract does not rest on that — and answers the body
+when blitz names its root element (`<html>`) because nothing is focused. `blur()` clears the focus with
+blitz's `clear_focus`, which queues the same `blur`/`focusout` and drops `:focus-within`. A focus handler
+that calls `focus()` on the element that already holds it queues nothing, so it cannot repeat its own
+event.
 
 Verify: `crates/meow-js/tests/focus_api.rs` was RED first (`document.activeElement` undefined) and GREEN
 after: `focus()` on a text input makes `activeElement` that input and fires one `focus`, the previous
@@ -922,6 +931,12 @@ control inside the fieldset took it); `a_negative_tabindex_element_takes_script_
 (a `tabindex=-1` menu kept the input's focus) and passes: a `tabindex=-1` element takes script focus, as
 a browser's "focus by script, skipped by Tab" means it to. The `tab_focus`, `interaction`, `events`,
 `js_events` and `text_editing` suites stay green.
+control inside the fieldset took it). `removing_the_focused_node_leaves_the_body_active`,
+`active_element_never_throws_after_the_body_is_removed` and (in the shell's `tab_focus`)
+`tab_after_the_focused_element_is_removed_moves_on` pin the removed-node, removed-body and next-Tab
+cases; they were green against this pin, because blitz's own removal steps already clear the focus —
+the native's membership check keeps the getter's contract independent of that. The `tab_focus`,
+`interaction`, `events`, `js_events` and `text_editing` suites stay green.
 Date: 2026-12-15.
 ## D280: the Tab walk skips a `disabled` attribute Blitz cannot read
 
