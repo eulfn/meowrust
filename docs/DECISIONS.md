@@ -1099,3 +1099,26 @@ refuses handlers while the element list still runs the inline `<script>`, and ea
 script_src_attr_holds_the_pages_handlers_and_elem_its_scripts` was RED for the same reason and proves end
 to end that a click runs no `onclick=` handler under `script-src-attr 'none'` and that the same handler runs
 under `script-src 'none'; script-src-attr 'unsafe-inline'`. Date: 2026-12-15.
+## D289: the session file is capped at 512 KiB and a load never reads past it
+
+Why: `Session::save` wrote every open tab's URL and `Session::load` read the whole file back with
+`read_to_string`, so the file had no ceiling a page could not reach: a tab's URL may be
+`MAX_URL_BYTES` (2 MiB) long and a window holds `MAX_OPEN_TABS` (64), which is 128 MiB of URLs for one
+launch to read and parse at startup. KNOWN_ISSUES recorded it (review of a45dff9); this is the cap it
+asked for.
+
+How: `SESSION_MAX_BYTES` = 512 KiB, the same as the history's `HISTORY_MAX_BYTES`. `save` keeps the
+URLs that fit in order and drops the end of the list, so the tab order a launch restores is unchanged
+and only the tail it fetches last goes; `load` reads one byte past the cap and stops at the last
+complete line inside it, so a cut never yields half a URL that parses as another address and a
+hand-edited or foreign file cannot make a launch read it whole. A file that holds something but no
+usable URL is still set aside before a save can overwrite it, and the lock, the atomic rename, the
+private modes and every other cap are unchanged.
+
+Verify: `crates/meow-shell/tests/session.rs::a_session_over_the_cap_writes_no_more_than_the_cap` was
+RED first (four 200 KiB URLs wrote an 800 KiB file) and is GREEN (the file is at most
+`SESSION_MAX_BYTES`, the first tabs kept in order, the tail dropped);
+`::a_session_file_over_the_cap_is_not_read_whole` was RED first (the URL past the cap was restored)
+and is GREEN (only the whole lines inside the cap are restored, so neither the late URL nor a URL cut
+by the cap reaches the window). The session and store suites stay green, `scripts/gate.sh` prints
+`GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-15.
