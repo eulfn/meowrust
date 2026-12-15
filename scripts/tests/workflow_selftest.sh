@@ -488,6 +488,54 @@ else
   bad "docs_check: doc naming a missing test file should exit 1 and name it (rc=$rc): $(tr '\n' ' ' <"$OUT")"
 fi
 
+# DECREF: a decision is named in a code comment by its title, not its number (AGENTS.md) — numbers
+# change when branches merge. A throwaway git tree with an `origin/staging` ref: the base passes,
+# a commit adding `// see D999` fails the gate, and one naming a title passes again.
+DEC_DIR=$TMP/dec
+mkdir -p "$DEC_DIR/crates/selftest-dec/src"
+printf '[workspace]\nmembers = ["crates/selftest-dec"]\nresolver = "2"\n' >"$DEC_DIR/Cargo.toml"
+printf '[package]\nname = "selftest-dec"\nversion = "0.1.0"\nedition = "2024"\n' >"$DEC_DIR/crates/selftest-dec/Cargo.toml"
+dec_lib() { # dec_lib [comment line for the crate's src]
+  printf 'pub fn answer() -> u32 {\n    42\n}\n' >"$DEC_DIR/crates/selftest-dec/src/lib.rs"
+  [ $# -eq 0 ] || printf '%s\n' "$1" >>"$DEC_DIR/crates/selftest-dec/src/lib.rs"
+}
+dec_commit() { # dec_commit <comment line>
+  dec_lib "$1"
+  git -C "$DEC_DIR" add -A
+  git -C "$DEC_DIR" -c user.name=selftest -c user.email=selftest@users.noreply.github.com \
+    commit -qm "dec: $1"
+}
+dec_lib
+lock_tree "$DEC_DIR"
+git -C "$DEC_DIR" init -q
+git -C "$DEC_DIR" add -A
+git -C "$DEC_DIR" -c user.name=selftest -c user.email=selftest@users.noreply.github.com \
+  commit -qm "dec: base"
+git -C "$DEC_DIR" update-ref refs/remotes/origin/staging HEAD
+if run_gate "$DEC_DIR"; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 0 ] && grep -qx 'DECREF ok' "$OUT"; then
+  ok "DECREF: a branch that adds no D-number comment passes"
+else
+  bad "DECREF base: exit $rc, output: $(cat "$OUT")"
+fi
+
+dec_commit '// see D999'
+if run_gate "$DEC_DIR"; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 1 ] && grep -qx 'DECREF fail: name the decision by its title, not its number' "$OUT" \
+  && grep -q 'D999' "$OUT"; then
+  ok "DECREF: an added '// see D999' fails the gate and prints the line"
+else
+  bad "DECREF D999: exit $rc, output: $(cat "$OUT")"
+fi
+
+dec_commit '// see "Build on Blitz"'
+if run_gate "$DEC_DIR"; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 0 ] && grep -qx 'DECREF ok' "$OUT" && grep -qx 'GATE ok tests=0/0 perf=skipped' "$OUT"; then
+  ok "DECREF: the same line naming the decision's title passes"
+else
+  bad "DECREF title: exit $rc, output: $(cat "$OUT")"
+fi
+
 if [ "$failed" -ne 0 ]; then
   echo "selftest: FAILED"
   exit 1

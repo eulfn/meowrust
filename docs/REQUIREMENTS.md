@@ -20,8 +20,9 @@ R6. The tree is printed in document order, one node per line: elements as `<name
 R7. `scripts/gate.sh` runs, in order: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
     `cargo test --workspace` (plus the vendored fontique's own tests), then the checks added since M0: DOCS
     (`scripts/docs_check.sh docs/ALPHA.md`), CONFORMANCE (the html5lib tree-construction and tokenizer suites),
-    the test-name drift check (`scripts/check_doc_tests.sh`) and SEAM (no test seam that raises a limit called from
-    `src/`); with `--perf`, the bench. It stops at the first failing step and exits non-zero.
+    the test-name drift check (`scripts/check_doc_tests.sh`), SEAM (no test seam that raises a limit called from
+    `src/`) and DECREF (no line a branch adds to a crate's `src/` names a decision by its `D`-number); with
+    `--perf`, the bench. It stops at the first failing step and exits non-zero.
 R8. On success `scripts/gate.sh` prints one line per step and exactly one final line
     `GATE ok tests=<passed>/<total> perf=<ok|skipped|regressed>`, then exits 0.
 R9. `scripts/gate.sh -p <crate>` applies the three checks to that crate only.

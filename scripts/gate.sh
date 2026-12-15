@@ -187,6 +187,24 @@ if grep -rn 'with_page_budget(' "$ROOT"/crates/*/src --include='*.rs' | grep -v 
 fi
 echo "SEAM ok"
 
+# A decision is named in a code comment by its title, not its number (AGENTS.md): docs/DECISIONS.md
+# entries get renumbered when branches merge and the old ones sit in docs/archive/, so a number
+# written into a comment goes stale. The references already on the tree stay; only a line this branch
+# adds to a crate's src/ may not carry one. Text only, no cargo; a tree with no origin/staging (the
+# workflow selftest's throwaway crates) has no branch to compare against.
+if git -C "$ROOT" rev-parse --verify -q origin/staging >/dev/null 2>&1; then
+  added=$(git -C "$ROOT" diff origin/staging -- 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' \
+    | grep -E '^\+' | grep -v '^+++' | grep -E '//.*D[0-9]{2,3}' || true)
+  if [ -n "$added" ]; then
+    printf '%s\n' "$added"
+    echo "DECREF fail: name the decision by its title, not its number"
+    exit 1
+  fi
+  echo "DECREF ok"
+else
+  echo "DECREF skipped"
+fi
+
 perf=skipped
 if [ "$PERF" = 1 ]; then
   # No load guard: the four judged wall times are taken with the 3x rule (R10) that this machine's
