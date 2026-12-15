@@ -189,3 +189,30 @@ fn a_stream_reports_a_bom_only_at_the_start() {
         "a BOM is stripped only at the start; a later one is a real U+FEFF"
     );
 }
+
+/// A BOM split across a chunk boundary after the stream has started is content, not a BOM: the first
+/// chunk may end inside the same three bytes, but bytes before that tail were already decoded, so the
+/// stream has passed its start.
+#[test]
+fn a_bom_split_after_the_first_byte_is_content() {
+    let (doc, _js) = start(
+        r#"<p id=o></p><script>
+          var out = [];
+          function run(a, b) {
+            var d = new TextDecoder();
+            var s = d.decode(new Uint8Array(a), { stream: true });
+            s += d.decode(new Uint8Array(b));
+            return s;
+          }
+          out.push(run([0x61, 0xef, 0xbb], [0xbf, 0x62]));
+          out.push(run([0x61, 0xef], [0xbb, 0xbf, 0x62]));
+          out.push(run([0xef, 0xbb], [0xbf, 0x61]));
+          document.getElementById("o").textContent = out.join("|");
+        </script>"#,
+    );
+    assert_eq!(
+        text(&doc, "o"),
+        "a\u{feff}b|a\u{feff}b|a",
+        "a BOM cut across chunks after the first byte is content, one cut at the very start is a BOM"
+    );
+}

@@ -134,6 +134,20 @@ fn entry_errors() {
     ));
 }
 
+/// The error page shows the refused entry, so a password in it must not be echoed back: a text that
+/// parses as a URL is named without its userinfo, and one that does not is named by its scheme alone.
+#[test]
+fn a_refused_entry_does_not_echo_its_password() {
+    assert_eq!(
+        entry("http://user:secret@127.0.0.1:99999/"),
+        Err(EntryError::BadUrl("http:".to_owned()))
+    );
+    assert_eq!(
+        entry("ftp://user:secret@h/"),
+        Err(EntryError::BadUrl("ftp://h/".to_owned()))
+    );
+}
+
 const DDG: &str = "https://html.duckduckgo.com/html/?q=";
 
 /// Every rule of `parse_entry` as (input, expected URL), in one table.

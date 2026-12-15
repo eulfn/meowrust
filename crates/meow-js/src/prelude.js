@@ -2955,9 +2955,13 @@
         out += String.fromCodePoint(cp);
         i += need + 1;
       }
-      // The stream has passed its start once a chunk with bytes left no tail behind; a non-stream call
-      // ends the stream, so a later one strips a BOM again.
-      if (b.length > 0 && this._tail === null) this._bomDone = true;
+      // The stream has passed its start once a chunk left no tail behind, once a byte before the tail
+      // was decoded (the tail is shorter than the chunk), or once three bytes arrived — an unfinished
+      // sequence that a BOM could still turn into is at most two bytes. A non-stream call ends the
+      // stream, so a later one strips a BOM again.
+      if (b.length > 0 && (this._tail === null || this._tail.length < b.length || b.length >= 3)) {
+        this._bomDone = true;
+      }
       if (!more) this._bomDone = false;
       return out;
     }

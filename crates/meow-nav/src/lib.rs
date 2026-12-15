@@ -36,7 +36,8 @@ pub fn without_userinfo(url: Url) -> Url {
 pub enum EntryError {
     /// Empty or whitespace only.
     Empty,
-    /// Not a usable URL; carries the trimmed input.
+    /// Not a usable URL; carries the trimmed input, or that text with its userinfo dropped (or its
+    /// scheme alone) so a password is never echoed.
     BadUrl(String),
 }
 
@@ -130,7 +131,20 @@ pub fn parse_entry(input: &str, cwd: &Path) -> Result<Url, EntryError> {
     if s.is_empty() {
         return Err(EntryError::Empty);
     }
-    let bad = || EntryError::BadUrl(s.to_owned());
+    // The error page shows the refused entry, so a password in it must not be echoed back: a text
+    // that parses as a URL is named without its userinfo, and one that does not is named by its
+    // scheme alone (the view-source branch above does the same for its inner address).
+    let bad = || {
+        let named = match Url::parse(s) {
+            Ok(url) if url.username().is_empty() && url.password().is_none() => s.to_owned(),
+            Ok(url) => without_userinfo(url).to_string(),
+            Err(_) => match scheme_and_rest(s) {
+                Some((scheme, _)) => format!("{scheme}:"),
+                None => s.to_owned(),
+            },
+        };
+        EntryError::BadUrl(named)
+    };
     let lower = s.to_ascii_lowercase();
     if ["http://", "https://", "file://"]
         .iter()
