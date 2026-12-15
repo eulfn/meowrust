@@ -1469,3 +1469,24 @@ a skipped one is descended into; an object filter is asked once per node; `previ
 same path and `parentNode` climbs to the root; a bad root or filter throws `TypeError`; the walk ends
 at the root's subtree; and a chain 8 000 levels deep — the deepest the engine's tree cap admits, built
 by the parser because a script spends its budget first — walks to its end. Date: 2026-12-16.
+
+## D303: a document's `<base href>` is the base every relative URL joins
+
+Why: `<base href="/app/">` or a CDN base is how an SPA or a reverse proxy relocates every relative URL
+the page names, and the shell ignored the element — `document.baseURI` was the loaded URL and links, form
+actions and sub-resources resolved against the page itself, so such a site's links went to the wrong
+place.
+
+How: after the parse and before the first style pass and the scripts (`document.baseURI` must read it),
+`install_base_href` takes the first `<base>` with an `href` in tree order, filters an empty one, joins it
+against the page URL and installs it with blitz's `set_base_url` — which is what `doc.base_url().join(..)`
+in the link and form call sites and the resource loader read — only when the result is http(s) (a
+`javascript:` or `data:` base is ignored). Nothing is fetched for the base itself. blitz keeps one URL
+for the page and its base, so `document.URL`, `documentURI` and `location` read the installed base on a
+page that relocates it (KNOWN_ISSUES).
+
+Verify: `crates/meow-shell/tests/base_url.rs` was RED first (`document.baseURI` was the page URL on both
+pages with a base) and is GREEN over four tests: an absolute base on another host moves a relative link
+and a relative form action there and `document.baseURI` reads it; `/root/` stays on the page's host; a
+`javascript:` base is ignored; and no `<base>` (absent, empty, or `href=""`) keeps today's resolution.
+Date: 2026-12-16.
