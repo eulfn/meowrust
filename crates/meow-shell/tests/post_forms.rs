@@ -226,7 +226,7 @@ fn encode_form_makes_urlencoded_and_multipart_bodies() {
     );
 
     // An unknown enctype is the urlencoded default, and a file entry is left out of the parts.
-    let (content_type, _) = encode_form("text/plain", &data);
+    let (content_type, _) = encode_form("text/x-unknown", &data);
     assert_eq!(content_type, "application/x-www-form-urlencoded");
     let files = FormData(vec![Entry {
         name: "upload".into(),
@@ -236,6 +236,60 @@ fn encode_form_makes_urlencoded_and_multipart_bodies() {
     let text = String::from_utf8(body).unwrap();
     assert!(!text.contains("name=\"upload\""), "{text}");
     assert!(text.ends_with("--\r\n"), "{text}");
+}
+
+/// The HTML `text/plain` encoding: one `name=value` line per successful control, CRLF after each,
+/// with names and values written as they are — no percent-encoding, so `&`, `=` and a space stay.
+#[test]
+fn encode_form_makes_a_text_plain_body() {
+    let data = FormData(vec![
+        Entry {
+            name: "a".into(),
+            value: EntryValue::String("1".into()),
+        },
+        Entry {
+            name: "b".into(),
+            value: EntryValue::String("2".into()),
+        },
+    ]);
+    let (content_type, body) = encode_form("text/plain", &data);
+    assert_eq!(content_type, "text/plain");
+    assert_eq!(String::from_utf8(body).unwrap(), "a=1\r\nb=2\r\n");
+
+    let literal = FormData(vec![Entry {
+        name: "q".into(),
+        value: EntryValue::String("a&b=c d".into()),
+    }]);
+    let (_, body) = encode_form("text/plain", &literal);
+    assert_eq!(String::from_utf8(body).unwrap(), "q=a&b=c d\r\n");
+}
+
+/// The enctype is page text and what the encoder answers becomes the request's `Content-Type`, so
+/// every branch answers with a constant of its own: a page cannot name a header of its choosing.
+#[test]
+fn a_pages_enctype_never_becomes_the_content_type() {
+    let data = FormData(vec![Entry {
+        name: "a".into(),
+        value: EntryValue::String("1".into()),
+    }]);
+    for enctype in [
+        "text/plain\r\nX-Evil: 1",
+        "text/plain; x=1",
+        "application/x-httpd-cgi",
+        "multipart/form-data; boundary=evil",
+    ] {
+        let (content_type, _) = encode_form(enctype, &data);
+        assert!(
+            content_type
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || " /-;=".contains(c)),
+            "{enctype:?} became {content_type:?}"
+        );
+        assert!(
+            !content_type.contains("evil"),
+            "{enctype:?} became {content_type:?}"
+        );
+    }
 }
 
 /// A second loopback site that hands out one cookie on `GET` and records every request it sees.
@@ -387,5 +441,104 @@ fn a_scripted_form_submit_reaches_the_server() {
         seen.iter()
             .any(|line| line.starts_with("POST /login ") && line.contains(" body=user=a&pass=b")),
         "{seen:?}"
+    );
+}
+
+/// The requests a recording server kept: one `(head, body)` pair each.
+type SeenRequests = Arc<Mutex<Vec<(String, String)>>>;
+
+/// A loopback endpoint that records the head and body of every request it sees and answers a page.
+fn serve_recording() -> (String, SeenRequests) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let base = format!("http://{}/", listener.local_addr().unwrap());
+    let seen: SeenRequests = Arc::new(Mutex::new(Vec::new()));
+    let seen_out = seen.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let (head, body) = read_request(&mut stream);
+            seen_out.lock().unwrap().push((head, body));
+            let _ = stream
+                .write_all(response("200 OK", "", "<title>ok</title><body>ok</body>").as_bytes());
+        }
+    });
+    (base, seen)
+}
+
+/// The POST a page's own `requestSubmit()` queues, played the way the shell's tick plays it.
+fn queued_post(page: &str, doc_url: &str) -> (meow_nav::Url, String, Vec<u8>) {
+    let mut doc = build_page(page, doc_url, None);
+    let links = LinkNav::new(|| {});
+    doc.set_navigation_provider(Arc::new(links.clone()));
+    doc.deliver_pending_navigation(&links);
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(Timestamp::ZERO);
+    assert!(
+        doc.tick(Instant::now() + Duration::from_secs(1)),
+        "the script did not run"
+    );
+    let request = links
+        .take_last_for(doc.id())
+        .expect("the submit queued no navigation");
+    let (content_type, body) = request.post.expect("a submit is a POST");
+    (request.url, content_type, body)
+}
+
+/// A form with `enctype="text/plain"` reaches the server as plain text: one `name=value` line per
+/// control under a `text/plain` header. Before this the header said plain and the body was
+/// `a=1&b=x&y=z w` — urlencoded — so a plain-text endpoint read the pairs as one line of garbage.
+#[test]
+fn a_text_plain_form_posts_one_line_per_control() {
+    let (base, seen) = serve_recording();
+    let doc_url = format!("{base}form");
+    let page = format!(
+        "<!doctype html><title>Plain</title><body>\
+         <form id=f action=\"{base}send\" method=\"post\" enctype=\"text/plain\">\
+         <input name=\"a\" value=\"1\"><input name=\"b\" value=\"x&y=z w\">\
+         </form><script>\
+         setTimeout(function () {{ document.getElementById('f').requestSubmit(); }}, 0);\
+         </script></body>"
+    );
+    let (url, content_type, body) = queued_post(&page, &doc_url);
+    assert_eq!(
+        content_type, "text/plain",
+        "the form's enctype did not reach the request"
+    );
+
+    let mut nav = Navigator::new(PathBuf::from("."));
+    let answer = nav.submit(&doc_url, url, &content_type, &body);
+    assert!(!answer.failed, "{}", answer.html);
+
+    let seen = seen.lock().unwrap().clone();
+    let (head, body) = seen.first().expect("the server saw no request");
+    assert_eq!(
+        header(head, "content-type").as_deref(),
+        Some("text/plain"),
+        "{head}"
+    );
+    assert_eq!(body, "a=1\r\nb=x&y=z w\r\n", "{head}");
+}
+
+/// A submit control's own `formenctype` wins over the form's, as its `formaction`/`formmethod` do.
+#[test]
+fn a_buttons_formenctype_overrides_the_forms() {
+    let page = "<!doctype html><title>Override</title><body>\
+         <form id=f action=\"http://example.test/send\" method=\"post\"\
+          enctype=\"application/x-www-form-urlencoded\">\
+         <input name=\"user\" value=\"alice\">\
+         <button id=\"go\" name=\"go\" value=\"save\" formenctype=\"text/plain\">Save</button>\
+         </form><script>\
+         setTimeout(function () {{\
+           document.getElementById('f').requestSubmit(document.getElementById('go'));\
+         }}, 0);</script></body>";
+    let (url, content_type, body) = queued_post(page, "http://example.test/form");
+    assert_eq!(url.as_str(), "http://example.test/send");
+    assert_eq!(
+        content_type, "text/plain",
+        "the button's formenctype lost to the form's enctype"
+    );
+    assert_eq!(
+        String::from_utf8(body).unwrap(),
+        "user=alice\r\ngo=save\r\n"
     );
 }

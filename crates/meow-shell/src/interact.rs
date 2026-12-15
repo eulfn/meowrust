@@ -24,6 +24,7 @@ const LINE_PX: f64 = 40.0;
 /// The default form encoding; a form's `enctype` overrides it.
 const URLENCODED: &str = "application/x-www-form-urlencoded";
 const MULTIPART: &str = "multipart/form-data";
+const TEXT_PLAIN: &str = "text/plain";
 
 thread_local! {
     /// The form data collected for the submit blitz-dom is about to queue. Its own entry list omits
@@ -810,10 +811,12 @@ fn crlf(text: &str) -> String {
 }
 
 /// Encodes a form's entries as the request body. `content_type` is the form's `enctype`:
-/// `multipart/form-data` gets one part per entry, anything else is urlencoded (the HTML default).
-/// Text fields only: a file entry would need a filename and the file's bytes, so it is left out.
+/// `multipart/form-data` gets one part per entry, `text/plain` one `name=value` line per entry, and
+/// anything else is urlencoded (the HTML default). Text fields only: a file entry would need a
+/// filename and the file's bytes, so it is left out.
 pub fn encode_form(content_type: &str, entries: &FormData) -> (String, Vec<u8>) {
-    if content_type.to_ascii_lowercase().starts_with(MULTIPART) {
+    let enctype = content_type.trim().to_ascii_lowercase();
+    if enctype.starts_with(MULTIPART) {
         let boundary = boundary();
         let mut body = String::new();
         for (name, value) in pairs(entries) {
@@ -828,6 +831,17 @@ pub fn encode_form(content_type: &str, entries: &FormData) -> (String, Vec<u8>) 
             format!("{MULTIPART}; boundary={boundary}"),
             body.into_bytes(),
         )
+    } else if enctype == TEXT_PLAIN {
+        // The HTML standard's `text/plain` encoding: the name, `=`, the value, then CRLF, with no
+        // percent-encoding — a plain-text endpoint reads the pairs as the page wrote them.
+        let mut body = String::new();
+        for (name, value) in pairs(entries) {
+            body.push_str(&crlf(name));
+            body.push('=');
+            body.push_str(&crlf(value));
+            body.push_str("\r\n");
+        }
+        (TEXT_PLAIN.to_owned(), body.into_bytes())
     } else {
         let mut body = String::new();
         url::form_urlencoded::Serializer::new(&mut body)
