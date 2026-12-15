@@ -3790,3 +3790,25 @@ and GREEN after: a parsed comment is nodeType 8, `#comment`, `data` `x`, no `chi
 `children`, its parent reads `""` for `textContent`, `createComment('y')` appends and `innerHTML` holds
 `<!--y-->`, and a write to `data` re-serializes as `<!--z-->`. The `dom`, `dom_members` and
 `dom_mutators` suites stay green. Date: 2026-12-15.
+
+## D280: `document.importNode` copies through `Node.cloneNode`
+
+Why: the turbo/htmx pattern — fetch markup, parse it with `DOMParser`, then
+`document.importNode(doc.body.firstElementChild, true)` before inserting — threw `not a function` and
+took the rest of that script with it.
+
+How: `document.importNode(node, deep)` refuses anything that is not a `Node` wrapper with a `TypeError`
+(the document here is a plain object, not a `Node`, and a browser cannot import a document either) and
+otherwise returns `node.cloneNode(!!deep)`: a shallow copy unless `deep`. The copy is made by the same
+`create`/`append` natives a script-built tree uses, so it is charged the same node and text budgets and
+refused by the same depth check; it belongs to this document, is detached, and the original keeps its
+parent and children. A copied `<script>` is created untracked and never runs, exactly as one from
+`innerHTML` does not.
+
+Verify: `crates/meow-js/tests/import_node.rs` was RED first (`importNode` was `not a function`) and
+GREEN after: a `DOMParser` fragment imported deep gives a detached copy with the same tag, class, id
+and text whose `ownerDocument` is the document while the parsed node keeps its parent and child;
+`deep` false copies no children; a text node imports; `document.importNode(document)` is a `TypeError`;
+the copy appends and queries like any node; and an imported fragment carrying a `<script>` inserts it
+without running it. The DOM and DOMParser suites stay green. `scripts/gate.sh` prints `GATE ok` and
+`scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-15.

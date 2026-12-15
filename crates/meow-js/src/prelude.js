@@ -1158,6 +1158,17 @@
     createElement: (t) => wrap(n.create(String(t), true)),
     createComment: (s) => wrap(n.createComment(String(s))),
     createTextNode: (s) => wrap(n.createText(String(s))),
+    // `document.importNode`: the turbo/htmx pattern — markup parsed elsewhere (a `DOMParser` fragment)
+    // brought into this document. The copy is `Node.cloneNode`'s, so it is made by the same
+    // `create`/`append` natives a script builds a tree with and is charged the same node and depth
+    // budgets; it is detached, belongs to this document, and the original is untouched. `deep`
+    // defaults to false, as in a browser, so children are copied only when asked. The document itself
+    // is not a `Node` wrapper here (it is a plain object) — and a browser cannot import a document
+    // either — so it, like every other non-node, is refused rather than given an invented parent.
+    importNode(node, deep) {
+      if (!(node instanceof Node)) throw new TypeError("importNode: the argument is not a Node");
+      return node.cloneNode(!!deep);
+    },
     createDocumentFragment: () => {
       // The backing element gets no wrapper of its own: the fragment is what its children's
       // `parentNode` reads, so the container cannot be reached and inserted as an ordinary element.
