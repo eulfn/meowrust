@@ -9,10 +9,15 @@ use meow_shell::nav::{Download, Navigator};
 
 /// Serves one response with `content_type` and `body`, and hands back the page the navigator fetched.
 fn page_from(content_type: &str, body: &str) -> meow_shell::nav::Page {
+    page_with_headers(content_type, "", body)
+}
+
+/// [`page_from`] with lines the caller wants in the response head — `Last-Modified` among them.
+fn page_with_headers(content_type: &str, headers: &str, body: &str) -> meow_shell::nav::Page {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     let server = thread::spawn(move || {
@@ -41,6 +46,7 @@ fn meta(page: &meow_shell::nav::Page) -> String {
         meow_shell::new_window_name(),
         page.charset,
         Some(&page.content_type),
+        page.last_modified.as_deref(),
     );
     doc.find_title_node()
         .map(|n| n.text_content())
@@ -128,4 +134,60 @@ fn a_file_reports_the_type_its_name_stands_for() {
     assert_eq!(meta(&page), "UTF-8|text/html", "a file names no charset");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a page's own script read for `document.lastModified`, and whether its own engine could parse
+/// that string as a date: `<the string>|<true|false>`.
+const LAST_MODIFIED_BODY: &str = "<!doctype html><title>t</title>\
+    <script>document.title = String(document.lastModified) + '|' +\
+      String(new Date(String(document.lastModified)).getTime() > 0);</script>";
+
+/// The response's `Last-Modified` is the document's, verbatim — a page that prints "last updated"
+/// reads the server's own words, not a date this browser invented.
+#[test]
+fn the_document_reads_the_responses_last_modified_verbatim() {
+    let page = page_with_headers(
+        "text/html",
+        "Last-Modified: Tue, 15 Dec 2026 06:33:30 GMT\r\n",
+        LAST_MODIFIED_BODY,
+    );
+    assert_eq!(
+        meta(&page),
+        "Tue, 15 Dec 2026 06:33:30 GMT|true",
+        "the header is the document's lastModified"
+    );
+}
+
+/// A response that names no `Last-Modified` still answers a date, and the page's own `new Date` can
+/// parse it: the standard's answer is the time the document was made.
+#[test]
+fn a_response_without_the_header_answers_a_date() {
+    let page = page_from("text/html", LAST_MODIFIED_BODY);
+    let read = meta(&page);
+    let (last_modified, parsed) = read.split_once('|').expect("the script wrote both halves");
+    assert!(
+        last_modified.ends_with(" GMT") && last_modified.len() > 20,
+        "not a date: {last_modified:?}"
+    );
+    assert_eq!(parsed, "true", "the page could not parse it: {read}");
+}
+
+/// A document with no response behind it — built by hand, as the start page and the help page are —
+/// answers a date too, and never `undefined`.
+#[test]
+fn a_document_with_no_response_answers_a_date() {
+    let doc = meow_shell::build_document(LAST_MODIFIED_BODY, "http://example.test/page.html", None);
+    let read = doc
+        .find_title_node()
+        .map(|n| n.text_content())
+        .unwrap_or_default();
+    let (last_modified, parsed) = read.split_once('|').expect("the script wrote both halves");
+    assert!(
+        !last_modified.is_empty() && last_modified.ends_with(" GMT"),
+        "not a date: {last_modified:?}"
+    );
+    assert_eq!(
+        parsed, "true",
+        "a hand-built document could not parse it: {read}"
+    );
 }

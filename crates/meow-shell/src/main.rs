@@ -164,58 +164,70 @@ fn run(started: Instant) -> ExitCode {
     // F6: a launch with a target restores them too, behind the target's tab, so saving never replaces
     // the saved session with one tab.
     let restore = if owner { session.load() } else { Vec::new() };
-    let (target, text, policy, header_refresh, referrer_policy, charset, content_type) =
-        match target {
-            None => (
-                START_URL.to_owned(),
-                store.start_page(),
-                None,
-                None,
-                meow_net::ReferrerPolicy::default(),
-                "UTF-8",
-                "text/html".to_owned(),
-            ),
-            Some(target) => {
-                let (
-                    html,
-                    final_url,
-                    script_policy,
-                    refresh,
-                    referrer_policy,
-                    charset,
-                    content_type,
-                ) = match fetch_page(&target) {
-                    Err(error) => {
-                        eprintln!("meow-shell: {error}");
-                        return ExitCode::from(1);
-                    }
-                    // The 4xx/5xx rule (the body is shown only when it is a page, with the status in its
-                    // title), the status line on stderr and the attachment refusal are `fetch_page`'s
-                    // now (N1), so this only has to pass them on; `refresh` is the response's header
-                    // (B2), which the window queues like a meta refresh.
-                    Ok(fetched) => (
-                        fetched.html,
-                        fetched.final_url,
-                        fetched.script_policy,
-                        fetched.refresh,
-                        fetched.referrer_policy,
-                        fetched.charset,
-                        fetched.content_type,
-                    ),
-                };
-                // F3: the page's base URL, script origin and history entry are where the body came from, not
-                // the address that was asked for: an open redirect must not lend its origin to the target.
-                (
-                    final_url,
-                    html,
-                    script_policy,
-                    refresh,
-                    referrer_policy,
-                    charset,
-                    content_type,
-                )
-            }
-        };
+    let (
+        target,
+        text,
+        policy,
+        header_refresh,
+        referrer_policy,
+        charset,
+        content_type,
+        last_modified,
+    ) = match target {
+        None => (
+            START_URL.to_owned(),
+            store.start_page(),
+            None,
+            None,
+            meow_net::ReferrerPolicy::default(),
+            "UTF-8",
+            "text/html".to_owned(),
+            None,
+        ),
+        Some(target) => {
+            let (
+                html,
+                final_url,
+                script_policy,
+                refresh,
+                referrer_policy,
+                charset,
+                content_type,
+                last_modified,
+            ) = match fetch_page(&target) {
+                Err(error) => {
+                    eprintln!("meow-shell: {error}");
+                    return ExitCode::from(1);
+                }
+                // The 4xx/5xx rule (the body is shown only when it is a page, with the status in its
+                // title), the status line on stderr and the attachment refusal are `fetch_page`'s
+                // now (N1), so this only has to pass them on; `refresh` is the response's header
+                // (B2), which the window queues like a meta refresh.
+                Ok(fetched) => (
+                    fetched.html,
+                    fetched.final_url,
+                    fetched.script_policy,
+                    fetched.refresh,
+                    fetched.referrer_policy,
+                    fetched.charset,
+                    fetched.content_type,
+                    fetched.last_modified,
+                ),
+            };
+            // F3: the page's base URL, script origin and history entry are where the body came from, not
+            // the address that was asked for: an open redirect must not lend its origin to the target.
+            (
+                final_url,
+                html,
+                script_policy,
+                refresh,
+                referrer_policy,
+                charset,
+                content_type,
+                last_modified,
+            )
+        }
+    };
 
     // The history entry the window starts with, kept as Alt+Home's target. Built here rather than
     // further down because the crash report wants the tab's URL before anything can panic (D54):
@@ -291,6 +303,7 @@ fn run(started: Instant) -> ExitCode {
         window_name.clone(),
         charset,
         Some(&content_type),
+        last_modified.as_deref(),
     );
     early.bind(doc.id());
     let links = LinkNav::new({
@@ -858,6 +871,7 @@ impl Shell {
             window_name,
             page.charset,
             Some(&page.content_type),
+            page.last_modified.as_deref(),
         );
         doc.set_navigation_provider(Arc::new(self.links.clone()));
         doc.deliver_pending_navigation(&self.links);
@@ -1091,25 +1105,34 @@ impl Shell {
         let Ok((url, page)) = restoring.rx.try_recv() else {
             return;
         };
-        let (html, final_url, script_policy, refresh, referrer_policy, charset, content_type) =
-            match page {
-                // `fetch_page` has already decided what a 4xx/5xx body is and put the status in its
-                // title (N1, F011/3); a body that is not a page is an error and the tab is kept. The
-                // `refresh` the response carried comes along too (B2).
-                Ok(fetched) => (
-                    fetched.html,
-                    fetched.final_url,
-                    fetched.script_policy,
-                    fetched.refresh,
-                    fetched.referrer_policy,
-                    fetched.charset,
-                    fetched.content_type,
-                ),
-                Err(error) => {
-                    eprintln!("meow-shell: cannot restore {url}: {error}");
-                    return;
-                }
-            };
+        let (
+            html,
+            final_url,
+            script_policy,
+            refresh,
+            referrer_policy,
+            charset,
+            content_type,
+            last_modified,
+        ) = match page {
+            // `fetch_page` has already decided what a 4xx/5xx body is and put the status in its
+            // title (N1, F011/3); a body that is not a page is an error and the tab is kept. The
+            // `refresh` the response carried comes along too (B2).
+            Ok(fetched) => (
+                fetched.html,
+                fetched.final_url,
+                fetched.script_policy,
+                fetched.refresh,
+                fetched.referrer_policy,
+                fetched.charset,
+                fetched.content_type,
+                fetched.last_modified,
+            ),
+            Err(error) => {
+                eprintln!("meow-shell: cannot restore {url}: {error}");
+                return;
+            }
+        };
         // F3: as at startup, the page lives at the URL the body came from after redirects.
         let page = Page {
             target: final_url.clone(),
@@ -1124,6 +1147,7 @@ impl Shell {
             referrer_policy,
             charset,
             content_type,
+            last_modified,
         };
         // The start page has no history entry yet, so the first saved page takes its place; every later
         // one is a tab of its own, and that tab's history starts at the URL it shows.

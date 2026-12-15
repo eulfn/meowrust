@@ -1320,6 +1320,7 @@ impl Js {
             Rc::new(String::new()),
             Rc::new("UTF-8".to_owned()),
             Rc::new("text/html".to_owned()),
+            Rc::new(String::new()),
             None,
         )
     }
@@ -1328,6 +1329,7 @@ impl Js {
     /// same cell to every document built there), the URL of the page whose link led here, and the
     /// response's encoding label and MIME type (what `document.characterSet`/`document.contentType`
     /// report).
+    #[allow(clippy::too_many_arguments)]
     fn named(
         doc: Doc,
         persistent: bool,
@@ -1335,6 +1337,7 @@ impl Js {
         referrer: Rc<String>,
         charset: Rc<String>,
         content_type: Rc<String>,
+        last_modified: Rc<String>,
         loaded: Option<url::Url>,
     ) -> Result<Js, String> {
         let rt = Runtime::new().map_err(|e| e.to_string())?;
@@ -1376,6 +1379,7 @@ impl Js {
                     referrer,
                     charset.clone(),
                     content_type.clone(),
+                    last_modified.clone(),
                     scroll_y.clone(),
                     loaded,
                     policy.clone(),
@@ -2638,6 +2642,7 @@ fn install<'js>(
     referrer: Rc<String>,
     charset: Rc<String>,
     content_type: Rc<String>,
+    last_modified: Rc<String>,
     scroll_y: Rc<Cell<f64>>,
     loaded: Option<url::Url>,
     policy: Rc<RefCell<meow_net::ScriptPolicy>>,
@@ -3405,6 +3410,12 @@ fn install<'js>(
     ));
     let doc_type = content_type.clone();
     native!("contentType", |_c, _d| Ok::<_, Error>((*doc_type).clone()));
+    // `document.lastModified`: the response's `Last-Modified`, as sent, or "" when it carried none
+    // (the prelude answers then with the time the document was made). One string read, nothing else.
+    let doc_modified = last_modified;
+    native!("lastModified", |_c, _d| Ok::<_, Error>(
+        (*doc_modified).clone()
+    ));
     // `window.name` is the tab's, not the document's: the prelude's accessor reads and writes this
     // cell, which the shell's tab shares with every document built in it. A plain native — writing
     // a name changes no document — so it charges no DOM budget; the cap is the whole cost, and a
@@ -4463,6 +4474,7 @@ pub fn start_with_policy(
         "",
         "UTF-8",
         "text/html",
+        "",
     )
 }
 
@@ -4470,7 +4482,9 @@ pub fn start_with_policy(
 /// hands the same cell to every document it builds in a tab, so the name survives navigation and
 /// reload. The value is cut to [`MAX_WINDOW_NAME_BYTES`] before any script reads it. `referrer` is
 /// the URL of the page whose link led to this document; a typed address, a bookmark, a history move
-/// and a restored tab pass "".
+/// and a restored tab pass "". `charset`, `content_type` and `last_modified` are the response's own
+/// answers, as the shell read them.
+#[allow(clippy::too_many_arguments)]
 pub fn start_with_policy_and_name(
     doc: &mut BaseDocument,
     base: Option<&str>,
@@ -4479,6 +4493,7 @@ pub fn start_with_policy_and_name(
     referrer: &str,
     charset: &str,
     content_type: &str,
+    last_modified: &str,
 ) -> (Option<Js>, Vec<String>) {
     let initial = truncate_window_name(&window_name.name.borrow()).to_owned();
     *window_name.name.borrow_mut() = initial;
@@ -4515,6 +4530,7 @@ pub fn start_with_policy_and_name(
         Rc::new(referrer.to_owned()),
         Rc::new(charset.to_owned()),
         Rc::new(content_type.to_owned()),
+        Rc::new(last_modified.to_owned()),
         loaded,
     ) {
         Err(e) => {
