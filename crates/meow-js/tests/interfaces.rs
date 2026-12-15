@@ -52,6 +52,27 @@ fn the_interface_globals_are_the_prototypes_the_wrappers_use() {
     );
 }
 
+/// A page cannot forge a handle: the exported constructors refuse even a valid node id, so a wrapper
+/// never bypasses the cache (identity and listener maps stay one per node).
+#[test]
+fn a_page_cannot_forge_a_valid_node_handle() {
+    let (doc, _js) = page(
+        r#"<p id=o></p><script>
+          var seen = [];
+          try { new Element(document.body._id); } catch (e) { seen.push(e.name); }
+          try { new Node(1); } catch (e) { seen.push(e.name); }
+          try { new Text(document.body.firstChild); } catch (e) { seen.push(e.name); }
+          try { new HTMLElement(document.body._id); } catch (e) { seen.push(e.name); }
+          document.getElementById('o').textContent = seen.join(',');
+        </script>"#,
+    );
+    assert_eq!(
+        text(&doc, "o"),
+        "TypeError,TypeError,TypeError,TypeError",
+        "a forged valid node id must be refused, not wrapped"
+    );
+}
+
 /// The exported constructors take an internal node handle, which a page cannot forge: a made-up one is
 /// a catchable error, never a crash, and the page goes on to finish its script.
 #[test]
