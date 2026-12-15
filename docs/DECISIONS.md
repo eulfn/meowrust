@@ -1168,17 +1168,22 @@ Why: `Session::save` wrote every open tab's URL and `Session::load` read the who
 launch to read and parse at startup. KNOWN_ISSUES recorded it (review of a45dff9); this is the cap it
 asked for.
 
-How: `SESSION_MAX_BYTES` = 512 KiB, the same as the history's `HISTORY_MAX_BYTES`. `save` keeps the
-URLs that fit in order and drops the end of the list, so the tab order a launch restores is unchanged
-and only the tail it fetches last goes; `load` reads one byte past the cap and stops at the last
-complete line inside it, so a cut never yields half a URL that parses as another address and a
-hand-edited or foreign file cannot make a launch read it whole. A file that holds something but no
-usable URL is still set aside before a save can overwrite it, and the lock, the atomic rename, the
-private modes and every other cap are unchanged.
+How: `SESSION_MAX_BYTES` = 512 KiB, the same as the history's `HISTORY_MAX_BYTES`, and a URL may
+spend at most `SESSION_URL_MAX_BYTES` = 8 KiB of it (the cap divided by `MAX_OPEN_TABS`), so one tab
+cannot use up the budget the others need. `save` skips a URL at either limit and keeps the rest in
+order, so the tab order a launch restores is unchanged and a URL that does not fit loses only its
+own tab; `load` reads one byte past the cap and stops at the last complete line inside it, so a cut
+never yields half a URL that parses as another address and a hand-edited or foreign file cannot make
+a launch read it whole. A file that holds something but no usable URL is still set aside before a
+save can overwrite it, and the lock, the atomic rename, the private modes and every other cap are
+unchanged.
 
 Verify: `crates/meow-shell/tests/session.rs::a_session_over_the_cap_writes_no_more_than_the_cap` was
-RED first (four 200 KiB URLs wrote an 800 KiB file) and is GREEN (the file is at most
-`SESSION_MAX_BYTES`, the first tabs kept in order, the tail dropped);
+RED first (four 200 KiB URLs wrote an 800 KiB file) and is GREEN (`MAX_OPEN_TABS` + 16 tabs of 8 KiB
+each: the file is at most `SESSION_MAX_BYTES`, the tabs that fit kept in order, the rest skipped);
+`::a_long_url_loses_only_its_own_tab` was RED first (a URL ten bytes under the whole budget left a
+file holding only itself, so the three tabs beside it were lost) and is GREEN (the URL over
+`SESSION_URL_MAX_BYTES` is skipped and the three tabs restore in order);
 `::a_session_file_over_the_cap_is_not_read_whole` was RED first (the URL past the cap was restored)
 and is GREEN (only the whole lines inside the cap are restored, so neither the late URL nor a URL cut
 by the cap reaches the window). The session and store suites stay green, `scripts/gate.sh` prints
