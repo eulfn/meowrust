@@ -1480,14 +1480,22 @@ place.
 How: after the parse and before the first style pass and the scripts (`document.baseURI` must read it),
 `install_base_href` takes the first `<base>` with an `href` in tree order, filters an empty one, joins it
 against the page URL and installs it with blitz's `set_base_url` — which is what `doc.base_url().join(..)`
-in the link and form call sites and the resource loader read — only when the result is http(s) (a
-`javascript:` or `data:` base is ignored). Nothing is fetched for the base itself. blitz keeps one URL
-for the page and its base, so `document.URL`, `documentURI` and `location` read the installed base on a
-page that relocates it (KNOWN_ISSUES).
+in the link and form call sites and the resource loader read. Only a base that is http(s) (a
+`javascript:` or `data:` base is ignored) and on the page's own origin is taken: blitz keeps one URL for
+the page and its base, and that URL is the origin every meow-js check reads — `localStorage`,
+`window.name`, `fetch`'s same-origin base, `location.origin` — so a cross-origin (CDN) base would count
+the page as another site and hand it that site's storage and cookies (KNOWN_ISSUES). Such a base is
+ignored, and that is the one thing a browser does that this does not. Nothing is fetched for the base
+itself. `document.baseURI` reads blitz's document URL, which is the installed base; `location` and
+`document.URL` read the loaded address, which meow-js keeps apart from it (an SPA's router sees its deep
+link, not the base).
 
 Verify: `crates/meow-shell/tests/base_url.rs` was RED first (`document.baseURI` was the page URL on both
-pages with a base) and is GREEN over four tests: an absolute base on another host moves a relative link
-and a relative form action there and `document.baseURI` reads it; `/root/` stays on the page's host; a
+pages with a base, a cross-origin base moved `baseURI`, the link and `location.origin` to its origin, and
+`location.pathname` on `/users/5` read `/`) and is GREEN over seven tests: a same-origin absolute base
+moves a relative link and a relative form action there and `document.baseURI` reads it; a cross-origin
+base is ignored for the base, the link and `location.origin`; `/root/` stays on the page's host and
+`baseURI` alone follows it while `location.pathname` and `document.URL` keep the deep link; a
 `javascript:` base is ignored; and no `<base>` (absent, empty, or `href=""`) keeps today's resolution.
 Date: 2026-12-16.
 ## D304: `Blob`, `File` and `FileReader` hold bytes under the text budget
