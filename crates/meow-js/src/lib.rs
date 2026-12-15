@@ -2123,6 +2123,23 @@ fn cut_log(s: &str) -> Cow<'_, str> {
     Cow::Owned(format!("{}{LOG_CUT}", &s[..end]))
 }
 
+/// A selection ask in chars, clamped to `text` and turned into the byte offsets the editor counts
+/// in: reversed input is normalised to a range the same way round, a range past the end lands at
+/// the end, and a value that is not a number counts as 0 — the HTML standard's clamping.
+fn clamp_selection(text: &str, start: f64, end: f64) -> (usize, usize) {
+    let chars = text.chars().count();
+    let index = |n: f64| {
+        if n.is_nan() {
+            0
+        } else {
+            n.clamp(0.0, chars as f64) as usize
+        }
+    };
+    let byte = |n: usize| text.char_indices().nth(n).map_or(text.len(), |(at, _)| at);
+    let (start, end) = (index(start), index(end));
+    (byte(start.min(end)), byte(start.max(end)))
+}
+
 /// Keep the newest [`MAX_ERRORS`] errors, each cut to [`MAX_LOG_BYTES`]. Both error paths (the
 /// native `__meow.err` and `Js::log_error`) share this so neither can grow the list without bound.
 fn push_error(errors: &mut Vec<String>, e: String) {
@@ -3170,6 +3187,25 @@ fn install<'js>(
         } else {
             m.set_attribute(id, qn("value"), &s);
         }
+        Ok(())
+    });
+    // A text field's own selection, what `setSelectionRange` and `select` ask for. Blitz keeps the
+    // caret in parley's editor and `with_text_input` is the public way in: it hands the driver the
+    // font and layout contexts, so this runs no style or layout pass. `start`/`end` are counted in
+    // chars and clamped by `clamp_selection`; a control that is not a text field refuses quietly —
+    // a browser throws only for the wrong control type, and there is nothing here to refuse.
+    native!("selectRange", |c, d, id: f64, start: f64, end: f64| {
+        let id = element(&c, d, id)?;
+        let Some(text) = d
+            .get_node(id)
+            .and_then(|n| n.element_data())
+            .and_then(|e| e.text_input_data())
+            .map(|t| t.editor.raw_text().to_string())
+        else {
+            return Ok(());
+        };
+        let (start, end) = clamp_selection(&text, start, end);
+        d.with_text_input(id, |mut driver| driver.select_byte_range(start, end));
         Ok(())
     });
     // A checkbox or radio's checked state: the state Blitz keeps once the box is built, which is what

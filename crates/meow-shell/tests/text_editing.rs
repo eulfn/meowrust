@@ -3,13 +3,17 @@
 //! that the shell's own key table (`key_action`) leaves those keys to the page while a field has focus.
 //! Window-free. Ctrl is the action modifier here as on every platform but macOS.
 
-use blitz_dom::Document;
+use blitz_dom::{BaseDocument, Document};
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent, UiEventData};
 use keyboard_types::Modifiers;
 use meow_shell::build_document;
-use meow_shell::interact::{focus_step, page_wants_keys};
+use meow_shell::build_page;
+use meow_shell::interact::{LinkNav, focus_step, page_wants_keys};
 use meow_shell::nav::{Action, key_action};
+use meow_shell::page::PageDoc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use winit::keyboard::KeyCode;
 
 const PAGE: &str = r#"<!doctype html><body style="margin:0;font:16px monospace">
@@ -25,7 +29,7 @@ fn page() -> HtmlDocument {
     doc
 }
 
-fn click(doc: &mut HtmlDocument, selector: &str) {
+fn click(doc: &mut BaseDocument, selector: &str) {
     let id = doc.query_selector(selector).unwrap().unwrap();
     let event = doc
         .get_node(id)
@@ -35,7 +39,7 @@ fn click(doc: &mut HtmlDocument, selector: &str) {
     doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
 }
 
-fn press_with(doc: &mut HtmlDocument, key: &str, code: &str, modifiers: Modifiers) {
+fn press_with(doc: &mut BaseDocument, key: &str, code: &str, modifiers: Modifiers) {
     let text = (key.chars().count() == 1).then(|| key.into());
     let event = |state| BlitzKeyEvent {
         key: key.parse().unwrap(),
@@ -55,16 +59,16 @@ fn press_with(doc: &mut HtmlDocument, key: &str, code: &str, modifiers: Modifier
     ))));
 }
 
-fn press(doc: &mut HtmlDocument, key: &str, code: &str) {
+fn press(doc: &mut BaseDocument, key: &str, code: &str) {
     press_with(doc, key, code, Modifiers::empty());
 }
 
-fn ctrl(doc: &mut HtmlDocument, letter: &str) {
+fn ctrl(doc: &mut BaseDocument, letter: &str) {
     let code = format!("Key{}", letter.to_ascii_uppercase());
     press_with(doc, letter, &code, Modifiers::CONTROL);
 }
 
-fn type_str(doc: &mut HtmlDocument, text: &str) {
+fn type_str(doc: &mut BaseDocument, text: &str) {
     for c in text.chars() {
         // A space is `Key::Character(" ")` but its physical code is `Space`, not `"Key "` (which no code parses as).
         let code = if c == ' ' {
@@ -76,7 +80,7 @@ fn type_str(doc: &mut HtmlDocument, text: &str) {
     }
 }
 
-fn value(doc: &HtmlDocument, selector: &str) -> String {
+fn value(doc: &BaseDocument, selector: &str) -> String {
     let id = doc.query_selector(selector).unwrap().unwrap();
     doc.get_node(id)
         .unwrap()
@@ -89,7 +93,7 @@ fn value(doc: &HtmlDocument, selector: &str) -> String {
         .to_string()
 }
 
-fn selected(doc: &HtmlDocument, selector: &str) -> Option<String> {
+fn selected(doc: &BaseDocument, selector: &str) -> Option<String> {
     let id = doc.query_selector(selector).unwrap().unwrap();
     doc.get_node(id)
         .unwrap()
@@ -250,4 +254,114 @@ fn tab_in_a_textarea_moves_focus_and_inserts_no_tab() {
     type_str(&mut doc, "x");
     assert_eq!(value(&doc, "#ta"), "hi");
     assert_eq!(value(&doc, "#after"), "x");
+}
+
+/// A page whose own script runs: `build_page` starts the engine, so a `setTimeout` in the page is a
+/// program's own answer to a load (an autocomplete, a validation highlight) rather than the harness
+/// reaching in.
+fn scripted(html: &str) -> PageDoc {
+    let mut doc = build_page(html, "http://example.test/page.html", None);
+    let links = LinkNav::new(|| {});
+    doc.set_navigation_provider(Arc::new(links.clone()));
+    doc.deliver_pending_navigation(&links);
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(blitz_traits::time::Timestamp::ZERO);
+    doc
+}
+
+/// Play the page's due timer, which is where its `setTimeout` runs — the shell's tick.
+fn run_script(doc: &mut PageDoc) {
+    assert!(
+        doc.tick(Instant::now() + Duration::from_secs(1)),
+        "the page's script did not run"
+    );
+}
+
+/// `setSelectionRange` reaches the field's own selection, so typing replaces the range.
+#[test]
+fn set_selection_range_then_typing_replaces_the_range() {
+    let mut doc = scripted(
+        "<!doctype html><body><input id=q type=text value=\"hello world\"><script>\
+         setTimeout(function () { document.getElementById('q').setSelectionRange(0, 5); }, 0);\
+         </script></body>",
+    );
+    click(&mut doc, "#q");
+    run_script(&mut doc);
+    assert_eq!(selected(&doc, "#q").as_deref(), Some("hello"));
+    type_str(&mut doc, "x");
+    assert_eq!(value(&doc, "#q"), "x world");
+}
+
+/// `select()` selects the whole text, on a textarea too, and typing replaces all of it.
+#[test]
+fn select_then_typing_replaces_the_whole_value() {
+    let mut doc = scripted(
+        "<!doctype html><body><textarea id=ta>hello</textarea><script>\
+         setTimeout(function () { document.getElementById('ta').select(); }, 0);\
+         </script></body>",
+    );
+    click(&mut doc, "#ta");
+    run_script(&mut doc);
+    assert_eq!(selected(&doc, "#ta").as_deref(), Some("hello"));
+    type_str(&mut doc, "x");
+    assert_eq!(value(&doc, "#ta"), "x");
+}
+
+/// A range past the text clamps to its end, and a reversed one lands the same way round as its
+/// anchor and focus — the two shapes an autocomplete and a validation highlight actually send.
+#[test]
+fn an_out_of_range_and_a_reversed_range_land_as_a_browsers_do() {
+    let mut doc = scripted(
+        "<!doctype html><body><input id=q type=text value=hello><script>\
+         setTimeout(function () { document.getElementById('q').setSelectionRange(3, 99); }, 0);\
+         </script></body>",
+    );
+    click(&mut doc, "#q");
+    run_script(&mut doc);
+    assert_eq!(selected(&doc, "#q").as_deref(), Some("lo"));
+    type_str(&mut doc, "x");
+    assert_eq!(value(&doc, "#q"), "helx");
+
+    let mut doc = scripted(
+        "<!doctype html><body><input id=q type=text value=hello><script>\
+         setTimeout(function () { document.getElementById('q').setSelectionRange(4, 2); }, 0);\
+         </script></body>",
+    );
+    click(&mut doc, "#q");
+    run_script(&mut doc);
+    assert_eq!(selected(&doc, "#q").as_deref(), Some("ll"));
+    type_str(&mut doc, "x");
+    assert_eq!(value(&doc, "#q"), "hexo");
+}
+
+/// A control that is not a text field refuses quietly: both calls change nothing, and the script
+/// statement after them still runs — a browser throws only for a control of the wrong type.
+#[test]
+fn a_range_call_on_a_checkbox_changes_nothing_and_throws_nothing() {
+    let mut doc = scripted(
+        "<!doctype html><body><input id=c type=checkbox><p id=ran></p><script>\
+         setTimeout(function () {\
+           var c = document.getElementById('c');\
+           c.setSelectionRange(0, 1);\
+           c.select();\
+           document.getElementById('ran').textContent =\n             'ran:' + c.hasAttribute('value');\
+         }, 0);</script></body>",
+    );
+    run_script(&mut doc);
+    let ran = doc.query_selector("#ran").unwrap().unwrap();
+    assert_eq!(
+        doc.get_node(ran).unwrap().text_content(),
+        "ran:false",
+        "the statements after the calls ran, and no value was created"
+    );
+    let c = doc.query_selector("#c").unwrap().unwrap();
+    assert!(
+        doc.get_node(c)
+            .unwrap()
+            .element_data()
+            .unwrap()
+            .text_input_data()
+            .is_none(),
+        "a checkbox is not a text field"
+    );
 }

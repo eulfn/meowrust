@@ -1356,3 +1356,33 @@ resolved the owner for its own submit, so only the event target moved), and
 falls back to the ancestor, a thousand hidden fields are not blockers, and two real fields among them
 still refuse. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`.
 Date: 2026-12-15.
+
+## D300: a text control can move its own selection
+
+Why: `selectionStart`, `setSelectionRange` and `select` were nowhere in the prelude, so a search box
+that selects its text on focus, an autocomplete that replaces a completed range or a form that
+highlights an invalid field threw instead of working — the caret was Blitz's and nothing could ask it
+for a range.
+
+How: one native, `selectRange`, sits beside the form-state natives and sets the field's own selection
+through `BaseDocument::with_text_input`, the public way into the editor Blitz keeps the caret in; it
+hands the driver the font and layout contexts, so no style or layout pass runs — the editor refreshes
+only its own text layout, as a keypress does. `start`/`end` are counted in chars and clamped by
+`clamp_selection`: a reversed pair is normalised to the same range the other way round, a range past
+the text lands at its end, and a value that is not a number counts as 0, which is the standard's
+clamping. The prelude adds `setSelectionRange(start, end)` and `select()` to every element but acts
+only on a text field — an `<input>` whose type carries text, or a `<textarea>` — and returns quietly
+otherwise; the native refuses the same way, so a wrong control type is a no-op rather than a throw.
+`select()` is the whole value's range. Both walk the field's own text at most once, so a page cannot
+make either cost more than the text it already holds, and no cap, budget or timeout changes.
+
+Verify: `crates/meow-shell/tests/text_editing.rs` was RED first (`setSelectionRange` was undefined, so
+the page's own call threw and nothing was selected) and is GREEN:
+`set_selection_range_then_typing_replaces_the_range` (0..5 of "hello world", typing `x` gives
+"x world"), `select_then_typing_replaces_the_whole_value` (a textarea), 
+`an_out_of_range_and_a_reversed_range_land_as_a_browsers_do` (3..99 selects "lo", 4..2 selects "ll"),
+and `a_range_call_on_a_checkbox_changes_nothing_and_throws_nothing` (the statements after both calls
+run and the control keeps no value). The page sets its range from its own `setTimeout`, played by
+`PageDoc::tick`: a click queues Blitz's `focus` event, and the window-free harness never flushes that
+queue through the page's handler, so an `onfocus=` range cannot be exercised there (the shell's own
+loop does poll it each frame). Date: 2026-12-15.

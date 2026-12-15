@@ -471,6 +471,10 @@
     ["hidden", "submit", "image", "reset", "button", "checkbox", "radio", "file"].includes(
       (n.getAttr(id, "type") || "text").toLowerCase(),
     );
+  // A text field is an `<input>` whose type carries text — not one of the default-value types — or a
+  // `<textarea>`. The native refuses anything else anyway; this decides the quiet no-op.
+  const isTextField = (id) =>
+    (n.tag(id) === "input" && !defaultValueMode(id)) || n.tag(id) === "textarea";
   class Element extends Node {
     constructor(id, token) {
       super(id, token);
@@ -562,6 +566,14 @@
         if (on) hit = true;
         o._mark(on);
       }
+    }
+    // A text field's own selection. Both refuse quietly on a control that is not one: a browser
+    // throws only for the wrong control type, and there is nothing here to move.
+    setSelectionRange(start, end) {
+      if (isTextField(this._id)) n.selectRange(this._id, Number(start), Number(end));
+    }
+    select() {
+      if (isTextField(this._id)) n.selectRange(this._id, 0, this.value.length);
     }
     hasAttribute(name) { return n.getAttr(this._id, String(name)) != null; }
     removeAttribute(name) {
