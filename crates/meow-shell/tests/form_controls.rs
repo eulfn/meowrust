@@ -828,6 +828,30 @@ fn writing_the_value_attribute_updates_the_saved_default() {
     );
 }
 
+/// A default-mode `defaultValue` write clears a stash saved in text mode, so switching back to
+/// `type=text` does not resurrect the old default.
+#[test]
+fn a_default_value_write_in_hidden_mode_clears_the_stale_stash() {
+    let (doc, _links) = scripted(
+        "<!doctype html><title>Reset</title><body><form id=f><input id=u name=u value=zed></form>\
+         <p id=seen></p><script>\
+         var f = document.getElementById('f');\
+         var u = document.getElementById('u');\
+         u.value = 'w';\
+         u.setAttribute('type', 'hidden');\
+         u.defaultValue = 'd';\
+         u.setAttribute('type', 'text');\
+         f.reset();\
+         document.getElementById('seen').textContent = u.value + ',' + u.defaultValue;\
+         </script></body>",
+    );
+    assert_eq!(
+        text_of(&doc, "#seen"),
+        "d,d",
+        "a stale text-mode stash must not survive a defaultValue write in default mode"
+    );
+}
+
 /// A default-mode input (`hidden`, `submit`, …) keeps its state in the `value` attribute, so
 /// `defaultValue` and `value` must agree after a reset: a `defaultValue` write first must not leave a
 /// stash a later `value` write overtakes, and a text input's stale stash must not be restored once the

@@ -43,12 +43,12 @@
     if (id == null) return null;
     let e = cache.get(id);
     if (!e) {
-      if (n.kind(id) === 3) e = new Text(id);
+      if (n.kind(id) === 3) e = new Text(id, NODE_TOKEN);
       else {
         const tag = n.tag(id);
-        e = tag === "link" ? new HTMLLinkElement(id)
-          : tag === "script" ? new HTMLScriptElement(id)
-          : new HTMLElement(id);
+        e = tag === "link" ? new HTMLLinkElement(id, NODE_TOKEN)
+          : tag === "script" ? new HTMLScriptElement(id, NODE_TOKEN)
+          : new HTMLElement(id, NODE_TOKEN);
         const def = ce.get(tag);
         if (def) Object.setPrototypeOf(e, def.prototype);
       }
@@ -216,8 +216,15 @@
     return p;
   };
 
+  const NODE_TOKEN = {};
   class Node {
-    constructor(id) { this._id = id; this._l = {}; }
+    constructor(id, token) {
+      // Only `wrap` holds this token: a page's `new Element(5)` must not build a second wrapper for a
+      // node the cache already owns (identity, listeners and shadow state would fork).
+      if (token !== NODE_TOKEN) throw new TypeError("Illegal constructor");
+      this._id = id;
+      this._l = {};
+    }
     // The document every node here belongs to. It is a plain object, not a Node wrapper, so there is
     // no document node to walk up to and both elements and text nodes answer with it directly.
     get ownerDocument() { return document; }
@@ -376,6 +383,7 @@
   }
   Object.assign(Node.prototype, ET);
   class Text extends Node {
+    constructor(id, token) { super(id, token); }
     get nodeType() { return 3; }
     get nodeName() { return "#text"; }
     get data() { return this.textContent; }
@@ -413,8 +421,18 @@
       return styleLive(t).get(kebab(p)) ?? "";
     },
     set(t, p, v) {
-      if (p === "cssText") { n.setAttr(t.id, "style", String(v)); t.cur = null; }
-      else stylePut(t, kebab(String(p)), String(v));
+      if (p === "cssText") {
+        // CSSOM is not the inline style a policy scrubs: clear through the style natives and write each
+        // declaration there, as `stylePut` does, never through the `style` attribute.
+        const old = styleLive(t);
+        for (const k of [...old.keys()]) n.setStyle(t.id, k, "");
+        t.cur = new Map();
+        for (const d of String(v).split(";")) {
+          const i = d.indexOf(":");
+          if (i <= 0) continue;
+          stylePut(t, d.slice(0, i).trim().toLowerCase(), d.slice(i + 1).trim());
+        }
+      } else stylePut(t, kebab(String(p)), String(v));
       return true;
     },
   };
@@ -427,8 +445,8 @@
       (n.getAttr(id, "type") || "text").toLowerCase(),
     );
   class Element extends Node {
-    constructor(id) {
-      super(id);
+    constructor(id, token) {
+      super(id, token);
       // `style` is made on first use: a deep page can build thousands of elements without style.
       this.classList = {
         _l() { return (n.getAttr(id, "class") || "").split(/\s+/).filter(Boolean); },
@@ -608,7 +626,9 @@
           "NotSupportedError",
         );
       }
-      const root = new DocumentFragment(document.createElement("div")._id);
+      const id = n.create("div", false);
+      const root = new DocumentFragment(id, NODE_TOKEN);
+      cache.set(id, root);
       root.mode = mode;
       root.host = this;
       this._shadow = root;
@@ -752,7 +772,7 @@
   // itself, and the container is a detached element behind the scenes; the children move through the
   // normal budget-checked natives.
   class DocumentFragment extends Node {
-    constructor(id) { super(id); this._fragment = true; }
+    constructor(id, token) { super(id, token); this._fragment = true; }
     get nodeType() { return 11; }
     get nodeName() { return "#document-fragment"; }
     get parentNode() { return null; }
@@ -896,9 +916,9 @@
       else if (n.tag(this._id) === "input") {
         const text = String(v);
         n.setAttr(this._id, "value", text);
-        // In default mode the attribute is the only state; a `defaultValue` write must not leave a
-        // stash that a later `value` write has to overtake.
-        if (!defaultValueMode(this._id)) this._defaultValue = text;
+        // In default mode the attribute is the only state: drop any stash saved in text mode so a
+        // later switch back to `type=text` reads the attribute, not the old default.
+        this._defaultValue = defaultValueMode(this._id) ? undefined : text;
       }
     }
     get disabled() { return n.getAttr(this._id, "disabled") != null; }
@@ -1098,7 +1118,7 @@
       // The backing element gets no wrapper of its own: the fragment is what its children's
       // `parentNode` reads, so the container cannot be reached and inserted as an ordinary element.
       const id = n.create("div", false);
-      const fragment = new DocumentFragment(id);
+      const fragment = new DocumentFragment(id, NODE_TOKEN);
       cache.set(id, fragment);
       return fragment;
     },

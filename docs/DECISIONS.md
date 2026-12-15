@@ -3492,15 +3492,18 @@ lost. A stash saved while an input was `type=text` also survived a switch to `ty
 next reset restored the old text default into the hidden field.
 
 How: one prelude helper names the default-mode input types. In default mode `set defaultValue` writes
-only the attribute and leaves the stash untouched; `set value` clears any stash, while the non-default
-path keeps today's save; and `defaultValue`'s getter reads the attribute directly in default mode, so a
-stash saved before the switch to `type=hidden` is unreachable. A text field's behavior is unchanged:
-the first `value` write saves the authored attribute and `reset()` restores it.
+only the attribute and clears any saved stash (a later `type=text` switch then reads the attribute, not
+the old default); `set value` clears any stash, while the non-default path keeps today's save; and
+`defaultValue`'s getter reads the attribute directly in default mode, so a stash saved before the
+switch to `type=hidden` is unreachable. A text field's behavior is unchanged: the first `value` write
+saves the authored attribute and `reset()` restores it.
 
 Verify: `crates/meow-shell/tests/form_controls.rs::default_mode_inputs_reset_to_the_last_written_value`
 was RED first (`x,x|alice,alice|zed,zed`) and GREEN after (`y,y|alice,alice|written,written`), with
 `a_form_reset_restores_every_control_from_its_markup_default`, the prevented reset and the other reset
-cases (26 tests in the file) staying green. Date: 2026-12-15.
+cases (26 tests in the file) staying green;
+`a_default_value_write_in_hidden_mode_clears_the_stale_stash` later pinned the hidden→text switch.
+Date: 2026-12-15.
 ## D270: `window.focus`/`blur` are no-ops and `attachShadow` gives a component a root to fill
 
 Why: two real-site handlers died on a missing member and took the rest of their scripts with them. On
@@ -3623,7 +3626,33 @@ Verify: new tests, each RED first and GREEN after:
 `a_beacon_form_data_body_is_sent_urlencoded`; `xhr.rs::a_post_sends_a_form_data_body_urlencoded`;
 `encoding.rs::a_streamed_character_survives_the_chunk_boundary` (`é😀x|3,3`); and
 `messaging.rs::a_window_message_event_carries_an_empty_ports_sequence`. Date: 2026-12-15.
-## D275: a later review pass: attribute default writes, the fragment's parent, observer records and performance entries
+
+## D275: a later review pass: CSSOM under a style policy, un-forgeable node handles
+
+Why: `el.style.cssText = …` wrote the `style` attribute, so the post-script CSP re-scrub deleted the
+declarations under a `style-src` without `'unsafe-inline'` — CSSOM is not inline style, a browser does
+not block it, and a page hiding an overlay that way stopped working (data loss under a strict policy).
+The node constructors took a bare internal id: `new Element(document.body._id)` built a second wrapper
+for a real node, bypassing the cache (forked identity and listener maps) and reaching nodes the page
+had no other route to — the interfaces test's "cannot forge" claim was false.
+
+How: `cssText` clears the declarations through `n.setStyle` and writes each `prop: value` pair through
+`stylePut`, the same natives `el.style.x` uses, so the scrub (which removes the attribute, not the
+parsed block) does not see it. `Node` takes a module-private token as its second constructor argument;
+`wrap`, `createDocumentFragment` and `attachShadow` pass it, and a page call without it throws
+`TypeError` (the spec's illegal-constructor answer).
+
+Ceiling: `styleDecls` still reads the attribute, so a cached style proxy after a scrub can report
+declarations the engine dropped (a reading mismatch, not safety); `Node.ELEMENT_NODE` constants remain
+missing.
+
+Verify: `crates/meow-shell/tests/csp.rs::a_css_text_write_survives_a_style_none_policy` was RED first
+(`style-src 'none'` left #box at its default width) and GREEN after in both policies;
+`interfaces.rs::a_page_cannot_forge_a_valid_node_handle` was RED first (the forged ids wrapped without
+a throw) and GREEN after (all four constructor calls throw `TypeError`); and
+`form_controls.rs::a_default_value_write_in_hidden_mode_clears_the_stale_stash` was RED first
+(`zed,zed`) and GREEN after (`d,d`). Date: 2026-12-15.
+## D276: a later review pass: attribute default writes, the fragment's parent, observer records and performance entries
 
 Why: four review items were crash or data-loss in practice. After a script's first `value` write saved
 the markup default, `setAttribute('value', …)`/`removeAttribute('value')` left it stale, so

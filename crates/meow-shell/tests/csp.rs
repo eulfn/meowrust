@@ -159,6 +159,34 @@ fn a_style_a_script_adds_is_held_to_the_policy() {
     }
 }
 
+/// CSSOM is not inline CSS: `style.cssText` writes through the style natives, so a `style-src 'none'`
+/// policy does not scrub it (a browser does not block CSSOM), while a `style=` attribute still is.
+#[test]
+fn a_css_text_write_survives_a_style_none_policy() {
+    let script = "<script>setTimeout(function () {\
+        document.getElementById('box').style.cssText = 'width:123px';\
+      }, 0);</script>";
+    let body = format!("<div id=box>x</div>{script}");
+    for policy in ["style-src 'none'", "style-src 'unsafe-inline'"] {
+        let (base, _served) = serve(
+            &format!("Content-Security-Policy: {policy}\r\n"),
+            body.clone(),
+            String::new(),
+        );
+        let mut doc = page(&format!("{base}/page"));
+        assert!(
+            doc.tick(Instant::now() + Duration::from_millis(10)),
+            "{policy}: the timer did not run"
+        );
+        doc.resolve_frame(Timestamp::from_duration(Duration::from_millis(16)));
+        assert_eq!(
+            width(&doc, "box"),
+            123.0,
+            "{policy}: a CSSOM cssText write was scrubbed like inline style"
+        );
+    }
+}
+
 /// A nonce still admits the `<style>` element a script builds with it under a nonce-only policy.
 #[test]
 fn a_nonce_lets_a_script_add_its_style_block() {
