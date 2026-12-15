@@ -68,6 +68,31 @@ fn push_state_changes_location_and_length_and_does_not_navigate() {
     assert!(navigations.is_empty(), "{navigations:?}");
 }
 
+/// The document-local history is capped like a browser's session history: past 50 entries the oldest
+/// is dropped, the retained window still moves by URL and state, and a step past either end does
+/// nothing.
+#[test]
+fn push_state_keeps_at_most_fifty_entries() {
+    let (text, navigations, _js) = run(&format!(
+        "{OUT}\
+        for (var i = 1; i <= 60; i++) history.pushState({{ n: i }}, '', '/x' + i);\
+        log.push(history.length, location.pathname, history.state.n);\
+        history.go(-49);\
+        log.push(location.pathname, history.state.n);\
+        history.go(-1);\
+        log.push(location.pathname, history.state.n);\
+        history.go(49);\
+        log.push(location.pathname, history.state.n);\
+        history.go(1);\
+        log.push(location.pathname, history.state.n);"
+    ));
+    assert_eq!(
+        text, "50,/x60,60,/x11,11,/x11,11,/x60,60,/x60,60",
+        "60 pushes must leave 50 entries, with the oldest retained at /x11"
+    );
+    assert!(navigations.is_empty(), "{navigations:?}");
+}
+
 #[test]
 fn a_cross_origin_url_is_a_security_error() {
     let (text, navigations, _js) = run(&format!(

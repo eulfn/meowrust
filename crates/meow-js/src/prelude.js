@@ -1460,6 +1460,9 @@
   // URLSearchParams. One parse per distinct href, like a browser's cached location object.
   // P2-5: `pushState`/`replaceState` move `location` without a navigation, so the components come from
   // the current history entry (`hrefNow`), not the load URL.
+  // A browser keeps at most 50 session-history entries per document: the cap stops a page's push loop
+  // from growing the array, every stored state and its strings until the tab dies.
+  const HISTORY_MAX = 50;
   const histEntries = [{ state: null, href: null }];
   let histAt = 0;
   const hrefNow = () => histEntries[histAt].href ?? n.getHref();
@@ -2618,6 +2621,12 @@
       histEntries.splice(histAt + 1);
       histEntries.push({ state: state === undefined ? null : state, href });
       histAt = histEntries.length - 1;
+      // Past the cap the oldest entry goes, one shift per push, and `histAt` moves with it so it still
+      // names the same entry.
+      if (histEntries.length > HISTORY_MAX) {
+        histEntries.shift();
+        histAt -= 1;
+      }
     },
     replaceState(state, title, url) {
       const href = entryHref(url);
