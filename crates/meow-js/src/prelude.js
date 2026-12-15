@@ -1740,6 +1740,27 @@
   const formDec = (s) => {
     try { return decodeURIComponent(s.replace(/\+/g, " ")); } catch (_) { return s; }
   };
+  // A `FormData` fetch body is multipart, as a browser sends it: one part per entry and a boundary the
+  // header names. The name escaping and CRLF normalisation are the shell form encoder's (`encode_form`
+  // in crates/meow-shell/src/interact.rs), so a page-controlled name cannot break the framing; the
+  // encoding is one bounded pass over the entries the FormData holds.
+  let multipartSeq = 0;
+  const multipartName = (name) =>
+    name.replace(/%/g, "%25").replace(/"/g, "%22").replace(/[\r\n]/g, " ");
+  const multipartCrlf = (text) =>
+    text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n/g, "\r\n");
+  const multipartBody = (data, boundary) => {
+    let body = "";
+    for (const [name, value] of data) {
+      body += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" +
+        multipartName(name) + "\"\r\n\r\n" + multipartCrlf(value) + "\r\n";
+    }
+    return body + "--" + boundary + "--\r\n";
+  };
+  const multipartBoundary = () => {
+    multipartSeq += 1;
+    return "----meow" + Math.random().toString(16).slice(2, 10) + "-" + multipartSeq.toString(16);
+  };
   class URLSearchParams {
     /** `onChange` re-reads the query of a `URL` whose `searchParams` this is (the spec's live view). */
     constructor(init, onChange) {
@@ -2031,11 +2052,12 @@
     else if (o.headers) for (const k of Object.keys(o.headers)) pairs.push(k, String(o.headers[k]));
     let body = o.body == null ? null : String(o.body);
     if (o.body instanceof FormData) {
-      // A FormData body is the URL-encoded pairs a form submission sends, not its string form; the
-      // page's own content type still wins over the one this adds.
-      body = Array.from(o.body).map(([k, v]) => formEnc(k) + "=" + formEnc(v)).join("&");
+      // A FormData body is the multipart a form submission sends, not its string form and not the
+      // urlencoded pairs; the page's own content type still wins over the one this adds.
+      const boundary = multipartBoundary();
+      body = multipartBody(o.body, boundary);
       if (!pairs.some((k, i) => i % 2 === 0 && String(k).toLowerCase() === "content-type")) {
-        pairs.push("content-type", "application/x-www-form-urlencoded");
+        pairs.push("content-type", "multipart/form-data; boundary=" + boundary);
       }
     }
     return new Promise((resolve, reject) => {

@@ -154,10 +154,10 @@ fn a_post_sends_its_string_body() {
     assert!(request.ends_with("a=1"), "{request}");
 }
 
-/// A `FormData` sent by XHR reaches the server as the URL-encoded pairs, not as the string
-/// `[object Object]`.
+/// A `FormData` sent by XHR reaches the server as the multipart a form submission sends, not as the
+/// string `[object Object]` and not urlencoded (XHR rides fetch).
 #[test]
-fn a_post_sends_a_form_data_body_urlencoded() {
+fn a_post_sends_a_form_data_body_multipart() {
     let (base, seen) = serve(|_| ok_json("{}"));
     let (mut doc, js) = page(
         r#"<p id="o">waiting</p><script>
@@ -179,10 +179,29 @@ fn a_post_sends_a_form_data_body_urlencoded() {
     let lower = request.to_ascii_lowercase();
     assert!(!request.contains("[object Object]"), "{request}");
     assert!(
-        lower.contains("\r\ncontent-type: application/x-www-form-urlencoded"),
+        lower.contains("\r\ncontent-type: multipart/form-data; boundary="),
         "{request}"
     );
-    assert!(request.ends_with("\r\n\r\na=1&b=x+y"), "{request}");
+    let boundary = request
+        .split_once("boundary=")
+        .expect("a multipart boundary")
+        .1
+        .split("\r\n")
+        .next()
+        .expect("a boundary value");
+    let body = request.split_once("\r\n\r\n").expect("a body").1;
+    assert_eq!(
+        body.matches("Content-Disposition: form-data").count(),
+        2,
+        "each entry is one part: {request}"
+    );
+    assert!(body.contains(&format!("--{boundary}\r\n")), "{request}");
+    assert!(body.contains("\r\n\r\n1\r\n"), "{request}");
+    assert!(
+        body.contains("\r\n\r\nx y\r\n"),
+        "a space was urlencoded: {request}"
+    );
+    assert!(body.ends_with(&format!("--{boundary}--\r\n")), "{request}");
 }
 
 #[test]

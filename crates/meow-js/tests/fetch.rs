@@ -297,16 +297,42 @@ fn json_parses_the_body() {
     assert_eq!(text(&doc, "o"), "n=7");
 }
 
-/// A `FormData` body is sent as the URL-encoded pairs a form submission sends, not as the string
-/// `[object FormData]`; the page's own content type wins when it set one.
+/// The boundary a multipart request names in its `Content-Type` header.
+fn boundary_of(request: &str) -> String {
+    request
+        .split_once("boundary=")
+        .expect("a multipart boundary")
+        .1
+        .split("\r\n")
+        .next()
+        .expect("a boundary value")
+        .to_owned()
+}
+
+/// The `(name, first line of the body)` pairs a multipart body holds, in order.
+fn multipart_parts(body: &str) -> Vec<(String, String)> {
+    body.split("Content-Disposition: form-data; name=")
+        .skip(1)
+        .map(|part| {
+            let (name, rest) = part.split_once("\r\n\r\n").expect("a part");
+            let value = rest.split("\r\n").next().unwrap_or_default();
+            (name.trim_matches('"').to_owned(), value.to_owned())
+        })
+        .collect()
+}
+
+/// A `FormData` body is sent as the multipart a form submission sends, not as the string
+/// `[object FormData]` and not urlencoded: each entry is one part and the header names the body's
+/// boundary.
 #[test]
-fn a_form_data_body_is_sent_urlencoded_not_stringified() {
+fn a_form_data_body_is_sent_multipart_not_stringified() {
     let (base, seen) = serve(|_| ok_json("{}"));
     let (mut doc, js) = page(
         r#"<p id="o">waiting</p><script>
           var fd = new FormData();
           fd.append("a", "1");
           fd.append("b", "x y");
+          fd.append('evil"\r\nX-Injected: 1', 'line1\nline2');
           fetch("/submit", { method: "post", body: fd }).then(function (r) {
             document.getElementById("o").textContent = "status " + r.status;
           }).catch(function (e) { document.getElementById("o").textContent = "ERR " + e; });
@@ -321,10 +347,83 @@ fn a_form_data_body_is_sent_urlencoded_not_stringified() {
     let lower = request.to_ascii_lowercase();
     assert!(!request.contains("[object FormData]"), "{request}");
     assert!(
-        lower.contains("\r\ncontent-type: application/x-www-form-urlencoded"),
+        lower.contains("\r\ncontent-type: multipart/form-data; boundary="),
         "{request}"
     );
-    assert!(request.ends_with("\r\n\r\na=1&b=x+y"), "{request}");
+    let boundary = boundary_of(&request);
+    let body = request.split_once("\r\n\r\n").expect("a body").1;
+    assert!(body.starts_with(&format!("--{boundary}\r\n")), "{request}");
+    let parts = multipart_parts(body);
+    assert_eq!(parts.len(), 3, "each entry is one part: {request}");
+    assert_eq!(parts[0], ("a".to_string(), "1".to_string()));
+    assert_eq!(
+        parts[1],
+        ("b".to_string(), "x y".to_string()),
+        "a space was urlencoded: {request}"
+    );
+    // The page-controlled name keeps its quote and line breaks out of the header: quote -> %22,
+    // each CR/LF -> one space. The value's lone LF becomes CRLF, as a submitted entry's does.
+    assert_eq!(
+        parts[2].0, "evil%22  X-Injected: 1",
+        "a hostile field name broke the part framing: {request}"
+    );
+    assert!(
+        body.ends_with(&format!("line1\r\nline2\r\n--{boundary}--\r\n")),
+        "{request}"
+    );
+}
+
+/// The page's own Content-Type wins over the multipart one; the body is still the multipart encoding
+/// of the FormData, because the encoding is fetch's and only its name is the page's.
+#[test]
+fn a_page_supplied_content_type_wins_over_the_multipart_one() {
+    let (base, seen) = serve(|_| ok_json("{}"));
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          var fd = new FormData();
+          fd.append("a", "1");
+          fetch("/submit", { method: "post", headers: { "Content-Type": "text/plain" }, body: fd })
+            .then(function (r) { document.getElementById("o").textContent = "status " + r.status; })
+            .catch(function (e) { document.getElementById("o").textContent = "ERR " + e; });
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+
+    settle(&mut doc, &js);
+
+    assert_eq!(text(&doc, "o"), "status 200");
+    let request = seen.recv().unwrap();
+    let lower = request.to_ascii_lowercase();
+    assert!(
+        lower.contains("\r\ncontent-type: text/plain\r\n"),
+        "the page's content type was rewritten: {request}"
+    );
+    assert!(
+        request.contains("Content-Disposition: form-data"),
+        "the body is not the multipart encoding: {request}"
+    );
+}
+
+/// An empty FormData is one closing boundary and nothing else.
+#[test]
+fn an_empty_form_data_sends_only_the_closing_boundary() {
+    let (base, seen) = serve(|_| ok_json("{}"));
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          fetch("/submit", { method: "post", body: new FormData() }).then(function (r) {
+            document.getElementById("o").textContent = "status " + r.status;
+          }).catch(function (e) { document.getElementById("o").textContent = "ERR " + e; });
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+
+    settle(&mut doc, &js);
+
+    assert_eq!(text(&doc, "o"), "status 200");
+    let request = seen.recv().unwrap();
+    let boundary = boundary_of(&request);
+    let body = request.split_once("\r\n\r\n").expect("a body").1;
+    assert_eq!(body, format!("--{boundary}--\r\n"), "{request}");
 }
 
 #[test]
