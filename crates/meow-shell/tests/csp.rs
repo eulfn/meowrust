@@ -846,3 +846,41 @@ fn form_action_holds_a_click_on_a_submit_inside_a_label() {
         );
     }
 }
+
+/// A `<label>` inside a submit button is what Blitz meets first: it hands the click to the label's
+/// bound input (the first `input` descendant) and submits that, so the check must read that input,
+/// not the outer button. Walking past the label to the button read `formaction=/ok` and allowed the
+/// click while the POST went to the form's foreign action.
+#[test]
+fn form_action_holds_a_click_on_a_label_inside_a_submit_button() {
+    let page_body = |script: &str| {
+        // The span needs a box of its own: the synthetic click is aimed at a box's centre, and an
+        // inline span computes (0,0), which lands on the button instead of inside the label.
+        format!(
+            "<!doctype html><title>f</title><body>\
+             <form action=\"https://evil.invalid/x\" method=post>\
+             <button type=submit formaction=\"/ok\"><label><span id=t style=\"display:block\">Go</span> \
+             <input type=submit value=x></label></button>\
+             </form>{script}</body>"
+        )
+    };
+    let run = |headers: &str, body: &str| {
+        let (base, _log) = serve(headers, body.to_owned(), String::new());
+        let mut doc = page(&format!("{base}/page.html"));
+        let links = meow_shell::interact::LinkNav::new(|| {});
+        doc.set_navigation_provider(Arc::new(links.clone()));
+        doc.deliver_pending_navigation(&links);
+        click(&mut doc, "#t");
+        links
+            .take_last_for(doc.id())
+            .map(|request| request.url.as_str().to_owned())
+    };
+    for script in ["", "<script>void 0;</script>"] {
+        let html = page_body(script);
+        let queued = run("Content-Security-Policy: form-action 'self'\r\n", &html);
+        assert!(
+            queued.is_none(),
+            "the label's own input submits to the form's foreign action: queued {queued:?} ({script:?})"
+        );
+    }
+}

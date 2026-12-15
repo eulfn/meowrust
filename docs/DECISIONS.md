@@ -1110,19 +1110,23 @@ Why: the check looked only at the clicked node and only on the engine's event pa
 submitted unchecked; a page with no script handed the event straight to Blitz, so the policy was not
 consulted at all. An injected child span or a scriptless form could POST past `form-action 'none'`.
 
-How: `click_submit_action` now walks the clicked node and its ancestors for a submit control (the same
-walk `queue_file_form` uses), `enter_submit_action` resolves a single-line text field's form action, and
-`JsHandler` picks the one matching the event. The scriptless path in `PageDoc::handle_ui_event` asks
-the same helpers with the hovered node (a click) or the focused field (Enter) and never reaches Blitz
-when the policy refuses. The ancestor walk is bounded by the DOM depth cap that already limits a page's
-tree, and the checks run before any snapshot or queue, so a refused submit still sends and queues
-nothing.
+How: `click_submit_action` follows Blitz's own click walk: up from the clicked node the first submit
+control wins, and the first `<label>` with a bound input hands the click to that input (Blitz's
+`label_bound_input_element`: a `for=` target only when it is an input, else the first `<input>`
+descendant) and the walk restarts there once — a second label hop is Blitz's own endless recursion and
+is not followed — so the control meow checks is the control Blitz submits. `enter_submit_action`
+resolves a single-line text field's form action, and `JsHandler` picks the one matching the event. The
+scriptless path in `PageDoc::handle_ui_event` asks the same helpers with the hovered node (a click) or
+the focused field (Enter) and never reaches Blitz when the policy refuses. The walk is bounded by the
+DOM depth cap that already limits a page's tree, plus one label hop, and the checks run before any
+snapshot or queue, so a refused submit still sends and queues nothing.
 
-Verify: `crates/meow-shell/tests/csp.rs` was RED first (both new tests queued a submit under
-`form-action 'none'`) and GREEN after: a click on a span inside a submit button, Enter in a lone text
-field, and an image button each queue nothing under `'none'` and queue the document's own action under
-`'self'`, on a page with scripts and on a page with none; the original `form.submit()` policy test
-stays green. Date: 2026-12-15.
+Verify: `crates/meow-shell/tests/csp.rs` was RED first and GREEN after: a click on a span inside a
+submit button, Enter in a lone text field, and an image button each queue nothing under `'none'` and
+queue the document's own action under `'self'`, on a page with scripts and on a page with none; a
+label inside a submit button is checked against its own bound input, not the outer button (on the
+pre-fix code that markup aborted in Blitz's `handle_click` label-to-input recursion instead of
+queueing its POST); the original `form.submit()` policy test stays green. Date: 2026-12-15.
 
 ## D290: `cloneNode` and `importNode` copy a `DocumentFragment` and its children
 
