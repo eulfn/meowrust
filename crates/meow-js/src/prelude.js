@@ -948,6 +948,17 @@
       n.setAttr(this._id, attr, String(Math.max(0, Number.isFinite(px) ? Math.trunc(px) : 0)));
     },
   });
+  // A control an ancestor `<fieldset disabled>` disables: the element itself is focusable, but the
+  // fieldset's markup disables everything inside it except the controls inside its first `<legend>`
+  // child (the HTML spec's exemption). Fieldsets nest, so every disabled ancestor is asked.
+  const disabledByFieldset = (el) => {
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      if (p.tagName !== "FIELDSET" || !p.disabled) continue;
+      const legend = p.children.find((child) => child.tagName === "LEGEND");
+      if (!legend || !legend.contains(el)) return true;
+    }
+    return false;
+  };
   class HTMLElement extends Element {
     // Form state: a change by script fires no input or change event, as in a browser.
     get checked() { return n.tag(this._id) === "input" ? !!n.getChecked(this._id) : undefined; }
@@ -990,18 +1001,19 @@
     get disabled() { return n.getAttr(this._id, "disabled") != null; }
     set disabled(v) { if (v) n.setAttr(this._id, "disabled", ""); else n.delAttr(this._id, "disabled"); }
     // A page that focuses its own control from script (`autofocus` on load, a focus manager, a click
-    // handler). A browser refuses a control the markup marks `disabled` — the attribute is present,
-    // whatever its value — and a node that is not in the document, which blitz's `set_focus_to` refuses
-    // itself; either way the focus stays where it was. The move queues the `focus`/`focusin` (and
-    // `blur`/`focusout`) events the Tab path fires; the shell delivers them on the event loop.
+    // handler). A browser refuses a control the markup disables — the attribute is present, whatever
+    // its value, or an ancestor `<fieldset disabled>` holds it — and a node that is not in the
+    // document, which blitz's `set_focus_to` refuses itself; either way the focus stays where it was.
+    // The move queues the `focus`/`focusin` (and `blur`/`focusout`) events the Tab path fires; the
+    // shell delivers them on the event loop.
     focus() {
-      if (this.disabled) return;
+      if (this.disabled || disabledByFieldset(this)) return;
       n.focusElement(this._id);
     }
-    // `blur()`: handing the focus to the body is how a browser clears it, and only when this element is
-    // the one holding it.
+    // `blur()`: the focus goes back to the body, as a browser leaves it; the engine drops
+    // `:focus-within` and queues the same `blur`/`focusout` events a move to another element does.
     blur() {
-      if (document.activeElement === this && document.body) document.body.focus();
+      if (document.activeElement === this) n.clearFocus();
     }
     // A page that activates its own control from script. The engine holds the document while this
     // script runs, so the click is the shell's to play: it sends the pointer pair a user's click

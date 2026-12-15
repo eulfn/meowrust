@@ -144,3 +144,68 @@ fn a_disabled_or_detached_element_is_not_focused() {
         "a disabled or detached element took the focus, or the handler's focus() looped"
     );
 }
+
+/// A `focus()` on something a browser would not focus — a `<div>` with no `tabindex`, the body — leaves
+/// the focus where it was, so a page's stray `container.focus()` cannot pull the caret out of the field
+/// the user is typing in (and drop what is typed next). A `tabindex` makes an element a target.
+#[test]
+fn only_a_focusable_element_can_take_the_focus() {
+    let (mut doc, js) = page(
+        r#"<!doctype html><title>focus</title><body><p id=log></p>
+        <div id=box>plain</div><div id=tagged tabindex=0>tagged</div><input id=a>
+        <script>
+          var log = [];
+          var note = function (what) {
+            log.push(what + '@' + (document.activeElement.id || document.activeElement.tagName));
+            document.getElementById('log').textContent = log.join(',');
+          };
+          setTimeout(function () {
+            document.getElementById('a').focus();
+            note('a');
+            document.getElementById('box').focus();
+            note('div');
+            document.body.focus();
+            note('body');
+            document.getElementById('tagged').focus();
+            note('tagged');
+          }, 0);
+        </script></body>"#,
+    );
+    run_and_deliver(&mut doc, &js, Duration::from_millis(1));
+    assert_eq!(
+        text(&doc, "log"),
+        "a@a,div@a,body@a,tagged@tagged",
+        "a non-focusable element took the focus away from the input"
+    );
+}
+
+/// A control its `<fieldset disabled>` disables takes no focus either — even though its own element is
+/// focusable — except inside that fieldset's first `<legend>`, which the HTML spec exempts.
+#[test]
+fn a_control_in_a_disabled_fieldset_is_not_focused() {
+    let (mut doc, js) = page(
+        r#"<!doctype html><title>focus</title><body><p id=log></p><input id=a>
+        <fieldset disabled><legend><input id=inlegend></legend><input id=inside></fieldset>
+        <script>
+          var log = [];
+          var note = function (what) {
+            log.push(what + '@' + (document.activeElement.id || document.activeElement.tagName));
+            document.getElementById('log').textContent = log.join(',');
+          };
+          setTimeout(function () {
+            document.getElementById('a').focus();
+            note('a');
+            document.getElementById('inside').focus();
+            note('inside');
+            document.getElementById('inlegend').focus();
+            note('legend');
+          }, 0);
+        </script></body>"#,
+    );
+    run_and_deliver(&mut doc, &js, Duration::from_millis(1));
+    assert_eq!(
+        text(&doc, "log"),
+        "a@a,inside@a,legend@inlegend",
+        "a control a disabled fieldset disables took the focus"
+    );
+}
