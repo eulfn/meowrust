@@ -90,7 +90,8 @@
   `getElementsByName`, `createElement`, `createTextNode`, `body`/`head`/`documentElement`, `title`,
   `scripts`/`currentScript`, `links`/`anchors`/`images`, `readyState`, `hidden`, `fonts`, `hasFocus`,
   `characterSet`/`contentType` (the response's encoding label, uppercased, and MIME type),
-  `activeElement` (the focused element, else the body),
+  `activeElement` (the focused element, else the body), `baseURI` (the document's `<base href>`
+  resolved, or its own address),
   `createEvent` and `location` (`cookie` is the stub its own entry
   describes; `referrer` is the initiating page's URL, empty for a typed address, a bookmark, a history
   move or a restored tab); a node has `parentNode`/`parentElement`, `childNodes`/`children`, `firstChild`/`lastChild`,
@@ -154,7 +155,9 @@
   `pushState`/`replaceState` entries in the page with no navigation (a cross-origin URL is a `SecurityError`), and
   `back`/`forward`/`go` fire `popstate` within them but never leave the document; only `location` and a
   relative `fetch` or `sendBeacon` input see a pushed URL (`document.URL` and links keep the loaded address) and `go(0)` does nothing
-  (`meow-js/tests/history_api.rs`); there is no `window.open`.
+  (`meow-js/tests/history_api.rs`); there is no `window.open`. A page's `<base href>` is installed as
+  blitz's document URL, which is also what `document.URL`, `documentURI` and `location` read — blitz keeps
+  one URL for the page and its base — so a page that relocates its base reports the base in those too.
   A `<script>` the page makes with `createElement` runs once it is in the document
   (inline at once, a `src` fetched on a thread through the parsed scripts' loader, then `load` or `error` on the
   element), at most `MAX_ADDED_SCRIPTS` (256) per page; one parsed by `innerHTML` never runs, as in a browser, and

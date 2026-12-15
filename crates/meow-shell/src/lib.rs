@@ -356,6 +356,32 @@ impl blitz_dom::HtmlParserProvider for GuardedHtmlProvider {
     }
 }
 
+/// A document's `<base href>`, resolved against the page URL and installed as the base blitz joins
+/// every relative URL against (`doc.base_url()`), which is what the link and form call sites and the
+/// resource loader read. The first `<base>` with an `href` in tree order wins; an empty `href` keeps
+/// the page URL; a base that does not resolve to an http(s) URL (a `javascript:` or `data:` one) is
+/// ignored, as a browser ignores it; nothing is fetched for the base itself. blitz keeps one URL for
+/// the page and its base, so `document.URL` and `location` read the installed base too (KNOWN_ISSUES).
+fn install_base_href(doc: &mut HtmlDocument, page: &str) {
+    let Ok(page_url) = url::Url::parse(page) else {
+        return;
+    };
+    let base = doc
+        .query_selector("base[href]")
+        .ok()
+        .flatten()
+        .and_then(|id| doc.get_node(id))
+        .and_then(|node| node.element_data())
+        .and_then(|el| el.attr(LocalName::from("href")))
+        .filter(|href| !href.is_empty())
+        .and_then(|href| page_url.join(href).ok());
+    if let Some(base) = base
+        && matches!(base.scheme(), "http" | "https")
+    {
+        doc.set_base_url(base.as_str());
+    }
+}
+
 /// The one document config every page of a window is built with: the same providers, base and shell.
 /// `budget` is this page's iframe budget; the main document reserves into it before parsing too.
 fn page_config(
@@ -568,6 +594,12 @@ fn build_page_with_policy_and_budget(
     // before the policy is read, the scripts run and the first layout (D218).
     if has_noscript {
         noscript_text(&mut doc);
+    }
+    // A `<base href>` moves every relative URL the document names — links, form actions and
+    // sub-resources — so it is installed after the parse, before the first style pass and before the
+    // scripts, which read `document.baseURI`.
+    if let Some(page) = base.as_deref() {
+        install_base_href(&mut doc, page);
     }
     // M6/D25: the one place JavaScript runs: after parse, before the first paint, fresh per document
     // (every navigation and tab builds its document here). Errors are logged by meow-js, the page shows.
