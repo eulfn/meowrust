@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use blitz_dom::Document;
+use blitz_traits::events::{UiEvent, UiEventData};
 use blitz_traits::time::Timestamp;
 use meow_shell::page::PageDoc;
 
@@ -603,5 +605,53 @@ fn form_action_refuses_a_submit_the_policy_does_not_allow() {
     assert!(
         !queued,
         "form-action 'self' queued a submit to a foreign origin"
+    );
+}
+
+/// A pointer click through the shell's own event path (as js_events.rs drives one).
+fn click(doc: &mut PageDoc, selector: &str) {
+    let id = doc.query_selector(selector).unwrap().unwrap();
+    let event = doc
+        .get_node(id)
+        .unwrap()
+        .synthetic_click_event_data(Default::default());
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
+}
+
+/// A page's `on…=` handler is held to `script-src-attr`, and its `<script>` elements to
+/// `script-src-elem`: each directive governs its own kind, so pinning the handlers does not silence the
+/// page's scripts and allowing the scripts does not hand a page its handlers back.
+#[test]
+fn script_src_attr_holds_the_pages_handlers_and_elem_its_scripts() {
+    let handler = "<button id=b onclick=\"document.getElementById('log').textContent += 'handler;'\">b</button>";
+    let split = format!("{INLINE}{handler}<p id=log></p>");
+
+    // The element list runs the inline <script>; the attribute list refuses the handler.
+    let (url, _) = serve(
+        "Content-Security-Policy: script-src 'unsafe-inline'; script-src-attr 'none'\r\n",
+        split.clone(),
+        String::new(),
+    );
+    let mut doc = page(&url);
+    click(&mut doc, "#b");
+    assert_eq!(
+        text(&doc, "log"),
+        "inline;",
+        "a handler ran under script-src-attr 'none'"
+    );
+
+    // The attribute list allows the handler; the element list refuses the <script>.
+    let (url, _) = serve(
+        "Content-Security-Policy: script-src 'none'; script-src-attr 'unsafe-inline'\r\n",
+        split,
+        String::new(),
+    );
+    let mut doc = page(&url);
+    click(&mut doc, "#b");
+    assert_eq!(
+        text(&doc, "log"),
+        "handler;",
+        "the handler was refused under script-src-attr 'unsafe-inline'"
     );
 }

@@ -1459,9 +1459,10 @@ impl Js {
 
     /// Give the engine the document's `Content-Security-Policy` (S13). Called once, right after the
     /// engine is built and before any script runs. The inline-handler answer lives on this engine, so
-    /// building another page never changes it (b1f914c review 1).
+    /// building another page never changes it (b1f914c review 1). A handler is judged by
+    /// `script-src-attr`, which is a different list from the one the page's `<script>` elements read.
     pub fn set_script_policy(&mut self, policy: meow_net::ScriptPolicy) {
-        self.inline_handlers.set(policy.allows_inline(None));
+        self.inline_handlers.set(policy.allows_inline_handler());
         self.policy = policy;
     }
 

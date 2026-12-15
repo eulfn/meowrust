@@ -1749,6 +1749,14 @@ struct Policy {
     /// to a URL. `None` covers a policy that names neither the directive nor a source this build can
     /// judge; an empty list is a restriction with no matching source, as everywhere else.
     form_sources: Option<Vec<Source>>,
+    /// The same for `script-src-attr`, falling back to `script-src` and then `default-src`: whether the
+    /// document's inline `on…=` handlers run. CSP3 judges a handler by this list, separately from the
+    /// `<script>` element list, so a page that pins `script-src-attr 'none'` keeps its scripts and loses
+    /// its handlers.
+    attr_sources: Option<Vec<Source>>,
+    /// Whether the attribute list names a hash source: CSP3 makes one suppress `'unsafe-inline'` there
+    /// too, and no handler text can match it through this build's element-only hash check.
+    attr_has_hash: bool,
     /// The hash sources this policy names, with their decoded digests. A hash allows exactly the inline
     /// script whose text digests to it (CSP3).
     hashes: Vec<HashSource>,
@@ -1797,6 +1805,7 @@ impl ScriptPolicy {
             .map(Policy::parse)
             .filter(|policy| {
                 policy.sources.is_some()
+                    || policy.attr_sources.is_some()
                     || policy.style_sources.is_some()
                     || policy.form_sources.is_some()
             })
@@ -1830,6 +1839,16 @@ impl ScriptPolicy {
         self.policies
             .iter()
             .all(|policy| policy.allows_inline(nonce))
+    }
+
+    /// Whether the document's inline `on…=` handlers run under every policy. CSP3 judges a handler by
+    /// `script-src-attr` (falling back to `script-src`, then `default-src`), which is a different list
+    /// from the one [`allows_inline`](Self::allows_inline) reads: a page that pins its handlers keeps its
+    /// `<script>` elements.
+    pub fn allows_inline_handler(&self) -> bool {
+        self.policies
+            .iter()
+            .all(|policy| policy.allows_inline_handler())
     }
 
     /// Whether an inline `<script>` whose text is `text` runs under every policy: a nonce or a listed
@@ -1881,9 +1900,45 @@ impl ScriptPolicy {
     }
 }
 
+/// The sources one script list names, the hashes it names and whether it names any: `None` for a list
+/// naming only tokens this build cannot judge (such a policy says nothing about that kind of script),
+/// and `Some(empty)` for an empty directive — a restriction that matches nothing. A hash-only list is a
+/// restriction as well: it admits only the inline script it hashes and refuses external ones.
+fn script_list(raw: Option<&[&str]>) -> (Option<Vec<Source>>, Vec<HashSource>, bool) {
+    let Some(raw) = raw else {
+        return (None, Vec::new(), false);
+    };
+    let mut has_hash = false;
+    let mut hashes = Vec::new();
+    let mut recognised: Vec<Source> = Vec::new();
+    for token in raw {
+        // A hash source allows exactly the inline script whose text digests to it. One whose value is
+        // not base64 is that source ignored; it still suppresses `'unsafe-inline'` (CSP3).
+        if let Some(hash) = HashSource::parse(token) {
+            has_hash = true;
+            hashes.push(hash);
+            continue;
+        }
+        if is_hash_source(token) {
+            has_hash = true;
+            continue;
+        }
+        if let Some(source) = Source::parse(token) {
+            recognised.push(source);
+        }
+    }
+    if raw.is_empty() {
+        return (Some(Vec::new()), hashes, has_hash);
+    }
+    let sources = (!recognised.is_empty() || has_hash).then_some(recognised);
+    (sources, hashes, has_hash)
+}
+
 impl Policy {
     fn parse(text: &str) -> Self {
         let mut list: Option<Vec<&str>> = None;
+        let mut elem: Option<Vec<&str>> = None;
+        let mut attr: Option<Vec<&str>> = None;
         let mut style: Option<Vec<&str>> = None;
         let mut form: Option<Vec<&str>> = None;
         let mut fallback: Option<Vec<&str>> = None;
@@ -1899,6 +1954,10 @@ impl Policy {
                 // `default-src`, and an empty one is a directive with no source at all: nothing matches,
                 // rather than "not mentioned". `style-src` has the same shape over `default-src`.
                 "script-src" if list.is_none() => list = Some(rest),
+                // CSP3's element and attribute variants: each governs its own kind of script and falls
+                // back to `script-src`, then `default-src`, when it is absent.
+                "script-src-elem" if elem.is_none() => elem = Some(rest),
+                "script-src-attr" if attr.is_none() => attr = Some(rest),
                 "style-src" if style.is_none() => style = Some(rest),
                 // `form-action` has no `default-src` fallback: a policy that names only `default-src`
                 // says nothing about a submit, as CSP3 has it.
@@ -1907,50 +1966,29 @@ impl Policy {
                 _ => {}
             }
         }
-        let script_raw = list.or(fallback.clone());
+        // The element list governs `<script>` elements and external scripts; the attribute list governs
+        // inline `on…=` handlers. Each names its own directive, falling back to `script-src` and then
+        // `default-src`; neither falls back to the other.
+        let elem_raw = elem.or(list.clone()).or(fallback.clone());
+        let attr_raw = attr.or(list).or(fallback.clone());
         let style_raw = style.or(fallback);
-        if script_raw.is_none() && style_raw.is_none() && form.is_none() {
+        if elem_raw.is_none() && attr_raw.is_none() && style_raw.is_none() && form.is_none() {
             return Self {
                 sources: None,
+                attr_sources: None,
+                attr_has_hash: false,
                 style_sources: None,
                 form_sources: None,
                 hashes: Vec::new(),
                 has_hash: false,
             };
         }
-        let mut has_hash = false;
-        let mut hashes = Vec::new();
-        let mut recognised: Vec<Source> = Vec::new();
-        if let Some(raw) = &script_raw {
-            for token in raw {
-                // A hash source allows exactly the inline script whose text digests to it. One whose
-                // value is not base64 is that source ignored; it still suppresses `'unsafe-inline'`
-                // (CSP3).
-                if let Some(hash) = HashSource::parse(token) {
-                    has_hash = true;
-                    hashes.push(hash);
-                    continue;
-                }
-                if is_hash_source(token) {
-                    has_hash = true;
-                    continue;
-                }
-                if let Some(source) = Source::parse(token) {
-                    recognised.push(source);
-                }
-            }
-        }
-        // An empty list is a restriction with no matching source. Nothing in a non-empty list this
-        // build can judge, and no hash, is no restriction: an unjudgeable policy is not a page that
-        // loses every script. A hash-only list is a restriction all the same: it admits only the
-        // scripts it hashes and refuses external scripts, so `sources` is `Some`.
-        let sources = match &script_raw {
-            Some(raw) if raw.is_empty() => Some(Vec::new()),
-            Some(_) => (!recognised.is_empty() || has_hash).then_some(recognised),
-            None => None,
-        };
+        let (sources, hashes, has_hash) = script_list(elem_raw.as_deref());
+        let (attr_sources, _, attr_has_hash) = script_list(attr_raw.as_deref());
         Self {
             sources,
+            attr_sources,
+            attr_has_hash,
             style_sources: style_raw.as_deref().and_then(style_sources),
             form_sources: form.as_deref().and_then(form_sources_of),
             hashes,
@@ -1970,6 +2008,20 @@ impl Policy {
         // scripts, not every inline one a response happened to carry.
         let ignored = self.has_hash
             || self.strict_dynamic()
+            || sources
+                .iter()
+                .any(|source| matches!(source, Source::Nonce(_)));
+        !ignored && sources.contains(&Source::Inline)
+    }
+
+    /// Whether the document's inline `on…=` handlers run under this policy: CSP3 judges a handler by the
+    /// `script-src-attr` list alone, where a nonce or a hash makes `'unsafe-inline'` inert as it does
+    /// for an element, and a list this build cannot judge restricts nothing.
+    fn allows_inline_handler(&self) -> bool {
+        let Some(sources) = &self.attr_sources else {
+            return true;
+        };
+        let ignored = self.attr_has_hash
             || sources
                 .iter()
                 .any(|source| matches!(source, Source::Nonce(_)));

@@ -429,3 +429,83 @@ fn a_style_hash_or_nonce_makes_unsafe_inline_inert() {
         "a matching nonce must still run its style"
     );
 }
+
+fn handler(policy: &str) -> bool {
+    ScriptPolicy::parse(policy).allows_inline_handler()
+}
+
+/// CSP3 splits the script directive three ways: `script-src-elem` is what a `<script>` element is
+/// judged by, `script-src-attr` what an inline `on…=` handler is judged by, and each falls back to
+/// `script-src` and then to `default-src` when it is absent.
+#[test]
+fn script_src_elem_and_attr_override_script_src_for_their_own_kind() {
+    let elem = "script-src 'self'; script-src-elem http://127.0.0.1:1";
+    assert!(allows(elem, "http://127.0.0.1:1/a.js"), "{elem}");
+    assert!(
+        !allows(elem, "https://site.example/a.js"),
+        "{elem}: the element list overrides 'self'"
+    );
+    assert!(
+        ScriptPolicy::parse("script-src 'none'; script-src-elem 'unsafe-inline'")
+            .allows_inline_script("x", None),
+        "an inline <script> follows the element list"
+    );
+
+    // A handler follows the attribute list, and only it: the element list still runs the <script>.
+    let split = "script-src 'unsafe-inline'; script-src-attr 'none'";
+    assert!(!handler(split), "{split}: the handler");
+    assert!(
+        ScriptPolicy::parse(split).allows_inline_script("x", None),
+        "{split}: the inline <script> is the element list's"
+    );
+    assert!(
+        ScriptPolicy::parse(split).allows_inline(None),
+        "{split}: allows_inline reads the element list, not the handler's"
+    );
+    assert!(
+        handler("script-src 'none'; script-src-attr 'unsafe-inline'"),
+        "the attribute list can allow what the element list refuses"
+    );
+}
+
+/// Each variant falls back to `script-src` and then `default-src`, and a header naming only a variant
+/// is a policy rather than nothing.
+#[test]
+fn each_variant_falls_back_to_script_src_and_default_src() {
+    assert!(allows(
+        "script-src http://127.0.0.1:1",
+        "http://127.0.0.1:1/a.js"
+    ));
+    assert!(
+        handler("script-src 'unsafe-inline'"),
+        "the handler falls back to script-src"
+    );
+    assert!(!handler("script-src 'none'"), "and to its refusal");
+    assert!(allows(
+        "default-src http://127.0.0.1:1",
+        "http://127.0.0.1:1/a.js"
+    ));
+    assert!(
+        handler("default-src 'unsafe-inline'"),
+        "the handler falls back to default-src"
+    );
+
+    let only_attr = ScriptPolicy::parse("script-src-attr 'none'");
+    assert!(
+        only_attr.restricts(),
+        "a header naming only script-src-attr is a policy"
+    );
+    assert!(
+        !only_attr.allows_inline_handler(),
+        "and its 'none' refuses handlers"
+    );
+    let only_elem = ScriptPolicy::parse("script-src-elem 'none'");
+    assert!(
+        only_elem.restricts(),
+        "a header naming only script-src-elem is a policy"
+    );
+    assert!(
+        !only_elem.allows_external(DOC, "https://site.example/a.js", None),
+        "and its 'none' refuses element scripts"
+    );
+}
