@@ -1733,7 +1733,7 @@
         ? Array.from(data).map(([k, v]) => formEnc(k) + "=" + formEnc(v)).join("&")
         : data == null ? null : String(data);
       if (body !== null && utf8Bytes(body) > 64 * 1024) return false;
-      const refused = n.fetchStart(++fetchSeq, String(url), "POST", [
+      const refused = n.fetchStart(++fetchSeq, resolveFetchUrl(url), "POST", [
         "Content-Type",
         form ? "application/x-www-form-urlencoded" : "text/plain;charset=UTF-8",
       ], body, true);
@@ -2051,15 +2051,16 @@
     // shortcut: no CSS feature query yet; false keeps the pre-CSS-global fallback path, a real check later.
     supports() { return false; },
   };
-  // A relative `fetch` input resolves against `location.href`, which reads a pushed history entry, so
-  // after `pushState(state, '', '/sub/')` a sibling `fetch('x')` asks `/sub/x` as in a browser. An
-  // absolute URL (a `data:` or `blob:` one included) is left alone, and one this build cannot parse is
-  // passed through unchanged so `fetchStart` keeps its "invalid url" refusal.
-  const resolveFetchUrl = (input) => {
+  // A relative request input resolves against `location.href`, which reads a pushed history entry, so
+  // after `pushState(state, '', '/sub/')` a sibling `fetch('x')` or `sendBeacon('x')` asks `/sub/x` as
+  // in a browser. An absolute URL (a `data:` or `blob:` one included) is parsed through `new URL` and
+  // normalised, and one this build cannot parse is passed through unchanged so `fetchStart` keeps its
+  // "invalid url" refusal.
+  function resolveFetchUrl(input) {
     const raw = String(input);
     try { return new URL(raw).href; } catch (_) {}
     try { return new URL(raw, g.location.href).href; } catch (_) { return raw; }
-  };
+  }
   g.fetch = (input, init) => {
     const o = init || {};
     // `init.signal` (the AbortSignal block at the end): an aborted one sends nothing; an abort while in flight

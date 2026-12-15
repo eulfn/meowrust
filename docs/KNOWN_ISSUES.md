@@ -148,7 +148,7 @@
   script uses to redirect without leaving its own page in history. `history` keeps this document's
   `pushState`/`replaceState` entries in the page with no navigation (a cross-origin URL is a `SecurityError`), and
   `back`/`forward`/`go` fire `popstate` within them but never leave the document; only `location` and a
-  relative `fetch` input see a pushed URL (`document.URL` and links keep the loaded address) and `go(0)` does nothing
+  relative `fetch` or `sendBeacon` input see a pushed URL (`document.URL` and links keep the loaded address) and `go(0)` does nothing
   (`meow-js/tests/history_api.rs`); there is no `window.open`.
   A `<script>` the page makes with `createElement` runs once it is in the document
   (inline at once, a `src` fetched on a thread through the parsed scripts' loader, then `load` or `error` on the
