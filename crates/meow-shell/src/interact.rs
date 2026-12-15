@@ -129,8 +129,8 @@ pub fn form_action_allowed(
 
 /// The submit control Blitz's `handle_click` activates first for a click at `node`: walking up from the
 /// node, the first submit control wins; the first `<label>` with a bound input hands the click to that
-/// input (Blitz's `label_bound_input_element`). A second label hop is Blitz's own endless recursion,
-/// so it is not followed.
+/// input (Blitz's `label_bound_input_element`), once — Blitz's own walk takes exactly one hop, so a
+/// second `<label>` above that input is not followed here either.
 fn clicked_submit_control(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
     submit_walk(doc, node, true)
 }

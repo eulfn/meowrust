@@ -5,29 +5,80 @@
   LICENSE-APACHE and LICENSE-MIT are unchanged.
 - Used through `[patch.crates-io] blitz-dom = { path = "vendor/blitz-dom" }` in the root `Cargo.toml`.
 - Why: `handle_click`'s label arm hands a label's click to the input the label is bound to, and the walk
-  from that input goes up to the same label and hands it back — `handle_click` calls itself until the
-  stack runs out. One click on `<label><input type=submit></label>` (or `<label>x <input type=range>
-  </label>`, or any control whose arm does not `break` its walk) took the whole browser down. The HTML
-  rule is that a label does nothing when the activation target is its labeled control or inside it;
-  with that guard the hop happens once and the walk continues above the label instead of recursing.
-- The change, in the `local_name!("label")` arm of `handle_click` (`src/events/pointer.rs`): recurse only
-  when the bound input is neither the click's target nor an ancestor of it. Plus
-  `use crate::traversal::AncestorTraverser;` in that file's `use crate::{…}` list. Nothing else upstream
-  changed.
+  from that input goes up to a label and hands the click over again — `handle_click` calls itself with a
+  new target each time, and a page can make that cycle never end. Two shapes took the browser down from
+  one click: a label wrapping its own control (`<label><input type=submit></label>`, or `<label>x
+  <input type=range></label>`, whose control has no arm that `break`s its walk) handed the click back to
+  the same input, and two labels bound to each other's control (`<label for=b>A <input id=a
+  type=range></label><label for=a>B <input id=b type=range></label>`) hopped a → b → a → b … until the
+  stack ran out. The HTML rules are that a label does nothing when the activation target is its labeled
+  control or inside it, and that a label ignores the synthetic click a label itself sent; with both,
+  one click crosses at most one label and the walk continues above it instead of recursing.
+- The change, in `handle_click` (`src/events/pointer.rs`): the body became `handle_click_inner(doc,
+  target, event, timestamp, from_label)`, with `handle_click` a wrapper passing `from_label = false`.
+  The `label` arm skips the hop when `from_label` is set and recurses with `from_label = true`, and it
+  also skips the hop when the bound input is the click's target or an ancestor of it. Plus
+  `use crate::traversal::AncestorTraverser;` in that file's `use crate::{…}` list. Nothing else
+  upstream changed.
 
 ```diff
-                     if let Some(target_node_id) =
-                         doc.label_bound_input_element(node_id).map(|n| n.id)
-+                        // A label does nothing when the activation target is its labeled control
-+                        // or inside it (HTML: "run synthetic click activation steps"). Handing the
-+                        // click back to that control from its own walk made handle_click call
-+                        // itself with the same input until the stack ran out -- one click on
-+                        // `<label><input type=submit></label>` took the whole browser down. Fall
-+                        // through to the parent walk instead.
+@@ -20,6 +20,7 @@
+     BaseDocument,
+     node::{ScrollbarRef, SpecialElementData},
+     scrolling::{FlingState, ScrollAnimationState},
++    traversal::AncestorTraverser,
+ };
+
+@@ -616,6 +617,19 @@
+     event: &BlitzPointerEvent,
+     timestamp: Timestamp,
+ ) {
++    handle_click_inner(doc, target, event, timestamp, false);
++}
++
++/// [`handle_click`] for the click a label's arm sends its bound control. `from_label` marks it: a
++/// label ignores that one, so a click crosses at most one label — two labels bound to each other's
++/// control used to hop back and forth until the stack ran out.
++fn handle_click_inner(
++    doc: &mut BaseDocument,
++    target: NodeId,
++    event: &BlitzPointerEvent,
++    timestamp: Timestamp,
++    from_label: bool,
++) {
+     let double_click_event = event.clone();
+
+@@ -705,8 +719,21 @@
+                 }
+                 // Clicking labels triggers click, and possibly input event, of associated input
+                 local_name!("label") => {
+-                    if let Some(target_node_id) =
+-                        doc.label_bound_input_element(node_id).map(|n| n.id)
++                    if !from_label
++                        // A label ignores the synthetic click a label sent it, so one click crosses
++                        // at most one label: two labels bound to each other's control used to hop
++                        // back and forth until the stack ran out. The guard below is the same rule
++                        // from the first walk -- a label does nothing when the activation target is
++                        // its labeled control or inside it (HTML: "run synthetic click activation
++                        // steps"), so `<label><input type=submit></label>` hands the click back to
++                        // itself no longer. Fall through to the parent walk instead.
++                        && let Some(target_node_id) =
++                            doc.label_bound_input_element(node_id).map(|n| n.id)
 +                        && target_node_id != target
 +                        && !std::iter::once(target)
 +                            .chain(AncestorTraverser::new(doc, target))
 +                            .skip(1)
 +                            .any(|id| id == target_node_id)
                      {
+                         // Apply default click event action for target node
+                         let target_node = doc.get_node_mut(target_node_id).unwrap();
+@@ -714,7 +741,7 @@
+                             .element_data()
+                             .is_some_and(|el| el.has_attr(local_name!("disabled")));
+                         let syn_event = target_node.synthetic_click_event_data(event.mods);
+-                        handle_click(doc, target_node_id, &syn_event, timestamp);
++                        handle_click_inner(doc, target_node_id, &syn_event, timestamp, true);
+                         if !disabled {
+                             doc.set_focus_to_at(target_node_id, timestamp);
+                         }
 ```
