@@ -1760,6 +1760,10 @@ struct Policy {
     /// Whether the attribute list names a hash source: CSP3 makes one suppress `'unsafe-inline'` there
     /// too, and no handler text can match it through this build's element-only hash check.
     attr_has_hash: bool,
+    /// The same for `connect-src`, falling back to `default-src`: whether a `fetch`, XHR or beacon may
+    /// leave for a URL. `None` when neither directive is named or the list holds only tokens this
+    /// build cannot judge; an empty list refuses every target.
+    connect_sources: Option<Vec<Source>>,
     /// The hash sources this policy names, with their decoded digests. A hash allows exactly the inline
     /// script whose text digests to it (CSP3).
     hashes: Vec<HashSource>,
@@ -1812,6 +1816,7 @@ impl ScriptPolicy {
                     || policy.style_sources.is_some()
                     || policy.image_sources.is_some()
                     || policy.form_sources.is_some()
+                    || policy.connect_sources.is_some()
             })
             .collect();
         Self { policies }
@@ -1895,6 +1900,15 @@ impl ScriptPolicy {
             .all(|policy| policy.allows_external(document, url, nonce))
     }
 
+    /// Whether a request from the document at `document` to `url` may leave, under every policy's
+    /// `connect-src` (falling back to `default-src`). This is the one judgement `fetch`, XHR and a
+    /// beacon ask before they start; a policy naming neither directive judges nothing and allows it.
+    pub fn allows_connect(&self, document: &str, url: &str) -> bool {
+        self.policies
+            .iter()
+            .all(|policy| policy.allows_connect(document, url))
+    }
+
     /// Whether a script the page's own script adds (not parser-inserted) may be fetched and run at
     /// `url` under every policy. CSP3: `'strict-dynamic'` admits exactly those, whatever their URL —
     /// it is what tells the browser to trust the scripts a trusted script creates. A parser-inserted
@@ -1957,6 +1971,7 @@ impl Policy {
         let mut style: Option<Vec<&str>> = None;
         let mut form: Option<Vec<&str>> = None;
         let mut images: Option<Vec<&str>> = None;
+        let mut connect: Option<Vec<&str>> = None;
         let mut fallback: Option<Vec<&str>> = None;
         for directive in text.split(';') {
             let mut parts = directive.split_whitespace();
@@ -1980,6 +1995,7 @@ impl Policy {
                 // `form-action` has no `default-src` fallback: a policy that names only `default-src`
                 // says nothing about a submit, as CSP3 has it.
                 "form-action" if form.is_none() => form = Some(rest),
+                "connect-src" if connect.is_none() => connect = Some(rest),
                 "default-src" if fallback.is_none() => fallback = Some(rest),
                 _ => {}
             }
@@ -1990,12 +2006,14 @@ impl Policy {
         let elem_raw = elem.or(list.clone()).or(fallback.clone());
         let attr_raw = attr.or(list).or(fallback.clone());
         let style_raw = style.or(fallback.clone());
-        let image_raw = images.or(fallback);
+        let image_raw = images.or(fallback.clone());
+        let connect_raw = connect.or(fallback);
         if elem_raw.is_none()
             && attr_raw.is_none()
             && style_raw.is_none()
             && image_raw.is_none()
             && form.is_none()
+            && connect_raw.is_none()
         {
             return Self {
                 sources: None,
@@ -2004,6 +2022,7 @@ impl Policy {
                 style_sources: None,
                 image_sources: None,
                 form_sources: None,
+                connect_sources: None,
                 hashes: Vec::new(),
                 has_hash: false,
             };
@@ -2017,6 +2036,7 @@ impl Policy {
             style_sources: style_raw.as_deref().and_then(url_sources),
             image_sources: image_raw.as_deref().and_then(url_sources),
             form_sources: form.as_deref().and_then(form_sources_of),
+            connect_sources: connect_raw.as_deref().and_then(connect_sources),
             hashes,
             has_hash,
         }
@@ -2157,6 +2177,18 @@ impl Policy {
             .iter()
             .any(|source| source.matches(&document, &action))
     }
+
+    /// Whether a request to `url` may leave under this policy's `connect-src` or `default-src`
+    /// fallback: no directive is no restriction, and an empty list refuses every target. `'self'` and
+    /// a host source compare the way they do for a script's URL.
+    fn allows_connect(&self, document: &str, url: &str) -> bool {
+        let Some(sources) = &self.connect_sources else {
+            return true;
+        };
+        let document = Parts::of(document);
+        let url = Parts::of(url);
+        sources.iter().any(|source| source.matches(&document, &url))
+    }
 }
 
 /// Whether `nonce` equals a `'nonce-…'` source in `sources`. The comparison is exact: a nonce is base64
@@ -2206,6 +2238,31 @@ fn form_sources_of(raw: &[&str]) -> Option<Vec<Source>> {
             !matches!(
                 source,
                 Source::Inline | Source::Nonce(_) | Source::StrictDynamic
+            )
+        })
+        .collect();
+    if sources.is_empty() {
+        return raw.is_empty().then_some(Vec::new());
+    }
+    Some(sources)
+}
+
+/// The sources a `connect-src` list names, or `None` when it names only tokens this build cannot
+/// judge: such a list stays fail-open, as the script rule's unjudgeable tokens do. `'unsafe-inline'`,
+/// a nonce and `'strict-dynamic'` are script modifiers and mean nothing to a network target, so a list
+/// naming only those judges nothing; an empty list refuses every target, as CSP3 says.
+fn connect_sources(raw: &[&str]) -> Option<Vec<Source>> {
+    let sources: Vec<Source> = raw
+        .iter()
+        .filter_map(|token| Source::parse(token))
+        .filter(|source| {
+            matches!(
+                source,
+                Source::Nothing
+                    | Source::SameOrigin
+                    | Source::AnyHttp
+                    | Source::Scheme(_)
+                    | Source::Host { .. }
             )
         })
         .collect();

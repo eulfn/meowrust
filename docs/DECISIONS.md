@@ -1660,3 +1660,31 @@ RED first (the read returned a list after 4.4 s) and is GREEN (a caught `RangeEr
 0.39 s); `::a_document_class_list_past_the_selector_cap_is_refused_at_once` was RED (the built
 selector returned a list) and is GREEN for the same refusal. `scripts/gate.sh` prints `GATE ok` and
 `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-16.
+
+## D311: `connect-src` gates every request a page sends
+
+Why: a page under `connect-src 'none'` could still `fetch` its own host, and the XHR built on fetch
+and a beacon could send the same way; the directive was parsed nowhere, so the policy promised a
+block the engine did not keep.
+
+How: the `Content-Security-Policy` parser reads `connect-src` (first occurrence, falling back to
+`default-src` and not to `script-src`) into `connect_sources`, judged against the same URI and host
+sources a script URL uses: `'none'` matches nothing, an empty list refuses every target, and a list
+naming only script modifiers (`'unsafe-inline'`, a nonce, `'strict-dynamic'`) judges nothing. One
+native (`connectAllowed`) judges the URL the prelude resolved against `location` — the pushed history
+entry included, so the policy sees exactly what `fetchStart` will ask — and the prelude calls it before
+`fetchStart` in `fetch` and `sendBeacon` (XHR goes through `fetch`), so a refused target starts no
+thread and makes no request; the fetch promise rejects with the `TypeError` a cross-origin refusal
+gives, and a beacon reports `false`. An
+allowed URL takes today's path unchanged, and the policy lives in the engine it was built for, so one
+page cannot widen another's.
+
+Verify: `crates/meow-shell/tests/csp.rs` was RED first (the fetch reached the server and resolved) and
+GREEN after: `connect_src_none_refuses_fetch_xhr_and_beacon_without_a_request` (no `/x`, `/xhr` or
+`/beacon` in the server's log, and the promise rejects with a `TypeError`),
+`connect_src_self_sends_to_its_own_origin_and_refuses_another` (`/ok` is asked, the second origin's
+log stays empty) and `connect_src_falls_back_to_default_src` (`default-src 'none'` refuses through the
+fallback while `script-src 'unsafe-inline'` still runs the page's timer), and
+`connect_src_judges_a_relative_fetch_at_the_pushed_location` was RED first (`sent`: the check
+judged `/x` while the fetch asked `/sub/x`) and is GREEN after, a policy naming only `/x` refusing a
+`fetch('x')` made after `pushState('/sub/')` with the server seeing no `/sub/x`. Date: 2026-12-15.

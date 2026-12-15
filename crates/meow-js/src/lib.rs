@@ -1134,7 +1134,7 @@ pub struct Js {
     /// The document's `Content-Security-Policy` (S13), as `meow-net` read it: a script this refuses
     /// does not run, whether the parser found it or the page adds it later. A policy that restricts
     /// nothing is the default, so a page without the header behaves as it always did.
-    policy: meow_net::ScriptPolicy,
+    policy: Rc<RefCell<meow_net::ScriptPolicy>>,
     /// Whether this engine's inline `on…=` handlers may run (b1f914c review 1). The prelude's native
     /// reads this cell, not a thread-local, so two live pages keep their own policies.
     inline_handlers: Rc<Cell<bool>>,
@@ -1355,6 +1355,7 @@ impl Js {
         let forms: PendingForms = Rc::default();
         let scrolls: PendingScroll = Rc::default();
         let scroll_y: Rc<Cell<f64>> = Rc::default();
+        let policy: Rc<RefCell<meow_net::ScriptPolicy>> = Rc::default();
         let (tree_changes, added, inline_handlers) = ctx
             .with(|ctx| {
                 install(
@@ -1377,6 +1378,7 @@ impl Js {
                     content_type.clone(),
                     scroll_y.clone(),
                     loaded,
+                    policy.clone(),
                 )
             })
             .map_err(|e| e.to_string())?;
@@ -1399,7 +1401,7 @@ impl Js {
             added,
             script_fetches: RefCell::default(),
             storage,
-            policy: meow_net::ScriptPolicy::default(),
+            policy,
             inline_handlers,
             clicks,
             click_flag,
@@ -1462,7 +1464,7 @@ impl Js {
     /// `script-src-attr`, which is a different list from the one the page's `<script>` elements read.
     pub fn set_script_policy(&mut self, policy: meow_net::ScriptPolicy) {
         self.inline_handlers.set(policy.allows_inline_handler());
-        self.policy = policy;
+        *self.policy.borrow_mut() = policy;
     }
 
     /// A count that moves whenever a native that may have changed the document ran (P2-8), so the shell
@@ -1848,7 +1850,10 @@ impl Js {
             .and_then(|node| node.attr(LocalName::from("nonce")).map(str::to_owned));
         match &source {
             ScriptSource::Inline(text)
-                if !self.policy.allows_inline_script(text, nonce.as_deref()) =>
+                if !self
+                    .policy
+                    .borrow()
+                    .allows_inline_script(text, nonce.as_deref()) =>
             {
                 return;
             }
@@ -1857,7 +1862,7 @@ impl Js {
                     base.as_ref(),
                     base.as_ref().and_then(|base| base.join(src).ok()),
                 ) {
-                    (Some(base), Some(url)) => !self.policy.allows_added_external(
+                    (Some(base), Some(url)) => !self.policy.borrow().allows_added_external(
                         base.as_str(),
                         url.as_str(),
                         nonce.as_deref(),
@@ -2635,6 +2640,7 @@ fn install<'js>(
     content_type: Rc<String>,
     scroll_y: Rc<Cell<f64>>,
     loaded: Option<url::Url>,
+    policy: Rc<RefCell<meow_net::ScriptPolicy>>,
 ) -> rquickjs::Result<Installed> {
     let n = Object::new(ctx.clone())?;
     let budget: Rc<RefCell<DomBudget>> = Rc::default();
@@ -3425,6 +3431,22 @@ fn install<'js>(
     native!("inlineHandlersAllowed", |_c, _d| Ok::<_, Error>(
         allowed.get()
     ));
+    // `connect-src` (falling back to `default-src`): the prelude asks before every `fetch`, XHR and
+    // beacon, so a refused target never reaches `fetchStart` — no thread, no request. The prelude hands
+    // in the URL it resolved against `location` (the pushed entry included), which `fetchStart` will ask;
+    // a string this build cannot resolve is left for `fetchStart` to refuse as an invalid URL.
+    let connect_policy = policy.clone();
+    native!("connectAllowed", |_c, d, url: String| {
+        let document = d.url().clone();
+        let Ok(target) = document.join(&url) else {
+            return Ok::<_, Error>(true);
+        };
+        Ok::<_, Error>(
+            connect_policy
+                .borrow()
+                .allows_connect(document.as_str(), target.as_str()),
+        )
+    });
     // `document.referrer`: the URL of the page whose link led here, empty for a typed address, a
     // bookmark, a history move or a restored tab. The shell hands it in when the document is built;
     // a script never chooses it.

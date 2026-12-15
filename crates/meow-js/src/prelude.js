@@ -1958,7 +1958,12 @@
         ? Array.from(data).map(([k, v]) => formEnc(k) + "=" + formEnc(v)).join("&")
         : data == null ? null : String(data);
       if (body !== null && utf8Bytes(body) > 64 * 1024) return false;
-      const refused = n.fetchStart(++fetchSeq, resolveFetchUrl(url), "POST", [
+      // `connect-src` (or its `default-src` fallback) refuses the target here, before `fetchStart`:
+      // no thread and no request. A beacon reports a refusal as false, as it does a cross-origin one.
+      // The URL judged is the resolved one, so the policy sees what the request will ask.
+      const target = resolveFetchUrl(url);
+      if (n.connectAllowed(target) === false) return false;
+      const refused = n.fetchStart(++fetchSeq, target, "POST", [
         "Content-Type",
         form ? "application/x-www-form-urlencoded" : "text/plain;charset=UTF-8",
       ], body, true);
@@ -2326,6 +2331,14 @@
     return new Promise((resolve, reject) => {
       const id = ++fetchSeq;
       const target = resolveFetchUrl(input);
+      // `connect-src` (or its `default-src` fallback) refuses the target here, before `fetchStart`:
+      // no thread and no request, and the rejection is the `TypeError` a refused fetch gives. The URL
+      // judged is the resolved one — the pushed `location` included — so the policy sees what the
+      // request will ask, not the text the caller passed.
+      if (n.connectAllowed(target) === false) {
+        reject(new TypeError("blocked by Content-Security-Policy"));
+        return;
+      }
       let refused;
       try { refused = n.fetchStart(id, target, method, pairs, body, false); }
       catch (e) { reject(e); return; }
