@@ -9,7 +9,7 @@ mod hsts;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -35,6 +35,38 @@ mod site;
 pub use error::NetError;
 pub use inflight::{inflight, wait_until_quiet};
 pub use provider::{MeowNetProvider, decode_data_url, oversized_image};
+
+/// The whole process's network totals, as [`net_stats`] reports them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NetStats {
+    /// Response body bytes read from the network.
+    pub bytes: u64,
+    /// Requests that went to the network: one per redirect hop and one per conditional
+    /// revalidation.
+    pub requests: u64,
+    /// Responses the HTTP cache served without a request.
+    pub cache_hits: u64,
+}
+
+/// What this process has spent on the network so far: every response body it read, every request it
+/// sent, and every answer the HTTP cache gave without one. The counters are process-wide and never
+/// reset, so a shell can print one line for its whole run.
+///
+/// `bytes` counts what ureq hands back, not always what the wire carried: the workspace builds ureq
+/// 3.6 with its default features (the `ureq` line in `Cargo.toml` adds `cookies` to them), so its
+/// `gzip` support is on and ureq asks for and transparently inflates gzip. A gzipped response
+/// therefore counts its decompressed size, and brotli is not enabled at all.
+pub fn net_stats() -> NetStats {
+    NetStats {
+        bytes: NET_BYTES.load(Ordering::Relaxed),
+        requests: NET_REQUESTS.load(Ordering::Relaxed),
+        cache_hits: NET_CACHE_HITS.load(Ordering::Relaxed),
+    }
+}
+
+static NET_BYTES: AtomicU64 = AtomicU64::new(0);
+static NET_REQUESTS: AtomicU64 = AtomicU64::new(0);
+static NET_CACHE_HITS: AtomicU64 = AtomicU64::new(0);
 
 /// How many cookies one site (one host) may leave in the jar, and how many bytes of names and values
 /// they may add up to. The count is the smallest of Chrome's per-domain limits (180) and the byte budget
@@ -1190,7 +1222,10 @@ impl FetchedDocument {
             }
             FetchedBody::Live(mut body) => {
                 loaded.bytes = match body.with_config().limit(limit as u64).read_to_vec() {
-                    Ok(bytes) => bytes,
+                    Ok(bytes) => {
+                        NET_BYTES.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                        bytes
+                    }
                     Err(err) => {
                         // A body that never arrived is no page: the copy the URL had is gone with it.
                         if let Some(key) = &key {
@@ -1323,6 +1358,7 @@ fn copy_body(
                 }));
             }
         };
+        NET_BYTES.fetch_add(read as u64, Ordering::Relaxed);
         out.write_all(&buf[..read]).map_err(StreamError::Write)?;
         total += read as u64;
     }
@@ -3314,6 +3350,7 @@ fn send_start(
                 if let Some(why) = mixed(&hit.final_url) {
                     return Err(refused(&hit.final_url, why));
                 }
+                NET_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
                 return Ok(Start::Cached(hit));
             }
             cache::Lookup::Stale {
@@ -3631,6 +3668,7 @@ fn send_once(
             },
             other => transport_error(url, other),
         })?;
+    NET_BYTES.fetch_add(bytes.len() as u64, Ordering::Relaxed);
     // RFC 9111: a cacheable 200 replaces the stored copy, and anything else drops it.
     if let Some(key) = &started.key {
         // R5: a stored response belongs to the URL it was fetched from, and this one came from a
@@ -3687,7 +3725,7 @@ fn request(
     referer: Option<&str>,
     save: Option<Duration>,
 ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
-    match shape.post {
+    let result = match shape.post {
         None => {
             let mut request =
                 with_common_headers(with_headers(agent.get(url), shape.headers), accept);
@@ -3737,7 +3775,13 @@ fn request(
                 .build()
                 .send(body)
         }
+    };
+    if result.is_ok() {
+        // One response is one request that reached the server; a connection that never answered
+        // sent nothing, so it is not counted.
+        NET_REQUESTS.fetch_add(1, Ordering::Relaxed);
     }
+    result
 }
 
 /// The `Location` of a redirect response, or `None` when it is not one. Only the statuses a browser
