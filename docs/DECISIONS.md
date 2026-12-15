@@ -1183,3 +1183,26 @@ RED first (four 200 KiB URLs wrote an 800 KiB file) and is GREEN (the file is at
 and is GREEN (only the whole lines inside the cap are restored, so neither the late URL nor a URL cut
 by the cap reaches the window). The session and store suites stay green, `scripts/gate.sh` prints
 `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-15.
+under `script-src 'none'; script-src-attr 'unsafe-inline'`. Date: 2026-12-15.
+
+## D293: `change` fires for a checkbox or radio only when the toggle moved it
+
+Why: the shell fired `change` only for a text field leaving focus, plus a flag around a keyboard
+activation, so a pointer click on a checkbox or radio toggled the control and fired `input` but never
+`change` — the event frameworks and consent banners read. Blitz has no change event, and it queues
+`input` for a radio click even when the radio was already checked.
+
+How: the JS handler records the control a click is about to toggle — the click target, or the `<label>`
+walked up to, following Blitz's own disabled/text stops — reading its checked state after the page's
+click listeners ran and before the default action flips it. When the `input` Blitz queues for that flip
+arrives, the record is taken once and `change` goes out through the same engine dispatch (budget,
+guards, bubbling) only if the state read back before the page's `input` listeners ran moved. The
+group's other radios receive no `input`, so they stay silent, and a click that leaves the state
+unchanged fires none. The keyboard activation needed no separate path any more: it sends the same click.
+
+Verify: `crates/meow-shell/tests/js_events.rs::a_checkbox_click_fires_change_once_for_the_clicked_control`,
+`::a_radio_click_fires_change_for_the_clicked_radio_not_its_group` and
+`::a_second_click_on_the_checked_radio_fires_no_change` were RED first (a click fired no `change`) and
+GREEN after; `::a_label_click_fires_change_for_the_control_it_stands_for` covers the label step (it
+fails when that step is removed), `::a_click_on_a_disabled_control_fires_no_change` the disabled stop,
+and `::space_on_a_focused_checkbox_fires_input_then_change` the keyboard activation. Date: 2026-12-15.
