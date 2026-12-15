@@ -942,9 +942,16 @@ pub fn hovered_new_tab_link(doc: &BaseDocument) -> Option<Url> {
 /// The elements Tab walks, in document order. Blitz decides what accepts focus
 /// (`ElementData::is_focussable`: `<a>`/`<area>` with an `href`, `<button>`, `<input>`, `<select>`,
 /// `<textarea>`, `<summary>`, and anything with a non-negative `tabindex` — but nothing disabled).
+/// Blitz reads `disabled` through `attr_parsed`, which the bare attribute the parser writes for
+/// `<input disabled>` does not satisfy, so a node carrying the attribute — any value — is filtered
+/// out here before `is_focussable` is asked. Both directions walk this one list, so Tab and Shift+Tab
+/// skip it alike.
 pub fn focusables(doc: &BaseDocument) -> Vec<NodeId> {
     TreeTraverser::new(doc)
-        .filter(|id| doc.get_node(*id).is_some_and(|node| node.is_focussable()))
+        .filter(|id| {
+            attr(doc, *id, "disabled").is_none()
+                && doc.get_node(*id).is_some_and(|node| node.is_focussable())
+        })
         .collect()
 }
 

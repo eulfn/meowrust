@@ -3696,3 +3696,23 @@ sequence completes.
 Verify: `crates/meow-js/tests/encoding.rs::a_stream_reports_a_bom_only_at_the_start` was RED first
 (`ab|a`) and GREEN after (`a\u{FEFF}b|a`): a streamed `a` then `EF BB BF b` keeps the U+FEFF, while a
 fresh decoder still strips a leading BOM. Date: 2026-12-15.
+
+## D277: the Tab walk skips a `disabled` attribute Blitz cannot read
+
+Why: `interact::focusables` asked `ElementData::is_focussable`, which reads `disabled` through
+`attr_parsed::<bool>`: the parser writes a bare `<input disabled>` as an empty value, which does not
+parse as true, so a disabled field or button stayed in the Tab order — a user tabbed into a control
+that does nothing, and Shift+Tab landed there too.
+
+How: `focusables` drops any node carrying the `disabled` attribute — its presence, whatever the value,
+which is what the HTML spec makes it — before `is_focussable` is asked. Tab and Shift+Tab walk that one
+list, so both directions skip it; nothing else in the order changes and no Blitz state is touched. The
+upstream flag is still wrong, which the KNOWN_ISSUES entry records.
+
+Verify: `crates/meow-shell/tests/tab_focus.rs` was RED first (the walk read `first, go, q, submit,
+before, off, after, off-button, on, last`) and GREEN after with both controls gone from both
+directions; new cases read Tab from the field before the disabled input landing on the field after it,
+Shift+Tab back past it, a disabled button skipped, and an enabled twin with the same markup still
+taking focus. `tests/fixtures/focus.html` gained `before`/`after`/`off-button`/`on` around the existing
+`off` field without reordering the rest. `scripts/gate.sh` prints `GATE ok` and
+`scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-15.
