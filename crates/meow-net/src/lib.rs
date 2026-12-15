@@ -1745,6 +1745,10 @@ struct Policy {
     /// build cannot judge: those are not judged and do not restrict, as the script rule's unjudgeable
     /// tokens do not.
     style_sources: Option<Vec<Source>>,
+    /// The same for `form-action`, which has no `default-src` fallback: whether a form may be submitted
+    /// to a URL. `None` covers a policy that names neither the directive nor a source this build can
+    /// judge; an empty list is a restriction with no matching source, as everywhere else.
+    form_sources: Option<Vec<Source>>,
     /// The hash sources this policy names, with their decoded digests. A hash allows exactly the inline
     /// script whose text digests to it (CSP3).
     hashes: Vec<HashSource>,
@@ -1791,7 +1795,11 @@ impl ScriptPolicy {
         let policies = header
             .split(',')
             .map(Policy::parse)
-            .filter(|policy| policy.sources.is_some() || policy.style_sources.is_some())
+            .filter(|policy| {
+                policy.sources.is_some()
+                    || policy.style_sources.is_some()
+                    || policy.form_sources.is_some()
+            })
             .collect();
         Self { policies }
     }
@@ -1862,12 +1870,22 @@ impl ScriptPolicy {
             .iter()
             .all(|policy| policy.allows_added_external(document, url, nonce))
     }
+
+    /// Whether a form may be submitted to `action` by the document at `document`, under every policy.
+    /// `form-action` has no `default-src` fallback, so a policy that names only `default-src` allows
+    /// every action. Both URLs are strings, read the way the request path reads them.
+    pub fn allows_form_action(&self, document: &str, action: &str) -> bool {
+        self.policies
+            .iter()
+            .all(|policy| policy.allows_form_action(document, action))
+    }
 }
 
 impl Policy {
     fn parse(text: &str) -> Self {
         let mut list: Option<Vec<&str>> = None;
         let mut style: Option<Vec<&str>> = None;
+        let mut form: Option<Vec<&str>> = None;
         let mut fallback: Option<Vec<&str>> = None;
         for directive in text.split(';') {
             let mut parts = directive.split_whitespace();
@@ -1882,16 +1900,20 @@ impl Policy {
                 // rather than "not mentioned". `style-src` has the same shape over `default-src`.
                 "script-src" if list.is_none() => list = Some(rest),
                 "style-src" if style.is_none() => style = Some(rest),
+                // `form-action` has no `default-src` fallback: a policy that names only `default-src`
+                // says nothing about a submit, as CSP3 has it.
+                "form-action" if form.is_none() => form = Some(rest),
                 "default-src" if fallback.is_none() => fallback = Some(rest),
                 _ => {}
             }
         }
         let script_raw = list.or(fallback.clone());
         let style_raw = style.or(fallback);
-        if script_raw.is_none() && style_raw.is_none() {
+        if script_raw.is_none() && style_raw.is_none() && form.is_none() {
             return Self {
                 sources: None,
                 style_sources: None,
+                form_sources: None,
                 hashes: Vec::new(),
                 has_hash: false,
             };
@@ -1930,6 +1952,7 @@ impl Policy {
         Self {
             sources,
             style_sources: style_raw.as_deref().and_then(style_sources),
+            form_sources: form.as_deref().and_then(form_sources_of),
             hashes,
             has_hash,
         }
@@ -2029,6 +2052,21 @@ impl Policy {
             .as_ref()
             .is_some_and(|sources| sources.contains(&Source::StrictDynamic))
     }
+
+    /// Whether a form may be submitted to `action` under this policy. No `form-action` directive means
+    /// nothing is restricted; otherwise the action has to match a listed source — `'none'` matches
+    /// nothing, `'self'` the document's own origin, a scheme its scheme, a host its host and path, and
+    /// `*` any `http(s)` URL.
+    fn allows_form_action(&self, document: &str, action: &str) -> bool {
+        let Some(sources) = &self.form_sources else {
+            return true;
+        };
+        let document = Parts::of(document);
+        let action = Parts::of(action);
+        sources
+            .iter()
+            .any(|source| source.matches(&document, &action))
+    }
 }
 
 /// Whether `nonce` equals a `'nonce-…'` source in `sources`. The comparison is exact: a nonce is base64
@@ -2061,6 +2099,28 @@ fn style_sources(raw: &[&str]) -> Option<Vec<Source>> {
     if sources.is_empty() {
         // An empty list is a restriction with no source; a hash-only list is one too.
         return (raw.is_empty() || has_hash).then_some(Vec::new());
+    }
+    Some(sources)
+}
+
+/// The sources a `form-action` list names. Only a source that can match a URL counts: a nonce, a hash
+/// and `'unsafe-inline'` are about inline scripts, and `'strict-dynamic'` is a script modifier, so a
+/// list naming only them restricts nothing (as the script rule treats its unjudgeable tokens). An empty
+/// list is a restriction with no matching source. There is no `default-src` fallback: `form-action` has
+/// none.
+fn form_sources_of(raw: &[&str]) -> Option<Vec<Source>> {
+    let sources: Vec<Source> = raw
+        .iter()
+        .filter_map(|token| Source::parse(token))
+        .filter(|source| {
+            !matches!(
+                source,
+                Source::Inline | Source::Nonce(_) | Source::StrictDynamic
+            )
+        })
+        .collect();
+    if sources.is_empty() {
+        return raw.is_empty().then_some(Vec::new());
     }
     Some(sources)
 }

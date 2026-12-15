@@ -3735,3 +3735,25 @@ element gets one `blur`, `blur()` moves the focus to the body, a fresh page's `a
 body, a `disabled` input and a detached element take no focus, and a `focus` handler that calls
 `focus()` again fires no second event. The `tab_focus` and `text_editing` suites stay green.
 Date: 2026-12-15.
+
+## D283: `form-action` is parsed and held to at the submit, before the request is queued
+
+Why: a page under `Content-Security-Policy: form-action 'none'` could still submit a form — the policy
+parsed only `script-src`/`style-src`, and nothing between the submit and the request consulted it, so an
+injected form could POST a page's data anywhere.
+
+How: `ScriptPolicy` keeps a `form_sources` list beside `style_sources`, parsed from `form-action` with no
+`default-src` fallback (the directive has none): only sources that can match a URL count, so a list of
+script tokens alone restricts nothing, while an empty directive restricts every action. `allows_form_action`
+reuses the existing `Source` matcher — `'none'`, `'self'`, schemes, hosts and `*` — for both URLs read as
+strings, the way the request path reads them. The shell holds a submit to it at its choke point,
+`queue_form_submit` (what `form.submit()`/`requestSubmit()` queue), and for a click or Enter — whose submit
+is Blitz's own default action — the policy is checked in the event handler and the default prevented. A
+refused submit queues nothing, sends nothing, leaves the page in place, and logs one stderr line naming the
+refused action, escaped and cut to 200 characters like the other page-derived strings the shell prints.
+
+Verify: `crates/meow-shell/tests/csp.rs::form_action_refuses_a_submit_the_policy_does_not_allow` was RED
+first (a submit under `form-action 'none'` was queued) and GREEN after: under `'none'` the timer runs and
+leaves the page in place with nothing on the `LinkNav` and no `/save` at the server, `'self'` and a page
+with no policy queue the document's own action, and `'self'` refuses an action on a foreign loopback
+origin. The `form_controls` `form.submit()` cases stay green. Date: 2026-12-15.
