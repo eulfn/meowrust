@@ -4,8 +4,9 @@ We build on other projects. Where one of them has a bug we work around, or a fix
 a release yet, the note here records: a minimal reproduction, expected vs actual, the exact version, what
 we do about it, and issue text ready to file.
 
-**Nothing here has been filed upstream.** These are drafts; the decision not to file (and the policy for
-what belongs here) is D87. Each note names the decision and finding it comes from, and
+**Nothing here has been filed upstream** (checked 2026-12-15; the versions below are still the ones in Cargo.lock). These are drafts; the decision not to file (and the policy for
+what belongs here) is the decision "one note per upstream bug we carry — a reproduction, the numbers, our
+workaround and an issue text — and nothing filed" (D89, docs/archive/DECISIONS-D1-D115.md). Each note names the decision and finding it comes from, and
 `docs/KNOWN_ISSUES.md` is the live list of what is still open.
 
 | Project | Topic | Version we use | Status | Note |
