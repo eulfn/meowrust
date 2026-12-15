@@ -3833,3 +3833,22 @@ and text whose `ownerDocument` is the document while the parsed node keeps its p
 the copy appends and queries like any node; and an imported fragment carrying a `<script>` inserts it
 without running it. The DOM and DOMParser suites stay green. `scripts/gate.sh` prints `GATE ok` and
 `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-15.
+
+## D285: a relative `fetch` resolves against the pushed `location`
+
+Why: after `history.pushState(state, '', '/sub/')` a relative `fetch('x')` still resolved against the
+loaded address and asked `/x`, so an SPA that pushed a route and fetched a sibling asked the wrong
+URL; the KNOWN_ISSUES history entry recorded it.
+
+How: the prelude resolves the input once before `fetchStart` (`resolveFetchUrl`): an absolute URL,
+`data:`/`blob:` included, parses with no base and is left alone; anything else parses against
+`location.href`, which already reads the current history entry; a string neither parse accepts is
+passed through unchanged, so `fetchStart` keeps today's "invalid url" refusal. The resolved string is
+the one `fetchStart` and the request's own checks see, and XHR inherits it because it goes through
+`fetch`. `document.URL`, the document's base, link resolution and sub-resource URLs still use the
+loaded address.
+
+Verify: `crates/meow-js/tests/fetch.rs::a_relative_fetch_resolves_against_the_pushed_location` was RED
+first (the request line read `/x` after `pushState('/sub/')`) and GREEN after, expecting `/sub/x`, then
+`/abs` for an absolute URL, then `/x` again after `history.back()`, with no extra request; the
+js_events history/popstate tests stay green. Date: 2026-12-15.

@@ -2019,6 +2019,15 @@
     // shortcut: no CSS feature query yet; false keeps the pre-CSS-global fallback path, a real check later.
     supports() { return false; },
   };
+  // A relative `fetch` input resolves against `location.href`, which reads a pushed history entry, so
+  // after `pushState(state, '', '/sub/')` a sibling `fetch('x')` asks `/sub/x` as in a browser. An
+  // absolute URL (a `data:` or `blob:` one included) is left alone, and one this build cannot parse is
+  // passed through unchanged so `fetchStart` keeps its "invalid url" refusal.
+  const resolveFetchUrl = (input) => {
+    const raw = String(input);
+    try { return new URL(raw).href; } catch (_) {}
+    try { return new URL(raw, g.location.href).href; } catch (_) { return raw; }
+  };
   g.fetch = (input, init) => {
     const o = init || {};
     // `init.signal` (the AbortSignal block at the end): an aborted one sends nothing; an abort while in flight
@@ -2040,8 +2049,9 @@
     }
     return new Promise((resolve, reject) => {
       const id = ++fetchSeq;
+      const target = resolveFetchUrl(input);
       let refused;
-      try { refused = n.fetchStart(id, String(input), method, pairs, body, false); }
+      try { refused = n.fetchStart(id, target, method, pairs, body, false); }
       catch (e) { reject(e); return; }
       if (refused != null) { reject(new TypeError(String(refused))); return; }
       FETCHES.set(id, { resolve, reject });

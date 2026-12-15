@@ -201,6 +201,50 @@ fn fetches_past_the_in_flight_cap_are_rejected() {
 }
 
 #[test]
+fn a_relative_fetch_resolves_against_the_pushed_location() {
+    let (base, seen) = serve(|_| ok_json("{}"));
+    let (mut doc, js) = page(
+        &format!(
+            r#"<p id=o>waiting</p><script>
+              history.pushState(null, '', '/sub/');
+              fetch('x')
+                .then(function () {{ return fetch('{base}/abs'); }})
+                .then(function () {{ history.back(); return fetch('x'); }})
+                .then(function () {{ document.getElementById('o').textContent = 'done'; }});
+            </script>"#
+        ),
+        &format!("{base}/page.html"),
+    );
+    settle(&mut doc, &js);
+    assert_eq!(text(&doc, "o"), "done");
+    let first = seen
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the first GET");
+    assert!(
+        first.starts_with("GET /sub/x "),
+        "a relative fetch after pushState did not use the pushed route: {first}"
+    );
+    let second = seen
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the absolute GET");
+    assert!(
+        second.starts_with("GET /abs "),
+        "an absolute URL was rewritten: {second}"
+    );
+    let third = seen
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the GET after back");
+    assert!(
+        third.starts_with("GET /x "),
+        "a relative fetch after history.back() did not use the loaded address: {third}"
+    );
+    match seen.recv_timeout(Duration::from_millis(300)) {
+        Err(_) => {}
+        Ok(request) => panic!("an extra request was sent: {request}"),
+    }
+}
+
+#[test]
 fn a_get_response_reaches_the_page() {
     let (base, seen) = serve(|_| ok_json("{\"n\":7}"));
     let (mut doc, js) = page(
