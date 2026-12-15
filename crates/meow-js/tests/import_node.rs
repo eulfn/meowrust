@@ -26,6 +26,31 @@ fn text(doc: &BaseDocument, id: &str) -> String {
 }
 
 #[test]
+fn an_imported_fragment_copies_its_children() {
+    let (doc, _js) = page(
+        r#"<p id=o></p><script>
+          var frag = document.createDocumentFragment();
+          frag.appendChild(document.createComment('x'));
+          var p = document.createElement('p');
+          p.textContent = 'a';
+          frag.appendChild(p);
+          var copy = document.importNode(frag, true);
+          document.getElementById('o').textContent = [
+            copy === null ? 'null' : copy.nodeType,
+            String(copy.childNodes.length),
+            String(copy.childNodes[0].nodeType),
+            copy.childNodes[1].textContent,
+          ].join('|');
+        </script>"#,
+    );
+    assert_eq!(
+        text(&doc, "o"),
+        "11|2|8|a",
+        "a fragment imported as null or without its children"
+    );
+}
+
+#[test]
 fn an_imported_fragment_is_a_detached_copy_in_this_document() {
     let (doc, _js) = page(
         r#"<p id=o></p><div id=host></div><script>

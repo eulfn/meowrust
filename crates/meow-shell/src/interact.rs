@@ -126,19 +126,37 @@ pub fn form_action_allowed(
     false
 }
 
-/// The action a click on `node` would submit to, resolved, when `node` is a submit control (or a label
-/// for one) in a form: what the `form-action` check reads before Blitz's own submit runs. `None` for
-/// every other click — a link, or a button that submits nothing, is not a form action.
+/// The submit control a click at `node` activates: the node itself, a label for one, or any ancestor
+/// that is a submit control — a click on `<button><span>Go</span></button>` submits the button, and a
+/// text field's own click submits nothing. `None` for every other click.
+fn clicked_submit_control(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
+    let target = label_control(doc, node).unwrap_or(node);
+    std::iter::once(target)
+        .chain(AncestorTraverser::new(doc, target))
+        .find(|id| is_submit_control(doc, *id))
+}
+
+/// The action a click on `node` would submit to, resolved, when `node` is inside a submit control in a
+/// form: what the `form-action` check reads before Blitz's own submit runs. `None` for every other
+/// click — a link, or a click that submits nothing, is not a form action.
 pub fn click_submit_action(doc: &BaseDocument, node: NodeId) -> Option<Url> {
-    let control = if is_submit_control(doc, node) {
-        node
-    } else {
-        label_control(doc, node).filter(|id| is_submit_control(doc, *id))?
-    };
+    let control = clicked_submit_control(doc, node)?;
     let form = form_owner(doc, control)?;
     let action = attr(doc, control, "formaction")
         .or_else(|| attr(doc, form, "action"))
         .unwrap_or_default();
+    doc.base_url().join(action).ok()
+}
+
+/// The action Enter in `node` would submit to, resolved, when `node` is a single-line text field: its
+/// form's `action`, which a field cannot override. `None` for any other node, so Enter that Blitz does
+/// not treat as a submit is not held to the policy on its own.
+pub fn enter_submit_action(doc: &BaseDocument, node: NodeId) -> Option<Url> {
+    if !is_text_field(doc, node) {
+        return None;
+    }
+    let form = form_owner(doc, node)?;
+    let action = attr(doc, form, "action").unwrap_or_default();
     doc.base_url().join(action).ok()
 }
 

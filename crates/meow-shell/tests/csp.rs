@@ -10,8 +10,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use blitz_dom::Document;
-use blitz_traits::events::{UiEvent, UiEventData};
+use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent, UiEventData};
 use blitz_traits::time::Timestamp;
+use keyboard_types::Modifiers;
 use meow_shell::page::PageDoc;
 
 type Log = Arc<Mutex<Vec<String>>>;
@@ -654,4 +655,96 @@ fn script_src_attr_holds_the_pages_handlers_and_elem_its_scripts() {
         "handler;",
         "the handler was refused under script-src-attr 'unsafe-inline'"
     );
+}
+
+/// Enter, pressed and released, on whatever has focus.
+fn press_enter(doc: &mut PageDoc) {
+    let event = |state| BlitzKeyEvent {
+        key: "Enter".parse().unwrap(),
+        code: "Enter".parse().unwrap(),
+        modifiers: Modifiers::empty(),
+        location: Default::default(),
+        is_auto_repeating: false,
+        is_composing: false,
+        state,
+        text: None,
+    };
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::KeyDown(event(
+        KeyState::Pressed,
+    ))));
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::KeyUp(event(
+        KeyState::Released,
+    ))));
+}
+
+/// A click on a child of a submit button, Enter in a lone text field and an image button are all
+/// held to `form-action` on a page with scripts: the first two used to reach Blitz's own submit
+/// unchecked because only the clicked node itself was looked at.
+#[test]
+fn form_action_holds_a_click_on_a_child_enter_and_an_image_button() {
+    let body = "<!doctype html><title>f</title><body>\
+        <form id=f action=\"/save\" method=post>\
+        <input id=q name=q value=x>\
+        <button id=b><span id=s>Go</span></button>\
+        <input type=image id=i alt=\"go\" style=\"width:40px;height:20px\">\
+        </form><script>void 0;</script></body>";
+    let run = |headers: &str, go: &dyn Fn(&mut PageDoc)| {
+        let (base, _log) = serve(headers, body.to_owned(), String::new());
+        let mut doc = page(&format!("{base}/page.html"));
+        let links = meow_shell::interact::LinkNav::new(|| {});
+        doc.set_navigation_provider(Arc::new(links.clone()));
+        doc.deliver_pending_navigation(&links);
+        go(&mut doc);
+        links.take_last_for(doc.id()).is_some()
+    };
+    let span = |doc: &mut PageDoc| click(doc, "#s");
+    let field = |doc: &mut PageDoc| {
+        click(doc, "#q");
+        press_enter(doc);
+    };
+    let image = |doc: &mut PageDoc| click(doc, "#i");
+    for go in [&span as &dyn Fn(&mut PageDoc), &field, &image] {
+        assert!(
+            !run("Content-Security-Policy: form-action 'none'\r\n", go),
+            "a submit the policy refused was queued"
+        );
+        assert!(
+            run("Content-Security-Policy: form-action 'self'\r\n", go),
+            "form-action 'self' refused the document's own action"
+        );
+    }
+}
+
+/// A page with no script still holds a click's or Enter's submit to `form-action`: the shell used to
+/// hand the event straight to Blitz, which submitted whatever the policy said.
+#[test]
+fn form_action_holds_a_submit_on_a_page_with_no_script() {
+    let body = "<!doctype html><title>f</title><body>\
+        <form action=\"/save\" method=post>\
+        <input id=q name=q value=x>\
+        <button id=b><span id=s>Go</span></button></form></body>";
+    let run = |headers: &str, go: &dyn Fn(&mut PageDoc)| {
+        let (base, _log) = serve(headers, body.to_owned(), String::new());
+        let mut doc = page(&format!("{base}/page.html"));
+        let links = meow_shell::interact::LinkNav::new(|| {});
+        doc.set_navigation_provider(Arc::new(links.clone()));
+        doc.deliver_pending_navigation(&links);
+        go(&mut doc);
+        links.take_last_for(doc.id()).is_some()
+    };
+    let span = |doc: &mut PageDoc| click(doc, "#s");
+    let field = |doc: &mut PageDoc| {
+        click(doc, "#q");
+        press_enter(doc);
+    };
+    for go in [&span as &dyn Fn(&mut PageDoc), &field] {
+        assert!(
+            !run("Content-Security-Policy: form-action 'none'\r\n", go),
+            "a scriptless page queued a submit the policy refused"
+        );
+        assert!(
+            run("Content-Security-Policy: form-action 'self'\r\n", go),
+            "form-action 'self' refused a scriptless page's own action"
+        );
+    }
 }

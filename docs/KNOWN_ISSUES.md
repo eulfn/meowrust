@@ -135,6 +135,10 @@
   character the selection covers, inside one native call the script deadline cannot interrupt, so one
   `toString()` or Ctrl+C over a big page with many inline boxes pays it; `rangeCount`/`isCollapsed` no
   longer reach that path.
+- A comment is a node (`document.createComment`, nodeType 8) and a deep clone or import copies one, but
+  `innerHTML` keeps a comment only as a direct child: one nested inside a child is dropped by blitz's
+  serializer, so a round trip through `innerHTML` loses it. | minor | 02-later review | open, needs a
+  recursive serializer
   Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`,
   `beforeunload`, `unload`, `message`; `CustomEvent` carries `detail`, and `window.postMessage(data, targetOrigin)` delivers a `MessageEvent`
   (`data`, the page's own `origin`, the window as `source`) on a zero-delay timer, dropping a foreign `targetOrigin`
@@ -250,6 +254,9 @@
   enforcing half. Nothing else — sub-resources other than scripts, styles, frames — is held to the policy, so
   CSP here is not a security boundary yet. | minor | hermes/followups-6079b2b (S13 review 3), hermes/audit-csp-parse (D159) | open, one line
   each until a task closes them
+- `form-action` holds the submit's own action, but a POST it allows that redirects to an origin it would
+  refuse is not re-checked: CSP3 judges every hop, and this build follows the redirect within the
+  navigation. | minor | 02-later review | open, needs a check at each redirect hop
 - The cookie-overwrite fix (D159) restores the cookie a `Domain=` header replaced only when it can name
   that cookie's key: a host-only cookie and a `Domain=` cookie of the same name over the site's own host
   cannot both be held by `cookie_store`, so the host-only one cannot always be put back. ureq's

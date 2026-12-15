@@ -18,9 +18,9 @@ use meow_js::{Js, ScrollRequest, Val};
 use crate::depth;
 use crate::interact::{
     Activation, LinkNav, NavRequest, Planned, Scroll, apply_scroll, blank_click,
-    clear_form_snapshot, click_submit_action, form_action_allowed, new_tab_link_at,
-    plan_activation, queue_file_form, queue_form_submit, scroll_to, snapshot_form, submit_image,
-    toggles,
+    clear_form_snapshot, click_submit_action, enter_submit_action, form_action_allowed,
+    new_tab_link_at, plan_activation, queue_file_form, queue_form_submit, scroll_to, snapshot_form,
+    submit_image, toggles,
 };
 use crate::nav::CertPage;
 
@@ -517,6 +517,19 @@ impl Document for PageDoc {
         if self.js.is_some() {
             self.drive(|d| d.handle_ui_event(event));
         } else {
+            // A page with no script still holds its form submits to `form-action`: the click's
+            // submitter is the hovered node (a child of the button included) and Enter's is the
+            // focused text field, so the action is checked before Blitz's own submit runs.
+            let action = match submitter {
+                Some(id) if enter => enter_submit_action(&self.inner(), id),
+                Some(id) => click_submit_action(&self.inner(), id),
+                None => None,
+            };
+            if let Some(action) = action
+                && !form_action_allowed(&self.inner(), self.policy.as_ref(), &action)
+            {
+                return;
+            }
             self.html.handle_ui_event(event);
             // A form with a `file:` action is dropped by Blitz, and Blitz's click handler has no
             // branch for an `<input type=image>`; without scripts this is the only place either can
@@ -672,8 +685,15 @@ impl EventHandler for JsHandler<'_> {
                 if !prevented {
                     // A submit the document's `form-action` refuses sends nothing: a click's or Enter's
                     // default action is what would send it, so it is prevented here — a scripted
-                    // `form.submit()` is refused at the submit choke point instead.
-                    if let Some(action) = click_submit_action(&doc.inner(), chain[0])
+                    // `form.submit()` is refused at the submit choke point instead. A click counts
+                    // anywhere inside its submit control, and Enter counts in a text field, which is
+                    // what Blitz treats as the submit.
+                    let action = if is_enter {
+                        enter_submit_action(&doc.inner(), chain[0])
+                    } else {
+                        click_submit_action(&doc.inner(), chain[0])
+                    };
+                    if let Some(action) = action
                         && !form_action_allowed(&doc.inner(), self.policy.as_ref(), &action)
                     {
                         state.prevent_default();
