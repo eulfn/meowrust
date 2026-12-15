@@ -262,8 +262,8 @@ fn is_text_field(doc: &BaseDocument, node: NodeId) -> bool {
 /// reaches the shell, which refuses it with a page that says why (`Navigator::submit_next`). It acts
 /// for a click on a submit control (`enter` false, `node` anywhere inside it) or Enter in a text field
 /// (`enter` true), and returns whether it queued anything; a page that already prevented the submit
-/// never gets here. Blitz's rule that a form with several text fields is not submitted by Enter is
-/// kept.
+/// never gets here. Whether Enter submits at all is the caller's decision
+/// ([`implicit_submission_blocked`]), so no second field count lives here.
 pub fn queue_file_form(
     doc: &BaseDocument,
     node: NodeId,
@@ -296,16 +296,6 @@ pub fn queue_file_form(
     };
     if url.scheme() != "file" {
         return false;
-    }
-    if enter {
-        let fields = form_controls(doc, form)
-            .0
-            .into_iter()
-            .filter(|id| is_text_field(doc, *id))
-            .count();
-        if fields > 1 {
-            return false;
-        }
     }
     let post = own("formmethod", "method").is_some_and(|m| m.eq_ignore_ascii_case("post"));
     let content_type = own("formenctype", "enctype")
@@ -360,6 +350,82 @@ fn named_form(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
 fn form_owner(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
     named_form(doc, node)
         .or_else(|| AncestorTraverser::new(doc, node).find(|id| is_tag(doc, *id, "form")))
+}
+
+/// The form an Enter in `node` submits: the one the field names with `form=` (through the same
+/// owner lookup a click uses), else its nearest `<form>` ancestor. `None` when Enter in `node`
+/// submits nothing, i.e. `node` is not a text-like control.
+pub fn enter_form(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
+    is_enter_target(doc, node)
+        .then(|| form_owner(doc, node))
+        .flatten()
+}
+
+/// Whether Enter's implicit submission is refused: the form has no submit button and more than one
+/// field that blocks the mechanism. A field that blocks it is a text-like `input` — an absent
+/// `type` is `text`, which Blitz's own count missed — so a checkbox, radio, button, hidden, file or
+/// submit control does not count.
+pub fn implicit_submission_blocked(doc: &BaseDocument, form: NodeId) -> bool {
+    let mut blocking = 0;
+    for id in form_controls(doc, form).0 {
+        if is_submit_control(doc, id) {
+            return false;
+        }
+        if blocks_implicit_submission(doc, id) {
+            blocking += 1;
+        }
+    }
+    blocking > 1
+}
+
+/// Submit the form an Enter in `node` belongs to, with Blitz's own implicit submission prevented:
+/// the `form=` target or the nearest ancestor, through the same snapshot and queue a click's submit
+/// uses (a `file:` action goes through [`queue_file_form`]). The caller has already refused a
+/// blocked implicit submission; this returns whether a navigation was queued.
+pub fn queue_enter_submit(
+    doc: &BaseDocument,
+    node: NodeId,
+    policy: Option<&meow_net::ScriptPolicy>,
+) -> bool {
+    let Some(form) = form_owner(doc, node) else {
+        return false;
+    };
+    queue_file_form(doc, node, true, None) || queue_form_submit(doc, form, None, policy)
+}
+
+/// Whether Enter in `node` is the implicit submission: an `input` that is not a button, a checkbox
+/// or a radio, the controls whose own activation Enter is.
+fn is_enter_target(doc: &BaseDocument, node: NodeId) -> bool {
+    is_tag(doc, node, "input")
+        && !matches!(
+            attr(doc, node, "type"),
+            Some("submit" | "button" | "checkbox" | "radio")
+        )
+}
+
+/// Whether a control is a field that blocks implicit submission: a text-like `input`, the date and
+/// time controls included, and an `input` with no `type` (the parser's default is text).
+fn blocks_implicit_submission(doc: &BaseDocument, node: NodeId) -> bool {
+    is_tag(doc, node, "input")
+        && matches!(
+            attr(doc, node, "type")
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            None | Some(
+                "text"
+                    | "search"
+                    | "email"
+                    | "url"
+                    | "tel"
+                    | "password"
+                    | "number"
+                    | "date"
+                    | "month"
+                    | "week"
+                    | "time"
+                    | "datetime-local"
+            )
+        )
 }
 
 /// The control a `<label>` stands for: its `for` target, else the first labelable descendant. Blitz

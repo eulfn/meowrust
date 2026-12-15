@@ -134,7 +134,8 @@
   (`data`, the page's own `origin`, the window as `source`) on a zero-delay timer, dropping a foreign `targetOrigin`
   silently. There is no capture phase (`capture` is treated as bubble), no `mousemove`/`mouseover`/`resize`/`wheel`, no touch,
   `change` for a text field on blur and for the checkbox or radio an activation actually flips, `submit` is synthesized from a click on a submit button or Enter in a text
-  field (nearest `<form>` ancestor; the `form=` attribute and implicit-submission blocking are ignored). `scroll` fires once
+  field (the form the field names with `form=`, else its nearest `<form>` ancestor; a form with no submit button and more than one text-like
+  field refuses the implicit submission, as a browser's does). `scroll` fires once
   per viewport move through the shell's own scroll (a key, Home/End, a restored offset), at the document and window with
   `scrollY`; the wheel path is blitz-shell's and fires none. Timers: a
   repeating timer is clamped to >= 4 ms and runs once per tick; a tick runs at most 100 callbacks; `requestAnimationFrame`

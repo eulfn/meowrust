@@ -234,6 +234,167 @@ fn enter_in_a_text_field_submits_the_whole_form() {
     assert_eq!(post_body(&request), "q=x&k=a&on=1");
 }
 
+/// Enter submits a one-field form; a browser refuses the implicit submission of a form with no
+/// submit button and more than one field that blocks it. An `input` with no `type` is a text field
+/// and counts, which Blitz's own count (controls with a `type` attribute only) missed.
+#[test]
+fn enter_submits_a_one_field_form_and_refuses_a_two_field_one() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>One</title><body>\
+         <form action=\"http://example.test/one\" method=\"post\">\
+         <input id=\"q\" name=\"q\" value=\"x\"></form>\
+         <form action=\"http://example.test/two\" method=\"post\">\
+         <input id=\"a\" name=\"a\" value=\"1\"><input id=\"b\" name=\"b\" value=\"2\"></form>\
+         <form action=\"http://example.test/typed\" method=\"post\">\
+         <input id=\"ta\" type=\"text\" name=\"a\" value=\"1\">\
+         <input id=\"tb\" type=\"text\" name=\"b\" value=\"2\"></form></body>",
+    );
+    click(&mut doc, "#q");
+    press_enter(&mut doc);
+    let request = links
+        .take_last()
+        .expect("Enter submitted the one-field form");
+    assert_eq!(request.url.as_str(), "http://example.test/one");
+    assert_eq!(post_body(&request), "q=x");
+
+    click(&mut doc, "#a");
+    press_enter(&mut doc);
+    assert!(
+        links.take_last().is_none(),
+        "a two-field form with no submit button submitted"
+    );
+
+    click(&mut doc, "#ta");
+    press_enter(&mut doc);
+    assert!(
+        links.take_last().is_none(),
+        "two typed fields with no submit button submitted"
+    );
+}
+
+/// A form with a submit button still submits from a two-field Enter: the default button is what the
+/// implicit submission activates, so the field count does not block it.
+#[test]
+fn a_two_field_form_with_a_submit_button_still_submits() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>Button</title><body>\
+         <form action=\"http://example.test/four\" method=\"post\">\
+         <input id=\"a\" type=\"text\" name=\"a\" value=\"1\">\
+         <input id=\"b\" type=\"text\" name=\"b\" value=\"2\">\
+         <input type=\"submit\" name=\"go\" value=\"g\"></form></body>",
+    );
+    click(&mut doc, "#a");
+    press_enter(&mut doc);
+    let request = links
+        .take_last()
+        .expect("a form with a submit button submits");
+    assert_eq!(request.url.as_str(), "http://example.test/four");
+    assert_eq!(post_body(&request), "a=1&b=2");
+}
+
+/// A field that names another form with `form=` submits the form it names, not the one it sits in:
+/// the Enter default action resolves the owner as a click's does.
+#[test]
+fn enter_in_a_field_that_names_another_form_submits_that_form() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>Named</title><body>\
+         <form id=\"outer\" action=\"http://example.test/outer\" method=\"post\">\
+         <input id=\"far\" form=\"inner\" name=\"far\" value=\"1\">\
+         <input name=\"near\" value=\"2\">\
+         <input type=\"submit\" name=\"outgo\" value=\"o\"></form>\
+         <form id=\"inner\" action=\"http://example.test/inner\" method=\"post\">\
+         <input type=\"submit\" name=\"ingo\" value=\"i\"><input name=\"in\" value=\"3\"></form>\
+         </body>",
+    );
+    click(&mut doc, "#far");
+    press_enter(&mut doc);
+    let request = links
+        .take_last()
+        .expect("Enter in the naming field submitted");
+    assert_eq!(request.url.as_str(), "http://example.test/inner");
+    assert_eq!(post_body(&request), "far=1&in=3");
+}
+
+/// The `submit` event follows the same owner: Enter in a field that names another form fires that
+/// form's listener, not its ancestor's, so the page's handler sees the submission it will get.
+#[test]
+fn enter_fires_the_submit_event_on_the_form_the_field_names() {
+    let (mut doc, links) = scripted(
+        "<!doctype html><title>Named</title><body>\
+         <form id=outer action=\"http://example.test/outer\" method=post>\
+         <input id=far form=inner name=far value=1>\
+         <input type=submit name=outgo value=o></form>\
+         <form id=inner action=\"http://example.test/inner\" method=post>\
+         <input type=submit name=ingo value=i><input name=in value=3></form>\
+         <p id=ran></p><script>\
+         document.getElementById('inner').addEventListener('submit', function () {\
+           document.getElementById('ran').textContent = 'inner'; });\
+         document.getElementById('outer').addEventListener('submit', function () {\
+           document.getElementById('ran').textContent = 'outer'; });\
+         </script></body>",
+    );
+    click(&mut doc, "#far");
+    press_enter(&mut doc);
+    let request = links.take_last().expect("Enter submitted the named form");
+    assert_eq!(request.url.as_str(), "http://example.test/inner");
+    assert_eq!(post_body(&request), "far=1&in=3");
+    assert_eq!(
+        doc.get_node(node(&doc, "#ran")).unwrap().text_content(),
+        "inner",
+        "the submit event ran on the wrong form"
+    );
+}
+
+/// A hostile page cannot steer the decision: a `form=` that names something that is not a form falls
+/// back to the field's ancestor instead of submitting the wrong one, a thousand hidden fields are
+/// not blockers (only text-like inputs are), and two real fields among them still refuse. The walk
+/// is the form's own controls, bounded like any other tree walk of a page this build accepted.
+#[test]
+fn a_bad_form_target_falls_back_and_hidden_fields_do_not_block() {
+    let mut html = String::from(
+        "<!doctype html><title>Hostile</title><body>\
+         <form id=\"a\" action=\"http://example.test/a\"><input id=\"bad\" form=\"not-a-form\" name=\"q\" value=\"x\"></form>\
+         <p id=\"not-a-form\"></p>\
+         <form id=\"rich\" action=\"http://example.test/rich\"><input id=\"one\" name=\"q\" value=\"x\">",
+    );
+    for k in 0..1000 {
+        html.push_str(&format!(
+            "<input type=\"hidden\" name=\"h{k}\" value=\"v\">"
+        ));
+    }
+    html.push_str(
+        "</form><form id=\"two\" action=\"http://example.test/two\"><input id=\"t1\" name=\"a\" value=\"1\">",
+    );
+    for k in 0..1000 {
+        html.push_str(&format!(
+            "<input type=\"hidden\" name=\"h{k}\" value=\"v\">"
+        ));
+    }
+    html.push_str("<input id=\"t2\" name=\"b\" value=\"2\"></form></body>");
+    let (mut doc, links) = build(&html);
+
+    click(&mut doc, "#bad");
+    press_enter(&mut doc);
+    let request = links
+        .take_last()
+        .expect("a form= naming no form still submitted the ancestor");
+    assert_eq!(request.url.path(), "/a");
+
+    click(&mut doc, "#one");
+    press_enter(&mut doc);
+    let request = links
+        .take_last()
+        .expect("hidden fields blocked a one-field form");
+    assert_eq!(request.url.path(), "/rich");
+
+    click(&mut doc, "#t1");
+    press_enter(&mut doc);
+    assert!(
+        links.take_last().is_none(),
+        "two text fields among hidden ones queued a submit"
+    );
+}
+
 /// The shell's own activation of a focused submit button (Enter or Space, D61) takes the plain
 /// document, so it bypasses `PageDoc::handle_ui_event` and must take the snapshot itself.
 #[test]

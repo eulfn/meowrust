@@ -21,9 +21,9 @@ use meow_js::{Js, ScrollRequest, Val};
 use crate::depth;
 use crate::interact::{
     Activation, LinkNav, NavRequest, Planned, Scroll, apply_scroll, blank_click,
-    clear_form_snapshot, click_submit_action, enter_submit_action, form_action_allowed,
-    new_tab_link_at, plan_activation, queue_file_form, queue_form_submit, scroll_to, snapshot_form,
-    submit_image, toggles,
+    clear_form_snapshot, click_submit_action, enter_form, enter_submit_action, form_action_allowed,
+    implicit_submission_blocked, new_tab_link_at, plan_activation, queue_enter_submit,
+    queue_file_form, queue_form_submit, scroll_to, snapshot_form, submit_image, toggles,
 };
 use crate::nav::CertPage;
 
@@ -521,7 +521,7 @@ impl Document for PageDoc {
         } else {
             // A page with no script still holds its form submits to `form-action`: the click's
             // submitter is the hovered node (a child of the button included) and Enter's is the
-            // focused text field, so the action is checked before Blitz's own submit runs.
+            // focused text field, so the action is checked before anything is queued.
             let action = match submitter {
                 Some(id) if enter => enter_submit_action(&self.inner(), id),
                 Some(id) => click_submit_action(&self.inner(), id),
@@ -530,6 +530,19 @@ impl Document for PageDoc {
             if let Some(action) = action
                 && !form_action_allowed(&self.inner(), self.policy.as_ref(), &action)
             {
+                return;
+            }
+            // Enter's default action is the implicit submission, which is the shell's: Blitz's own
+            // counts a form's text fields its own way (a control with no `type` not at all, a submit
+            // button ignored), so a blocked Enter sends nothing and a submitted one is queued here —
+            // Blitz must not also submit it.
+            if enter
+                && let Some(id) = submitter
+                && let Some(form) = enter_form(&self.inner(), id)
+            {
+                if !implicit_submission_blocked(&self.inner(), form) {
+                    queue_enter_submit(&self.inner(), id, self.policy.as_ref());
+                }
                 return;
             }
             self.html.handle_ui_event(event);
@@ -653,8 +666,9 @@ fn toggle_target(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
 
 impl JsHandler<'_> {
     /// The `submit` a click on a submit button, or Enter in a text field, is about to cause: fired on the
-    /// form; true when a listener prevented it. shortcut: the form is the nearest `<form>` ancestor (the
-    /// `form=` attribute is ignored) and an Enter that implicit submission would block still fires it.
+    /// form; true when a listener prevented it. A key's form is the one the field names with `form=` or,
+    /// failing that, its nearest ancestor; a click's is the ancestor form a click submits. An Enter that
+    /// implicit submission blocks is refused before this runs, so no `submit` fires for it.
     fn submit(&self, chain: &[NodeId], doc: &dyn Document, key: bool) -> bool {
         let d = doc.inner();
         let tag = |i: usize| {
@@ -680,11 +694,27 @@ impl JsHandler<'_> {
             None => false,
         });
         let Some(i) = trigger else { return false };
-        let Some(f) = (i..chain.len()).find(|&j| tag(j).is_some_and(|(t, _)| t == "form")) else {
-            return false;
+        // A key's form is the one the field names with `form=`, else its nearest ancestor; a click's
+        // is the ancestor form Blitz itself submits.
+        let form = if key {
+            enter_form(&d, chain[i])
+        } else {
+            (i..chain.len())
+                .find(|&j| tag(j).is_some_and(|(t, _)| t == "form"))
+                .map(|j| chain[j])
         };
+        let Some(form) = form else { return false };
         drop(d);
-        self.js.dispatch("submit", true, &chain[f..], &[]).prevented
+        // The event's path is the form and its ancestors when the form is on the chain; a form the
+        // field names from outside it is the event's whole path.
+        match chain.iter().position(|&id| id == form) {
+            Some(at) => {
+                self.js
+                    .dispatch("submit", true, &chain[at..], &[])
+                    .prevented
+            }
+            None => self.js.dispatch("submit", true, &[form], &[]).prevented,
+        }
     }
 }
 
@@ -727,6 +757,17 @@ impl EventHandler for JsHandler<'_> {
                 _ => None,
             };
             if click.is_some() || is_enter {
+                // Implicit submission is the shell's decision: Blitz's own counts a form's text
+                // fields its own way (a control with no `type` not at all, a submit button ignored).
+                // A blocked Enter fires no `submit` at all, as a browser's implicit submission does
+                // nothing there.
+                if is_enter
+                    && let Some(form) = enter_form(&doc.inner(), chain[0])
+                    && implicit_submission_blocked(&doc.inner(), form)
+                {
+                    state.prevent_default();
+                    return;
+                }
                 prevented = self.submit(chain, doc, is_enter);
                 if !prevented {
                     // A submit the document's `form-action` refuses sends nothing: a click's or Enter's
@@ -745,12 +786,18 @@ impl EventHandler for JsHandler<'_> {
                         state.prevent_default();
                         return;
                     }
-                    // P2-4: the snapshot taken before this event reached the page is stale once its listeners
-                    // have run (a token filled in on click, a normalised field), so it is taken again now,
-                    // before the submit that follows reads it.
-                    snapshot_form(&doc.inner(), chain[0], click);
-                    queue_file_form(&doc.inner(), chain[0], is_enter, click);
-                    if click.is_some() {
+                    if is_enter {
+                        // Blitz would submit the nearest ancestor form; the owner may be the one the
+                        // field names, so the shell queues the implicit submission itself and takes
+                        // the default action away from Blitz.
+                        state.prevent_default();
+                        queue_enter_submit(&doc.inner(), chain[0], self.policy.as_ref());
+                    } else {
+                        // P2-4: the snapshot taken before this event reached the page is stale once its listeners
+                        // have run (a token filled in on click, a normalised field), so it is taken again now,
+                        // before the submit that follows reads it.
+                        snapshot_form(&doc.inner(), chain[0], click);
+                        queue_file_form(&doc.inner(), chain[0], is_enter, click);
                         // Blitz's click handler has no `<input type=image>` branch; the shell
                         // submits the image button itself, with the snapshot above.
                         submit_image(&doc.inner(), chain[0]);

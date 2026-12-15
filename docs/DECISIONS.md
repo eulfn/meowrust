@@ -1323,4 +1323,36 @@ was RED first (stdout held only `rendered 2 frames` and the adapter) and is GREE
 `the_window_opens_under_a_private_compositor_and_renders_two_frames` still parses its count and
 adapter. A release build run under the headless weston with `--frames 2` reports 305 ms for
 `bench/pages/small.html`, 340 ms for `medium.html` and 875 ms for `large.html`, each exit 0.
+## D299: Enter's implicit submission is the shell's decision
+
+Why: Enter in a text field took blitz-dom's `implicit_form_submission` as its default action. Its
+count of the fields that block the mechanism misses a control with no `type` attribute, which is
+text, so a form with two plain fields and no button submitted; and it ignores the form's submit
+button, so a form with two fields and a button did nothing — the opposite of a browser in both cases.
+A scriptless page took the same count. The shell's synthesized `submit` also fired on the nearest
+ancestor rather than on the form the field names with `form=`.
+
+How: `enter_form` resolves the owner the way a click does, the `form=` target through the existing
+owner lookup and the nearest `<form>` ancestor otherwise, and `implicit_submission_blocked` answers
+the browser's rule: the form has no submit button and more than one field that blocks the mechanism,
+a text-like `input` (an absent `type` is text; the date and time controls count; a checkbox, radio,
+button, hidden, file or submit control does not). Both the scripted path and the scriptless one
+refuse a blocked Enter — default action prevented, no `submit` event, nothing queued — and queue a
+submitted one through `queue_enter_submit`, the same snapshot and queue a click uses (`file:` actions
+through `queue_file_form`), which takes the default action away from Blitz's submit. The event is
+fired on the owner: when the form is off the field's ancestor chain, the form itself is the event's
+whole path. The decision walks the form's own controls once, bounded by the node cap like any other
+submit; it builds nothing and changes no cap, and a refused Enter changes nothing else.
+
+Verify: `crates/meow-shell/tests/form_controls.rs::enter_submits_a_one_field_form_and_refuses_a_two_field_one`
+was RED first ("a two-field form with no submit button submitted") and is GREEN (one plain field
+submits; two plain fields and two typed fields with no button refuse);
+`::a_two_field_form_with_a_submit_button_still_submits` was RED first and is GREEN (two typed fields
+plus a button submit, body `a=1&b=2`); `::enter_fires_the_submit_event_on_the_form_the_field_names`
+pins the event's owner for a `form=` field on a scripted page (it ran on the ancestor before);
+`::enter_in_a_field_that_names_another_form_submits_that_form` pins the request (blitz-dom already
+resolved the owner for its own submit, so only the event target moved), and
+`::a_bad_form_target_falls_back_and_hidden_fields_do_not_block` proves a `form=` naming a non-form
+falls back to the ancestor, a thousand hidden fields are not blockers, and two real fields among them
+still refuse. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`.
 Date: 2026-12-15.
