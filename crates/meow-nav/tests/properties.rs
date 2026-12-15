@@ -137,7 +137,7 @@ fn file_name() -> impl Strategy<Value = String> {
 
 proptest! {
     /// `parse_entry` answers, whatever it is handed: no panic, `Empty` exactly for input that is white
-    /// space only, `BadUrl` carrying the trimmed input, and otherwise a URL.
+    /// space only, a `BadUrl` that never echoes a password, and otherwise a URL.
     #[test]
     fn parse_entry_answers_every_string(input in text()) {
         let cwd = Cwd::new("answers");
@@ -145,7 +145,21 @@ proptest! {
         match parse_entry(&input, cwd.path()) {
             Ok(_) => prop_assert!(!trimmed.is_empty(), "{input:?} is white space only"),
             Err(EntryError::Empty) => prop_assert!(trimmed.is_empty(), "{input:?} answered Empty"),
-            Err(EntryError::BadUrl(s)) => prop_assert_eq!(s, trimmed),
+            Err(EntryError::BadUrl(s)) => {
+                // The refusal names the entry so the error page can show it, but a password is never
+                // echoed: the password of a text that parses as a URL must not appear in it.
+                if let Ok(url) = Url::parse(trimmed)
+                    && let Some(password) = url.password()
+                    && !password.is_empty()
+                {
+                    prop_assert!(
+                        !s.contains(password),
+                        "the refusal {:?} echoed the password of {:?}",
+                        s,
+                        trimmed
+                    );
+                }
+            }
         }
     }
 

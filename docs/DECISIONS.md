@@ -3833,3 +3833,27 @@ and text whose `ownerDocument` is the document while the parsed node keeps its p
 the copy appends and queries like any node; and an imported fragment carrying a `<script>` inserts it
 without running it. The DOM and DOMParser suites stay green. `scripts/gate.sh` prints `GATE ok` and
 `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-15.
+
+## D285: a mid-stream BOM split is content, and a refused entry hides its password
+
+Why: two review findings. (1) `TextDecoder` marked the stream's start passed only when a chunk left no
+unfinished sequence, so a BOM split after the first byte (`[0x61,0xef,0xbb]` then `[0xbf,0x62]`) was
+still stripped and the page lost the U+FEFF its data carried. (2) `parse_entry`'s `BadUrl` echoed the
+typed text, so `http://user:secret@127.0.0.1:99999/` (an invalid port) and `ftp://user:secret@h/` (an
+unfetchable scheme) put the password on the error page, its title and its retry link.
+
+How: (1) the stream's start is passed when a chunk leaves no tail, when the tail is shorter than the
+chunk (a byte before it was decoded), or when the chunk is three or more bytes — an unfinished sequence
+a BOM could still become is at most two bytes; a non-stream call still resets it. (2) `bad()` names the
+entry with `without_userinfo` when the text parses as a URL, and with the scheme alone when it does not,
+as the view-source branch already did; a text without userinfo keeps its exact form, so the error page
+still shows and retries what the user typed.
+
+Verify: `crates/meow-js/tests/encoding.rs::a_bom_split_after_the_first_byte_is_content` was RED first
+(`ab|ab|a`) and is GREEN (`a\u{feff}b|a\u{feff}b|a`, while a BOM split at the very start still reads
+`a`); `crates/meow-nav/tests/history.rs::a_refused_entry_does_not_echo_its_password` was RED first
+(`BadUrl("http://user:secret@127.0.0.1:99999/")`) and is GREEN (`BadUrl("http:")`,
+`BadUrl("ftp://h/")`); the `parse_entry_answers_every_string` property now asserts a refusal never
+contains the password of a URL-parsing input. The encoding, history, properties and error_page suites
+stay green, `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`.
+Date: 2026-12-15.
