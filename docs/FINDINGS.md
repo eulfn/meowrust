@@ -23,6 +23,7 @@ measurement and is never rewritten; when a later change makes it out of date, th
 | F015 | JPEG, GIF and WebP for `<img>` (alpha gap 1) | image-formats task | docs/findings/015-image-formats.md | 2026-12-11 |
 | F016 | the ~18 ms fixed cost in `from_html`: the per-document fontique/fontconfig collection, 18.6–25 ms of `parse`; per navigation, not per process; sharing a `FontContext` in `page_config` saves it | parse-fixed-cost measurement | docs/findings/016-parse-fixed-cost.md | 2026-12-16 |
 | F017 | WPT `dom/nodes` under `meow-shell`: 0 assertions yet — testharness.js stops on a missing `window.parent` (205 of 206 pages), 160 no DONE, 46 timeouts; a probe shows `parent`/`top`/`opener` unlock the harness | DOM-API check, first measurement | docs/findings/017-wpt-dom.md | 2026-12-16 |
+| F018 | the gate's ~440 s: 63 % is running 163 built test binaries one after another (top 20 = 83 % of the run, three meow-js binaries sleep on the wall clock), 35 % the rebuild; merging the sleepers, halving the 8 s idles and one `it` binary per crate are ≈75–85 s of it | gate time | docs/findings/018-gate-time.md | 2026-12-16 |
 
 ## Out of date
 
