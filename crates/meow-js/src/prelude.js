@@ -1156,6 +1156,7 @@
     querySelector: (s) => wrap(n.query(String(s))),
     querySelectorAll: (s) => nodeList(n.queryAll(String(s)).map(wrap)),
     createElement: (t) => wrap(n.create(String(t), true)),
+    createElementNS: (ns, t) => wrap(n.createNS(String(ns), String(t), true)),
     createComment: (s) => wrap(n.createComment(String(s))),
     createTextNode: (s) => wrap(n.createText(String(s))),
     // `document.importNode`: the turbo/htmx pattern — markup parsed elsewhere (a `DOMParser` fragment)

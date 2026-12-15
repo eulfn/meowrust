@@ -207,3 +207,60 @@ fn document_forms_and_a_forms_elements() {
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(text(&doc, "out"), "2,f,true,true,null,4,SELECT,1,null,2,3");
 }
+
+/// `document.createElementNS`: an SVG subtree built from script is found by a selector, keeps its
+/// attributes and children through `innerHTML`, a foreign namespace or an empty name is refused exactly
+/// as `createElement('')` is, and `createElement` still builds the HTML element with its lowercased name.
+#[test]
+fn create_element_ns_builds_an_svg_subtree_and_refuses_another_namespace() {
+    let (doc, errs) = run(r#"<div id=out></div><p id=report></p><script>
+          var ns = 'http://www.w3.org/2000/svg';
+          var svg = document.createElementNS(ns, 'svg');
+          var first = document.createElementNS(ns, 'path');
+          var second = document.createElementNS(ns, 'path');
+          first.setAttribute('d', 'M0 0');
+          second.setAttribute('d', 'M1 1');
+          svg.appendChild(first);
+          svg.appendChild(second);
+          document.getElementById('out').appendChild(svg);
+          var r = [
+            document.querySelectorAll('svg path').length,
+            document.querySelector('svg path').getAttribute('d'),
+          ];
+          // The refusal has to be the one `createElement('')` already raises: whatever that is, the two
+          // namespace refusals are compared against it rather than restated here.
+          function refusal(f) {
+            try { f(); return 'no throw'; } catch (e) { return (e && e.name) + ': ' + (e && e.message); }
+          }
+          r.push(refusal(function () { document.createElement(''); }));
+          r.push(refusal(function () { document.createElementNS('urn:other', 'x'); }));
+          r.push(refusal(function () { document.createElementNS(ns, ''); }));
+          var div = document.createElement('DIV');
+          r.push(div.tagName);
+          var html = document.getElementById('out').innerHTML;
+          r.push(String(html.indexOf('d="M0 0"') >= 0), String(html.indexOf('d="M1 1"') >= 0));
+          document.getElementById('report').textContent = r.join('|');
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    let report = text(&doc, "report");
+    let parts: Vec<&str> = report.split('|').collect();
+    assert_eq!(parts.len(), 8, "the report: {report}");
+    assert_eq!(&parts[..2], ["2", "M0 0"], "the SVG subtree: {report}");
+    assert_ne!(
+        parts[2], "no throw",
+        "createElement('') stopped refusing: {report}"
+    );
+    assert_eq!(
+        parts[3], parts[2],
+        "a foreign namespace is refused differently from a bad tag name: {report}"
+    );
+    assert_eq!(
+        parts[4], parts[2],
+        "an empty name in the SVG namespace is refused differently: {report}"
+    );
+    assert_eq!(&parts[5..], ["DIV", "true", "true"], "the report: {report}");
+    assert!(
+        doc.query_selector("#out svg path").unwrap().is_some(),
+        "the built subtree is not in the tree"
+    );
+}
