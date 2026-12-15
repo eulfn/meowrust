@@ -1516,25 +1516,33 @@ cuts bytes and takes the type it is given or none, a `File` reports its name and
 `readAsText` and `readAsArrayBuffer` land on a tick with `onload` and the result, a second read while
 one runs is refused with `InvalidStateError`, `response.blob().text()` is the body and `bodyUsed` is
 true, and a 1 MiB + 1 Blob is refused with the text cap's error. Date: 2026-12-16.
-## D305: a label does not activate its own control
+## D305: one click crosses at most one label
 
 Why: blitz-dom's `handle_click` hands a label's click to the input the label is bound to, and the walk
-from that input goes back up to the same label and hands it over again — `handle_click` called itself
-with the same input until the stack ran out. One click on `<label><input type=submit></label>` (or
-`<label>x <input type=range></label>`, whose control has no arm of its own) took the whole browser down,
-on any page, before any policy was consulted. The HTML rule is that a label does nothing when the
-activation target is its labeled control or inside it, and the shell cannot enforce it from outside:
-the recursion is synchronous, inside Blitz's own click default action.
+from that input goes up to a label and hands the click over again — `handle_click` called itself with
+the same input (a label wrapping its own control) or with the other label's input (two labels bound to
+each other's control) until the stack ran out. One click on `<label><input type=submit></label>`, on
+`<label>x <input type=range></label>` (its control has no arm that `break`s its walk), or on either of
+two labels bound to each other's control took the whole browser down, on any page, before any policy
+was consulted. The HTML rules are that a label does nothing when the activation target is its labeled
+control or inside it, and that a label ignores the synthetic click a label itself sent; the shell
+cannot enforce either from outside: the recursion is synchronous, inside Blitz's own click default
+action.
 
 How: blitz-dom 0.3.0-beta.7 is vendored (`vendor/blitz-dom`, `[patch.crates-io]` in the root manifest,
-VENDORED.md) with that guard in the `label` arm: the hop is skipped when the bound input is the click's
-target or an ancestor of it, and the walk continues above the label instead. Nothing else in the crate
-changed. meow's own walk (`submit_controls`) mirrors the same shape and never recursed.
+VENDORED.md) with both rules in the `label` arm of `handle_click_inner`. The hop is skipped when the
+walk is the click a label sent (`from_label`), which bounds a click to one label, and when the bound
+input is the click's target or an ancestor of it, where the walk continues above the label instead.
+Nothing else in the crate changed. meow's own walk (`clicked_submit_control`/`submit_walk`) followed a
+single label hop and never recursed; now it mirrors Blitz exactly.
 
 Verify: `form_controls.rs` clicks a label wrapping its own submit control and pins one POST to the
-form's action, and clicks a label wrapping `<input type=range>` and pins that the click returns.
-Without the guard the first test takes the test binary down with a stack overflow; with it both pass
-and `csp.rs`'s label tests stay green. No node, text or depth budget changed. Date: 2026-12-16.
+form's action, clicks a label wrapping `<input type=range>` and pins that the click returns, and clicks
+through two labels bound to each other's control — once with range inputs, once with a submit input in
+each of two forms — and pins that the click returns and that only the first hop's control submits,
+once. Without the `from_label` rule the two-label tests take the test binary down with a stack
+overflow, and without the guard the wrapping-label tests do; with both every test passes and `csp.rs`'s
+label tests stay green. No node, text or depth budget changed. Date: 2026-12-16.
 ## D306: a crate's integration tests share one binary
 
 Why: every file in `crates/*/tests/` was its own test binary, each linked against the whole dependency

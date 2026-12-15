@@ -1121,3 +1121,46 @@ fn a_click_on_a_label_wrapping_a_control_with_no_action_finishes() {
         "a click on a range label queued a navigation"
     );
 }
+
+/// Two labels bound to each other's control, each control with no default action of its own: one
+/// click hopped from label A to B's input, up to label B, and back to A's input until the stack ran
+/// out. A label ignores the synthetic click a label sent, so the walk crosses at most once.
+#[test]
+fn a_click_between_two_labels_bound_to_each_others_control_finishes() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>l</title><body>\
+         <label id=la for=b>A <input id=a type=range></label>\
+         <label id=lb for=a>B <input id=b type=range></label></body>",
+    );
+    click(&mut doc, "#la");
+    assert!(
+        links.take_last_for(doc.id()).is_none(),
+        "a click on a range label queued a navigation"
+    );
+}
+
+/// The same cycle with a submit control in each form: the click returns, and only the control the
+/// first hop reached submits — its own form's action, once.
+#[test]
+fn a_click_between_two_labels_submits_the_first_hops_control_once() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>l</title><body>\
+         <form action=\"http://example.test/a\">\
+         <label id=la for=b>A <input id=a type=submit name=ga value=x></label></form>\
+         <form action=\"http://example.test/b\">\
+         <label id=lb for=a>B <input id=b type=submit name=gb value=x></label></form></body>",
+    );
+    click(&mut doc, "#la");
+    let request = links
+        .take_last_for(doc.id())
+        .expect("the click submitted nothing");
+    assert_eq!(
+        request.url.as_str(),
+        "http://example.test/b?gb=x",
+        "the label's control's form submitted"
+    );
+    assert!(
+        links.take_last_for(doc.id()).is_none(),
+        "the click submitted more than once"
+    );
+}

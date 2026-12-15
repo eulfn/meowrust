@@ -617,6 +617,19 @@ pub(crate) fn handle_click(
     event: &BlitzPointerEvent,
     timestamp: Timestamp,
 ) {
+    handle_click_inner(doc, target, event, timestamp, false);
+}
+
+/// [`handle_click`] for the click a label's arm sends its bound control. `from_label` marks it: a
+/// label ignores that one, so a click crosses at most one label — two labels bound to each other's
+/// control used to hop back and forth until the stack ran out.
+fn handle_click_inner(
+    doc: &mut BaseDocument,
+    target: NodeId,
+    event: &BlitzPointerEvent,
+    timestamp: Timestamp,
+    from_label: bool,
+) {
     let double_click_event = event.clone();
 
     let mut maybe_node_id = Some(target);
@@ -706,14 +719,16 @@ pub(crate) fn handle_click(
                 }
                 // Clicking labels triggers click, and possibly input event, of associated input
                 local_name!("label") => {
-                    if let Some(target_node_id) =
-                        doc.label_bound_input_element(node_id).map(|n| n.id)
-                        // A label does nothing when the activation target is its labeled control
-                        // or inside it (HTML: "run synthetic click activation steps"). Handing the
-                        // click back to that control from its own walk made handle_click call
-                        // itself with the same input until the stack ran out -- one click on
-                        // `<label><input type=submit></label>` took the whole browser down. Fall
-                        // through to the parent walk instead.
+                    if !from_label
+                        // A label ignores the synthetic click a label sent it, so one click crosses
+                        // at most one label: two labels bound to each other's control used to hop
+                        // back and forth until the stack ran out. The guard below is the same rule
+                        // from the first walk -- a label does nothing when the activation target is
+                        // its labeled control or inside it (HTML: "run synthetic click activation
+                        // steps"), so `<label><input type=submit></label>` hands the click back to
+                        // itself no longer. Fall through to the parent walk instead.
+                        && let Some(target_node_id) =
+                            doc.label_bound_input_element(node_id).map(|n| n.id)
                         && target_node_id != target
                         && !std::iter::once(target)
                             .chain(AncestorTraverser::new(doc, target))
@@ -726,7 +741,7 @@ pub(crate) fn handle_click(
                             .element_data()
                             .is_some_and(|el| el.has_attr(local_name!("disabled")));
                         let syn_event = target_node.synthetic_click_event_data(event.mods);
-                        handle_click(doc, target_node_id, &syn_event, timestamp);
+                        handle_click_inner(doc, target_node_id, &syn_event, timestamp, true);
                         if !disabled {
                             doc.set_focus_to_at(target_node_id, timestamp);
                         }
