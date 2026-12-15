@@ -104,13 +104,56 @@ fn target_is_new_tab(target: &str) -> bool {
         && !target.eq_ignore_ascii_case("_top")
 }
 
+/// Whether a submit to `action` is allowed by the document's `form-action` policy: `None` (no policy)
+/// allows every action. A refused one is named in one bounded stderr line, escaped like every other
+/// page-derived string the shell prints, so a page cannot forge a line or fill the log with its URL.
+pub fn form_action_allowed(
+    doc: &BaseDocument,
+    policy: Option<&meow_net::ScriptPolicy>,
+    action: &Url,
+) -> bool {
+    let Some(policy) = policy else {
+        return true;
+    };
+    if policy.allows_form_action(doc.base_url().as_str(), action.as_str()) {
+        return true;
+    }
+    let named: String = meow_js::sanitize(action.as_str())
+        .chars()
+        .take(200)
+        .collect();
+    eprintln!("meow-shell: form submit to {named} refused by Content-Security-Policy form-action");
+    false
+}
+
+/// The action a click on `node` would submit to, resolved, when `node` is a submit control (or a label
+/// for one) in a form: what the `form-action` check reads before Blitz's own submit runs. `None` for
+/// every other click — a link, or a button that submits nothing, is not a form action.
+pub fn click_submit_action(doc: &BaseDocument, node: NodeId) -> Option<Url> {
+    let control = if is_submit_control(doc, node) {
+        node
+    } else {
+        label_control(doc, node).filter(|id| is_submit_control(doc, *id))?
+    };
+    let form = form_owner(doc, control)?;
+    let action = attr(doc, control, "formaction")
+        .or_else(|| attr(doc, form, "action"))
+        .unwrap_or_default();
+    doc.base_url().join(action).ok()
+}
+
 /// Submit `form` with the submitter a `requestSubmit()` named, or with none for `form.submit()`: queued
 /// while the engine held the document and played here on the event loop (D223). The data set and the
 /// target are a clicked submit control's, including that control's `formaction`/`formmethod`/
 /// `formenctype`/`formtarget` when there is one; `form.submit()` names none and fires no `submit`
 /// event. Returns whether a navigation was queued: a node that has stopped being a form (removed
 /// before the tick) sends nothing, and a submitter that no longer owns it is dropped rather than error.
-pub fn queue_form_submit(doc: &BaseDocument, form: NodeId, submitter: Option<NodeId>) -> bool {
+pub fn queue_form_submit(
+    doc: &BaseDocument,
+    form: NodeId,
+    submitter: Option<NodeId>,
+    policy: Option<&meow_net::ScriptPolicy>,
+) -> bool {
     let Some(node) = doc.get_node(form) else {
         return false;
     };
@@ -131,6 +174,11 @@ pub fn queue_form_submit(doc: &BaseDocument, form: NodeId, submitter: Option<Nod
     // Blitz's own submit drops a form whose action is a `file:` URL (it sends http(s), data and mailto
     // only); a scripted submit to one behaves the same, as `queue_file_form` does for a click.
     if url.scheme() == "file" {
+        return false;
+    }
+    // The policy is the one the page was built with: a submit it does not allow sends nothing and
+    // queues nothing, and the page stays where it is.
+    if !form_action_allowed(doc, policy, &url) {
         return false;
     }
     let post = own("formmethod", "method").is_some_and(|m| m.eq_ignore_ascii_case("post"));

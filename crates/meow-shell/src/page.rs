@@ -18,8 +18,9 @@ use meow_js::{Js, ScrollRequest, Val};
 use crate::depth;
 use crate::interact::{
     Activation, LinkNav, NavRequest, Planned, Scroll, apply_scroll, blank_click,
-    clear_form_snapshot, new_tab_link_at, plan_activation, queue_file_form, queue_form_submit,
-    scroll_to, snapshot_form, submit_image, toggles,
+    clear_form_snapshot, click_submit_action, form_action_allowed, new_tab_link_at,
+    plan_activation, queue_file_form, queue_form_submit, scroll_to, snapshot_form, submit_image,
+    toggles,
 };
 use crate::nav::CertPage;
 
@@ -202,7 +203,7 @@ impl PageDoc {
         for (id, submitter) in queued {
             // S11: a navigation this submit causes was started by the script.
             meow_js::mark_script_navigation();
-            if !queue_form_submit(&self.inner(), id, submitter) {
+            if !queue_form_submit(&self.inner(), id, submitter, self.policy.as_ref()) {
                 // Nothing navigated, so the mark must not reach the next, unrelated request.
                 let _ = meow_js::take_script_navigation();
             }
@@ -447,7 +448,13 @@ impl PageDoc {
         js.set_scroll_y(self.inner().viewport_scroll().y);
         js.enter(&mut self.html, |shared| {
             let mut doc = shared.clone();
-            let mut driver = EventDriver::new(&mut doc, JsHandler { js });
+            let mut driver = EventDriver::new(
+                &mut doc,
+                JsHandler {
+                    js,
+                    policy: self.policy.clone(),
+                },
+            );
             f(&mut driver);
         });
         // A listener or an inline handler may have asked for a click of its own; play it before the
@@ -534,6 +541,9 @@ impl Document for PageDoc {
 
 struct JsHandler<'a> {
     js: &'a Js,
+    /// The policy this page was built with (S13): a click or Enter whose submit the policy refuses
+    /// sends nothing, so its default action is prevented before Blitz queues the request.
+    policy: Option<meow_net::ScriptPolicy>,
 }
 
 type Init = Vec<(&'static str, Val)>;
@@ -659,10 +669,19 @@ impl EventHandler for JsHandler<'_> {
             };
             if click.is_some() || is_enter {
                 prevented = self.submit(chain, doc, is_enter);
-                // P2-4: the snapshot taken before this event reached the page is stale once its listeners
-                // have run (a token filled in on click, a normalised field), so it is taken again now,
-                // before the submit that follows reads it.
                 if !prevented {
+                    // A submit the document's `form-action` refuses sends nothing: a click's or Enter's
+                    // default action is what would send it, so it is prevented here — a scripted
+                    // `form.submit()` is refused at the submit choke point instead.
+                    if let Some(action) = click_submit_action(&doc.inner(), chain[0])
+                        && !form_action_allowed(&doc.inner(), self.policy.as_ref(), &action)
+                    {
+                        state.prevent_default();
+                        return;
+                    }
+                    // P2-4: the snapshot taken before this event reached the page is stale once its listeners
+                    // have run (a token filled in on click, a normalised field), so it is taken again now,
+                    // before the submit that follows reads it.
                     snapshot_form(&doc.inner(), chain[0], click);
                     queue_file_form(&doc.inner(), chain[0], is_enter, click);
                     if click.is_some() {

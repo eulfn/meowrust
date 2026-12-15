@@ -553,3 +553,55 @@ fn a_mixed_case_nonce_runs_the_script_it_marks() {
         "a mixed-case nonce was refused"
     );
 }
+
+/// `form-action 'none'` refuses a scripted submit before it is queued: nothing reaches the server, the
+/// `LinkNav` the window reads stays empty, and the page stays in place. `'self'` admits the document's
+/// own action and refuses one whose origin is another host, and no policy admits everything.
+#[test]
+fn form_action_refuses_a_submit_the_policy_does_not_allow() {
+    let body = |action: &str| {
+        format!(
+            "<!doctype html><title>f</title><body><form id=f action=\"{action}\" method=post>\
+             <input name=x value=1></form><p id=log></p><script>\
+             setTimeout(function () {{ document.getElementById('f').submit();\
+             document.getElementById('log').textContent = 'submitted'; }}, 0);\
+             </script></body>"
+        )
+    };
+    let run = |headers: &str, action: &str| {
+        let (base, log) = serve(headers, body(action), String::new());
+        let mut doc = page(&format!("{base}/page.html"));
+        let links = meow_shell::interact::LinkNav::new(|| {});
+        doc.set_navigation_provider(Arc::new(links.clone()));
+        doc.deliver_pending_navigation(&links);
+        assert!(
+            doc.tick(Instant::now() + Duration::from_secs(1)),
+            "the timer did not run"
+        );
+        let queued = links.take_last_for(doc.id()).is_some();
+        (queued, text(&doc, "log"), asked(&log, "/save"))
+    };
+
+    let (queued, ran, sent) = run("Content-Security-Policy: form-action 'none'\r\n", "/save");
+    assert_eq!(ran, "submitted", "the page did not stay in place");
+    assert!(!queued, "a submit under form-action 'none' was queued");
+    assert!(!sent, "a refused submit still reached the server");
+
+    let (queued, _, _) = run("Content-Security-Policy: form-action 'self'\r\n", "/save");
+    assert!(
+        queued,
+        "form-action 'self' refused the document's own action"
+    );
+
+    let (queued, _, _) = run("", "/save");
+    assert!(queued, "a page with no policy refused its submit");
+
+    let (queued, _, _) = run(
+        "Content-Security-Policy: form-action 'self'\r\n",
+        "http://127.0.0.1:9/save",
+    );
+    assert!(
+        !queued,
+        "form-action 'self' queued a submit to a foreign origin"
+    );
+}
