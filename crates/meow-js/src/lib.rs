@@ -2695,6 +2695,46 @@ fn install<'js>(
         }
         Ok(fid(id))
     });
+    // `document.createElementNS`: libraries build SVG icons, charts and ads through it, and every one
+    // that does throws without it. The name is charged and validated exactly as `create`'s, and only
+    // the two namespaces this engine builds are made — HTML (with `create`'s lowercased name) and SVG —
+    // so an empty name or any other namespace is the same TypeError a bad tag name raises. A `<script>`
+    // is tracked only in the HTML namespace, as `create` tracks it.
+    let made_ns = added.clone();
+    native_write!("createNS", |c,
+                               d,
+                               b,
+                               ns: String,
+                               tag: String,
+                               track: bool| {
+        capped_name(&c, &tag)?;
+        if !valid_tag_name(&tag) {
+            return throw(&c, "invalid tag name");
+        }
+        let namespace = match ns.as_str() {
+            "http://www.w3.org/1999/xhtml" => ns!(html),
+            "http://www.w3.org/2000/svg" => ns!(svg),
+            _ => return throw(&c, "invalid tag name"),
+        };
+        let html = namespace == ns!(html);
+        // HTML element names are lowercased (`create`'s rule); an SVG name is kept as it was written.
+        let local = if html {
+            tag.to_ascii_lowercase()
+        } else {
+            tag.clone()
+        };
+        b.text(&c, local.len())?;
+        b.nodes(&c, 1)?;
+        let name = QualName::new(None, namespace, LocalName::from(local.as_str()));
+        let id = d.mutate().create_element(name, vec![]);
+        if html && track && local == "script" {
+            let mut added = made_ns.borrow_mut();
+            if added.waiting.len() + added.started <= MAX_ADDED_SCRIPTS {
+                added.waiting.push((id, None));
+            }
+        }
+        Ok(fid(id))
+    });
     native!("tag", |c, d, id: f64| {
         let id = element(&c, d, id)?;
         Ok(d.get_node(id)

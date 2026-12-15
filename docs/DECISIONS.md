@@ -3833,3 +3833,24 @@ and text whose `ownerDocument` is the document while the parsed node keeps its p
 the copy appends and queries like any node; and an imported fragment carrying a `<script>` inserts it
 without running it. The DOM and DOMParser suites stay green. `scripts/gate.sh` prints `GATE ok` and
 `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-15.
+
+## D285: `document.createElementNS` builds HTML and SVG, and refuses everything else
+
+Why: libraries build SVG icons, ads and inline charts through `createElementNS`; the member was absent, so
+every such library threw on its first call and the rest of the page's script stopped.
+
+How: the `createNS` native charges and validates the name exactly as `create` does (a name past the cap is
+a `RangeError`, a name outside the DOM's `Name` rule — including the empty one — is the same refusal
+`createElement` raises, a `TypeError`-shaped `Error` from the same `throw`), and builds the element only in
+the two namespaces this engine lays out: `http://www.w3.org/1999/xhtml` (with `create`'s lowercased name)
+and `http://www.w3.org/2000/svg` (kept as written, as XML is). Any other namespace is refused with that
+same error rather than building an element nothing styles or lays out. One node is charged from the budget
+and the name from the text budget, as `create` charges them; a `<script>` is tracked for running only in
+the HTML namespace, so an SVG script element is never executed.
+
+Verify: `crates/meow-js/tests/dom_members.rs::
+create_element_ns_builds_an_svg_subtree_and_refuses_another_namespace` was RED first (`createElementNS`
+was not a function) and GREEN after: an SVG subtree with two `path` children is found by
+`querySelector('svg path')`, keeps both `d` attributes through `innerHTML`, a foreign namespace and an
+empty name are refused identically to `createElement('')` (compared against that refusal in the page, not
+restated), and `createElement('DIV')` still builds the lowercased HTML `div`. Date: 2026-12-15.
