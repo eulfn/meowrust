@@ -10,7 +10,9 @@
 # The numbers it prints are the ones a finding quotes: the wall time is the whole `--frames 2` run
 # (process start, fetch, parse, style, layout, two paints), which is an upper bound on the time to the
 # first frame — the shell prints no per-frame timing. Sub-resources (CSS, images, scripts that arrive
-# late) are not necessarily in it: the run ends after the second frame.
+# late) are not necessarily in it: the run ends after the second frame. The peak KiB column is the
+# run's resident high-water mark as its parent saw it (`ru_maxrss`), the number to quote when the
+# question is memory; the wall time now spans the python3 wrapper too (about 20 ms of startup).
 #
 # Screenshots are not taken: the headless path has no trigger for one (D53's Ctrl+Shift+S is a key
 # press, and this binary has no flag for it). F011 records that as a gap with a proposed task.
@@ -163,13 +165,14 @@ NOTES=$OUT/notes.txt
 : >"$TABLE"
 : >"$SUMMARY"
 : >"$NOTES"
-echo "| site | url | result | frames | wall ms | js errors | sub-res errors | console | note |" >>"$TABLE"
-echo "|---|---|---|---|---|---|---|---|---|" >>"$TABLE"
+echo "| site | url | result | frames | wall ms | js errors | sub-res errors | console | note | peak KiB |" >>"$TABLE"
+echo "|---|---|---|---|---|---|---|---|---|---|" >>"$TABLE"
 
 ok=0
 error=0
 crash=0
 timeout_count=0
+peak_total=0
 mkdir -p "$OUT/profiles"
 while IFS=$'\t' read -r name url; do
   [ -n "$name" ] || continue
@@ -182,14 +185,50 @@ while IFS=$'\t' read -r name url; do
   mkdir -p "$PROFILE/home" "$PROFILE/config" "$PROFILE/data" "$PROFILE/state" "$PROFILE/cache"
   start=$(date +%s%N)
   rc=0
-  timeout "$TIMEOUT" env -u DISPLAY -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$RUNTIME_DIR" \
-    WAYLAND_DISPLAY="$SOCKET" HOME="$PROFILE/home" XDG_CONFIG_HOME="$PROFILE/config" \
-    XDG_DATA_HOME="$PROFILE/data" XDG_STATE_HOME="$PROFILE/state" \
-    XDG_CACHE_HOME="$PROFILE/cache" \
-    "$SHELL_BIN" --frames "$FRAMES" "$url" \
-    >"$OUT/$name.out" 2>"$OUT/$name.err" || rc=$?
+  # One python3 per site waits for `timeout` and reads its RUSAGE_CHILDREN high-water mark, which
+  # carries the shell's peak (bench.sh measures the same way), then exits with the run's own code, so
+  # the result and crash logic below reads what `timeout` said. `ru_maxrss` is KiB on Linux and starts
+  # at the wrapper's own fork image (a few MiB), which a browser run swamps.
+  python3 - "$OUT/$name.peak" "$TIMEOUT" "$SHELL_BIN" "$FRAMES" "$url" "$OUT/$name.out" \
+    "$OUT/$name.err" "$RUNTIME_DIR" "$SOCKET" "$PROFILE" <<'PY' || rc=$?
+import os
+import resource
+import subprocess
+import sys
+
+peak_file, timeout_s, shell, frames, url, out, err, runtime, socket, profile = sys.argv[1:11]
+env = dict(os.environ)
+# The private compositor above and the empty profile: nothing of the caller's session may leak in.
+env.pop("DISPLAY", None)
+env.pop("WAYLAND_SOCKET", None)
+env.update(
+    XDG_RUNTIME_DIR=runtime,
+    WAYLAND_DISPLAY=socket,
+    HOME=f"{profile}/home",
+    XDG_CONFIG_HOME=f"{profile}/config",
+    XDG_DATA_HOME=f"{profile}/data",
+    XDG_STATE_HOME=f"{profile}/state",
+    XDG_CACHE_HOME=f"{profile}/cache",
+)
+with open(out, "wb") as stdout, open(err, "wb") as stderr:
+    rc = subprocess.run(
+        ["timeout", timeout_s, shell, "--frames", str(frames), url],
+        env=env,
+        stdout=stdout,
+        stderr=stderr,
+    ).returncode
+with open(peak_file, "w") as peak:
+    peak.write(str(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss))
+# A child killed by a signal comes back negative; report it as $? would have.
+sys.exit(rc if rc >= 0 else 128 - rc)
+PY
   end=$(date +%s%N)
   ms=$(( (end - start) / 1000000 ))
+  peak=$(cat "$OUT/$name.peak" 2>/dev/null || true)
+  case "$peak" in
+    '' | *[!0-9]*) peak=0 ;;
+  esac
+  peak_total=$((peak_total + peak))
 
   frames=$(sed -nE 's/^rendered ([0-9]+) frames$/\1/p' "$OUT/$name.out" | head -n1)
   frames=${frames:-0}
@@ -231,8 +270,8 @@ while IFS=$'\t' read -r name url; do
 
   # The table's note is one line; `|` would end the cell.
   note=$(printf '%s' "$note" | tr -d '\r' | tr '|' '/' | cut -c1-120)
-  printf '| %s | %s | %s | %s/%s | %s | %s | %s | %s | %s |\n' \
-    "$name" "$url" "$result" "$frames" "$FRAMES" "$ms" "$js" "$sub" "$console" "$note" >>"$TABLE"
+  printf '| %s | %s | %s | %s/%s | %s | %s | %s | %s | %s | %s |\n' \
+    "$name" "$url" "$result" "$frames" "$FRAMES" "$ms" "$js" "$sub" "$console" "$note" "$peak" >>"$TABLE"
   if [ "$result" != "ok" ]; then
     printf '%s\n' "$note" >>"$NOTES"
   fi
@@ -245,7 +284,7 @@ while IFS=$'\t' read -r name url; do
 done <<<"$SITES"
 
 {
-  echo "sites: $COUNT  ok: $ok  error: $error  crash: $crash  timeout: $timeout_count"
+  echo "sites: $COUNT  ok: $ok  error: $error  crash: $crash  timeout: $timeout_count  peak KiB total: $peak_total"
   echo "binary: $SHELL_BIN"
   echo "frames asked: $FRAMES   per-run timeout: ${TIMEOUT}s"
   echo "load average: at start $LOAD_START; at end $(cut -d' ' -f1-3 /proc/loadavg)"
