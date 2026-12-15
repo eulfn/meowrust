@@ -1,0 +1,189 @@
+//! `Blob`, `File`, `FileReader` and `Response.blob()`: a page that builds a download
+//! (`new Blob([...], { type })`), reads a constructed file, or asks a response for its blob threw
+//! before, and the rest of its script stopped. Window-free: a page, its engine and its timers.
+
+use std::time::{Duration, Instant};
+
+use blitz_dom::{BaseDocument, DocumentConfig};
+use blitz_html::HtmlDocument;
+use meow_js::{Js, start};
+
+const URL: &str = "http://example.com/binary";
+
+fn page(html: &str) -> (BaseDocument, Js) {
+    let mut doc = HtmlDocument::from_html(
+        html,
+        DocumentConfig {
+            base_url: Some(URL.to_owned()),
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let (js, errors) = start(&mut doc, Some(URL));
+    assert!(errors.is_empty(), "{errors:?}");
+    (doc, js.expect("engine"))
+}
+
+fn text(doc: &BaseDocument, id: &str) -> String {
+    let node = doc.get_element_by_id(id).expect("element");
+    doc.get_node(node).unwrap().text_content()
+}
+
+/// What the event loop does for a promise chain or a zero-delay timer: run the timers due now, then
+/// once more so a job the first round queued has run too.
+fn settle(doc: &mut BaseDocument, js: &Js) {
+    let now = Instant::now();
+    js.enter(doc, |_| {
+        js.tick(now + Duration::from_millis(1));
+    });
+    js.enter(doc, |_| {
+        js.tick(now + Duration::from_millis(2));
+    });
+}
+
+/// A Blob's byte size is the summed UTF-8 length of its parts, its type is lowercased, and `text()`
+/// hands the bytes back as the string they were.
+#[test]
+fn a_blob_of_two_strings_sums_their_bytes_and_round_trips_its_text() {
+    let (mut doc, js) = page(
+        r#"<!doctype html><title>blob</title><body><p id=o></p>
+        <script>
+          var b = new Blob(["ab", "c"], { type: "Text/Plain" });
+          document.getElementById("o").textContent = [b.size, b.type].join(",");
+          b.text().then(function (t) { document.getElementById("o").textContent += "|" + t; });
+        </script></body>"#,
+    );
+    settle(&mut doc, &js);
+    assert_eq!(text(&doc, "o"), "3,text/plain|abc");
+}
+
+/// `slice(start, end, type)` cuts bytes (not characters) out of the blob, takes the type it is given
+/// and none when it is not, and the cut reads back as the bytes it holds.
+#[test]
+fn slice_cuts_on_byte_boundaries_and_takes_the_type_it_is_given() {
+    let (mut doc, js) = page(
+        r#"<!doctype html><title>slice</title><body><p id=o></p>
+        <script>
+          var b = new Blob(["abcdef"], { type: "text/plain" });
+          var cut = b.slice(1, 4);
+          var typed = b.slice(0, 2, "IMAGE/PNG");
+          document.getElementById("o").textContent =
+            [cut.size, typed.size, typed.type, cut.type === "" ? "empty" : cut.type].join(",");
+          cut.text().then(function (t) { document.getElementById("o").textContent += "|" + t; });
+        </script></body>"#,
+    );
+    settle(&mut doc, &js);
+    assert_eq!(text(&doc, "o"), "3,2,image/png,empty|bcd");
+}
+
+/// A `File` is a Blob that also reports its name and last-modified time.
+#[test]
+fn a_file_reports_its_name_and_last_modified() {
+    let (mut doc, js) = page(
+        r#"<!doctype html><title>file</title><body><p id=o></p>
+        <script>
+          var f = new File(["hi"], "a.txt", { type: "text/plain", lastModified: 1234 });
+          document.getElementById("o").textContent =
+            [f instanceof Blob, f.name, f.size, f.type, f.lastModified].join(",");
+        </script></body>"#,
+    );
+    settle(&mut doc, &js);
+    assert_eq!(text(&doc, "o"), "true,a.txt,2,text/plain,1234");
+}
+
+/// `readAsText` is asynchronous: the state is LOADING and the result null until the zero-delay timer
+/// runs, and `onload` then sees the text and the DONE state.
+#[test]
+fn file_reader_reads_text_on_a_tick_and_calls_onload() {
+    let (mut doc, js) = page(
+        r#"<!doctype html><title>reader</title><body><p id=o></p>
+        <script>
+          var r = new FileReader();
+          r.onload = function () {
+            document.getElementById("o").textContent = "loaded|" + r.result + "|" + r.readyState;
+          };
+          r.readAsText(new File(["hello"], "h.txt", { type: "text/plain" }));
+          document.getElementById("o").textContent =
+            [r.readyState, r.result === null ? "null" : "result"].join(",");
+        </script></body>"#,
+    );
+    assert_eq!(
+        text(&doc, "o"),
+        "1,null",
+        "readAsText answered before a tick"
+    );
+    settle(&mut doc, &js);
+    assert_eq!(text(&doc, "o"), "loaded|hello|2");
+}
+
+/// `readAsArrayBuffer` hands back an ArrayBuffer of the blob's bytes.
+#[test]
+fn file_reader_reads_an_array_buffer_of_the_same_length() {
+    let (mut doc, js) = page(
+        r#"<!doctype html><title>reader</title><body><p id=o></p>
+        <script>
+          var r = new FileReader();
+          r.onload = function () {
+            document.getElementById("o").textContent =
+              [r.result instanceof ArrayBuffer, r.result.byteLength].join(",");
+          };
+          r.readAsArrayBuffer(new Blob(["abcdef"]));
+        </script></body>"#,
+    );
+    settle(&mut doc, &js);
+    assert_eq!(text(&doc, "o"), "true,6");
+}
+
+/// A second read while one is running is refused with the state error a browser throws, and the first
+/// read still lands.
+#[test]
+fn a_second_read_while_one_runs_is_refused() {
+    let (mut doc, js) = page(
+        r#"<!doctype html><title>reader</title><body><p id=o></p>
+        <script>
+          var r = new FileReader();
+          var refused = "allowed";
+          r.onload = function () { document.getElementById("o").textContent = refused + "|" + r.result; };
+          r.readAsText(new Blob(["a"]));
+          try { r.readAsArrayBuffer(new Blob(["b"])); } catch (e) { refused = e.name; }
+        </script></body>"#,
+    );
+    settle(&mut doc, &js);
+    assert_eq!(text(&doc, "o"), "InvalidStateError|a");
+}
+
+/// `response.blob()` is the response body the page already holds, as a Blob that reads back as the
+/// same text; the body is used up by it, as `text()` would use it up.
+#[test]
+fn a_response_blob_is_its_body_text() {
+    let (mut doc, js) = page(
+        r#"<!doctype html><title>response</title><body><p id=o></p>
+        <script>
+          var r = new Response("body text", { headers: { "content-type": "text/plain" } });
+          r.blob().then(function (b) {
+            return b.text().then(function (t) {
+              document.getElementById("o").textContent =
+                [b.size, b.type, t, r.bodyUsed].join(",");
+            });
+          });
+        </script></body>"#,
+    );
+    settle(&mut doc, &js);
+    assert_eq!(text(&doc, "o"), "9,text/plain,body text,true");
+}
+
+/// A Blob past the text natives' 1 MiB string cap is refused with their error, and the script goes on.
+#[test]
+fn an_over_cap_blob_is_refused_with_the_text_cap_error() {
+    let (mut doc, js) = page(
+        r#"<!doctype html><title>cap</title><body><p id=o></p>
+        <script>
+          var answer = "allowed";
+          try { new Blob(["x".repeat(1048577)]); } catch (e) { answer = e.name + ":" + e.message; }
+          document.getElementById("o").textContent = answer;
+        </script></body>"#,
+    );
+    settle(&mut doc, &js);
+    assert_eq!(text(&doc, "o"), "RangeError:string is larger than 1 MiB");
+}

@@ -2148,6 +2148,16 @@
       return Promise.resolve(t);
     }
     json() { return this.text().then((t) => JSON.parse(t)); }
+    // The body the page already holds, as a Blob of the same bytes: the spec gives it the response's
+    // Content-Type, and the body is used up, as `text()` uses it up.
+    blob() {
+      if (this._body === null) return Promise.reject(new TypeError("body already used"));
+      const body = this._body;
+      this._body = null;
+      const header = this.headers.get("content-type") || "";
+      const type = header.split(";")[0].trim().toLowerCase();
+      return Promise.resolve(new Blob([body], { type: type }));
+    }
     // `bodyUsed` and `clone()`: a wrapper clones a response before parsing, so it can keep one copy
     // for a cache and read the other. The clone carries the body string and its own copy of the
     // headers, not the right to read the body once — each copy consumes its own, and no second
@@ -3173,6 +3183,114 @@
   }
   g.TextEncoder = TextEncoder;
   g.TextDecoder = TextDecoder;
+  // `Blob`, `File` and `FileReader`: a page that builds a download (`new Blob([...], { type })`), reads
+  // a constructed file, or calls `response.blob()` threw before and the rest of its script stopped. A
+  // Blob's bytes are one Uint8Array copied from its parts at construction — a string as UTF-8, an
+  // ArrayBuffer or a view of one byte for byte — and the document's text budget holds them under the
+  // same 1 MiB cap and total as the text the page hands Blitz.
+  const blobPartBytes = (part) => {
+    if (part instanceof Blob) return part._bytes;
+    if (typeof part === "string") return new TextEncoder().encode(part);
+    if (part instanceof ArrayBuffer) return new Uint8Array(part.slice(0));
+    if (ArrayBuffer.isView(part)) {
+      return new Uint8Array(part.buffer.slice(part.byteOffset, part.byteOffset + part.byteLength));
+    }
+    throw new TypeError("a Blob part is not a string, an ArrayBuffer or a view");
+  };
+  const blobBytes = (parts) => {
+    const pieces = [];
+    let total = 0;
+    if (parts !== undefined && parts !== null) {
+      for (const part of parts) {
+        const bytes = blobPartBytes(part);
+        total += bytes.length;
+        pieces.push(bytes);
+      }
+    }
+    // Past the cap the native throws the text natives' RangeError before anything is kept.
+    n.blobBytes(total);
+    const all = new Uint8Array(total);
+    let at = 0;
+    for (const bytes of pieces) {
+      all.set(bytes, at);
+      at += bytes.length;
+    }
+    return all;
+  };
+  const blobType = (type) => (type === undefined ? "" : String(type).toLowerCase());
+  // `ToIntegerOrInfinity` as `slice` reads it: unparsable is 0, the rest is truncated (and ±Infinity
+  // clamps later, against the blob's own size).
+  const blobIndex = (v) => {
+    const number = Number(v);
+    return Number.isNaN(number) ? 0 : Math.trunc(number);
+  };
+  class Blob {
+    constructor(parts, options) {
+      this._bytes = blobBytes(parts);
+      this._type = blobType(options && options.type);
+    }
+    get size() { return this._bytes.length; }
+    get type() { return this._type; }
+    text() { return Promise.resolve(new TextDecoder().decode(this._bytes)); }
+    arrayBuffer() { return Promise.resolve(this._bytes.slice().buffer); }
+    slice(start, end, type) {
+      const size = this._bytes.length;
+      let from = blobIndex(start);
+      let to = end === undefined ? size : blobIndex(end);
+      from = from < 0 ? Math.max(size + from, 0) : Math.min(from, size);
+      to = to < 0 ? Math.max(size + to, 0) : Math.min(to, size);
+      return new Blob([this._bytes.subarray(from, Math.max(to, from))], { type: type });
+    }
+  }
+  class File extends Blob {
+    constructor(parts, name, options) {
+      super(parts, options);
+      this._name = String(name);
+      this._lastModified = options && options.lastModified !== undefined
+        ? Number(options.lastModified)
+        : Date.now();
+    }
+    get name() { return this._name; }
+    get lastModified() { return this._lastModified; }
+  }
+  class FileReader {
+    constructor() {
+      this.result = null;
+      this.error = null;
+      this.readyState = 0;
+      this.onload = null;
+      this.onerror = null;
+    }
+    _fire(type) {
+      const on = this["on" + type];
+      if (typeof on !== "function") return;
+      try { on.call(this, { type: type, target: this }); } catch (e) { n.err("FileReader " + type + " handler", errText(e)); }
+    }
+    _read(blob, convert) {
+      if (this.readyState === 1) throw new DOMException("a read is already in progress", "InvalidStateError");
+      if (!(blob instanceof Blob)) throw new TypeError("FileReader needs a Blob");
+      this.result = null;
+      this.error = null;
+      this.readyState = 1;
+      addTimer(() => {
+        try {
+          this.result = convert(blob);
+        } catch (e) {
+          this.readyState = 2;
+          this.error = e;
+          this._fire("error");
+          return;
+        }
+        this.readyState = 2;
+        this._fire("load");
+      }, 0, false, []);
+    }
+    readAsText(blob) { this._read(blob, (b) => new TextDecoder().decode(b._bytes)); }
+    readAsArrayBuffer(blob) { this._read(blob, (b) => b._bytes.slice().buffer); }
+  }
+  g.Blob = Blob;
+  g.File = File;
+  g.FileReader = FileReader;
 
   const isNodeLike = (v) => v === g || v === document || (typeof v.nodeType === "number" && v._id !== undefined);
   g.structuredClone = (value) => {

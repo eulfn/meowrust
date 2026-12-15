@@ -2701,6 +2701,28 @@ fn install<'js>(
             )?;
         }};
     }
+    // A native that charges the document's text budget without touching the tree: a Blob's bytes are
+    // not nodes and are not held by Blitz, so the depth guard has nothing to re-measure for them.
+    macro_rules! budget_native {
+        ($name:literal, |$c:ident, $d:ident, $b:ident $(, $a:ident : $t:ty)*| $body:expr) => {{
+            let doc = doc.clone();
+            let deadline = deadline.clone();
+            let budget = budget.clone();
+            n.set(
+                $name,
+                Function::new(ctx.clone(), move |$c: Ctx<'js> $(, $a: $t)*| {
+                    if Instant::now() > deadline.get() {
+                        return throw(&$c, "script budget exceeded");
+                    }
+                    let $d = &mut *doc.borrow_mut();
+                    let $b = &mut *budget.borrow_mut();
+                    #[allow(clippy::redundant_closure_call)]
+                    let r: rquickjs::Result<_> = (|| $body)();
+                    r
+                })?,
+            )?;
+        }};
+    }
     native!("byId", |_c, d, id: String| Ok::<_, Error>(
         d.get_element_by_id(&id).map(fid)
     ));
@@ -2799,6 +2821,13 @@ fn install<'js>(
                 _ => n.text_content(),
             })
             .unwrap_or_default())
+    });
+    // A Blob's bytes, charged to the document's text budget under the text natives' 1 MiB cap: the
+    // page may pin up to the budget in blobs, and a single one past the cap is refused with the
+    // RangeError a 1 MiB string gets.
+    budget_native!("blobBytes", |c, _d, b, bytes: f64| {
+        b.capped_text(&c, bytes.max(0.0) as usize)?;
+        Ok::<_, Error>(())
     });
     native_write!("setText", |c, d, b, id: f64, s: String| {
         b.capped_text(&c, s.len())?;

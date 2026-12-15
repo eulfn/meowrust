@@ -1490,3 +1490,29 @@ pages with a base) and is GREEN over four tests: an absolute base on another hos
 and a relative form action there and `document.baseURI` reads it; `/root/` stays on the page's host; a
 `javascript:` base is ignored; and no `<base>` (absent, empty, or `href=""`) keeps today's resolution.
 Date: 2026-12-16.
+## D304: `Blob`, `File` and `FileReader` hold bytes under the text budget
+
+Why: a page that builds a download (`new Blob([...], { type })`), reads a constructed file, or asks a
+response for its blob threw before and the rest of its script stopped; a bundle that feature-tests
+`Blob` lost everything after it.
+
+How: `Blob` stores one `Uint8Array` copied from its parts at construction — a string as UTF-8 through
+the prelude's `TextEncoder`, an ArrayBuffer or a view of one byte for byte, a `Blob` as the bytes it
+holds — with `size`, `type` (lowercased), `text()` and `arrayBuffer()` as resolved promises, and
+`slice(start, end, type)` cutting bytes into a new `Blob` on `ToIntegerOrInfinity` rules (a type not
+given is `""`, as the spec makes it). `File` extends it with `name` and `lastModified`. `FileReader`
+runs `readAsText`/`readAsArrayBuffer` on the zero-delay timer the other async members use, reports
+`readyState`/`result`/`error` and calls `onload`/`onerror`, and refuses a second read while one runs
+with `InvalidStateError`. `Response.blob()` hands the body the page already holds back as a Blob of the
+response's Content-Type and uses the body up, as `text()` does. The bytes are charged to the document's
+text budget through one native (`blobBytes`) under the text natives' 1 MiB cap, so a page can pin at
+most the budget in blobs and a single one past the cap is refused with `RangeError: string is larger
+than 1 MiB` — the same cap and error a 1 MiB string gets. A `slice`, a `File` or a clone pays the
+budget again for its own bytes; no cap, timeout or script budget changes.
+
+Verify: `crates/meow-js/tests/binary.rs` was RED first (`ReferenceError: Blob is not defined`, all
+eight tests) and GREEN after: two strings sum to their UTF-8 bytes and `text()` round-trips, `slice`
+cuts bytes and takes the type it is given or none, a `File` reports its name and `lastModified`,
+`readAsText` and `readAsArrayBuffer` land on a tick with `onload` and the result, a second read while
+one runs is refused with `InvalidStateError`, `response.blob().text()` is the body and `bodyUsed` is
+true, and a 1 MiB + 1 Blob is refused with the text cap's error. Date: 2026-12-16.
