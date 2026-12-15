@@ -3278,11 +3278,22 @@ fn install<'js>(
     // `element.focus()` and `document.activeElement`: the focus state is blitz's. `set_focus_to`
     // queues the `focus`/`blur`/`focusin`/`focusout` events the Tab path fires and refuses a node that
     // is not in the document; it marks the two elements' state and asks for the redraw the `:focus`
-    // rule needs, and runs no style or layout pass of its own. The prelude refuses a `disabled` control
-    // before this is reached.
+    // rule needs, and runs no style or layout pass of its own. Only a node the Tab order would stop on
+    // takes the focus — a `<div>` with no `tabindex`, the body — so a page's stray `container.focus()`
+    // cannot move the caret out of the field the user is typing in. The prelude refuses a `disabled`
+    // control, or one an ancestor `<fieldset disabled>` disables, before this is reached.
     native!("focusElement", |c, d, id: f64| {
         let id = element(&c, d, id)?;
-        d.set_focus_to(id);
+        if d.get_node(id).is_some_and(|node| node.is_focussable()) {
+            d.set_focus_to(id);
+        }
+        Ok::<_, Error>(())
+    });
+    // `element.blur()`: clear the focus without focusing anything. Blitz's `clear_focus` marks the old
+    // node blurred, drops `:focus-within` on its ancestors and queues the same `blur`/`focusout` events
+    // `set_focus_to` would; focusing the body instead no longer moves, because the body takes no focus.
+    native!("clearFocus", |_c, d| {
+        d.clear_focus();
         Ok::<_, Error>(())
     });
     native!("activeElement", |_c, d| Ok::<_, Error>(

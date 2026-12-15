@@ -103,9 +103,11 @@
   `getElementsByTagName`/`getElementsByClassName` (the element's descendants, in tree order, never the
   element itself), `appendChild`/`insertBefore`/
   `removeChild`, `prepend`/`append`/`before`/`after`/`replaceWith`/`remove()`, `matches`/`closest`,
-  `insertAdjacentHTML`, `focus`/`blur` (blitz's own focus state: a `disabled` control and a detached
-  node are refused), and URL-valued `href`/`src` on the tags that have them; `scrollIntoView` puts
-  the element's top at the viewport top (or, with `false`/`{block: "end"}`, its bottom at the bottom;
+  `insertAdjacentHTML`, `focus`/`blur` (blitz's own focus state: only what the Tab order stops on takes
+  the focus, and a `disabled` control, one inside a `disabled` `<fieldset>`, and a detached node are
+  refused; `blur()` clears it), and URL-valued `href`/`src` on the tags that have them;
+  `scrollIntoView` puts the element's top at the viewport top (or, with `false`/`{block: "end"}`, its
+  bottom at the bottom;
   `behavior: "smooth"` scrolls at once, and a `display:none` element does nothing); form state is `value` (input,
   textarea, select, option), `checked`/`defaultChecked`/`disabled`, and a select's `options`/`selectedOptions`/
   `selectedIndex` with an option's `selected`/`value` (`form_state.rs`; a change by script fires no event and a
