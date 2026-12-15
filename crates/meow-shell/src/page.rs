@@ -241,6 +241,8 @@ impl PageDoc {
     /// here, on the event loop.
     pub fn tick(&mut self, now: Instant) -> bool {
         let Some(js) = &self.js else { return false };
+        // `scrollY`/`pageYOffset` read the offset as of the start of this call into JS.
+        js.set_scroll_y(self.inner().viewport_scroll().y);
         let (settled, ran) = js.enter(&mut self.html, |_| (js.poll_fetches(), js.tick(now)));
         // A timer may have asked for a click; it is played here, on the event loop, as a user's is.
         self.drain_clicks();
@@ -441,6 +443,8 @@ impl PageDoc {
 
     fn drive(&mut self, f: impl FnOnce(&mut EventDriver<'_, JsHandler<'_>>)) {
         let Some(js) = &self.js else { return };
+        // A listener reads `scrollY` as of the moment it starts, like any other script.
+        js.set_scroll_y(self.inner().viewport_scroll().y);
         js.enter(&mut self.html, |shared| {
             let mut doc = shared.clone();
             let mut driver = EventDriver::new(&mut doc, JsHandler { js });
