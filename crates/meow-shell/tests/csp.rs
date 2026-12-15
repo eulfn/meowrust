@@ -187,6 +187,37 @@ fn a_css_text_write_survives_a_style_none_policy() {
     }
 }
 
+/// A CSSOM clear is a real removal: `cssText = ''` and `removeProperty` must drop the parsed
+/// declaration, not leave the old style block in place. A modal that hides itself with an inline
+/// `display:none` and later clears `cssText` must show again.
+#[test]
+fn clearing_a_style_through_cssom_removes_the_declaration() {
+    for script in [
+        "<script>setTimeout(function () {\
+           document.getElementById('box').style.cssText = '';\
+         }, 0);</script>"
+            .to_owned(),
+        "<script>setTimeout(function () {\
+           document.getElementById('box').style.removeProperty('width');\
+         }, 0);</script>"
+            .to_owned(),
+    ] {
+        let body = format!("<div id=box style=\"width:50px\">x</div>{script}");
+        let (base, _served) = serve("", body, String::new());
+        let mut doc = page(&format!("{base}/page"));
+        assert!(
+            doc.tick(Instant::now() + Duration::from_millis(10)),
+            "the timer did not run"
+        );
+        doc.resolve_frame(Timestamp::from_duration(Duration::from_millis(16)));
+        let got = width(&doc, "box");
+        assert!(
+            got > 200.0,
+            "a cleared width declaration stayed in the style block: {got}px"
+        );
+    }
+}
+
 /// A nonce still admits the `<style>` element a script builds with it under a nonce-only policy.
 #[test]
 fn a_nonce_lets_a_script_add_its_style_block() {
