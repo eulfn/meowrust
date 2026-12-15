@@ -111,7 +111,9 @@
   (a deep clone copies the children in document order, and a cloned `<script>` never runs), and
   `data`/`nodeValue` on text nodes; an element has `id`, `className`, `classList`, `style` (property reads and
   writes, `setProperty`, `removeProperty`, `getPropertyValue`, `cssText`), `dataset`, `getAttribute`/
-  `setAttribute`/`hasAttribute`/`removeAttribute`/`getAttributeNames`, `appendChild`/`insertBefore`/
+  `setAttribute`/`hasAttribute`/`removeAttribute`/`getAttributeNames`/`hasAttributes`,
+  `getElementsByTagName`/`getElementsByClassName` (the element's descendants, in tree order, never the
+  element itself), `appendChild`/`insertBefore`/
   `removeChild`, `prepend`/`append`/`before`/`after`/`replaceWith`/`remove()`, `matches`/`closest`,
   `insertAdjacentHTML`, `focus`/`blur` (blitz's own focus state: a `disabled` control and a detached
   node are refused), and URL-valued `href`/`src` on the tags that have them; `scrollIntoView` puts

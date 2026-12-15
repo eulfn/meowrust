@@ -3075,6 +3075,44 @@ fn install<'js>(
             Err(_) => throw(&c, "invalid selector"),
         }
     });
+    // The element's descendants a collection read selects, in tree order and never the element
+    // itself: one iterative walk behind both `getElementsByTagName` and `getElementsByClassName`.
+    // `kind` is `"tag"` (`value` a name matched ASCII case-insensitively, `*` for every element, `""`
+    // for none) or `"class"` (`value` split on whitespace, every token required in `class`). A tag
+    // read never parses a selector, so no name can throw. The walk visits nodes that already exist
+    // and builds none, so a page cannot grow the tree by asking for a collection.
+    native!("descendants", |c,
+                            d,
+                            id: f64,
+                            kind: String,
+                            value: String| {
+        let id = element(&c, d, id)?;
+        let class = LocalName::from("class");
+        let by_class = kind == "class";
+        let wanted: Vec<&str> = value.split_whitespace().collect();
+        let mut out = Vec::new();
+        let mut stack: Vec<NodeId> = d
+            .get_node(id)
+            .map(|n| n.children.iter().rev().copied().collect())
+            .unwrap_or_default();
+        while let Some(k) = stack.pop() {
+            let Some(n) = d.get_node(k) else { continue };
+            let Some(e) = n.element_data() else { continue };
+            let keep = if by_class {
+                !wanted.is_empty()
+                    && n.attr(class.clone()).is_some_and(|v| {
+                        wanted.iter().all(|w| v.split_whitespace().any(|t| t == *w))
+                    })
+            } else {
+                value == "*" || (*e.name.local).eq_ignore_ascii_case(value.as_str())
+            };
+            if keep {
+                out.push(fid(k));
+            }
+            stack.extend(n.children.iter().rev().copied());
+        }
+        Ok(out)
+    });
     native!("getHtml", |c, d, id: f64| {
         let id = element(&c, d, id)?;
         Ok(d.get_node(id)

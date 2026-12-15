@@ -264,3 +264,89 @@ fn create_element_ns_builds_an_svg_subtree_and_refuses_another_namespace() {
         "the built subtree is not in the tree"
     );
 }
+
+/// Older widgets read a container's collections, not only the document's. Both are scoped to the
+/// element's subtree, in tree order, never the element itself, `'*'` is every descendant element,
+/// and a read after a script's change sees the new tree.
+#[test]
+fn element_collections_are_scoped_in_tree_order() {
+    let (doc, errs) = run(r#"<!doctype html><title>collections</title><body>
+        <div id=c><a id=a1 class=x>1</a><a id=a2 class="x y">2</a>
+          <div id=d><a id=a3>3</a></div></div>
+        <p id=out></p>
+        <script>
+          var c = document.getElementById('c');
+          var ids = function (list) {
+            var out = [];
+            for (var i = 0; i < list.length; i += 1) out.push(list[i].id);
+            return out.join(',');
+          };
+          var first = [
+            ids(c.getElementsByTagName('a')),
+            ids(c.getElementsByClassName('x')),
+            ids(c.getElementsByTagName('*')),
+            ids(c.getElementsByTagName('div')),
+            c.getElementsByTagName('table').length,
+            c.getElementsByClassName('none').length,
+            c.getElementsByTagName('a').item(1).id,
+          ].join('|');
+          var added = document.createElement('a');
+          added.id = 'a4';
+          added.className = 'x';
+          c.appendChild(added);
+          var after = ids(c.getElementsByTagName('a'));
+          added.remove();
+          document.getElementById('out').textContent =
+            first + '|' + after + '|' + ids(c.getElementsByTagName('a'));
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "a1,a2,a3|a1,a2|a1,a2,d,a3|d|0|0|a2|a1,a2,a3,a4|a1,a2,a3"
+    );
+}
+
+/// `hasAttributes` is `getAttributeNames()` non-empty, and it follows a script's own writes.
+#[test]
+fn has_attributes_answers_whether_any_attribute_is_set() {
+    let (doc, errs) = run(r#"<!doctype html><title>attrs</title><body>
+        <div></div><div class=x></div><p id=out></p>
+        <script>
+          var divs = document.querySelectorAll('div');
+          var bare = divs[0];
+          var seen = [bare.hasAttributes(), divs[1].hasAttributes()];
+          bare.setAttribute('data-a', '1');
+          seen.push(bare.hasAttributes(), bare.getAttributeNames().length);
+          bare.removeAttribute('data-a');
+          seen.push(bare.hasAttributes());
+          document.getElementById('out').textContent = seen.join(',');
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "out"), "false,true,true,1,false");
+}
+
+/// A page cannot grow the tree through a collection or read one past its own nodes: the walk gives
+/// back exactly what the page built, in order, and repeated reads leave the document the same size.
+#[test]
+fn a_page_cannot_make_a_collection_build_nodes() {
+    let (doc, errs) = run(r#"<!doctype html><title>many</title><body>
+        <div id=c></div><p id=out></p>
+        <script>
+          var c = document.getElementById('c');
+          for (var i = 0; i < 5000; i += 1) {
+            var s = document.createElement('span');
+            s.id = 's' + i;
+            c.appendChild(s);
+          }
+          var all = document.getElementsByTagName('*').length;
+          var seen = 0;
+          for (var k = 0; k < 100; k += 1) seen += c.getElementsByTagName('*').length;
+          document.getElementById('out').textContent = [
+            c.getElementsByTagName('span').length,
+            seen / 100,
+            all === document.getElementsByTagName('*').length,
+          ].join(',');
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "out"), "5000,5000,true");
+}

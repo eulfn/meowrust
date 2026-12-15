@@ -680,6 +680,16 @@
     }
     querySelector(s) { return wrap(n.queryIn(this._id, String(s))); }
     querySelectorAll(s) { return nodeList(n.queryAllIn(this._id, String(s)).map(wrap)); }
+    // A container's own collections, which older widgets call on an element and not only on the
+    // document: the descendants the filter selects, in tree order and never the element itself,
+    // rebuilt on every read as the document's are. `'*'` is every element; the class argument is
+    // split like the document's own version, and an empty one matches nothing.
+    getElementsByTagName(t) {
+      return nodeList(n.descendants(this._id, "tag", String(t)).map(wrap));
+    }
+    getElementsByClassName(c) {
+      return nodeList(n.descendants(this._id, "class", String(c)).map(wrap));
+    }
     // ParentNode (D101).
     prepend(...items) {
       const ref = this.firstChild;
@@ -717,6 +727,9 @@
       return null;
     }
     getAttributeNames() { return n.attrNames(this._id); }
+    // `hasAttributes` is that same list non-empty: a page feature-tests it before reading
+    // `attributes`, and a bare element answers false.
+    hasAttributes() { return n.attrNames(this._id).length > 0; }
     // `el.attributes`: a named-node map of the element's attributes, built fresh on every read. It is
     // a snapshot — a `setAttribute` after the read is not in the map the page is holding, so a loop
     // that adds attributes cannot grow the list it is iterating. `item` past the end and
