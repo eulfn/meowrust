@@ -147,7 +147,16 @@ proptest! {
             Err(EntryError::Empty) => prop_assert!(trimmed.is_empty(), "{input:?} answered Empty"),
             Err(EntryError::BadUrl(s)) => {
                 // The refusal names the entry so the error page can show it, but a password is never
-                // echoed: the password of a text that parses as a URL must not appear in it.
+                // echoed: the password of a text that parses as a URL must not appear in it. A text
+                // with no `@` has no userinfo to hide, so it keeps its exact form.
+                if !trimmed.contains('@') {
+                    prop_assert_eq!(
+                        &s,
+                        trimmed,
+                        "the refusal of {:?} lost its exact form",
+                        input
+                    );
+                }
                 if let Ok(url) = Url::parse(trimmed)
                     && let Some(password) = url.password()
                     && !password.is_empty()

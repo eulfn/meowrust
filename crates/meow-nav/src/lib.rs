@@ -37,7 +37,7 @@ pub enum EntryError {
     /// Empty or whitespace only.
     Empty,
     /// Not a usable URL; carries the trimmed input, or that text with its userinfo dropped (or its
-    /// scheme alone) so a password is never echoed.
+    /// scheme alone, for unparsable text that carries an `@`) so a password is never echoed.
     BadUrl(String),
 }
 
@@ -133,11 +133,14 @@ pub fn parse_entry(input: &str, cwd: &Path) -> Result<Url, EntryError> {
     }
     // The error page shows the refused entry, so a password in it must not be echoed back: a text
     // that parses as a URL is named without its userinfo, and one that does not is named by its
-    // scheme alone (the view-source branch above does the same for its inner address).
+    // scheme alone. A text with no `@` cannot carry userinfo, so it keeps its exact form and the
+    // page still shows the typo it asks the user to check (the view-source branch below does the
+    // same for its inner address).
     let bad = || {
         let named = match Url::parse(s) {
             Ok(url) if url.username().is_empty() && url.password().is_none() => s.to_owned(),
             Ok(url) => without_userinfo(url).to_string(),
+            Err(_) if !s.contains('@') => s.to_owned(),
             Err(_) => match scheme_and_rest(s) {
                 Some((scheme, _)) => format!("{scheme}:"),
                 None => s.to_owned(),
@@ -177,7 +180,11 @@ pub fn parse_entry(input: &str, cwd: &Path) -> Result<Url, EntryError> {
                 None => "view-source:".to_owned(),
             }));
         };
-        return Url::parse(&format!("view-source:{}", inner.as_str())).map_err(|_| bad());
+        return Url::parse(&format!("view-source:{}", inner.as_str())).map_err(|_| {
+            // Named without its userinfo like the refused-entry arm above: `bad()` would read the
+            // whole entry, which parses as opaque and would echo the password.
+            EntryError::BadUrl(format!("view-source:{}", without_userinfo(inner)))
+        });
     }
     // A path that exists wins over a search reading ("notes", "my notes.txt"), but not over a host
     // reading: an entry with a dot and no space or separator is a host even if a file of that name is
