@@ -837,7 +837,7 @@ fn a_form_target_is_consumed_by_the_navigation_that_follows_it() {
 /// A page whose `window.name` lives in `name` — the cell a tab keeps — with its navigation queue and
 /// layout, the way the window builds one before showing it.
 fn named_doc(html: &str, base: &str, name: meow_shell::WindowName) -> (PageDoc, LinkNav) {
-    let mut doc = build_page_named(html, base, None, None, name, None, None);
+    let mut doc = build_page_named(html, base, None, None, name, "UTF-8", None);
     let links = LinkNav::new(|| {});
     doc.set_navigation_provider(Arc::new(links.clone()));
     doc.viewport_mut().window_size = (800, 600);

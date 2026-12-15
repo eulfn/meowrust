@@ -137,7 +137,9 @@ struct LoadedHttp {
     script_policy: Option<meow_net::ScriptPolicy>,
     refresh: Option<meow_nav::Refresh>,
     referrer_policy: ReferrerPolicy,
-    charset: Option<String>,
+    /// The encoding the body was decoded with (`document.characterSet`) and the MIME type the shell
+    /// decided (`document.contentType`).
+    charset: &'static str,
     content_type: String,
 }
 #[allow(clippy::too_many_arguments)]
@@ -176,9 +178,9 @@ fn load_http(
         pending.content_type.as_deref(),
         pending.content_disposition.as_deref(),
     );
-    // `document.characterSet` and `document.contentType`: the response's own label and type, kept
-    // whether the body is shown as a page or replaced by the download or status page.
-    let charset = pending.charset().map(str::to_ascii_uppercase);
+    // `document.characterSet` and `document.contentType`: the encoding the body is decoded with and
+    // the response's own type, kept whether the body is shown as a page or replaced by the download
+    // or status page.
     let content_type = document_type(Some(&final_parsed), pending.content_type.as_deref());
     match top_level_view(
         &final_parsed,
@@ -191,7 +193,7 @@ fn load_http(
                 .with_limit(limit)
                 .read()
                 .map_err(|e| clean_error(e.into()))?;
-            let page = page_html(&final_parsed, &loaded);
+            let (page, charset) = page_html(&final_parsed, &loaded);
             // A 4xx/5xx body that is a page keeps its status in the title (F011/3).
             let html = if (400..=599).contains(&status) {
                 status_title(&page, status)
@@ -215,7 +217,7 @@ fn load_http(
                 .with_limit(limit)
                 .read()
                 .map_err(|e| clean_error(e.into()))?;
-            let html = page_html(&final_parsed, &loaded);
+            let (html, charset) = page_html(&final_parsed, &loaded);
             Ok(LoadedHttp {
                 final_url,
                 html,
@@ -245,7 +247,7 @@ fn load_http(
                     script_policy: policy,
                     refresh: None,
                     referrer_policy: response_policy,
-                    charset: charset.clone(),
+                    charset: "UTF-8",
                     content_type: content_type.clone(),
                 });
             }
@@ -282,7 +284,7 @@ fn load_http(
                 script_policy: policy,
                 refresh: None,
                 referrer_policy: response_policy,
-                charset,
+                charset: "UTF-8",
                 content_type,
             })
         }
@@ -301,13 +303,17 @@ pub enum Download {
 }
 
 /// The HTML for a loaded top-level response: the body itself for a page, an image on a grey page, or
-/// text in a `<pre>` ([`meow_nav::view::kind`] decides which, from the `Content-Type` or the name).
-fn page_html(url: &Url, loaded: &meow_net::Loaded) -> String {
-    let text = || meow_net::decode(&loaded.bytes, loaded.charset.as_deref()).0;
+/// text in a `<pre>` ([`meow_nav::view::kind`] decides which, from the `Content-Type` or the name),
+/// with the encoding the body was decoded with. An image's bytes are not decoded, so it names UTF-8.
+fn page_html(url: &Url, loaded: &meow_net::Loaded) -> (String, &'static str) {
+    let text = || meow_net::decode(&loaded.bytes, loaded.charset.as_deref());
     match view::kind(url, loaded.content_type.as_deref()) {
         Kind::Page => text(),
-        Kind::Text => view::text_page(url, &text()),
-        Kind::Image => view::image_page(url),
+        Kind::Text => {
+            let (text, used) = text();
+            (view::text_page(url, &text), used)
+        }
+        Kind::Image => (view::image_page(url), "UTF-8"),
     }
 }
 
@@ -323,9 +329,9 @@ pub struct Fetched {
     /// The URL the body came from after redirects, or the file's own `file:///…` URL for a file. The
     /// page's base URL and origin are this, never the address that was asked for (F3).
     pub final_url: String,
-    /// The encoding label the response declared, uppercased, and the MIME type the shell decided:
-    /// what the document's scripts read as `document.characterSet` and `document.contentType`.
-    pub charset: Option<String>,
+    /// The encoding the body was decoded with and the MIME type the shell decided: what the
+    /// document's scripts read as `document.characterSet` and `document.contentType`.
+    pub charset: &'static str,
     pub content_type: String,
     pub script_policy: Option<meow_net::ScriptPolicy>,
     /// The final response's `Referrer-Policy`: what the next navigation from this page may send.
@@ -351,7 +357,7 @@ pub fn fetch_page(target: &str) -> Result<Fetched, String> {
         loaded.content_type.as_deref(),
         loaded.content_disposition.as_deref(),
     );
-    let (html, page) = match &url {
+    let (html, page, charset) = match &url {
         Some(url) => {
             match top_level_view(
                 url,
@@ -360,7 +366,7 @@ pub fn fetch_page(target: &str) -> Result<Fetched, String> {
                 response.status,
             ) {
                 TopLevel::Page => {
-                    let page = page_html(url, loaded);
+                    let (page, charset) = page_html(url, loaded);
                     let html = if (400..=599).contains(&response.status) {
                         // F011/3: the startup run and a restored tab are the paths with no window yet to
                         // say it, so the status stays visible on stderr as well as in the title.
@@ -372,9 +378,12 @@ pub fn fetch_page(target: &str) -> Result<Fetched, String> {
                     } else {
                         page
                     };
-                    (html, true)
+                    (html, true, charset)
                 }
-                TopLevel::NotAPage => (page_html(url, loaded), false),
+                TopLevel::NotAPage => {
+                    let (html, charset) = page_html(url, loaded);
+                    (html, false, charset)
+                }
                 // Not the body: the status error page, so a 4xx tab lands on a page naming the status
                 // rather than on the server's bytes (F011/3).
                 TopLevel::StatusPage => {
@@ -382,7 +391,7 @@ pub fn fetch_page(target: &str) -> Result<Fetched, String> {
                         url: final_url.clone(),
                         code: response.status,
                     };
-                    (meow_nav::error_page_html(&error), false)
+                    (meow_nav::error_page_html(&error), false, "UTF-8")
                 }
                 // No `Download::Allow` caller: startup and restore have nowhere to save it, and the tab
                 // that does is the one that will (S11).
@@ -395,10 +404,10 @@ pub fn fetch_page(target: &str) -> Result<Fetched, String> {
         }
         // No URL, so no name and no `Content-Type`: there is nothing that says the body is text or an
         // image, and a body with nothing to say otherwise is a page (`view::kind`'s own default).
-        None => (
-            meow_net::decode(&loaded.bytes, loaded.charset.as_deref()).0,
-            true,
-        ),
+        None => {
+            let (text, charset) = meow_net::decode(&loaded.bytes, loaded.charset.as_deref());
+            (text, true, charset)
+        }
     };
     let refresh = Url::parse(&final_url).ok().and_then(|base| {
         loaded
@@ -411,7 +420,7 @@ pub fn fetch_page(target: &str) -> Result<Fetched, String> {
         html,
         page,
         final_url,
-        charset: loaded.charset.as_deref().map(str::to_ascii_uppercase),
+        charset,
         content_type: document_type(url.as_ref(), loaded.content_type.as_deref()),
         script_policy: response.loaded.script_policy(),
         referrer_policy: response.loaded.referrer_policy,
@@ -547,10 +556,10 @@ pub struct Page {
     /// The response's `Referrer-Policy`: what the next navigation this page starts may send as
     /// `Referer`. A generated page, a file and a cache hit carry the browser default.
     pub referrer_policy: ReferrerPolicy,
-    /// The encoding label the response declared, uppercased, and the MIME type the shell decided:
-    /// what the document's scripts read as `document.characterSet` and `document.contentType`. A
-    /// generated page carries no label; a file's type is the one its name stands for.
-    pub charset: Option<String>,
+    /// The encoding the document was decoded with (`document.characterSet`), and the MIME type the
+    /// shell decided (`document.contentType`). A generated page is UTF-8; a file's is what its BOM
+    /// or `<meta>` decided.
+    pub charset: &'static str,
     pub content_type: String,
 }
 
@@ -571,7 +580,7 @@ impl Page {
             refresh: None,
             referrer: None,
             referrer_policy: ReferrerPolicy::default(),
-            charset: None,
+            charset: "UTF-8",
             content_type: "text/html".to_owned(),
         }
     }
@@ -1371,22 +1380,25 @@ fn view_source_page(
         Err(e) => return error_page(&named, &clean_error(e.into())),
     };
     let final_url = clean_final_url(&pending.final_url);
-    let charset = pending.charset().map(str::to_ascii_uppercase);
     match pending.with_limit(limit).read() {
-        Ok(loaded) => Page {
-            target: final_url.clone(),
-            url: format!("view-source:{final_url}"),
-            html: crate::source::source_page(&final_url, &loaded.bytes, loaded.charset.as_deref()),
-            failed: false,
-            downloaded: false,
-            certificate: None,
-            script_policy: None,
-            refresh: None,
-            referrer: None,
-            referrer_policy,
-            charset,
-            content_type: "text/html".to_owned(),
-        },
+        Ok(loaded) => {
+            let (html, charset) =
+                crate::source::source_page(&final_url, &loaded.bytes, loaded.charset.as_deref());
+            Page {
+                target: final_url.clone(),
+                url: format!("view-source:{final_url}"),
+                html,
+                failed: false,
+                downloaded: false,
+                certificate: None,
+                script_policy: None,
+                refresh: None,
+                referrer: None,
+                referrer_policy,
+                charset,
+                content_type: "text/html".to_owned(),
+            }
+        }
         Err(e) => error_page(&named, &clean_error(e.into())),
     }
 }
@@ -1415,7 +1427,7 @@ fn load(
             refresh: None,
             referrer: None,
             referrer_policy: ReferrerPolicy::default(),
-            charset: None,
+            charset: "UTF-8",
             content_type: "text/html".to_owned(),
         };
     }
@@ -1431,20 +1443,23 @@ fn load(
             }
         };
         return match meow_net::load(&target) {
-            Ok(loaded) => Page {
-                html: page_html(&shown, &loaded),
-                url: shown.to_string(),
-                target,
-                failed: false,
-                downloaded: false,
-                certificate: None,
-                script_policy: None,
-                refresh: None,
-                referrer: None,
-                referrer_policy: ReferrerPolicy::default(),
-                charset: loaded.charset.as_deref().map(str::to_ascii_uppercase),
-                content_type: document_type(Some(&shown), loaded.content_type.as_deref()),
-            },
+            Ok(loaded) => {
+                let (html, charset) = page_html(&shown, &loaded);
+                Page {
+                    html,
+                    url: shown.to_string(),
+                    target,
+                    failed: false,
+                    downloaded: false,
+                    certificate: None,
+                    script_policy: None,
+                    refresh: None,
+                    referrer: None,
+                    referrer_policy: ReferrerPolicy::default(),
+                    charset,
+                    content_type: document_type(Some(&shown), loaded.content_type.as_deref()),
+                }
+            }
             Err(e) => error_page(shown.as_str(), &clean_error(e.into())),
         };
     }
@@ -1526,6 +1541,7 @@ fn post_http(
     ) {
         Ok((loaded, final_url)) => {
             let final_url = clean_final_url(&final_url);
+            let (html, charset) = meow_net::decode(&loaded.bytes, loaded.charset.as_deref());
             let refresh = Url::parse(&final_url).ok().and_then(|base| {
                 loaded
                     .refresh
@@ -1533,7 +1549,7 @@ fn post_http(
                     .and_then(|header| meow_nav::parse_refresh(header, &base))
             });
             Page {
-                html: meow_net::decode(&loaded.bytes, loaded.charset.as_deref()).0,
+                html,
                 target: final_url.clone(),
                 url: final_url,
                 failed: false,
@@ -1543,7 +1559,7 @@ fn post_http(
                 refresh,
                 referrer: None,
                 referrer_policy: loaded.referrer_policy,
-                charset: loaded.charset.as_deref().map(str::to_ascii_uppercase),
+                charset,
                 content_type: document_type(
                     Url::parse(url.as_str()).ok().as_ref(),
                     loaded.content_type.as_deref(),
@@ -1603,7 +1619,7 @@ pub fn error_page(target: &str, error: &LoadError) -> Page {
         refresh: None,
         referrer: None,
         referrer_policy: ReferrerPolicy::default(),
-        charset: None,
+        charset: "UTF-8",
         content_type: "text/html".to_owned(),
     }
 }

@@ -8,12 +8,13 @@ use meow_nav::view::{BUILT_IN_STYLE, escape};
 /// much was left out instead of dropping it silently.
 pub const SOURCE_BYTES: usize = 1 << 20;
 
-/// The page for `url`'s response `bytes`, decoded with the response's declared `charset`. Every byte
-/// of the text goes through the same escape as the other generated pages; the source is never parsed.
-pub fn source_page(url: &str, bytes: &[u8], charset: Option<&str>) -> String {
+/// The page for `url`'s response `bytes`, decoded with the response's declared `charset` (or its BOM
+/// or `<meta>` when it declared none), and the encoding that decoding used. Every byte of the text
+/// goes through the same escape as the other generated pages; the source is never parsed.
+pub fn source_page(url: &str, bytes: &[u8], charset: Option<&str>) -> (String, &'static str) {
     let cut = bytes.len() > SOURCE_BYTES;
     let shown = &bytes[..bytes.len().min(SOURCE_BYTES)];
-    let text = meow_net::decode(shown, charset).0;
+    let (text, encoding) = meow_net::decode(shown, charset);
     let title = escape(&format!("view-source:{url}"));
     let mut lines = String::new();
     for (i, line) in text.split('\n').enumerate() {
@@ -26,9 +27,12 @@ pub fn source_page(url: &str, bytes: &[u8], charset: Option<&str>) -> String {
             bytes.len()
         ));
     }
-    format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title>{BUILT_IN_STYLE}</head>\
-         <body style=\"margin:0;background:#ffffff\">\
-         <pre style=\"margin:16px;font-family:monospace;white-space:pre-wrap\">{lines}</pre></body></html>"
+    (
+        format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title>{BUILT_IN_STYLE}</head>\
+             <body style=\"margin:0;background:#ffffff\">\
+             <pre style=\"margin:16px;font-family:monospace;white-space:pre-wrap\">{lines}</pre></body></html>"
+        ),
+        encoding,
     )
 }

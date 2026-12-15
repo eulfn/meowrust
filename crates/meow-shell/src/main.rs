@@ -169,7 +169,7 @@ fn run() -> ExitCode {
                 None,
                 None,
                 meow_net::ReferrerPolicy::default(),
-                None,
+                "UTF-8",
                 "text/html".to_owned(),
             ),
             Some(target) => {
@@ -286,7 +286,7 @@ fn run() -> ExitCode {
         Some(early.clone()),
         policy.as_ref(),
         window_name.clone(),
-        charset.as_deref(),
+        charset,
         Some(&content_type),
     );
     early.bind(doc.id());
@@ -820,7 +820,7 @@ impl Shell {
             page.script_policy.as_ref(),
             page.referrer.as_deref(),
             window_name,
-            page.charset.as_deref(),
+            page.charset,
             Some(&page.content_type),
         );
         doc.set_navigation_provider(Arc::new(self.links.clone()));

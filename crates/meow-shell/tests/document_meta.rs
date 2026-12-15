@@ -39,7 +39,7 @@ fn meta(page: &meow_shell::nav::Page) -> String {
         page.script_policy.as_ref(),
         None,
         meow_shell::new_window_name(),
-        page.charset.as_deref(),
+        page.charset,
         Some(&page.content_type),
     );
     doc.find_title_node()
@@ -58,6 +58,52 @@ fn the_document_names_its_encoding_and_type() {
 
     let page = page_from("text/html", BODY);
     assert_eq!(meta(&page), "UTF-8|text/html", "no charset named");
+}
+
+/// `document.characterSet` names the encoding the bytes were decoded with, not the header's
+/// spelling: `latin1` is a label for windows-1252, and an unknown label leaves the body to the
+/// fallback that decoded it.
+#[test]
+fn the_document_names_the_encoding_it_was_decoded_with() {
+    let page = page_from("text/html; charset=latin1", BODY);
+    assert_eq!(
+        meta(&page),
+        "windows-1252|text/html",
+        "a latin1 label was reported raw instead of the encoding it names"
+    );
+
+    let page = page_from("text/html; charset=evil", BODY);
+    assert_eq!(
+        meta(&page),
+        "UTF-8|text/html",
+        "an unknown label was reported although the body was decoded as UTF-8"
+    );
+}
+
+/// A BOM and a served `<meta>` decide the encoding when the transport named none, and the document
+/// names what they decided rather than the header it never had.
+#[test]
+fn a_bom_and_a_meta_name_the_encoding_they_decoded_with() {
+    let page = page_from("text/html", &format!("\u{feff}{BODY}"));
+    assert_eq!(meta(&page), "UTF-8|text/html", "a BOM names UTF-8");
+
+    let dir = std::env::temp_dir().join(format!("meow-document-meta-bom-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let page_file = dir.join("latin2.html");
+    let mut bytes = b"<meta charset=\"iso-8859-2\">".to_vec();
+    bytes.extend_from_slice(BODY.as_bytes());
+    std::fs::write(&page_file, bytes).unwrap();
+
+    let mut nav = Navigator::new(".".into());
+    let page = nav.enter(&page_file.to_string_lossy());
+    assert!(!page.failed, "{}", page.html);
+    assert_eq!(
+        meta(&page),
+        "ISO-8859-2|text/html",
+        "a file's own <meta> named UTF-8 although the body was decoded as ISO-8859-2"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A file has no `Content-Type`: its name decides the type, as it decides the view, and it names no

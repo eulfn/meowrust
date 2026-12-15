@@ -41,7 +41,7 @@ fn named_page(html: &str, name: meow_shell::WindowName) -> (PageDoc, LinkNav) {
         None,
         None,
         name,
-        None,
+        "UTF-8",
         None,
     );
     let links = LinkNav::new(|| {});
@@ -1472,7 +1472,7 @@ fn document_referrer_names_the_page_a_link_came_from() {
         linked.script_policy.as_ref(),
         linked.referrer.as_deref(),
         meow_shell::new_window_name(),
-        linked.charset.as_deref(),
+        linked.charset,
         Some(&linked.content_type),
     );
     assert_eq!(text(&reached, "where"), format!("\"{prev}\""));
@@ -1509,7 +1509,7 @@ fn document_referrer_is_cut_like_the_referer_header() {
         linked.script_policy.as_ref(),
         linked.referrer.as_deref(),
         meow_shell::new_window_name(),
-        linked.charset.as_deref(),
+        linked.charset,
         Some(&linked.content_type),
     );
     assert_eq!(text(&reached, "where"), format!("\"{origin}\""));
