@@ -810,3 +810,39 @@ fn form_action_holds_a_submit_on_a_page_with_no_script() {
         );
     }
 }
+
+/// A submit button that sits inside a `<label>` is what Blitz submits, so it must be what the
+/// `form-action` check reads: resolving the label first found the label's first labelable descendant
+/// (the text field beside the button), walked up from there, found no submit control and queued the
+/// POST unchecked, on the script path and the scriptless one alike.
+#[test]
+fn form_action_holds_a_click_on_a_submit_inside_a_label() {
+    let page_body = |script: &str| {
+        format!(
+            "<!doctype html><title>f</title><body>\
+             <form action=\"/save\" method=post>\
+             <label>Name <input id=q name=q value=x> <input type=submit id=g value=Go></label>\
+             </form>{script}</body>"
+        )
+    };
+    let run = |headers: &str, body: &str| {
+        let (base, _log) = serve(headers, body.to_owned(), String::new());
+        let mut doc = page(&format!("{base}/page.html"));
+        let links = meow_shell::interact::LinkNav::new(|| {});
+        doc.set_navigation_provider(Arc::new(links.clone()));
+        doc.deliver_pending_navigation(&links);
+        click(&mut doc, "#g");
+        links.take_last_for(doc.id()).is_some()
+    };
+    for script in ["", "<script>void 0;</script>"] {
+        let html = page_body(script);
+        assert!(
+            !run("Content-Security-Policy: form-action 'none'\r\n", &html),
+            "a submit inside a label was queued under form-action 'none' ({script:?})"
+        );
+        assert!(
+            run("Content-Security-Policy: form-action 'self'\r\n", &html),
+            "form-action 'self' refused the document's own action ({script:?})"
+        );
+    }
+}

@@ -126,14 +126,19 @@ pub fn form_action_allowed(
     false
 }
 
-/// The submit control a click at `node` activates: the node itself, a label for one, or any ancestor
-/// that is a submit control — a click on `<button><span>Go</span></button>` submits the button, and a
-/// text field's own click submits nothing. `None` for every other click.
+/// The submit control a click at `node` activates: the clicked node or an ancestor first, the order
+/// Blitz's own submit walks — a click on `<button><span>Go</span></button>` submits the button, and a
+/// text field's own click submits nothing — then the control a `<label>` stands for, since a label's
+/// activation is its control's (R7). A submit control that itself sits inside a label is the clicked
+/// node, so the label's first labelable descendant (which may be a text field) never hides it.
+/// `None` for every other click.
 fn clicked_submit_control(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
-    let target = label_control(doc, node).unwrap_or(node);
-    std::iter::once(target)
-        .chain(AncestorTraverser::new(doc, target))
-        .find(|id| is_submit_control(doc, *id))
+    let up = |from: NodeId| {
+        std::iter::once(from)
+            .chain(AncestorTraverser::new(doc, from))
+            .find(|id| is_submit_control(doc, *id))
+    };
+    up(node).or_else(|| label_control(doc, node).and_then(up))
 }
 
 /// The action a click on `node` would submit to, resolved, when `node` is inside a submit control in a
