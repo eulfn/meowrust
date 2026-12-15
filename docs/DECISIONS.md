@@ -1107,7 +1107,9 @@ read.
 How: `Policy` keeps an `attr_sources` list (and `attr_has_hash`) beside `sources`, both built by one
 `script_list` helper that applies the same rules — an empty directive restricts everything, a list of only
 tokens this build cannot judge restricts nothing, and a hash-only list restricts to the inline script it
-names. The element list resolves `script-src-elem`, then `script-src`, then `default-src`; the attribute
+names. A `script-src-attr` list of only unjudgeable tokens falls back to the element list instead of
+restricting nothing, so it cannot reopen the handlers `script-src` closed. The element list resolves
+`script-src-elem`, then `script-src`, then `default-src`; the attribute
 list resolves `script-src-attr`, then `script-src`, then `default-src`. `allows_inline`,
 `allows_inline_script`, `allows_external` and `allows_added_external` keep reading the element list, and
 the new `allows_inline_handler` reads the attribute list; the engine's inline-handler gate now calls it, so
@@ -1126,7 +1128,9 @@ script_src_attr_holds_the_pages_handlers_and_elem_its_scripts` was RED for the s
 to end that a click runs no `onclick=` handler under `script-src-attr 'none'` and that the same handler runs
 under `script-src 'none'; script-src-attr 'unsafe-inline'`. `crates/meow-net/tests/csp_policy.rs::
 strict_dynamic_makes_unsafe_inline_inert_for_handlers` was RED first (all three strict-dynamic cases
-allowed the handler) and GREEN after. Date: 2026-12-15.
+allowed the handler) and GREEN after; `::an_unjudgeable_attr_list_falls_back_to_the_element_list` was RED
+first (`script-src 'none'; script-src-attr 'report-sample'` ran the handler) and holds that exception.
+Date: 2026-12-15.
 
 ## D289: `form-action` covers a click inside a control, Enter in a field and a scriptless page
 
@@ -1634,3 +1638,25 @@ does), a clicked `data:` link builds the same page, a second `data:` document re
 one's keys and no store file appears, a payload past the body cap is the named too-large page, and a
 `javascript:` link is still refused. `storage_disk.rs`'s two data: tests became one asserting no file
 and no shared keys. Date: 2026-12-16.
+
+## D310: a label-driven click keeps both the vendored walk and the shell's guard
+
+Why: the branch was cut before the vendored blitz-dom patch that bounds the label recursion (D305, D309),
+so its shell guard (`recursive_label`, `ClickGuard`, `submit_click_default`) and the vendored walk
+describe the same hostile shape from two sides. The rebase keeps both: the shell still holds back and
+performs the default action for the shapes it names, and every other click is bounded by the vendored
+walk, which crosses at most one label. Staging's label refactor removed the branch's `label_control`
+helper, so `submit_click_default` reads the label's bound control through `label_bound_input_element`,
+the same accessor the vendored walk and `submit_walk` use.
+
+How: the guard runs once per click, before Blitz's default action, on the shape `recursive_label` names
+(a label whose bound control is not disabled, a text field, a checkbox or a radio). When it fires, the
+scriptless path's `ClickGuard` and the scripted path's `JsHandler` prevent the default action and
+`submit_click_default` sends the control's form once; an image button is still left to `submit_image`.
+A click the guard does not name goes through Blitz unchanged. The submit search is the same bounded
+ancestor walk, so no loop a page can trigger is added, and no cap or budget changes.
+
+Verify: `crates/meow-shell/tests/form_controls.rs` is GREEN 42/42, carrying both the branch's
+wrapping-label tests and staging's one- and two-label tests, and `crates/meow-shell/tests/csp.rs`'s
+label tests stay green; `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints
+`PROVED`. Date: 2026-12-16.

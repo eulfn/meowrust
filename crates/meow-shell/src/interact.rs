@@ -730,6 +730,35 @@ pub fn submit_image(doc: &BaseDocument, node: NodeId) -> bool {
     true
 }
 
+/// The default action of a click on a submit control, done where Blitz's own walk would call itself
+/// from inside a `<label>`: submit the control's form once, as Blitz's submit arm would. An image
+/// button is left to [`submit_image`], which also carries the click's coordinates.
+pub(crate) fn submit_click_default(doc: &BaseDocument, node: NodeId) {
+    // The label's bound control, by the same accessor the vendored walk uses: a click on the label
+    // itself has to hop to that control before the submit search starts.
+    let target = if is_tag(doc, node, "label") {
+        doc.label_bound_input_element(node).map(|n| n.id)
+    } else {
+        AncestorTraverser::new(doc, node)
+            .find(|id| is_tag(doc, *id, "label"))
+            .and_then(|label| doc.label_bound_input_element(label))
+            .map(|n| n.id)
+    }
+    .unwrap_or(node);
+    let Some(control) = std::iter::once(target)
+        .chain(AncestorTraverser::new(doc, target))
+        .find(|id| is_submit_control(doc, *id))
+    else {
+        return;
+    };
+    if is_image_button(doc, control) {
+        return;
+    }
+    if let Some(form) = form_owner(doc, control) {
+        doc.submit_form(form, control);
+    }
+}
+
 /// Blitz calls `navigate_to` from inside event dispatch, so a navigation only queues the request
 /// and wakes the event loop; the load happens there. Fragment-only links never get here (Blitz
 /// scrolls).

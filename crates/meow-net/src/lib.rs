@@ -559,6 +559,10 @@ struct Route<'a> {
     /// cookies "can be set along with any top-level navigation, cross-site or otherwise"); a
     /// sub-resource's or a `fetch()`'s third-party response still sets nothing this browser will send.
     navigation: bool,
+    /// The page's `img-src`, when the request is an image: every hop is judged by it before its
+    /// request goes out, as mixed content is, so a redirect cannot carry the image to a URL the page
+    /// could not have named.
+    image_policy: Option<(&'a ScriptPolicy, &'a str)>,
 }
 
 impl<'a> Route<'a> {
@@ -585,6 +589,7 @@ impl<'a> Route<'a> {
             referrer: initiator,
             referrer_policy,
             navigation: false,
+            image_policy: None,
         }
     }
 
@@ -597,6 +602,16 @@ impl<'a> Route<'a> {
             referrer: Some(doc),
             referrer_policy: ReferrerPolicy::default(),
             navigation: false,
+            image_policy: None,
+        }
+    }
+
+    /// [`for_document`](Self::for_document) for an image: every hop is judged by the page's `img-src`
+    /// before its request goes out.
+    fn for_image(doc: &'a str, policy: &'a ScriptPolicy) -> Route<'a> {
+        Route {
+            image_policy: Some((policy, doc)),
+            ..Route::for_document(doc)
         }
     }
 
@@ -610,6 +625,7 @@ impl<'a> Route<'a> {
             referrer: Some(doc),
             referrer_policy,
             navigation: true,
+            image_policy: None,
         }
     }
 
@@ -622,6 +638,7 @@ impl<'a> Route<'a> {
             referrer: Some(doc),
             referrer_policy: ReferrerPolicy::default(),
             navigation: false,
+            image_policy: None,
         }
     }
 
@@ -634,6 +651,7 @@ impl<'a> Route<'a> {
             referrer: None,
             referrer_policy: ReferrerPolicy::default(),
             navigation: false,
+            image_policy: None,
         }
     }
 }
@@ -1727,7 +1745,9 @@ fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<Raw, NetE
 /// subdomain wildcard) and `*`. A directive whose sources are all forms this build cannot judge — a
 /// relative path, a hash — is read as no restriction at all, so a page that pins its scripts in a
 /// way nobody here can check keeps the behaviour it had before policies existed instead of losing
-/// every script to a list that cannot match anything. The path prefix of a host source
+/// every script to a list that cannot match anything. The exception is `script-src-attr`: an
+/// attribute list this build cannot judge falls back to the element list rather than reopening the
+/// handlers that list closed. The path prefix of a host source
 /// (`https://cdn.example.com/js/`) is not compared either, which can only allow more.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScriptPolicy {
@@ -1988,7 +2008,8 @@ impl Policy {
         // inline `on…=` handlers. Each names its own directive, falling back to `script-src` and then
         // `default-src`; neither falls back to the other.
         let elem_raw = elem.or(list.clone()).or(fallback.clone());
-        let attr_raw = attr.or(list).or(fallback.clone());
+        let script_raw = list.or(fallback.clone());
+        let attr_raw = attr.clone().or(script_raw.clone());
         let style_raw = style.or(fallback.clone());
         let image_raw = images.or(fallback);
         if elem_raw.is_none()
@@ -2009,7 +2030,15 @@ impl Policy {
             };
         }
         let (sources, hashes, has_hash) = script_list(elem_raw.as_deref());
-        let (attr_sources, _, attr_has_hash) = script_list(attr_raw.as_deref());
+        let (mut attr_sources, _, mut attr_has_hash) = script_list(attr_raw.as_deref());
+        // A `script-src-attr` whose tokens this build cannot judge (`'report-sample'`) does not reopen
+        // the handlers a judgeable `script-src` closed: it falls back to that list, as if it were
+        // absent. With no element list to fall back to, the policy still restricts nothing, as before.
+        if attr_sources.is_none() && attr.is_some() {
+            let (fallback_sources, _, fallback_hash) = script_list(script_raw.as_deref());
+            attr_sources = fallback_sources;
+            attr_has_hash = fallback_hash;
+        }
         Self {
             sources,
             attr_sources,
@@ -3333,6 +3362,13 @@ fn send_start(
     // the rest of its chain (RFC 6265bis 5.2 judges it as a whole).
     let mut cross_site_chain = false;
     let resp = loop {
+        // `img-src`: an image that was allowed at the URL the page named is judged again on every
+        // hop, so a redirect cannot carry it to a URL the policy refuses.
+        if let Some((policy, doc)) = route.image_policy
+            && !policy.allows_image(doc, &current)
+        {
+            return Err(refused(&current, "refused by the page's img-src".into()));
+        }
         // The agent for this hop — a top-level request keeps the one it was given (the shared jar), a
         // document-scoped one re-picks against that document for the hop's own site, and an isolated one
         // is a fresh, cookie-less agent every time (D73) — and, with it, the acceptance order that jar
