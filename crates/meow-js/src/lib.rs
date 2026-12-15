@@ -1479,9 +1479,12 @@ impl Js {
         let now = Instant::now();
         self.refill(now);
         let budget = PAGE_BUDGET_OVERRIDE.with(Cell::get).unwrap_or(PAGE_BUDGET);
+        let script = SCRIPT_BUDGET_OVERRIDE
+            .with(Cell::get)
+            .unwrap_or(SCRIPT_BUDGET);
         let left = budget.saturating_sub(self.spent.get());
         self.page_deadline.set(now + left);
-        self.deadline.set((now + SCRIPT_BUDGET).min(now + left));
+        self.deadline.set((now + script).min(now + left));
         now
     }
 
@@ -2481,6 +2484,8 @@ pub fn with_measured_depth_limit<T>(limit: usize, f: impl FnOnce() -> T) -> T {
 thread_local! {
     /// The page budget a call is clamped to: [`PAGE_BUDGET`], or the value [`with_page_budget`] set.
     static PAGE_BUDGET_OVERRIDE: Cell<Option<Duration>> = const { Cell::new(None) };
+    /// The one-script budget: [`SCRIPT_BUDGET`], or the value [`with_script_budget`] set.
+    static SCRIPT_BUDGET_OVERRIDE: Cell<Option<Duration>> = const { Cell::new(None) };
 }
 
 /// Run `f` with the page budget set to `budget` instead of [`PAGE_BUDGET`]. The page budget charges the
@@ -2498,6 +2503,25 @@ pub fn with_page_budget<T>(budget: Duration, f: impl FnOnce() -> T) -> T {
         }
     }
     let previous = PAGE_BUDGET_OVERRIDE.with(|cell| cell.replace(Some(budget)));
+    let _restore = Restore(previous);
+    f()
+}
+
+/// Run `f` with one script's budget set to `budget` instead of [`SCRIPT_BUDGET`]. The script budget
+/// charges the wall time a single call into JS takes, and a hostile-page test whose page builds
+/// thousands of elements in a loop spends it on a loaded laptop: the interrupt then cuts the script
+/// before it can assert anything. This is a test seam, not a setting; every other caller keeps
+/// [`SCRIPT_BUDGET`].
+#[doc(hidden)]
+pub fn with_script_budget<T>(budget: Duration, f: impl FnOnce() -> T) -> T {
+    /// Puts the previous ceiling back even when `f` panics.
+    struct Restore(Option<Duration>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SCRIPT_BUDGET_OVERRIDE.with(|cell| cell.set(self.0));
+        }
+    }
+    let previous = SCRIPT_BUDGET_OVERRIDE.with(|cell| cell.replace(Some(budget)));
     let _restore = Restore(previous);
     f()
 }

@@ -1,7 +1,15 @@
 //! D101: the ParentNode/ChildNode members and `matches`/`closest` that pages call (F013's "not a function").
 
+use std::time::Duration;
+
 use blitz_dom::{BaseDocument, DocumentConfig};
 use blitz_html::HtmlDocument;
+
+/// What a hostile page costs in wall time is a machine-speed bet against the shipped 2 s script and
+/// 5 s page budgets, and on a loaded laptop it loses: the interrupt cuts the page before it can
+/// assert. The budgets themselves are proven where they live (`budgets.rs`); the tests below prove
+/// the tree cannot grow, so the heavy page runs under both test seams.
+const PROBE_BUDGET: Duration = Duration::from_secs(60);
 
 fn run(html: &str) -> (BaseDocument, Vec<String>) {
     let config = DocumentConfig {
@@ -329,7 +337,9 @@ fn has_attributes_answers_whether_any_attribute_is_set() {
 /// back exactly what the page built, in order, and repeated reads leave the document the same size.
 #[test]
 fn a_page_cannot_make_a_collection_build_nodes() {
-    let (doc, errs) = run(r#"<!doctype html><title>many</title><body>
+    let (doc, errs) = meow_js::with_page_budget(PROBE_BUDGET, || {
+        meow_js::with_script_budget(PROBE_BUDGET, || {
+            run(r#"<!doctype html><title>many</title><body>
         <div id=c></div><p id=out></p>
         <script>
           var c = document.getElementById('c');
@@ -346,7 +356,9 @@ fn a_page_cannot_make_a_collection_build_nodes() {
             seen / 100,
             all === document.getElementsByTagName('*').length,
           ].join(',');
-        </script>"#);
+        </script>"#)
+        })
+    });
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(text(&doc, "out"), "5000,5000,true");
 }
