@@ -19,13 +19,20 @@
 //! `phase-times` is `blitz-dom/log-phase-times` (crates/meow-shell/Cargo.toml). Without it the
 //! `Resolve(...)` line is absent and only the totals print.
 //!
-//! Usage: `phase_times <page> [WxH] [--stage parse|style|text|layout]` — the viewport, default
-//! 1200x800. `--stage` runs only up to that stage, so `scripts/bench.sh` can give each R31 stage its
-//! own child (its own peak RSS): `parse` stops after `from_html`; `style`, `text` and `layout` all
-//! stop after the first resolve, because blitz-dom computes those three inside one
+//! Usage: `phase_times <page> [WxH] [--stage parse|style|text|layout] [--split]` — the viewport,
+//! default 1200x800. `--stage` runs only up to that stage, so `scripts/bench.sh` can give each R31
+//! stage its own child (its own peak RSS): `parse` stops after `from_html`; `style`, `text` and
+//! `layout` all stop after the first resolve, because blitz-dom computes those three inside one
 //! `resolve_at_time_origin` call and cannot be stopped between them — their peak RSS is the same
 //! first-resolve number, and only the wall time (from the phase line above) tells them apart. With
 //! no `--stage` the whole probe runs. Exit codes as `meow`: 0 ok, 1 the target is unreadable, 2 usage.
+//!
+//! `--split` measures the fixed cost of `from_html` instead of one page's phases: an empty document,
+//! the page itself first and again in the same process, the shell's own `build_page`, and the page
+//! with one `FontContext` reused. Inside `from_html` the style engine, the UA stylesheet parse,
+//! html5ever and `BaseDocument::new`'s font collection are one call with no public split, so the
+//! example prices them by input (empty vs page) and by font context, and times
+//! `FontContext::default` alone for the system-font scan.
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -33,7 +40,7 @@ use std::time::{Duration, Instant};
 use blitz_dom::DocumentConfig;
 use blitz_html::HtmlDocument;
 
-const USAGE: &str = "usage: phase_times <page> [WxH] [--stage parse|style|text|layout]";
+const USAGE: &str = "usage: phase_times <page> [WxH] [--stage parse|style|text|layout] [--split]";
 const DEFAULT_VIEWPORT: (u32, u32) = (1200, 800);
 
 /// How far one run of the probe goes: one R31 stage, or the whole probe.
@@ -60,7 +67,9 @@ impl Stage {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let split = args.iter().any(|arg| arg == "--split");
+    args.retain(|arg| arg != "--split");
     let Some((target, viewport, stage)) = parse_args(&args) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
@@ -85,6 +94,10 @@ fn main() -> ExitCode {
 
     println!("page: {target}");
     println!("bytes: {}", loaded.bytes.len());
+    if split {
+        print_split(&text);
+        return ExitCode::SUCCESS;
+    }
     println!("viewport: {}x{}", viewport.0, viewport.1);
     println!("parse_ms: {}", ms(parse));
 
@@ -155,6 +168,55 @@ fn set_viewport(doc: &mut HtmlDocument, (width, height): (u32, u32)) {
     let mut viewport = doc.viewport().clone();
     viewport.window_size = (width, height);
     doc.set_viewport(viewport);
+}
+
+/// `--split`: the fixed cost of building a document, by what varies between builds. Every `*_ms`
+/// row is one process; the rows without `first` are the fastest of five builds, so a row that stays
+/// high is a per-document cost, not a one-off.
+fn print_split(html: &str) {
+    let default_config = || DocumentConfig::default();
+    let (_, empty_first) = timed(|| HtmlDocument::from_html("", default_config()));
+    let (_, empty_fast) = fastest(5, || HtmlDocument::from_html("", default_config()));
+    let (_, page_first) = timed(|| HtmlDocument::from_html(html, default_config()));
+    let (_, page_fast) = fastest(5, || HtmlDocument::from_html(html, default_config()));
+    // `build_page` is the shell's own path: `page_config` is private, so this public call is the
+    // reachable way to build with it. It also scans the page for the node budget and starts the
+    // page's script engine, so it is an upper bound on the config alone.
+    let build_shell = || meow_shell::build_page(html, "http://example.test/page.html", None);
+    let (_, shell_first) = timed(build_shell);
+    let (_, shell_fast) = fastest(5, build_shell);
+    // One font context, reused: `BaseDocument::new` builds a font collection per document (and
+    // fontconfig scans every installed font) unless the config is handed one. This prices that scan.
+    let (font_ctx, font_ctx_ms) = fastest(5, blitz_dom::FontContext::default);
+    let shared_font = || DocumentConfig {
+        font_ctx: Some(font_ctx.clone()),
+        ..DocumentConfig::default()
+    };
+    let (_, shared_first) = timed(|| HtmlDocument::from_html(html, shared_font()));
+    let (_, shared_fast) = fastest(5, || HtmlDocument::from_html(html, shared_font()));
+
+    println!("# split: fastest of 5 builds each, one process");
+    println!("empty_first_ms: {}", ms(empty_first));
+    println!("empty_ms: {}", ms(empty_fast));
+    println!("page_first_ms: {}", ms(page_first));
+    println!("page_again_ms: {}", ms(page_fast));
+    println!("shell_first_ms: {}", ms(shell_first));
+    println!("shell_again_ms: {}", ms(shell_fast));
+    println!("font_ctx_ms: {}", ms(font_ctx_ms));
+    println!("page_shared_font_first_ms: {}", ms(shared_first));
+    println!("page_shared_font_ms: {}", ms(shared_fast));
+}
+
+/// The fastest of `runs` builds, and the last value built.
+fn fastest<T>(runs: usize, mut build: impl FnMut() -> T) -> (T, Duration) {
+    let mut best = Duration::MAX;
+    let mut last = None;
+    for _ in 0..runs {
+        let start = Instant::now();
+        last = Some(build());
+        best = best.min(start.elapsed());
+    }
+    (last.expect("at least one run"), best)
 }
 
 fn timed<T>(run: impl FnOnce() -> T) -> (T, Duration) {
