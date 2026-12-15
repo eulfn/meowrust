@@ -148,3 +148,28 @@ fn a_beacon_over_the_cap_or_off_origin_sends_nothing() {
         Ok(request) => panic!("a refused beacon reached the server: {request}"),
     }
 }
+
+/// A relative beacon resolves against the pushed `location`, as a relative `fetch` does: an unload hook
+/// on a pushed route posts to that route, not to the loaded address.
+#[test]
+fn a_relative_beacon_resolves_against_the_pushed_location() {
+    let (base, seen) = serve(|_| ok_json());
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          history.pushState(null, '', '/sub/');
+          document.getElementById("o").textContent = String(navigator.sendBeacon("b", "x=1"));
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+
+    assert_eq!(text(&doc, "o"), "true", "sendBeacon returned false");
+    settle(&mut doc, &js);
+
+    let request = seen
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the POST");
+    assert!(
+        request.starts_with("POST /sub/b "),
+        "a relative beacon after pushState did not use the pushed route: {request}"
+    );
+}
