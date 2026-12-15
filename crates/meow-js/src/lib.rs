@@ -2816,7 +2816,14 @@ fn install<'js>(
         b.capped_text(&c, v.len())?;
         b.text(&c, prop.len())?;
         let id = element(&c, d, id)?;
-        d.mutate().set_style_property(id, &prop, &v);
+        // An empty value is a removal: `parse_into` rejects "" so `set_style_property` would leave the
+        // old declaration in the block, and a `cssText = ''` or `removeProperty` clear would never
+        // show the element again.
+        if v.trim().is_empty() {
+            d.mutate().remove_style_property(id, &prop);
+        } else {
+            d.mutate().set_style_property(id, &prop, &v);
+        }
         Ok(())
     });
     let appended = added.clone();
