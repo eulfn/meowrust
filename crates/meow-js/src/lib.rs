@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use blitz_dom::{BaseDocument, DocumentConfig, LocalName, NodeId, QualName, ns};
+use blitz_dom::{BaseDocument, DocumentConfig, LocalName, NodeData, NodeId, QualName, ns};
 use blitz_traits::navigation::NavigationOptions;
 use rquickjs::{CatchResultExt, Coerced, Context, Ctx, Error, Function, Object, Runtime};
 
@@ -2326,12 +2326,18 @@ fn element(ctx: &Ctx<'_>, d: &BaseDocument, id: f64) -> rquickjs::Result<NodeId>
     }
 }
 
-/// Any live node (element or text), or a JS exception.
+/// Any live node (element, text or comment), or a JS exception.
 fn node(ctx: &Ctx<'_>, d: &BaseDocument, id: f64) -> rquickjs::Result<NodeId> {
     match d.get_node(unfid(id)) {
-        Some(n) if n.is_element() || n.is_text_node() => Ok(n.id),
+        Some(n) if n.is_element() || n.is_text_node() || is_comment(n) => Ok(n.id),
         _ => throw(ctx, "stale or invalid node handle"),
     }
+}
+
+/// Whether this node is a comment: blitz has no `is_comment` predicate, and its data is the only place
+/// the kind says so.
+fn is_comment(n: &blitz_dom::Node) -> bool {
+    matches!(n.data, NodeData::Comment { .. })
 }
 
 /// The deepest a script may make the tree: meow-shell's `depth::MAX_DEPTH + depth::IMPLIED`, which a test in
@@ -2698,11 +2704,22 @@ fn install<'js>(
     });
     native!("getText", |c, d, id: f64| {
         let id = node(&c, d, id)?;
-        Ok(d.get_node(id).map(|n| n.text_content()).unwrap_or_default())
+        Ok(d.get_node(id)
+            .map(|n| match &n.data {
+                // A comment's text is its data: `text_content` walks children, and a comment has none.
+                NodeData::Comment { contents } => contents.clone(),
+                _ => n.text_content(),
+            })
+            .unwrap_or_default())
     });
     native_write!("setText", |c, d, b, id: f64, s: String| {
         b.capped_text(&c, s.len())?;
         let id = node(&c, d, id)?;
+        // A comment's text is its data too: it takes the write in place, with no child to make.
+        if let Some(NodeData::Comment { contents }) = d.get_node_mut(id).map(|n| &mut n.data) {
+            *contents = s;
+            return Ok(());
+        }
         if d.get_node(id).is_some_and(|n| n.is_text_node()) {
             d.mutate().set_node_text(id, &s);
             return Ok(());
@@ -2966,6 +2983,7 @@ fn install<'js>(
         match d.get_node(unfid(id)) {
             Some(n) if n.is_element() => 1,
             Some(n) if n.is_text_node() => 3,
+            Some(n) if is_comment(n) => 8,
             _ => 0,
         }
     ));
@@ -2984,7 +3002,7 @@ fn install<'js>(
                 n.children
                     .iter()
                     .filter_map(|&k| d.get_node(k))
-                    .filter(|k| k.is_element() || k.is_text_node())
+                    .filter(|k| k.is_element() || k.is_text_node() || is_comment(k))
                     .map(|k| fid(k.id))
                     .collect::<Vec<_>>()
             })
@@ -2994,6 +3012,13 @@ fn install<'js>(
         b.text(&c, s.len())?;
         b.nodes(&c, 1)?;
         Ok(fid(d.mutate().create_text_node(&s)))
+    });
+    // `document.createComment`: the same charged creation as `createTextNode`, so the node budget counts
+    // it, and a comment the page makes walks the tree exactly like one the parser built.
+    native_write!("createComment", |c, d, b, s: String| {
+        b.text(&c, s.len())?;
+        b.nodes(&c, 1)?;
+        Ok(fid(d.mutate().create_comment_node(&s)))
     });
     native!("queryIn", |c, d, id: f64, s: String| {
         let id = element(&c, d, id)?;
@@ -3016,7 +3041,11 @@ fn install<'js>(
                 n.children
                     .iter()
                     .filter_map(|&k| d.get_node(k))
-                    .map(|k| k.outer_html())
+                    .map(|k| match &k.data {
+                        // blitz serializes a comment as nothing; a browser writes `<!--data-->`.
+                        NodeData::Comment { contents } => format!("<!--{contents}-->"),
+                        _ => k.outer_html(),
+                    })
                     .collect::<String>()
             })
             .unwrap_or_default())

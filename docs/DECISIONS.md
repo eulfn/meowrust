@@ -3771,3 +3771,22 @@ Verify: `crates/meow-shell/tests/js_events.rs::scroll_y_and_page_y_offset_read_t
 RED first (`undefined,undefined`) and GREEN after: a fresh page reads `0,0`, a timer after
 `scrollTo(0, 500)` reads `500,500`, the listener woken by that move reads 500, `scrollY = 7` changes
 nothing, and a scroll to the bottom reads the clamped end. Date: 2026-12-15.
+## D282: a comment is a `Comment` node, and `document.createComment` makes one
+
+Why: `<!--x-->` in markup was wrapped as an `HTMLElement` whose tag is null — `nodeType` 1, `nodeName`
+null, `tagName` null, no `data` — so a page walking `childNodes` or cloning a node saw a broken element,
+and `document.createComment` did not exist at all.
+
+How: the `kind` native answers 8 for a comment (blitz has no `is_comment` predicate, so the node's data
+is the only place the kind says so), `wrap` builds a `Comment` for it, and the element, text and comment
+helpers now accept a comment id where they accept any node: `parent`, `nextSibling`, `childNodes`,
+`data`/`nodeValue`/`textContent` (read and write in place, blitz's `text_content` walks children and a
+comment has none) and `innerHTML`, which writes `<!--data-->` because blitz's serializer drops a comment.
+`createComment` charges text and a node through the same write budget `createTextNode` uses, so the page's
+node budget counts it. A comment keeps no children and contributes nothing to its parent's `textContent`.
+
+Verify: `crates/meow-js/tests/comments.rs` was RED first (`document.createComment` was not a function)
+and GREEN after: a parsed comment is nodeType 8, `#comment`, `data` `x`, no `childNodes` and no
+`children`, its parent reads `""` for `textContent`, `createComment('y')` appends and `innerHTML` holds
+`<!--y-->`, and a write to `data` re-serializes as `<!--z-->`. The `dom`, `dom_members` and
+`dom_mutators` suites stay green. Date: 2026-12-15.
