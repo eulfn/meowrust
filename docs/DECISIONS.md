@@ -1240,3 +1240,31 @@ Verify: `scripts/tests/workflow_selftest.sh` was RED first for the new cases (`n
 text/large wall_ms`, 100 -> 180 exits 0. `scripts/bench.sh --save` then `scripts/gate.sh --perf` prints
 `GATE ok ... perf=ok` with the four wall keys judged, and `scripts/headless_window.sh` prints `PROVED`.
 Date: 2026-12-15.
+
+## D296: `text/plain` forms are encoded as the HTML standard says
+
+Why: `encode_form` knew two encodings — `multipart/form-data` and "everything else is urlencoded" —
+and the form's `enctype` was carried through unchanged as the request's `Content-Type`. A form with
+`enctype="text/plain"` therefore sent `a=1&b=2` under a `text/plain` header, so a plain-text endpoint
+(a bot form, a debug endpoint) read one urlencoded line where the spec promises one `name=value`
+line per control, and `&`, `=` and spaces arrived percent-encoded instead of as the page wrote them.
+
+How: the three enctypes the HTML standard names are now the three the encoder knows. `text/plain`
+gets one line per successful control — the name, `=`, the value, then CRLF — written literally, in
+the same entry order the other encodings use, with the entry newlines normalised to CRLF as they are
+for the others; the returned `Content-Type` is the constant `text/plain`, never the page's attribute
+text, so a page still cannot choose the header. `multipart/form-data` and the urlencoded default are
+unchanged, and a submit control's own `formenctype` still wins over the form's because the enctype is
+resolved before the encoder is called. Entry iteration and the body's size are what they were: the
+encoding is linear in the same bounded entry list, and it writes fewer bytes than the urlencoded form
+of the same text.
+
+Verify: `crates/meow-shell/tests/post_forms.rs::encode_form_makes_a_text_plain_body` was RED first
+(the encoder answered `application/x-www-form-urlencoded`) and is GREEN (two controls give
+`a=1\r\nb=2\r\n`, and a value holding `&`, `=` and a space arrives as written);
+`::a_text_plain_form_posts_one_line_per_control` was RED for the same reason and proves the server
+sees the `text/plain` header with that body; `::a_buttons_formenctype_overrides_the_forms` was RED
+(a button's `formenctype="text/plain"` under a urlencoded form queued the form's type) and is GREEN.
+`::a_pages_enctype_never_becomes_the_content_type` pins the constant answer against a page-chosen
+enctype, `::encode_form_makes_urlencoded_and_multipart_bodies` stays green with a genuinely unknown
+enctype as its urlencoded-default example, and the cross-site POST test is untouched. Date: 2026-12-15.
