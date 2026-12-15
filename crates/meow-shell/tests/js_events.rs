@@ -140,6 +140,98 @@ fn space_on_a_focused_checkbox_fires_input_then_change() {
     );
 }
 
+/// A page whose controls each append their id to `#seen` on `change`: a missing event, a second
+/// one, or one on the wrong control of the group all read back in that text. The label carries a box
+/// of its own, so a synthetic click can land on it (layout gives an inline label none here).
+fn change_page() -> (PageDoc, LinkNav) {
+    page(
+        "<!doctype html><title>Change</title><body>\
+         <input id=cb type=checkbox>\
+         <label id=lab for=cb style=\"display:inline-block;width:80px;height:20px\">checkbox</label>\
+         <input id=one type=radio name=group>\
+         <input id=two type=radio name=group>\
+         <input id=off type=checkbox disabled>\
+         <input id=offr type=radio name=group disabled>\
+         <p id=seen></p><script>\
+         ['cb', 'one', 'two', 'off', 'offr'].forEach(function (id) {\
+           document.getElementById(id).addEventListener('change', function () {\
+             document.getElementById('seen').textContent += id + ';';\
+           });\
+         });\
+         </script></body>",
+    )
+}
+
+/// A pointer click on a checkbox toggles it and fires `change` once for it (KNOWN_ISSUES listed
+/// `change` as text fields only, so a checkbox's listener never ran on a click).
+#[test]
+fn a_checkbox_click_fires_change_once_for_the_clicked_control() {
+    let (mut doc, _) = change_page();
+    click(&mut doc, "#cb");
+    assert_eq!(text(&doc, "seen"), "cb;");
+    // A checkbox toggles on every activation, so the second click is a second real change.
+    click(&mut doc, "#cb");
+    assert_eq!(text(&doc, "seen"), "cb;cb;");
+}
+
+/// A click on a `<label>` stands for its control: the toggle and its `change` fire on the checkbox.
+#[test]
+fn a_label_click_fires_change_for_the_control_it_stands_for() {
+    let (mut doc, _) = change_page();
+    click(&mut doc, "#lab");
+    assert_eq!(text(&doc, "seen"), "cb;");
+    let cb = doc.query_selector("#cb").unwrap().unwrap();
+    assert_eq!(
+        doc.get_node(cb)
+            .unwrap()
+            .element_data()
+            .unwrap()
+            .checkbox_input_checked(),
+        Some(true)
+    );
+}
+
+/// Clicking a radio fires `change` for that radio only: the sibling the group unchecks changes
+/// state too, but it was not activated, so its listener must not run.
+#[test]
+fn a_radio_click_fires_change_for_the_clicked_radio_not_its_group() {
+    let (mut doc, _) = change_page();
+    click(&mut doc, "#one");
+    click(&mut doc, "#two");
+    assert_eq!(text(&doc, "seen"), "one;two;");
+}
+
+/// Blitz queues an `input` for a radio click even when the radio was already checked; the state
+/// did not move, so no `change` may fire.
+#[test]
+fn a_second_click_on_the_checked_radio_fires_no_change() {
+    let (mut doc, _) = change_page();
+    click(&mut doc, "#one");
+    click(&mut doc, "#one");
+    assert_eq!(text(&doc, "seen"), "one;");
+}
+
+/// A click on a `disabled` control fires no `change` and leaves it unchecked.
+#[test]
+fn a_click_on_a_disabled_control_fires_no_change() {
+    let (mut doc, _) = change_page();
+    click(&mut doc, "#off");
+    click(&mut doc, "#offr");
+    assert_eq!(text(&doc, "seen"), "");
+    for id in ["#off", "#offr"] {
+        let n = doc.query_selector(id).unwrap().unwrap();
+        assert_eq!(
+            doc.get_node(n)
+                .unwrap()
+                .element_data()
+                .unwrap()
+                .checkbox_input_checked(),
+            Some(false),
+            "{id} stays unchecked"
+        );
+    }
+}
+
 /// M5: on a scripted page the click still submits the image button, with where it was clicked, after
 /// the page's own listeners have run.
 #[test]

@@ -7,7 +7,10 @@ use std::cell::Cell;
 use std::ops::{Deref, DerefMut};
 use std::time::{Duration, Instant};
 
-use blitz_dom::{DocGuard, DocGuardMut, Document, DocumentConfig, EventDriver, EventHandler};
+use blitz_dom::{
+    BaseDocument, DocGuard, DocGuardMut, Document, DocumentConfig, EventDriver, EventHandler,
+    LocalName, node::SpecialElementData, traversal::AncestorTraverser,
+};
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{
     BlitzPointerEvent, DomEvent, DomEventData, EventState, MouseEventButton, UiEvent, UiEventData,
@@ -36,10 +39,11 @@ const FETCH_POLL: Duration = Duration::from_millis(5);
 const MAX_SCRIPT_CLICKS_PER_SECOND: usize = 64;
 
 thread_local! {
-    /// Set while `PageDoc::activate` sends the click that flips a focused checkbox or radio: the
-    /// `input` Blitz queues for the toggle is then followed by the `change` a browser fires for an
-    /// activation. A pointer click leaves it unset and keeps the events it has today.
-    static ACTIVATION: Cell<bool> = const { Cell::new(false) };
+    /// The checked state of the control the click being handled is about to toggle, read after the
+    /// page's click listeners ran and before Blitz's default action flips it. The `input` Blitz
+    /// queues for that flip then fires `change` only when the state read back moved, so a radio
+    /// click on the radio already checked (or the group's other radios) stays silent.
+    static BEFORE_TOGGLE: Cell<Option<(NodeId, bool)>> = const { Cell::new(None) };
 }
 
 pub struct PageDoc {
@@ -317,7 +321,7 @@ impl PageDoc {
     /// a mouse click, so the page's listeners run first and may `preventDefault`, the form is read after
     /// they have, and a link's navigation arrives through the `LinkNav` queue as a mouse click's does —
     /// script or no script, so the load never runs on the window thread. A toggle the activation flips
-    /// also fires `change`, as a browser's activation does; a pointer click keeps its own events.
+    /// fires `change` as a browser's activation does, through the same record a pointer click leaves.
     pub fn activate(&mut self, space: bool) -> Activation {
         let (event, toggle, blank) = match plan_activation(&self.inner(), space) {
             // Alpha item 3: a `target=_blank` link is the page's click first. Blitz queues the
@@ -331,7 +335,6 @@ impl PageDoc {
             }
             Planned::Nothing => return Activation::None,
         };
-        ACTIVATION.with(|on| on.set(toggle));
         let click = || {
             self.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
             self.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
@@ -342,11 +345,10 @@ impl PageDoc {
             click();
         }
         if toggle {
-            // Blitz queues `input` for the toggle but has no change event: deliver one still queued
-            // and let the handler's activation flag add `change` after it.
+            // The handler turns the toggle's `input` into `change` as it is delivered; whatever
+            // the activation left queued is delivered here.
             self.poll(None);
         }
-        ACTIVATION.with(|on| on.set(false));
         Activation::Clicked
     }
 
@@ -602,6 +604,40 @@ fn describe(data: &DomEventData) -> Option<(&'static str, Init)> {
     })
 }
 
+/// The checked state of a checkbox or radio; `None` for any other node.
+fn checked(doc: &BaseDocument, id: NodeId) -> Option<bool> {
+    doc.get_node(id)?.element_data()?.checkbox_input_checked()
+}
+
+/// The checkbox or radio a click at `node` will toggle, mirroring Blitz's default-action walk: the
+/// click target, an `<input type=checkbox|radio>`, or the `<label>` an ancestor stands for. `None`
+/// when the walk meets a text control or a `disabled` element first, where Blitz stops without a
+/// toggle.
+fn toggle_target(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
+    for id in std::iter::once(node).chain(AncestorTraverser::new(doc, node)) {
+        let Some(el) = doc.get_node(id).and_then(|n| n.element_data()) else {
+            continue;
+        };
+        if el.has_attr(LocalName::from("disabled")) {
+            return None;
+        }
+        if let SpecialElementData::TextInput(_) = el.special_data {
+            return None;
+        }
+        match &*el.name.local {
+            "input" => return toggles(doc, id, true).then_some(id),
+            "label" => {
+                return doc
+                    .label_bound_input_element(id)
+                    .map(|input| input.id)
+                    .filter(|&input| toggles(doc, input, true));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 impl JsHandler<'_> {
     /// The `submit` a click on a submit button, or Enter in a text field, is about to cause: fired on the
     /// form; true when a listener prevented it. shortcut: the form is the nearest `<form>` ancestor (the
@@ -650,10 +686,20 @@ impl EventHandler for JsHandler<'_> {
         let Some((ty, init)) = describe(&event.data) else {
             return;
         };
+        if ty == "click" {
+            // No record survives a click whose default action never runs.
+            BEFORE_TOGGLE.with(|slot| slot.set(None));
+        }
+        // Read the toggle's result before the page's `input` listeners can move the state again:
+        // `change` reports the flip Blitz applied, not what a listener made of it.
+        let toggled = ty == "input"
+            && BEFORE_TOGGLE.with(Cell::take).is_some_and(|(id, before)| {
+                chain[0] == id && checked(&doc.inner(), id).is_some_and(|after| after != before)
+            });
         let out = self.js.dispatch(ty, event.bubbles, chain, &init);
-        if ty == "input" && ACTIVATION.with(Cell::get) && toggles(&doc.inner(), chain[0], true) {
-            // The activation flipped this control, and a browser fires `change` after the `input`
-            // Blitz queued for it; a pointer click leaves ACTIVATION unset and keeps its events.
+        if toggled {
+            // Blitz has no `change`: the control it just toggled gets one after the `input` it
+            // queued for it, as a browser fires for an activation that moved the state.
             self.js.dispatch("change", true, chain, &[]);
         }
         if out.stopped {
@@ -694,6 +740,15 @@ impl EventHandler for JsHandler<'_> {
         }
         if prevented {
             state.prevent_default();
+        }
+        if ty == "click" && !prevented {
+            let inner = doc.inner();
+            BEFORE_TOGGLE.with(|slot| {
+                slot.set(
+                    toggle_target(&inner, chain[0])
+                        .and_then(|id| checked(&inner, id).map(|before| (id, before))),
+                )
+            });
         }
     }
 }

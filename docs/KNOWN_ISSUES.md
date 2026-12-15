@@ -139,7 +139,7 @@
   `beforeunload`, `unload`, `message`; `CustomEvent` carries `detail`, and `window.postMessage(data, targetOrigin)` delivers a `MessageEvent`
   (`data`, the page's own `origin`, the window as `source`) on a zero-delay timer, dropping a foreign `targetOrigin`
   silently. There is no capture phase (`capture` is treated as bubble), no `mousemove`/`mouseover`/`resize`/`wheel`, no touch,
-  `change` only for text fields (on blur), `submit` is synthesized from a click on a submit button or Enter in a text
+  `change` for a text field on blur and for the checkbox or radio an activation actually flips, `submit` is synthesized from a click on a submit button or Enter in a text
   field (nearest `<form>` ancestor; the `form=` attribute and implicit-submission blocking are ignored). `scroll` fires once
   per viewport move through the shell's own scroll (a key, Home/End, a restored offset), at the document and window with
   `scrollY`; the wheel path is blitz-shell's and fires none. Timers: a
