@@ -139,11 +139,15 @@ fn enter_leaves_a_focused_radio_alone() {
 #[test]
 fn tab_reaches_links_buttons_and_form_fields_in_document_order() {
     let (mut doc, _) = page();
-    // The `<a>` without an href never takes focus. The `disabled` `<input>` (id `off`) still does:
-    // Blitz does not read the markup's `disabled` as making a field unfocusable yet (KNOWN_ISSUES).
+    // The `<a>` without an href never takes focus. The `disabled` input (`off`) and the `disabled`
+    // button (`off-button`) are skipped: Blitz's own `is_focussable` still says yes (it reads
+    // `disabled` through `attr_parsed`, which the bare attribute the parser writes does not satisfy),
+    // so the shell filters the attribute out of its own walk (KNOWN_ISSUES).
     assert_eq!(
         walk(&mut doc, false),
-        vec!["first", "go", "q", "submit", "off", "last"]
+        vec![
+            "first", "go", "q", "submit", "before", "after", "on", "last"
+        ]
     );
 }
 
@@ -152,14 +156,55 @@ fn shift_tab_walks_back_from_the_last_element() {
     let (mut doc, _) = page();
     assert_eq!(
         walk(&mut doc, true),
-        vec!["last", "off", "submit", "q", "go", "first"]
+        vec![
+            "last", "on", "after", "before", "submit", "q", "go", "first"
+        ]
     );
+}
+
+/// A `disabled` control is not in the Tab order, in either direction: Tab from the field before it
+/// lands on the field after it, Shift+Tab from there lands back on the field before it, and a disabled
+/// button is passed over as well.
+#[test]
+fn tab_and_shift_tab_skip_a_disabled_control() {
+    let (mut doc, _) = page();
+    let before = select(&doc, "#before");
+    let after = select(&doc, "#after");
+    doc.set_focus_to(before);
+    focus_step(&mut doc, false);
+    assert_eq!(focused(&doc), "after", "Tab landed on the disabled input");
+    focus_step(&mut doc, false);
+    assert_eq!(focused(&doc), "on", "Tab landed on the disabled button");
+
+    doc.set_focus_to(after);
+    focus_step(&mut doc, true);
+    assert_eq!(
+        focused(&doc),
+        "before",
+        "Shift+Tab landed on the disabled input"
+    );
+}
+
+/// The enabled twin of the disabled field — the same markup without the attribute — still takes focus.
+#[test]
+fn an_enabled_control_with_the_same_markup_still_takes_focus() {
+    let (mut doc, _) = page();
+    let on = select(&doc, "#on");
+    assert!(
+        focusables(&doc).contains(&on),
+        "an enabled control with the disabled field's markup lost focus"
+    );
+    let before = select(&doc, "#before");
+    doc.set_focus_to(before);
+    focus_step(&mut doc, false); // after
+    focus_step(&mut doc, false); // on
+    assert_eq!(focused(&doc), "on");
 }
 
 #[test]
 fn focus_stops_at_each_end_and_only_one_element_holds_it() {
     let (mut doc, _) = page();
-    for _ in 0..6 {
+    for _ in 0..8 {
         assert!(focus_step(&mut doc, false).is_some());
     }
     assert_eq!(focused(&doc), "last");

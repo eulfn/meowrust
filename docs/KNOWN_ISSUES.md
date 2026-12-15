@@ -294,12 +294,12 @@
   `ResizeObserver` never calls back on its own. Neither tracks real geometry, so a script cannot use them to react to
   an actual resize or scroll into view. | minor | js-observers | open, intentional stubs pinned by
   `crates/meow-js/tests/observers.rs`
-- **A control that the markup marks `disabled` still takes focus**, so it stays in the Tab order (D61). Blitz stores
-  `is_focussable` from `ElementData::flush_is_focussable`, which reads `disabled` through `attr_parsed::<bool>` — an
-  empty attribute, which is what the parser writes for a bare `disabled`, does not parse as true. `tests/fixtures/focus.html`
-  keeps such a field and `tests/tab_focus.rs` pins the order as it is, so the day Blitz reads it as false the tab-order
-  test turns red and the expectation gets corrected rather than the bug spreading. | minor | D61, blitz-dom | open,
-  blitz-dom's `flush_is_focussable`
+- **Blitz's `is_focussable` reads `disabled` through `attr_parsed::<bool>`**, which the bare attribute the parser writes
+  for `<input disabled>` does not satisfy (D61). The Tab order no longer trusts it: `interact::focusables` drops any node
+  carrying the `disabled` attribute before it asks, so a disabled field or button is skipped in both directions, and
+  `tests/tab_focus.rs` pins that with `tests/fixtures/focus.html` (the enabled twin with the same markup still focuses).
+  Blitz's own focus APIs (`focus_next_node`/`focus_prev_node`) still see such a control as focusable; the shell does not
+  call them. | minor | D61, blitz-dom | open upstream, fixed in the shell's walk
 - Text fields: Tab inside a `<textarea>` moves focus instead of typing a tab (D108), and the clipboard side of Ctrl+C/X/V
   is only exercised in a real window; the window-free tests cannot read it back. | minor | D108 | open, needs a
   clipboard-aware shell provider in the tests
