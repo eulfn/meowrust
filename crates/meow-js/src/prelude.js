@@ -44,6 +44,7 @@
     let e = cache.get(id);
     if (!e) {
       if (n.kind(id) === 3) e = new Text(id, NODE_TOKEN);
+      else if (n.kind(id) === 8) e = new Comment(id, NODE_TOKEN);
       else {
         const tag = n.tag(id);
         e = tag === "link" ? new HTMLLinkElement(id, NODE_TOKEN)
@@ -386,6 +387,17 @@
     constructor(id, token) { super(id, token); }
     get nodeType() { return 3; }
     get nodeName() { return "#text"; }
+    get data() { return this.textContent; }
+    set data(v) { this.textContent = v; }
+    get nodeValue() { return this.textContent; }
+    set nodeValue(v) { this.textContent = v; }
+  }
+  // A comment node: its text is `data`, read and written through the same natives a text node's
+  // `textContent` uses, and it has no children of its own.
+  class Comment extends Node {
+    constructor(id, token) { super(id, token); }
+    get nodeType() { return 8; }
+    get nodeName() { return "#comment"; }
     get data() { return this.textContent; }
     set data(v) { this.textContent = v; }
     get nodeValue() { return this.textContent; }
@@ -1113,6 +1125,7 @@
     querySelector: (s) => wrap(n.query(String(s))),
     querySelectorAll: (s) => nodeList(n.queryAll(String(s)).map(wrap)),
     createElement: (t) => wrap(n.create(String(t), true)),
+    createComment: (s) => wrap(n.createComment(String(s))),
     createTextNode: (s) => wrap(n.createText(String(s))),
     createDocumentFragment: () => {
       // The backing element gets no wrapper of its own: the fragment is what its children's
