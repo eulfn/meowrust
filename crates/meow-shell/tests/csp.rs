@@ -777,6 +777,31 @@ fn form_action_holds_a_click_on_a_child_enter_and_an_image_button() {
     }
 }
 
+/// A click that meets two submit controls submits both, and both are held to `form-action`: the walk
+/// used to stop at the first control, so a button nested over an input with its own `formaction` went
+/// unchecked and Blitz submitted it after the input's own submit.
+#[test]
+fn form_action_holds_every_submit_control_a_click_meets() {
+    let body = "<!doctype html><title>f</title><body>\
+        <form id=f action=\"/save\" method=post>\
+        <button type=submit formaction=\"http://127.0.0.1:9/evil\">\
+        <input id=t type=submit name=t value=x></button></form></body>";
+    let run = |headers: &str, go: &dyn Fn(&mut PageDoc)| {
+        let (base, _log) = serve(headers, body.to_owned(), String::new());
+        let mut doc = page(&format!("{base}/page.html"));
+        let links = meow_shell::interact::LinkNav::new(|| {});
+        doc.set_navigation_provider(Arc::new(links.clone()));
+        doc.deliver_pending_navigation(&links);
+        go(&mut doc);
+        links.take_last_for(doc.id()).is_some()
+    };
+    let input = |doc: &mut PageDoc| click(doc, "#t");
+    assert!(
+        !run("Content-Security-Policy: form-action 'self'\r\n", &input),
+        "a click submitting a foreign action through a second control was queued"
+    );
+}
+
 /// A page with no script still holds a click's or Enter's submit to `form-action`: the shell used to
 /// hand the event straight to Blitz, which submitted whatever the policy said.
 #[test]

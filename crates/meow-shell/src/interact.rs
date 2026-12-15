@@ -65,11 +65,11 @@ fn blank_click_is_active() -> bool {
 /// script navigation has anyway. `click` is the pointer's page coordinates when a click caused the
 /// submit, so a clicked `<input type=image>` can report where it was hit (M5).
 ///
-/// A click on a `<label>` is the click on the control the label stands for (R7), so the label is
-/// resolved first: a label in one form that names a control in another used to send the label's own
-/// form's fields.
+/// A click on a `<label>` is the click on the submit control the label stands for (R7), so the walk
+/// Blitz takes — up from the node, hopping through a label to its bound input — is what resolves the
+/// submitter: a label in one form that names a control in another sends that other form's fields.
 pub fn snapshot_form(doc: &BaseDocument, node: NodeId, click: Option<(f32, f32)>) {
-    let submitter = label_control(doc, node).unwrap_or(node);
+    let submitter = clicked_submit_control(doc, node).unwrap_or(node);
     let entries = form_entries(doc, submitter, click);
     FORM_SNAPSHOT.with(|slot| *slot.borrow_mut() = entries);
     FORM_NEW_TAB.with(|slot| slot.set(form_targets_new_tab(doc, submitter)));
@@ -127,10 +127,10 @@ pub fn form_action_allowed(
     false
 }
 
-/// The submit control Blitz's `handle_click` activates for a click at `node`: walking up from the node,
-/// the first submit control wins; the first `<label>` with a bound input hands the click to that input
-/// (Blitz's `label_bound_input_element`) and the walk restarts there once. A second label hop is Blitz's
-/// own endless recursion, so it is not followed.
+/// The submit control Blitz's `handle_click` activates first for a click at `node`: walking up from the
+/// node, the first submit control wins; the first `<label>` with a bound input hands the click to that
+/// input (Blitz's `label_bound_input_element`). A second label hop is Blitz's own endless recursion,
+/// so it is not followed.
 fn clicked_submit_control(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
     submit_walk(doc, node, true)
 }
@@ -150,16 +150,44 @@ fn submit_walk(doc: &BaseDocument, from: NodeId, follow_label: bool) -> Option<N
     None
 }
 
-/// The action a click on `node` would submit to, resolved, when `node` is inside a submit control in a
-/// form: what the `form-action` check reads before Blitz's own submit runs. `None` for every other
-/// click — a link, or a click that submits nothing, is not a form action.
-pub fn click_submit_action(doc: &BaseDocument, node: NodeId) -> Option<Url> {
-    let control = clicked_submit_control(doc, node)?;
-    let form = form_owner(doc, control)?;
-    let action = attr(doc, control, "formaction")
-        .or_else(|| attr(doc, form, "action"))
-        .unwrap_or_default();
-    doc.base_url().join(action).ok()
+/// Every submit control a click at `node` activates, in walk order: Blitz's `handle_click` submits
+/// each one its walk meets and keeps going, so a control nested over another
+/// (`<button><input type=submit>`) sends twice, and each action must pass the policy on its own. The
+/// label hop is taken the same way; collecting a control twice cannot happen (a node is met once).
+fn submit_controls(doc: &BaseDocument, node: NodeId) -> Vec<NodeId> {
+    let mut controls = Vec::new();
+    collect_submits(doc, node, true, &mut controls);
+    controls
+}
+
+fn collect_submits(doc: &BaseDocument, from: NodeId, follow_label: bool, out: &mut Vec<NodeId>) {
+    for id in std::iter::once(from).chain(AncestorTraverser::new(doc, from)) {
+        if is_submit_control(doc, id) && !out.contains(&id) {
+            out.push(id);
+        }
+        if follow_label
+            && is_tag(doc, id, "label")
+            && let Some(bound) = doc.label_bound_input_element(id).map(|node| node.id)
+        {
+            collect_submits(doc, bound, false, out);
+        }
+    }
+}
+
+/// The actions a click on `node` would submit to, one per submit control Blitz activates, resolved:
+/// what the `form-action` check reads before Blitz's own submits run. Empty for every other click — a
+/// link, or a click that submits nothing, is not a form action.
+pub fn click_submit_actions(doc: &BaseDocument, node: NodeId) -> Vec<Url> {
+    submit_controls(doc, node)
+        .into_iter()
+        .filter_map(|control| {
+            let form = form_owner(doc, control)?;
+            let action = attr(doc, control, "formaction")
+                .or_else(|| attr(doc, form, "action"))
+                .unwrap_or_default();
+            doc.base_url().join(action).ok()
+        })
+        .collect()
 }
 
 /// The action Enter in `node` would submit to, resolved, when `node` is a single-line text field: its
@@ -270,7 +298,11 @@ pub fn queue_file_form(
     enter: bool,
     click: Option<(f32, f32)>,
 ) -> bool {
-    let target = label_control(doc, node).unwrap_or(node);
+    let target = if enter {
+        node
+    } else {
+        clicked_submit_control(doc, node).unwrap_or(node)
+    };
     let control = if enter {
         Some(target).filter(|id| is_text_field(doc, *id))
     } else {
@@ -426,29 +458,6 @@ fn blocks_implicit_submission(doc: &BaseDocument, node: NodeId) -> bool {
                     | "datetime-local"
             )
         )
-}
-
-/// The control a `<label>` stands for: its `for` target, else the first labelable descendant. Blitz
-/// forwards a label's activation to that control, so that is the node a submit is about (R7).
-fn label_control(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
-    let label = if is_tag(doc, node, "label") {
-        node
-    } else {
-        AncestorTraverser::new(doc, node).find(|id| is_tag(doc, *id, "label"))?
-    };
-    if let Some(control) = attr(doc, label, "for").and_then(|id| doc.get_element_by_id(id)) {
-        return Some(control);
-    }
-    TreeTraverser::new_with_root(doc, label)
-        .skip(1)
-        .find(|id| is_labelable(doc, *id))
-}
-
-/// The elements a label can stand for.
-fn is_labelable(doc: &BaseDocument, node: NodeId) -> bool {
-    ["input", "select", "textarea", "button"]
-        .iter()
-        .any(|tag| is_tag(doc, node, tag))
 }
 
 /// Whether a disabled `<fieldset>` disables `node`: any disabled fieldset ancestor does, except for the
@@ -707,7 +716,7 @@ fn is_image_button(doc: &BaseDocument, node: NodeId) -> bool {
 /// without this an image button would submit nothing at all (M5). The entries that are sent are the
 /// shell's snapshot, which is where the click's coordinates live.
 pub fn submit_image(doc: &BaseDocument, node: NodeId) -> bool {
-    let target = label_control(doc, node).unwrap_or(node);
+    let target = clicked_submit_control(doc, node).unwrap_or(node);
     let Some(control) = std::iter::once(target)
         .chain(AncestorTraverser::new(doc, target))
         .find(|id| is_image_button(doc, *id))

@@ -21,9 +21,10 @@ use meow_js::{Js, ScrollRequest, Val};
 use crate::depth;
 use crate::interact::{
     Activation, LinkNav, NavRequest, Planned, Scroll, apply_scroll, blank_click,
-    clear_form_snapshot, click_submit_action, enter_form, enter_submit_action, form_action_allowed,
-    implicit_submission_blocked, new_tab_link_at, plan_activation, queue_enter_submit,
-    queue_file_form, queue_form_submit, scroll_to, snapshot_form, submit_image, toggles,
+    clear_form_snapshot, click_submit_actions, enter_form, enter_submit_action,
+    form_action_allowed, implicit_submission_blocked, new_tab_link_at, plan_activation,
+    queue_enter_submit, queue_file_form, queue_form_submit, scroll_to, snapshot_form, submit_image,
+    toggles,
 };
 use crate::nav::CertPage;
 
@@ -539,15 +540,19 @@ impl Document for PageDoc {
         } else {
             // A page with no script still holds its form submits to `form-action`: the click's
             // submitter is the hovered node (a child of the button included) and Enter's is the
-            // focused text field, so the action is checked before anything is queued.
-            let action = match submitter {
-                Some(id) if enter => enter_submit_action(&self.inner(), id),
-                Some(id) => click_submit_action(&self.inner(), id),
-                None => None,
+            // focused text field, so every action is checked before anything is queued.
+            let refused = match submitter {
+                Some(id) if enter => enter_submit_action(&self.inner(), id).is_some_and(|action| {
+                    !form_action_allowed(&self.inner(), self.policy.as_ref(), &action)
+                }),
+                Some(id) => click_submit_actions(&self.inner(), id)
+                    .iter()
+                    .any(|action| {
+                        !form_action_allowed(&self.inner(), self.policy.as_ref(), action)
+                    }),
+                None => false,
             };
-            if let Some(action) = action
-                && !form_action_allowed(&self.inner(), self.policy.as_ref(), &action)
-            {
+            if refused {
                 return;
             }
             // Enter's default action is the implicit submission, which is the shell's: Blitz's own
@@ -793,14 +798,20 @@ impl EventHandler for JsHandler<'_> {
                     // `form.submit()` is refused at the submit choke point instead. A click counts
                     // anywhere inside its submit control, and Enter counts in a text field, which is
                     // what Blitz treats as the submit.
-                    let action = if is_enter {
-                        enter_submit_action(&doc.inner(), chain[0])
+                    let refused = if is_enter {
+                        enter_submit_action(&doc.inner(), chain[0]).is_some_and(|action| {
+                            !form_action_allowed(&doc.inner(), self.policy.as_ref(), &action)
+                        })
                     } else {
-                        click_submit_action(&doc.inner(), chain[0])
+                        // A click can meet more than one submit control (a button over an input):
+                        // Blitz submits every one it meets, so every action is held to the policy.
+                        click_submit_actions(&doc.inner(), chain[0])
+                            .iter()
+                            .any(|action| {
+                                !form_action_allowed(&doc.inner(), self.policy.as_ref(), action)
+                            })
                     };
-                    if let Some(action) = action
-                        && !form_action_allowed(&doc.inner(), self.policy.as_ref(), &action)
-                    {
+                    if refused {
                         state.prevent_default();
                         return;
                     }

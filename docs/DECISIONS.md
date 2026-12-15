@@ -1516,3 +1516,22 @@ cuts bytes and takes the type it is given or none, a `File` reports its name and
 `readAsText` and `readAsArrayBuffer` land on a tick with `onload` and the result, a second read while
 one runs is refused with `InvalidStateError`, `response.blob().text()` is the body and `bodyUsed` is
 true, and a 1 MiB + 1 Blob is refused with the text cap's error. Date: 2026-12-16.
+## D305: a label does not activate its own control
+
+Why: blitz-dom's `handle_click` hands a label's click to the input the label is bound to, and the walk
+from that input goes back up to the same label and hands it over again — `handle_click` called itself
+with the same input until the stack ran out. One click on `<label><input type=submit></label>` (or
+`<label>x <input type=range></label>`, whose control has no arm of its own) took the whole browser down,
+on any page, before any policy was consulted. The HTML rule is that a label does nothing when the
+activation target is its labeled control or inside it, and the shell cannot enforce it from outside:
+the recursion is synchronous, inside Blitz's own click default action.
+
+How: blitz-dom 0.3.0-beta.7 is vendored (`vendor/blitz-dom`, `[patch.crates-io]` in the root manifest,
+VENDORED.md) with that guard in the `label` arm: the hop is skipped when the bound input is the click's
+target or an ancestor of it, and the walk continues above the label instead. Nothing else in the crate
+changed. meow's own walk (`submit_controls`) mirrors the same shape and never recursed.
+
+Verify: `form_controls.rs` clicks a label wrapping its own submit control and pins one POST to the
+form's action, and clicks a label wrapping `<input type=range>` and pins that the click returns.
+Without the guard the first test takes the test binary down with a stack overflow; with it both pass
+and `csp.rs`'s label tests stay green. No node, text or depth budget changed. Date: 2026-12-16.
