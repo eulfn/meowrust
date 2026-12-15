@@ -1214,6 +1214,8 @@ and `::space_on_a_focused_checkbox_fires_input_then_change` the keyboard activat
 
 ## D294: the perf gate judges four wall times at 3x, and the baseline is re-recorded
 
+## D295: the perf gate judges four wall times at 3x, and the baseline is re-recorded
+
 Why: `bench/baseline.json` was saved before the vendored fontique fallback-cache fix (`vendor/fontique`), so it
 still held `text/large` 5100 ms and `text/medium` 496 ms against 296 ms and 29 ms on the fixed tree (F009: one
 fontconfig query per shaped block). `perf_compare.py` judged only `parse/large` peak_kib, so that 17x slowdown
