@@ -1294,3 +1294,29 @@ sees the `text/plain` header with that body; `::a_buttons_formenctype_overrides_
 `::a_pages_enctype_never_becomes_the_content_type` pins the constant answer against a page-chosen
 enctype, `::encode_form_makes_urlencoded_and_multipart_bodies` stays green with a genuinely unknown
 enctype as its urlencoded-default example, and the cross-site POST test is untouched. Date: 2026-12-15.
+
+## D298: a `--frames` run reports time to first paint, before the frame count
+
+Why: the number a person feels is not the whole run but the first painted frame, and nothing measured
+it. `meow-shell --frames N` printed only `rendered N frames` and the adapter, so the survey's "wall
+ms" — the whole run, including the exit path — was the only timing there was, and a page that took a
+second to paint could not be told from one that painted at once and then spent the rest exiting.
+
+How: `main` takes an `Instant` as its first statement, before the window thread exists, and hands it
+to the loop in a `FrameClock` that holds the start, the frame count and the first-paint millis (0
+until that frame is counted). `Shell` stores the elapsed whole ms when its counter goes 0 to 1, which
+happens after the inner `window_event` has painted that frame, and never stores 0: a sub-millisecond
+paint reads as 1 ms rather than as "no frame". In `--frames` mode `main` prints `first frame <ms> ms`
+immediately before the `rendered` line, and only when a frame was painted — a run that reached none
+prints no such line. Without `--frames` nothing is printed, and the `rendered` and `adapter:` lines
+are byte-for-byte what they were: `scripts/headless_window.sh`, `scripts/compat_survey.sh` and the
+window tests all parse them anchored, so the new line is additive. No cap, budget or loop a page can
+reach changes, and the number is this process's own clock.
+
+Verify: `crates/meow-shell/tests/window_path.rs::the_first_frame_reports_its_time_before_the_rendered_line`
+was RED first (stdout held only `rendered 2 frames` and the adapter) and is GREEN: exactly one
+`first frame <ms> ms` line, an integer > 0, before the `rendered` line; the neighbouring
+`the_window_opens_under_a_private_compositor_and_renders_two_frames` still parses its count and
+adapter. A release build run under the headless weston with `--frames 2` reports 305 ms for
+`bench/pages/small.html`, 340 ms for `medium.html` and 875 ms for `large.html`, each exit 0.
+Date: 2026-12-15.

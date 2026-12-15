@@ -308,6 +308,81 @@ fn the_window_opens_under_a_private_compositor_and_renders_two_frames() {
     );
 }
 
+/// What a person feels is not the whole run but the first frame: time to first paint. A `--frames`
+/// run prints `first frame <ms> ms` — whole milliseconds, never 0 — immediately before the
+/// `rendered` line, so the number measures the first paint instead of the survey's whole-run wall.
+#[test]
+fn the_first_frame_reports_its_time_before_the_rendered_line() {
+    let began = Instant::now();
+    let Some(mut compositor) = start_compositor() else {
+        note(SKIP_LINE);
+        return;
+    };
+
+    let page = fixture("bench/pages/medium.html");
+    let page = page.to_str().expect("UTF-8 fixture path");
+
+    let run = run_shell(
+        &["--frames", "2", page],
+        &[
+            ("XDG_RUNTIME_DIR", compositor.runtime_dir_str()),
+            ("WAYLAND_DISPLAY", compositor.socket_name.as_str()),
+        ],
+        RUN_DEADLINE,
+        &compositor.runtime_dir,
+    );
+
+    assert!(compositor.alive(), "weston died during the run");
+    assert!(
+        !run.timed_out(),
+        "meow-shell did not exit within {RUN_DEADLINE:?}; stderr: {}",
+        run.stderr
+    );
+    assert_eq!(run.exit_code(), 0, "stderr: {}", run.stderr);
+
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    let first_frames: Vec<&&str> = lines
+        .iter()
+        .filter(|line| line.starts_with("first frame "))
+        .collect();
+    assert_eq!(
+        first_frames.len(),
+        1,
+        "expected exactly one 'first frame <ms> ms' line, stdout: {}",
+        run.stdout
+    );
+    let ms: u64 = first_frames[0]
+        .strip_prefix("first frame ")
+        .and_then(|rest| rest.strip_suffix(" ms"))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("unparseable first-frame line: {:?}", first_frames[0]));
+    assert!(
+        ms > 0,
+        "the first frame took {ms} ms, stdout: {}",
+        run.stdout
+    );
+
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with("first frame "))
+        .expect("the line was found above");
+    let rendered_at = lines
+        .iter()
+        .position(|line| line.starts_with("rendered "))
+        .unwrap_or_else(|| panic!("no `rendered` line, stdout: {}", run.stdout));
+    assert!(
+        at < rendered_at,
+        "`first frame` must come before `rendered`, stdout: {}",
+        run.stdout
+    );
+
+    assert!(
+        began.elapsed() < OVERALL_DEADLINE,
+        "asserted the whole run returned within {OVERALL_DEADLINE:?}, took {:?}",
+        began.elapsed()
+    );
+}
+
 /// Removes the directory on drop, so a failed assertion leaves nothing behind.
 struct DirGuard(PathBuf);
 
