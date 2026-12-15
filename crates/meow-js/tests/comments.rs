@@ -23,6 +23,27 @@ fn text(doc: &BaseDocument, id: &str) -> String {
     doc.get_node(n).unwrap().text_content()
 }
 
+/// A deep `cloneNode` and `isEqualNode` carry comments: an element holding one clones with it (the
+/// clone's `innerHTML` keeps `<!--x-->`) and two such subtrees compare equal.
+#[test]
+fn a_deep_clone_and_equality_carry_comments() {
+    let (doc, errs) = run(
+        r#"<!doctype html><title>c</title><body><div id=p><!--x--><p>a</p></div><p id=out></p>
+        <script>
+          var p = document.getElementById('p');
+          var c = p.cloneNode(true);
+          var d = p.cloneNode(true);
+          document.getElementById('out').textContent = [c.innerHTML, String(c.isEqualNode(d))].join('|');
+        </script></body>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "<!--x--><p>a</p>|true",
+        "a comment-bearing subtree did not clone or compare like itself"
+    );
+}
+
 /// A parsed comment is a `Comment` node (8, `#comment`) whose data is its markup text, with no children
 /// and no say in its parent's `textContent`; `createComment` appends one that `innerHTML` writes back,
 /// and a write to `data` shows up in a re-read.
