@@ -3,6 +3,7 @@
 //! only an `http`/`https` URL reached by GET, never a form POST's result and never a local file. The
 //! file holds URLs, never page content.
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -16,6 +17,13 @@ pub const MAX_TABS: usize = 16;
 /// fetches, this bounds the live tab list: a document stays in memory until its tab is closed, so a
 /// Ctrl+T key repeat or a page that opens link targets must not grow it without limit.
 pub const MAX_OPEN_TABS: usize = 64;
+
+/// The most a saved session may hold, and the most a load will read: a page can navigate a tab to a
+/// URL of `MAX_URL_BYTES` (2 MiB) and a window holds [`MAX_OPEN_TABS`] (64) of them, so the tab list
+/// alone can describe 128 MiB and a launch used to read it all back. Past this a save keeps the tabs
+/// that fit — the first ones, so the tab order a launch restores is unchanged — and the end of the
+/// list goes, as the history drops records past its own cap.
+pub const SESSION_MAX_BYTES: usize = 512 << 10;
 
 pub(crate) const SESSION_FILE: &str = "session";
 
@@ -92,9 +100,10 @@ impl Session {
     }
 
     /// Write `urls` atomically: a temp file beside the target, renamed over it, so a crash while
-    /// writing leaves the previous session whole instead of a truncated one. An empty list removes
-    /// the file, so a launch with no session opens the start page. A write failure is reported and
-    /// ignored: losing the session must never take the window down.
+    /// writing leaves the previous session whole instead of a truncated one. An empty list — or one
+    /// no tab of which fits [`SESSION_MAX_BYTES`] — removes the file, so a launch with no session
+    /// opens the start page. A write failure is reported and ignored: losing the session must never
+    /// take the window down.
     pub fn save(&self, urls: &[String]) {
         if self.readonly {
             return;
@@ -102,18 +111,14 @@ impl Session {
         let Some(path) = &self.path else {
             return;
         };
-        if urls.is_empty() {
+        let text = bounded_file(urls);
+        if text.is_empty() {
             let _ = std::fs::remove_file(path);
             return;
         }
         let Some(dir) = path.parent() else {
             return;
         };
-        let mut text = String::new();
-        for url in urls {
-            text.push_str(url);
-            text.push('\n');
-        }
         let tmp = path.with_extension("tmp");
         // The session is private like the rest of the profile: the directory is 0700 and the temp file —
         // which the rename keeps — is created 0600.
@@ -131,7 +136,9 @@ impl Session {
 
     /// Every saved URL, in order (F6: not just the first [`MAX_TABS`], or the first save would drop the rest). A missing, empty, unreadable or corrupt file is no session (`[]`):
     /// a bad file must never stop the window opening. Every line is re-checked as an `http`/`https`
-    /// URL, so a hand-edited file cannot make the shell open a local path or an internal page.
+    /// URL, so a hand-edited file cannot make the shell open a local path or an internal page. Never
+    /// more than [`SESSION_MAX_BYTES`] is read, and a cut lands on a line boundary, so half a URL is
+    /// never restored as another address.
     ///
     /// A file that holds something but no usable URL is not "no session": the next [`save`](Self::save)
     /// would write over it and the saved tabs would be lost for good. The run marker and the crash
@@ -143,12 +150,18 @@ impl Session {
         let Some(path) = &self.path else {
             return vec![];
         };
-        let Ok(text) = std::fs::read_to_string(path) else {
-            // A file that is there but not text (a truncation, a foreign writer, a permission change)
-            // still holds whatever the tabs were: keep it rather than let the next save write over it.
+        let Ok(bytes) = read_bounded(path) else {
+            // A file that is there but cannot be read (a permission change, a disk error) still holds
+            // whatever the tabs were: keep it rather than let the next save write over it.
             if std::fs::metadata(path).is_ok_and(|meta| meta.len() > 0) {
                 self.keep_unreadable();
             }
+            return vec![];
+        };
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            // A file that is there but not text (a truncation, a foreign writer) still holds whatever
+            // the tabs were.
+            self.keep_unreadable();
             return vec![];
         };
         let urls: Vec<String> = text
@@ -348,6 +361,39 @@ fn prune_unclean(path: &Path) {
     for (_, old) in copies.into_iter().take(excess) {
         let _ = std::fs::remove_file(old);
     }
+}
+
+/// The session file's text, never longer than [`SESSION_MAX_BYTES`]: every URL that still fits is
+/// kept, in order, so the tab order a launch restores is the one that was saved and only the end of
+/// the list goes. Empty when no URL fits at all.
+fn bounded_file(urls: &[String]) -> String {
+    let mut text = String::new();
+    for url in urls {
+        if text.len() + url.len() + 1 > SESSION_MAX_BYTES {
+            continue;
+        }
+        text.push_str(url);
+        text.push('\n');
+    }
+    text
+}
+
+/// The session file's bytes, at most [`SESSION_MAX_BYTES`] of them: a file a hand edit or another
+/// program left far larger is not read whole at startup. Over the cap the read stops at the last
+/// complete line inside it, so a cut cannot leave half a URL that `load` would restore as a
+/// different address.
+fn read_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(SESSION_MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > SESSION_MAX_BYTES {
+        bytes.truncate(SESSION_MAX_BYTES);
+        if let Some(end) = bytes.iter().rposition(|byte| *byte == b'\n') {
+            bytes.truncate(end + 1);
+        }
+    }
+    Ok(bytes)
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {

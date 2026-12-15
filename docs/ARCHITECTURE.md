@@ -85,7 +85,7 @@ tab's timers run. A panic on the worker prints one `meow-shell:` line, writes a 
 | Timers | at most 100 callbacks per tick; repeating timers clamped to 4 ms | `MAX_TIMERS_PER_TICK` |
 | Depth and size | markup deeper than 8,192 or larger than 1,000,000 nodes is refused with a page saying so; a script-built tree is measured again after scripts, timers and events | `depth.rs` `MAX_DEPTH`, `MAX_NODES` |
 | Storage | `localStorage` per origin, 5 MiB, files under `$XDG_DATA_HOME/meowrust/storage`; each `file://` page is its own origin | `STORAGE_QUOTA`, `storage_dir` |
-| Profile files | history capped at 512 KiB, bookmarks at 1 MiB; the session file has no cap (a launch fetches at most 16 of its tabs, `session::MAX_TABS`, and a window holds at most 64, `session::MAX_OPEN_TABS`; KNOWN_ISSUES.md); generated pages escape titles | `store.rs`, `session.rs` |
+| Profile files | history capped at 512 KiB, bookmarks at 1 MiB, the session file at 512 KiB (a launch fetches at most 16 of its tabs, `session::MAX_TABS`, and a window holds at most 64, `session::MAX_OPEN_TABS`); generated pages escape titles | `store.rs`, `session.rs` |
 | Terminal | page text reaching stderr (console, errors, tab titles) has control characters escaped, so a page cannot drive the terminal | `sanitize` in `meow-js`, `Tabs::list` |
 | Downloads | a file a page starts by itself is never saved; a user's click saves under `~/Downloads`, never overwriting | `meow-nav` `should_download` |
 

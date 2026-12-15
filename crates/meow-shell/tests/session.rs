@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::thread;
 
 use meow_shell::nav::{Navigator, Tabs, fetch_page};
-use meow_shell::session::{MAX_OPEN_TABS, Session, landed};
+use meow_shell::session::{MAX_OPEN_TABS, SESSION_MAX_BYTES, Session, landed};
 use meow_shell::store::Store;
 
 /// A data home of this test's own.
@@ -113,6 +113,57 @@ fn an_empty_or_missing_file_is_no_session() {
     // Saving nothing removes the file, so a launch with no tabs opens the start page.
     session.save(&[]);
     assert!(!session.path().expect("a data home").exists());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A page can navigate a tab to a URL as large as `nav::MAX_URL_BYTES` (2 MiB) and a window holds
+/// `MAX_OPEN_TABS` (64) of them, so the saved tab list alone can describe 128 MiB. Past
+/// `SESSION_MAX_BYTES` a save keeps the tabs that fit and the file stays bounded.
+#[test]
+fn a_session_over_the_cap_writes_no_more_than_the_cap() {
+    let home = home("cap-save");
+    let session = Session::for_data_home(&home);
+    let pad = "x".repeat(200 << 10);
+    let urls: Vec<String> = (0..4)
+        .map(|n| format!("https://t{n}.example/{pad}"))
+        .collect();
+    session.save(&urls);
+
+    let path = session.path().expect("a data home");
+    let len = std::fs::metadata(path).expect("a saved session").len();
+    assert!(
+        len <= SESSION_MAX_BYTES as u64,
+        "the session file is {len} bytes, over {SESSION_MAX_BYTES}"
+    );
+    let loaded = session.load();
+    assert_eq!(
+        loaded.as_slice(),
+        &urls[..loaded.len()],
+        "the tabs kept are the first ones, in order"
+    );
+    assert!(loaded.len() < urls.len(), "the list was written whole");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A hand-edited or foreign file larger than the cap is not read whole at startup: only the whole
+/// lines inside the first `SESSION_MAX_BYTES` are restored, so neither the rest of the file nor a URL
+/// the cut made up reaches the window.
+#[test]
+fn a_session_file_over_the_cap_is_not_read_whole() {
+    let home = home("cap-load");
+    let session = Session::for_data_home(&home);
+    std::fs::create_dir_all(home.join("meowrust")).unwrap();
+    let line = "https://early.example/\n";
+    let mut text = line.repeat(SESSION_MAX_BYTES / line.len() + 1);
+    text.push_str("https://late.example/\n");
+    std::fs::write(session.path().expect("a data home"), &text).unwrap();
+
+    let loaded = session.load();
+    assert!(
+        loaded.iter().all(|url| url == "https://early.example/"),
+        "a URL past the cap or cut by it was restored: {loaded:?}"
+    );
+    assert!(loaded.len() <= SESSION_MAX_BYTES / line.len());
     let _ = std::fs::remove_dir_all(&home);
 }
 
