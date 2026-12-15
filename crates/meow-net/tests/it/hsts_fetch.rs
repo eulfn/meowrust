@@ -13,9 +13,9 @@ use std::thread;
 /// over plain `http://`, every other path `200` with its own name as the body. Returns the https base
 /// URL and its port.
 fn serve(ip: &'static str) -> (String, u16) {
-    let cert = rustls::pki_types::CertificateDer::from(&include_bytes!("fixtures/cert.der")[..]);
+    let cert = rustls::pki_types::CertificateDer::from(&include_bytes!("../fixtures/cert.der")[..]);
     let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
-        &include_bytes!("fixtures/key.der")[..],
+        &include_bytes!("../fixtures/key.der")[..],
     ));
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
