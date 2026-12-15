@@ -1,8 +1,9 @@
 # Installing a release tarball (one user, no root)
 
 `scripts/release.sh` writes `dist/meowrust-<describe>-linux-x86_64.tar.gz` from a clean checkout.
-The tarball contains a stripped `meow-shell` binary, `README.md`, `LICENSE` and a
-`meowrust.desktop` launcher. Nothing is installed system-wide.
+The tarball contains a stripped `meow-shell` binary, `README.md`, `LICENSE`, `THIRD-PARTY-NOTICES` (the
+licences of the crates compiled in) and a `meowrust.desktop` launcher. Nothing is installed system-wide. A
+tree with uncommitted changes gets `-dirty` in its name.
 
 ## Install
 
@@ -34,7 +35,7 @@ export PATH="$HOME/.local/bin:$PATH"
 Check the binary:
 
 ```sh
-meow-shell --frames 1 index.html
+meow-shell --frames 1 https://example.com/   # prints `rendered 1 frames` and the adapter
 ```
 
 ## Register as a browser
@@ -62,7 +63,8 @@ environment can also offer it in its "Open with" menu without the `xdg-mime` lin
 Linux x86_64, a Wayland compositor (or X11 through winit), and a graphics adapter wgpu can use.
 Without an adapter the binary prints `meow-shell: no usable wgpu adapter ...` and exits 1 rather
 than opening a window. `docs/USER_GUIDE.md` lists the keys and the current feature gaps.
-Bookmarks and the visit history are per-user files under `$XDG_DATA_HOME/meowrust`.
+Bookmarks, the visit history, the saved session and `localStorage` are per-user files under
+`$XDG_DATA_HOME/meowrust` (default `~/.local/share/meowrust`); uninstalling leaves them.
 
 ## Uninstall
 

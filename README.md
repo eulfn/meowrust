@@ -14,7 +14,7 @@ It is written for someone who is not a programmer.
 
 **Where it stands: [docs/ALPHA.md](docs/ALPHA.md)** — what alpha means, the feature checklist with the test
 behind each line, and what is left before an alpha 1 tag. Open problems are in
-[docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md); the roadmap is [docs/MILESTONES.md](docs/MILESTONES.md).
+[docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md); what is left before a tag is at the end of docs/ALPHA.md.
 
 ## Start the browser
 
@@ -96,8 +96,9 @@ crates/meow-cli          the `meow` binary: argv, html5ever parse, tree print, t
 crates/meow-corpus       the bad-page corpus and its tests
 crates/meow-conformance  the html5lib tree-construction and tokenizer suites
 crates/meow-css-smoke    a CSS smoke test over the style path
-scripts/                 gate.sh, bench.sh, headless_window.sh, compat_survey.sh, release.sh,
-                         perf_compare.py, gen_pages.py, tests/workflow_selftest.sh
+scripts/                 gate.sh, bench.sh, perf_compare.py, headless_window.sh, compat_survey.sh
+                         (25 real sites), exit_loop.sh, release.sh, docs_check.sh, check_doc_tests.sh,
+                         gen_pages.py, gen_scale_pages.py, gen_bench_variants.py, tests/workflow_selftest.sh
 bench/                   pages/{small,medium,large}.html fixtures, baseline.json
 docs/                    requirements, architecture, decisions, milestones, findings, known issues
 ref/                     reference source clones, gitignored, never inside src/
@@ -111,7 +112,8 @@ ref/                     reference source clones, gitignored, never inside src/
 - docs/ARCHITECTURE.md — the crates, the data flow, the failure modes.
 - docs/DECISIONS.md — why each engine, and why the gate works the way it does.
 - docs/KNOWN_ISSUES.md — the open defects, with what a user sees and what a fix would touch.
-- docs/findings/ — measurements on real pages and on the engines (F001–F014).
-- docs/WORKFLOW_LOG.md — what the pilot cost and what it got wrong.
+- docs/findings/ — measurements on real pages and on the engines (F000–F015).
+- docs/WORKFLOW_LOG.md — the M0 pilot's record (2026-12-09), kept for its wall-clock noise numbers.
+- docs/archive/ — retired docs and the history moved out of the docs above.
 - docs/ALPHA.md — alpha exit criteria, feature status with tests, what is left before a tag.
 - AGENTS.md — conventions and the working agreement for anyone (or anything) changing code here.
