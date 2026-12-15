@@ -1469,3 +1469,31 @@ a skipped one is descended into; an object filter is asked once per node; `previ
 same path and `parentNode` climbs to the root; a bad root or filter throws `TypeError`; the walk ends
 at the root's subtree; and a chain 8 000 levels deep — the deepest the engine's tree cap admits, built
 by the parser because a script spends its budget first — walks to its end. Date: 2026-12-16.
+
+## D303: a custom element's class constructor runs once per element
+
+Why: docs.rs and crates.io logged `connectedCallback: TypeError: not a function`. `define` gave the
+element the class's prototype and called `connectedCallback`, but never ran the constructor, so a class
+field or an arrow member assigned in it was missing and the callback that read it threw (D100's
+registry).
+
+How: `constructElement` runs once per element from the two places an element meets its definition —
+`wrap` (creation: `createElement`, or the first query of a parsed element) and `define`'s upgrade walk
+— guarded by a `WeakSet`, so the walk's own `querySelectorAll` does not construct a second time. It
+cannot `new` the class: the element is a wrapper over a node, and a class constructor always builds its
+own object. So the constructor runs on a thin object whose prototype is the element —
+`Reflect.construct(ctor, [], newTarget)` with `newTarget.prototype = el`, so the class's `super()`
+reaches `HTMLElement`'s tokenless branch (any other tokenless `new HTMLElement()` stays "Illegal
+constructor") — and every own member the constructor leaves is forwarded onto the element as an
+accessor pair, so a closure that writes `this.hits` advances where the element reads it. A constructor
+that throws, or returns another object, is logged once (`meow-js: custom element constructor: …`) and
+the element keeps its prototype and stays usable. No loop or cap is added: construction is once per
+element, it runs under the same script deadline as any callback, and a constructor that creates more
+elements is bounded by the node budget.
+
+Verify: `crates/meow-js/tests/custom_elements.rs` was RED first (no fields, no logged throw, no build
+count) and is GREEN over nine tests, the four new ones being: the constructor's fields and arrow member
+exist before `connectedCallback` reads them; an element created after `define` has them and keeps them
+when inserted; a throwing constructor leaves the element usable and logs exactly one error; and
+`define`'s walk constructs one element once. `interfaces.rs`'s `new HTMLElement()` stays illegal.
+Date: 2026-12-16.

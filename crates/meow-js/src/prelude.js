@@ -51,7 +51,10 @@
           : tag === "script" ? new HTMLScriptElement(id, NODE_TOKEN)
           : new HTMLElement(id, NODE_TOKEN);
         const def = ce.get(tag);
-        if (def) Object.setPrototypeOf(e, def.prototype);
+        if (def) {
+          Object.setPrototypeOf(e, def.prototype);
+          constructElement(e, def);
+        }
       }
       e = watch(e, e.constructor.name);
       cache.set(id, e);
@@ -63,6 +66,59 @@
     return e._id;
   };
   const errText = (e) => { try { return String(e); } catch (_) { return "unprintable exception"; } };
+
+  // D100 also runs a custom element's constructor, once per element: a field or an arrow member it
+  // assigns is what `connectedCallback` reads, and `new` cannot build an element here (the element is
+  // a wrapper over a node). The constructor runs on a thin object whose prototype is the element —
+  // `Reflect.construct` with a `new.target` whose prototype that is, so `super()` resolves through
+  // `HTMLElement`'s tokenless branch — and the members it leaves are forwarded onto the element, so a
+  // closure that writes `this.hits` advances where the element reads it. A constructor that throws is
+  // logged once and the element stays usable; one that returns another object is refused the same way.
+  const ceBuilt = new WeakSet();
+  let constructing = null;
+  const constructElement = (el, ctor) => {
+    if (ceBuilt.has(el)) return;
+    // Marked before the run: a constructor that creates another element of its own class must not
+    // construct that element's ancestor again, and the node budget bounds how many it can create.
+    ceBuilt.add(el);
+    const newTarget = function () {};
+    newTarget.prototype = el;
+    const outer = constructing;
+    constructing = el;
+    let made;
+    try {
+      made = Reflect.construct(ctor, [], newTarget);
+    } catch (e) {
+      n.err("custom element constructor", errText(e));
+      return;
+    } finally {
+      constructing = outer;
+    }
+    if (made === null || typeof made !== "object" || Object.getPrototypeOf(made) !== el) {
+      n.err("custom element constructor", "the constructor returned another object");
+      return;
+    }
+    // Forward what the constructor left on its object; an accessor pair keeps the closure's writes and
+    // the element's reads on one value.
+    for (const key of Reflect.ownKeys(made)) {
+      const desc = Object.getOwnPropertyDescriptor(made, key);
+      if (desc === undefined) continue;
+      try {
+        if ("value" in desc) {
+          Object.defineProperty(el, key, {
+            get: () => made[key],
+            set: (v) => { made[key] = v; },
+            enumerable: desc.enumerable,
+            configurable: true,
+          });
+        } else {
+          Object.defineProperty(el, key, { ...desc, configurable: true });
+        }
+      } catch (_) {
+        // A sealed or frozen element keeps its own members; the constructor's object still has this one.
+      }
+    }
+  };
 
   // --- the window's `error` event (D166's bounded log line is what no page handler took) ---
   // A throw from a script (the Rust side calls `__meow.error`), a handler or a timer callback is
@@ -1060,6 +1116,19 @@
     return false;
   };
   class HTMLElement extends Element {
+    // A page's `super()` from a custom element's constructor has no node id or token to give: the
+    // object under construction is the thin shell whose prototype is the element being upgraded
+    // (`constructElement`), and the element already owns its node state. Any other tokenless call is
+    // a page's `new HTMLElement()`, which stays illegal.
+    constructor(id, token) {
+      if (token !== NODE_TOKEN) {
+        if (constructing === null) throw new TypeError("Illegal constructor");
+        // `new.target` is the shell's `new.target`, whose prototype is the element and whose slot in
+        // `constructing` is what makes this branch reachable at all.
+        return Object.create(new.target.prototype);
+      }
+      super(id, token);
+    }
     // Form state: a change by script fires no input or change event, as in a browser.
     get checked() { return n.tag(this._id) === "input" ? !!n.getChecked(this._id) : undefined; }
     set checked(v) {
@@ -2035,9 +2104,8 @@
   });
 
   // D100: `customElements`. Defining a name makes every element with that tag, now or created later, take the
-  // class's prototype, and calls `connectedCallback` once on those already in the document. The class's
-  // constructor is never run (an element here is a wrapper over a node, not something `new` builds), and
-  // `attributeChangedCallback` and `disconnectedCallback` are never called.
+  // class's prototype, runs the class's constructor once on it, and calls `connectedCallback` once on those
+  // already in the document. `attributeChangedCallback` and `disconnectedCallback` are never called.
   g.customElements = {
     define(name, ctor) {
       name = String(name);
@@ -2053,6 +2121,7 @@
       for (const el of document.querySelectorAll(sel)) {
         if (el.tagName.toLowerCase() !== name) continue;
         Object.setPrototypeOf(el, ctor.prototype);
+        constructElement(el, ctor);
         if (typeof el.connectedCallback === "function") {
           try { el.connectedCallback(); } catch (e) { n.err("connectedCallback", errText(e)); }
         }
