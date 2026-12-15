@@ -3085,6 +3085,19 @@ fn install<'js>(
         Ok(())
     });
     native!("getHref", |_c, d| Ok::<_, Error>(d.url().to_string()));
+    // `element.focus()` and `document.activeElement`: the focus state is blitz's. `set_focus_to`
+    // queues the `focus`/`blur`/`focusin`/`focusout` events the Tab path fires and refuses a node that
+    // is not in the document; it marks the two elements' state and asks for the redraw the `:focus`
+    // rule needs, and runs no style or layout pass of its own. The prelude refuses a `disabled` control
+    // before this is reached.
+    native!("focusElement", |c, d, id: f64| {
+        let id = element(&c, d, id)?;
+        d.set_focus_to(id);
+        Ok::<_, Error>(())
+    });
+    native!("activeElement", |_c, d| Ok::<_, Error>(
+        d.get_focussed_node_id().map(fid)
+    ));
     // `document.characterSet`/`document.contentType`: the encoding the response declared (uppercased,
     // UTF-8 when it named none) and the MIME type the shell decided. The shell hands both in when the
     // document is built; a script never chooses them.

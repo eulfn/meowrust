@@ -1,0 +1,146 @@
+//! `element.focus()`, `element.blur()` and `document.activeElement`: a page that autofocuses a field on
+//! load, or a focus manager that reads the active element, got a `TypeError` or `undefined` before.
+
+use std::time::{Duration, Instant};
+
+use blitz_dom::{BaseDocument, DocumentConfig};
+use blitz_html::HtmlDocument;
+use blitz_traits::events::DomEventData;
+use meow_js::{Js, start};
+
+const URL: &str = "http://example.com/focus";
+
+fn page(html: &str) -> (BaseDocument, Js) {
+    let mut doc = HtmlDocument::from_html(
+        html,
+        DocumentConfig {
+            base_url: Some(URL.to_owned()),
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let (js, errors) = start(&mut doc, Some(URL));
+    assert!(errors.is_empty(), "{errors:?}");
+    (doc, js.expect("engine"))
+}
+
+fn text(doc: &BaseDocument, id: &str) -> String {
+    let n = doc.get_element_by_id(id).expect("element");
+    doc.get_node(n).unwrap().text_content()
+}
+
+/// Run the timers due at `at`, then deliver the `focus`/`blur` events blitz queued the way the shell's
+/// event driver does — neither bubbles, so the chain is the target alone — for a few rounds, so a
+/// listener that moves the focus again is followed.
+fn run_and_deliver(doc: &mut BaseDocument, js: &Js, at: Duration) {
+    js.enter(doc, |_| {
+        js.tick(Instant::now() + at);
+    });
+    for _ in 0..4 {
+        let mut queued = Vec::new();
+        while let Some(event) = doc.pop_pending_event() {
+            let ty = match &event.data {
+                DomEventData::Focus(_) => "focus",
+                DomEventData::Blur(_) => "blur",
+                _ => continue,
+            };
+            queued.push((ty, event.target));
+        }
+        if queued.is_empty() {
+            return;
+        }
+        js.enter(doc, |_| {
+            for (ty, target) in &queued {
+                js.dispatch(ty, false, &[*target], &[]);
+            }
+        });
+    }
+}
+
+/// `focus()` moves the focus and fires one `focus`, the element that held it gets one `blur`, `blur()`
+/// hands the focus to the body, and a fresh page's active element is the body.
+#[test]
+fn focus_and_blur_move_the_focus_and_fire_their_events() {
+    let (mut doc, js) = page(
+        r#"<!doctype html><title>focus</title><body><p id=log></p><input id=a><input id=b>
+        <script>
+          window.log = [];
+          window.note = function () {
+            var active = document.activeElement;
+            document.getElementById('log').textContent = log.join(',') + '@' +
+              (active === document.body ? 'body' : String(active && active.id));
+          };
+          document.getElementById('log').textContent =
+            (document.activeElement === document.body) + '|' + document.activeElement.tagName;
+          ['a', 'b'].forEach(function (id) {
+            var el = document.getElementById(id);
+            el.addEventListener('focus', function () { log.push(id + ':focus'); note(); });
+            el.addEventListener('blur', function () { log.push(id + ':blur'); note(); });
+          });
+          setTimeout(function () { document.getElementById('a').focus(); }, 0);
+          setTimeout(function () { document.getElementById('b').focus(); }, 1000);
+          setTimeout(function () { document.getElementById('b').blur(); }, 2000);
+        </script></body>"#,
+    );
+    assert_eq!(
+        text(&doc, "log"),
+        "true|BODY",
+        "a fresh page's activeElement is the body"
+    );
+
+    run_and_deliver(&mut doc, &js, Duration::from_millis(1));
+    assert_eq!(text(&doc, "log"), "a:focus@a");
+
+    run_and_deliver(&mut doc, &js, Duration::from_millis(1001));
+    assert_eq!(
+        text(&doc, "log"),
+        "a:focus,a:blur,b:focus@b",
+        "the element that held the focus got one blur"
+    );
+
+    run_and_deliver(&mut doc, &js, Duration::from_millis(2001));
+    assert_eq!(
+        text(&doc, "log"),
+        "a:focus,a:blur,b:focus,b:blur@body",
+        "blur() hands the focus back to the body"
+    );
+}
+
+/// A control the markup marks `disabled`, and a node that is not in the document, are refused; a focus
+/// handler that calls `focus()` on the element that already holds it does not loop — the same element
+/// twice queues nothing.
+#[test]
+fn a_disabled_or_detached_element_is_not_focused() {
+    let (mut doc, js) = page(
+        r#"<!doctype html><title>focus</title><body><p id=log></p><input id=a><input id=off disabled>
+        <script>
+          var log = [];
+          var a = document.getElementById('a');
+          var note = function () {
+            document.getElementById('log').textContent = log.join(',') + '@' +
+              (document.activeElement === a ? 'a' : 'other');
+          };
+          a.addEventListener('focus', function () {
+            log.push('a:focus');
+            if (!window.again) { window.again = true; a.focus(); }
+            note();
+          });
+          setTimeout(function () {
+            a.focus();
+            document.getElementById('off').focus();
+            var detached = document.createElement('input');
+            detached.focus();
+            log.push('end');
+            note();
+          }, 0);
+        </script></body>"#,
+    );
+
+    run_and_deliver(&mut doc, &js, Duration::from_millis(1));
+    assert_eq!(
+        text(&doc, "log"),
+        "end,a:focus@a",
+        "a disabled or detached element took the focus, or the handler's focus() looped"
+    );
+}

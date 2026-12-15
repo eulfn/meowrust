@@ -3696,3 +3696,26 @@ sequence completes.
 Verify: `crates/meow-js/tests/encoding.rs::a_stream_reports_a_bom_only_at_the_start` was RED first
 (`ab|a`) and GREEN after (`a\u{FEFF}b|a`): a streamed `a` then `EF BB BF b` keeps the U+FEFF, while a
 fresh decoder still strips a leading BOM. Date: 2026-12-15.
+
+## D277: `element.focus()`, `blur()` and `document.activeElement` are blitz's focus state
+
+Why: a page that autofocuses a field on load (`input.focus()`), or a focus manager that reads
+`document.activeElement`, threw or read `undefined`: the element prototype had no `focus`/`blur` and the
+document no `activeElement`, although blitz already keeps the focus state that Tab moves.
+
+How: two natives beside the DOM natives answer blitz's own state — `set_focus_to`, which queues the
+`focus`/`blur`/`focusin`/`focusout` events the Tab path fires, refuses a node that is not in the
+document, and only marks the two elements' state plus requests the redraw the `:focus` rule needs (no
+style or layout pass, no tree change); and `get_focussed_node_id`, from which `document.activeElement`
+is read. The prelude refuses a control the markup marks `disabled` (the attribute is present,
+whatever its value) before the native is reached, `blur()` hands the focus to the body only when this
+element holds it, and `document.activeElement` answers the body when blitz answers its root element
+(`<html>`) because nothing is focused. A focus handler that calls `focus()` on the element that already
+holds it queues nothing, so it cannot repeat its own event.
+
+Verify: `crates/meow-js/tests/focus_api.rs` was RED first (`document.activeElement` undefined) and GREEN
+after: `focus()` on a text input makes `activeElement` that input and fires one `focus`, the previous
+element gets one `blur`, `blur()` moves the focus to the body, a fresh page's `activeElement` is the
+body, a `disabled` input and a detached element take no focus, and a `focus` handler that calls
+`focus()` again fires no second event. The `tab_focus` and `text_editing` suites stay green.
+Date: 2026-12-15.
