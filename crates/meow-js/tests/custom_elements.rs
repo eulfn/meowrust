@@ -138,3 +138,107 @@ fn attach_shadow_refuses_a_bad_init_and_a_second_root() {
         "attachShadow accepted a shape a browser refuses"
     );
 }
+
+/// docs.rs and crates.io: `connectedCallback: TypeError: not a function`. A class field or an arrow
+/// member is assigned by the class's constructor, which this registry never ran: the element got the
+/// prototype but not the state, so every callback that read it threw.
+#[test]
+fn a_custom_element_starts_with_the_fields_its_constructor_sets() {
+    let (doc, errs) = run(r#"<x-c id=c></x-c><i id=out></i>
+        <script>
+          var log = [];
+          class XC extends HTMLElement {
+            constructor() {
+              super();
+              this.hits = 0;
+              this.go = () => { this.hits += 1; };
+            }
+            connectedCallback() { this.go(); log.push('up:' + this.hits); }
+          }
+          customElements.define('x-c', XC);
+          log.push('after:' + document.getElementById('c').hits);
+          document.getElementById('out').textContent = log.join(',');
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "up:1,after:1",
+        "the constructor did not run before connectedCallback read its fields"
+    );
+}
+
+/// An element created after `define` gets the constructor's fields too, and keeps them when it is
+/// inserted; without this the later element's `connectedCallback` threw exactly like the upgraded one.
+#[test]
+fn an_element_created_after_define_starts_with_its_constructors_fields() {
+    let (doc, errs) = run(r#"<div id=box></div><i id=out></i>
+        <script>
+          var log = [];
+          class XD extends HTMLElement {
+            constructor() { super(); this.hits = 0; this.go = () => { this.hits += 1; }; }
+          }
+          customElements.define('x-d', XD);
+          var made = document.createElement('x-d');
+          log.push(typeof made.go + ':' + made.hits);
+          document.getElementById('box').appendChild(made);
+          made.go();
+          log.push('inserted:' + made.hits);
+          document.getElementById('out').textContent = log.join(',');
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "function:0,inserted:1",
+        "an element created after define had no constructor state"
+    );
+}
+
+/// A constructor that throws is logged once and the element stays usable: its prototype, its own
+/// attributes and its `connectedCallback` all still work.
+#[test]
+fn a_constructor_that_throws_logs_once_and_leaves_the_element_usable() {
+    let (doc, errs) = run(r#"<x-e id=e></x-e><i id=out></i>
+        <script>
+          class XE extends HTMLElement {
+            constructor() { super(); throw new Error('boom'); }
+            hello() { return 'hi'; }
+            connectedCallback() { this.setAttribute('data-up', 'yes'); }
+          }
+          customElements.define('x-e', XE);
+          var e = document.getElementById('e');
+          e.setAttribute('data-x', '1');
+          document.getElementById('out').textContent =
+            [e.hello(), e.getAttribute('data-x'), e.getAttribute('data-up')].join(',');
+        </script>"#);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(errs[0].contains("boom"), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "hi,1,yes",
+        "a throwing constructor took the element with it"
+    );
+}
+
+/// `define`'s own walk wraps each element before it sets the prototype, so the creation path and the
+/// upgrade path both see it; the element must be constructed once, not twice.
+#[test]
+fn an_upgrade_constructs_one_element_once() {
+    let (doc, errs) = run(r#"<x-f id=f></x-f><i id=out></i>
+        <script>
+          class XF extends HTMLElement {
+            constructor() { super(); XF.built = (XF.built || 0) + 1; }
+          }
+          customElements.define('x-f', XF);
+          var e = document.getElementById('f');
+          document.querySelectorAll('x-f');
+          e.setAttribute('data-built', String(XF.built));
+          document.getElementById('out').textContent =
+            [XF.built, e.getAttribute('data-built')].join(':');
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "1:1",
+        "an element was constructed more than once"
+    );
+}
