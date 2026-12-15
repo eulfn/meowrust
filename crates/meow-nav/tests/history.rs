@@ -136,6 +136,8 @@ fn entry_errors() {
 
 /// The error page shows the refused entry, so a password in it must not be echoed back: a text that
 /// parses as a URL is named without its userinfo, and one that does not is named by its scheme alone.
+/// A text with no `@` has no userinfo to hide, so it keeps its exact form and the page still shows
+/// the typo it asks the user to check.
 #[test]
 fn a_refused_entry_does_not_echo_its_password() {
     assert_eq!(
@@ -146,6 +148,13 @@ fn a_refused_entry_does_not_echo_its_password() {
         entry("ftp://user:secret@h/"),
         Err(EntryError::BadUrl("ftp://h/".to_owned()))
     );
+    for input in ["https://example.com:99999/", "http://exa mple.com/"] {
+        assert_eq!(
+            entry(input),
+            Err(EntryError::BadUrl(input.to_owned())),
+            "{input} has no userinfo, so the refusal names it exactly"
+        );
+    }
 }
 
 const DDG: &str = "https://html.duckduckgo.com/html/?q=";
