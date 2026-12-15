@@ -191,3 +191,8 @@
   stages read `text/large` 5100 -> 296 ms and `text/medium` 496 -> 29 ms in `scripts/bench.sh` (min of 5, on the
   laptop), and R10 now judges those two wall times, so the 17x cannot come back unnoticed. | major | T30
   Developer (F009), Orchestrator re-run | fixed 2026-12-15 by the vendored fix, guarded by R10's wall rule
+<!-- fixed by the decision "the session file is capped at 512 KiB and a load never reads past it" (D292), with an 8 KiB per-URL cap -->
+- The session file has no size cap: `Session::load` (`crates/meow-shell/src/session.rs`) reads the whole file and
+  keeps every URL, and a launch saves back the tabs it did not reopen, so the file can grow past the 64 tabs a
+  window holds. A launch fetches only the first 16 (`session::MAX_TABS`). Cap it by bytes like `HISTORY_MAX_BYTES`.
+  | minor | review of a45dff9 | open
