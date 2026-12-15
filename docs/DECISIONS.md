@@ -1206,3 +1206,30 @@ Verify: `crates/meow-shell/tests/js_events.rs::a_checkbox_click_fires_change_onc
 GREEN after; `::a_label_click_fires_change_for_the_control_it_stands_for` covers the label step (it
 fails when that step is removed), `::a_click_on_a_disabled_control_fires_no_change` the disabled stop,
 and `::space_on_a_focused_checkbox_fires_input_then_change` the keyboard activation. Date: 2026-12-15.
+
+## D294: the perf gate judges four wall times at 3x, and the baseline is re-recorded
+
+Why: `bench/baseline.json` was saved before the vendored fontique fallback-cache fix (`vendor/fontique`), so it
+still held `text/large` 5100 ms and `text/medium` 496 ms against 296 ms and 29 ms on the fixed tree (F009: one
+fontconfig query per shaped block). `perf_compare.py` judged only `parse/large` peak_kib, so that 17x slowdown
+could come back through the `text` stage unnoticed, and every wall number in the stale baseline hid the same way.
+
+How: `perf_compare.py` keeps the `parse/large` peak_kib rule (10%) and also judges `wall_ms` of `text/medium`,
+`text/large`, `style/large` and `layout/large`, a regression being `new > max(3 * old, old + 20)`: 3x clears the
+measured 1.2-1.9x wall-clock swing of this machine (docs/WORKFLOW_LOG.md) while the fontique-class slowdown is
+17x, and the +20 ms floor keeps a sub-millisecond baseline (`style/small` is 0.2 ms) off absolute noise.
+`read_current` carries `wall_ms` beside `peak_kib`. `bench.sh --save` re-recorded the baseline on this tree
+(`text/large` 327 ms, `text/medium` 34 ms), so the judged numbers are the fixed ones. R10 and R31's closing
+sentence in `docs/REQUIREMENTS.md` and the README's Bench section state the rule, and the fontconfig
+`FcFontMatch` item moved to `docs/archive/KNOWN_ISSUES-fixed.md` with the new numbers.
+
+The selftest also generates a lock file for each throwaway crate (`cargo generate-lockfile --offline`):
+`gate.sh` runs its cargo steps under `--locked`, and without one every fake-crate check died at CLIPPY on cargo
+1.99 (`cannot create the lock file ... because --locked was passed`), which made the whole selftest red
+independently of this change.
+
+Verify: `scripts/tests/workflow_selftest.sh` was RED first for the new cases (`not ok 21 - text/large wall_ms
+20x: exit 0`) and is GREEN at 23 checks: `text/large wall_ms` 100 -> 2000 exits 1 with `PERF regressed
+text/large wall_ms`, 100 -> 180 exits 0. `scripts/bench.sh --save` then `scripts/gate.sh --perf` prints
+`GATE ok ... perf=ok` with the four wall keys judged, and `scripts/headless_window.sh` prints `PROVED`.
+Date: 2026-12-15.

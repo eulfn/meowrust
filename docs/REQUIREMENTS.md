@@ -25,17 +25,20 @@ R7. `scripts/gate.sh` runs, in order: `cargo fmt --all --check`, `cargo clippy -
 R8. On success `scripts/gate.sh` prints one line per step and exactly one final line
     `GATE ok tests=<passed>/<total> perf=<ok|skipped|regressed>`, then exits 0.
 R9. `scripts/gate.sh -p <crate>` applies the three checks to that crate only.
-R10. `scripts/gate.sh --perf` runs `scripts/bench.sh` after the tests and judges **`peak_kib` for `parse/large`
-     only**: it exits 1 when that one key is more than 10% worse than `bench/baseline.json`, and `perf=regressed`
-     names the offending key. The other keys sit at the process's start-up RSS, which moves by ~2 MiB with the
-     toolchain build itself (identical code reads 11.9 MB on one build and 14.2 MB under nixpkgs rustc 1.99 —
-     D10), and the M1 review measured `load/*` and `parse/small|medium` at +17.7-19.4% (~+2.1 MiB) on a
-     different toolchain build while `parse/large` passed; judging those keys would fail the gate on the
-     machine, not on the code. `wall_ms` is measured and reported but never judged, because wall clock on this
-     machine swings 1.2-1.9× between runs on identical code (docs/WORKFLOW_LOG.md) — a wall-clock failure would
-     be noise, not evidence. A baseline key the current run did not measure is still a failure (`stage missing`),
-     and asking for `--perf` with no baseline is `GATE fail no baseline`, not a silent pass. Without `--perf`
-     the summary line says `perf=skipped`.
+R10. `scripts/gate.sh --perf` runs `scripts/bench.sh` after the tests and judges **`peak_kib` for `parse/large`**
+     and **`wall_ms` for `text/medium`, `text/large`, `style/large` and `layout/large`**: it exits 1 when
+     `parse/large` is more than 10% worse than `bench/baseline.json`, or when a judged wall time is over
+     `max(3 × baseline, baseline + 20 ms)`, and `perf=regressed` names the offending key and metric. The other
+     peak keys sit at the process's start-up RSS, which moves by ~2 MiB with the toolchain build itself (identical
+     code reads 11.9 MB on one build and 14.2 MB under nixpkgs rustc 1.99 — D10), and the M1 review measured
+     `load/*` and `parse/small|medium` at +17.7-19.4% (~+2.1 MiB) on a different toolchain build while
+     `parse/large` passed; judging those keys would fail the gate on the machine, not on the code. The wall keys
+     are the ones a big slowdown shows on: wall clock on this machine swings 1.2-1.9× between runs of identical
+     code (docs/WORKFLOW_LOG.md), so a key is judged at 3× rather than at 10%, and the +20 ms floor keeps a
+     sub-millisecond baseline off absolute noise; the slowdown the rule exists for is the 17× fontique-class one
+     (`text/large` 5100 ms before the vendored fix, 296 ms after). A baseline key the current run did not measure
+     is still a failure (`stage missing`), and asking for `--perf` with no baseline is `GATE fail no baseline`,
+     not a silent pass. Without `--perf` the summary line says `perf=skipped`.
 R11. `scripts/gate.sh` fails loudly: a failing test in the workspace makes it exit non-zero, and a missing
      workspace manifest makes it exit 2.
 R12. `scripts/tests/workflow_selftest.sh` proves R7–R11 in temporary directories: a passing crate exits 0, a
@@ -106,8 +109,8 @@ R31. `scripts/bench.sh` measures a `parse`, a `style`, a `text` and a `layout` s
      `text` is Parley inline-text construction (blitz-dom's `pconstruct` / `resolve_deferred_tasks`,
      `blitz-dom/src/resolve.rs:385`), the phase the M1 review found to be ~99% of `large.html`'s first resolve,
      and `layout` covers box/taffy layout only — the stages are not folded together, or the bench mislabels the
-     cost. The `--perf` gate still judges `peak_kib` only (R10); `wall_ms` for these stages is reported, not
-     judged.
+     cost. The `--perf` gate judges `peak_kib` for `parse/large` and `wall_ms` for `text/medium`, `text/large`,
+     `style/large` and `layout/large` (R10); the other wall times are reported, not judged.
 R32. External sub-resources load: `<link rel=stylesheet>`, `<img>` and `@font-face` in a loaded page are
      fetched through a `blitz_traits::net::NetProvider` implemented on `meow-net` — a GET through the same
      `MAX_BODY_BYTES` cap and the same error naming as a top-level load (R22, R23) — and `base_url` is set on the

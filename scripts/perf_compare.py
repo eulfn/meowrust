@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""Compare a bench log against bench/baseline.json; judge parse/large and report the rest.
+"""Compare a bench log against bench/baseline.json; judge parse/large peak_kib and four wall_ms keys.
 
-Only `parse/large` peak_kib is judged (R10, amended after the M1 review): more than 10% over the
-baseline there is a regression, because it is the one key (about 23 MB, a 1 MiB page) where the parse
-itself shows. Every other key sits at the process's start-up RSS, which moves ~2 MiB with the
-toolchain build itself (D10), so those keys are measured and printed with their delta but never
-judged -- a 10% tolerance on a start-up-RSS key lets roughly 1.2 MB through unnoticed, and judging it
-fails the gate on the machine, not on the code.
+`parse/large` peak_kib is judged at +10% (R10): it is the one peak key (about 23 MB, a 1 MiB page) where
+the parse itself shows, while every other peak key sits at the process's start-up RSS and moves ~2 MiB
+with the toolchain build itself (D10), so judging those would fail the gate on the machine, not on the
+code.
 
-wall_ms is measured and printed by bench.sh but never judged, because wall clock on this machine
-swings 1.2-1.9x between runs of identical code (docs/WORKFLOW_LOG.md) -- a wall-clock failure would
-be noise, not evidence.
+`wall_ms` is judged on text/medium, text/large, style/large and layout/large: a key regresses when the
+new run is over `max(3 * old, old + 20)` ms. Three times leaves the wall-clock swing of this machine
+alone, measured at 1.2-1.9x between runs of identical code (docs/WORKFLOW_LOG.md), while the slowdown
+these keys exist to catch is 17x: before the vendored fontique fix text/large read 5100 ms and
+text/medium 496 ms against 296 ms and 29 ms after it (F009, one fontconfig query per shaped block). The
++20 ms floor keeps a key whose baseline is a fraction of a millisecond from failing on absolute noise,
+where 3x is a few tenths of a millisecond.
+
+The other wall_ms keys are recorded by bench.sh and not judged, for the same start-up reason the other
+peak_kib keys are not.
 
 A baseline key the current run did not measure is still a failure (a stage that stopped being measured
 is a lost claim, not a pass), and that applies to the reported keys too.
@@ -23,6 +28,8 @@ JUDGED_KEY = "parse/large"
 JUDGED = "peak_kib"
 TOLERANCE = 1.10
 
+JUDGED_WALL = ("text/medium", "text/large", "style/large", "layout/large")
+
 
 def read_current(path):
     current = {}
@@ -30,7 +37,10 @@ def read_current(path):
         for line in fh:
             fields = dict(part.split("=", 1) for part in line.split() if "=" in part)
             if {"stage", "page", "wall_ms", "peak_kib"} <= fields.keys():
-                current[f"{fields['stage']}/{fields['page']}"] = float(fields["peak_kib"])
+                current[f"{fields['stage']}/{fields['page']}"] = {
+                    "wall_ms": float(fields["wall_ms"]),
+                    "peak_kib": float(fields["peak_kib"]),
+                }
     return current
 
 
@@ -41,11 +51,16 @@ def delta(old, new):
     return f"{old:g} -> {new:g} ({new / old * 100 - 100:+.1f}%)"
 
 
-def judge(key, old, new):
+def judge(old, new):
     # True (bad) when a non-positive baseline grew, or a positive baseline grew past the tolerance.
     if old <= 0:
         return new > 0
     return new > old * TOLERANCE
+
+
+def wall_judge(old, new):
+    # 3x clears the 1.2-1.9x noise; +20 ms keeps a sub-millisecond baseline off absolute noise.
+    return new > max(3 * old, old + 20)
 
 
 def main():
@@ -60,11 +75,12 @@ def main():
             print(f"stage missing: {key}")
             bad = True
             continue
+
         old = float(entries[key][JUDGED])
-        new = current[key]
+        new = current[key][JUDGED]
         shown = delta(old, new)
         if key == JUDGED_KEY:
-            if judge(key, old, new):
+            if judge(old, new):
                 print(f"PERF regressed {key} {JUDGED} {shown}")
                 bad = True
             else:
@@ -73,8 +89,17 @@ def main():
             # Measured and reported, never judged: these keys move with the toolchain build (D10).
             print(f"PERF measured {key} {JUDGED} {shown} not judged")
 
-    # wall_ms is recorded history, never judged: one line, not six numbers (bench.sh already printed them).
-    print(f"PERF wall_ms recorded only: {len(entries)} keys, not judged (see docs/WORKFLOW_LOG.md)")
+        if key in JUDGED_WALL:
+            old_wall = float(entries[key]["wall_ms"])
+            new_wall = current[key]["wall_ms"]
+            shown = delta(old_wall, new_wall)
+            if wall_judge(old_wall, new_wall):
+                print(f"PERF regressed {key} wall_ms {shown}")
+                bad = True
+            else:
+                print(f"PERF ok {key} wall_ms {shown}")
+
+    print(f"PERF wall_ms judged on {len(JUDGED_WALL)} keys ({', '.join(JUDGED_WALL)}); the rest are recorded by bench.sh")
     return 1 if bad else 0
 
 

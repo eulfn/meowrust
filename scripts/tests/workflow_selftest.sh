@@ -33,6 +33,8 @@ run_gate() { # run_gate <dir> [gate args...]
 
 new_crate() { # new_crate <dir> <package name>
   mkdir -p "$1/src"
+  # generate-lockfile needs a target; each case overwrites this placeholder with its own lib.rs.
+  : >"$1/src/lib.rs"
   cat >"$1/Cargo.toml" <<EOF
 [package]
 name = "$2"
@@ -41,6 +43,16 @@ edition = "2024"
 
 [workspace]
 EOF
+  lock_tree "$1"
+}
+
+# gate.sh runs its cargo steps under `--locked`, which refuses a tree whose Cargo.lock it would have to
+# write, so every throwaway crate needs one before the gate is driven in it.
+lock_tree() {
+  if ! (cd "$1" && cargo generate-lockfile --offline >/dev/null 2>&1); then
+    echo "selftest: cargo generate-lockfile --offline failed in $1" >&2
+    exit 1
+  fi
 }
 
 # 1: a directory with no manifest.
@@ -237,9 +249,11 @@ fn main() {
     );
 }
 EOF
+lock_tree "$PERF_DIR"
 write_baseline() { # write_baseline <wall_ms> <peak_kib> [extra key]
   # The throwaway tree has crates/meow-net but no bench example, so only the probe stages are written
-  # into this baseline; the tree measures style/text/layout/dump too, but nothing judges them.
+  # into this baseline; the tree measures style/text/layout/dump too, and only the probe's parse/large
+  # peak_kib and four wall_ms keys are ever judged.
   python3 - "$PERF_DIR/bench/baseline.json" "$1" "$2" "${3:-}" <<'PY'
 import json
 import sys
@@ -309,9 +323,9 @@ else
   bad "--perf within tolerance: exit $rc, output: $(cat "$OUT")"
 fi
 
-# Only peak_kib is judged (R10), and only for parse/large. wall_ms is recorded but never fails,
-# however absurd; parse/large peak_kib still regresses at +11% and names the key. Fixed inputs keep
-# these off the wall-clock noise bench.sh sees.
+# Only parse/large peak_kib is judged among the peak keys (R10), and wall_ms only on the four keys the
+# fontique-class cost showed up on; a wall_ms on any other key is recorded but never fails, however
+# absurd. Fixed inputs keep these off the wall-clock noise bench.sh sees.
 perf_rule() { # perf_rule <key> <old wall_ms> <old peak_kib> <new wall_ms> <new peak_kib>
   local key=$1 old_wall=$2 old_peak=$3 new_wall=$4 new_peak=$5
   local dir=$TMP/rule
@@ -328,22 +342,22 @@ EOF
 }
 
 if perf_rule parse/large 1.0 1000 1.9 1000 >"$OUT" 2>&1; then rc=0; else rc=$?; fi
-if [ "$rc" -eq 0 ] && grep -q '^PERF wall_ms recorded only: ' "$OUT" && ! grep -q '^PERF regressed' "$OUT"; then
-  ok "wall_ms 1.0 -> 1.9 ms is never judged: exit 0"
+if [ "$rc" -eq 0 ] && grep -q '^PERF wall_ms judged on ' "$OUT" && ! grep -q '^PERF regressed' "$OUT"; then
+  ok "wall_ms 1.0 -> 1.9 ms on an unjudged key is never judged: exit 0"
 else
   bad "wall_ms 1.0 -> 1.9: exit $rc, output: $(cat "$OUT")"
 fi
 
 if perf_rule parse/large 1.0 1000 50.0 1000 >"$OUT" 2>&1; then rc=0; else rc=$?; fi
 if [ "$rc" -eq 0 ] && ! grep -q '^PERF regressed' "$OUT"; then
-  ok "wall_ms 1.0 -> 50.0 ms is still never judged: the absurd case is the point, exit 0"
+  ok "wall_ms 1.0 -> 50.0 ms on an unjudged key is still never judged: the absurd case is the point, exit 0"
 else
   bad "wall_ms 1.0 -> 50.0: exit $rc, output: $(cat "$OUT")"
 fi
 
 if perf_rule parse/large 1000 1000 1000 1110 >"$OUT" 2>&1; then rc=0; else rc=$?; fi
 if [ "$rc" -eq 1 ] && grep -qx 'PERF regressed parse/large peak_kib 1000 -> 1110 (+11.0%)' "$OUT" \
-  && grep -q '^PERF wall_ms recorded only: ' "$OUT"; then
+  && grep -q '^PERF wall_ms judged on ' "$OUT"; then
   ok "peak_kib 1000 -> 1110 KiB on parse/large regresses and names the key"
 else
   bad "peak_kib regression: exit $rc, output: $(cat "$OUT")"
@@ -399,6 +413,23 @@ if [ "$rc" -eq 0 ] && grep -qx 'PERF ok parse/large peak_kib 21448 -> 20000 (-6.
   ok "parse/large -6.8% (improved): exit 0, never a regression"
 else
   bad "parse/large -6.8%: exit $rc, output: $(cat "$OUT")"
+fi
+
+# 5: wall_ms on a judged key (text/medium, text/large, style/large, layout/large) regresses past
+# max(3x, +20 ms): 100 -> 2000 ms is the fontique-class 20x and must fail, naming the key and metric.
+if perf_rule text/large 100 100000 2000 100000 >"$OUT" 2>&1; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 1 ] && grep -q '^PERF regressed text/large wall_ms' "$OUT"; then
+  ok "text/large wall_ms 100 -> 2000 ms (20x): exit 1 and 'PERF regressed text/large wall_ms'"
+else
+  bad "text/large wall_ms 20x: exit $rc, output: $(cat "$OUT")"
+fi
+
+# 6: the same key at 1.8x, inside the 1.2-1.9x wall-clock swing, is noise: exit 0.
+if perf_rule text/large 100 100000 180 100000 >"$OUT" 2>&1; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 0 ] && ! grep -q '^PERF regressed' "$OUT"; then
+  ok "text/large wall_ms 100 -> 180 ms (1.8x): exit 0"
+else
+  bad "text/large wall_ms 1.8x: exit $rc, output: $(cat "$OUT")"
 fi
 
 # 22) docs_check.sh: a doc naming a test file that is not on the tree fails with exit 1.
