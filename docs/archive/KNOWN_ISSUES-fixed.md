@@ -177,3 +177,14 @@
   `load` reads no more than the cap and stops on a line boundary; proven by
   `tests/session.rs::a_session_over_the_cap_writes_no_more_than_the_cap` and
   `::a_session_file_over_the_cap_is_not_read_whole` (each RED first)
+<!-- fixed 2026-12-15 by the vendored fontique fallback-cache fix (vendor/fontique, D26); re-measured -->
+- **First load paid one fontconfig `FcFontMatch` per shaped block, and fontique 0.14.0 could not cache it**: for a
+  document that carries a `lang` attribute, `canonical_locale` (`fontique/src/fallback.rs:200-288`) listed only
+  Arab/Beng/Deva/Ethi/Hani/Hebr/Tibt, so `FallbackMap::set_or_append` refused the Latin+locale key, the
+  single-slot `FallbackCache` (`collection/mod.rs:650`) stayed pointed at the appended Han families, and every
+  inline-layout construction re-queried the system. Measured (F009, T30) on the unfixed tree: `medium.html` made
+  1,910 calls and spent 500 of its 513 ms first resolve there; `large.html` 19,370 calls / 5.1 s; deleting the
+  fixture's `lang="en"` dropped the count to 2 and the first resolve to ~36 ms. With the vendored fix the same
+  stages read `text/large` 5100 -> 296 ms and `text/medium` 496 -> 29 ms in `scripts/bench.sh` (min of 5, on the
+  laptop), and R10 now judges those two wall times, so the 17x cannot come back unnoticed. | major | T30
+  Developer (F009), Orchestrator re-run | fixed 2026-12-15 by the vendored fix, guarded by R10's wall rule
