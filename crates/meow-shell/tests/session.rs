@@ -123,8 +123,8 @@ fn an_empty_or_missing_file_is_no_session() {
 fn a_session_over_the_cap_writes_no_more_than_the_cap() {
     let home = home("cap-save");
     let session = Session::for_data_home(&home);
-    let pad = "x".repeat(200 << 10);
-    let urls: Vec<String> = (0..4)
+    let pad = "x".repeat(8000);
+    let urls: Vec<String> = (0..MAX_OPEN_TABS + 16)
         .map(|n| format!("https://t{n}.example/{pad}"))
         .collect();
     session.save(&urls);
@@ -142,6 +142,37 @@ fn a_session_over_the_cap_writes_no_more_than_the_cap() {
         "the tabs kept are the first ones, in order"
     );
     assert!(loaded.len() < urls.len(), "the list was written whole");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The save's bytes are shared by every tab, so a URL that spends nearly all of them must lose only
+/// its own restore: one page can navigate a tab to a URL of `nav::MAX_URL_BYTES` (2 MiB), and before
+/// the per-URL cap it pushed every later tab out of the file, which the next save then overwrote.
+#[test]
+fn a_long_url_loses_only_its_own_tab() {
+    let home = home("url-cap");
+    let session = Session::for_data_home(&home);
+    // Ten bytes under the whole budget: not even one short line fits beside it.
+    let hostile = format!(
+        "https://hostile.example/{}",
+        "x".repeat(SESSION_MAX_BYTES - 34)
+    );
+    let urls = vec![
+        hostile,
+        "https://a.example/".to_owned(),
+        "https://b.example/".to_owned(),
+        "https://c.example/".to_owned(),
+    ];
+    session.save(&urls);
+    assert_eq!(
+        session.load(),
+        vec![
+            "https://a.example/".to_owned(),
+            "https://b.example/".to_owned(),
+            "https://c.example/".to_owned(),
+        ],
+        "a long URL took the other tabs' restore with it"
+    );
     let _ = std::fs::remove_dir_all(&home);
 }
 

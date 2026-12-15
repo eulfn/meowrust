@@ -20,10 +20,13 @@ pub const MAX_OPEN_TABS: usize = 64;
 
 /// The most a saved session may hold, and the most a load will read: a page can navigate a tab to a
 /// URL of `MAX_URL_BYTES` (2 MiB) and a window holds [`MAX_OPEN_TABS`] (64) of them, so the tab list
-/// alone can describe 128 MiB and a launch used to read it all back. Past this a save keeps the tabs
-/// that fit — the first ones, so the tab order a launch restores is unchanged — and the end of the
-/// list goes, as the history drops records past its own cap.
+/// alone can describe 128 MiB and a launch used to read it all back. Past this a URL that does not
+/// fit is skipped and the others keep their order, so one tab cannot spend the bytes another needs.
 pub const SESSION_MAX_BYTES: usize = 512 << 10;
+
+/// The longest URL a save keeps: a URL longer than this is not saved, so one tab cannot use up the
+/// budget the other tabs need. [`SESSION_MAX_BYTES`] divided by [`MAX_OPEN_TABS`] (8 KiB).
+pub const SESSION_URL_MAX_BYTES: usize = SESSION_MAX_BYTES / MAX_OPEN_TABS;
 
 pub(crate) const SESSION_FILE: &str = "session";
 
@@ -363,13 +366,14 @@ fn prune_unclean(path: &Path) {
     }
 }
 
-/// The session file's text, never longer than [`SESSION_MAX_BYTES`]: every URL that still fits is
-/// kept, in order, so the tab order a launch restores is the one that was saved and only the end of
-/// the list goes. Empty when no URL fits at all.
+/// The session file's text, never longer than [`SESSION_MAX_BYTES`]: every URL at or under
+/// [`SESSION_URL_MAX_BYTES`] that fits is kept, in order, so the tab order a launch restores is the
+/// one that was saved. A URL that does not fit is skipped and the others keep their order, so a long
+/// URL loses only its own tab. Empty when no URL fits at all.
 fn bounded_file(urls: &[String]) -> String {
     let mut text = String::new();
     for url in urls {
-        if text.len() + url.len() + 1 > SESSION_MAX_BYTES {
+        if url.len() + 1 > SESSION_URL_MAX_BYTES || text.len() + url.len() + 1 > SESSION_MAX_BYTES {
             continue;
         }
         text.push_str(url);
