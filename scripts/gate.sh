@@ -190,17 +190,25 @@ echo "SEAM ok"
 # A decision is named in a code comment by its title, not its number (AGENTS.md): docs/DECISIONS.md
 # entries get renumbered when branches merge and the old ones sit in docs/archive/, so a number
 # written into a comment goes stale. The references already on the tree stay; only a line this branch
-# adds to a crate's src/ may not carry one. Text only, no cargo; a tree with no origin/staging (the
+# adds to a crate's src/ may not carry one. Compared from the merge base, never the staging tip: a
+# line staging has since edited or deleted shows up as added in this branch's tree and would be
+# blamed on a branch that never touched it. Text only, no cargo; a tree with no origin/staging (the
 # workflow selftest's throwaway crates) has no branch to compare against.
 if git -C "$ROOT" rev-parse --verify -q origin/staging >/dev/null 2>&1; then
-  added=$(git -C "$ROOT" diff origin/staging -- 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' \
-    | grep -E '^\+' | grep -v '^+++' | grep -E '//.*D[0-9]{2,3}' || true)
-  if [ -n "$added" ]; then
-    printf '%s\n' "$added"
-    echo "DECREF fail: name the decision by its title, not its number"
-    exit 1
+  base=$(git -C "$ROOT" merge-base origin/staging HEAD 2>/dev/null || true)
+  added=""
+  if [ -z "$base" ]; then
+    echo "DECREF skipped"
+  else
+    added=$(git -C "$ROOT" diff "$base" -- 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' \
+      | grep -E '^\+' | grep -v '^+++' | grep -E '//.*\bD[0-9]+\b' || true)
+    if [ -n "$added" ]; then
+      printf '%s\n' "$added"
+      echo "DECREF fail: name the decision by its title, not its number"
+      exit 1
+    fi
+    echo "DECREF ok"
   fi
-  echo "DECREF ok"
 else
   echo "DECREF skipped"
 fi
