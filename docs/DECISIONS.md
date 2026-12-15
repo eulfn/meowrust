@@ -3895,3 +3895,29 @@ Verify: `crates/meow-js/tests/fetch.rs::a_relative_fetch_resolves_against_the_pu
 first (the request line read `/x` after `pushState('/sub/')`) and GREEN after, expecting `/sub/x`, then
 `/abs` for an absolute URL, then `/x` again after `history.back()`, with no extra request; the
 js_events history/popstate tests stay green. Date: 2026-12-15.
+## D288: `script-src-elem` and `script-src-attr` are parsed and judged apart
+
+Why: CSP3 splits the script directive three ways, and the policy read only `script-src`, so a page that
+pinned its handlers with `script-src-attr 'none'` while allowing elements still ran them: the inline
+`on…=` attribute is judged by a list of its own, not by the one `<script>` elements and external scripts
+read.
+
+How: `Policy` keeps an `attr_sources` list (and `attr_has_hash`) beside `sources`, both built by one
+`script_list` helper that applies the same rules — an empty directive restricts everything, a list of only
+tokens this build cannot judge restricts nothing, and a hash-only list restricts to the inline script it
+names. The element list resolves `script-src-elem`, then `script-src`, then `default-src`; the attribute
+list resolves `script-src-attr`, then `script-src`, then `default-src`. `allows_inline`,
+`allows_inline_script`, `allows_external` and `allows_added_external` keep reading the element list, and
+the new `allows_inline_handler` reads the attribute list; the engine's inline-handler gate now calls it, so
+a page that pins its handlers loses them and keeps its scripts. Both lists count in the parse filter, so a
+header naming only a variant is a policy rather than nothing. Nothing about matching, the caps or the
+script budget changes: the lists are read once, at build time.
+
+Verify: `crates/meow-net/tests/csp_policy.rs::script_src_elem_and_attr_override_script_src_for_their_own_kind`
+and `::each_variant_falls_back_to_script_src_and_default_src` were RED first (`allows_inline_handler` did
+not exist) and GREEN after: `script-src-elem` overrides `'self'` for elements, `script-src-attr 'none'`
+refuses handlers while the element list still runs the inline `<script>`, and each variant falls back to
+`script-src` then `default-src`. `crates/meow-shell/tests/csp.rs::
+script_src_attr_holds_the_pages_handlers_and_elem_its_scripts` was RED for the same reason and proves end
+to end that a click runs no `onclick=` handler under `script-src-attr 'none'` and that the same handler runs
+under `script-src 'none'; script-src-attr 'unsafe-inline'`. Date: 2026-12-15.
