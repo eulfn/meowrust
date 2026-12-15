@@ -7,9 +7,8 @@ expect pages that look wrong and features that are missing; the last section lis
 This guide is written for someone who is not a programmer. You need to type two commands once to build the
 browser; after that it is one command to start it.
 
-Everything here was checked against the code in this repository (`crates/meow-shell/src/main.rs`, `nav.rs`,
-`interact.rs`, `store.rs`, `crates/meow-nav`, `crates/meow-net`) and against `docs/KNOWN_ISSUES.md`, on
-2026-12-11. Where the code and an older document disagreed, the code won.
+Everything here was checked against the code (`crates/meow-shell`, `crates/meow-nav`, `crates/meow-net`,
+`crates/meow-js`) on 2026-12-15. Where the code and an older document disagreed, the code won.
 
 ## Build it (once)
 
@@ -90,10 +89,10 @@ from (`[1*] Hacker News  [2] Rust` — the star is the tab you are looking at).
 | Esc | Stop typing and go back to the page |
 | Backspace or Delete | Delete the last character |
 | Ctrl+A | Select the whole address |
+| Ctrl+V or Shift+Insert | Paste the first non-blank line of the clipboard |
 | printable keys | Type |
 
-There is no mouse focus, no cursor movement inside the address, and no paste: `Ctrl+V` does nothing. If you
-want to visit an address you copied, type it.
+There is no mouse focus and no cursor movement inside the address: typing and pasting add at the end.
 
 ### On a page
 
@@ -111,6 +110,8 @@ want to visit an address you copied, type it.
 | Ctrl+H | Show the history page |
 | Ctrl+Shift+D | Switch the colour scheme (dark/light) for the rest of the run |
 | Ctrl+Shift+S | Save a screenshot of the window to `~/Pictures/meowrust-<time>.png` |
+| Ctrl+U | Show the page's source in a new tab |
+| F1 | Show the help page (every key) |
 | Tab / Shift+Tab | Move to the next / previous link or form field on the page |
 | Enter, Space | Activate the focused link or button |
 | Esc | Stop the page loading; leave find mode |
@@ -143,6 +144,7 @@ the page only scrolls.
 |---|---|
 | Ctrl+T | New tab (the start page), and type its address |
 | Ctrl+W | Close the tab; closing the last one quits |
+| Ctrl+Shift+T | Reopen the tab you closed last |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Ctrl+1 … Ctrl+9 | Go to tab 1 … 9 |
 
@@ -161,12 +163,14 @@ Middle-click or Ctrl+click a link to open it in a tab behind the current one (se
 
 What happens to what you type, in this order:
 
-- `http://…`, `https://…` and `file:///…` are used as they are. `about:blank` gives a blank page.
+- `http://…`, `https://…` and `file:///…` are used as they are. `about:blank` gives a blank page, and
+  `view-source:https://…` shows a page's source.
 - A path that exists on your disk opens that file. A name that reads as a host (`example.com`: a dot,
   no space or slash) is still a host, so a file of that name needs an explicit `./` or absolute path
   (`./example.com`, `/home/you/page.html`).
 - If what you typed has a space in it, an `@` in it, or a colon before a scheme-like word (`mailto:…`), it
-  becomes a **web search**: `https://html.duckduckgo.com/html/?q=<your text>`.
+  becomes a **web search**: `https://html.duckduckgo.com/html/?q=<your text>` (or the search address in your
+  settings file, see "Settings").
 - Otherwise it is treated as a host: `example.com` becomes `https://example.com/`, `localhost` and IP
   addresses become `http://…` (local servers rarely have certificates), and a single word with no dot —
   `rust` — becomes a web search.
@@ -189,19 +193,22 @@ chosen by the page, so a hostile page must not be able to make Enter take you so
 
 - **HTML and CSS** are rendered by Blitz: the box model, flexbox, floats, margins, absolute positioning and
   overflow all work. It is not pixel-perfect like Chrome or Firefox; expect layouts to differ.
-- **Images**: PNG is displayed. JPEG, GIF and WebP are recognised as images but not decoded, so they show as
-  nothing (the build enables only the PNG decoder).
+- **Images**: PNG, JPEG, GIF and WebP are displayed, and SVG through the renderer's own SVG support.
 - **Text and other files.** A response that says it is text (`text/plain`, a `.txt`, a stylesheet) is shown as
   text in a monospaced view. Anything else that is neither HTML, XHTML nor an image — JSON, XML, PDF — is
   shown as text too, so a PDF or a JSON reply appears as its raw content rather than as a document or a page.
   A response with *no* content type falls back to the file name: images and `.txt`/`.md` by extension, and
   everything else is parsed as HTML.
 - **JavaScript** is an embedded QuickJS engine: inline and external scripts run in document order before
-  the first paint, with a working DOM subset, events, timers, `fetch` (same origin only), `localStorage` and
-  `sessionStorage` (per site, capped), `URL`, `URLSearchParams`, `matchMedia` and `navigator`. A script is
-  cut off after 2 seconds and a page's script memory is capped at 64 MiB.
-- **Forms** work on `http` and `https` pages, with GET and POST. After a form has been submitted, Back,
-  Forward and Reload show "This page was the result of a form submit" instead of sending it again.
+  the first paint, and scripts a script adds run too. It has a DOM subset, events, timers,
+  `requestAnimationFrame`, `fetch` and `XMLHttpRequest` (the page's own site only), `history.pushState`,
+  `localStorage` and `sessionStorage` (per site, capped), `URL`, `matchMedia`, `getComputedStyle` (partial),
+  `MutationObserver`, `IntersectionObserver` and `navigator`. A script is cut off after 2 seconds, a page's
+  scripts after 5 seconds in total, and a page's script memory is capped at 64 MiB.
+- **Forms** work on `http` and `https` pages, with GET and POST (also `multipart/form-data`). On a local
+  `file://` page a GET form works and a POST form shows a page saying why it was not sent. After a form has
+  been submitted, Back, Forward and Reload show "This page was the result of a form submit" instead of
+  sending it again.
 - **Cookies** are kept per site, for the run: logging in works, and a site's cookies are sent back to that
   site only. Nothing is written to disk, so closing the browser logs you out.
 - **Downloads**: clicking a link that leads to a file (a PDF, an archive) saves it in `~/Downloads` and
@@ -215,8 +222,19 @@ chosen by the page, so a hostile page must not be able to make Enter take you so
 - **The colour scheme**: the desktop's dark/light setting is read at startup and pages that ask for
   `prefers-color-scheme` get it. Ctrl+Shift+D flips it.
 - **Very deep markup** — more than 8 192 nested elements — is refused before it is rendered, with a page
-  that says so. A *script* that builds a deep page can still overflow the stack and close the window (see
-  below).
+  that says so; a page a script builds is held to the same limit.
+
+### Settings
+
+An optional plain-text file, `~/.config/meowrust/settings` (or under `$XDG_CONFIG_HOME`), read at start. One
+`key = value` per line, `#` starts a comment; a bad line is reported in the terminal and ignored.
+
+| Key | What it sets |
+|---|---|
+| `search` | The search address for what you type that is not an address (must be `https`, takes `q`) |
+| `home` | The page Alt+Home goes to when the window opened without an address |
+| `zoom` | The zoom new tabs open at and Ctrl+0 returns to (0.25 to 5.0) |
+| `scheme` | `light`, `dark` or `auto` (ask the desktop) |
 
 ### When a page will not load
 
@@ -230,29 +248,20 @@ for the rest of the run and loads the page; nothing is saved, so the next start 
 
 ## What does not work yet
 
-These are real gaps, not bugs in a setting. They come from `docs/KNOWN_ISSUES.md`, corrected against the
-code where that document was out of date.
+Real gaps, roughly in the order you will meet them:
 
-- **No visible tab strip.** Tabs exist and the title counts them, but you cannot click a tab.
-- **The address bar is a title-bar mode**, not a drawn field: no mouse focus, no cursor movement, no
-  selection with the mouse, no paste.
-- **`target="_blank"` is ignored**: a link that asks for a new window opens in the current tab. Middle-click
-  or Ctrl+click is the way to open a link in a background tab.
-- **Images other than PNG are not decoded** (JPEG, GIF, WebP show as nothing).
-- **No PDF viewer and no JSON viewer**: both are shown as plain text. A response with no content type at
-  all and an unrecognised file name is still parsed as HTML.
-- **A script-built deep page can still crash the window.** Markup past 8 192 levels is refused, but a page
-  whose script builds thousands of nested elements can overflow the stack.
-- **Forms**: a form on a `file://` page does nothing, a form that asks for PUT or DELETE is dropped, and a
-  file input is not uploaded.
-- **JavaScript is a subset**: no modules, no XHR, no `history`, no `window.open`, no `getComputedStyle`, no
-  text selection API, no capture-phase listeners, no mouse-move/scroll/resize events. `fetch` works only for
-  the page's own site. Scripts a script adds are not run.
-- **No printing, no "view source", no find highlight**, no download manager or progress display, and no
-  settings: every choice is a key press for the current run.
-- **Not every page looks right.** Layout, fonts and CSS support come from Blitz and are younger than the
-  browsers you are used to; `docs/findings/013-compat-survey-rerun.md` is the project's own count: on one
-  day, 24 of 25 real pages drew, and 11 script errors were left across 6 of them.
+- **Heavy pages are slow to appear.** Every script runs before the first paint, up to 5 seconds of
+  JavaScript per page, so a news site with large scripts shows nothing for several seconds.
+- **No visible tab strip and no drawn address bar.** Tabs exist and the title counts them, but you cannot
+  click a tab; the address is typed in the title (no mouse, no cursor movement).
+- **Not every page looks right.** Layout, fonts and CSS come from Blitz and are younger than the browsers
+  you are used to.
+- **JavaScript is a subset**: no modules, no `window.open`, no capture-phase listeners, no mouse-move or
+  resize events, and `fetch`/`XMLHttpRequest` reach only the page's own site.
+- **Nothing is kept on disk but history, bookmarks, the session and `localStorage`**: cookies and the page
+  cache last for the run, so closing the browser logs you out and the next start downloads every page again.
+- **Forms**: PUT and DELETE forms are dropped and a file input sends no file.
+- **No printing**, no find highlight (find only scrolls), no download manager or progress display.
 
 ## Reporting a bug
 
