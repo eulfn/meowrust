@@ -1240,3 +1240,30 @@ Verify: `scripts/tests/workflow_selftest.sh` was RED first for the new cases (`n
 text/large wall_ms`, 100 -> 180 exits 0. `scripts/bench.sh --save` then `scripts/gate.sh --perf` prints
 `GATE ok ... perf=ok` with the four wall keys judged, and `scripts/headless_window.sh` prints `PROVED`.
 Date: 2026-12-15.
+
+## D296: An element's collections read the subtree it has, in one walk
+
+Why: `getElementsByTagName` and `getElementsByClassName` existed only on the document, so
+`el.getElementsByTagName('a')` — what older widgets call on a container — threw, and
+`hasAttributes` was absent altogether; KNOWN_ISSUES' DOM inventory named neither. blitz-dom can run a
+scoped selector, but a tag name is not a selector: a page passes `'*'`, a custom element's name, or a
+name a selector rejects, and a browser answers each with a list, never a throw.
+
+How: one native, `descendants`, walks the element's subtree once, in tree order, with an explicit
+stack (no recursion a page can drive), and returns the matches as node ids. `"tag"` matches the name
+ASCII case-insensitively, `'*'` every element and `""` none; `"class"` requires every whitespace
+separated token to be in the element's `class` attribute, and an empty argument matches nothing. The
+element itself is never a candidate and no selector is parsed. The walk visits nodes the tree already
+holds and builds none, so it cannot raise or bypass the node caps (`DOM_NODES` for script-built
+nodes, the shell's parse caps) and any number of reads leaves the tree the same size. The prelude
+wraps the ids in the same list the document's own members return (index, `length`, `item`), rebuilt
+on every read, and `hasAttributes` answers whether `getAttributeNames()` is non-empty.
+
+Verify: `crates/meow-js/tests/dom_members.rs::element_collections_are_scoped_in_tree_order` was RED
+first (`not a function`) and is GREEN (three `a` in tree order, two of class `x`, `'*'` every
+descendant element but not the container, empty matches length 0, `item(1)`, and a read after a
+removal follows the tree); `::has_attributes_answers_whether_any_attribute_is_set` is GREEN (false on
+a bare `div`, true after `setAttribute`, false again after `removeAttribute`), and
+`::a_page_cannot_make_a_collection_build_nodes` proves 5 000 script-built spans and 100 reads leave
+the document's own element count unchanged. `scripts/gate.sh` prints `GATE ok` and
+`scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-15.
