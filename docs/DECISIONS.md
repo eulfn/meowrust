@@ -3696,3 +3696,20 @@ sequence completes.
 Verify: `crates/meow-js/tests/encoding.rs::a_stream_reports_a_bom_only_at_the_start` was RED first
 (`ab|a`) and GREEN after (`a\u{FEFF}b|a`): a streamed `a` then `EF BB BF b` keeps the U+FEFF, while a
 fresh decoder still strips a leading BOM. Date: 2026-12-15.
+
+## D277: `CSS.escape` serializes an identifier for selector builders
+
+Why: selector-building libraries call `CSS.escape(id)` before `querySelector('#' + …)`; the global did
+not exist, so the page threw a ReferenceError at load and lost the rest of its script.
+
+How: one prelude global with `escape(value)`, implementing CSSOM's serialize-an-identifier: `String`
+comes first (a conversion that throws answers `""`), a lone `-` is `\-`, NUL becomes U+FFFD, a control
+or a digit that would start (or follow a `-` at the start of) an identifier becomes a lowercase hex
+escape with a trailing space, code points at or above 0x80, `-`, `_`, digits and ASCII letters are
+kept, and anything else is backslash-escaped. The loop is linear in the string and allocates one
+output; it neither recurses nor retries, and nothing about it is capped by a page.
+
+Verify: `crates/meow-js/tests/css_escape.rs::css_escape_serializes_an_identifier_like_the_spec` was RED
+first (`CSS is not defined`) and GREEN after: `a\ b`, `\30 x`, `\-`, `-\31 a`, `--foo`, `\1 `, `\7f `,
+`é`, the empty string, `\31 23` for the number 123, a throwing `toString` answers without throwing, and
+`querySelector('#' + CSS.escape(id))` matches the element whose id holds a space. Date: 2026-12-15.
