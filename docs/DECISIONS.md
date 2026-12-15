@@ -1469,3 +1469,27 @@ a skipped one is descended into; an object filter is asked once per node; `previ
 same path and `parentNode` climbs to the root; a bad root or filter throws `TypeError`; the walk ends
 at the root's subtree; and a chain 8 000 levels deep — the deepest the engine's tree cap admits, built
 by the parser because a script spends its budget first — walks to its end. Date: 2026-12-16.
+
+## D303: a crate's integration tests share one binary
+
+Why: every file in `crates/*/tests/` was its own test binary, each linked against the whole dependency
+tree — 149 of them, 65 of them meow-shell's — and a gate run held the laptop's single build slot for
+about 390 s, twice a task. meow-net's 17 files were 17 links of the same tree.
+
+How: sixteen of them now live under `crates/meow-net/tests/it/`, one module each, with
+`crates/meow-net/tests/it/main.rs` declaring `mod <name>;` — so `cargo test --workspace --test it` links
+once and each test's full name is its module path (`cookies::a_name`). No test name or body changed; the
+only edits the move needed are the two `include_bytes!("../fixtures/…")` paths it deepened. Two files
+stay their own binaries because each reads a global that only holds while it is the only test running:
+`redirect_proxy.rs` sets the process-wide `http_proxy` before the first agent is built (every loopback
+request in `it` must not go through the fake proxy), and `inflight.rs` asserts the process-wide
+in-flight counter is idle, which another module's request falsifies — its own file-level mutex covers
+its own tests, not a sibling's. meow-net's tests are 159 before and after: 146 in `it`, 3 in `inflight`,
+10 in `redirect_proxy`, and the workspace total is the gate's, unchanged.
+
+Measured, second run of `touch crates/meow-net/src/lib.rs && cargo test --workspace --no-run`:
+127.7 s before, 126.5–139.3 s after, `target/debug/deps` 35G before and 36G after. That measurement is
+dominated by the 132 binaries of the crates that depend on meow-net, which relink either way, so the
+saving is not visible in it: what the move changes is the marginal cost of a meow-net test edit — one
+link (1.5 s measured) instead of sixteen (about 1.1 s each here) — and `cargo test --workspace --test it`
+runs 146 tests in one process in 5.1 s, three runs green. Date: 2026-12-16.

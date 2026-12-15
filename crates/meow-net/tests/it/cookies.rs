@@ -56,9 +56,9 @@ fn serve_tls(
     ip: &'static str,
     respond: impl Fn(&str) -> String + Send + 'static,
 ) -> (String, u16, Seen) {
-    let cert = rustls::pki_types::CertificateDer::from(&include_bytes!("fixtures/cert.der")[..]);
+    let cert = rustls::pki_types::CertificateDer::from(&include_bytes!("../fixtures/cert.der")[..]);
     let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
-        &include_bytes!("fixtures/key.der")[..],
+        &include_bytes!("../fixtures/key.der")[..],
     ));
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
