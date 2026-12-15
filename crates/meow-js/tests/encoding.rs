@@ -168,3 +168,24 @@ fn a_streamed_character_survives_the_chunk_boundary() {
         "a streamed character must survive the split, and each malformed lead is one replacement"
     );
 }
+
+/// The decoder strips a UTF-8 BOM only at the start of the stream: a later chunk that begins with the
+/// same three bytes carries a real U+FEFF, not another BOM.
+#[test]
+fn a_stream_reports_a_bom_only_at_the_start() {
+    let (doc, _js) = start(
+        r#"<p id=o></p><script>
+          var d = new TextDecoder();
+          var first = d.decode(new Uint8Array([0x61]), { stream: true });
+          var later = d.decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x62]), { stream: true });
+          var flush = d.decode();
+          var fresh = new TextDecoder().decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x61]));
+          document.getElementById("o").textContent = first + later + flush + "|" + fresh;
+        </script>"#,
+    );
+    assert_eq!(
+        text(&doc, "o"),
+        "a\u{feff}b|a",
+        "a BOM is stripped only at the start; a later one is a real U+FEFF"
+    );
+}

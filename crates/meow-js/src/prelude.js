@@ -2742,6 +2742,8 @@
       this._bom = !!(options && options.ignoreBOM);
       // The unfinished UTF-8 sequence held between `decode(…, { stream: true })` calls.
       this._tail = null;
+      // Whether this stream has already passed its start (where a BOM may be stripped).
+      this._bomDone = false;
     }
     get encoding() { return "utf-8"; }
     get fatal() { return this._fatal; }
@@ -2758,7 +2760,7 @@
       }
       let out = "";
       let i = 0;
-      if (!this._bom && b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) i = 3;
+      if (!this._bom && !this._bomDone && b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) i = 3;
       const bad = () => {
         if (this._fatal) throw new TypeError("the bytes are not valid utf-8");
         out += "\ufffd";
@@ -2806,6 +2808,10 @@
         out += String.fromCodePoint(cp);
         i += need + 1;
       }
+      // The stream has passed its start once a chunk with bytes left no tail behind; a non-stream call
+      // ends the stream, so a later one strips a BOM again.
+      if (b.length > 0 && this._tail === null) this._bomDone = true;
+      if (!more) this._bomDone = false;
       return out;
     }
   }

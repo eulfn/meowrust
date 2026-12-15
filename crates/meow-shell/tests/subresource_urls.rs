@@ -101,6 +101,13 @@ fn a_root_path_absolute_resource_url_falls_back_from_its_404() {
         page_lines.extend(drain(&page_seen));
     }
     page_lines.extend(drain(&page_seen));
+    // The server writes its response before the request line reaches the channel, so the probe can
+    // arrive after the cdn line that ended the loop; keep draining before counting it.
+    let settle = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < settle {
+        thread::sleep(Duration::from_millis(10));
+        page_lines.extend(drain(&page_seen));
+    }
 
     assert_eq!(
         cdn_lines.first().map(String::as_str),
