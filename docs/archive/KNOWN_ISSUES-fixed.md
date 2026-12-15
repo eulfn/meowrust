@@ -169,7 +169,6 @@
   the POST now carries the destination's `SameSite=None` cookies and only those (D193), so `Lax` and
   `Strict` still stay behind and a site that files `None` without a CSRF token is exposed to login CSRF
   as in any browser. | minor | hermes/cross-site-post-cookies | fixed 2026-12-14 in D193
-<<<<<<< HEAD
 - The session file had no size cap: `Session::load` read the whole file and kept every URL, and a launch
   saved back the tabs it did not re-open, so a page that navigated tabs to long URLs could make the file —
   and every launch's read of it — grow without bound (a tab's URL may be `MAX_URL_BYTES`, 2 MiB, and a

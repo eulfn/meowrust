@@ -189,9 +189,9 @@ echo "SEAM ok"
 
 perf=skipped
 if [ "$PERF" = 1 ]; then
-  # No load guard: peak_kib is the only judged metric (R10) and it holds within +/-2% under load, so
-  # there is no wall-clock comparison left for a guard to protect. A guard that could silently skip the
-  # one remaining check would be worse than no guard.
+  # No load guard: the four judged wall times are taken with the 3x rule (R10) that this machine's
+  # 1.2-1.9x swing passes under, so a loaded run is judged, not skipped; a guard that could silently
+  # skip a check would be worse than no guard.
   if [ ! -f "$ROOT/bench/baseline.json" ]; then
     echo "GATE fail no baseline"
     exit 1
