@@ -1116,6 +1116,9 @@ pub struct Js {
     last: Cell<Instant>,
     /// Whether this page is the active tab (D129); a hidden tab refills at [`PAGE_REFILL_HIDDEN`].
     visible: Cell<bool>,
+    /// The viewport offset the page's `scrollY`/`pageYOffset` read: the shell writes it at the start of
+    /// every call into JS and after a move, so a script sees the offset as of its start.
+    scroll_y: Rc<Cell<f64>>,
     /// The end of the current Rust-to-JS call's share of what is left of [`PAGE_BUDGET`]: callbacks
     /// inside one call never run past it, however often a budget is reset.
     page_deadline: Rc<Cell<Instant>>,
@@ -1353,6 +1356,7 @@ impl Js {
         let click_flag: Rc<Cell<Option<NodeId>>> = Rc::default();
         let forms: PendingForms = Rc::default();
         let scrolls: PendingScroll = Rc::default();
+        let scroll_y: Rc<Cell<f64>> = Rc::default();
         let (tree_changes, added, inline_handlers) = ctx
             .with(|ctx| {
                 install(
@@ -1373,6 +1377,7 @@ impl Js {
                     referrer,
                     charset.clone(),
                     content_type.clone(),
+                    scroll_y.clone(),
                 )
             })
             .map_err(|e| e.to_string())?;
@@ -1401,6 +1406,7 @@ impl Js {
             click_flag,
             forms,
             scrolls,
+            scroll_y,
         })
     }
 
@@ -1501,6 +1507,13 @@ impl Js {
         self.refill(now);
         self.visible.set(visible);
         self.last.set(now);
+    }
+
+    /// The viewport offset a script's `scrollY`/`pageYOffset` read until the next one: the shell writes
+    /// it at the start of a call into JS and before a scroll event is dispatched, so a listener woken by
+    /// a move sees the new offset.
+    pub fn set_scroll_y(&self, y: f64) {
+        self.scroll_y.set(y);
     }
 
     /// End of a call into JS: the time it took comes off the page budget.
@@ -1613,6 +1626,8 @@ impl Js {
     /// The viewport moved: one `scroll` event at the document and window, with the new offset as
     /// `scrollY`. A scroll that moved nothing is the shell's business to filter out.
     pub fn scrolled(&self, y: f64) {
+        // The listener this wakes reads `window.scrollY` as the new offset.
+        self.scroll_y.set(y);
         let _: Option<()> = self.host("scrolled", |ctx| {
             Ok(rquickjs::Value::new_number(ctx.clone(), y))
         });
@@ -2556,6 +2571,7 @@ fn install<'js>(
     referrer: Rc<String>,
     charset: Rc<String>,
     content_type: Rc<String>,
+    scroll_y: Rc<Cell<f64>>,
 ) -> rquickjs::Result<Installed> {
     let n = Object::new(ctx.clone())?;
     let budget: Rc<RefCell<DomBudget>> = Rc::default();
@@ -3244,6 +3260,11 @@ fn install<'js>(
     // document. Requests coalesce in one slot the way a browser's pending scroll does: a `To` replaces
     // it and a `By` adds to it, so a loop of scrolls costs one move and one `scroll` event per tick,
     // and the last request is never dropped.
+    let scroll_offset = scroll_y.clone();
+    // `window.scrollY`/`pageYOffset`: the shell's offset as of the start of the current script. A move
+    // made later in this task is not visible until the next one, as in a browser; the prelude's
+    // getters have no setter, so a page's assignment changes nothing.
+    native!("scrollY", |_c, _d| Ok::<_, Error>(scroll_offset.get()));
     let queued_scrolls = scrolls.clone();
     // A page can name a coordinate the shell's clamp cannot undo: `scrollBy(0, Infinity)` followed by
     // `scrollBy(0, -Infinity)` sums to NaN in this one slot, and a NaN offset survives `clamp` for the

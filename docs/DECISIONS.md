@@ -3754,3 +3754,20 @@ Shift+Tab back past it, a disabled button skipped, and an enabled twin with the 
 taking focus. `tests/fixtures/focus.html` gained `before`/`after`/`off-button`/`on` around the existing
 `off` field without reordering the rest. `scripts/gate.sh` prints `GATE ok` and
 `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-15.
+## D281: `scrollY` and `pageYOffset` read the shell's offset
+
+Why: a scroll listener or a back-to-top script read `window.scrollY`, got `undefined`, and took the
+wrong branch (the ALPHA scroll row named the gap).
+
+How: the `Js` struct carries the offset in a cell beside `visible`; `PageDoc::tick` and `drive` write
+`inner().viewport_scroll().y` before every call into JS, and `Js::scrolled(y)` writes it before a
+scroll event is dispatched, so a listener woken by the move reads the new offset. Both globals are
+getters on the prelude's window object, reading one native (`n.scrollY`) and sharing one no-op setter,
+so an assignment changes nothing. The value is the offset as of the script's start: a script that
+scrolls and reads it in the same task still sees the old number, as in a browser, and the shell's
+clamp stays the only writer of the real viewport.
+
+Verify: `crates/meow-shell/tests/js_events.rs::scroll_y_and_page_y_offset_read_the_shells_offset` was
+RED first (`undefined,undefined`) and GREEN after: a fresh page reads `0,0`, a timer after
+`scrollTo(0, 500)` reads `500,500`, the listener woken by that move reads 500, `scrollY = 7` changes
+nothing, and a scroll to the bottom reads the clamped end. Date: 2026-12-15.

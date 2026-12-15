@@ -2195,6 +2195,20 @@
   };
   g.scrollTo = (x, y) => n.scroll(true, wantedY(x, y));
   g.scrollBy = (x, y) => n.scroll(false, wantedY(x, y));
+  // `window.scrollY` and `window.pageYOffset`: the shell's offset as of the start of the current
+  // script, so a script that scrolls and reads it in the same task still sees the old number, as in a
+  // browser. Both read the same value and neither has a setter: an assignment from a page changes
+  // nothing.
+  Object.defineProperty(g, "scrollY", {
+    get: () => n.scrollY(),
+    set: () => {},
+    configurable: true,
+  });
+  Object.defineProperty(g, "pageYOffset", {
+    get: () => n.scrollY(),
+    set: () => {},
+    configurable: true,
+  });
   // The window's own `focus()`/`blur()`: statcounter's load handler calls `focus()` before it
   // listens for `blur`, and a missing one ends that script. This shell has one window, so neither
   // changes anything.

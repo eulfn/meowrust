@@ -1355,6 +1355,58 @@ fn window_scroll_to_and_by_move_the_viewport_and_fire_one_event_per_move() {
     );
 }
 
+/// `window.scrollY`/`pageYOffset` read the shell's offset as of the script's start: a later timer and
+/// the listener woken by a move both see it, the value is clamped with the viewport, and a page's
+/// assignment to either name changes nothing.
+#[test]
+fn scroll_y_and_page_y_offset_read_the_shells_offset() {
+    let (mut doc, _) = page(
+        "<!doctype html><body style=\"margin:0\"><p id=top>top</p>\
+         <div style=\"height:20000px\"></div><p id=a></p><p id=b></p><p id=c></p><script>\
+         addEventListener('scroll', function () {\
+           document.getElementById('b').textContent = window.scrollY + ',' + window.pageYOffset; });\
+         document.getElementById('a').textContent = window.scrollY + ',' + window.pageYOffset;\
+         setTimeout(function () { scrollTo(0, 500); }, 0);\
+         setTimeout(function () {\
+           scrollY = 7;\
+           document.getElementById('c').textContent = window.scrollY + ',' + window.pageYOffset; }, 100);\
+         setTimeout(function () { scrollTo(0, 99999); }, 200);\
+         </script></body>",
+    );
+    assert_eq!(text(&doc, "a"), "0,0", "a fresh page must read offset 0");
+
+    assert!(tick_next(&mut doc), "the first timer did not run");
+    assert_eq!(doc.viewport_scroll().y, 500.0);
+    assert_eq!(
+        text(&doc, "b"),
+        "500,500",
+        "the listener woken by the move did not read the new offset"
+    );
+
+    assert!(tick_next(&mut doc), "the second timer did not run");
+    assert_eq!(
+        text(&doc, "c"),
+        "500,500",
+        "an assignment to scrollY changed the offset"
+    );
+
+    assert!(tick_next(&mut doc), "the third timer did not run");
+    let end = doc.viewport_scroll().y;
+    assert!(end > 1000.0, "the page did not reach its end");
+    let shown = text(&doc, "b");
+    let (y, page_y) = shown.split_once(',').expect("scrollY,pageYOffset");
+    assert_eq!(
+        (y.parse::<f64>().ok(), page_y.parse::<f64>().ok()),
+        (Some(end), Some(end)),
+        "a scroll to the bottom did not read the clamped end {end}: {shown}"
+    );
+    assert!(
+        doc.take_js_errors().is_empty(),
+        "{:?}",
+        doc.take_js_errors()
+    );
+}
+
 /// A page that loops `scrollBy` pays one move and one `scroll` event per tick, not one per call:
 /// the pending scroll coalesces as a browser's does, and the whole distance is kept.
 #[test]
