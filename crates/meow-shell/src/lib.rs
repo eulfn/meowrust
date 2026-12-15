@@ -360,8 +360,10 @@ impl blitz_dom::HtmlParserProvider for GuardedHtmlProvider {
 /// every relative URL against (`doc.base_url()`), which is what the link and form call sites and the
 /// resource loader read. The first `<base>` with an `href` in tree order wins; an empty `href` keeps
 /// the page URL; a base that does not resolve to an http(s) URL (a `javascript:` or `data:` one) is
-/// ignored, as a browser ignores it; nothing is fetched for the base itself. blitz keeps one URL for
-/// the page and its base, so `document.URL` and `location` read the installed base too (KNOWN_ISSUES).
+/// ignored, as a browser ignores it; nothing is fetched for the base itself. Only a base on the
+/// page's own origin is taken: blitz keeps one URL for the page and its base, and that URL is the
+/// origin every meow-js check reads, so a cross-origin (CDN) base would hand the page another site's
+/// storage, cookies and `window.name` (KNOWN_ISSUES).
 fn install_base_href(doc: &mut HtmlDocument, page: &str) {
     let Ok(page_url) = url::Url::parse(page) else {
         return;
@@ -377,6 +379,7 @@ fn install_base_href(doc: &mut HtmlDocument, page: &str) {
         .and_then(|href| page_url.join(href).ok());
     if let Some(base) = base
         && matches!(base.scheme(), "http" | "https")
+        && base.origin() == page_url.origin()
     {
         doc.set_base_url(base.as_str());
     }
@@ -595,9 +598,9 @@ fn build_page_with_policy_and_budget(
     if has_noscript {
         noscript_text(&mut doc);
     }
-    // A `<base href>` moves every relative URL the document names — links, form actions and
-    // sub-resources — so it is installed after the parse, before the first style pass and before the
-    // scripts, which read `document.baseURI`.
+    // A same-origin `<base href>` moves every relative URL the document names — links, form actions
+    // and sub-resources — so it is installed after the parse, before the first style pass and before
+    // the scripts, which read `document.baseURI`.
     if let Some(page) = base.as_deref() {
         install_base_href(&mut doc, page);
     }

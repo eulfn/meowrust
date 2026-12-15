@@ -1324,6 +1324,7 @@ impl Js {
             Rc::new(String::new()),
             Rc::new("UTF-8".to_owned()),
             Rc::new("text/html".to_owned()),
+            None,
         )
     }
 
@@ -1338,6 +1339,7 @@ impl Js {
         referrer: Rc<String>,
         charset: Rc<String>,
         content_type: Rc<String>,
+        loaded: Option<url::Url>,
     ) -> Result<Js, String> {
         let rt = Runtime::new().map_err(|e| e.to_string())?;
         rt.set_memory_limit(MEMORY_LIMIT);
@@ -1378,6 +1380,7 @@ impl Js {
                     charset.clone(),
                     content_type.clone(),
                     scroll_y.clone(),
+                    loaded,
                 )
             })
             .map_err(|e| e.to_string())?;
@@ -2626,6 +2629,7 @@ fn install<'js>(
     charset: Rc<String>,
     content_type: Rc<String>,
     scroll_y: Rc<Cell<f64>>,
+    loaded: Option<url::Url>,
 ) -> rquickjs::Result<Installed> {
     let n = Object::new(ctx.clone())?;
     let budget: Rc<RefCell<DomBudget>> = Rc::default();
@@ -3309,7 +3313,17 @@ fn install<'js>(
             .clear_attribute(id, qn(&name.to_ascii_lowercase()));
         Ok(())
     });
-    native!("getHref", |_c, d| Ok::<_, Error>(d.url().to_string()));
+    // `location` and `document.URL` report the address the document was loaded from. blitz keeps one
+    // document URL and a same-origin `<base href>` moves it, so that URL is `getBaseHref`, not this.
+    let loaded = Rc::new(loaded);
+    native!("getHref", |_c, d| {
+        let href = match loaded.as_ref() {
+            Some(url) => url.clone(),
+            None => d.url().clone(),
+        };
+        Ok::<_, Error>(href.to_string())
+    });
+    native!("getBaseHref", |_c, d| Ok::<_, Error>(d.url().to_string()));
     // `element.focus()` and `document.activeElement`: the focus state is blitz's. `set_focus_to`
     // queues the `focus`/`blur`/`focusin`/`focusout` events the Tab path fires and refuses a node that
     // is not in the document; it marks the two elements' state and asks for the redraw the `:focus`
@@ -4420,6 +4434,9 @@ pub fn start_with_policy_and_name(
 ) -> (Option<Js>, Vec<String>) {
     let initial = truncate_window_name(&window_name.name.borrow()).to_owned();
     *window_name.name.borrow_mut() = initial;
+    // The address the document was loaded from, which `location` and `document.URL` report: blitz's
+    // own document URL moves under a same-origin `<base href>`, so the bindings get this one.
+    let loaded = base.and_then(|base| url::Url::parse(base).ok());
     // A cross-origin navigation starts the name over: a page on one site must not leave a value the
     // next site reads. Same-origin navigation and a reload keep it — a `file:`/`data:` reload is a
     // navigation to an opaque origin, so it starts empty instead. A document with no address of
@@ -4427,8 +4444,7 @@ pub fn start_with_policy_and_name(
     // origin (`file:`, `data:`) starts empty even against another one: they all serialise as "null",
     // so the origin string alone would call two different files the same site.
     let stored = window_name.origin.borrow().clone();
-    if let (Some(base), Some(stored)) = (base, stored)
-        && let Ok(url) = url::Url::parse(base)
+    if let (Some(url), Some(stored)) = (loaded.as_ref(), stored)
         && (url.origin().ascii_serialization() != stored || !url.origin().is_tuple())
     {
         window_name.name.borrow_mut().clear();
@@ -4443,7 +4459,7 @@ pub fn start_with_policy_and_name(
     let shared = PLACEHOLDER.with(Rc::clone);
     let mut errors = vec![];
     // A page built with no usable address of its own has no store to persist to (01-opaque-document-store).
-    let persistent = base.is_some_and(|base| url::Url::parse(base).is_ok());
+    let persistent = loaded.is_some();
     let js = match Js::named(
         shared,
         persistent,
@@ -4451,6 +4467,7 @@ pub fn start_with_policy_and_name(
         Rc::new(referrer.to_owned()),
         Rc::new(charset.to_owned()),
         Rc::new(content_type.to_owned()),
+        loaded,
     ) {
         Err(e) => {
             errors.push(format!("meow-js: cannot start: {e}"));

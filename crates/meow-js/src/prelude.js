@@ -1439,14 +1439,12 @@
     get hidden() { return false; },
     // KNOWN_ISSUES' location entry assumed `document.URL`: the loaded address, which a URL a
     // `pushState` left behind does not change (`location.href` is that one). `documentURI` is the
-    // same string, and `baseURI` is the document's `<base href>` when the shell installed one. All
-    // three read blitz's one document URL, which stays the page's own address unless the page
-    // relocated it with a `<base>`; on such a page they read the base too (KNOWN_ISSUES).
-    // `compatMode` is the standards mode: Blitz exposes no quirks mode, so a layout branch takes
-    // that path every time.
+    // same string; `baseURI` is the document's `<base href>` once the shell installed a same-origin
+    // one, and the loaded address otherwise. `compatMode` is the standards mode: Blitz exposes no
+    // quirks mode, so a layout branch takes that path every time.
     get URL() { return n.getHref(); },
     get documentURI() { return n.getHref(); },
-    get baseURI() { return n.getHref(); },
+    get baseURI() { return n.getBaseHref(); },
     get compatMode() { return "CSS1Compat"; },
     get cookie() { return ""; },
     set cookie(_v) {},
