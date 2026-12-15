@@ -386,6 +386,9 @@
     constructor(id, token) { super(id, token); }
     get nodeType() { return 3; }
     get nodeName() { return "#text"; }
+    // `outerHTML`: a text node's own markup is its escaped text, through the serializer an element's
+    // markup goes through.
+    get outerHTML() { return n.getOuterHtml(this._id); }
     get data() { return this.textContent; }
     set data(v) { this.textContent = v; }
     get nodeValue() { return this.textContent; }
@@ -563,6 +566,20 @@
     }
     get innerHTML() { return n.getHtml(this._id); }
     set innerHTML(v) { n.setHtml(this._id, String(v)); }
+    // `outerHTML`: the element's own markup, attribute order as the serializer gives it, and a set that
+    // takes this element's place with the parsed markup. The parse is the detached `innerHTML` setter's,
+    // so a `<script>` in it never runs and the node and depth budgets hold as they do there; its
+    // children move before this element, then it is removed. With no parent there is nothing to
+    // replace, as in a browser.
+    get outerHTML() { return n.getOuterHtml(this._id); }
+    set outerHTML(v) {
+      const p = this.parentNode;
+      if (!p) return;
+      const t = document.createDocumentFragment();
+      t.innerHTML = String(v);
+      p.insertBefore(t, this);
+      p.removeChild(this);
+    }
     get children() { return nodeList(this.childNodes.filter((k) => k.nodeType === 1)); }
     getAttribute(name) { return n.getAttr(this._id, String(name)) ?? null; }
     setAttribute(name, v) {

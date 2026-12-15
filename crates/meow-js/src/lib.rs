@@ -3005,6 +3005,12 @@ fn install<'js>(
             })
             .unwrap_or_default())
     });
+    // `outerHTML`: the node's own markup, through the same serializer `getHtml` runs per child. A text
+    // node serializes as its escaped text; anything without markup (a comment, the document) is empty.
+    native!("getOuterHtml", |c, d, id: f64| {
+        let id = node(&c, d, id)?;
+        Ok(d.get_node(id).map(|n| n.outer_html()).unwrap_or_default())
+    });
     // Text fields hold their text in the editor, not the attribute; everything else reads `value`.
     native!("getValue", |c, d, id: f64| {
         let id = element(&c, d, id)?;

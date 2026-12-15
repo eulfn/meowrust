@@ -112,6 +112,66 @@ fn a_cloned_script_never_runs() {
     assert_eq!(text(&doc, "out"), "1,window.ran = (window.ran || 0) + 1;");
 }
 
+/// `outerHTML` reads the node's own markup: an element's attributes in the serializer's order and its
+/// children, which parses back to the same tree, and a text node's escaped text.
+#[test]
+fn outer_html_reads_the_markup_and_escapes_a_text_node() {
+    let (doc, errs) = run(
+        r#"<div id=src class="a" data-x="1"><p>x</p></div><p id=t>a &amp; b</p><p id=out></p>
+        <script>
+          var src = document.getElementById('src');
+          var markup = src.outerHTML;
+          var host = document.createElement('div');
+          host.innerHTML = markup;
+          var copy = host.firstChild;
+          var r = [
+            markup,
+            copy !== null && copy.outerHTML === markup,
+            copy.innerHTML === src.innerHTML,
+            copy.getAttribute('class'),
+            document.getElementById('t').firstChild.outerHTML,
+          ];
+          document.getElementById('out').textContent = r.join('|');
+        </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "<div id=\"src\" class=\"a\" data-x=\"1\"><p>x</p></div>|true|true|a|a &amp; b",
+        "outerHTML's own markup (and its reparse) or a text node's escaped text"
+    );
+}
+
+/// Setting `outerHTML` parses the markup through the detached `innerHTML` path: its children take the
+/// element's place in order, a `<script>` in it never runs, and a detached element is left alone.
+#[test]
+fn setting_outer_html_replaces_the_element_and_never_runs_a_script() {
+    let (doc, errs) = run(
+        r#"<div id=host><i id=x>old</i><u id=after>a</u></div><p id=out></p>
+        <script>
+          var host = document.getElementById('host');
+          document.getElementById('x').outerHTML =
+            '<b id=y>y</b><script>window.ran = 1;<\/script>';
+          var detached = document.createElement('div');
+          detached.outerHTML = '<b>z</b>';
+          var r = [
+            document.getElementById('x') === null,
+            host.childNodes.map(function (n) { return n.id || n.tagName; }).join(','),
+            document.getElementById('y').textContent,
+            String(window.ran),
+            detached.tagName, detached.parentNode === null, detached.childNodes.length,
+          ];
+          document.getElementById('out').textContent = r.join('|');
+        </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "true|y,SCRIPT,after|y|undefined|DIV|true|0",
+        "outerHTML must swap the element for the parsed children, run no script, and no-op without a parent"
+    );
+}
+
 /// D220: `document.forms` and a form's `elements` are the lists a library walks to find its forms and
 /// controls; without them the page threw on the first read and lost the rest of its script.
 #[test]
