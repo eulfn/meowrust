@@ -1,7 +1,7 @@
 # Architecture
 
 How a typed address becomes pixels, which thread runs what, and where each security limit is enforced.
-Checked against `origin/staging` `1735b27` on 2026-12-15. Code is named by function, not by line (lines
+Checked against `origin/staging` `ad364fd` on 2026-12-15. Code is named by function, not by line (lines
 drift). The M1 stack decision and the first-load investigation are in docs/archive/ARCHITECTURE-history.md
 and docs/findings/ (003, 004, 007, 009).
 
@@ -12,11 +12,12 @@ meowrust writes no engine. It glues:
 - **Blitz** 0.3.0-beta.7 (`blitz-dom`, `blitz-html`, `blitz-paint`, `blitz-shell`): DOM, style (stylo),
   layout (taffy), text (parley) and paint; html5ever parses. Chosen over assembling those crates ourselves
   because Blitz already implements the glue between them (decision "Build on Blitz", findings 003-004).
-- **anyrender_vello** on wgpu and **winit** 0.31 for the window.
+- **anyrender_vello** on wgpu and **winit** `=0.31.0-beta.5` (a pinned beta) for the window.
 - **QuickJS** through `rquickjs` 0.15 for JavaScript.
 - **ureq** 3.6 with **rustls** and Mozilla's roots compiled in (`webpki-roots`) for HTTP(S).
 - **fontique** from `vendor/fontique`, patched so a Latin page with a `lang` attribute caches its font
-  fallback (vendor/fontique/VENDORED.md; first load ~20x faster).
+  fallback (vendor/fontique/VENDORED.md: the first style resolve of `bench/pages/medium.html` went from 1.38 s to
+  ~70 ms on the i5-4300U).
 
 Exact versions are pinned in the workspace `Cargo.toml`; why each was chosen is in docs/DECISIONS.md.
 
@@ -35,7 +36,7 @@ Exact versions are pinned in the workspace `Cargo.toml`; why each was chosen is 
 
 1. Ctrl+L opens the address entry (`key_action`); Enter calls `Navigator::enter`, which runs `parse_entry`:
    a URL, an existing file, a host, or a web search.
-2. The fetch runs off the window thread (`loading.rs`, `Pending`): `meow_net::load_document` follows
+2. The fetch runs off the window thread (`loading.rs`, `Loading`): `meow_net::load_document` follows
    redirects and returns the body, final URL, charset and headers. Esc abandons it.
 3. `build_page` decodes the text, builds the document with `HtmlDocument::from_html` and a `MeowNetProvider`
    for its sub-resources, checks the depth and node caps, then runs every script
@@ -84,7 +85,7 @@ tab's timers run. A panic on the worker prints one `meow-shell:` line, writes a 
 | Timers | at most 100 callbacks per tick; repeating timers clamped to 4 ms | `MAX_TIMERS_PER_TICK` |
 | Depth and size | markup deeper than 8,192 or larger than 1,000,000 nodes is refused with a page saying so; a script-built tree is measured again after scripts, timers and events | `depth.rs` `MAX_DEPTH`, `MAX_NODES` |
 | Storage | `localStorage` per origin, 5 MiB, files under `$XDG_DATA_HOME/meowrust/storage`; each `file://` page is its own origin | `STORAGE_QUOTA`, `storage_dir` |
-| Profile files | history capped at 512 KiB, bookmarks at 1 MiB, the session at the 64 tabs a window may hold; generated pages escape titles | `store.rs`, `session.rs` |
+| Profile files | history capped at 512 KiB, bookmarks at 1 MiB; the session file has no cap (a launch fetches at most 16 of its tabs, `session::MAX_TABS`, and a window holds at most 64, `session::MAX_OPEN_TABS`; KNOWN_ISSUES.md); generated pages escape titles | `store.rs`, `session.rs` |
 | Terminal | page text reaching stderr (console, errors, tab titles) has control characters escaped, so a page cannot drive the terminal | `sanitize` in `meow-js`, `Tabs::list` |
 | Downloads | a file a page starts by itself is never saved; a user's click saves under `~/Downloads`, never overwriting | `meow-nav` `should_download` |
 

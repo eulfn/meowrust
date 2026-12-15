@@ -187,6 +187,10 @@
   would stop at a special element other than a table is still honoured by the scan. html5lib shows no such case,
   and over-counting is the safe direction; the tree is measured again after the parse anyway. | minor | B2, S10 |
   open
+- The session file has no size cap: `Session::load` (`crates/meow-shell/src/session.rs`) reads the whole file and
+  keeps every URL, and a launch saves back the tabs it did not reopen, so the file can grow past the 64 tabs a
+  window holds. A launch fetches only the first 16 (`session::MAX_TABS`). Cap it by bytes like `HISTORY_MAX_BYTES`.
+  | minor | review of a45dff9 | open
 - The M7 conformance runner (D28) measures the **tree**, not parse errors or quirks mode. Blitz ignores doctypes
   (`append_doctype_to_document` is a no-op), maps processing instructions to empty comments, parses with
   `scripting_enabled: false`, and does not expose quirks mode in the DOM, so all 694 doctype cases, 84 PI cases, the
