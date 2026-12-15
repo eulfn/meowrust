@@ -253,7 +253,8 @@ lock_tree "$PERF_DIR"
 write_baseline() { # write_baseline <wall_ms> <peak_kib> [extra key]
   # The throwaway tree has crates/meow-net but no bench example, so only the probe stages are written
   # into this baseline; the tree measures style/text/layout/dump too, and only the probe's parse/large
-  # peak_kib and four wall_ms keys are ever judged.
+  # peak_kib and four wall_ms keys are ever judged. The four judged wall keys carry the same numbers:
+  # the stub probe measures them, and a baseline that omits a judged key fails by design.
   python3 - "$PERF_DIR/bench/baseline.json" "$1" "$2" "${3:-}" <<'PY'
 import json
 import sys
@@ -264,6 +265,8 @@ for stage in ("parse",):
         entries[f"{stage}/{page}"] = {"wall_ms": float(sys.argv[2]), "peak_kib": int(sys.argv[3])}
 if sys.argv[4]:
     entries[sys.argv[4]] = {"wall_ms": float(sys.argv[2]), "peak_kib": int(sys.argv[3])}
+for key in ("text/medium", "text/large", "style/large", "layout/large"):
+    entries[key] = {"wall_ms": float(sys.argv[2]), "peak_kib": int(sys.argv[3])}
 doc = {"version": 1, "recorded_at": "2026-12-09T00:00:00Z", "entries": entries}
 with open(sys.argv[1], "w", encoding="utf-8") as fh:
     json.dump(doc, fh, indent=2, sort_keys=True)
@@ -330,14 +333,29 @@ perf_rule() { # perf_rule <key> <old wall_ms> <old peak_kib> <new wall_ms> <new 
   local key=$1 old_wall=$2 old_peak=$3 new_wall=$4 new_peak=$5
   local dir=$TMP/rule
   mkdir -p "$dir"
-  cat >"$dir/baseline.json" <<EOF
-{
-  "version": 1,
-  "recorded_at": "2026-12-09T00:00:00Z",
-  "entries": {"$key": {"wall_ms": $old_wall, "peak_kib": $old_peak}}
-}
-EOF
-  printf 'stage=%s page=%s wall_ms=%s peak_kib=%s\n' "${key%%/*}" "${key##*/}" "$new_wall" "$new_peak" >"$dir/bench.log"
+  # Every judged key is in the baseline, as in the real bench/baseline.json: the key under test with
+  # the given numbers, the others flat. A judged key that vanished from a baseline is a failure by
+  # design, so a one-key baseline would fail these cases on the missing keys instead of the rule.
+  python3 - "$dir/baseline.json" "$key" "$old_wall" "$old_peak" <<'PY'
+import json
+import sys
+
+judged = ("parse/large", "text/medium", "text/large", "style/large", "layout/large")
+entries = {k: {"wall_ms": 100, "peak_kib": 100000} for k in judged}
+entries[sys.argv[2]] = {"wall_ms": float(sys.argv[3]), "peak_kib": int(sys.argv[4])}
+doc = {"version": 1, "recorded_at": "2026-12-09T00:00:00Z", "entries": entries}
+with open(sys.argv[1], "w", encoding="utf-8") as fh:
+    json.dump(doc, fh, indent=2, sort_keys=True)
+PY
+  # The log carries the key under test and a flat line for every other judged key.
+  : >"$dir/bench.log"
+  for other in parse/large text/medium text/large style/large layout/large; do
+    if [ "$other" = "$key" ]; then
+      printf 'stage=%s page=%s wall_ms=%s peak_kib=%s\n' "${key%%/*}" "${key##*/}" "$new_wall" "$new_peak" >>"$dir/bench.log"
+    else
+      printf 'stage=%s page=%s wall_ms=100 peak_kib=100000\n' "${other%%/*}" "${other##*/}" >>"$dir/bench.log"
+    fi
+  done
   python3 "$SCRIPTS/perf_compare.py" "$dir/baseline.json" "$dir/bench.log"
 }
 
@@ -383,11 +401,15 @@ cat >"$MULTI/baseline.json" <<'EOF'
   "recorded_at": "2026-12-09T00:00:00Z",
   "entries": {
     "load/small": {"wall_ms": 0.73, "peak_kib": 11964},
-    "parse/large": {"wall_ms": 42.31, "peak_kib": 21448}
+    "parse/large": {"wall_ms": 42.31, "peak_kib": 21448},
+    "text/medium": {"wall_ms": 10, "peak_kib": 100000},
+    "text/large": {"wall_ms": 10, "peak_kib": 100000},
+    "style/large": {"wall_ms": 10, "peak_kib": 100000},
+    "layout/large": {"wall_ms": 10, "peak_kib": 100000}
   }
 }
 EOF
-printf 'stage=load page=small wall_ms=0.73 peak_kib=14237\nstage=parse page=large wall_ms=42.31 peak_kib=21448\n' >"$MULTI/bench.log"
+printf 'stage=load page=small wall_ms=0.73 peak_kib=14237\nstage=parse page=large wall_ms=42.31 peak_kib=21448\nstage=text page=medium wall_ms=10 peak_kib=100000\nstage=text page=large wall_ms=10 peak_kib=100000\nstage=style page=large wall_ms=10 peak_kib=100000\nstage=layout page=large wall_ms=10 peak_kib=100000\n' >"$MULTI/bench.log"
 if python3 "$SCRIPTS/perf_compare.py" "$MULTI/baseline.json" "$MULTI/bench.log" >"$OUT" 2>&1; then rc=0; else rc=$?; fi
 if [ "$rc" -eq 0 ] && grep -qx 'PERF measured load/small peak_kib 11964 -> 14237 (+19.0%) not judged' "$OUT" \
   && ! grep -q '^PERF regressed' "$OUT"; then
@@ -404,6 +426,27 @@ if [ "$rc" -eq 1 ] && grep -qx 'stage missing: load/small' "$OUT"; then
   ok "unmeasured baseline key: exit 1 and 'stage missing: load/small'"
 else
   bad "unmeasured baseline key: exit $rc, output: $(cat "$OUT")"
+fi
+
+# 7: a judged key missing from the baseline -> exit 1 with 'baseline missing', even though every key
+# the baseline does carry is fine: the comparison walks the baseline, so a vanished key would stop
+# being judged and the gate would still pass.
+cat >"$MULTI/baseline.json" <<'EOF'
+{
+  "version": 1,
+  "recorded_at": "2026-12-09T00:00:00Z",
+  "entries": {
+    "load/small": {"wall_ms": 0.73, "peak_kib": 11964}
+  }
+}
+EOF
+printf 'stage=load page=small wall_ms=0.73 peak_kib=11964\n' >"$MULTI/bench.log"
+if python3 "$SCRIPTS/perf_compare.py" "$MULTI/baseline.json" "$MULTI/bench.log" >"$OUT" 2>&1; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 1 ] && grep -qx 'baseline missing: parse/large' "$OUT" \
+  && grep -qx 'baseline missing: text/medium' "$OUT"; then
+  ok "a judged key missing from the baseline: exit 1 and 'baseline missing: ...'"
+else
+  bad "baseline missing a judged key: exit $rc, output: $(cat "$OUT")"
 fi
 
 # 4: parse/large improving (or inside tolerance) -> exit 0, never a regression.
