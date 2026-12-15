@@ -402,23 +402,23 @@ pub fn build_page_with_policy(
         policy,
         None,
         new_window_name(),
-        None,
+        "UTF-8",
         None,
     )
 }
 
 /// [`build_page_with_policy`] with the tab's `window.name` cell: the engine reads the cell at load
 /// (before the first script) and writes every `window.name = …` back into it, so the shell can hand
-/// the same cell to the next document this tab shows. `charset` and `content_type` are what the
-/// response declared — the label `document.characterSet` reports, uppercased, and the MIME type
-/// `document.contentType` does — both `None` for a document no response stands behind.
+/// the same cell to the next document this tab shows. `charset` is the encoding the response's body
+/// was decoded with — what `document.characterSet` reports — and `content_type` the MIME type
+/// `document.contentType` does; a document no response stands behind is UTF-8 and `text/html`.
 pub fn build_page_named(
     html: &str,
     target: &str,
     shell: Option<Arc<dyn ShellProvider>>,
     policy: Option<&meow_net::ScriptPolicy>,
     window_name: WindowName,
-    charset: Option<&str>,
+    charset: &str,
     content_type: Option<&str>,
 ) -> page::PageDoc {
     build_page_with_referrer(
@@ -445,7 +445,7 @@ pub fn build_page_with_referrer(
     policy: Option<&meow_net::ScriptPolicy>,
     referrer: Option<&str>,
     window_name: WindowName,
-    charset: Option<&str>,
+    charset: &str,
     content_type: Option<&str>,
 ) -> page::PageDoc {
     build_page_with_policy_and_budget(
@@ -478,7 +478,7 @@ pub fn build_document_with_node_budget(
         None,
         node_limit,
         new_window_name(),
-        None,
+        "UTF-8",
         None,
     )
     .into_html()
@@ -493,7 +493,7 @@ fn build_page_with_policy_and_budget(
     referrer: Option<&str>,
     node_limit: usize,
     window_name: WindowName,
-    charset: Option<&str>,
+    charset: &str,
     content_type: Option<&str>,
 ) -> page::PageDoc {
     // D218: a scripting browser has a `<noscript>`'s content as text, while blitz parses it as elements
@@ -574,7 +574,7 @@ fn build_page_with_policy_and_budget(
         effective.as_ref(),
         window_name,
         referrer.unwrap_or(""),
-        charset.unwrap_or("UTF-8"),
+        charset,
         content_type.unwrap_or("text/html"),
     );
     let queued = queue.take();
