@@ -234,34 +234,53 @@ impl PageDoc {
     }
 
     /// D129: tell this page's engine whether it is the active tab, so a background tab's idle
-    /// refill drops to a tenth of the visible rate. No engine (or a refused page) ignores it.
+    /// refill drops to a tenth of the visible rate. No engine (or a refused page) ignores it. This
+    /// build dispatches no `visibilitychange`, so no page script runs here — nothing for
+    /// [`PageDoc::with_js`] to check after.
     pub fn set_visible(&mut self, visible: bool) {
         if let Some(js) = &self.js {
             js.set_visible(visible);
         }
     }
 
+    /// The work every path that ran page JavaScript owes the shell before its next style pass: play
+    /// the clicks a listener asked for — each runs the page again through [`PageDoc::drive`] — and
+    /// re-measure the tree, which may now be past a cap. Only [`PageDoc::with_js`] calls it.
+    fn after_js(&mut self) {
+        self.drain_clicks();
+        self.refuse_if_too_deep();
+    }
+
+    /// Run page JavaScript for one entry point, then [`PageDoc::after_js`]: the only way an entry
+    /// point touches the engine. `drive` runs events and clicks, `tick` timers and settles fetches,
+    /// `scrolled` the scroll events, so no path that runs the page can skip the checks after it.
+    /// `unload` is the one exception and says why at the method.
+    fn with_js<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let out = f(self);
+        self.after_js();
+        out
+    }
+
     /// Settle the page's `fetch()`es, then run the timers due at `now`; true when anything ran (the page
     /// may have changed, so the caller redraws). D47: the resolution and the microtasks it queued happen
     /// here, on the event loop.
     pub fn tick(&mut self, now: Instant) -> bool {
-        let Some(js) = &self.js else { return false };
-        // `scrollY`/`pageYOffset` read the offset as of the start of this call into JS.
-        js.set_scroll_y(self.inner().viewport_scroll().y);
-        let (settled, ran) = js.enter(&mut self.html, |_| (js.poll_fetches(), js.tick(now)));
-        // A timer may have asked for a click; it is played here, on the event loop, as a user's is.
-        self.drain_clicks();
-        // A script's `form.submit()` is played the same way: the data set and the navigation are built
-        // here, not while the engine held the document.
-        self.drain_form_submits();
-        // A script's `window.scrollTo`/`scrollBy` moves the viewport here, clamped, so the `scroll`
-        // event fires from the shell and a no-op move fires nothing.
-        self.drain_scrolls();
-        let changed = settled > 0 || ran > 0;
-        if changed {
-            self.refuse_if_too_deep();
+        if self.js.is_none() {
+            return false;
         }
-        changed
+        self.with_js(|page| {
+            // `scrollY`/`pageYOffset` read the offset as of the start of this call into JS.
+            let Some(js) = &page.js else { return false };
+            js.set_scroll_y(page.inner().viewport_scroll().y);
+            let (settled, ran) = js.enter(&mut page.html, |_| (js.poll_fetches(), js.tick(now)));
+            // A script's `form.submit()` is played here on the event loop, as a click would be: the
+            // data set and the navigation are built here, not while the engine held the document.
+            page.drain_form_submits();
+            // A script's `window.scrollTo`/`scrollBy` moves the viewport here, clamped, so the `scroll`
+            // event fires from the shell and a no-op move fires nothing.
+            page.drain_scrolls();
+            settled > 0 || ran > 0
+        })
     }
 
     /// Say goodbye to a document that is about to be replaced or dropped (D220): its `beforeunload`
@@ -272,6 +291,10 @@ impl PageDoc {
     /// spent it has no time left to run a handler.
     pub fn unload(&mut self) {
         let Some(js) = &self.js else { return };
+        // Not through `with_js`: the document is being replaced or dropped, so it plays no queued
+        // click (that would only navigate a dying page) and skips the depth re-measure — whatever a
+        // goodbye handler built goes away with the document, and the refusal page exists to keep
+        // style and layout off a tree that lives on.
         js.enter(&mut self.html, |_| {
             js.lifecycle("beforeunload");
             js.lifecycle("unload");
@@ -385,14 +408,13 @@ impl PageDoc {
         if y == before {
             return false;
         }
-        if let Some(js) = &self.js {
-            // The natives write through the shared document, which `enter` swaps in; outside it they
-            // see the empty placeholder (a handler's `getElementById` would return null).
-            js.enter(&mut self.html, |_| js.scrolled(y));
-        }
-        // As `drive`: a listener may queue a click or build past the limits before the next style pass.
-        self.drain_clicks();
-        self.refuse_if_too_deep();
+        self.with_js(|page| {
+            if let Some(js) = &page.js {
+                // The natives write through the shared document, which `enter` swaps in; outside it they
+                // see the empty placeholder (a handler's `getElementById` would return null).
+                js.enter(&mut page.html, |_| js.scrolled(y));
+            }
+        });
         true
     }
 
@@ -445,24 +467,20 @@ impl PageDoc {
     }
 
     fn drive(&mut self, f: impl FnOnce(&mut EventDriver<'_, JsHandler<'_>>)) {
-        let Some(js) = &self.js else { return };
-        // A listener reads `scrollY` as of the moment it starts, like any other script.
-        js.set_scroll_y(self.inner().viewport_scroll().y);
-        js.enter(&mut self.html, |shared| {
-            let mut doc = shared.clone();
-            let mut driver = EventDriver::new(
-                &mut doc,
-                JsHandler {
-                    js,
-                    policy: self.policy.clone(),
-                },
-            );
-            f(&mut driver);
+        if self.js.is_none() {
+            return;
+        }
+        self.with_js(|page| {
+            let Some(js) = &page.js else { return };
+            // A listener reads `scrollY` as of the moment it starts, like any other script.
+            js.set_scroll_y(page.inner().viewport_scroll().y);
+            let policy = page.policy.clone();
+            js.enter(&mut page.html, |shared| {
+                let mut doc = shared.clone();
+                let mut driver = EventDriver::new(&mut doc, JsHandler { js, policy });
+                f(&mut driver);
+            });
         });
-        // A listener or an inline handler may have asked for a click of its own; play it before the
-        // tree is measured, so the tree it built is what the limits are checked against.
-        self.drain_clicks();
-        self.refuse_if_too_deep();
     }
 }
 

@@ -1386,3 +1386,27 @@ run and the control keeps no value). The page sets its range from its own `setTi
 `PageDoc::tick`: a click queues Blitz's `focus` event, and the window-free harness never flushes that
 queue through the page's handler, so an `onfocus=` range cannot be exercised there (the shell's own
 loop does poll it each frame). Date: 2026-12-15.
+## D301: page JavaScript is entered through `with_js`, so its checks cannot be skipped
+
+Why: `PageDoc` ran page JavaScript from several paths (`tick`, the UI-event driver, `scrolled`) and
+each ended with the same two calls written by hand — play the clicks a listener queued, re-measure the
+tree — so a new path could forget one (a review found `scrolled` once did, and `tick` measured only
+when something had run). The checks are what keep a listener's tree away from the style and layout
+passes that recurse over it.
+
+How: `with_js` runs the entry point's step and then `after_js`, which drains the queued clicks (each
+re-enters `with_js` through `drive`) and re-measures. Every path that touches the engine goes through
+it: `drive` for events and clicks, `tick` for timers and settled fetches, `scrolled` for the scroll
+events — `scroll`/`scroll_to`, `activate`, `blank_link_click` and `handle_ui_event` reach the engine
+only through those. `unload` is the one exception: the document is about to be replaced or dropped, so
+it plays no queued click (that would only navigate a dying page) and skips the re-measure, which is
+why the method says so. `set_visible` runs no page script in this build (no `visibilitychange` is
+dispatched), so it has nothing to check. No cap, budget or limit changed, and a measurement is still
+gated on the engine's tree-change signal, so a path that ran nothing costs a compare.
+
+Verify: `crates/meow-shell/tests/js_entry_points.rs` runs a listener for each entry point that puts
+the document past the shell's 2 MiB text cap — the one cap a script can cross, since nesting is
+refused by the natives one level under the shell's threshold — and expects the refusal page; all five
+pass before and after the change (the pair was already written into each path), so they pin it.
+`script_depth.rs` stays green 4/4, `scripts/gate.sh` prints `GATE ok` and
+`scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-15.
