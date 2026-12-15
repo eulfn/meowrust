@@ -1490,7 +1490,7 @@ pages with a base) and is GREEN over four tests: an absolute base on another hos
 and a relative form action there and `document.baseURI` reads it; `/root/` stays on the page's host; a
 `javascript:` base is ignored; and no `<base>` (absent, empty, or `href=""`) keeps today's resolution.
 Date: 2026-12-16.
-## D304: `Blob`, `File` and `FileReader` hold bytes under the text budget
+## D304: `Blob`, `File` and `FileReader` hold bytes under the text cap, not the text budget
 
 Why: a page that builds a download (`new Blob([...], { type })`), reads a constructed file, or asks a
 response for its blob threw before and the rest of its script stopped; a bundle that feature-tests
@@ -1504,18 +1504,22 @@ given is `""`, as the spec makes it). `File` extends it with `name` and `lastMod
 runs `readAsText`/`readAsArrayBuffer` on the zero-delay timer the other async members use, reports
 `readyState`/`result`/`error` and calls `onload`/`onerror`, and refuses a second read while one runs
 with `InvalidStateError`. `Response.blob()` hands the body the page already holds back as a Blob of the
-response's Content-Type and uses the body up, as `text()` does. The bytes are charged to the document's
-text budget through one native (`blobBytes`) under the text natives' 1 MiB cap, so a page can pin at
-most the budget in blobs and a single one past the cap is refused with `RangeError: string is larger
-than 1 MiB` — the same cap and error a 1 MiB string gets. A `slice`, a `File` or a clone pays the
-budget again for its own bytes; no cap, timeout or script budget changes.
+response's Content-Type and uses the body up once the Blob is built; over the per-blob cap it rejects
+the promise instead of throwing, which skipped the caller's `.catch` and lost the body. Each Blob's
+bytes are held under the text natives' 1 MiB per-blob cap through one native (`blobBytes`): a single
+Blob past it is refused with `RangeError: string is larger than 1 MiB`, the same error a 1 MiB string
+gets. They are not charged to the document's text budget: they are JS heap, already capped by the
+engine's memory limit, and that budget only counts up — charged there, a page making one 100 KB Blob a
+frame used the whole 64 MiB up after ~640 of them and every later text write threw, every blob long
+since freed. No cap, timeout or script budget changes.
 
 Verify: `crates/meow-js/tests/binary.rs` was RED first (`ReferenceError: Blob is not defined`, all
 eight tests) and GREEN after: two strings sum to their UTF-8 bytes and `text()` round-trips, `slice`
 cuts bytes and takes the type it is given or none, a `File` reports its name and `lastModified`,
 `readAsText` and `readAsArrayBuffer` land on a tick with `onload` and the result, a second read while
 one runs is refused with `InvalidStateError`, `response.blob().text()` is the body and `bodyUsed` is
-true, and a 1 MiB + 1 Blob is refused with the text cap's error. Date: 2026-12-16.
+true, and a 1 MiB + 1 Blob is refused with the text cap's error; 700 dropped 100 KB blobs leave the
+text budget untouched, and `response.blob()` over the cap rejects instead of throwing. Date: 2026-12-16.
 ## D305: a label does not activate its own control
 
 Why: blitz-dom's `handle_click` hands a label's click to the input the label is bound to, and the walk

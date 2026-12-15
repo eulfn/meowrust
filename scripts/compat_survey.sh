@@ -20,7 +20,8 @@
 # Usage: scripts/compat_survey.sh [--out DIR] [--no-build]
 #   --out DIR   keep each run's stdout/stderr, the table, the summary and each site's browser profile
 #               there (default: a fresh temp dir, named in the last line so the files can be read
-#               afterwards; the profiles themselves are removed per site unless --out was given)
+#               afterwards; the profiles themselves are removed per site unless --out was given, and
+#               the warm shader cache — tens of MB — is dropped unless --out was given)
 #   --no-build  skip `cargo build --release -p meow-shell` (for a caller that just built it)
 #
 # Exit codes: 0 the survey ran; 3 weston is not on PATH; 1 the release binary is missing or the build
@@ -319,6 +320,10 @@ PY
     rm -rf "$PROFILE"
   fi
 done <<<"$SITES"
+
+# The warm shader cache is tens of MB of Mesa state and is only worth keeping with the rest of an
+# --out run; without one, the temp dir keeps the table, the summary and every run's output, not this.
+[ "$KEEP_PROFILES" -eq 1 ] || rm -rf "$CACHE"
 
 {
   echo "sites: $COUNT  ok: $ok  error: $error  crash: $crash  timeout: $timeout_count  peak KiB total: $peak_total"

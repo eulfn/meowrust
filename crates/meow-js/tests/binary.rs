@@ -187,3 +187,41 @@ fn an_over_cap_blob_is_refused_with_the_text_cap_error() {
     settle(&mut doc, &js);
     assert_eq!(text(&doc, "o"), "RangeError:string is larger than 1 MiB");
 }
+
+/// A Blob's bytes are JS heap, not document text: a per-Blob cap, never a charge on the document's
+/// text budget, which only counts up. Charged there, a page making one 100 KB Blob a frame (an image
+/// preview, a chunked upload) used the 64 MiB up after ~640 of them, and every later `setText` threw
+/// `DOM budget exceeded` even though the GC had freed every blob. Dropped as it is made, as such a
+/// loop drops it.
+#[test]
+fn dropped_blobs_do_not_use_up_the_text_budget() {
+    let (mut doc, js) = page(
+        r#"<!doctype html><title>budget</title><body><p id=o></p>
+        <script>
+          var chunk = new Uint8Array(100 * 1024);
+          for (var i = 0; i < 700; i += 1) { new Blob([chunk]); }
+          document.getElementById("o").textContent = "wrote";
+        </script></body>"#,
+    );
+    settle(&mut doc, &js);
+    assert_eq!(text(&doc, "o"), "wrote");
+}
+
+/// A response body over the Blob cap rejects the promise; `blob()` used to throw synchronously, which
+/// left the body consumed (`_body` already null) and the caller's `.catch` never running.
+#[test]
+fn a_response_blob_over_the_cap_rejects_instead_of_throwing() {
+    let (mut doc, js) = page(
+        r#"<!doctype html><title>reject</title><body><p id=o>no</p>
+        <script>
+          var r = new Response("x".repeat(1024 * 1024 + 1), { headers: { "content-type": "text/plain" } });
+          try {
+            r.blob().catch(function (e) { document.getElementById("o").textContent = "rejected:" + e.name; });
+          } catch (e) {
+            document.getElementById("o").textContent = "threw:" + e.name;
+          }
+        </script></body>"#,
+    );
+    settle(&mut doc, &js);
+    assert_eq!(text(&doc, "o"), "rejected:RangeError");
+}
