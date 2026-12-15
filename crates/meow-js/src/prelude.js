@@ -833,6 +833,106 @@
       moRecord("childList", parent._id, { addedNodes: [k] });
     }
   };
+  // `NodeFilter`: the answers a walk's filter gives and the mask bits its `whatToShow` is made of.
+  // Only the node kinds this DOM has are named, and `SHOW_ALL` is every bit, so a mask never has to
+  // list them. There is no `NodeFilter` constructor in a browser either.
+  const NodeFilter = {
+    FILTER_ACCEPT: 1,
+    FILTER_REJECT: 2,
+    FILTER_SKIP: 3,
+    SHOW_ELEMENT: 0x1,
+    SHOW_TEXT: 0x4,
+    SHOW_COMMENT: 0x80,
+    SHOW_ALL: 0xffffffff,
+  };
+  // `document.createTreeWalker(root, whatToShow, filter)`: the subtree walk a sanitizer or template
+  // helper runs over (the DOMPurify-style loop). The walk is a loop over `firstChild`/`nextSibling`/
+  // `parentNode`, not recursion, so a deep tree costs heap rather than stack; it creates no node and
+  // asks for no style. `FILTER_REJECT` hides a subtree, `FILTER_SKIP` descends into it and reports
+  // nothing, and the root itself is never filtered — a browser's walk starts below it.
+  class TreeWalker {
+    constructor(root, whatToShow, filter, token) {
+      if (token !== NODE_TOKEN) throw new TypeError("Illegal constructor");
+      this.root = root;
+      this.whatToShow = whatToShow;
+      this.filter = filter;
+      this.currentNode = root;
+    }
+    _answer(node) {
+      if (!(this.whatToShow & (1 << (node.nodeType - 1)))) return NodeFilter.FILTER_SKIP;
+      const f = this.filter;
+      if (f == null) return NodeFilter.FILTER_ACCEPT;
+      const r = typeof f === "function" ? f(node) : f.acceptNode(node);
+      if (r === NodeFilter.FILTER_ACCEPT || r === NodeFilter.FILTER_REJECT) return r;
+      return NodeFilter.FILTER_SKIP;
+    }
+    nextNode() {
+      let node = this.currentNode;
+      let answer = NodeFilter.FILTER_ACCEPT;
+      for (;;) {
+        while (answer !== NodeFilter.FILTER_REJECT && node.firstChild) {
+          node = node.firstChild;
+          answer = this._answer(node);
+          if (answer === NodeFilter.FILTER_ACCEPT) {
+            this.currentNode = node;
+            return node;
+          }
+        }
+        let sibling = null;
+        while (node !== this.root) {
+          sibling = node.nextSibling;
+          if (sibling) break;
+          node = node.parentNode;
+          if (!node) return null;
+        }
+        if (!sibling) return null;
+        node = sibling;
+        answer = this._answer(node);
+        if (answer === NodeFilter.FILTER_ACCEPT) {
+          this.currentNode = node;
+          return node;
+        }
+      }
+    }
+    previousNode() {
+      let node = this.currentNode;
+      while (node !== this.root) {
+        let sibling = node.previousSibling;
+        while (sibling) {
+          node = sibling;
+          let answer = this._answer(node);
+          while (answer !== NodeFilter.FILTER_REJECT && node.lastChild) {
+            node = node.lastChild;
+            answer = this._answer(node);
+          }
+          if (answer === NodeFilter.FILTER_ACCEPT) {
+            this.currentNode = node;
+            return node;
+          }
+          sibling = node.previousSibling;
+        }
+        node = node.parentNode;
+        if (!node || node === this.root) return null;
+        if (this._answer(node) === NodeFilter.FILTER_ACCEPT) {
+          this.currentNode = node;
+          return node;
+        }
+      }
+      return null;
+    }
+    parentNode() {
+      let node = this.currentNode;
+      while (node && node !== this.root) {
+        node = node.parentNode;
+        if (!node) return null;
+        if (this._answer(node) === NodeFilter.FILTER_ACCEPT) {
+          this.currentNode = node;
+          return node;
+        }
+      }
+      return null;
+    }
+  }
   // `document.createDocumentFragment()`: the detached container a page builds a list in before moving
   // it in. shortcut: only what list builders use is here — no `Range` and no clone on the fragment
   // itself, and the container is a detached element behind the scenes; the children move through the
@@ -1195,6 +1295,20 @@
     createElement: (t) => wrap(n.create(String(t), true)),
     createElementNS: (ns, t) => wrap(n.createNS(String(ns), String(t), true)),
     createComment: (s) => wrap(n.createComment(String(s))),
+    // The walk itself is `TreeWalker`'s; `whatToShow` defaults to every bit, as a browser's does, and
+    // a filter is a function or an object with `acceptNode`.
+    createTreeWalker(root, whatToShow, filter) {
+      if (!(root instanceof Node)) throw new TypeError("createTreeWalker: the root is not a Node");
+      if (filter != null && typeof filter !== "function" && typeof filter.acceptNode !== "function") {
+        throw new TypeError("createTreeWalker: the filter has no acceptNode");
+      }
+      return new TreeWalker(
+        root,
+        whatToShow == null ? NodeFilter.SHOW_ALL : whatToShow >>> 0,
+        filter ?? null,
+        NODE_TOKEN,
+      );
+    },
     createTextNode: (s) => wrap(n.createText(String(s))),
     // `document.importNode`: the turbo/htmx pattern — markup parsed elsewhere (a `DOMParser` fragment)
     // brought into this document. The copy is `Node.cloneNode`'s, so it is made by the same
@@ -1567,6 +1681,8 @@
     configurable: true,
   });
   g.Event = Ev;
+  g.NodeFilter = NodeFilter;
+  g.TreeWalker = TreeWalker;
   // The synthetic-event constructors a page builds to dispatch at a control (alpha item 7's script
   // side): each is an `Ev`, so `dispatchEvent` takes it, and carries the init members and defaults
   // the spec defines. The base copies every init member, as `Event` already does.

@@ -1410,3 +1410,32 @@ refused by the natives one level under the shell's threshold — and expects the
 pass before and after the change (the pair was already written into each path), so they pin it.
 `script_depth.rs` stays green 4/4, `scripts/gate.sh` prints `GATE ok` and
 `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-15.
+
+## D302: a page can walk its own subtree
+
+Why: `document.createTreeWalker` was nowhere in the prelude, so the DOMPurify-style sanitizer loop and
+template helpers that walk a subtree threw "not a function" and the rest of their script stopped.
+
+How: `NodeFilter` carries the answers a filter gives (`FILTER_ACCEPT`/`FILTER_REJECT`/`FILTER_SKIP`)
+and the mask bits a `whatToShow` is made of (`SHOW_ELEMENT`/`SHOW_TEXT`/`SHOW_COMMENT`/`SHOW_ALL` —
+only the kinds of node this DOM has, with `SHOW_ALL` every bit, so a mask never lists them).
+`document.createTreeWalker(root, whatToShow, filter)` returns a `TreeWalker`: `whatToShow` defaults to
+`SHOW_ALL`, a filter is a function or an object with `acceptNode`, and a root that is not a node or a
+filter with no `acceptNode` throws `TypeError` at creation, as a browser does. The walk is a loop over
+`firstChild`/`nextSibling`/`parentNode`/`lastChild` — no recursion, so a deep tree costs heap, not
+stack — and it creates no node and runs no style pass: every step is a read of the tree the page
+already has. `FILTER_REJECT` hides an element with its subtree, `FILTER_SKIP` descends into it and
+reports nothing, `whatToShow` filters by node type, and the root itself is never filtered, so a walk
+starts below it. `currentNode`, `nextNode()`, `previousNode()` and `parentNode()` are the members a
+sanitizer uses; `parentNode()` climbs to the nearest accepted ancestor and stops at the root. Every
+step is one more native read, so a page's endless `while (nextNode())` is cut by the script budget like
+any other loop, and the wrapper per node is the one the cache already keeps — no new cap, budget or
+timeout changes.
+
+Verify: `crates/meow-js/tests/tree_walker.rs` was RED first (`NodeFilter is not defined`) and is GREEN
+over seven tests: a walk with `SHOW_ELEMENT|SHOW_TEXT` visits an element's children, a text node and a
+`<script>` element in document order and skips the comment; a rejected element hides its subtree while
+a skipped one is descended into; an object filter is asked once per node; `previousNode` walks back the
+same path and `parentNode` climbs to the root; a bad root or filter throws `TypeError`; the walk ends
+at the root's subtree; and a chain 8 000 levels deep — the deepest the engine's tree cap admits, built
+by the parser because a script spends its budget first — walks to its end. Date: 2026-12-16.
