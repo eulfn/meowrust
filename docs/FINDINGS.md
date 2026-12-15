@@ -21,6 +21,7 @@ measurement and is never rewritten; when a later change makes it out of date, th
 | F013 | the same 25 pages after F011's five fixes: 24 of 25 render, 14 JavaScript errors remain | compatibility survey re-run | docs/findings/013-compat-survey-rerun.md | 2026-12-11 |
 | F014 | the slow pages: bbc.com/news spends 12.1 s of its load fetching 50 `<script src>` tags one at a time; fetching them six at a time takes the phase to 6.4 s (`meow_js::collect`, D87) | load-speed task, Developer measurement | docs/findings/014-load-speed.md | 2026-12-11 |
 | F015 | JPEG, GIF and WebP for `<img>` (alpha gap 1) | image-formats task | docs/findings/015-image-formats.md | 2026-12-11 |
+| F016 | the ~18 ms fixed cost in `from_html`: the per-document fontique/fontconfig collection, 18.6–25 ms of `parse`; per navigation, not per process; sharing a `FontContext` in `page_config` saves it | parse-fixed-cost measurement | docs/findings/016-parse-fixed-cost.md | 2026-12-16 |
 
 ## Out of date
 
