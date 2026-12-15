@@ -2,9 +2,6 @@
 
 `- <issue> | <severity> | found by (role/task) | <status>`
 
-- The plan asks for 2 Developers in parallel in M0, but `crates/meow-cli` path-depends on `crates/meow-net`,
-  so T3 and T4 run in sequence. Parallel batching only pays off for tasks with no build edge between them.
-  | minor | Orchestrator, Phase 0 | to confirm during M0, then fold into the WORKFLOW_LOG changes
 - File inputs are inert: blitz-dom's `file-input` feature is off (D162), so `<input type=file>` opens no
   picker and never exposes a local path in its value; a POST that includes one sends no file part.
   | minor | audit-file-input-crash | open (by design)
@@ -14,18 +11,9 @@
 - JS error and console lines are cut to 4 KiB and only the newest 64 errors are kept (D166), so a page
   can still fill stderr with 64 bounded error lines from one burst; the old unbounded growth is gone.
   | minor | audit-js-error-log | open (bounded by design)
-- The 10% perf tolerance in R10 is untested against the noise of this laptop. The first real regression check
-  happens at M1; if it flaps, the fix is more repetitions, not a looser threshold. | minor | Orchestrator,
-  Phase 0 | open
-- `parse/medium` was flagged as too short to measure reliably. Moot for the gate now that `wall_ms` is not
-  judged, but it still matters for M8's real performance work, where the answer is A/B inside one process
-  rather than two independent runs. | minor | T8 | recorded for M8
 - `meow dump` matches `<title>` by local name only, so an `<svg><title>` that appears earlier in the document
   would be reported as the page title. Nothing in `bench/pages/` does this. | minor | T4 | open, revisit when
   the DOM gets its own type in M2
-- `docs/LICENSE` (since 74f1ac2) dual-licenses the project MIT OR Apache-2.0, but no `Cargo.toml` carries a
-  `license` field, so `cargo metadata` and crates.io still see no licence; filling that in is
-  02-audit-scripts-hygiene's job. | minor | T17 Researcher | open, `Cargo.toml` license field pending
 - html5ever 0.40.1's tree builder is quadratic in nesting depth for `<div>`, `<ul><li>` and the like: each start
   tag scans the stack of open elements ("has a p element in button scope"). Upstream measured 64k nested `<div>`
   (704 KB) at 7.5 s; a page that size can stall `meow dump` for seconds to minutes. `<span>` does not trigger it,
@@ -65,26 +53,6 @@
   script+locale generally rather than only the listed scripts, and (ii) keep `Query::set_fallbacks` from leaving
   the one-slot cache pointing at the Han fallback. | major | T30 Developer (F009), Orchestrator re-run | open,
   upstream: this is M8's lever
-- **`target/` on this machine is shared with other worktrees, so a stale test binary can fail the gate for no
-  source reason.** T24's first `cargo test --workspace` failed 3/3 in `crates/meow-cli/tests/bench_pages.rs`
-  (`dump … exit: 1`) although the same test passed in isolation and `meow dump <path>` worked by hand: the binary
-  `target/debug/deps/bench_pages-*` had `CARGO_MANIFEST_DIR` baked in as a path inside a since-deleted git
-  worktree under `/tmp` that shared this `target/`, so it read a fixture that is not here. ~16 such stale binaries
-  were present. `cargo clean -p meow-cli -p meow-net -p
-  meow-shell` cleared it and the suite then passed 75/75. A gate run taken before such a clean is untrustworthy,
-  and the hazard returns whenever another worktree builds into this `target/`. The same hazard also breaks a branch
-  that changes a *cross-crate* API: cargo's metadata hash for a workspace member does not include the worktree path,
-  so two worktrees sharing this directory write the same rlib name and whichever built last wins — `hermes/downloads`
-  (which adds `Loaded.content_type` in meow-net, `LoadError::Download` and `pub mod download` in meow-nav, and
-  `Navigator::with_downloads` in meow-shell) failed `cargo test --workspace` and `cargo clippy --all-targets` with
-  `E0432 no download in the root`, `E0599 no with_downloads` and `E0425 cannot find function`, because the linked
-  `libmeow_nav-4fea79ddafb0f2cf.rlib` had `/home/eulfen/meowrust-wt-oc/crates/meow-nav` embedded in it: it came from
-  the `hermes/mouse-nav` worktree, which has none of those items. `cargo clean -p meow-net -p meow-nav -p meow-shell`
-  then a rebuild made both green; the source was never wrong (a build with only `meow-shell` cleaned just shifts the
-  error to the next stale dependency). | minor | T24 Developer, confirmed
-  by the Orchestrator's green `scripts/gate.sh --perf` afterwards; rlib case by the hermes/downloads task | environmental:
-  use a per-worktree `CARGO_TARGET_DIR`, or `cargo clean -p …` (all workspace members that path-depend on an edited
-  crate) when a test fails only inside the workspace run
 - **R31's per-stage peak RSS is only separable for `parse`.** `style`, `text` and `layout` are computed inside one
   `resolve_at_time_origin` call in blitz-dom 0.3.0-beta.7, so the bench reports the same first-resolve peak for
   all three and only their wall times differ (the numbers stay honest; the RSS column does not separate them).
@@ -96,12 +64,8 @@
   `MAX_ENTRY_BYTES`, 8 KiB); `UrlEntry::paste` is tested window-free, the clipboard read itself needs a window. The key paths are unit-tested
   but a real key press into the window is untested headless. It completes from history and bookmarks (D84) with one
   best match, shown in the title; there is no list to cycle through (no widget to draw it in), no frecency beyond
-  recency, and the completion is never spliced into the text. | minor | M3 A2 | open
-- **Navigation loads on the UI thread.** A slow server used to freeze the window up to the 30 s fetch timeout;
-  D94 moved the fetch to a worker thread and Esc stops it, proved by `crates/meow-shell/tests/loading.rs`
-  (`a_stalled_load_runs_on_a_worker_and_stopping_it_lands_nothing`,
-  `a_stopped_history_move_leaves_the_position_where_it_was`). Still open: no drawn progress or cancel control.
-  | minor | M3 A2 | fixed by D94; progress UI open
+  recency, and the completion is never spliced into the text. While a page loads the title says so and Esc stops it, but there is no drawn progress or cancel control.
+  | minor | M3 A2 | open
 - **Links and forms: `target=_blank` — and any form target that names a window — opens a background tab.** Blitz ignores `target`, so a press on a
   `target=_blank` link (or Enter on it) sends the page's synthetic click first: its listeners run, and the
   background tab, the Ctrl-click path, is the navigation that click queues, so a listener calling
@@ -213,52 +177,16 @@
   owns `file://<path>` as its own origin instead of sharing one `file` store, and an escaped origin over 200
   bytes gets a hashed file name (`crates/meow-js/tests/storage_disk.rs`).
   | minor | M6 | open
-- **`file://` pages no longer share one storage origin (D116), so any `localStorage` a local page saved under the old
-  shared `file` origin is orphaned.** One-time loss, deliberate: per-file origins stop one local page (a downloaded
-  attachment) reading another's storage. The old `file.json` stays on disk, read by nobody. | minor | staging f616912
-  review | open, by design
 - **Local pages lost the old shared `file` localStorage (D118), so what a `file://` page stored before that
   change is no longer read.** Since D118 a `file://` page's origin is `file://<path>`, so each local page has its
   own store and the old shared `file` store is neither read nor migrated. Data loss, deliberate: the shared store
   let one local page read (and overwrite) another's data, and the browser refuses that over keeping a one-time
   orphan. The old store file stays in the data directory under origin `file` and can be read or copied by hand.
   | data loss | D118 | open, deliberate; the old `file` store is not migrated
-- **(Fixed by D102 for scripts: the tree is measured again after scripts, timers and events; and by D107 inside the DOM natives.) Deeply nested *markup* is refused at parse time; a *script*-built deep DOM still overflowed the stack.**
-  The 256 MiB worker stack (below) moved the abort from about 450 levels on an 8 MiB stack into the tens of
-  thousands but not out of reach: re-measured by the batch 3 security review (S10) on that stack in a debug
-  build, 20 000 nested `<div>` (about 100 KB of HTML) end in `has overflowed its stack`, SIGABRT, and 12 000
-  complete but take 108 s. The recursion is per level and lives in blitz/stylo/parley, not in our code, so `meow_shell::build_page`
-  now measures the tree the parser built — `depth::measure`, an iterative walk of the DOM right after the
-  parse and before any style or layout pass — and replaces a page past `depth::MAX_DEPTH` (8192, between the
-  two measurements with room on both sides) or `depth::MAX_NODES` (1 000 000) with a page naming the limit.
-  Measuring instead of predicting is the fix for T2: three markup-only models in a row were bypassed by a
-  pattern nobody had modelled, `<div/>`, then the table levels the parser inserts (R3), then active-formatting
-  reconstruction (`<div><b>…</div>` repeated reopens every `<b>` the list still holds, 24 000 levels from
-  300 KB of markup). The markup scan survives as the *early exit*: it still keeps the open-element stack,
-  skips raw text, counts the `<tbody><tr>` a cell implies, stops at the first level past the cap, keeps the
-  stack position of every open name so a matched or ignored end tag costs one lookup (R2) and the position of
-  every open `<table>` so an end tag ignored behind one costs a comparison (T1), and it now also bounds the
-  elements the parse can create — one per start tag plus one per element a formatting tag would reopen — so
-  a reconstruction is refused *before* the parser spends the memory (the same input bounds to 40 504 504
-  elements from 100 KB).
-  Proof, and the reviewers' own probes: `cargo test -p meow-shell --test deep_pages` builds the 20 000-deep
-  page on a 256 MiB thread, which aborted the test process (signal 6) before the cap and now passes in
-  0.1 s; `--test depth_scan` holds `<div/>`, `<div></i>`, `<div></>`, `<div><xmp></div></xmp>`, `<b><div></b>`
-  and 2 000 nested tables against the tree the parser builds, and scans 1 MiB in about 100 ms and 1 MiB of
-  unmatched end tags in 13 ms; `--test depth_reconstruction` is T1 and T2 (`--ignored` for the end-to-end
-  one: 4 × 8 000 formatting elements, which aborted the test process before the fix) and the walk test
-  measures a 10 000-level tree; `--test depth_abort --ignored` refuses 20 000 self-closing divs and 4 096
-  nested tables; `--test depth_html5lib` asserts `nesting_depth + 3 >= the built nesting depth` over all
-  1 973 html5lib tree-construction cases (it skips when the gitignored `ref/wpt` clone is absent).
-  Still open: the scan is a *model* of the parser, not a port of it, so an end tag that the parser's generic
-  rule would stop at a special element other than a table is still honoured here (html5lib shows no such
-  case, and over-counting implied end tags and foreign content is the safe direction). A *script*-built deep
-  DOM is capped since D102/D107: `j5_2000_deep_js_nesting_does_not_crash` (`crates/meow-corpus/tests/js_corpus.rs`)
-  is no longer `#[ignore]`d and `j5_8000…`/`j5_9000…` hold the limit from both sides; the markup cases are unchanged and still pass,
-  since the cap is above their 5 000 levels (`cargo test -p meow-corpus -- --ignored known_issue`). | major |
-  B2, S10, B3, N2, R2, R3 | markup: fixed 2026-12-10 with `tests/deep_pages.rs`, `tests/depth_scan.rs`,
-  `tests/depth_html5lib.rs`; script-built DOM: fixed in D102 (`meow-shell/tests/script_depth.rs`) and D107
-  (`meow-js/tests/tree_depth.rs`)
+- The markup depth scan (`depth.rs`) is a model of the parser, not a port: an end tag the parser's generic rule
+  would stop at a special element other than a table is still honoured by the scan. html5lib shows no such case,
+  and over-counting is the safe direction; the tree is measured again after the parse anyway. | minor | B2, S10 |
+  open
 - The M7 conformance runner (D28) measures the **tree**, not parse errors or quirks mode. Blitz ignores doctypes
   (`append_doctype_to_document` is a no-op), maps processing instructions to empty comments, parses with
   `scripting_enabled: false`, and does not expose quirks mode in the DOM, so all 694 doctype cases, 84 PI cases, the
@@ -338,26 +266,8 @@
   no initiator, so a reload of that entry sends the Strict cookies even when the entry was first
   reached cross-site. | minor |
   hermes/audit-samesite-strict (D167) | open, one line until the jar scopes cookies to a request
-- A cookie filed under a directory this request's path does not name is not in the pre-request snapshot, so a host-only `SameSite=Strict` cookie there is not withheld on a cross-site hop, and a `Domain=` cookie from this host would not have it restored. The old scan had the same hole for a cookie no other cookie named; the snapshot now probes only the request's default paths and a cookie's own `Path`, so the hole is explicit and the scan is bounded (033ffbc review 2). | minor | hermes/cookie-snapshot-cost | open, by design
-- A download over 32 MiB was refused like a page, and any download was held in memory whole: `download.rs`
-  took its bytes from `meow_net::load_document`, whose body cap is `MAX_BODY_BYTES` (32 MiB, counted after gzip
-  decoding), and `download::save` wrote the one in-memory `bytes` slice. A download now streams from
-  `meow_net::document_download_from` into the temporary file `download::save_stream` writes beside the target
-  and renames into place, so its cap is `MAX_DOWNLOAD_BYTES` (256 MiB), no body is held in memory, and the
-  request runs without the agent's 30 s `timeout_global` under `DOWNLOAD_BODY_TIMEOUT` (D213).
-  | minor | audit-download | fixed 2026-12-14
 - A cookie filed under a directory this request's path does not name is not in the pre-request snapshot, so a host-only `SameSite=Strict` cookie there is not withheld on a cross-site hop, and a `Domain=` cookie from this host would not have it restored. The old scan had the same hole for a cookie no other cookie named; the snapshot now probes only the request's default paths and a cookie's own `Path`, so the hole is explicit and the scan is bounded (033ffbc review 2), and since D209 it walks the jar's own acceptance order rather than every cookie — so a cookie another thread files into the shared jar between that order and the jar read is not in the snapshot either. | minor | hermes/cookie-snapshot-cost | open, by design
-- A download over 32 MiB cannot be saved, and a download of any size is held in memory whole: `download.rs`
-  takes its bytes from `meow_net::load_document`, whose body cap is `MAX_BODY_BYTES` (32 MiB, counted after gzip
-  decoding), and `download::save` writes the one in-memory `bytes` slice. Saving a larger file needs a streaming
-  fetch-to-file path. | minor | audit-download | open, needs streaming fetch-to-file
 - `document.cookie` is a stub: the prelude's getter always returns `""` and its setter drops the write, so a
   page's cookie-based login (double-submit CSRF), consent banner or session check reads an empty jar and can
   never set one. A parked task covers it (`held/lith-03-document-cookie`). | minor | audit-document-cookie |
   open, parked
-- A cross-site form POST sends no cookie at all (D60), the plain equivalent of the Lax default browsers
-  apply, so a login flow that needs one *on that POST* — an OIDC `state` or correlation cookie filed
-  `SameSite=None`, a SAML relay state — was not served: the response's `Set-Cookie` is kept (D177), and
-  the POST now carries the destination's `SameSite=None` cookies and only those (D193), so `Lax` and
-  `Strict` still stay behind and a site that files `None` without a CSRF token is exposed to login CSRF
-  as in any browser. | minor | hermes/cross-site-post-cookies | fixed 2026-12-14 in D193
