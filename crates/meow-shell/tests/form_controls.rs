@@ -1086,3 +1086,38 @@ fn enter_in_a_textarea_on_a_scripted_page_types_a_newline_and_submits_nothing() 
     press_enter(&mut doc);
     assert_eq!(textarea_text(&doc, "#free"), "\n");
 }
+
+/// A label that wraps its own submit control activates it once and finishes: Blitz handed the click
+/// back to the input from the input's own walk, so one click recursed until the stack ran out
+/// (`<label><input type=submit></label>` could take the whole browser down). A label wrapping a
+/// control with no default action of its own (`<input type=range>`) returns the same way.
+#[test]
+fn a_click_on_a_label_wrapping_its_control_submits_once_and_finishes() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>l</title><body>\
+         <form action=\"http://example.test/ok\" method=\"post\">\
+         <label id=l>go <input id=t type=submit name=t value=x></label></form></body>",
+    );
+    click(&mut doc, "#l");
+    let request = links
+        .take_last_for(doc.id())
+        .expect("the click submitted nothing");
+    assert_eq!(request.url.as_str(), "http://example.test/ok");
+    assert!(request.post.is_some(), "the submit was not a POST");
+    assert!(
+        links.take_last_for(doc.id()).is_none(),
+        "the click submitted more than once"
+    );
+}
+
+#[test]
+fn a_click_on_a_label_wrapping_a_control_with_no_action_finishes() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>r</title><body><label id=l>x <input id=r type=range></label></body>",
+    );
+    click(&mut doc, "#l");
+    assert!(
+        links.take_last_for(doc.id()).is_none(),
+        "a click on a range label queued a navigation"
+    );
+}
