@@ -248,12 +248,12 @@ fn the_clicked_submit_control_is_the_one_sent() {
     );
 }
 
-/// A submit control with no `value` attribute carries its label, as a browser's does: the clicked
-/// `<button>`'s own text content, and an `<input type=submit>`'s default `Submit`. Before this both
-/// sent an empty value (`go=`), one of the two form rules `docs/KNOWN_ISSUES.md` still listed as
-/// missing. A reset or a plain button input contributes nothing of its own.
+/// A `<button>`'s form value is its `value` attribute or the empty string, never its text (HTML
+/// spec; Blink and Gecko both send `go=` for `<button name=go>Save</button>`). Only an
+/// `<input type=submit>` falls back to its default `Submit` when it has no `value`. A reset or a
+/// plain button input contributes nothing of its own.
 #[test]
-fn a_submit_control_without_a_value_sends_its_label() {
+fn a_button_without_a_value_sends_empty_and_a_submit_input_sends_submit() {
     let (mut doc, links) = build(
         "<!doctype html><title>Label</title><body>\
          <form action=\"http://example.test/button\" method=\"post\">\
@@ -261,7 +261,7 @@ fn a_submit_control_without_a_value_sends_its_label() {
     );
     click(&mut doc, "button");
     let request = links.take_last().expect("the form submitted");
-    assert_eq!(post_body(&request), "go=Save");
+    assert_eq!(post_body(&request), "go=");
 
     let (mut doc, links) = build(
         "<!doctype html><title>Label</title><body>\
@@ -296,14 +296,14 @@ fn an_explicit_value_wins_over_the_label() {
     );
 }
 
-/// The label is page text, so a page cannot smuggle a second pair through it: the value is encoded
-/// like any other, and `&` and `=` inside it stay inside the one value.
+/// The `value` is page text, so a page cannot smuggle a second pair through it: the value is
+/// encoded like any other, and `&` and `=` inside it stay inside the one value.
 #[test]
-fn a_submit_labels_text_cannot_inject_another_pair() {
+fn a_submit_value_cannot_inject_another_pair() {
     let (mut doc, links) = build(
         "<!doctype html><title>Inject</title><body>\
          <form action=\"http://example.test/i\" method=\"post\">\
-         <button name=\"go\">a&amp;b=c</button></form></body>",
+         <button name=\"go\" value=\"a&amp;b=c\">x</button></form></body>",
     );
     click(&mut doc, "button");
     let request = links.take_last().expect("the form submitted");
