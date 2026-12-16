@@ -525,10 +525,11 @@ fn form_controls(doc: &BaseDocument, form: NodeId) -> (Vec<NodeId>, HashSet<Node
 }
 
 /// The successful controls of one form, in tree order, as name/value entries (D70). Disabled
-/// controls, datalist descendants, unchecked checkboxes and radios, unclicked submit controls and
-/// file inputs are left out; a select contributes its selected options. This is the browser's form
-/// data set, of which Blitz's private `construct_entry_list` implements all but the selects and the
-/// submit controls.
+/// controls, datalist descendants, object elements (listed but not submittable; the entry list skips
+/// them, HTML "constructing the entry list"), unchecked checkboxes and radios, unclicked submit
+/// controls and file inputs are left out; a select contributes its selected options. This is the
+/// browser's form data set, of which Blitz's private `construct_entry_list` implements all but the
+/// selects and the submit controls.
 fn form_entries(
     doc: &BaseDocument,
     submitter: NodeId,
@@ -658,13 +659,6 @@ fn form_data(
                 .map(|data| data.editor.text().to_string())
                 .unwrap_or_else(|| text_of(doc, id));
             push(name, &value);
-            continue;
-        }
-
-        if tag == "object" {
-            // A listed element whose form value is its `value` attribute or empty — never its
-            // fallback text, the old IE `name=fallback` bug.
-            push(name, attr(doc, id, "value").unwrap_or_default());
             continue;
         }
 

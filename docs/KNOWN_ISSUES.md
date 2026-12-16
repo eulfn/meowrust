@@ -71,10 +71,11 @@
   on a `file://` page with a `file:` action GETs that file with its query (Blitz drops it, the shell queues it: `queue_file_form`,
   `tests/file_forms.rs`) and a POST to `file:` is refused with a page, PUT/DELETE are logged and dropped, and a POST that includes a file input sends
   no file part (multipart carries text fields only). The data set itself is the shell's (D70), so `<select>`, `<textarea>`,
-  `<object>` (its `value` attribute, never its fallback text), hidden inputs, a control that names the form with `form=`,
+  hidden inputs, a control that names the form with `form=`,
   the clicked submit control — a `<button>`'s value is its `value` attribute or empty, and only an `<input type=submit>`
   falls back to `Submit` — and a clicked `<input type=image>`'s coordinates are sent, and a click on a `<label>` submits
-  the form of the control the label stands for (D82). A control inside a disabled `<fieldset>`
+  the form of the control the label stands for (D82). An `<object>` is never sent (it is listed but not submittable, as
+  in the HTML standard and Blink/Gecko). A control inside a disabled `<fieldset>`
   (outside its first legend) is not sent, and POST bodies (urlencoded and multipart) normalise line breaks to CRLF. blitz-dom tracks no `<select>` selectedness, so the `selected` attribute is what the shell
   reads.
   Tabs: no visible tab strip (title only), background tabs load on a worker like any navigation (D94), and a closed tab's document
