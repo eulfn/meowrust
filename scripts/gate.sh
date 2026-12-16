@@ -347,18 +347,36 @@ echo "SEAM ok"
 
 # A test dir must be a common::TmpDir under the checkout's target/tmp: /tmp is RAM on this laptop, and
 # 3.3 GB of test leftovers there on 2026-12-16 pushed the machine into swap. The same hazard has several
-# spellings, so the qualified path, a `std::env` import that binds `temp_dir` (a bare `temp_dir()` then
-# has no `env::temp_dir` left to match), the `TMPDIR` variable and a `tempfile` dependency in a crate's
-# manifest are all scanned. A literal `/tmp/` is not: tests read it as a path (`file:///tmp/`, an error
-# page's download name) and window_path.rs deliberately puts a short Wayland socket dir there. Reads
-# text, needs no cargo.
-tmpdir_hits=$(grep -rnE 'env::temp_dir|use std::env::\{[^}]*temp_dir|"TMPDIR"' \
+# spellings, so the qualified path, a braced `std::env` import that binds `temp_dir` (a bare `temp_dir()`
+# then has no `env::temp_dir` left to match), the `TMPDIR` variable and a `tempfile` dependency in any
+# crate's or the root manifest are all scanned. A literal `/tmp/` is not: tests read it as a path
+# (`file:///tmp/`, an error page's download name) and window_path.rs deliberately puts a short Wayland
+# socket dir there. Reads text, needs no cargo.
+tmpdir_hits=$(grep -rnE 'env::temp_dir|"TMPDIR"' \
   "$ROOT"/crates/*/tests "$ROOT"/crates/*/src "$ROOT"/crates/*/examples \
   "$ROOT"/crates/*/benches "$ROOT"/crates/*/build.rs --include='*.rs' 2>/dev/null || true)
-tempfile_hits=$(grep -nE '^[[:space:]]*tempfile[[:space:]]*=' \
-  "$ROOT"/crates/*/Cargo.toml 2>/dev/null || true)
-if [ -n "$tmpdir_hits" ] || [ -n "$tempfile_hits" ]; then
+# A braced `use std::env::{ … }` import that binds `temp_dir` is the same hazard, and rustfmt breaks
+# the list wherever it stops fitting — one name per line, or the whole list on a continuation line —
+# so the block is read from its opening line to its closing `}`, not matched line by line.
+tmpdir_imports=$(grep -rlE 'std[[:space:]]*::[[:space:]]*env[[:space:]]*::[[:space:]]*\{' \
+  "$ROOT"/crates/*/tests "$ROOT"/crates/*/src "$ROOT"/crates/*/examples \
+  "$ROOT"/crates/*/benches "$ROOT"/crates/*/build.rs --include='*.rs' 2>/dev/null |
+  while IFS= read -r file; do
+    awk -v at="$file" '
+      /std[[:space:]]*::[[:space:]]*env[[:space:]]*::[[:space:]]*\{/ { open = 1 }
+      open && index($0, "temp_dir") { printf "%s:%d:%s\n", at, FNR, $0; open = 0; next }
+      open && /\}/ { open = 0 }
+    ' "$file"
+  done || true)
+# The dependency has several spellings in this workspace: `tempfile = …`, `tempfile.workspace =
+# true` with the version in the root's [workspace.dependencies], and its own
+# `[dev-dependencies.tempfile]` table. The root manifest is scanned too, so a workspace dependency
+# is a hit wherever it is written.
+tempfile_hits=$(grep -nE '^[[:space:]]*tempfile([[:space:]]*=|\.)|^\[[a-z-]*dependencies\.tempfile\]' \
+  "$ROOT"/Cargo.toml "$ROOT"/crates/*/Cargo.toml 2>/dev/null || true)
+if [ -n "$tmpdir_hits" ] || [ -n "$tmpdir_imports" ] || [ -n "$tempfile_hits" ]; then
   [ -z "$tmpdir_hits" ] || printf '%s\n' "$tmpdir_hits"
+  [ -z "$tmpdir_imports" ] || printf '%s\n' "$tmpdir_imports"
   [ -z "$tempfile_hits" ] || printf '%s\n' "$tempfile_hits"
   echo "TMPDIR fail: a test dir must be a common::TmpDir under target/tmp (RAM-backed /tmp leaked 3.3 GB on 2026-12-16)"
   exit 1
