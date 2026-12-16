@@ -1932,7 +1932,8 @@ fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<Raw, NetE
 /// is ignored, as a browser ignores an invalid source expression; a directive left with no source is
 /// an empty source list, which matches nothing — the fail-closed choice "a CSP directive with no
 /// judgeable source restricts everything". Only a directive absent from the policy says nothing.
-/// `script-src-attr` falls back to `script-src`, then `default-src`, only when it is absent.
+/// `script-src-attr` falls back to `script-src`, then `default-src`, only when it is absent; so do
+/// `style-src-elem` and `style-src-attr` over `style-src`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScriptPolicy {
     /// One entry per policy in the header. Empty means "nothing here restricts any resource".
@@ -1944,10 +1945,15 @@ struct Policy {
     /// `None` when this policy names neither `script-src` nor `default-src`; a list left with no
     /// judgeable source is `Some(empty)` and refuses every script.
     sources: Option<Vec<Source>>,
-    /// The same for `style-src`, falling back to `default-src`: whether the document's own `<style>`
-    /// blocks and `style=` attributes run. `None` only when neither directive is named; a list left
-    /// with no judgeable source refuses every style.
+    /// The same for `style-src-elem`, falling back to `style-src` then `default-src`: whether the
+    /// document's own `<style>` blocks and linked stylesheets run. `None` only when none of the three
+    /// is named; a list left with no judgeable source refuses every style.
     style_sources: Option<Vec<Source>>,
+    /// The same for `style-src-attr`, falling back to `style-src` then `default-src`: whether the
+    /// document's `style=` attributes apply. CSP3 judges an attribute by this list, separately from
+    /// the `<style>` element list, so a page that pins `style-src-attr 'none'` keeps its blocks and
+    /// loses its attributes. `None` only when none of the three is named.
+    style_attr_sources: Option<Vec<Source>>,
     /// The same for `img-src`, falling back to `default-src`: whether the images the document names
     /// may be fetched. `None` only when neither directive is named; a list left with no judgeable
     /// source refuses every image.
@@ -2018,6 +2024,7 @@ impl ScriptPolicy {
                 policy.sources.is_some()
                     || policy.attr_sources.is_some()
                     || policy.style_sources.is_some()
+                    || policy.style_attr_sources.is_some()
                     || policy.image_sources.is_some()
                     || policy.form_sources.is_some()
                     || policy.connect_sources.is_some()
@@ -2075,13 +2082,25 @@ impl ScriptPolicy {
             .all(|policy| policy.allows_inline_script(text, nonce))
     }
 
-    /// Whether the document's own inline style runs under every policy: a `<style>` block or a `style=`
-    /// attribute. `nonce` is the `<style>` element's `nonce` attribute, when it has one. Linked
-    /// stylesheets are not covered here; Blitz's net provider loads those.
+    /// Whether the document's own `<style>` block runs under every policy: CSP3 judges a block by
+    /// `style-src-elem` (falling back to `style-src`, then `default-src`). `nonce` is the `<style>`
+    /// element's `nonce` attribute, when it has one. A `style=` attribute is
+    /// [`allows_style_attribute`](Self::allows_style_attribute); linked stylesheets are not covered
+    /// here; Blitz's net provider loads those.
     pub fn allows_inline_style(&self, nonce: Option<&str>) -> bool {
         self.policies
             .iter()
             .all(|policy| policy.allows_inline_style(nonce))
+    }
+
+    /// Whether the document's `style=` attributes apply under every policy. CSP3 judges an attribute
+    /// by `style-src-attr` (falling back to `style-src`, then `default-src`), a different list from
+    /// the one [`allows_inline_style`](Self::allows_inline_style) reads: a nonce or a hash never
+    /// authorises an attribute, only `'unsafe-inline'` does.
+    pub fn allows_style_attribute(&self) -> bool {
+        self.policies
+            .iter()
+            .all(|policy| policy.allows_style_attribute())
     }
 
     /// Whether an image the document names may be fetched under every policy: `img-src`, falling back
@@ -2095,9 +2114,10 @@ impl ScriptPolicy {
     }
 
     /// Whether a linked stylesheet at `url` may be fetched by the document at `document`, under every
-    /// policy: `style-src`, falling back to `default-src`. `'self'` admits the document's own origin,
-    /// a listed host or scheme its URLs, and a policy naming neither directive restricts nothing;
-    /// a list left with no judgeable source refuses every sheet, as the image rule does.
+    /// policy: `style-src-elem`, falling back to `style-src` then `default-src`. `'self'` admits the
+    /// document's own origin, a listed host or scheme its URLs, and a policy naming none of the three
+    /// directives restricts nothing; a list left with no judgeable source refuses every sheet, as the
+    /// image rule does.
     pub fn allows_stylesheet(&self, document: &str, url: &str) -> bool {
         self.policies
             .iter()
@@ -2181,6 +2201,8 @@ impl Policy {
         let mut elem: Option<Vec<&str>> = None;
         let mut attr: Option<Vec<&str>> = None;
         let mut style: Option<Vec<&str>> = None;
+        let mut style_elem: Option<Vec<&str>> = None;
+        let mut style_attr: Option<Vec<&str>> = None;
         let mut form: Option<Vec<&str>> = None;
         let mut images: Option<Vec<&str>> = None;
         let mut connect: Option<Vec<&str>> = None;
@@ -2195,14 +2217,16 @@ impl Policy {
                 // CSP3: a directive that appears more than once uses the first occurrence, so a later
                 // `script-src *` cannot reopen what `script-src 'none'` closed. `script-src` wins over
                 // `default-src`, and an empty one is a directive with no source at all: nothing matches,
-                // rather than "not mentioned". `style-src` and `img-src` have the same shape over
-                // `default-src`.
+                // rather than "not mentioned". The style element and attribute variants have the same
+                // shape over `style-src` and `default-src`.
                 "script-src" if list.is_none() => list = Some(rest),
                 // CSP3's element and attribute variants: each governs its own kind of script and falls
                 // back to `script-src`, then `default-src`, when it is absent.
                 "script-src-elem" if elem.is_none() => elem = Some(rest),
                 "script-src-attr" if attr.is_none() => attr = Some(rest),
                 "style-src" if style.is_none() => style = Some(rest),
+                "style-src-elem" if style_elem.is_none() => style_elem = Some(rest),
+                "style-src-attr" if style_attr.is_none() => style_attr = Some(rest),
                 "img-src" if images.is_none() => images = Some(rest),
                 // `form-action` has no `default-src` fallback: a policy that names only `default-src`
                 // says nothing about a submit, as CSP3 has it.
@@ -2218,12 +2242,17 @@ impl Policy {
         let elem_raw = elem.or(list.clone()).or(fallback.clone());
         let script_raw = list.or(fallback.clone());
         let attr_raw = attr.clone().or(script_raw.clone());
-        let style_raw = style.or(fallback.clone());
+        // The style element list governs `<style>` blocks and linked stylesheets; the style attribute
+        // list governs `style=` attributes. Each names its own directive, falling back to `style-src`
+        // and then `default-src`; neither falls back to the other.
+        let style_elem_raw = style_elem.or(style.clone()).or(fallback.clone());
+        let style_attr_raw = style_attr.or(style).or(fallback.clone());
         let image_raw = images.or(fallback.clone());
         let connect_raw = connect.or(fallback);
         if elem_raw.is_none()
             && attr_raw.is_none()
-            && style_raw.is_none()
+            && style_elem_raw.is_none()
+            && style_attr_raw.is_none()
             && image_raw.is_none()
             && form.is_none()
             && connect_raw.is_none()
@@ -2233,6 +2262,7 @@ impl Policy {
                 attr_sources: None,
                 attr_has_hash: false,
                 style_sources: None,
+                style_attr_sources: None,
                 image_sources: None,
                 form_sources: None,
                 connect_sources: None,
@@ -2246,7 +2276,8 @@ impl Policy {
             sources,
             attr_sources,
             attr_has_hash,
-            style_sources: style_raw.as_deref().map(url_sources),
+            style_sources: style_elem_raw.as_deref().map(url_sources),
+            style_attr_sources: style_attr_raw.as_deref().map(url_sources),
             image_sources: image_raw.as_deref().map(url_sources),
             form_sources: form.as_deref().map(form_sources_of),
             connect_sources: connect_raw.as_deref().map(connect_sources),
@@ -2310,10 +2341,11 @@ impl Policy {
         !ignored && sources.contains(&Source::Inline)
     }
 
-    /// Whether a `<style>` block or a `style=` attribute runs under this policy: a nonce on the style
-    /// element (or, in a browser, its text's hash), or `'unsafe-inline'` when no nonce or hash is
-    /// listed. `style_sources` is `None` only when neither `style-src` nor `default-src` is named; a
-    /// list left with no source refuses every inline style, as CSP3's empty source list does.
+    /// Whether a `<style>` block runs under this policy: a nonce on the style element (or, in a
+    /// browser, its text's hash), or `'unsafe-inline'` when no nonce or hash is listed.
+    /// `style_sources` is the element list, `None` only when none of `style-src-elem`, `style-src`
+    /// and `default-src` is named; a list left with no source refuses every inline style, as CSP3's
+    /// empty source list does.
     fn allows_inline_style(&self, nonce: Option<&str>) -> bool {
         let Some(sources) = &self.style_sources else {
             return true;
@@ -2324,6 +2356,21 @@ impl Policy {
         // CSP3: a nonce or hash source makes `'unsafe-inline'` inert here too (the hash was dropped
         // from the list by `style_sources`, which is what makes a hashed style refuse rather than let
         // every inline style through).
+        let ignored = sources
+            .iter()
+            .any(|source| matches!(source, Source::Nonce(_)));
+        !ignored && sources.contains(&Source::Inline)
+    }
+
+    /// Whether a `style=` attribute applies under this policy: judged by `style_attr_sources`.
+    /// A nonce or hash never authorises an attribute — a hash has already removed `'unsafe-inline'`
+    /// from the list in `url_sources`, and a listed nonce makes it inert here as it does for a block
+    /// — so only `'unsafe-inline'` allows it. `None` only when none of `style-src-attr`, `style-src`
+    /// and `default-src` is named; a list left with no judgeable source refuses every attribute.
+    fn allows_style_attribute(&self) -> bool {
+        let Some(sources) = &self.style_attr_sources else {
+            return true;
+        };
         let ignored = sources
             .iter()
             .any(|source| matches!(source, Source::Nonce(_)));
@@ -2342,10 +2389,10 @@ impl Policy {
         sources.iter().any(|source| source.matches(&document, &url))
     }
 
-    /// Whether a linked stylesheet at `url` may be fetched by the document at `document`: `style-src`,
-    /// with the `default-src` fallback already applied at parse time. This is the URL half of the list
-    /// `allows_inline_style` reads; `None` only when neither directive is named, and a list left with
-    /// no judgeable source refuses every sheet.
+    /// Whether a linked stylesheet at `url` may be fetched by the document at `document`:
+    /// `style-src-elem`, with the `style-src`/`default-src` fallback already applied at parse time.
+    /// This is the URL half of the list `allows_inline_style` reads; `None` only when none of the
+    /// three directives is named, and a list left with no judgeable source refuses every sheet.
     fn allows_stylesheet(&self, document: &str, url: &str) -> bool {
         let Some(sources) = &self.style_sources else {
             return true;
@@ -2427,8 +2474,9 @@ fn nonce_matches(sources: &[Source], nonce: Option<&str>) -> bool {
     })
 }
 
-/// The sources a `style-src` or `img-src` list names. A token this build ignores leaves the list
-/// shorter; a list left empty — an empty directive, or one naming only `'report-sample'`/a path — is
+/// The sources a `style-src`/`style-src-elem`/`style-src-attr` or `img-src` list names. A token this
+/// build ignores leaves the list shorter; a list left empty — an empty directive, or one naming only
+/// `'report-sample'`/a path — is
 /// a restriction with no matching source, as CSP3's empty source list is. A nonce or hash source
 /// makes `'unsafe-inline'` inert (CSP3), as it does for scripts, so a list that names one of them
 /// does not carry `Inline`; this build cannot match a style's text to its hash, so a hashed inline

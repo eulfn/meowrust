@@ -735,6 +735,109 @@ fn a_style_hash_or_nonce_makes_unsafe_inline_inert() {
     );
 }
 
+/// CSP3 splits the style directive the way it splits scripts: `style-src-elem` governs `<style>`
+/// blocks and linked stylesheets, `style-src-attr` governs `style=` attributes, and each falls back
+/// to `style-src` and then `default-src` only when it is absent.
+#[test]
+fn style_src_attr_overrides_style_src_for_style_attributes() {
+    let split = "style-src 'unsafe-inline'; style-src-attr 'none'";
+    assert!(
+        ScriptPolicy::parse(split).allows_inline_style(None),
+        "{split}: the style block follows the element list"
+    );
+    assert!(
+        !ScriptPolicy::parse(split).allows_style_attribute(),
+        "{split}: the style attribute follows the attribute list"
+    );
+}
+
+#[test]
+fn style_src_elem_overrides_style_src_for_style_blocks() {
+    let split = "style-src-elem 'none'; style-src 'unsafe-inline'";
+    assert!(
+        !ScriptPolicy::parse(split).allows_inline_style(None),
+        "{split}: the style block follows the element list"
+    );
+    assert!(
+        ScriptPolicy::parse(split).allows_style_attribute(),
+        "{split}: the style attribute follows the attribute list"
+    );
+    assert!(
+        !ScriptPolicy::parse(split).allows_stylesheet(DOC, "https://site.example/s.css"),
+        "{split}: a linked stylesheet follows the element list"
+    );
+    let elem_self = "style-src-elem 'self'; style-src 'none'";
+    assert!(
+        ScriptPolicy::parse(elem_self).allows_stylesheet(DOC, "https://site.example/s.css"),
+        "{elem_self}: a linked stylesheet follows the element list"
+    );
+}
+
+#[test]
+fn style_src_elem_nonce_does_not_authorise_a_style_attribute() {
+    let nonce_only = ScriptPolicy::parse("style-src-elem 'nonce-abc'");
+    assert!(nonce_only.allows_inline_style(Some("abc")));
+    assert!(!nonce_only.allows_inline_style(None));
+    assert!(
+        nonce_only.allows_style_attribute(),
+        "no attribute list names the attribute"
+    );
+    let named = "style-src-elem 'nonce-abc'; style-src-attr 'nonce-abc'";
+    assert!(
+        !ScriptPolicy::parse(named).allows_style_attribute(),
+        "{named}: a nonce never authorises a style attribute"
+    );
+    let fallback = "style-src 'nonce-abc'";
+    assert!(
+        !ScriptPolicy::parse(fallback).allows_style_attribute(),
+        "{fallback}: the fallback attribute list names a nonce, which authorises no attribute"
+    );
+    let hashed = "style-src-attr 'sha256-AAAA' 'unsafe-inline'";
+    assert!(
+        !ScriptPolicy::parse(hashed).allows_style_attribute(),
+        "{hashed}: a hash suppresses 'unsafe-inline' and authorises no attribute"
+    );
+    assert!(
+        ScriptPolicy::parse("style-src-attr 'unsafe-inline'").allows_style_attribute(),
+        "'unsafe-inline' allows a style attribute"
+    );
+}
+
+#[test]
+fn style_src_attr_alone_refuses_only_attributes() {
+    let only_attr = ScriptPolicy::parse("style-src-attr 'none'");
+    assert!(
+        only_attr.restricts(),
+        "a header naming only style-src-attr is a policy"
+    );
+    assert!(!only_attr.allows_style_attribute());
+    assert!(
+        only_attr.allows_inline_style(None),
+        "with no element list the style block is unrestricted"
+    );
+    assert!(
+        only_attr.allows_stylesheet(DOC, "https://site.example/s.css"),
+        "with no element list a linked stylesheet is unrestricted"
+    );
+    assert!(
+        ScriptPolicy::parse("default-src 'unsafe-inline'").allows_style_attribute(),
+        "the attribute list falls back to default-src"
+    );
+    assert!(
+        !ScriptPolicy::parse("default-src 'none'").allows_style_attribute(),
+        "the attribute list falls back to default-src 'none'"
+    );
+    let unjudgeable = ScriptPolicy::parse("style-src-attr 'report-sample'");
+    assert!(
+        unjudgeable.restricts(),
+        "an unjudgeable style-src-attr is still a policy"
+    );
+    assert!(
+        !unjudgeable.allows_style_attribute(),
+        "an unjudgeable attribute list refuses every attribute"
+    );
+}
+
 fn handler(policy: &str) -> bool {
     ScriptPolicy::parse(policy).allows_inline_handler()
 }

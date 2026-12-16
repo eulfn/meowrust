@@ -239,7 +239,9 @@
   clipboard-aware shell provider in the tests
 - The S3 cookie fix rejects a `Set-Cookie` whose `Domain` is a public suffix when `send` sees the final response (F012). One gap remains: `Set-Cookie` on a redirect hop is stored by ureq before the final response, so a hop naming a public suffix is not removed here. | minor | batch3 S3 review | open, needs a decision on manual redirects and on checking every hop
 - Content-Security-Policy is enforced for `<script>` elements (`script-src`, falling back to
-  `default-src`), inline styles and linked stylesheets (`style-src`), images (`img-src`), form actions
+  `default-src`), `<style>` blocks and linked stylesheets (`style-src-elem`), `style=` attributes
+  (`style-src-attr`), each style list falling back to `style-src` then `default-src`, images
+  (`img-src`), form actions
   (`form-action`) and fetch, XHR and
   beacon (`connect-src`). A directive naming only tokens the parser rejects (a path,
   `'report-sample'`) is an empty source list and restricts everything, as CSP3's is; `*.example.com`

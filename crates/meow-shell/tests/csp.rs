@@ -639,6 +639,45 @@ fn a_style_attribute_follows_the_policy() {
     }
 }
 
+/// A page's `<style>` blocks and `style=` attributes are held apart: `style-src-elem` governs the
+/// block, `style-src-attr` the attribute, and `style-src` is the fallback for the one that is absent.
+#[test]
+fn style_src_attr_holds_style_attributes_and_elem_holds_style_blocks() {
+    let body = format!("{STYLED_BOX}<div id=attr style=\"width:77px\">y</div>");
+
+    let (base, _log) = serve(
+        "Content-Security-Policy: style-src 'unsafe-inline'; style-src-attr 'none'\r\n",
+        body.clone(),
+        String::new(),
+    );
+    let doc = page(&format!("{base}/page"));
+    assert_eq!(
+        width(&doc, "box"),
+        123.0,
+        "style-src-attr 'none' refused the style block"
+    );
+    assert!(
+        width(&doc, "attr") > 200.0,
+        "a style attribute ran under style-src-attr 'none'"
+    );
+
+    let (base, _log) = serve(
+        "Content-Security-Policy: style-src-elem 'none'; style-src 'unsafe-inline'\r\n",
+        body,
+        String::new(),
+    );
+    let doc = page(&format!("{base}/page"));
+    assert!(
+        width(&doc, "box") > 200.0,
+        "a style block ran under style-src-elem 'none'"
+    );
+    assert_eq!(
+        width(&doc, "attr"),
+        77.0,
+        "style-src-elem 'none' refused the style attribute"
+    );
+}
+
 #[test]
 fn an_inline_script_does_not_run_under_script_src_none() {
     let (base, _log) = serve(
