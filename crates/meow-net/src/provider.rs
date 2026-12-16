@@ -406,29 +406,73 @@ const SHOWN_DATA_URL_CHARS: usize = 64;
 
 /// Whether a sub-resource request is an image: Blitz sets no `Accept` on an image request, so the
 /// extension or the `data:image/` media type does, through the same `request_accept` the request
-/// itself is sent with. A `data:` URL whose media type is empty or `application/octet-stream` names
-/// no kind at all, so the bytes can only be an image — Blitz sniffed them — while a `data:` stylesheet
-/// carries `text/css` and a `data:` font names its own type, and both stay what they are.
+/// itself is sent with. An untyped `data:` URL — no media type, or `application/octet-stream` — is
+/// judged by what its payload sniffs as, so an inlined octet-stream image is still an image while
+/// an inlined font or iframe, which Blitz also sends with no `Accept`, is not.
 fn is_image_request(request: &Request, url: &str) -> bool {
     let accept = request_accept(request, url);
     url.get(..11)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:image/"))
         || accept.starts_with("image/")
-        || (accept == "*/*" && has_scheme(url, "data") && data_names_no_kind(url))
+        || (accept == "*/*" && has_scheme(url, "data") && untyped_data_is_image(url))
 }
 
-/// Whether a `data:` URL's media type is empty, absent or `application/octet-stream` — the shapes
-/// whose payload can only be recognised by sniffing, as a browser sniffs an image.
-fn data_names_no_kind(url: &str) -> bool {
+/// Whether a `data:` URL that names no media type carries an image, decided by the payload's first
+/// bytes the way a browser sniffs a response that names no type. A page can inline a font or an
+/// iframe like this too, and neither sniffs as an image, so `img-src` leaves them alone.
+fn untyped_data_is_image(url: &str) -> bool {
     let rest = url.get("data:".len()..).unwrap_or_default();
     let rest = rest.split('#').next().unwrap_or(rest);
-    match rest.split_once(',') {
-        Some((meta, _)) => {
-            let media = meta.split(';').next().unwrap_or("").trim();
-            media.is_empty() || media.eq_ignore_ascii_case("application/octet-stream")
-        }
-        None => false,
+    let Some((meta, payload)) = rest.split_once(',') else {
+        return false;
+    };
+    let media = meta.split(';').next().unwrap_or("").trim();
+    if !(media.is_empty() || media.eq_ignore_ascii_case("application/octet-stream")) {
+        return false;
     }
+    sniffs_as_image(&payload_head(meta, payload))
+}
+
+/// How much of an untyped `data:` payload is decoded for the sniff: 24 base64 characters (18 bytes)
+/// or 48 percent-encoded bytes. A page's payload can be megabytes, and the signature is at the front.
+const SNIFF_BASE64_CHARS: usize = 24;
+const SNIFF_RAW_BYTES: usize = 48;
+
+/// The decoded first bytes of an untyped `data:` payload, sliced as bytes so no truncation can land
+/// inside a character. A prefix that fails to decode is empty, and so sniffs as no image: Blitz
+/// could not have decoded it as one either.
+fn payload_head(meta: &str, payload: &str) -> Vec<u8> {
+    let bytes = payload.as_bytes();
+    if meta.to_ascii_lowercase().ends_with(";base64") {
+        let chars: Vec<u8> = bytes
+            .iter()
+            .copied()
+            .filter(|c| !c.is_ascii_whitespace())
+            .take(SNIFF_BASE64_CHARS)
+            .collect();
+        let whole = chars.len() - chars.len() % 4;
+        base64_decode(&chars[..whole]).unwrap_or_default()
+    } else {
+        percent_decode(&bytes[..bytes.len().min(SNIFF_RAW_BYTES)])
+    }
+}
+
+/// The signatures that make bytes an image when nothing declares a type: PNG, JPEG, GIF, BMP, ICO,
+/// WebP, AVIF, and the text shapes only an image decoder reads. A woff2 (`wOF2`) or an HTML
+/// fragment (`<p>`) is not one.
+fn sniffs_as_image(head: &[u8]) -> bool {
+    let magic = |signature: &[u8]| head.starts_with(signature);
+    let text = head.trim_ascii_start();
+    magic(b"\x89PNG")
+        || magic(b"\xFF\xD8\xFF")
+        || magic(b"GIF8")
+        || magic(b"BM")
+        || magic(b"\0\0\x01\0")
+        || (head.len() >= 12 && magic(b"RIFF") && &head[8..12] == b"WEBP")
+        || (head.len() >= 8 && &head[4..8] == b"ftyp")
+        || text.starts_with(b"<svg")
+        || text.starts_with(b"<?xml")
+        || text.starts_with(b"<!--")
 }
 
 /// The `Accept` for a sub-resource. A value the caller already put on the request is what it can do
@@ -543,7 +587,7 @@ pub fn decode_data_url(url: &str, limit: usize) -> Result<Vec<u8>, NetError> {
     let rest = &url["data:".len()..];
     let rest = rest.split('#').next().unwrap_or(rest);
     let (meta, data) = rest.split_once(',').ok_or_else(|| bad("no comma"))?;
-    let raw = percent_decode(data);
+    let raw = percent_decode(data.as_bytes());
     let bytes = if meta.to_ascii_lowercase().ends_with(";base64") {
         base64_decode(&raw).ok_or_else(|| bad("invalid base64"))?
     } else {
@@ -558,8 +602,7 @@ pub fn decode_data_url(url: &str, limit: usize) -> Result<Vec<u8>, NetError> {
     Ok(bytes)
 }
 
-fn percent_decode(s: &str) -> Vec<u8> {
-    let b = s.as_bytes();
+fn percent_decode(b: &[u8]) -> Vec<u8> {
     let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -621,7 +664,30 @@ mod tests {
         assert_eq!(base64_decode(b"aGVs bG8").unwrap(), b"hello");
         assert_eq!(base64_decode(b"aGVsbG8=x"), None);
         assert_eq!(base64_decode(b"a"), None);
-        assert_eq!(percent_decode("a%20b%zz%4"), b"a b%zz%4");
+        assert_eq!(percent_decode(b"a%20b%zz%4"), b"a b%zz%4");
+    }
+
+    /// The image shapes a browser sniffs out of bytes that name no type, and the ones that are not
+    /// images: a woff2 header and an HTML fragment are what an inlined font and iframe carry.
+    #[test]
+    fn the_sniff_names_the_image_shapes() {
+        for head in [
+            &b"\x89PNG\r\n\x1a\n"[..],
+            b"\xFF\xD8\xFF\xE0",
+            b"GIF89a",
+            b"BM\0\0",
+            b"\0\0\x01\0",
+            b"RIFF\0\0\0\0WEBPVP8 ",
+            b"\0\0\0\0ftypavif",
+            b" \r\n<svg xmlns=",
+            b"<?xml version=",
+            b"<!-- script -->",
+        ] {
+            assert!(sniffs_as_image(head), "{head:?}");
+        }
+        for head in [&b"wOF2\0\x01\0\0"[..], b"<p>hi", b"body{}", b""] {
+            assert!(!sniffs_as_image(head), "{head:?}");
+        }
     }
 
     /// A `data:` URL is logged by its prefix only: its payload is in the URL, and a refusal line must
