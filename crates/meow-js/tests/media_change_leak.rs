@@ -73,6 +73,56 @@ fn a_listenerless_media_query_list_is_not_kept() {
     assert!(errors.is_empty(), "{errors:?}");
 }
 
+/// The `useMediaQuery` shape: every mount builds a list and adds a listener, every unmount removes
+/// it. A removed listener used to leave the list in the walk, so the lists — each keeping a 2 KiB
+/// property, as a real component keeps its state — fill the 64 MiB runtime. 40 000 of them is past
+/// the old 250 000-list figure at this size, and fits the page's 5 s budget where 400 000 plain
+/// pairs do not. Taking the last listener away drops the list, so the page reaches `done`.
+#[test]
+fn a_list_whose_last_listener_left_is_dropped() {
+    let (mut doc, js) = start(
+        r#"<p id=o></p><script>
+          var made = 0;
+          var id = setInterval(function () {
+            for (var i = 0; i < 5000; i++) {
+              var mq = matchMedia('(prefers-color-scheme: dark)');
+              mq.pad = 'x'.repeat(2048) + i;
+              if (i % 2) {
+                mq.onchange = function () {};
+                mq.onchange = null;
+              } else {
+                var fn = function () {};
+                mq.addEventListener('change', fn);
+                mq.removeEventListener('change', fn);
+              }
+            }
+            made += 5000;
+            document.getElementById('o').textContent = made === 40000 ? 'done' : String(made);
+            if (made === 40000) clearInterval(id);
+          }, 0);
+        </script>"#,
+    );
+    let base = Instant::now() + Duration::from_secs(1);
+    let mut errors = Vec::new();
+    let mut ran = 0;
+    for turn in 1..=10 {
+        ran += js.enter(&mut doc, |_| {
+            js.tick(base + Duration::from_millis(500 * turn))
+        });
+        errors.extend(js.take_errors());
+    }
+    let got = shown(&doc);
+    assert_eq!(
+        got, "done",
+        "the page stopped after {got} lists, {ran} callbacks: {errors:?}"
+    );
+    assert!(
+        !errors.iter().any(|e| e.contains("out of memory")),
+        "removed-listener lists filled the runtime: {errors:?}"
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
 /// The list is kept by the listener it holds, and `onchange =` is one: a page that never calls
 /// `addEventListener` still hears the flip through the accessor's setter.
 #[test]

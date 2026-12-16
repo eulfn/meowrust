@@ -467,30 +467,45 @@ fn data_payload_is_image(url: &str) -> bool {
 
 /// How much of a `data:` payload is decoded for the sniff: the base64 branch reads the payload until
 /// it has 24 base64 characters (18 bytes), however much whitespace or percent-escaping precedes them;
-/// the raw branch reads 48 percent-encoded bytes. A page's payload can be megabytes, and the
-/// signature is at the front.
+/// the raw branch reads up to 48 percent-encoded bytes after any leading whitespace. A page's payload
+/// can be megabytes, and the signature is at the front.
 const SNIFF_BASE64_CHARS: usize = 24;
 const SNIFF_RAW_BYTES: usize = 48;
 
 /// The decoded first bytes of a `data:` payload, sliced as bytes so no truncation can land inside a
-/// character. The payload is percent-decoded before the base64 decode, as `decode_data_url` does: a
-/// `%69`-escaped PNG must sniff the same here as it renders there. A prefix that fails to decode is
-/// empty, and so sniffs as no image: Blitz could not have decoded it as one either.
+/// character. The payload is percent-decoded as `decode_data_url` does it, one byte at a time and
+/// only as far as the window needs: a `%69`-escaped PNG must sniff the same here as it renders
+/// there, and a page's multi-megabyte payload must not be copied whole on the caller's thread.
+/// Leading whitespace is skipped before the raw window fills, because the decoder ignores it and
+/// `sniffs_as_image` trims it: padding must not push the signature out of what the sniff sees. A
+/// prefix that fails to decode is empty, and so sniffs as no image: Blitz could not have decoded it
+/// as one either.
 fn payload_head(meta: &str, payload: &str) -> Vec<u8> {
     let bytes = payload.as_bytes();
     if meta.to_ascii_lowercase().ends_with(";base64") {
-        // The whole payload, not a raw window: `data:;base64,` + 48 spaces + a PNG is a PNG
-        // `decode_data_url` renders and `base64_decode` skips the whitespace for, so padding must not
-        // push the signature out of what the sniff sees.
-        let chars: Vec<u8> = percent_decode(bytes)
-            .into_iter()
-            .filter(|c| !c.is_ascii_whitespace())
-            .take(SNIFF_BASE64_CHARS)
-            .collect();
+        let mut chars = Vec::with_capacity(SNIFF_BASE64_CHARS);
+        let mut at = 0;
+        while at < bytes.len() && chars.len() < SNIFF_BASE64_CHARS {
+            let (byte, used) = percent_byte(&bytes[at..]);
+            at += used;
+            if !byte.is_ascii_whitespace() {
+                chars.push(byte);
+            }
+        }
         let whole = chars.len() - chars.len() % 4;
         base64_decode(&chars[..whole]).unwrap_or_default()
     } else {
-        percent_decode(&bytes[..bytes.len().min(SNIFF_RAW_BYTES)])
+        let mut head = Vec::with_capacity(SNIFF_RAW_BYTES);
+        let mut at = 0;
+        while at < bytes.len() && head.len() < SNIFF_RAW_BYTES {
+            let (byte, used) = percent_byte(&bytes[at..]);
+            at += used;
+            if head.is_empty() && byte.is_ascii_whitespace() {
+                continue;
+            }
+            head.push(byte);
+        }
+        head
     }
 }
 
@@ -648,22 +663,26 @@ pub fn decode_data_url(url: &str, limit: usize) -> Result<Vec<u8>, NetError> {
 }
 
 fn percent_decode(b: &[u8]) -> Vec<u8> {
-    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
     let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && let (Some(&h), Some(&l)) = (b.get(i + 1), b.get(i + 2))
-            && let (Some(h), Some(l)) = (hex(h), hex(l))
-        {
-            out.push(h << 4 | l);
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
+    let mut at = 0;
+    while at < b.len() {
+        let (byte, used) = percent_byte(&b[at..]);
+        out.push(byte);
+        at += used;
     }
     out
+}
+
+/// One decoded byte and how many input bytes it used: a valid `%XX` is three, anything else one.
+fn percent_byte(b: &[u8]) -> (u8, usize) {
+    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    if b[0] == b'%'
+        && let (Some(&h), Some(&l)) = (b.get(1), b.get(2))
+        && let (Some(h), Some(l)) = (hex(h), hex(l))
+    {
+        return (h << 4 | l, 3);
+    }
+    (b[0], 1)
 }
 
 /// Standard-alphabet base64, ASCII whitespace ignored, padding optional.
@@ -757,6 +776,16 @@ mod tests {
             "data:text/plain,%89PNG%0D%0A%1A%0A".to_owned(),
             "data:text/plain,%0A%0A<svg xmlns=\"http://www.w3.org/2000/svg\">".to_owned(),
             "data:,<svg xmlns=\"http://www.w3.org/2000/svg\">".to_owned(),
+            // Whitespace in front of the SVG outlasts the sniff's fixed window: the decoder skips
+            // all of it, so the sniff must too, or `img-src` never sees the image.
+            format!(
+                "data:,{}<svg xmlns=\"http://www.w3.org/2000/svg\">",
+                " ".repeat(48)
+            ),
+            format!(
+                "data:,{}<svg xmlns=\"http://www.w3.org/2000/svg\">",
+                "%20".repeat(16)
+            ),
             "data:text/html,%3Cp%3Ehi".to_owned(),
         ] {
             let decoded = decode_data_url(&url, usize::MAX).unwrap();

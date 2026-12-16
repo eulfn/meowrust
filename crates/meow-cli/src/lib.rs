@@ -169,7 +169,6 @@ impl Nest {
     }
 
     fn push(&self, name: LocalName) {
-        self.close_implied(&name);
         let mut open = self.open.borrow_mut();
         let index = open.len();
         self.positions
@@ -212,6 +211,12 @@ impl Nest {
         if named(&["li", "dt", "dd"], name) && self.top_is(&["p"]) {
             self.pop();
         }
+        // In select mode the parser closes the select on these three start tags and reprocesses
+        // them in body mode. The guard must follow, or a select it keeps open pops the repeated
+        // `optgroup`s the parser nests; `close` takes the option/optgroup above it too.
+        if self.foreign.get() == 0 && named(&["input", "select", "textarea"], name) {
+            self.close(&LocalName::from("select"));
+        }
         // A sibling its family cannot nest closes the open one; in svg/math an option is a foreign
         // element and nests.
         let family: &[&str] = match name {
@@ -224,8 +229,8 @@ impl Nest {
         if self.top_is(family) {
             self.pop();
         }
-        // An optgroup closes an open optgroup only while a select is open. A stale position list can
-        // only make this pop when the parser would not, which under-counts one level.
+        // An optgroup closes an open optgroup only while a select is open, as the parser's select
+        // mode does; a select these three tags close is already gone above.
         if name == "optgroup"
             && self.foreign.get() == 0
             && self.top_is(&["optgroup"])
@@ -234,9 +239,10 @@ impl Nest {
             self.pop();
         }
         // Table cells: a new cell closes the cell on top, and a new row closes the cell and the row on
-        // top. Outside a table the parser ignores a stray cell, and this leaves it at one level — the
-        // same over-count every stray tag gets.
-        if self.is_open("table") {
+        // top. Inside svg/math a cell is a foreign element and nests, so the table's rules apply only
+        // outside foreign content. Outside a table the parser ignores a stray cell, and this leaves it
+        // at one level — the same over-count every stray tag gets.
+        if self.foreign.get() == 0 && self.is_open("table") {
             if named(&["td", "th"], name) && self.top_is(&["td", "th"]) {
                 self.pop();
             } else if name == "tr" {
@@ -288,6 +294,9 @@ impl TokenSink for Nest {
         };
         match tag.kind {
             TagKind::StartTag => {
+                // A void tag can close what the parser implies too (`<input>` ends a select), so
+                // every start tag goes through the rules, whether or not it opens a level.
+                self.close_implied(&tag.name);
                 if !named(&VOID, &tag.name) {
                     self.push(tag.name.clone());
                 }
@@ -560,6 +569,22 @@ mod tests {
         assert!(!super::nests_too_deep(
             &"</div>".repeat(super::MAX_DEPTH + 1)
         ));
+    }
+
+    /// The guard must not stay shallow where the parser's own mode lets the same tag nest: cells
+    /// inside `<svg>` are foreign elements, and `<input>` closes a select in the parser while the
+    /// guard's select stays open. Both shapes nest past the cap, so both must be refused.
+    #[test]
+    fn foreign_cells_and_select_mode_do_not_under_count() {
+        let n = super::MAX_DEPTH + 1;
+        assert!(super::nests_too_deep(&format!(
+            "<table><td><svg>{}",
+            "<td>".repeat(n)
+        )));
+        assert!(super::nests_too_deep(&format!(
+            "<select><input>{}",
+            "<optgroup>".repeat(n)
+        )));
     }
 
     /// The end tags the parser implies for siblings, the rules `depth.rs` counts by: a new sibling in a
