@@ -18,6 +18,7 @@ use blitz_traits::events::{
 use blitz_traits::node_id::NodeId;
 use meow_js::{Js, ScrollRequest, Val};
 
+use crate::MainBudget;
 use crate::depth;
 use crate::interact::{
     Activation, LinkNav, NavRequest, Planned, Scroll, apply_scroll, blank_click,
@@ -74,6 +75,17 @@ pub struct PageDoc {
     /// The policy this page was built with (S13), kept so a style a script adds after the build-time
     /// scrub can be held to the same rule. `None` for a document built by hand or with no policy.
     policy: Option<meow_net::ScriptPolicy>,
+    /// Set while the document's scripts have not run (F019 step 2): the build prepared the engine and
+    /// left them due, and [`PageDoc::run_scripts`] is the one call that runs them. Every build entry
+    /// point calls it before returning its page; a window that paints first calls it on the next turn.
+    scripts_due: bool,
+    /// The temporary queue the build installed as the document's navigation provider, waiting for the
+    /// scripts it was made for: [`PageDoc::run_scripts`] takes the load-time navigations from it into
+    /// `pending_navigation`. `None` once the scripts have run, and for a document built by hand.
+    nav_queue: Option<LinkNav>,
+    /// The main document's node-budget bookkeeping, held until the scripts have run, so the adjust that
+    /// gives back what the tree did not use happens where the scripts do.
+    budget: Option<MainBudget>,
 }
 
 impl PageDoc {
@@ -88,6 +100,9 @@ impl PageDoc {
             config: None,
             measured: None,
             policy: None,
+            scripts_due: false,
+            nav_queue: None,
+            budget: None,
         }
     }
 
@@ -106,10 +121,14 @@ impl PageDoc {
         self
     }
 
-    /// The navigations the page's own scripts asked for while it was built (`build_page` ran them
-    /// before the window could install its `LinkNav`).
-    pub fn with_pending_navigation(mut self, requests: Vec<NavRequest>) -> Self {
-        self.pending_navigation = requests;
+    /// Keep what running this page's scripts later needs, and mark them due (F019 step 2): the
+    /// temporary queue a load-time script's navigation lands in, and the node budget the main document
+    /// reserved from, so the adjust after the scripts runs where they do. The build's own entry point
+    /// into the deferred step; [`PageDoc::run_scripts`] clears both.
+    pub(crate) fn with_due_scripts(mut self, queue: LinkNav, budget: MainBudget) -> Self {
+        self.scripts_due = true;
+        self.nav_queue = Some(queue);
+        self.budget = Some(budget);
         self
     }
 
@@ -133,6 +152,58 @@ impl PageDoc {
     /// The plain document, dropping the engine (timers and listeners die with it).
     pub fn into_html(self) -> HtmlDocument {
         self.html
+    }
+
+    /// Run this document's scripts, if the build left them due (F019 step 2): the engine was prepared
+    /// and the policy, base and budgets are this page's own. Their effects land here — the title, the
+    /// tree they build — and so do the checks after them: the load-time navigations they queued are
+    /// taken into `pending_navigation` (as the build used to take them), the tree is re-measured for
+    /// depth, nodes and text, and the main document's unused budget is given back. A tree past a limit
+    /// is replaced by the refusal page, with this page's base and the viewport the window gave it, and
+    /// the engine is dropped; no queued navigation of a refused page is kept.
+    ///
+    /// A second call, and a page built by hand, do nothing.
+    pub fn run_scripts(&mut self) {
+        if !std::mem::take(&mut self.scripts_due) {
+            return;
+        }
+        let errors = match self.js.as_mut() {
+            Some(js) => js.run_scripts(&mut self.html),
+            None => Vec::new(),
+        };
+        for e in &errors {
+            let _ = meow_js::write_line(&mut std::io::stderr(), e);
+        }
+        // S11/B2: a load-time script's navigation waited in the temporary queue the build installed;
+        // the window's own queue collects it from `pending_navigation` once it is in place.
+        let queued = self
+            .nav_queue
+            .take()
+            .map(|queue| queue.take())
+            .unwrap_or_default();
+        // F1: scripts build DOM through natives that do not check depth, so the tree is measured again
+        // now they have run, before the first style pass. A page past a limit is replaced and its
+        // engine dropped.
+        if let Some(page) = depth::over_limit(&depth::measure(&self.html)) {
+            let config = self
+                .config
+                .as_ref()
+                .map_or_else(DocumentConfig::default, |make| make());
+            // P2-12: a refusal must not undo what the window gave this document; it carries the
+            // viewport (zoom and window size) over, as `refuse_if_too_deep` does.
+            let viewport = self.html.viewport().clone();
+            let mut refusal = HtmlDocument::from_html(&page, config);
+            refusal.set_viewport(viewport);
+            self.html = refusal;
+            self.js = None;
+        } else {
+            self.pending_navigation = queued;
+        }
+        if let Some(budget) = self.budget.take()
+            && budget.taken
+        {
+            crate::adjust_main_budget(&budget.budget, budget.reserved, &self.html);
+        }
     }
 
     /// Play the clicks the page's scripts asked for (`HTMLElement.prototype.click`), in order. The

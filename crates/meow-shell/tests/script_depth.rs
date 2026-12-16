@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use blitz_dom::DocumentConfig;
 use blitz_html::HtmlDocument;
-use meow_shell::depth::{IMPLIED, MAX_DEPTH, measure};
+use meow_shell::depth::{IMPLIED, MAX_DEPTH, MAX_TEXT_BYTES, measure};
 use meow_shell::page::PageDoc;
 
 const DEEP: &str = "let e = document.body;\
@@ -41,6 +41,73 @@ fn a_timer_built_tree_is_refused_before_the_next_style_pass() {
 fn the_scripts_limit_is_the_markups_limit() {
     // meow-js cannot name `depth::MAX_DEPTH` (it sits below meow-shell), so it repeats the number.
     assert_eq!(meow_js::MAX_TREE_DEPTH, MAX_DEPTH + IMPLIED);
+}
+
+/// F019: the build prepares the engine and leaves the scripts due; what they change — a title, a tree
+/// the guard must refuse — appears when `run_scripts` runs them, not before.
+#[test]
+fn a_script_built_tree_past_a_limit_is_refused_when_the_scripts_run() {
+    // The F1 measure `run_scripts` now runs is the build's own `over_limit`, over three limits. Depth is
+    // the one a test cannot afford: the natives stop an append at `MAX_TREE_DEPTH`, so only a
+    // `textContent` one level past it counts as past the limit, and reaching the cap costs either a full
+    // script budget of appends or a 13 s debug parse of an 8 000-level page (both flaky under a gate
+    // run). Text has the same guard and the same refusal swap, and a few hundred cheap nodes reach it.
+    let fill = "const chunk = 'x'.repeat(16000); \
+        for (let i = 0; i < 150; i++) { const p = document.createElement('p'); p.textContent = chunk; document.body.appendChild(p); }";
+    let html = format!("<title>unscripted</title><body><script>{fill}</script>");
+    let mut page = meow_shell::build_page_unscripted(&html, "https://deep.test/a/", None);
+    assert!(
+        page.query_selector("#reason").unwrap().is_none(),
+        "the build refused a page only its script takes past a limit"
+    );
+    assert!(
+        measure(&page).text < MAX_TEXT_BYTES,
+        "the script had run at build time: the page carries {} bytes of text",
+        measure(&page).text
+    );
+    {
+        let mut viewport = page.viewport_mut();
+        viewport.window_size = (800, 600);
+        viewport.zoom = 1.5;
+    }
+    page.run_scripts();
+    assert!(
+        page.query_selector("#reason").unwrap().is_some(),
+        "the script took the page past a limit and run_scripts did not refuse it: {} bytes of text",
+        measure(&page).text
+    );
+    assert_eq!(
+        page.viewport().window_size,
+        (800, 600),
+        "the refusal dropped the page's viewport"
+    );
+    assert_eq!(
+        page.viewport().zoom,
+        1.5,
+        "the refusal dropped the page's zoom"
+    );
+    assert_eq!(
+        page.url().join("x").unwrap().as_str(),
+        "https://deep.test/a/x",
+        "the refusal dropped the page's base URL"
+    );
+}
+
+#[test]
+fn a_script_set_title_appears_when_the_scripts_run() {
+    let html = "<title>markup</title><body><script>document.title = 'scripted';</script>";
+    let mut page = meow_shell::build_page_unscripted(html, "https://title.test/", None);
+    assert_eq!(
+        meow_shell::page_label(&page, "fallback"),
+        "markup",
+        "the unscripted page already shows the script's title"
+    );
+    page.run_scripts();
+    assert_eq!(
+        meow_shell::page_label(&page, "fallback"),
+        "scripted",
+        "run_scripts did not run the page's script"
+    );
 }
 
 #[test]

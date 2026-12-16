@@ -303,6 +303,15 @@ fn adjust_main_budget(budget: &PageBudget, reserved: usize, doc: &blitz_dom::Bas
     }
 }
 
+/// The main document's share of the page budget, held on the `PageDoc` until its scripts have run
+/// (F019 step 2): the budget, the nodes the markup scan reserved from it, and whether that reservation
+/// was taken, so [`adjust_main_budget`] runs where the scripts do.
+pub(crate) struct MainBudget {
+    pub(crate) budget: Arc<PageBudget>,
+    pub(crate) reserved: usize,
+    pub(crate) taken: bool,
+}
+
 /// The HTML provider blitz uses for sub-documents: an `<iframe srcdoc>` or fetched frame is parsed
 /// through it, not through [`build_page`], so the page limits must be applied here too. It adds the
 /// inert-text sheet the iframe config lacks, refuses markup past the depth or node cap before it is
@@ -464,6 +473,30 @@ pub fn build_page(
     build_page_with_policy(html, target, shell, None)
 }
 
+/// [`build_page`] with the document's scripts still due: the same document, engine, policy and budget,
+/// with [`page::PageDoc::run_scripts`] left to run them, so what they change — a title, a tree past a
+/// limit, a load-time navigation — appears then, not at the build. A window paints the page first and
+/// runs the scripts on its next turn; a caller that wants the scripted page [`build_page`] hands out
+/// gets it by calling `run_scripts` itself.
+pub fn build_page_unscripted(
+    html: &str,
+    target: &str,
+    shell: Option<Arc<dyn ShellProvider>>,
+) -> page::PageDoc {
+    build_page_with_policy_and_budget(
+        html,
+        target,
+        shell,
+        None,
+        None,
+        depth::MAX_NODES,
+        new_window_name(),
+        "UTF-8",
+        None,
+        None,
+    )
+}
+
 /// [`build_page`] with the document's `Content-Security-Policy` (S13): every script this build would run
 /// is held to it, and so is any script the page adds later. A policy the document declares in a
 /// `<meta http-equiv>` is intersected with this one before the first script. `None` is a page whose
@@ -532,7 +565,7 @@ pub fn build_page_with_referrer(
     content_type: Option<&str>,
     last_modified: Option<&str>,
 ) -> page::PageDoc {
-    build_page_with_policy_and_budget(
+    let mut page = build_page_with_policy_and_budget(
         html,
         target,
         shell,
@@ -543,7 +576,9 @@ pub fn build_page_with_referrer(
         charset,
         content_type,
         last_modified,
-    )
+    );
+    page.run_scripts();
+    page
 }
 
 /// Build a document with a small iframe node budget. A test seam, not a browser path: production pages
@@ -555,7 +590,7 @@ pub fn build_document_with_node_budget(
     shell: Option<Arc<dyn ShellProvider>>,
     node_limit: usize,
 ) -> HtmlDocument {
-    build_page_with_policy_and_budget(
+    let mut page = build_page_with_policy_and_budget(
         html,
         target,
         shell,
@@ -566,8 +601,9 @@ pub fn build_document_with_node_budget(
         "UTF-8",
         None,
         None,
-    )
-    .into_html()
+    );
+    page.run_scripts();
+    page.into_html()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -677,11 +713,16 @@ fn build_page_with_policy_and_budget(
     // S11/B2: a load-time script that asks to navigate runs before the window installs its own
     // `LinkNav`, so the request has no queue to land in. Build against one of ours: it binds the
     // script's marks to the request exactly as the window's does, and `PageDoc` hands the queue over
-    // once the window's is in place (KNOWN_ISSUES, M6).
+    // once the window's is in place (KNOWN_ISSUES, M6). The scripts run later, on the `PageDoc`, so
+    // the queue waits there with them.
     let queue = crate::interact::LinkNav::new(|| {});
     doc.set_navigation_provider(Arc::new(queue.clone()));
-    let (js, _errors) = meow_js::start_with_policy_and_name(
-        &mut doc,
+    // The one place JavaScript starts: after the parse, before the first paint, fresh per document
+    // (every navigation and tab builds its document here). The engine is prepared here and its scripts
+    // are left due (F019 step 2): every page entry point runs them before it returns, and a window that
+    // paints first runs them on its next turn. Errors are logged by meow-js, the page shows.
+    let js = meow_js::prepare(
+        &doc,
         base.as_deref(),
         effective.as_ref(),
         window_name,
@@ -690,23 +731,17 @@ fn build_page_with_policy_and_budget(
         content_type.unwrap_or("text/html"),
         last_modified.unwrap_or(""),
     );
-    let queued = queue.take();
-    // F1: scripts build DOM through natives that do not check depth, so the tree is measured again now they
-    // have run, before the first style pass. A page past a limit is replaced and its engine dropped.
-    if let Some(page) = depth::over_limit(&depth::measure(&doc)) {
-        let refusal = HtmlDocument::from_html(&page, config());
-        if main_budgeted {
-            adjust_main_budget(&budget, main_reserved, &refusal);
-        }
-        return keeps_config(page::PageDoc::new(refusal, None));
-    }
-    if main_budgeted {
-        adjust_main_budget(&budget, main_reserved, &doc);
-    }
     keeps_config(
         page::PageDoc::new(doc, js)
-            .with_pending_navigation(queued)
-            .with_script_policy(effective),
+            .with_script_policy(effective)
+            .with_due_scripts(
+                queue,
+                MainBudget {
+                    budget: budget.clone(),
+                    reserved: main_reserved,
+                    taken: main_budgeted,
+                },
+            ),
     )
 }
 
