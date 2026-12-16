@@ -201,6 +201,35 @@ fn serve_redirect(ip: &'static str, from: &'static str, to: &'static str) -> Str
     serve_paths(ip, respond)
 }
 
+/// A plain-HTTP server on `ip` answering a 302 to `to` for `from`, and 404 for anything else, so
+/// a test can start on http and be redirected into a self-signed https host.
+fn serve_plain_redirect(ip: &'static str, from: String, to: String) -> String {
+    let listener = TcpListener::bind(format!("{ip}:0")).expect("bind plain loopback");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut socket) = stream else { continue };
+            let mut request = [0u8; 4096];
+            let Ok(read) = socket.read(&mut request) else {
+                continue;
+            };
+            let head = String::from_utf8_lossy(&request[..read]).into_owned();
+            let path = head.split_whitespace().nth(1).unwrap_or("/");
+            let out = if path == from.as_str() {
+                format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\
+                     Connection: close\r\n\r\n"
+                )
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned()
+            };
+            let _ = socket.write_all(out.as_bytes());
+        }
+    });
+    base
+}
+
 #[test]
 fn a_bad_certificate_is_a_page_with_a_way_through() {
     let tmp = TmpDir::new("certificate");
@@ -387,6 +416,59 @@ fn continue_anyway_on_a_startup_failure_takes_the_entry_in_place() {
     );
 }
 
+/// A startup target on plain http that redirects into a self-signed host fails its certificate on
+/// the https hop, not on the address in history: the certificate page's `url` is that hop while the
+/// entry is the requested address. Continue takes the requested entry's place, so the site stays
+/// one entry — the final URL — and Back does not re-run the redirect.
+#[test]
+fn continue_anyway_on_a_redirecting_startup_target_takes_the_entry_in_place() {
+    let tmp = TmpDir::new("certificate-startup-redirect");
+    let tls = serve("127.0.0.23", b"<title>final page</title><p>final body</p>");
+    let final_url = format!("{tls}/final");
+    let start = serve_plain_redirect("127.0.0.22", "/start".to_owned(), final_url.clone());
+    let url = format!("{start}/start");
+
+    let refused = meow_shell::nav::startup_page(&url).expect("a certificate failure builds a page");
+    assert!(
+        refused.failed,
+        "the redirecting startup load did not fail: {}",
+        refused.html
+    );
+    let mut nav = Navigator::with_downloads(".".into(), tmp.path().to_path_buf());
+    nav.start(&url);
+    assert_eq!(
+        nav.current().map(ToString::to_string),
+        Some(url.clone()),
+        "the start target is the entry the refusal belongs to"
+    );
+
+    let pending = refused
+        .certificate
+        .clone()
+        .expect("the refusal says what it is about");
+    assert_eq!(
+        pending.url, final_url,
+        "the certificate page names the hop that failed"
+    );
+    let page = nav.certificate_continue(&pending);
+    assert!(
+        !page.failed,
+        "the accepted host still failed: {}",
+        page.html
+    );
+    assert!(page.html.contains("final body"), "{}", page.html);
+    assert_eq!(
+        nav.current().map(ToString::to_string),
+        Some(final_url.clone()),
+        "one entry: the final URL"
+    );
+    assert!(
+        nav.back_next().is_none(),
+        "Back went to an earlier entry: Continue pushed a second entry instead of taking the \
+         refused one's place"
+    );
+}
+
 /// The in-place rule is for an entry that already is the refused address. A typed address has no
 /// entry while its certificate page is up, so its Continue still pushes the site's one entry — and a
 /// second flow on a fresh navigator, for a host this run has not accepted yet, still loads the page.
@@ -475,6 +557,7 @@ fn only_a_click_on_the_certificate_page_reaches_its_controls() {
     let pending = CertPage {
         host: "127.0.0.1".into(),
         url: "https://127.0.0.1/page".into(),
+        target: "https://127.0.0.1/page".into(),
         reason: "certificate expired".into(),
         overridable: true,
         fingerprint: None,
@@ -523,6 +606,7 @@ fn a_click_on_continue_anyway_reaches_the_shell() {
     let pending = CertPage {
         host: "127.0.0.1".into(),
         url: "https://127.0.0.1/page".into(),
+        target: "https://127.0.0.1/page".into(),
         reason: "certificate expired".into(),
         overridable: true,
         fingerprint: None,
