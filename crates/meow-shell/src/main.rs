@@ -1003,6 +1003,11 @@ impl Shell {
             *label = meow_shell::run_scripts_and_label(page, &links, &fallback);
             relabelled = true;
         });
+        // F019 step 4: a background tab's page owes its visit once the parked scripts above have
+        // set its final label.
+        for (visit, label) in self.tabs.take_parked_visits() {
+            self.store.record_visit(&visit.url, &label);
+        }
 
         if relabelled {
             self.refresh_title(window_id);
@@ -1078,7 +1083,12 @@ impl Shell {
                 let window_name = meow_shell::new_window_name();
                 let doc = self.make_doc(&page, window_name.clone());
                 let label = page_label(&doc, &page.url);
-                self.tabs.open_named(nav, Box::new(doc), label, window_name);
+                let index = self.tabs.open_named(nav, Box::new(doc), label, window_name);
+                // F019: a background page owes its visit once its parked scripts have run; a failed
+                // landing owes nothing, as on the active path.
+                if !page.failed {
+                    self.tabs.owe_visit_at(index, page.url, false);
+                }
                 self.report_tabs();
                 self.session.save(&self.session_urls());
                 self.refresh_title(window_id);

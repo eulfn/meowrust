@@ -2643,7 +2643,7 @@ pub struct Tab<D> {
     /// page writes it through the document's engine and the next document here is born with it; a
     /// new tab starts with the empty string and never shares the cell with another tab.
     pub window_name: WindowName,
-    /// The visit this tab's page owes history; see [`Tabs::owe_visit`].
+    /// The visit this tab's page owes history; see [`Tabs::owe_visit`] and [`Tabs::owe_visit_at`].
     pending_visit: Option<Visit>,
 }
 
@@ -2750,6 +2750,14 @@ impl<D> Tabs<D> {
         self.tab_mut().pending_visit = Some(Visit { url, typed });
     }
 
+    /// Note the visit tab `i` owes history: a page landed in a background tab, whose scripts have
+    /// not run yet. An unknown index does nothing.
+    pub fn owe_visit_at(&mut self, i: usize, url: String, typed: bool) {
+        if let Some(tab) = self.tabs.get_mut(i) {
+            tab.pending_visit = Some(Visit { url, typed });
+        }
+    }
+
     /// Take the visit the active tab owes history, with the label that tab has now. The visit
     /// belongs to the tab that showed the page, so a record written after a switch files it under
     /// that tab's title, never the newly active tab's.
@@ -2757,6 +2765,21 @@ impl<D> Tabs<D> {
         let tab = &mut self.tabs[self.active];
         let visit = tab.pending_visit.take()?;
         Some((visit, tab.label.clone()))
+    }
+
+    /// Take the visits the tabs behind the active one owe history, each with that tab's label now.
+    /// The active tab's visit stays with [`take_visit`](Self::take_visit), and a parked visit is
+    /// filed under the page's own script-updated label.
+    pub fn take_parked_visits(&mut self) -> Vec<(Visit, String)> {
+        self.tabs
+            .iter_mut()
+            .enumerate()
+            .filter(|(i, _)| *i != self.active)
+            .filter_map(|(_, tab)| {
+                let visit = tab.pending_visit.take()?;
+                Some((visit, tab.label.clone()))
+            })
+            .collect()
     }
 
     /// True at [`MAX_OPEN_TABS`]: further opens are refused until a tab is closed. The saved session
@@ -3171,6 +3194,31 @@ mod tests {
         assert_eq!(
             label, "A",
             "the visit is filed under the tab that showed it"
+        );
+    }
+
+    /// A page landed in a background tab owes its visit on that tab, not the active one: the parked
+    /// drain returns it with the tab's own (script-updated) label and it survives a switch.
+    #[test]
+    fn a_parked_tabs_visit_is_drained_with_its_own_label() {
+        let mut tabs = tabs(&["A", "B"], 0);
+        tabs.owe_visit_at(1, "https://b.test/".to_owned(), false);
+        assert!(tabs.take_visit().is_none(), "the active tab owes nothing");
+        assert!(tabs.switch(1, |doc| doc));
+        assert!(
+            tabs.take_parked_visits().is_empty(),
+            "the active tab's visit is take_visit's, not the parked drain's"
+        );
+        tabs.tab_mut().label = "B scripted".to_owned();
+        assert!(tabs.switch(0, |doc| doc));
+        let visits = tabs.take_parked_visits();
+        assert_eq!(visits.len(), 1);
+        assert_eq!(visits[0].0.url, "https://b.test/");
+        assert!(!visits[0].0.typed);
+        assert_eq!(visits[0].1, "B scripted");
+        assert!(
+            tabs.take_parked_visits().is_empty(),
+            "a drained visit is gone"
         );
     }
 

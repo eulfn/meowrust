@@ -2353,3 +2353,23 @@ first: the deferred script read `"loading"`), and the existing
 `a_page_that_waits_for_complete_runs_its_init_once` and `a_page_with_no_scripts_reads_complete` stay
 green. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date:
 2026-12-17.
+
+## D334: a background tab's page owes its history visit until its parked scripts run
+
+Why: a page opened in a background tab through `open_background`'s `Next::Load` lands in `poll_load`,
+where the tab is added with no pending visit; the parked-scripts loop in `run_due_scripts` relabels it
+but never records a visit, so a page opened in the background and later read was absent from history.
+
+How: `Tabs` gains `owe_visit_at(i, url, typed)` for a non-active tab and `take_parked_visits`, which
+drains only the tabs behind the active one, each with its own label. `poll_load`'s `Some(nav)` branch
+owes a visit for the new tab when the landing did not fail (a refused landing returned earlier and owes
+nothing). After `run_due_scripts`' parked loop updates the labels, it records those visits with
+`Store::record_visit`, so history keeps the script-set title. Restored tabs land through
+`start_restore`/`poll_restore`, not `poll_load`, and are unchanged. No cap, budget or trust rule
+changes; the drain is bounded by the open-tab limit.
+
+Verify: `crates/meow-shell/src/nav.rs::tests::a_parked_tabs_visit_is_drained_with_its_own_label` was RED
+first (the methods did not exist) and GREEN after: `owe_visit_at(1, …)` is returned with tab 1's label
+by `take_parked_visits`, not by the active tab's `take_visit`, and survives a switch. The existing
+`a_pending_visit_stays_with_the_tab_that_showed_the_page`, tab-limit and restore tests stay green.
+`scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.
