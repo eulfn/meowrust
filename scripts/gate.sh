@@ -188,6 +188,14 @@ if grep -rnE 'with_(page_budget|idle_scale|batch_deadline)\(' "$ROOT"/crates/*/s
   echo "SEAM fail: a meow-js test seam is called from a crate's src/"
   exit 1
 fi
+# An import hides the call: `use meow_js::with_page_budget as fast;` and then `fast(..)`, or the same
+# `use` wrapped over lines so the alias is on its own line. No crate's src/ imports a seam, whatever
+# name it gives it.
+if grep -rnE 'use .*with_(page_budget|idle_scale|batch_deadline)|with_(page_budget|idle_scale|batch_deadline)[[:space:]]+as[[:space:]]' \
+  "$ROOT"/crates/*/src --include='*.rs'; then
+  echo "SEAM fail: a meow-js test seam is imported into a crate's src/"
+  exit 1
+fi
 echo "SEAM ok"
 
 # A decision is named in a code comment by its title, not its number (AGENTS.md): docs/DECISIONS.md

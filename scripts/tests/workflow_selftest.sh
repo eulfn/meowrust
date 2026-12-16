@@ -151,6 +151,34 @@ else
   bad "clippy warning: exit $rc, output: $(cat "$OUT")"
 fi
 
+# SEAM: a test seam imported under another name in a crate's src/ is a failure even though no call
+# carries the seam's name. The module is cfg'd out, so fmt, clippy and the tests still pass and the
+# gate's text check is what reads the line. The crate sits under crates/, the path the check reads.
+SEAM_DIR=$TMP/seam
+mkdir -p "$SEAM_DIR/crates/selftest-seam/src"
+printf '[workspace]\nmembers = ["crates/selftest-seam"]\nresolver = "2"\n' >"$SEAM_DIR/Cargo.toml"
+printf '[package]\nname = "selftest-seam"\nversion = "0.1.0"\nedition = "2024"\n' \
+  >"$SEAM_DIR/crates/selftest-seam/Cargo.toml"
+cat >"$SEAM_DIR/crates/selftest-seam/src/lib.rs" <<'EOF'
+//! A test seam imported under another name: the call (`fast(..)`) does not carry the seam's name.
+
+#[cfg(any())]
+mod hidden {
+    use meow_js::with_idle_scale as fast;
+
+    pub fn run() {
+        fast(1.0, || {});
+    }
+}
+EOF
+lock_tree "$SEAM_DIR"
+if run_gate "$SEAM_DIR"; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 1 ] && grep -qx "SEAM fail: a meow-js test seam is imported into a crate's src/" "$OUT"; then
+  ok "SEAM: an aliased import of a test seam fails the gate"
+else
+  bad "SEAM alias: exit $rc, output: $(cat "$OUT")"
+fi
+
 # 6: --perf with no baseline fails loudly, it is never a silent pass (R10).
 if run_gate "$PASS_CRATE" --perf; then rc=0; else rc=$?; fi
 if [ "$rc" -eq 1 ] && grep -qx 'GATE fail no baseline' "$OUT"; then
