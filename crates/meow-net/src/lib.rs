@@ -1830,15 +1830,12 @@ fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<Raw, NetE
 /// what stops a second, looser policy from opening what the first one closed.
 ///
 /// Only the sources this build can judge take part: `'none'`, `'self'`, `'unsafe-inline'`,
-/// `'nonce-…'`, a scheme (`https:`, `data:`, `blob:`), a host (with an optional scheme and a `*.`
-/// subdomain wildcard) and `*`. A directive whose sources are all forms this build cannot judge — a
-/// relative path, a hash — is read as no restriction at all, so a page that pins its scripts in a
-/// way nobody here can check keeps the behaviour it had before policies existed instead of losing
-/// every script to a list that cannot match anything. The exception is `script-src-attr`: an
-/// attribute list this build cannot judge falls back to `script-src`, then `default-src`, rather
-/// than reopening the handlers that list closed; it never falls back to `script-src-elem`. The path
-/// prefix of a host source
-/// (`https://cdn.example.com/js/`) is not compared either, which can only allow more.
+/// `'nonce-…'`, a scheme (`https:`, `data:`, `blob:`), a host (with an optional scheme, a `*.`
+/// subdomain wildcard and a path) and `*`. A token it cannot judge (`'report-sample'`, a bare path)
+/// is ignored, as a browser ignores an invalid source expression; a directive left with no source is
+/// an empty source list, which matches nothing — the fail-closed choice "a CSP directive with no
+/// judgeable source restricts everything". Only a directive absent from the policy says nothing.
+/// `script-src-attr` falls back to `script-src`, then `default-src`, only when it is absent.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScriptPolicy {
     /// One entry per policy in the header. Empty means "nothing here restricts any resource".
@@ -1847,25 +1844,25 @@ pub struct ScriptPolicy {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Policy {
-    /// `None` when this policy names neither `script-src` nor `default-src`, or names only sources
-    /// this build cannot judge: either way it says nothing about scripts.
+    /// `None` when this policy names neither `script-src` nor `default-src`; a list left with no
+    /// judgeable source is `Some(empty)` and refuses every script.
     sources: Option<Vec<Source>>,
     /// The same for `style-src`, falling back to `default-src`: whether the document's own `<style>`
-    /// blocks and `style=` attributes run. `None` also covers a list naming only hashes or tokens this
-    /// build cannot judge: those are not judged and do not restrict, as the script rule's unjudgeable
-    /// tokens do not.
+    /// blocks and `style=` attributes run. `None` only when neither directive is named; a list left
+    /// with no judgeable source refuses every style.
     style_sources: Option<Vec<Source>>,
     /// The same for `img-src`, falling back to `default-src`: whether the images the document names
-    /// may be fetched. `None` for a list naming only tokens this build cannot judge, as `style_sources`.
+    /// may be fetched. `None` only when neither directive is named; a list left with no judgeable
+    /// source refuses every image.
     image_sources: Option<Vec<Source>>,
     /// The same for `form-action`, which has no `default-src` fallback: whether a form may be submitted
-    /// to a URL. `None` covers a policy that names neither the directive nor a source this build can
-    /// judge; an empty list is a restriction with no matching source, as everywhere else.
+    /// to a URL. `None` only when the directive is absent; a list left with no URL source refuses
+    /// every submit.
     form_sources: Option<Vec<Source>>,
-    /// The same for `script-src-attr`, falling back to `script-src` and then `default-src`: whether the
-    /// document's inline `on…=` handlers run. CSP3 judges a handler by this list, separately from the
-    /// `<script>` element list, so a page that pins `script-src-attr 'none'` keeps its scripts and loses
-    /// its handlers.
+    /// The same for `script-src-attr`, falling back to `script-src` and then `default-src` when it is
+    /// absent: whether the document's inline `on…=` handlers run. CSP3 judges a handler by this list,
+    /// separately from the `<script>` element list, so a page that pins `script-src-attr 'none'` keeps
+    /// its scripts and loses its handlers.
     attr_sources: Option<Vec<Source>>,
     /// Whether the attribute list names a hash source: CSP3 makes one suppress `'unsafe-inline'` there
     /// too, and no handler text can match it through this build's element-only hash check.
@@ -1947,7 +1944,8 @@ impl ScriptPolicy {
     }
 
     /// Whether this policy names any directive this build judges at all: false for an empty header and
-    /// for one whose every directive uses sources this build does not recognise. A policy that names
+    /// for one whose directives this build does not implement (`frame-src`, `report-uri`). A directive
+    /// it implements with no judgeable source still restricts, so it answers true. A policy that names
     /// only `img-src` or `form-action` answers true even though it restricts no script.
     pub fn restricts(&self) -> bool {
         !self.policies.is_empty()
@@ -1990,9 +1988,9 @@ impl ScriptPolicy {
     }
 
     /// Whether an image the document names may be fetched under every policy: `img-src`, falling back
-    /// to `default-src`. A policy that names neither, or names only tokens this build cannot judge,
-    /// restricts nothing, as the script rule's unjudgeable tokens do not; a listed source other than
-    /// `'none'`/`'self'`/a host/scheme (an inline keyword, a nonce) matches no URL, as CSP3 has it.
+    /// to `default-src`. A policy that names neither restricts nothing; a list left with no judgeable
+    /// source refuses every image, and a listed source other than `'none'`/`'self'`/a host/scheme (an
+    /// inline keyword, a nonce) matches no URL, as CSP3 has it.
     pub fn allows_image(&self, document: &str, url: &str) -> bool {
         self.policies
             .iter()
@@ -2001,8 +1999,8 @@ impl ScriptPolicy {
 
     /// Whether a linked stylesheet at `url` may be fetched by the document at `document`, under every
     /// policy: `style-src`, falling back to `default-src`. `'self'` admits the document's own origin,
-    /// a listed host or scheme its URLs, and a policy naming neither directive — or only tokens this
-    /// build cannot judge — restricts nothing, as the image rule does not.
+    /// a listed host or scheme its URLs, and a policy naming neither directive restricts nothing;
+    /// a list left with no judgeable source refuses every sheet, as the image rule does.
     pub fn allows_stylesheet(&self, document: &str, url: &str) -> bool {
         self.policies
             .iter()
@@ -2049,10 +2047,11 @@ impl ScriptPolicy {
     }
 }
 
-/// The sources one script list names, the hashes it names and whether it names any: `None` for a list
-/// naming only tokens this build cannot judge (such a policy says nothing about that kind of script),
-/// and `Some(empty)` for an empty directive — a restriction that matches nothing. A hash-only list is a
-/// restriction as well: it admits only the inline script it hashes and refuses external ones.
+/// The sources one script list names, the hashes it names and whether it names any: `None` only
+/// when the directive is absent. A list whose every token this build ignores (`'report-sample'`, a
+/// bare path) or that is empty is `Some(empty)` — a restriction that matches nothing, as CSP3's
+/// empty source list is. A hash-only list is a restriction too: it admits only the inline script it
+/// hashes and refuses external ones.
 fn script_list(raw: Option<&[&str]>) -> (Option<Vec<Source>>, Vec<HashSource>, bool) {
     let Some(raw) = raw else {
         return (None, Vec::new(), false);
@@ -2076,11 +2075,7 @@ fn script_list(raw: Option<&[&str]>) -> (Option<Vec<Source>>, Vec<HashSource>, b
             recognised.push(source);
         }
     }
-    if raw.is_empty() {
-        return (Some(Vec::new()), hashes, has_hash);
-    }
-    let sources = (!recognised.is_empty() || has_hash).then_some(recognised);
-    (sources, hashes, has_hash)
+    (Some(recognised), hashes, has_hash)
 }
 
 impl Policy {
@@ -2149,22 +2144,14 @@ impl Policy {
             };
         }
         let (sources, hashes, has_hash) = script_list(elem_raw.as_deref());
-        let (mut attr_sources, _, mut attr_has_hash) = script_list(attr_raw.as_deref());
-        // A `script-src-attr` whose tokens this build cannot judge (`'report-sample'`) does not reopen
-        // the handlers a judgeable `script-src` closed: it falls back to that list, as if it were
-        // absent. With no element list to fall back to, the policy still restricts nothing, as before.
-        if attr_sources.is_none() && attr.is_some() {
-            let (fallback_sources, _, fallback_hash) = script_list(script_raw.as_deref());
-            attr_sources = fallback_sources;
-            attr_has_hash = fallback_hash;
-        }
+        let (attr_sources, _, attr_has_hash) = script_list(attr_raw.as_deref());
         Self {
             sources,
             attr_sources,
             attr_has_hash,
-            style_sources: style_raw.as_deref().and_then(url_sources),
-            image_sources: image_raw.as_deref().and_then(url_sources),
-            form_sources: form.as_deref().and_then(form_sources_of),
+            style_sources: style_raw.as_deref().map(url_sources),
+            image_sources: image_raw.as_deref().map(url_sources),
+            form_sources: form.as_deref().map(form_sources_of),
             connect_sources: connect_raw.as_deref().map(connect_sources),
             hashes,
             has_hash,
@@ -2189,9 +2176,9 @@ impl Policy {
         !ignored && sources.contains(&Source::Inline)
     }
 
-    /// Whether the document's inline `on…=` handlers run under this policy: CSP3 judges a handler by the
+    /// Whether the document's inline `on…=` handlers run: CSP3 judges a handler by the
     /// `script-src-attr` list alone, where a nonce, a hash or `'strict-dynamic'` makes `'unsafe-inline'`
-    /// inert as it does for an element, and a list this build cannot judge restricts nothing.
+    /// inert as it does for an element, and a list left with no judgeable source refuses every handler.
     fn allows_inline_handler(&self) -> bool {
         let Some(sources) = &self.attr_sources else {
             return true;
@@ -2228,8 +2215,8 @@ impl Policy {
 
     /// Whether a `<style>` block or a `style=` attribute runs under this policy: a nonce on the style
     /// element (or, in a browser, its text's hash), or `'unsafe-inline'` when no nonce or hash is
-    /// listed. `style_sources` is `None` for a list with only tokens this build cannot judge, so such
-    /// a policy refuses nothing, as the script side does.
+    /// listed. `style_sources` is `None` only when neither `style-src` nor `default-src` is named; a
+    /// list left with no source refuses every inline style, as CSP3's empty source list does.
     fn allows_inline_style(&self, nonce: Option<&str>) -> bool {
         let Some(sources) = &self.style_sources else {
             return true;
@@ -2247,8 +2234,8 @@ impl Policy {
     }
 
     /// Whether an image at `url` may be fetched by the document at `document`: `img-src`, with the
-    /// `default-src` fallback already applied at parse time. A directive naming only tokens this build
-    /// cannot judge restricts nothing, as the style list's unjudgeable tokens do not.
+    /// `default-src` fallback already applied at parse time. `None` only when neither directive is
+    /// named; a list left with no judgeable source refuses every image.
     fn allows_image(&self, document: &str, url: &str) -> bool {
         let Some(sources) = &self.image_sources else {
             return true;
@@ -2260,7 +2247,8 @@ impl Policy {
 
     /// Whether a linked stylesheet at `url` may be fetched by the document at `document`: `style-src`,
     /// with the `default-src` fallback already applied at parse time. This is the URL half of the list
-    /// `allows_inline_style` reads; a directive naming only unjudgeable tokens restricts nothing.
+    /// `allows_inline_style` reads; `None` only when neither directive is named, and a list left with
+    /// no judgeable source refuses every sheet.
     fn allows_stylesheet(&self, document: &str, url: &str) -> bool {
         let Some(sources) = &self.style_sources else {
             return true;
@@ -2342,14 +2330,14 @@ fn nonce_matches(sources: &[Source], nonce: Option<&str>) -> bool {
     })
 }
 
-/// The sources a `style-src` or `img-src` list names, or `None` when it names only tokens this build
-/// cannot judge: such a list stays fail-open, as the script rule's unjudgeable tokens do. A nonce or
-/// hash source makes `'unsafe-inline'` inert (CSP3), as it does for scripts, so a list that names one
-/// of them does not carry `Inline`; this build cannot match a style's text to its hash, so a hashed
-/// inline style is refused rather than every inline style being allowed. `'strict-dynamic'` is a
-/// script modifier and is ignored here; an empty list is a restriction with no matching source, as
-/// it is for scripts.
-fn url_sources(raw: &[&str]) -> Option<Vec<Source>> {
+/// The sources a `style-src` or `img-src` list names. A token this build ignores leaves the list
+/// shorter; a list left empty — an empty directive, or one naming only `'report-sample'`/a path — is
+/// a restriction with no matching source, as CSP3's empty source list is. A nonce or hash source
+/// makes `'unsafe-inline'` inert (CSP3), as it does for scripts, so a list that names one of them
+/// does not carry `Inline`; this build cannot match a style's text to its hash, so a hashed inline
+/// style is refused rather than every inline style being allowed. `'strict-dynamic'` is a script
+/// modifier and is ignored here.
+fn url_sources(raw: &[&str]) -> Vec<Source> {
     let has_hash = raw.iter().any(|token| is_hash_source(token));
     let mut sources: Vec<Source> = raw
         .iter()
@@ -2359,21 +2347,16 @@ fn url_sources(raw: &[&str]) -> Option<Vec<Source>> {
     if has_hash {
         sources.retain(|source| !matches!(source, Source::Inline));
     }
-    if sources.is_empty() {
-        // An empty list is a restriction with no source; a hash-only list is one too.
-        return (raw.is_empty() || has_hash).then_some(Vec::new());
-    }
-    Some(sources)
+    sources
 }
 
-/// The sources a `form-action` list names. Only a source that can match a URL counts: a nonce, a hash
-/// and `'unsafe-inline'` are about inline scripts, and `'strict-dynamic'` is a script modifier, so a
-/// list naming only them restricts nothing (as the script rule treats its unjudgeable tokens). An empty
-/// list is a restriction with no matching source. There is no `default-src` fallback: `form-action` has
+/// The sources a `form-action` list names. Only a source that can match a URL counts: a nonce, a
+/// hash and `'unsafe-inline'` are about inline scripts, and `'strict-dynamic'` is a script modifier.
+/// A list left with no URL source — an empty directive, or one naming only those — restricts every
+/// submit, as CSP3's empty source list does. There is no `default-src` fallback: `form-action` has
 /// none.
-fn form_sources_of(raw: &[&str]) -> Option<Vec<Source>> {
-    let sources: Vec<Source> = raw
-        .iter()
+fn form_sources_of(raw: &[&str]) -> Vec<Source> {
+    raw.iter()
         .filter_map(|token| Source::parse(token))
         .filter(|source| {
             !matches!(
@@ -2381,11 +2364,7 @@ fn form_sources_of(raw: &[&str]) -> Option<Vec<Source>> {
                 Source::Inline | Source::Nonce(_) | Source::StrictDynamic
             )
         })
-        .collect();
-    if sources.is_empty() {
-        return raw.is_empty().then_some(Vec::new());
-    }
-    Some(sources)
+        .collect()
 }
 
 /// The sources a `connect-src` list names, or its `default-src` fallback. A list that names only
@@ -2525,9 +2504,10 @@ impl Source {
         // single-label host (`intranet`) and an IPv4 address are hosts too — the old rule that a
         // host needed a dot or was `localhost` dropped `http://intranet:8080` as an unknown token,
         // and a connect-src list that named only it refused every fetch. A quoted keyword this
-        // build does not know (`'report-sample'`) and a path source (`/js/`) fail the grammar and
-        // stay unjudgeable, as before. A host that fails the grammar but passed the old rule is not
-        // unjudgeable either: it becomes a `Nothing` below, so its list stays a restriction.
+        // build does not know (`'report-sample'`) and a path source (`/js/`) fail the grammar and are
+        // ignored, leaving the list shorter; a list left with no source restricts, as CSP3's empty
+        // source list does. A host that fails the grammar but passed the old rule is not ignored: it
+        // becomes a `Nothing` below, so its list stays a restriction.
         let host_ok = !host.is_empty()
             && host.split('.').all(|label| {
                 !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')

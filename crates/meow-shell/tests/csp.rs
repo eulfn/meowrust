@@ -497,8 +497,8 @@ fn a_stylesheet_redirect_is_judged_again_on_each_hop() {
 }
 
 /// The directive decides a stylesheet URL: `'self'` admits the page's own origin only, `default-src`
-/// stands in when `style-src` is absent, a list for another kind says nothing, and a list naming only
-/// tokens this build cannot judge keeps failing open.
+/// stands in when `style-src` is absent, a list for another kind says nothing, and a list left with
+/// no judgeable source refuses every sheet.
 #[test]
 fn style_src_judges_a_stylesheet_url() {
     let doc = "https://example.test/page";
@@ -515,7 +515,8 @@ fn style_src_judges_a_stylesheet_url() {
     let scripts = meow_net::ScriptPolicy::parse("script-src 'none'");
     assert!(scripts.allows_stylesheet(doc, other));
     assert!(
-        meow_net::ScriptPolicy::parse("style-src 'report-sample'").allows_stylesheet(doc, other)
+        !meow_net::ScriptPolicy::parse("style-src 'report-sample'").allows_stylesheet(doc, other),
+        "an unjudgeable style-src admitted a sheet"
     );
     assert!(meow_net::ScriptPolicy::parse("").allows_stylesheet(doc, other));
     // A linked sheet cannot carry the element's nonce to the provider, which sees only its URL, so

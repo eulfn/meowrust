@@ -20,15 +20,11 @@ fn inline(policy: &str, nonce: Option<&str>) -> bool {
     ScriptPolicy::parse(policy).allows_inline(nonce)
 }
 
+/// A header that names no directive this build reads restricts nothing: a directive it does not
+/// implement (`frame-src`, `report-uri`) is absent, not an empty list.
 #[test]
-fn no_header_and_unjudgeable_directives_restrict_nothing() {
-    for policy in [
-        "",
-        "   ",
-        "frame-src 'none'",
-        "script-src /js/",
-        "report-uri /csp",
-    ] {
+fn no_header_and_directives_this_build_does_not_judge_restrict_nothing() {
+    for policy in ["", "   ", "frame-src 'none'", "report-uri /csp"] {
         let parsed = ScriptPolicy::parse(policy);
         assert!(!parsed.restricts(), "{policy:?} should restrict nothing");
         assert!(parsed.allows_inline(None), "{policy:?}: inline");
@@ -37,6 +33,49 @@ fn no_header_and_unjudgeable_directives_restrict_nothing() {
             "{policy:?}: external"
         );
     }
+}
+
+/// A directive that is present but whose tokens this build cannot judge is an empty source list, as
+/// CSP3 has it: nothing matches, so what it governs is refused — an unknown quoted keyword and a
+/// bare path are ignored, not unjudgeable. Only an absent directive says nothing.
+#[test]
+fn a_directive_with_no_judgeable_source_restricts_everything() {
+    for policy in ["script-src 'report-sample'", "script-src /js/"] {
+        let parsed = ScriptPolicy::parse(policy);
+        assert!(parsed.restricts(), "{policy:?} should restrict");
+        assert!(
+            !parsed.allows_external(DOC, "https://site.example/a.js", None),
+            "{policy:?}: an external script ran"
+        );
+        assert!(
+            !parsed.allows_inline(None),
+            "{policy:?}: an inline script ran"
+        );
+    }
+    assert!(
+        !ScriptPolicy::parse("img-src 'report-sample'")
+            .allows_image(DOC, "https://site.example/i.png"),
+        "an unjudgeable img-src admitted an image"
+    );
+    assert!(
+        !ScriptPolicy::parse("style-src /css/")
+            .allows_stylesheet(DOC, "https://site.example/s.css"),
+        "an unjudgeable style-src admitted a sheet"
+    );
+    assert!(
+        !ScriptPolicy::parse("form-action 'report-sample'")
+            .allows_form_action(DOC, "https://site.example/submit"),
+        "an unjudgeable form-action admitted a submit"
+    );
+}
+
+/// A host source that names a path keeps its CSP3 comparison: a trailing `/` is a prefix of the
+/// URL's path, and a different path is not a match. Clearing the rest of the list does not change it.
+#[test]
+fn a_host_path_source_matches_its_prefix() {
+    let policy = "script-src https://site.example/js/";
+    assert!(allows(policy, "https://site.example/js/a.js"));
+    assert!(!allows(policy, "https://site.example/other.js"));
 }
 
 /// `img-src` is a directive this build judges now, for images only: it makes the policy restrict,
@@ -734,10 +773,11 @@ fn each_variant_falls_back_to_script_src_and_default_src() {
     );
 }
 
-/// A `script-src-attr` whose only tokens this build cannot judge does not reopen the handlers a
-/// judgeable `script-src` closed: the attribute list falls back to `script-src`, then `default-src`.
+/// A `script-src-attr` whose only tokens this build cannot judge is present with an empty source
+/// list: it refuses every handler rather than falling back to `script-src`. The fallback applies
+/// only when the directive is absent.
 #[test]
-fn an_unjudgeable_attr_list_falls_back_to_script_src() {
+fn an_unjudgeable_attr_list_refuses_handlers() {
     let strict = ScriptPolicy::parse("script-src 'none'; script-src-attr 'report-sample'");
     assert!(
         !strict.allows_inline_handler(),
@@ -745,11 +785,18 @@ fn an_unjudgeable_attr_list_falls_back_to_script_src() {
     );
     assert!(!strict.allows_inline_script("alert(1)", None));
     assert!(
-        handler("script-src-attr 'report-sample'"),
-        "with no element list to fall back to, the policy still restricts nothing"
+        !handler("script-src-attr 'report-sample'"),
+        "an unjudgeable attribute list restricts every handler"
+    );
+    assert!(
+        !handler("script-src-attr /js/"),
+        "a path token is ignored, leaving the list empty"
     );
     assert!(
         handler("script-src 'none'; script-src-attr 'unsafe-inline'"),
         "a judgeable attribute list still decides on its own"
     );
+    // With no `script-src-attr` at all, the fallback list still governs handlers.
+    assert!(handler("script-src 'unsafe-inline'"));
+    assert!(!handler("script-src 'none'"));
 }
