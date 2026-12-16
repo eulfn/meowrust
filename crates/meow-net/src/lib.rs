@@ -3881,7 +3881,7 @@ fn request(
     let result = match shape.post {
         None => {
             let mut request =
-                with_common_headers(with_headers(agent.get(url), shape.headers), accept);
+                with_common_headers(with_headers(agent.get(url), shape.hop_headers()), accept);
             if let Some(referer) = referer {
                 request = request.header("Referer", referer);
             }
@@ -3915,7 +3915,10 @@ fn request(
         }
         Some((content_type, body)) => {
             let request = with_common_headers(
-                with_headers(agent.post(url).content_type(content_type), shape.headers),
+                with_headers(
+                    agent.post(url).content_type(content_type),
+                    shape.hop_headers(),
+                ),
                 accept,
             );
             let request = match referer {
@@ -4060,6 +4063,9 @@ struct Shape<'a> {
     /// `Some((content type, body))` makes it a POST; `None` a GET.
     post: Option<(&'a str, &'a [u8])>,
     headers: &'a [(&'a str, &'a str)],
+    /// Set by [`Shape::redirect`] when a POST fell to a GET: the `Origin` header belonged to the POST,
+    /// and a GET carries none.
+    downgraded: bool,
 }
 
 impl<'a> Shape<'a> {
@@ -4068,6 +4074,7 @@ impl<'a> Shape<'a> {
         Self {
             post: None,
             headers: &[],
+            downgraded: false,
         }
     }
 
@@ -4076,6 +4083,7 @@ impl<'a> Shape<'a> {
         Self {
             post: Some((content_type, body)),
             headers: &[],
+            downgraded: false,
         }
     }
 
@@ -4085,6 +4093,16 @@ impl<'a> Shape<'a> {
         Self { headers, ..self }
     }
 
+    /// The headers this hop sends: a POST a redirect turned into a GET keeps no `Origin`, because Fetch
+    /// names the origin only on a method that is not a GET.
+    fn hop_headers(&self) -> impl Iterator<Item = (&'a str, &'a str)> {
+        let downgraded = self.downgraded;
+        self.headers
+            .iter()
+            .copied()
+            .filter(move |(name, _)| !(downgraded && name.eq_ignore_ascii_case("origin")))
+    }
+
     /// The request after a redirect response (D73): `303`, and a POST answered by a `301`/`302`,
     /// become a GET with no body, as browsers do; `307`/`308` keep the method and body. A GET stays a
     /// GET either way.
@@ -4092,7 +4110,8 @@ impl<'a> Shape<'a> {
         match status {
             301..=303 if self.post.is_some() => Self {
                 post: None,
-                headers: self.headers,
+                downgraded: true,
+                ..self
             },
             _ => self,
         }
@@ -4124,12 +4143,12 @@ impl Raw {
 
 /// Sets `headers` on `request`, whichever body state it is in (a GET and a POST are different ureq
 /// builder types, so this has to be generic over that state).
-fn with_headers<B>(
+fn with_headers<'a, B>(
     request: ureq::RequestBuilder<B>,
-    headers: &[(&str, &str)],
+    headers: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> ureq::RequestBuilder<B> {
-    headers.iter().fold(request, |request, (name, value)| {
-        request.header(*name, *value)
+    headers.into_iter().fold(request, |request, (name, value)| {
+        request.header(name, value)
     })
 }
 
