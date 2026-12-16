@@ -360,32 +360,30 @@ echo "SEAM ok"
 
 # A test dir must be a common::TmpDir under the checkout's target/tmp: /tmp is RAM on this laptop, and
 # 3.3 GB of test leftovers there on 2026-12-16 pushed the machine into swap. The same hazard has several
-# spellings, so the qualified path, a braced `std::env` import that binds `temp_dir` (a bare `temp_dir()`
-# then has no `env::temp_dir` left to match), the `TMPDIR` variable and a `tempfile` dependency in any
-# crate's or the root manifest are all scanned. A literal `/tmp/` is not: tests read it as a path
-# (`file:///tmp/`, an error page's download name) and window_path.rs deliberately puts a short Wayland
-# socket dir there. Reads text, needs no cargo.
+# spellings, so the qualified path, any file that imports from `std::env` (a braced or nested group, a
+# glob, an alias) and names `temp_dir` in it, the `TMPDIR` variable and a `tempfile` dependency in any
+# crate's or the root manifest — under any key or `package =` value — are all scanned. A literal
+# `/tmp/` is not: tests read it as a path (`file:///tmp/`, an error page's download name) and
+# window_path.rs deliberately puts a short Wayland socket dir there. Reads text, needs no cargo.
 tmpdir_hits=$(grep -rnE 'env::temp_dir|"TMPDIR"' \
   "$ROOT"/crates/*/tests "$ROOT"/crates/*/src "$ROOT"/crates/*/examples \
   "$ROOT"/crates/*/benches "$ROOT"/crates/*/build.rs --include='*.rs' 2>/dev/null || true)
-# A braced `use std::env::{ … }` import that binds `temp_dir` is the same hazard, and rustfmt breaks
-# the list wherever it stops fitting — one name per line, or the whole list on a continuation line —
-# so the block is read from its opening line to its closing `}`, not matched line by line.
-tmpdir_imports=$(grep -rlE 'std[[:space:]]*::[[:space:]]*env[[:space:]]*::[[:space:]]*\{' \
+# A bare `temp_dir()` after any other import of `std::env` — a braced or nested `use std::{env::…}`
+# group, a glob `use std::env::*`, an alias `use std::env as e; e::temp_dir()` — has no `env::temp_dir`
+# left to match, and rustfmt breaks a braced list wherever it stops fitting. So a file that imports
+# from `std::env`/`std::{env` is read whole and every line naming `temp_dir` is a hit.
+tmpdir_imports=$(grep -rlE 'std[[:space:]]*::[[:space:]]*(env|\{[^}]*env)' \
   "$ROOT"/crates/*/tests "$ROOT"/crates/*/src "$ROOT"/crates/*/examples \
   "$ROOT"/crates/*/benches "$ROOT"/crates/*/build.rs --include='*.rs' 2>/dev/null |
   while IFS= read -r file; do
-    awk -v at="$file" '
-      /std[[:space:]]*::[[:space:]]*env[[:space:]]*::[[:space:]]*\{/ { open = 1 }
-      open && index($0, "temp_dir") { printf "%s:%d:%s\n", at, FNR, $0; open = 0; next }
-      open && /\}/ { open = 0 }
-    ' "$file"
+    awk -v at="$file" 'index($0, "temp_dir") { printf "%s:%d:%s\n", at, FNR, $0 }' "$file"
   done || true)
-# The dependency has several spellings in this workspace: `tempfile = …`, `tempfile.workspace =
-# true` with the version in the root's [workspace.dependencies], and its own
-# `[dev-dependencies.tempfile]` table. The root manifest is scanned too, so a workspace dependency
-# is a hit wherever it is written.
-tempfile_hits=$(grep -nE '^[[:space:]]*tempfile([[:space:]]*=|\.)|^\[[a-z-]*dependencies\.tempfile\]' \
+# The dependency has several spellings in a manifest: the key `tempfile = …`, `tempfile.workspace =
+# true` or `"tempfile" = …`; a table header whose last segment is `tempfile`
+# (`[dev-dependencies.tempfile]`, `[target.'cfg(unix)'.dev-dependencies.tempfile]`); and a renamed
+# dependency's `package = "tempfile"` value. The root manifest is scanned too, so a workspace dependency
+# is a hit wherever it is written; a member path that merely contains the name is not a key.
+tempfile_hits=$(grep -nE '^[[:space:]]*"?tempfile"?[[:space:]]*([.=])|package[[:space:]]*=[[:space:]]*"tempfile"|^\[.*[.]"?tempfile"?\]' \
   "$ROOT"/Cargo.toml "$ROOT"/crates/*/Cargo.toml 2>/dev/null || true)
 if [ -n "$tmpdir_hits" ] || [ -n "$tmpdir_imports" ] || [ -n "$tempfile_hits" ]; then
   [ -z "$tmpdir_hits" ] || printf '%s\n' "$tmpdir_hits"

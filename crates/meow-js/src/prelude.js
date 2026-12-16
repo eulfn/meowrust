@@ -3393,8 +3393,9 @@
   // `Blob`, `File` and `FileReader`: a page that builds a download (`new Blob([...], { type })`), reads
   // a constructed file, or calls `response.blob()` threw before and the rest of its script stopped. A
   // Blob's bytes are one Uint8Array copied from its parts at construction — a string as UTF-8, an
-  // ArrayBuffer or a view of one byte for byte — and the document's text budget holds them under the
-  // same 1 MiB cap and total as the text the page hands Blitz.
+  // ArrayBuffer or a view of one byte for byte — capped at the text natives' 1 MiB per blob but not
+  // charged to the document's text budget: they are JS heap, bounded by the runtime's heap limit, and
+  // the budget only counts up, so charging would spend it for every later text write.
   const blobPartBytes = (part) => {
     if (part instanceof Blob) return part._bytes;
     if (typeof part === "string") {
