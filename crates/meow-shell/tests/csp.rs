@@ -21,11 +21,18 @@ type Log = Arc<Mutex<Vec<String>>>;
 /// `headers`. It records the paths it was asked for, so a `<script src>` the policy refused is a request
 /// that never happened rather than an error the page could hide.
 fn serve(headers: &str, body: String, script: String) -> (String, Log) {
+    serve_with(|_| headers.to_owned(), body, script)
+}
+
+/// [`serve`] for a header that has to name the port the listener got — a `connect-src` path source does:
+/// the closure runs once the socket is bound and sees its port.
+fn serve_with(header: impl Fn(u16) -> String, body: String, script: String) -> (String, Log) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    let addr = listener.local_addr().expect("addr");
+    let base = format!("http://{addr}");
     let log: Log = Arc::default();
     let record = log.clone();
-    let headers = headers.to_owned();
+    let headers = header(addr.port());
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
@@ -777,6 +784,52 @@ fn form_action_holds_a_click_on_a_child_enter_and_an_image_button() {
     }
 }
 
+/// Ticks the timers and the fetch poller until `done` or the deadline: a refused promise settles in the
+/// same tick, an allowed request when its thread answers.
+fn settle(doc: &mut PageDoc, done: impl Fn(&PageDoc) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done(doc) {
+        assert!(Instant::now() < deadline, "the request never settled");
+        let due = doc.next_timer().unwrap_or_else(Instant::now);
+        doc.tick(due);
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// `connect-src 'none'` refuses every way a page sends — `fetch`, the XHR built on it and a beacon —
+/// before `fetchStart` runs, so the server sees no request at all, and the promise rejects with a
+/// `TypeError` as a cross-origin refusal does.
+#[test]
+fn connect_src_none_refuses_fetch_xhr_and_beacon_without_a_request() {
+    let (base, log) = serve(
+        "Content-Security-Policy: connect-src 'none'\r\n",
+        "<p id=log>idle</p><script>\
+         setTimeout(function () {\
+           fetch('/x').then(\
+             function () { document.getElementById('log').textContent = 'sent'; },\
+             function (e) { document.getElementById('log').textContent = 'refused:' + (e instanceof TypeError); });\
+           var x = new XMLHttpRequest(); x.open('GET', '/xhr'); x.send();\
+           navigator.sendBeacon('/beacon', 'z');\
+         }, 0);\
+         </script>"
+            .to_owned(),
+        String::new(),
+    );
+    let mut doc = page(&format!("{base}/page"));
+    settle(&mut doc, |doc| text(doc, "log") != "idle");
+    assert_eq!(
+        text(&doc, "log"),
+        "refused:true",
+        "a connect-src 'none' fetch did not reject with a TypeError"
+    );
+    for path in ["/x", "/xhr", "/beacon"] {
+        assert!(
+            !asked(&log, path),
+            "a request the policy refused still reached the server: {path}"
+        );
+    }
+}
+
 /// A click that meets two submit controls submits both, and both are held to `form-action`: the walk
 /// used to stop at the first control, so a button nested over an input with its own `formaction` went
 /// unchecked and Blitz submitted it after the input's own submit.
@@ -908,4 +961,100 @@ fn form_action_holds_a_click_on_a_label_inside_a_submit_button() {
             "the label's own input submits to the form's foreign action: queued {queued:?} ({script:?})"
         );
     }
+}
+
+/// `connect-src 'self'` sends a request to the page's own origin and refuses one to a second origin.
+#[test]
+fn connect_src_self_sends_to_its_own_origin_and_refuses_another() {
+    let (other, other_log) = serve(
+        "Content-Security-Policy: connect-src 'self'\r\n",
+        "<p id=log>other</p>".to_owned(),
+        String::new(),
+    );
+    let (base, log) = serve(
+        "Content-Security-Policy: connect-src 'self'\r\n",
+        format!(
+            "<p id=log>idle</p><script>\
+             setTimeout(function () {{\
+               fetch('/ok').then(\
+                 function () {{ document.getElementById('log').textContent = 'ok'; }},\
+                 function () {{ document.getElementById('log').textContent = 'refused-own'; }});\
+               fetch('{other}/far').then(\
+                 function () {{ document.getElementById('log').textContent = 'crossed'; }},\
+                 function () {{ document.getElementById('log').textContent = 'refused-cross'; }});\
+             }}, 0);\
+             </script>"
+        ),
+        String::new(),
+    );
+    let mut doc = page(&format!("{base}/page"));
+    settle(&mut doc, |doc| text(doc, "log") == "ok");
+    assert!(
+        asked(&log, "/ok"),
+        "connect-src 'self' refused the page's own origin"
+    );
+    assert!(
+        !asked(&other_log, "/far"),
+        "connect-src 'self' let a request reach a second origin"
+    );
+}
+
+/// A policy naming no `connect-src` falls back to `default-src`: `default-src 'none'` refuses a fetch
+/// while `script-src 'unsafe-inline'` still runs the page's own timer.
+#[test]
+fn connect_src_falls_back_to_default_src() {
+    let (base, log) = serve(
+        "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'\r\n",
+        "<p id=log>idle</p><script>\
+         setTimeout(function () {\
+           fetch('/x').then(\
+             function () { document.getElementById('log').textContent = 'sent'; },\
+             function (e) { document.getElementById('log').textContent = 'refused:' + (e instanceof TypeError); });\
+         }, 0);\
+         </script>"
+            .to_owned(),
+        String::new(),
+    );
+    let mut doc = page(&format!("{base}/page"));
+    settle(&mut doc, |doc| text(doc, "log") != "idle");
+    assert_eq!(
+        text(&doc, "log"),
+        "refused:true",
+        "default-src 'none' did not refuse the fetch through the connect-src fallback"
+    );
+    assert!(
+        !asked(&log, "/x"),
+        "a request refused through the fallback still reached the server"
+    );
+}
+
+/// `connect-src` judges a relative `fetch` at the URL it will ask: after `history.pushState(state, '',
+/// '/sub/')` a `fetch('x')` asks `/sub/x`, so a policy naming only `/x` must refuse it rather than judge
+/// the path the loaded address would have given.
+#[test]
+fn connect_src_judges_a_relative_fetch_at_the_pushed_location() {
+    let (base, log) = serve_with(
+        |port| format!("Content-Security-Policy: connect-src 127.0.0.1:{port}/x\r\n"),
+        "<p id=log>idle</p><script>\
+         setTimeout(function () {\
+           history.pushState(null, '', '/sub/');\
+           fetch('x').then(\
+             function () { document.getElementById('log').textContent = 'sent'; },\
+             function (e) { document.getElementById('log').textContent = 'refused'; });\
+         }, 0);\
+         </script>"
+            .to_owned(),
+        String::new(),
+    );
+    let mut doc = page(&format!("{base}/page"));
+    settle(&mut doc, |doc| text(doc, "log") != "idle");
+    assert_eq!(
+        text(&doc, "log"),
+        "refused",
+        "a fetch the policy does not name was sent"
+    );
+    assert!(
+        !asked(&log, "/sub/x"),
+        "the refused fetch reached the server"
+    );
 }
