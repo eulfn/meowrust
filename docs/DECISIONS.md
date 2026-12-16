@@ -1844,3 +1844,48 @@ with the shortened sleep and no seam (`got 250.156499ms` for a one-second wait a
 threshold); both are GREEN with the seams, and the three files are 12 s, 8 s and 4.5 s. The planted
 `IDLE_SCALE` default of 8.0 turned the new rate test RED, so it does discriminate. `scripts/gate.sh`
 prints `GATE ok`. Date: 2026-12-16.
+
+## D318: the gate builds every test binary once and runs four at a time
+
+Why: F018 (`docs/findings/018-gate-time.md`) measured `cargo test --workspace` starting its 163 test
+binaries one after another: 227 s of a 440 s gate, 63 %, against 124 s of build. Many of those
+binaries are waiting on the wall clock rather than computing (`page_refill_hidden` 33 s of sleeps),
+so a serial run leaves the machine idle between them.
+
+How: the full `--workspace` TEST step only (`-p` is unchanged) builds once with `cargo test --workspace
+--no-run --message-format=json-render-diagnostics`, takes the `compiler-artifact` messages whose
+`profile.test` is set and whose `executable` exists, and starts them four at a time, each with its
+package directory as cwd and `CARGO_MANIFEST_DIR` set, writing to its own log under the gate's `$TMP`.
+A binary starts only while `/proc/pressure/memory` `some avg10` is at most 20 and MemAvailable is at
+least 3 GB — the same limits `build-lock.sh` queues on — otherwise the gate waits and N falls to 1.
+Each binary gets `--test-threads` of physical cores / N: four binaries each opening their own test
+threads put more runnable threads on the cores than the box can schedule, and a test that measures
+its own wall time then fails on the load. Doc tests run afterwards as their own
+`cargo test --workspace --doc`; the logs are then
+concatenated in one sorted-by-executable order, so the count and the `TEST ok n/n` line are the same
+as the serial run produced. A failing binary fails the TEST step with its own log.
+
+Measured on one tree, after `touch crates/meow-js/src/lib.rs`, each run under `build-lock.sh`, memory
+sampled every 2 s: serial gate 367.7 s and 348.0 s, parallel gate 259.5 s, 271.6 s and 312.3 s
+(average 357.9 s → 281.1 s, 76.7 s saved). Pressure `some avg10` max 12.4 and 34.66 serial, 30.5,
+24.52 and 11.69 parallel; MemAvailable min 5.0 and 4.3 GiB serial, 4.0, 4.2 and 5.4 GiB parallel, so
+the 3 GB floor never crossed. All three parallel runs were green with `TEST ok 1298/1298 ignored=4`.
+Those parallel times were taken with two test threads each; the merge gate then failed this branch on
+`the_depth_scan_is_linear_in_the_page_size` (a 1 MiB scan against a 1 s bound) — four binaries, two
+test threads each and each test's own helper thread put sixteen runnable threads on the four physical
+cores, and the scan measured over 1 s. Dividing physical cores instead gives one test thread per
+binary, and on the same loaded box the depth_scan suite fell from 12.45 s to 7.51 s (4.82 s alone)
+with its 1 MiB scan from 358 ms to 280 ms (272 ms alone), and form_snapshot's snapshot from 195 ms to
+66 ms (30 ms alone). Four binaries still overlap, so a binary that only sleeps still costs nothing.
+The faster uncapped variant (each binary opening its own eight threads) averaged 186.9 s on the same
+tree but failed twice in three runs: `end_tags_ignored_behind_a_table_are_linear` measured 1.163 s
+against its 1 s bound and `form_action_refuses_a_submit_the_policy_does_not_allow` saw its timer not
+run. The thread division is what keeps the faster runner green; no test was edited. One later gate on
+the same tree, run while the owner's session held 6.4 GiB in swap, failed
+`a_submit_with_a_large_datalist_snapshots_in_linear_time` at 470 ms against its 400 ms bound, its
+binary taking 40.6 s against the 7.2 s F018 measured on a quiet tree — that run measured a much slower
+machine, and the three measured runs above were green.
+
+Verify: `scripts/tests/workflow_selftest.sh` gained two checks — two integration binaries that each
+hold 700 ms must overlap and both be counted (`TEST ok 2/2`; red on the serial gate, `holds: serial`)
+and a failing integration binary must fail the gate with its own output in the log. Date: 2026-12-16.
