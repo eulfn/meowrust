@@ -159,10 +159,17 @@ thread_local! {
 /// changes, so a page and the window cannot disagree.
 static PREFERS_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Bumped by [`set_prefers_dark`]. A document that sees a new value on its next [`Js::tick`] walks
+/// the `MediaQueryList`s its page made, so the `change` events fire on the event loop and never
+/// inside the caller that changed the scheme.
+static SCHEME_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Tell the prelude whether the desktop prefers dark, for `prefers-color-scheme`. A query evaluates
-/// the value live rather than at construction, so a later call is visible to the next `matches` read.
+/// the value live rather than at construction, so a later call is visible to the next `matches` read;
+/// a document that already made `MediaQueryList`s hears `change` on its next tick.
 pub fn set_prefers_dark(dark: bool) {
     PREFERS_DARK.store(dark, std::sync::atomic::Ordering::Relaxed);
+    SCHEME_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Point `localStorage` at `dir`, or turn storage off with `None`. The shell calls this with the
@@ -1162,6 +1169,8 @@ pub struct Js {
     /// The `window.scrollTo`/`scrollBy` the page asked for, waiting for the shell's tick: the engine
     /// holds the document while a script runs, so the viewport move is applied after it returns.
     scrolls: PendingScroll,
+    /// The [`SCHEME_GEN`] this document last walked its `MediaQueryList`s for; see [`Js::tick`].
+    scheme_gen: Cell<u64>,
 }
 
 impl Drop for Js {
@@ -1423,6 +1432,7 @@ impl Js {
             forms,
             scrolls,
             scroll_y,
+            scheme_gen: Cell::new(SCHEME_GEN.load(std::sync::atomic::Ordering::Relaxed)),
         })
     }
 
@@ -1653,9 +1663,10 @@ impl Js {
         });
     }
 
-    /// Run the timers due at `now`, at most [`MAX_TIMERS_PER_TICK`] callbacks; returns how many ran.
+    /// Run the timers due at `now`, at most [`MAX_TIMERS_PER_TICK`] callbacks, and give the page the
+    /// `MediaQueryList` `change`s a scheme flip owes it; returns how many callbacks ran.
     pub fn tick(&self, now: Instant) -> usize {
-        let ran = self.run_timers(now);
+        let ran = self.run_timers(now) + usize::from(self.media_scheme_changed());
         self.run_added();
         // After the callbacks: a timer's `setItem` is part of this tick, and the file is written at most
         // once a second. A failed write keeps the map dirty and the next tick retries it; a batched
@@ -1671,6 +1682,23 @@ impl Js {
             self.log_error(message);
         }
         ran
+    }
+
+    /// Walk the page's `MediaQueryList`s when the shell's scheme changed since this document last
+    /// looked: the native is asked again, and every list whose answer flipped gets one `change`. This
+    /// runs on the event loop's tick, not in the caller that set the scheme, so no handler runs inside
+    /// [`set_prefers_dark`]. The walk is bounded by the lists the page itself made, and it lives in the
+    /// document's own prelude, so a page that is gone keeps nothing alive.
+    fn media_scheme_changed(&self) -> bool {
+        let changed = SCHEME_GEN.load(std::sync::atomic::Ordering::Relaxed);
+        if changed == self.scheme_gen.get() {
+            return false;
+        }
+        self.scheme_gen.set(changed);
+        let _: Option<()> = self.host("mediaSchemeChanged", |ctx| {
+            Ok(rquickjs::Value::new_undefined(ctx.clone()))
+        });
+        true
     }
 
     /// [`Js::tick`] without running the scripts the callbacks added.
