@@ -210,3 +210,31 @@ fn a_callback_is_cut_at_the_budget_the_call_was_given() {
         "the callback ran past the budget the call was given"
     );
 }
+
+/// A selector under the 4 KiB cap can still nest `:is(` 819 deep — the most the cap allows. The parse
+/// and the match run inside one native call, which the script interrupt cannot cut, and the selector
+/// parser recurses per level, so the reviewer asked whether that recursion is bounded. It must return
+/// or throw — a native stack overflow would abort the process and take every tab with it.
+#[test]
+fn a_deeply_nested_selector_does_not_overflow_the_native_stack() {
+    let nested = format!("{}a{}", ":is(".repeat(819), ")".repeat(819));
+    assert_eq!(
+        nested.len(),
+        meow_js::MAX_SELECTOR_BYTES,
+        "the probe must sit exactly at the cap"
+    );
+    let (doc, errs, took) = run(&format!(
+        r#"<title>t</title><div id=d></div><script>
+          try {{ document.getElementById('d').querySelector('{nested}');
+                 document.title = 'returned'; }}
+          catch (e) {{ document.title = 'threw:' + e.name; }}
+        </script>"#
+    ));
+    assert!(took < Duration::from_secs(3), "took {took:?}");
+    assert!(errs.is_empty(), "{errs:?}");
+    let out = caught(&doc);
+    assert!(
+        out == "returned" || out.starts_with("threw:"),
+        "the query neither returned nor threw: {out:?}"
+    );
+}

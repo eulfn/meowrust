@@ -1530,11 +1530,10 @@ eight tests) and GREEN after: two strings sum to their UTF-8 bytes and `text()` 
 cuts bytes and takes the type it is given or none, a `File` reports its name and `lastModified`,
 `readAsText` and `readAsArrayBuffer` land on a tick with `onload` and the result, a second read while
 one runs is refused with `InvalidStateError`, `response.blob().text()` is the body and `bodyUsed` is
-true, and a 1 MiB + 1 Blob is refused with the text cap's error. Date: 2026-12-16.
-## D305: one click crosses at most one label
 true, and a 1 MiB + 1 Blob is refused with the text cap's error; 700 dropped 100 KB blobs leave the
 text budget untouched, and `response.blob()` over the cap rejects instead of throwing. Date: 2026-12-16.
-## D309: a label does not activate its own control
+
+## D305: one click crosses at most one label
 
 Why: blitz-dom's `handle_click` hands a label's click to the input the label is bound to, and the walk
 from that input goes up to a label and hands the click over again — `handle_click` called itself with
@@ -1671,7 +1670,7 @@ and no shared keys. Date: 2026-12-16.
 
 ## D311: a label-driven click keeps both the vendored walk and the shell's guard
 
-Why: the branch was cut before the vendored blitz-dom patch that bounds the label recursion (D305, D309),
+Why: the branch was cut before the vendored blitz-dom patch that bounds the label recursion (D305),
 so its shell guard (`recursive_label`, `ClickGuard`, `submit_click_default`) and the vendored walk
 describe the same hostile shape from two sides. The rebase keeps both: the shell still holds back and
 performs the default action for the shapes it names, and every other click is bounded by the vendored
