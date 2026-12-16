@@ -1255,8 +1255,6 @@ and `::space_on_a_focused_checkbox_fires_input_then_change` the keyboard activat
 
 ## D294: the perf gate judges four wall times at 3x, and the baseline is re-recorded
 
-## D295: the perf gate judges four wall times at 3x, and the baseline is re-recorded
-
 Why: `bench/baseline.json` was saved before the vendored fontique fallback-cache fix (`vendor/fontique`), so it
 still held `text/large` 5100 ms and `text/medium` 496 ms against 296 ms and 29 ms on the fixed tree (F009: one
 fontconfig query per shaped block). `perf_compare.py` judged only `parse/large` peak_kib, so that 17x slowdown
@@ -1867,8 +1865,8 @@ shows the promise rejecting while the loopback server never sees `/unjudged`. Bo
 D312 records; the branch was written before the rebase that landed D312, so its first run was red on
 pre-rebase code and the table test adds regression cover rather than a new answer. `scripts/gate.sh`
 prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-16.
+
 ## D319: one font collection per window thread, cloned into every document
-## D320: one font collection per window thread, cloned into every document
 
 Why: F016 (`docs/findings/016-parse-fixed-cost.md`) measured `HtmlDocument::from_html` on an 831-byte
 page at 18.4 ms and found almost none of it is parsing: blitz's `BaseDocument::new` builds a font
@@ -1908,7 +1906,7 @@ with `font_ctx_ms` 24.76 / 33.88 / 23.16 -> 19.82 / 20.98 / 21.53 measuring the 
 one page in a fresh process, which builds the collection either way, and F016 said the first document of
 a process or window saves nothing. `scripts/gate.sh` prints `GATE ok`. Date: 2026-12-16.
 
-## A startup certificate failure is the certificate page, not an exit
+## D320: A startup certificate failure is the certificate page, not an exit
 
 Why: the startup target was fetched by `main` through `fetch_page`, which reduces every failure to a
 message, so a certificate error on a launch printed `meow-shell: the certificate for …` and exited 1
@@ -2134,7 +2132,7 @@ regression was RED first too: `csp_policy.rs::a_rejected_host_still_restricts_th
 true`); both are GREEN after. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh`
 prints `PROVED`. Date: 2026-12-16.
 
-## D330: document.readyState follows the page lifecycle
+## D326: document.readyState follows the page lifecycle
 
 Why: the prelude answered `"complete"` from the first script on, so a page that waited for
 `DOMContentLoaded`, or branched on `"loading"`, ran its post-load code early. The prepare/paint split of
@@ -2162,7 +2160,7 @@ the added event obeys the script budget. The compat survey test now expects `"lo
 pin the hardcoded `"complete"`. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints
 `PROVED`. Date: 2026-12-16.
 
-## D331: the window paints a page before it runs its scripts
+## D327: the window paints a page before it runs its scripts
 
 Why: F019 measured the first frame waiting for every script — bbc.com/news showed nothing for ~6.4 s of
 script fetching (F014's phase table) — and step 2 had split the engine from the run (`prepare` +
