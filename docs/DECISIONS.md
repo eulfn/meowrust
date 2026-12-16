@@ -2043,3 +2043,41 @@ first (`fetched_from_hit dropped the stored date`: `None` for a date the server 
 both document paths, with the server asked once. `scripts/gate.sh` prints `GATE ok` and
 `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-16.
 
+## D324: meow dump refuses markup past the window's depth before the parse
+
+Why: html5ever 0.40.1's tree builder scans its open elements on every start tag, so nested markup costs
+time quadratic in the depth (`docs/KNOWN_ISSUES.md`, `docs/upstream/html5ever-nesting-cost.md`). The
+window never paid it: `crates/meow-shell/src/depth.rs` refuses such a page first. `meow dump` had no such
+guard, and its indent cap is on the printer, not the parse: 60 000 nested `<div>` took the tool 101.09 s in
+a debug build, and 8 300 took 1.73 s.
+
+What: `meow-cli`'s `dump` counts the markup's open levels before it parses, on html5ever's own tokenizer,
+so the count sees exactly the tags the parse will see. A sink keeps the open-element stack — a start tag
+opens a level unless it is void, an end tag closes the nearest open element of its name and everything
+above it, and an end tag with none open is ignored — and answers the raw-text start tags (`title`,
+`textarea`, `style`, `xmp`, `iframe`, `noembed`, `noframes`, `script`, `plaintext`), so what is inside
+them is text and opens nothing; a comment or a CDATA section opens nothing either. Past `MAX_DEPTH` — the
+same 8192 `depth.rs` refuses at, and on this shape the two counts agree — `dump` returns
+`DumpError::TooDeep`, the binary prints one `meow: ` line and exits 1, and nothing of the tree reaches
+stdout, not even the `title:` line. The decoded text is fed to the tokenizer in 64 KiB chunks, so a
+refused page is tokenized only one chunk past the level that passed the limit, and the tokenizer's BOM
+discard is off because a chunk boundary in the middle of a document must not drop one. The stack is a
+`Vec` of interned names plus one position list per distinct name, so a start tag is a push and an end tag
+is one lookup plus one pop per level it closes: linear in the page, and allocation-light.
+
+No cap moved: 8192 is the shell's own number, no other limit is touched, and cookies, storage and
+certificate trust are not involved. The count is a markup model, and `depth.rs` records where such a model
+is bypassed — a formatting element the adoption agency reopens, the table levels the parser inserts — so a
+page whose depth only the tree builder inserts still reaches the parser; those shapes stay open in
+servo/html5ever#812.
+
+Test first: `crates/meow-cli/tests/dump.rs` — the 60 000-level page was RED at 101.09 s with exit 0, and
+the 8 300-level one was RED at exit 0 in 1.73 s; GREEN now: a page past the limit is refused with exit 1,
+one `meow: ` line naming 8192 and no stdout, a 4 000-level page still dumps all 4 000 levels of its tree,
+and the 60 000-level page is refused in well under a second (the whole suite ran in 0.67 s). The encoding
+and URL suites are unchanged, and `meow-cli`'s own unit tests pin the count at the limit, around void
+elements and a stray end tag, and inside a comment and each raw-text element.
+
+Verify: `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`, both on this
+tree. Date: 2026-12-16.
+

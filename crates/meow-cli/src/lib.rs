@@ -3,38 +3,263 @@
 //! Kept apart from the binary so tests can call it without spawning a process.
 
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::fmt;
 use std::io::{self, Write};
 
-use html5ever::tendril::TendrilSink;
-use html5ever::{ParseOpts, parse_document};
+use html5ever::tendril::{StrTendril, TendrilSink};
+use html5ever::tokenizer::states::RawKind;
+use html5ever::tokenizer::{
+    BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
+};
+use html5ever::{LocalName, ParseOpts, parse_document};
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 
 /// Decodes `bytes` with the document's own encoding (R22), parses the text as an HTML document
 /// (html5ever repairs broken markup) and returns the document's tree, one node per line in document
-/// order, plus the `<title>` text, trimmed.
+/// order, plus the `<title>` text, trimmed. [`DumpError::TooDeep`] when the markup nests past
+/// [`MAX_DEPTH`]: the parse that would print the tree is the cost the guard exists to avoid.
 ///
 /// The document node is depth 0 and prints nothing, so its children — the doctype and the root
 /// element — carry one level of indent. Comments and processing instructions are skipped.
-pub fn tree(bytes: &[u8]) -> (String, Option<String>) {
+pub fn tree(bytes: &[u8]) -> Result<(String, Option<String>), DumpError> {
     let mut out = Vec::new();
-    let title = dump(bytes, None, &mut out).expect("writing to a Vec cannot fail");
+    let title = dump(bytes, None, &mut out)?;
     let out = String::from_utf8(out).expect("the tree is built from str, so it is UTF-8");
-    (out, title)
+    Ok((out, title))
 }
 
 /// [`tree`], streamed into `out`, with `charset` the label from the HTTP `Content-Type` header (it
 /// outranks a `<meta>`; `None` for a file). The output is linear in the node count — the indent stops at
 /// 100 levels and a deeper line carries `[depth N]` — so a hostile page cannot fill the disk.
+///
+/// A page whose markup nests past [`MAX_DEPTH`] is refused before the parse: the tree builder scans the
+/// stack of open elements on every start tag, so nested markup is what makes it quadratic
+/// (`docs/KNOWN_ISSUES.md`), and counting the levels is one linear pass.
 pub fn dump(
     bytes: &[u8],
     charset: Option<&str>,
     out: &mut impl Write,
-) -> io::Result<Option<String>> {
+) -> Result<Option<String>, DumpError> {
     let (text, _) = meow_net::decode(bytes, charset);
+    if nests_too_deep(&text) {
+        return Err(DumpError::TooDeep);
+    }
     let dom = parse_document(RcDom::default(), ParseOpts::default()).one(text);
 
     render(&dom.document, out)?;
     Ok(title(&dom.document))
+}
+
+/// Why `dump` printed no tree.
+#[derive(Debug)]
+pub enum DumpError {
+    /// Writing to `out` failed.
+    Io(io::Error),
+    /// The markup nests deeper than [`MAX_DEPTH`].
+    TooDeep,
+}
+
+impl fmt::Display for DumpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "writing to stdout: {error}"),
+            Self::TooDeep => write!(
+                f,
+                "the page nests more than {MAX_DEPTH} levels deep, the limit the window parses at; \
+                 no tree printed"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DumpError {}
+
+impl From<io::Error> for DumpError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// The deepest markup nesting `dump` parses, decided by "meow dump refuses markup past the window's depth
+/// before the parse". `crates/meow-shell/src/depth.rs` is the rule of record: the window refuses a page
+/// past its `MAX_DEPTH`, and this is that number. `dump` prints a tree instead of building a window, so
+/// the shell's measurement of the parsed tree has nothing to measure here — the count comes from the
+/// markup, before the tree builder sees it.
+const MAX_DEPTH: usize = 8192;
+
+/// Elements that open no level, the list `depth.rs` refuses on.
+const VOID: [&str; 14] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr",
+];
+
+/// Foreign content roots: inside these a `<title>` is an element, not raw text.
+const FOREIGN_ROOTS: [&str; 2] = ["svg", "math"];
+
+/// How much of the document one `feed` gets. The tokenizer cannot be interrupted, so a page past the
+/// limit is tokenized this far beyond the level that passed it and no further.
+const CHUNK: usize = 64 << 10;
+
+/// Whether `html` opens more than [`MAX_DEPTH`] levels, read off the parse's own tokenizer rather than
+/// the bytes: behind `<script>`, `<style>`, `<title>` and the other raw-text elements, inside a comment
+/// and inside a CDATA section, the tokenizer emits no tags, so markup text there cannot pass for tags.
+/// Every other start tag opens a level unless it is void, and an end tag closes the nearest open element
+/// of its name and everything above it — the rules `crates/meow-shell/src/depth.rs` counts by.
+///
+/// A markup model is not the tree: it over-counts where the parser implies elements (`html`, `body`, the
+/// table sections) and under-counts where the parser inserts levels the markup cannot see (a formatting
+/// element the adoption agency reopens, a table cell's implied row). It is the cheap exit that keeps the
+/// common shape — nested elements — away from the quadratic parse, not a measurement of the result.
+fn nests_too_deep(html: &str) -> bool {
+    // The tokenizer drops a BOM at the start of every `feed`; a chunk boundary in the middle of the
+    // document must not drop one, so the option is off here.
+    let opts = TokenizerOpts {
+        discard_bom: false,
+        ..TokenizerOpts::default()
+    };
+    let tokenizer = Tokenizer::new(Nest::new(), opts);
+    let queue = BufferQueue::default();
+    let mut at = 0;
+    while at < html.len() {
+        let mut end = (at + CHUNK).min(html.len());
+        // A chunk boundary may not split a character; the page's text is UTF-8.
+        while end > at && !html.is_char_boundary(end) {
+            end -= 1;
+        }
+        queue.push_back(StrTendril::from_slice(&html[at..end]));
+        // The result says what the tokenizer wants the driver to do (`Script`, an encoding label); this
+        // scan always continues, so only the sink's verdict is read.
+        let _ = tokenizer.feed(&queue);
+        if tokenizer.sink.too_deep.get() {
+            return true;
+        }
+        at = end;
+    }
+    false
+}
+
+/// The open elements, as the tokenizer reports them.
+struct Nest {
+    /// The open elements, innermost last.
+    open: RefCell<Vec<LocalName>>,
+    /// Where each open name sits in `open`, so an end tag is a lookup and the pops it causes cost one
+    /// step each (amortised linear), not a walk down the stack per end tag.
+    positions: RefCell<HashMap<LocalName, Vec<usize>>>,
+    /// How many `<svg>`/`<math>` are open: their content is not HTML's, so its raw-text rules do not
+    /// apply inside them.
+    foreign: Cell<usize>,
+    /// Set once `open` is past [`MAX_DEPTH`]; the tokenizer runs to the end of the buffer it was given,
+    /// so this is what stops [`nests_too_deep`] from feeding it the rest of the page.
+    too_deep: Cell<bool>,
+}
+
+impl Nest {
+    fn new() -> Self {
+        Self {
+            open: RefCell::new(Vec::new()),
+            positions: RefCell::new(HashMap::new()),
+            foreign: Cell::new(0),
+            too_deep: Cell::new(false),
+        }
+    }
+
+    fn push(&self, name: LocalName) {
+        let mut open = self.open.borrow_mut();
+        let index = open.len();
+        self.positions
+            .borrow_mut()
+            .entry(name.clone())
+            .or_default()
+            .push(index);
+        if named(&FOREIGN_ROOTS, &name) {
+            self.foreign.set(self.foreign.get() + 1);
+        }
+        open.push(name);
+        if open.len() > MAX_DEPTH {
+            self.too_deep.set(true);
+        }
+    }
+
+    fn pop(&self) {
+        let Some(gone) = self.open.borrow_mut().pop() else {
+            return;
+        };
+        if let Some(stack) = self.positions.borrow_mut().get_mut(&gone) {
+            stack.pop();
+        }
+        if named(&FOREIGN_ROOTS, &gone) {
+            self.foreign.set(self.foreign.get().saturating_sub(1));
+        }
+    }
+
+    /// Closes the nearest open element called `name`, and everything above it. An end tag with no such
+    /// element open is ignored, as the parser ignores it.
+    fn close(&self, name: &LocalName) {
+        let opened = self
+            .positions
+            .borrow()
+            .get(name)
+            .and_then(|stack| stack.last().copied());
+        let Some(opened) = opened else {
+            return;
+        };
+        while self.open.borrow().len() > opened {
+            self.pop();
+        }
+    }
+}
+
+impl TokenSink for Nest {
+    type Handle = ();
+
+    fn process_token(&self, token: Token, _line_number: u64) -> TokenSinkResult<()> {
+        let Token::TagToken(tag) = token else {
+            return TokenSinkResult::Continue;
+        };
+        match tag.kind {
+            TagKind::StartTag => {
+                if !named(&VOID, &tag.name) {
+                    self.push(tag.name.clone());
+                }
+                if self.foreign.get() == 0
+                    && let Some(state) = raw_text(&tag.name)
+                {
+                    return state;
+                }
+                TokenSinkResult::Continue
+            }
+            TagKind::EndTag => {
+                self.close(&tag.name);
+                TokenSinkResult::Continue
+            }
+        }
+    }
+
+    /// In foreign content a CDATA section is text, not a bogus comment.
+    fn adjusted_current_node_present_but_not_in_html_namespace(&self) -> bool {
+        self.foreign.get() > 0
+    }
+}
+
+/// The state a raw-text start tag switches the tokenizer to, `None` for an ordinary tag. These are the
+/// elements whose content `depth.rs` does not count; here the tokenizer reports it as text because of
+/// this answer. Tag names reach the sink lowercased (the tokenizer's tag name state does that).
+fn raw_text(name: &str) -> Option<TokenSinkResult<()>> {
+    let kind = match name {
+        "title" | "textarea" => RawKind::Rcdata,
+        "style" | "xmp" | "iframe" | "noembed" | "noframes" => RawKind::Rawtext,
+        "script" => RawKind::ScriptData,
+        "plaintext" => return Some(TokenSinkResult::Plaintext),
+        _ => return None,
+    };
+    Some(TokenSinkResult::RawData(kind))
+}
+
+/// Is `name` one of `set`'s names, ASCII-case-insensitively (the tokenizer's own comparison)?
+fn named(set: &[&str], name: &str) -> bool {
+    set.iter().any(|member| name.eq_ignore_ascii_case(member))
 }
 
 /// `s` with its control characters escaped (`\u{1b}`, `\n`), for page text printed unquoted. Raw, an
@@ -155,7 +380,12 @@ fn is_tag(node: &Handle, tag: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::tree;
+    /// [`super::tree`] for a page within the depth limit, which every page in this module is: the guard
+    /// has its own tests, and a refusal here fails the test with its named error rather than a panic at
+    /// each call.
+    fn tree(bytes: &[u8]) -> (String, Option<String>) {
+        super::tree(bytes).expect("a page within the depth limit parses")
+    }
 
     const DOC: &str = concat!(
         "<!doctype html><html lang=\"en\"><head><title>meow</title></head>",
@@ -234,12 +464,53 @@ mod tests {
 
     #[test]
     fn deep_nesting_does_not_overflow_the_stack() {
-        // <span> because nested <div>s make html5ever itself quadratic (a scope scan per start tag).
-        // The title sits at the bottom so the title search walks the whole depth too.
-        let mut page = b"<span>".repeat(100_000);
+        // <span> because nested <div>s make html5ever itself quadratic (a scope scan per start tag),
+        // and the guard refuses those before the parse anyway. `MAX_DEPTH` is the deepest page `dump`
+        // accepts at all; the title sits at the bottom so the title search walks the whole depth too.
+        let mut page = b"<span>".repeat(super::MAX_DEPTH - 1);
         page.extend_from_slice(b"<title>deep</title>");
         let title = super::dump(&page, None, &mut std::io::sink()).unwrap();
         assert_eq!(title.as_deref(), Some("deep"));
+    }
+
+    /// The guard counts the way `depth.rs` scans: a start tag opens a level unless it is void, and an
+    /// end tag closes the nearest level of its own name and everything above it. So a page one level
+    /// past the cap is refused and the page at the cap is still parsed.
+    #[test]
+    fn the_guard_refuses_one_level_past_the_cap_and_accepts_the_limit() {
+        assert!(!super::nests_too_deep(&"<div>".repeat(super::MAX_DEPTH)));
+        assert!(super::nests_too_deep(&"<div>".repeat(super::MAX_DEPTH + 1)));
+        // A closed tree's depth is its deepest open stack, not its tag count.
+        assert!(!super::nests_too_deep(
+            &"<div></div>".repeat(super::MAX_DEPTH + 1)
+        ));
+        // Void elements open nothing; an end tag with no such element open closes nothing.
+        assert!(!super::nests_too_deep(&format!(
+            "<div>{}x</div>",
+            "<br><img src=x>".repeat(super::MAX_DEPTH + 1)
+        )));
+        assert!(!super::nests_too_deep(
+            &"</div>".repeat(super::MAX_DEPTH + 1)
+        ));
+    }
+
+    /// The count reads the parse's own tokenizer, so what is text to it cannot pass for tags: a comment,
+    /// a raw-text element's content and a CDATA section hold their markup like text, which a byte scan
+    /// over the markup gets wrong.
+    #[test]
+    fn markup_that_is_text_opens_no_level() {
+        let deep = "<div>".repeat(super::MAX_DEPTH + 1);
+        assert!(!super::nests_too_deep(&format!("<!--{deep}--><p>x</p>")));
+        assert!(!super::nests_too_deep(&format!("<script>{deep}</script>")));
+        assert!(!super::nests_too_deep(&format!("<style>{deep}</style>")));
+        assert!(!super::nests_too_deep(&format!(
+            "<textarea>{deep}</textarea>"
+        )));
+        assert!(!super::nests_too_deep(&format!("<title>{deep}</title>")));
+        // In foreign content a `<title>` is an element, so what is inside it is markup again.
+        assert!(super::nests_too_deep(&format!(
+            "<svg><title>{deep}</title></svg>"
+        )));
     }
 
     #[test]
@@ -248,17 +519,19 @@ mod tests {
         assert!(out.contains("\"hi \u{fffd}\"\n"));
     }
 
-    /// (1) The indent is 2 spaces per level, which makes the dump quadratic: 10 000 nested spans print
-    /// about 100 MB (100 000 print about 10 GB). The indent stops at `MAX_INDENT` levels and a deeper
-    /// line carries its depth, so the output is linear in the node count.
+    /// (1) The indent is 2 spaces per level, which makes the dump quadratic: 8 000 nested elements
+    /// print tens of MB (100 000 print about 10 GB). The indent stops at `MAX_INDENT` levels and a
+    /// deeper line carries its depth, so the output is linear in the node count.
     #[test]
     fn a_deeply_nested_page_prints_linearly_and_names_the_depth() {
         // <span> for the same reason as the overflow test: nested <div>s make html5ever quadratic.
-        let page = "<span>".repeat(10_000);
+        // `MAX_DEPTH` is the deepest markup `dump` parses at all.
+        let page = "<span>".repeat(super::MAX_DEPTH);
         let (out, _) = tree(page.as_bytes());
         assert!(
             out.len() < 4 << 20,
-            "10 000 nested spans printed {} bytes",
+            "{} nested spans printed {} bytes",
+            super::MAX_DEPTH,
             out.len()
         );
         let last = out.lines().last().expect("at least one line");
