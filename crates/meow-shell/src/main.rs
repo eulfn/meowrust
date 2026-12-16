@@ -1889,7 +1889,13 @@ impl ApplicationHandler for Shell {
                     .post
                     .as_ref()
                     .map(|(content_type, body)| (content_type.as_str(), body.as_slice()));
-                let policy = self.active_script_policy();
+                // A `target=_blank` link travels this path too, and a link is not a form: only a
+                // form's submission carries the page's `form-action` to its redirect hops.
+                let policy = if request.form {
+                    self.active_script_policy()
+                } else {
+                    None
+                };
                 let (nav, next) = self.tabs.tab().nav.open_form_next(
                     request.url.clone(),
                     post,
@@ -1947,6 +1953,25 @@ impl ApplicationHandler for Shell {
                         &body,
                         policy.as_ref(),
                     )
+                }
+                // A GET form: the submitting page's `form-action` travels on the load, so every
+                // redirect hop is judged by it as a POST's hops are. A form submit loads even when
+                // it names the page on screen, so it is decided before the fragment move.
+                None if request.form => {
+                    let policy = self.active_script_policy();
+                    if replace {
+                        self.tabs.tab_mut().nav.form_get_replace_next(
+                            request.url,
+                            request.download,
+                            policy.as_ref(),
+                        )
+                    } else {
+                        self.tabs.tab_mut().nav.form_get_next(
+                            request.url,
+                            request.download,
+                            policy.as_ref(),
+                        )
+                    }
                 }
                 // A same-document fragment navigation — `location.hash = …`, or a fragment link that
                 // reached the queue — moves the page on screen instead of loading it: no fetch, same

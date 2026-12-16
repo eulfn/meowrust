@@ -672,13 +672,17 @@ fn form_data(
 }
 
 /// A navigation the page asked for: a URL (a link or a GET form), or a form POST with its body
-/// already encoded. `main.rs` sends a `post` one through `Navigator::submit` and a `None` one
-/// through `Navigator::go`.
+/// already encoded. `main.rs` sends a `post` one through `Navigator::submit` and a GET through
+/// `Navigator::form_get_next`, which carries the form's policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavRequest {
     pub url: Url,
     /// `Some((content type, body))` for a POST, `None` for a GET.
     pub post: Option<(String, Vec<u8>)>,
+    /// Whether a form submit asked for this GET: `main.rs` routes one through
+    /// `Navigator::form_get_next`, so the submitting page's `form-action` is judged on every redirect
+    /// hop. A link carries no policy and leaves it false.
+    pub form: bool,
     /// Whether this navigation is the user's own, which is what decides whether an attachment may be
     /// saved (S11). A script that asks to navigate marks it, and the mark is taken here, on the
     /// request that mark belongs to (B2); a thread-local taken by the next navigation instead was
@@ -841,7 +845,8 @@ impl NavigationProvider for LinkNav {
         // tab, whatever URL the element holds by then, while a listener's script navigation carries
         // the script mark above and does not take it. Take the form mark first either way: the
         // URL-cap check below must not leave it for the next navigation.
-        let form_new_tab = take_form_new_tab() && options.content_type.is_some() && !scripted;
+        let form = options.content_type.is_some();
+        let form_new_tab = take_form_new_tab() && form && !scripted;
         let new_tab = form_new_tab
             || (options.content_type.is_none() && !scripted && blank_click_is_active());
         // F4: over the cap the request is dropped here, before it is queued or the loop is woken — after the
@@ -862,6 +867,7 @@ impl NavigationProvider for LinkNav {
             NavRequest {
                 url,
                 post: None,
+                form,
                 download,
                 replace,
                 fragment,
@@ -879,6 +885,7 @@ impl NavigationProvider for LinkNav {
             NavRequest {
                 url: options.url,
                 post: Some((content_type, body)),
+                form,
                 download,
                 replace,
                 // A POST never comes from the hash setter, which navigates with `navigateFragment`.

@@ -985,6 +985,45 @@ fn a_submit_redirected_off_its_form_action_is_refused_and_the_page_stays() {
     );
 }
 
+/// A GET form is a top-level navigation like a POST: its `form-action` is judged on every redirect
+/// hop, so an allowed action that answers 302 to a refused URL never gets the form's query. The
+/// refused landing is never shown or recorded, so the document on screen stays.
+#[test]
+fn a_get_form_redirected_off_its_form_action_is_refused_and_stays() {
+    let (second, seen) = serve_reply("127.0.0.2", |_| response("200 OK", "", "leaked"));
+    let target = format!("{second}/landing");
+    let (first, _) = serve_reply("127.0.0.1", move |path| match path.split('?').next() {
+        Some("/save") => response("302 Found", &format!("Location: {target}\r\n"), ""),
+        _ => response(
+            "200 OK",
+            "Content-Security-Policy: form-action 'self'\r\n",
+            "<!doctype html><title>f</title>",
+        ),
+    });
+    let fetched = meow_shell::nav::fetch_page(&format!("{first}/page")).expect("the page loads");
+    let policy = fetched
+        .script_policy
+        .expect("the fixture's form-action did not parse");
+    let mut nav = meow_shell::nav::Navigator::new(std::path::PathBuf::from("/"));
+    nav.enter(&format!("{first}/page"));
+    // The GET form's own navigation: the action is allowed, the 302 hop is not.
+    let next = nav.form_get_next(
+        format!("{first}/save?q=secret").parse().unwrap(),
+        meow_shell::nav::Download::Allow,
+        Some(&policy),
+    );
+    let page = match next {
+        meow_shell::nav::Next::Load(load) => nav.land(load.run()),
+        meow_shell::nav::Next::Page(_) => panic!("a GET form queued no load"),
+    };
+    assert!(page.refused, "the refused redirect landed as a page");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "the refused origin was sent the form's query: {:?}",
+        seen.lock().unwrap()
+    );
+}
+
 /// A pointer click through the shell's own event path (as js_events.rs drives one).
 fn click(doc: &mut PageDoc, selector: &str) {
     let id = doc.query_selector(selector).unwrap().unwrap();
