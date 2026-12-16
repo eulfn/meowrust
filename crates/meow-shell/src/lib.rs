@@ -1,5 +1,6 @@
 //! The document the window shows. Kept out of `main.rs` so a test can build it without a window.
 
+use std::cell::{Cell, OnceCell};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 
@@ -25,11 +26,12 @@ pub mod store;
 #[path = "../tests/common/mod.rs"]
 mod test_tmp;
 
-use blitz_dom::{DocumentConfig, LocalName, QualName, UserAgentStylesheet, ns};
+use blitz_dom::{DocumentConfig, FontContext, LocalName, QualName, UserAgentStylesheet, ns};
 use blitz_html::HtmlDocument;
 use blitz_shell::{BlitzShellEvent, BlitzShellProxy};
 use blitz_traits::shell::ShellProvider;
 use meow_net::MeowNetProvider;
+use parley::fontique::Blob;
 
 /// The cell a tab's `window.name` lives in (`window-name` task). The shell creates one per tab and
 /// hands the same cell to every document it builds in that tab, so a name a page writes survives a
@@ -391,6 +393,41 @@ fn install_base_href(doc: &mut HtmlDocument, page: &str) {
     }
 }
 
+thread_local! {
+    /// The window thread's font collection: made on its first page and handed to every document after
+    /// it, so the fontconfig scan of the installed fonts is paid once per window instead of once per
+    /// page. One per thread, never one per process: blitz calls `source_cache.make_shared()` but leaves
+    /// `collection.make_shared()` off, so a collection's query caches are `&mut self` state that two
+    /// threads must not share.
+    static FONT_CTX: OnceCell<FontContext> = const { OnceCell::new() };
+    /// How many collections this thread has built: the seam [`font_context_builds`] reads.
+    static FONT_CTX_BUILDS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The collection this thread's documents are built with: the system font list, unshared, with the
+/// bundled bullet glyph registered — what blitz builds for a document whose config carries none. A
+/// clone costs microseconds and shares the scan, so all a page keeps to itself is its own `@font-face`
+/// registrations.
+fn page_font_ctx() -> FontContext {
+    FONT_CTX.with(|cell| {
+        cell.get_or_init(|| {
+            FONT_CTX_BUILDS.with(|built| built.set(built.get() + 1));
+            let mut ctx = FontContext::default();
+            let bullet: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(blitz_dom::BULLET_FONT);
+            ctx.collection.register_fonts(Blob::new(bullet), None);
+            ctx
+        })
+        .clone()
+    })
+}
+
+/// How many font collections this thread has built: one, for its first page, and none after that.
+/// A test seam, not a browser path.
+#[doc(hidden)]
+pub fn font_context_builds() -> usize {
+    FONT_CTX_BUILDS.with(Cell::get)
+}
+
 /// The one document config every page of a window is built with: the same providers, base and shell.
 /// `budget` is this page's iframe budget; the main document reserves into it before parsing too.
 fn page_config(
@@ -411,6 +448,9 @@ fn page_config(
         html_parser_provider: Some(Arc::new(GuardedHtmlProvider { budget })),
         // The default sheet plus the one that makes the text cap's exemption true (efc3ebc review 1).
         ua_stylesheets: vec![UserAgentStylesheet::default_sheet(), inert_text_ua_sheet()],
+        // F016: the window thread's one font collection, so a navigation, a restored tab and an
+        // `<iframe>` reuse the system font scan instead of each rebuilding it.
+        font_ctx: Some(page_font_ctx()),
         ..DocumentConfig::default()
     }
 }
@@ -883,5 +923,35 @@ mod tests {
         let nested = "<!doctype html><iframe srcdoc=\"&lt;?xml version='1.0'&gt;\
                       &lt;!--&lt;noscript&gt;--&gt;\"></iframe>";
         let _ = super::build_page(nested, "https://e.test/", None);
+    }
+
+    /// F016: the window keeps one collection per thread and every document builds from a clone of it.
+    /// A page's `@font-face` registers into that clone, so the next page must start without the family:
+    /// were the clone ever shallow, one site's font would resolve in the next one's pages.
+    #[test]
+    fn a_pages_font_family_stays_in_its_own_document() {
+        let mut page = super::page_font_ctx();
+        assert!(
+            page.collection.family_id("Bullet").is_some(),
+            "the window's collection lacks the bundled bullet family, so markers lose their glyph"
+        );
+        let bullet: std::sync::Arc<dyn AsRef<[u8]> + Send + Sync> =
+            std::sync::Arc::new(blitz_dom::BULLET_FONT);
+        page.collection.register_fonts(
+            parley::fontique::Blob::new(bullet),
+            Some(parley::fontique::FontInfoOverride {
+                family_name: Some("Leaked"),
+                ..Default::default()
+            }),
+        );
+        assert!(
+            page.collection.family_id("Leaked").is_some(),
+            "the document's own collection did not take the family, so the probe proves nothing"
+        );
+        let mut next = super::page_font_ctx();
+        assert!(
+            next.collection.family_id("Leaked").is_none(),
+            "a page's font family reached the window's collection, so the next page inherits it"
+        );
     }
 }

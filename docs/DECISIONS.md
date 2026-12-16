@@ -1844,3 +1844,44 @@ with the shortened sleep and no seam (`got 250.156499ms` for a one-second wait a
 threshold); both are GREEN with the seams, and the three files are 12 s, 8 s and 4.5 s. The planted
 `IDLE_SCALE` default of 8.0 turned the new rate test RED, so it does discriminate. `scripts/gate.sh`
 prints `GATE ok`. Date: 2026-12-16.
+
+## D318: one font collection per window thread, cloned into every document
+
+Why: F016 (`docs/findings/016-parse-fixed-cost.md`) measured `HtmlDocument::from_html` on an 831-byte
+page at 18.4 ms and found almost none of it is parsing: blitz's `BaseDocument::new` builds a font
+collection for every document whose `DocumentConfig` carries no `font_ctx`, and that is a fontconfig
+scan of all 732 installed fonts (`font_ctx` 18.8-22.4 ms in the same run; the page with one context
+reused, 0.04 ms). `page_config` never set the field, so every navigation, every restored tab and every
+`<iframe>` paid it.
+
+What: `page_config` now carries a `FontContext`, and `page_font_ctx` builds it once per thread in a
+thread-local `OnceCell` and clones it into every config. The context is the one blitz builds for a
+document without one — the system font list, unshared, with the bundled bullet glyph registered, so
+`Bullet, monospace, sans-serif` markers resolve as before — and nothing else. One per thread, not one
+per process: blitz calls `source_cache.make_shared()` but leaves `collection.make_shared()` commented
+out, so a collection's query caches are `&mut self` state that two threads must not share, and the
+window thread is the only thread that builds documents.
+
+No cross-site font state: the thread's collection is never handed out, only cloned (`page_font_ctx`
+returns a copy), so the window's own is immutable once made. What a document shares with the next one
+is fontique's `System` — the fontconfig list and its query caches, the same for every site and fed by
+no page — behind an `Arc`. Everything a page writes is per document: `@font-face` registrations and the
+fallback cache live in `Collection`'s `CommonData`, which `Clone` copies, and blitz makes the clone's
+source cache shared from its own empty local one, so a page's font bytes die with its document.
+`a_pages_font_family_stays_in_its_own_document` pins the `CommonData` half of that.
+
+New dependency: `parley = "=0.14.0"` (Apache-2.0 OR MIT), for `parley::fontique::Blob` alone — blitz-dom
+re-exports `FontContext` but not the `Blob` its `register_fonts` takes. Not a new package: blitz-dom
+0.3.0-beta.7 already depends on parley 0.14.0 and the lock pins that version.
+
+Test first: `crates/meow-shell/tests/font_ctx.rs` was RED first ("the first page did not build its font
+collection": 0 collections for two pages) and GREEN after, and `font_context_builds` is the seam it
+reads: two pages on one thread build one collection.
+
+Verify: F016's command (`phase_times --split`, release, under the build lock) on the same loaded laptop,
+`shell_again_ms` before -> after: small 26.75 -> 0.08, medium 42.48 -> 7.97, large 129.76 -> 104.89,
+with `font_ctx_ms` 24.76 / 33.88 / 23.16 -> 19.82 / 20.98 / 21.53 measuring the same scan in both runs.
+`scripts/bench.sh`'s `parse/*` rows do not move (24.05 / 35.03 / 95.73 -> 25.01 / 29.27 / 91.75): each is
+one page in a fresh process, which builds the collection either way, and F016 said the first document of
+a process or window saves nothing. `scripts/gate.sh` prints `GATE ok`. Date: 2026-12-16.
+
