@@ -19,6 +19,12 @@ pub mod settings;
 pub mod source;
 pub mod store;
 
+/// The temp-dir guard the tests use: one file in `tests/common`, compiled here too so the unit tests
+/// drop their directories the way the integration tests do.
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod test_tmp;
+
 use blitz_dom::{DocumentConfig, LocalName, QualName, UserAgentStylesheet, ns};
 use blitz_html::HtmlDocument;
 use blitz_shell::{BlitzShellEvent, BlitzShellProxy};

@@ -6,20 +6,13 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
 use std::thread;
 
 use meow_shell::nav::{Navigator, status_title};
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("meow-n1-{tag}-{nanos}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
+mod common;
+
+use common::TmpDir;
 
 fn response(status: &str, headers: &str, body: &str) -> String {
     format!(
@@ -57,7 +50,8 @@ fn a_status_title_whose_end_tag_comes_before_its_gt_does_not_panic() {
 #[test]
 fn a_404_body_cannot_crash_the_navigator() {
     let base = serve("<html><head><title </title></head><body>gone</body></html>");
-    let mut nav = Navigator::with_downloads(".".into(), temp_dir("n1"));
+    let tmp = TmpDir::new("n1");
+    let mut nav = Navigator::with_downloads(".".into(), tmp.path().to_path_buf());
     let page = nav.enter(&format!("{base}/404"));
     assert!(page.html.contains("gone"), "{}", page.html);
 }

@@ -16,6 +16,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
+mod common;
+
+use common::TmpDir;
+
 const BIN: &str = env!("CARGO_BIN_EXE_meow-shell");
 
 /// An absolute fixture path, so the child is not sensitive to the test's working directory.
@@ -29,11 +33,8 @@ fn fixture(relative: &str) -> String {
 }
 
 /// A fresh `XDG_STATE_HOME` per case, under the scratch temp dir.
-fn state_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("meow-crash-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("temp state dir");
-    dir
+fn state_dir(name: &str) -> TmpDir {
+    TmpDir::new(&format!("crash-{name}"))
 }
 
 fn reports_in(state: &Path) -> io::Result<Vec<PathBuf>> {
@@ -76,7 +77,7 @@ fn panicking_child(state: Option<&Path>) -> (Output, Duration) {
 #[test]
 fn a_panicking_child_leaves_one_report_naming_the_url() {
     let state = state_dir("report");
-    let (output, elapsed) = panicking_child(Some(&state));
+    let (output, elapsed) = panicking_child(Some(state.path()));
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     // The hook exits 1 (R28), which is also the "window cannot start" code — never 101, never a
@@ -143,8 +144,6 @@ fn a_panicking_child_leaves_one_report_naming_the_url() {
         !backtrace.trim().is_empty(),
         "force_capture must leave a backtrace: {report}"
     );
-
-    let _ = fs::remove_dir_all(&state);
 }
 
 #[test]
@@ -174,9 +173,7 @@ fn with_nowhere_to_write_the_hook_still_exits_1() {
 fn only_the_newest_twenty_reports_are_kept_and_other_files_are_left_alone() {
     use meow_shell::crash::{KEEP_REPORTS, utc_stamp, write_into};
 
-    let dir = std::env::temp_dir().join(format!("meow-crash-cap-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("crashes dir");
+    let dir = TmpDir::new("crash-cap");
     fs::write(dir.join("notes.md"), "not a report").expect("notes");
     #[cfg(unix)]
     {
@@ -216,7 +213,6 @@ fn only_the_newest_twenty_reports_are_kept_and_other_files_are_left_alone() {
             "keep me"
         );
     }
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

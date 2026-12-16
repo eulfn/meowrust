@@ -12,6 +12,10 @@ use meow_shell::interact::{LinkNav, NavRequest};
 use meow_shell::nav::{Navigator, Next};
 use meow_shell::page::PageDoc;
 
+mod common;
+
+use common::TmpDir;
+
 fn build(html: &str) -> (PageDoc, LinkNav) {
     let html = HtmlDocument::from_html(
         html,
@@ -75,7 +79,8 @@ fn a_post_form_to_a_file_url_is_queued_and_refused_with_a_page_that_says_so() {
     let request = links.take_last().expect("the submit reaches the shell");
     assert_eq!(request.url.scheme(), "file");
     let (content_type, body) = request.post.clone().expect("a POST carries a body");
-    let nav = Navigator::with_downloads(".".into(), std::env::temp_dir());
+    let tmp = TmpDir::new("file-forms");
+    let nav = Navigator::with_downloads(".".into(), tmp.path().to_path_buf());
     let Next::Page(page) = nav.submit_next(
         "file:///tmp/site/index.html",
         request.url,

@@ -8,6 +8,10 @@ use std::thread;
 
 use meow_shell::nav::Navigator;
 
+mod common;
+
+use common::TmpDir;
+
 /// A 1x1 PNG. These tests never decode it: the image page points Blitz at the URL and the body stays
 /// opaque bytes, so what is under test is the page this browser generates, not the decoder.
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\
@@ -35,12 +39,10 @@ fn serve(path: &str, content_type: &'static str, body: &'static [u8]) -> String 
 }
 
 /// A file of this test's own, so nothing is written into the fixture directory.
-fn file(tag: &str, name: &str, body: &[u8]) -> String {
-    let dir = std::env::temp_dir().join(format!("meow-image-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(name), body).unwrap();
-    format!("file://{}", dir.join(name).display())
+fn file(tmp: &TmpDir, name: &str, body: &[u8]) -> String {
+    let path = tmp.path().join(name);
+    std::fs::write(&path, body).unwrap();
+    format!("file://{}", path.display())
 }
 
 #[test]
@@ -110,7 +112,8 @@ fn a_page_named_png_is_still_parsed_as_a_page() {
 
 #[test]
 fn a_png_file_becomes_an_image_page() {
-    let url = file("png", "dot.png", PNG);
+    let tmp = TmpDir::new("image");
+    let url = file(&tmp, "dot.png", PNG);
     let mut nav = Navigator::new(PathBuf::from("/"));
     let page = nav.enter(&url);
     assert!(!page.failed, "{}", page.html);
@@ -129,7 +132,8 @@ fn a_png_file_becomes_an_image_page() {
 
 #[test]
 fn a_text_file_becomes_a_pre() {
-    let url = file("txt", "note.txt", b"plain text, no markup\n");
+    let tmp = TmpDir::new("image");
+    let url = file(&tmp, "note.txt", b"plain text, no markup\n");
     let mut nav = Navigator::new(PathBuf::from("/"));
     let page = nav.enter(&url);
     assert!(!page.failed, "{}", page.html);

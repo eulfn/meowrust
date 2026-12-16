@@ -2,11 +2,14 @@
 //! with the status in the document title; a transport failure or a non-HTML body still fails.
 
 use std::net::TcpListener;
-use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
 
 use meow_shell::nav::Navigator;
+
+mod common;
+
+use common::TmpDir;
 
 const BIN: &str = env!("CARGO_BIN_EXE_meow-shell");
 
@@ -29,19 +32,16 @@ fn serve(status_line: &str, content_type: &str, body: &str) -> String {
     url
 }
 
-fn downloads() -> PathBuf {
-    std::env::temp_dir().join(format!("meow-error-body-{}", std::process::id()))
-}
-
 #[test]
 fn a_403_html_body_becomes_the_page_with_the_status_in_the_title() {
+    let tmp = TmpDir::new("error-body");
     let url = serve(
         "403 Forbidden",
         "text/html; charset=utf-8",
         "<!doctype html><html><head><title>Server says no</title></head>\
          <body><h1>Access denied by the server</h1></body></html>",
     );
-    let mut nav = Navigator::with_downloads(".".into(), downloads());
+    let mut nav = Navigator::with_downloads(".".into(), tmp.path().to_path_buf());
     let page = nav.enter(&url);
 
     assert!(
@@ -68,12 +68,13 @@ fn a_403_html_body_becomes_the_page_with_the_status_in_the_title() {
 
 #[test]
 fn a_500_body_without_a_title_gets_the_status_added() {
+    let tmp = TmpDir::new("error-body");
     let url = serve(
         "500 Internal Server Error",
         "text/html",
         "<html><body><p>the server broke</p></body></html>",
     );
-    let mut nav = Navigator::with_downloads(".".into(), downloads());
+    let mut nav = Navigator::with_downloads(".".into(), tmp.path().to_path_buf());
     let page = nav.enter(&url);
 
     assert!(!page.failed, "{}", page.html);
@@ -88,8 +89,9 @@ fn a_500_body_without_a_title_gets_the_status_added() {
 
 #[test]
 fn a_non_html_error_body_is_still_an_error() {
+    let tmp = TmpDir::new("error-body");
     let url = serve("403 Forbidden", "text/plain", "Access denied");
-    let mut nav = Navigator::with_downloads(".".into(), downloads());
+    let mut nav = Navigator::with_downloads(".".into(), tmp.path().to_path_buf());
     let page = nav.enter(&url);
 
     assert!(

@@ -2,17 +2,19 @@
 
 use meow_shell::nav::{Navigator, fetch_page};
 
+mod common;
+
+use common::TmpDir;
+
 #[test]
 fn a_file_start_target_is_recorded_as_the_file_it_opened() {
-    let dir = std::env::temp_dir().join(format!("meow-local-target-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a scratch directory");
+    let dir = TmpDir::new("local-target");
     std::fs::write(dir.join("index.html"), "<title>local</title><p>hello</p>").expect("the file");
     std::env::set_current_dir(&dir).expect("the working directory");
 
     // `meow-shell index.html`: the launch target is read from disk, so the page's own URL is its file.
     let fetched = fetch_page("index.html").expect("the file reads");
-    let mut nav = Navigator::new(dir.clone());
+    let mut nav = Navigator::new(dir.path().to_path_buf());
     nav.start(&fetched.final_url);
     let recorded = nav.current().cloned().expect("a history entry");
     assert_eq!(
@@ -34,6 +36,5 @@ fn a_file_start_target_is_recorded_as_the_file_it_opened() {
         "the recorded address loaded another body"
     );
 
-    std::env::set_current_dir(std::env::temp_dir()).expect("restore the working directory");
-    let _ = std::fs::remove_dir_all(&dir);
+    std::env::set_current_dir(env!("CARGO_MANIFEST_DIR")).expect("restore the working directory");
 }

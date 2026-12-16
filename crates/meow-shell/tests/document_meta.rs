@@ -7,6 +7,10 @@ use std::thread;
 
 use meow_shell::nav::{Download, Navigator};
 
+mod common;
+
+use common::TmpDir;
+
 /// Serves one response with `content_type` and `body`, and hands back the page the navigator fetched.
 fn page_from(content_type: &str, body: &str) -> meow_shell::nav::Page {
     page_with_headers(content_type, "", body)
@@ -93,8 +97,7 @@ fn a_bom_and_a_meta_name_the_encoding_they_decoded_with() {
     let page = page_from("text/html", &format!("\u{feff}{BODY}"));
     assert_eq!(meta(&page), "UTF-8|text/html", "a BOM names UTF-8");
 
-    let dir = std::env::temp_dir().join(format!("meow-document-meta-bom-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TmpDir::new("document-meta-bom");
     let page_file = dir.join("latin2.html");
     let mut bytes = b"<meta charset=\"iso-8859-2\">".to_vec();
     bytes.extend_from_slice(BODY.as_bytes());
@@ -108,16 +111,13 @@ fn a_bom_and_a_meta_name_the_encoding_they_decoded_with() {
         "ISO-8859-2|text/html",
         "a file's own <meta> named UTF-8 although the body was decoded as ISO-8859-2"
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A file has no `Content-Type`: its name decides the type, as it decides the view, and it names no
 /// charset. A page cannot write either value — they are the response's, not the script's.
 #[test]
 fn a_file_reports_the_type_its_name_stands_for() {
-    let dir = std::env::temp_dir().join(format!("meow-document-meta-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TmpDir::new("document-meta");
     let notes = dir.join("notes.txt");
     std::fs::write(&notes, "plain text").unwrap();
     let page_file = dir.join("page.html");
@@ -132,8 +132,6 @@ fn a_file_reports_the_type_its_name_stands_for() {
     let page = nav.enter(&page_file.to_string_lossy());
     assert!(!page.failed, "{}", page.html);
     assert_eq!(meta(&page), "UTF-8|text/html", "a file names no charset");
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// What a page's own script read for `document.lastModified`, and whether its own engine could parse

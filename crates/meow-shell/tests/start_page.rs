@@ -3,43 +3,35 @@
 //! with absolute links and no sub-resources, so showing it cannot make a request.
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use meow_nav::SEARCH_URL;
 use meow_shell::store::{START_BOOKMARKS, START_URL, Store};
 
+mod common;
+
+use common::TmpDir;
+
 /// A throwaway stand-in for $XDG_DATA_HOME.
-struct Home(PathBuf);
+struct Home(TmpDir);
 
 impl Home {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("meow-start-{}-{seq}", std::process::id()));
-        fs::create_dir_all(&dir).expect("create the temp data home");
-        Self(dir)
+        Self(TmpDir::new("start"))
     }
 
     fn store(&self) -> Store {
-        Store::for_data_home(&self.0)
+        Store::for_data_home(self.0.path())
     }
 
     /// `rows` are written oldest first, the way the store appends them.
     fn write_bookmarks(&self, rows: &[(String, String)]) {
-        let dir = self.0.join("meowrust");
+        let dir = self.0.path().join("meowrust");
         fs::create_dir_all(&dir).expect("create the store directory");
         let mut text = String::new();
         for (i, (url, title)) in rows.iter().enumerate() {
             text.push_str(&format!("{url}\t{title}\t{}\n", 1_700_000_000 + i as u64));
         }
         fs::write(dir.join("bookmarks.tsv"), text).expect("write bookmarks.tsv");
-    }
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -149,5 +141,5 @@ fn the_store_reads_the_file_the_test_wrote() {
         1,
         "bookmarks.tsv is not where the store looks"
     );
-    assert!(Path::new(&home.0).join("meowrust/bookmarks.tsv").exists());
+    assert!(home.0.join("meowrust/bookmarks.tsv").exists());
 }

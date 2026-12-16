@@ -18,6 +18,10 @@ use std::time::{Duration, Instant};
 use meow_shell::nav::{Navigator, Page};
 use meow_shell::page::PageDoc;
 
+mod common;
+
+use common::TmpDir;
+
 type Seen = Arc<Mutex<Vec<String>>>;
 
 /// The probe every document runs. `FAR` is the other host's URL and `SELF` the label of the host
@@ -515,13 +519,10 @@ fn check(
 /// pulls. A row fails by itself the day a lever starts working — it never needs a human to notice.
 #[test]
 fn a_documents_origin_is_the_url_it_was_loaded_from() {
-    let base_dir = std::env::temp_dir().join(format!("meow-origin-{}", std::process::id()));
     let mut nav = Navigator::new(".".into());
     for (i, row) in ROWS.iter().enumerate() {
-        let dir = base_dir.join(format!("row{i}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("storage dir");
-        meow_js::set_storage_dir(Some(dir.clone()));
+        let dir = TmpDir::new(&format!("origin-row{i}"));
+        meow_js::set_storage_dir(Some(dir.path().to_path_buf()));
 
         let a = bind(&format!("127.0.0.{}", 10 + 2 * i), "a");
         let b = bind(&format!("127.0.0.{}", 11 + 2 * i), "b");
@@ -575,5 +576,4 @@ fn a_documents_origin_is_the_url_it_was_loaded_from() {
             );
         }
     }
-    let _ = std::fs::remove_dir_all(&base_dir);
 }

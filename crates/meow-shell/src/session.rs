@@ -432,11 +432,10 @@ fn is_web_url(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_tmp::TmpDir;
 
-    fn home(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("meow-session-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+    fn home(tag: &str) -> TmpDir {
+        TmpDir::new(&format!("session-{tag}"))
     }
 
     /// The permission bits of `path`, with the file-type bits masked off.
@@ -464,7 +463,6 @@ mod tests {
             0o700,
             "its directory is 0700"
         );
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -478,7 +476,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(session.load(), vec!["https://ok.example/".to_owned()]);
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// A file that holds something but no usable URL is not "no session": the next save would write
@@ -543,7 +540,6 @@ mod tests {
             b"\xff\xfe\x00garbage",
             "an unreadable session is kept under its own name"
         );
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// The 39c12b1 review: the `session.unclean-N` copies were never pruned, so every unreadable session
@@ -572,7 +568,6 @@ mod tests {
             ),
             "the newest copy survives: {kept:?}"
         );
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// A usable session is left where it is, and an empty file is still "no session" rather than a
@@ -613,7 +608,6 @@ mod tests {
                 .with_extension("unclean")
                 .exists()
         );
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// An oversized session whose first [`SESSION_MAX_BYTES`] hold no line break would be restored as
@@ -635,7 +629,6 @@ mod tests {
             path.with_extension("unclean").exists(),
             "the file is kept as session.unclean"
         );
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// Give `path` an explicit modification time, so the comparison under test does not depend on how
@@ -655,7 +648,6 @@ mod tests {
             .collect();
         session.save(&urls);
         assert_eq!(session.load(), urls);
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -677,7 +669,6 @@ mod tests {
         drop(guard);
         let mut later = Session::for_data_home(&home);
         assert!(later.try_own().is_some(), "released when the owner ends");
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -704,7 +695,6 @@ mod tests {
                 .with_extension("unclean")
                 .exists()
         );
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -716,7 +706,6 @@ mod tests {
         assert!(session.was_unclean(), "a run in progress leaves the marker");
         session.mark_clean();
         assert!(!session.was_unclean(), "an orderly exit removes it");
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -759,6 +748,5 @@ mod tests {
         );
         assert!(!session.after_crash_in(&crashes));
         assert!(!session.after_crash_in(&home.join("nowhere")));
-        let _ = std::fs::remove_dir_all(&home);
     }
 }

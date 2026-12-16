@@ -257,6 +257,7 @@ pub fn record(message: &str, location: Option<&str>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_tmp::TmpDir;
 
     #[test]
     fn the_stamp_is_utc_and_needs_no_dependency() {
@@ -319,8 +320,7 @@ mod tests {
 
     #[test]
     fn writing_goes_into_the_given_directory_once_per_call() {
-        let dir = std::env::temp_dir().join(format!("meow-crash-write-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TmpDir::new("crash-write");
 
         let stamp = "2026-12-10T19:34:12Z";
         let first = write_into(&dir, "first\n", stamp).expect("first report");
@@ -339,8 +339,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&second).expect("read"), "second\n");
         let reports = std::fs::read_dir(&dir).expect("list").count();
         assert_eq!(reports, 2, "two crashes, two files");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
