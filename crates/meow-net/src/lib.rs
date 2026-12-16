@@ -3460,20 +3460,10 @@ fn send_start(
     if let Some(key) = &key {
         match cache::lookup(key) {
             cache::Lookup::Fresh(hit) => {
-                // The stored response may itself have come from an http URL it was redirected to.
-                if let Some(why) = mixed(&hit.final_url) {
-                    return Err(refused(&hit.final_url, why));
-                }
-                // The copy is judged by the page's `img-src` at the URL it came from, as the hops
-                // it never took would have been: a hit is filed under the URL the page named, but
-                // its bytes belong to the final one.
-                if let Some((policy, doc)) = route.image_policy
-                    && !policy.allows_image(doc, &hit.final_url)
-                {
-                    return Err(refused(
-                        &hit.final_url,
-                        "refused by the page's img-src".into(),
-                    ));
+                // The stored response may itself have come from a URL a hop reached — a redirect,
+                // or an https upgrade — and the hops it never took are judged here instead.
+                if let Some(err) = cached_copy_refusal(&hit, route) {
+                    return Err(err);
                 }
                 NET_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
                 return Ok(Start::Cached(hit));
@@ -3750,6 +3740,29 @@ fn send_start(
     }))
 }
 
+/// Whether a cached copy may be served to this route at all, judged at the URL its bytes came from:
+/// mixed content by the document's scheme, then its page's `img-src`. A copy is filed under the URL
+/// the page named, but its bytes belong to the final one, and the hops it never took would have been
+/// judged there — so the fresh hit and the `304` that re-serves a stale copy both ask this.
+fn cached_copy_refusal(hit: &cache::Hit, route: Route<'_>) -> Option<NetError> {
+    let mixed = match route.jar {
+        Jar::ForDocument(doc) => mixed_content_refusal(Some(doc), &hit.final_url),
+        _ => None,
+    };
+    if let Some(why) = mixed {
+        return Some(refused(&hit.final_url, why));
+    }
+    if let Some((policy, doc)) = route.image_policy
+        && !policy.allows_image(doc, &hit.final_url)
+    {
+        return Some(refused(
+            &hit.final_url,
+            "refused by the page's img-src".into(),
+        ));
+    }
+    None
+}
+
 /// [`send`], where `retry` says whether a 304 that has lost its stored entry may be asked again.
 #[allow(clippy::too_many_arguments)]
 fn send_once(
@@ -3771,6 +3784,11 @@ fn send_once(
         && started.status == 304
     {
         if let Some(hit) = cache::revalidated(key, &cache_meta(started.resp.headers())) {
+            // The revalidated copy is judged like the fresh one: its bytes belong to the URL it came
+            // from, and no hop of this request went there.
+            if let Some(err) = cached_copy_refusal(&hit, route) {
+                return Err(err);
+            }
             return cached_response(hit, url, limit);
         }
         // P2-13: the entry went (evicted, or replaced by a `no-store` answer) between the lookup and this
@@ -5110,6 +5128,65 @@ mod tests {
             Route::for_image(document, &policy),
         ) else {
             panic!("a cached image from a refused URL was served");
+        };
+        assert!(err.to_string().contains("img-src"), "{err}");
+    }
+
+    /// The `304` that re-serves a stale copy is the other way the cache answers without a hop, and it
+    /// is held to the same judgement: the page's `img-src` at the URL the copy came from.
+    #[test]
+    fn a_revalidated_image_whose_final_url_the_page_refuses_is_not_served() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => raw.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let _ = stream.write_all(b"HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n");
+            }
+        });
+        let document = format!("{base}/page");
+        let url = format!("{base}/i.png");
+        // Stale at once (`max-age=0`) with an `ETag`, so the next request revalidates and the answer
+        // is the `304` above; the copy is filed under an allowed URL and carries another one's bytes.
+        cache::store(
+            cache::Key {
+                site: site::partition_of(&document),
+                url: url.clone(),
+                first_party: true,
+            },
+            cache::Hit {
+                bytes: Arc::new(vec![1, 2, 3]),
+                charset: None,
+                final_url: "http://elsewhere.test/i.png".to_owned(),
+                content_type: Some("image/png".to_owned()),
+                content_disposition: None,
+                csp: None,
+            },
+            &cache::Meta {
+                cache_control: "max-age=0".to_owned(),
+                etag: Some("\"v1\"".to_owned()),
+                ..cache::Meta::default()
+            },
+        );
+        let policy = ScriptPolicy::parse(&format!("img-src {base}"));
+        let Err(err) = send(
+            &build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT),
+            &url,
+            1024,
+            Shape::get(),
+            Some(true),
+            "image/png",
+            Route::for_image(&document, &policy),
+        ) else {
+            panic!("a revalidated image from a refused URL was served");
         };
         assert!(err.to_string().contains("img-src"), "{err}");
     }
