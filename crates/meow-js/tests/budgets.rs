@@ -148,6 +148,35 @@ fn a_16_kib_inner_html_stays_inside_the_script_budget() {
     assert_eq!(caught(&doc), "2340");
 }
 
+/// The review's class probe: `c.getElementsByClassName('a '.repeat(8e6))` over matching children ran
+/// for minutes inside one native call, which the script interrupt cannot stop. A class list past the
+/// selector cap is refused before the walk, so the page gets a `RangeError` at once.
+#[test]
+fn a_class_list_past_the_selector_cap_is_refused_at_once() {
+    let (doc, errs, took) = run(
+        r#"<title>t</title><div id=d><i class=a></i><i class=a></i><i class=a></i><i class=a></i></div><script>
+          try { document.getElementById('d').getElementsByClassName('a '.repeat(8e6)); }
+          catch (e) { document.title = e.name; }
+        </script>"#,
+    );
+    assert!(took < Duration::from_secs(3), "took {took:?}");
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(caught(&doc), "RangeError");
+}
+
+/// The document version turns the same class string into one selector, so a class list past the cap
+/// must not reach the selector parser either.
+#[test]
+fn a_document_class_list_past_the_selector_cap_is_refused_at_once() {
+    let (doc, errs, took) = run(r#"<title>t</title><div class=a></div><script>
+          try { document.getElementsByClassName('a '.repeat(3000)); }
+          catch (e) { document.title = e.name; }
+        </script>"#);
+    assert!(took < Duration::from_secs(3), "took {took:?}");
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(caught(&doc), "RangeError");
+}
+
 /// A timer callback gets the budget its call was given, not the 2 s default: `with_script_budget`
 /// sets the override the call into JS reads, and every callback then resets its own deadline — that
 /// reset read the default, so a callback under a 50 ms override ran to two seconds regardless.

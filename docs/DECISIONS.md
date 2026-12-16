@@ -1585,3 +1585,25 @@ exist before `connectedCallback` reads them; an element created after `define` h
 when inserted; a throwing constructor leaves the element usable and logs exactly one error; and
 `define`'s walk constructs one element once. `interfaces.rs`'s `new HTMLElement()` stays illegal.
 Date: 2026-12-16.
+
+## D308: a query's selector and a collection's class list are capped at 4 KiB
+
+Why: a native call runs outside the script interrupt, so one `getElementsByClassName` with
+`'a '.repeat(8e6)` was uncapped work: the match cost tokens x class tokens x nodes, and the review
+measured minutes over a few thousand matching children (four children took 4.4 s in a debug build).
+`document.getElementsByClassName` built the same token count into one selector, and
+`querySelector(All)`, the scoped queries and `descendants` handed their strings to Blitz's parser
+with no bound at all.
+
+How: `MAX_SELECTOR_BYTES` (4 KiB) refuses a selector, class list or tag name with a `RangeError`
+before Blitz sees it, in `query`, `queryAll`, `queryIn`, `queryAllIn` and `descendants`. The class
+match is one pass over the element's `class` attribute against a `HashSet` of the wanted tokens, so
+its cost is linear in the class text rather than the wanted tokens times class tokens, and repeated
+tokens in the argument collapse to one. No cap is raised or bypassed, the walk still builds no nodes,
+and a tag name still never reaches a selector parser: an over-cap name is refused, not parsed.
+
+Verify: `crates/meow-js/tests/budgets.rs::a_class_list_past_the_selector_cap_is_refused_at_once` was
+RED first (the read returned a list after 4.4 s) and is GREEN (a caught `RangeError`, both tests in
+0.39 s); `::a_document_class_list_past_the_selector_cap_is_refused_at_once` was RED (the built
+selector returned a list) and is GREEN for the same refusal. `scripts/gate.sh` prints `GATE ok` and
+`scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-16.
