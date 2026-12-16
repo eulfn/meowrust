@@ -153,6 +153,7 @@ fn load_http(
     initiator: Option<&str>,
     limit: usize,
     referrer_policy: ReferrerPolicy,
+    form_policy: Option<&meow_net::ScriptPolicy>,
 ) -> Result<LoadedHttp, LoadError> {
     // The full URL goes to meow-net: ureq reads its userinfo and sends `Authorization: Basic`, which
     // is the only way to reach a Basic-auth site in this browser (fbe57fd review blocker 1). The
@@ -160,9 +161,13 @@ fn load_http(
     // cap) or a file (streamed) is the decision below; the request runs under the download budget
     // (no 30 s global, a 30 min body budget, D213), so a page read from this response is bounded by
     // its cap and that budget rather than the agent's global.
-    let pending =
-        meow_net::document_download_from_with_referrer(initiator, url.as_str(), referrer_policy)
-            .map_err(|e| clean_error(e.into()))?;
+    let pending = meow_net::document_download_from_with_referrer_and_policy(
+        initiator,
+        url.as_str(),
+        referrer_policy,
+        form_policy,
+    )
+    .map_err(|e| clean_error(e.into()))?;
     let policy = pending.script_policy();
     let response_policy = pending.referrer_policy;
     let status = pending.status;
@@ -775,6 +780,9 @@ enum Job {
         initiator: Option<String>,
         /// The `Referrer-Policy` the starting page named, applied to every hop's `Referer`.
         referrer_policy: ReferrerPolicy,
+        /// A GET form's `form-action`, judged on every redirect hop with the submitting page (the
+        /// load's initiator) as the document; `None` for a link or a typed load.
+        form_policy: Option<meow_net::ScriptPolicy>,
     },
     Post {
         doc_url: String,
@@ -819,6 +827,18 @@ impl Load {
         self
     }
 
+    /// Carry the submitting page's `form-action` on a GET form's load: every redirect hop is judged
+    /// by it, as a POST's is. A load that is not a `Job::Get` keeps its own policy.
+    fn with_form_policy(mut self, policy: Option<&meow_net::ScriptPolicy>) -> Self {
+        if let Job::Get {
+            form_policy: slot, ..
+        } = &mut self.job
+        {
+            *slot = policy.cloned();
+        }
+        self
+    }
+
     /// The URL the user asked for, for the loading title.
     pub fn url(&self) -> &Url {
         match &self.job {
@@ -838,6 +858,7 @@ impl Load {
                 stop,
                 initiator,
                 referrer_policy,
+                form_policy,
             } => {
                 let page = load(
                     &url,
@@ -847,6 +868,7 @@ impl Load {
                     initiator.as_deref(),
                     limit,
                     referrer_policy,
+                    form_policy.as_ref(),
                 );
                 (url, page, initiator, referrer_policy)
             }
@@ -1072,6 +1094,34 @@ impl Navigator {
         self.go_from_next(from_file, url, download, self.page_initiator(), Step::Push)
     }
 
+    /// A GET form's navigation: the `form-action` its submitting document has travels on the load, so
+    /// every redirect hop is judged by it before its request goes out, as a POST's is.
+    pub fn form_get_next(
+        &mut self,
+        url: Url,
+        download: Download,
+        policy: Option<&meow_net::ScriptPolicy>,
+    ) -> Next {
+        match self.go_next(url, download) {
+            Next::Load(load) => Next::Load(load.with_form_policy(policy)),
+            page => page,
+        }
+    }
+
+    /// [`form_get_next`](Self::form_get_next) in the current history entry's place: a form GET that
+    /// a script marked `location.replace`.
+    pub fn form_get_replace_next(
+        &mut self,
+        url: Url,
+        download: Download,
+        policy: Option<&meow_net::ScriptPolicy>,
+    ) -> Next {
+        match self.replace_next(url, download) {
+            Next::Load(load) => Next::Load(load.with_form_policy(policy)),
+            page => page,
+        }
+    }
+
     /// `location.replace`: a GET in the current history entry's place, so Back goes to what was there
     /// before the page being replaced. The URL cap and scheme rules are [`go_next`](Self::go_next)'s.
     pub fn replace_next(&mut self, url: Url, download: Download) -> Next {
@@ -1135,7 +1185,14 @@ impl Navigator {
             Some((content_type, body)) => {
                 nav.submit_next(&doc_url, url, content_type, body, policy)
             }
-            None => nav.go_from_next(from_file, url, download, self.page_initiator(), Step::Push),
+            None => {
+                // A GET form: its document's `form-action` travels on the load, as the POST's does.
+                match nav.go_from_next(from_file, url, download, self.page_initiator(), Step::Push)
+                {
+                    Next::Load(load) => Next::Load(load.with_form_policy(policy)),
+                    page => page,
+                }
+            }
         };
         (nav, next)
     }
@@ -1373,6 +1430,7 @@ impl Navigator {
                 stop: Arc::default(),
                 initiator,
                 referrer_policy: self.referrer_policy,
+                form_policy: None,
             },
             step,
         }
@@ -1382,13 +1440,16 @@ impl Navigator {
     /// the page back to be shown. A failed or downloaded page records nothing, as before. A move and a
     /// reload also arm the offset the new document must scroll to (D143); a fresh page arms none.
     pub fn land(&mut self, done: Completed) -> Page {
-        self.reload_initiator.replace(done.initiator.clone());
         let mut page = done.page;
         // A refused load never landed: nothing reached the hop the policy refused, no history entry
-        // was made, and the caller drops the page (the document on screen stays).
+        // was made, and the caller drops the page (the document on screen stays). It must not touch
+        // the reload rule either: the page on screen is still the last one that landed, and a refused
+        // submit would otherwise reset `reload_initiator` to "typed" and let the next reload send
+        // that page's `SameSite=Strict` cookies (RFC 6265bis 5.2).
         if page.refused {
             return page;
         }
+        self.reload_initiator.replace(done.initiator.clone());
         // A landed page's `document.referrer` must see the same cut the `Referer` header sends, under
         // the policy the load started with — not the raw initiator and not the new page's policy,
         // which the next line makes current. The cut is against the final URL after redirects (Blitz's
@@ -1586,6 +1647,7 @@ fn view_source_page(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn load(
     url: &Url,
     downloads: Option<&Path>,
@@ -1594,6 +1656,7 @@ fn load(
     initiator: Option<&str>,
     limit: usize,
     referrer_policy: ReferrerPolicy,
+    form_policy: Option<&meow_net::ScriptPolicy>,
 ) -> Page {
     // `url` keeps its userinfo all the way to meow-net: ureq reads it and sends Basic credentials.
     // `shown` is what the document, its title and any error page name, so it never carries them.
@@ -1664,8 +1727,18 @@ fn load(
         initiator,
         limit,
         referrer_policy,
+        form_policy,
     ) {
         Ok(page) => page_from(page),
+        // A form GET's refused redirect hop sent nothing and landed nothing: the same no-request
+        // refusal the queue path makes, so the page on screen stays, as a POST's hop refusal does.
+        Err(LoadError::Refused { url, .. }) if form_policy.is_some() => {
+            let named: String = meow_js::sanitize(&url).chars().take(200).collect();
+            eprintln!(
+                "meow-shell: form submit to {named} refused by Content-Security-Policy form-action"
+            );
+            Page::refused(&url)
+        }
         Err(e) => error_page(shown.as_str(), &e),
     }
 }

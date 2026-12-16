@@ -1475,6 +1475,7 @@ pub fn document_from_with_limit(
         true,
         None,
         ReferrerPolicy::default(),
+        None,
     )
 }
 
@@ -1496,6 +1497,18 @@ pub fn document_download_from_with_referrer(
     target: &str,
     referrer_policy: ReferrerPolicy,
 ) -> Result<FetchedDocument, NetError> {
+    document_download_from_with_referrer_and_policy(initiator, target, referrer_policy, None)
+}
+
+/// [`document_download_from_with_referrer`], carrying the submitting page's `form-action` for a GET
+/// form: every redirect hop is judged by it before its request goes out, as a POST's hops are, so an
+/// allowed action that answers 302 to a URL the policy refuses is never sent the form's query.
+pub fn document_download_from_with_referrer_and_policy(
+    initiator: Option<&str>,
+    target: &str,
+    referrer_policy: ReferrerPolicy,
+    form_policy: Option<&ScriptPolicy>,
+) -> Result<FetchedDocument, NetError> {
     document_start(
         agent(),
         initiator,
@@ -1505,6 +1518,7 @@ pub fn document_download_from_with_referrer(
         true,
         Some(DOWNLOAD_BODY_TIMEOUT),
         referrer_policy,
+        form_policy,
     )
 }
 
@@ -1520,6 +1534,7 @@ fn document_start(
     retry: bool,
     save: Option<Duration>,
     referrer_policy: ReferrerPolicy,
+    form_policy: Option<&ScriptPolicy>,
 ) -> Result<FetchedDocument, NetError> {
     let started = match send_start(
         agent,
@@ -1527,7 +1542,12 @@ fn document_start(
         Shape::get(),
         cache,
         Accept::Document.value(),
-        Route::top_from_with_referrer(initiator, referrer_policy),
+        Route {
+            // A GET form's hop is judged with the page that submitted it as the document, the same
+            // `form-action` rule a POST's hops get.
+            form_policy: form_policy.zip(initiator),
+            ..Route::top_from_with_referrer(initiator, referrer_policy)
+        },
         save,
     )? {
         Start::Cached(hit) => return fetched_from_hit(hit, target, limit),
@@ -1550,6 +1570,7 @@ fn document_start(
                 false,
                 save,
                 referrer_policy,
+                form_policy,
             );
         }
     }
@@ -4511,6 +4532,7 @@ mod tests {
             true,
             save,
             ReferrerPolicy::default(),
+            None,
         )
         .map_err(StreamError::Net)?
         .stream(&mut out, &AtomicBool::new(false))
