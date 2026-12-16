@@ -98,11 +98,13 @@ fn a_subresource_redirect_does_not_carry_the_victims_cookie() {
     );
 }
 
-/// What the loopback server saw on one connection: the request line, its Content-Type and its body.
+/// What the loopback server saw on one connection: the request line, its Content-Type, its `Origin`
+/// and its body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Recorded {
     line: String,
     content_type: String,
+    origin: String,
     body: String,
 }
 
@@ -153,6 +155,7 @@ fn serve_recording(
             let record = Recorded {
                 line: head.lines().next().unwrap_or("").to_owned(),
                 content_type: header("content-type:"),
+                origin: header("origin:"),
                 body: body.to_owned(),
             };
             let answer = respond(&record);
@@ -202,11 +205,21 @@ fn check_post_redirect(status: &str, keeps_post: bool) {
         "the second hop's Content-Type: {seen:?}"
     );
     assert_eq!(seen[1].body, body, "the second hop's body: {seen:?}");
+    // Fetch sends `Origin` on the POST, never on a GET: a hop that keeps the method keeps the header,
+    // and one that fell to a GET from it carries none.
+    assert_eq!(seen[0].origin, base, "the POST names the document's origin");
+    let origin = if keeps_post { base.as_str() } else { "" };
+    assert_eq!(seen[1].origin, origin, "the second hop's Origin: {seen:?}");
 }
 
 #[test]
 fn a_302_after_a_post_is_followed_by_a_get_with_no_body() {
     check_post_redirect("302 Found", false);
+}
+
+#[test]
+fn a_301_after_a_post_is_followed_by_a_get_with_no_body() {
+    check_post_redirect("301 Moved Permanently", false);
 }
 
 #[test]
