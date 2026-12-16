@@ -402,6 +402,18 @@ fn img_src_judges_a_data_url_that_hides_its_type() {
         let (_, why) = run(&provider, url).unwrap_err();
         assert!(why.contains("img-src"), "{url}: {why}");
     }
+    // Padding is not a declaration: `decode_data_url` percent-decodes the payload and `base64_decode`
+    // skips ASCII whitespace, so a signature behind 48 spaces or 16 `%20` is a PNG Blitz renders and
+    // the sniff must look past both. The 48-raw-byte window used to stop inside the padding, so the
+    // URL rendered while `img-src 'none'` was skipped.
+    for url in [
+        format!("data:;base64,{}iVBORw0KGgo=", " ".repeat(48)),
+        format!("data:;base64,{}iVBORw0KGgo=", "%20".repeat(16)),
+        format!("data:text/plain;base64,{}iVBORw0KGgo=", "%20".repeat(16)),
+    ] {
+        let (_, why) = run(&provider, &url).unwrap_err();
+        assert!(why.contains("img-src"), "{url}: {why}");
+    }
     let (_, bytes) = run(&provider, "data:text/html,%3Cp%3Ehi").unwrap();
     assert_eq!(&bytes[..], b"<p>hi");
 }
