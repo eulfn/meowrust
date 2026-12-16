@@ -384,3 +384,24 @@ fn an_untyped_data_url_is_judged_by_its_payload() {
         assert!(why.contains("img-src"), "{url}: {why}");
     }
 }
+
+/// Blitz's image decoder sniffs the bytes, not the declared media type, so a `data:` URL that names
+/// a type of its own can still be an image: a percent-escaped base64 PNG and a `text/plain` one both
+/// render, and `img-src 'none'` must refuse them. An iframe's `text/html` payload is not an image,
+/// whatever its bytes.
+#[test]
+fn img_src_judges_a_data_url_that_hides_its_type() {
+    let provider = MeowNetProvider::with_policy(
+        "https://page.test/",
+        Some(ScriptPolicy::parse("img-src 'none'")),
+    );
+    for url in [
+        "data:;base64,%69VBORw0KGgo=",
+        "data:text/plain;base64,iVBORw0KGgo=",
+    ] {
+        let (_, why) = run(&provider, url).unwrap_err();
+        assert!(why.contains("img-src"), "{url}: {why}");
+    }
+    let (_, bytes) = run(&provider, "data:text/html,%3Cp%3Ehi").unwrap();
+    assert_eq!(&bytes[..], b"<p>hi");
+}

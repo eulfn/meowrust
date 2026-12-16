@@ -420,15 +420,16 @@ const SHOWN_DATA_URL_CHARS: usize = 64;
 
 /// Whether a sub-resource request is an image: Blitz sets no `Accept` on an image request, so the
 /// extension or the `data:image/` media type does, through the same `request_accept` the request
-/// itself is sent with. An untyped `data:` URL — no media type, or `application/octet-stream` — is
-/// judged by what its payload sniffs as, so an inlined octet-stream image is still an image while
-/// an inlined font or iframe, which Blitz also sends with no `Accept`, is not.
+/// itself is sent with. A `data:` URL that declares no image type is judged by what its payload
+/// sniffs as, whatever media type it names: Blitz's decoder sniffs the bytes, so an inlined
+/// `text/plain` PNG still renders as an image and must face `img-src`, while an inlined font or
+/// iframe does not sniff as one.
 fn is_image_request(request: &Request, url: &str) -> bool {
     let accept = request_accept(request, url);
     url.get(..11)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:image/"))
         || accept.starts_with("image/")
-        || (accept == "*/*" && has_scheme(url, "data") && untyped_data_is_image(url))
+        || (accept == "*/*" && has_scheme(url, "data") && data_payload_is_image(url))
 }
 
 /// The `Accept` blitz-dom 0.3.0-beta.7 stamps on a `<link rel=stylesheet>` (or an `@import`) request:
@@ -442,43 +443,50 @@ fn is_stylesheet_request(request: &Request, url: &str) -> bool {
     request_accept(request, url) == STYLESHEET_ACCEPT
 }
 
-/// Whether a `data:` URL that names no media type carries an image, decided by the payload's first
-/// bytes the way a browser sniffs a response that names no type. A page can inline a font or an
-/// iframe like this too, and neither sniffs as an image, so `img-src` leaves them alone.
-fn untyped_data_is_image(url: &str) -> bool {
+/// Whether a `data:` URL that declares no image type carries an image, decided by the payload's
+/// first bytes the way a browser sniffs a response. Blitz's image decoder sniffs the bytes, not the
+/// declared media type, so a `text/plain` PNG still renders as an image and must face `img-src`. An
+/// iframe's `text/html` and a font's `font/*` are not images whatever their bytes, so they stay out.
+fn data_payload_is_image(url: &str) -> bool {
     let rest = url.get("data:".len()..).unwrap_or_default();
     let rest = rest.split('#').next().unwrap_or(rest);
     let Some((meta, payload)) = rest.split_once(',') else {
         return false;
     };
-    let media = meta.split(';').next().unwrap_or("").trim();
-    if !(media.is_empty() || media.eq_ignore_ascii_case("application/octet-stream")) {
+    let media = meta
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if media.starts_with("font/") || media == "text/html" || media == "application/xhtml+xml" {
         return false;
     }
     sniffs_as_image(&payload_head(meta, payload))
 }
 
-/// How much of an untyped `data:` payload is decoded for the sniff: 24 base64 characters (18 bytes)
-/// or 48 percent-encoded bytes. A page's payload can be megabytes, and the signature is at the front.
+/// How much of a `data:` payload is decoded for the sniff: 24 base64 characters (18 bytes) or 48
+/// percent-encoded bytes. A page's payload can be megabytes, and the signature is at the front.
 const SNIFF_BASE64_CHARS: usize = 24;
 const SNIFF_RAW_BYTES: usize = 48;
 
-/// The decoded first bytes of an untyped `data:` payload, sliced as bytes so no truncation can land
-/// inside a character. A prefix that fails to decode is empty, and so sniffs as no image: Blitz
-/// could not have decoded it as one either.
+/// The decoded first bytes of a `data:` payload, sliced as bytes so no truncation can land inside a
+/// character. The payload is percent-decoded before the base64 decode, as `decode_data_url` does: a
+/// `%69`-escaped PNG must sniff the same here as it renders there. A prefix that fails to decode is
+/// empty, and so sniffs as no image: Blitz could not have decoded it as one either.
 fn payload_head(meta: &str, payload: &str) -> Vec<u8> {
     let bytes = payload.as_bytes();
+    let decoded = percent_decode(&bytes[..bytes.len().min(SNIFF_RAW_BYTES)]);
     if meta.to_ascii_lowercase().ends_with(";base64") {
-        let chars: Vec<u8> = bytes
-            .iter()
-            .copied()
+        let chars: Vec<u8> = decoded
+            .into_iter()
             .filter(|c| !c.is_ascii_whitespace())
             .take(SNIFF_BASE64_CHARS)
             .collect();
         let whole = chars.len() - chars.len() % 4;
         base64_decode(&chars[..whole]).unwrap_or_default()
     } else {
-        percent_decode(&bytes[..bytes.len().min(SNIFF_RAW_BYTES)])
+        decoded
     }
 }
 
