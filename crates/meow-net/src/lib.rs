@@ -2526,13 +2526,22 @@ impl Source {
         // host needed a dot or was `localhost` dropped `http://intranet:8080` as an unknown token,
         // and a connect-src list that named only it refused every fetch. A quoted keyword this
         // build does not know (`'report-sample'`) and a path source (`/js/`) fail the grammar and
-        // stay unjudgeable, as before.
+        // stay unjudgeable, as before. A host that fails the grammar but passed the old rule is not
+        // unjudgeable either: it becomes a `Nothing` below, so its list stays a restriction.
         let host_ok = !host.is_empty()
             && host.split('.').all(|label| {
                 !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
             });
         if !host_ok {
-            return None;
+            // A host the old rule accepted (any host with a dot, or `localhost`) was a source then, so
+            // its list was a restriction. `None` here would make a list of such tokens unjudgeable,
+            // and for script, style, img and form that is fail-open: `script-src
+            // https://my_cdn.example.com` would run every script. It is a `Nothing` instead — a
+            // source that matches no URL — so the list blocks, as Chrome's does when it ignores an
+            // invalid source and is left with an empty list.
+            let old_rule =
+                !host.is_empty() && (wildcard || host.contains('.') || host == "localhost");
+            return old_rule.then_some(Self::Nothing);
         }
         Some(Self::Host {
             scheme,
@@ -5315,5 +5324,58 @@ mod tests {
             panic!("a revalidated image from a refused URL was served");
         };
         assert!(err.to_string().contains("img-src"), "{err}");
+    }
+
+    /// No token the previous parser turned into a source may parse to `None` now. For `script-src`,
+    /// `style-src`, `img-src` and `form-action` a list of `None` tokens is fail-open, so a stricter host
+    /// grammar would reopen what the old rule blocked — `script-src https://my_cdn.example.com` ran
+    /// every script. `old_restricts` is that rule (`!host.is_empty() && (wildcard ||
+    /// host.contains('.') || host == "localhost")`, whatever the host's characters), and `judgeable` is
+    /// what `Source::parse` answers: a host the grammar rejects becomes `Nothing`, never `None`.
+    #[test]
+    fn a_token_the_old_rule_restricted_still_parses() {
+        for (token, old_restricts, judgeable) in [
+            // Keywords, schemes and hosts both grammars take.
+            ("'none'", true, true),
+            ("'self'", true, true),
+            ("'unsafe-inline'", true, true),
+            ("'strict-dynamic'", true, true),
+            ("*", true, true),
+            ("https:", true, true),
+            ("'nonce-abc'", true, true),
+            ("https://cdn.example.com", true, true),
+            ("cdn.example.com", true, true),
+            ("*.example.com", true, true),
+            ("localhost", true, true),
+            // Hosts with no dot and no `localhost`: unknown to the old rule, a host to the grammar.
+            ("intranet", false, true),
+            ("http://intranet:8080", false, true),
+            // Hosts the old rule took and the grammar rejects: kept as a `Nothing` that matches no URL.
+            ("https://my_cdn.example.com", true, true),
+            ("example.com.", true, true),
+            ("\"https://cdn.example.com\"", true, true),
+            ("ex\u{e4}mple.com", true, true),
+            ("*._cdn.example.com", true, true),
+            // Unknown to both parsers.
+            ("'report-sample'", false, false),
+            ("/js/", false, false),
+            ("[::1]", false, false),
+        ] {
+            let parsed = Source::parse(token);
+            assert_eq!(parsed.is_some(), judgeable, "{token:?}");
+            assert!(
+                !(old_restricts && parsed.is_none()),
+                "{token:?}: a list of this token stopped restricting"
+            );
+        }
+        for token in [
+            "https://my_cdn.example.com",
+            "example.com.",
+            "\"https://cdn.example.com\"",
+            "ex\u{e4}mple.com",
+            "*._cdn.example.com",
+        ] {
+            assert_eq!(Source::parse(token), Some(Source::Nothing), "{token:?}");
+        }
     }
 }
