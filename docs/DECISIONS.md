@@ -2097,7 +2097,13 @@ single-label host and an IPv4 address.
 
 How: `Source::parse` checks the host part against that grammar instead of the dot/`localhost` rule. A
 quoted keyword this build does not know (`'report-sample'`) and a path source (`/js/`) fail the
-grammar and stay unjudgeable, as before. An IPv6 literal still fails the port split, and that matches
+grammar and stay unjudgeable, as before. A host the grammar rejects but the old rule accepted
+(`my_cdn.example.com`, `example.com.`, a quoted `"https://cdn.example.com"`) is a `Nothing` — a source
+that matches no URL — not `None`: the old rule made it a source, so its list was a restriction, and
+`None` would make a list of such tokens unjudgeable, which is fail-open for `script-src`, `style-src`,
+`img-src` and `form-action`. `script-src https://my_cdn.example.com` therefore blocks, as Chrome's
+empty rest does when it ignores the invalid source; a unit table pins that no token the old parser
+turned into a source parses to `None` now. An IPv6 literal still fails the port split, and that matches
 CSP3: its host-part cannot spell one, so no URL matches that source, and the fail-closed connect list
 refuses every fetch (the table pins that answer). Two tables now pin the class:
 `crates/meow-net/tests/it/csp_kinds.rs` walks each sub-resource kind Blitz sends — image, font with no
@@ -2113,8 +2119,12 @@ cookie, storage or certificate rule is touched.
 
 Verify: the single-label row was RED first (`connect-src http://intranet:8080` for
 `http://intranet:8080/api`: `left: false, right: true`) and is GREEN after; the provider table was
-GREEN on its first run, so the `data:` font/iframe decision needed rows, not a fix. `scripts/gate.sh`
-prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-16.
+GREEN on its first run, so the `data:` font/iframe decision needed rows, not a fix. The fail-open
+regression was RED first too: `csp_policy.rs::a_rejected_host_still_restricts_the_list` failed with
+`this policy should restrict: script-src https://my_cdn.example.com`, and
+`tests::a_token_the_old_rule_restricted_still_parses` failed on the same token (`left: false, right:
+true`); both are GREEN after. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh`
+prints `PROVED`. Date: 2026-12-16.
 
 ## D325: document.readyState follows the page lifecycle
 

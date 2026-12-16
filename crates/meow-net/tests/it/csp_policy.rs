@@ -306,6 +306,33 @@ fn hosts_schemes_and_wildcards() {
     assert!(allows("script-src data:", "data:text/javascript,alert(1)"));
 }
 
+/// A token the host grammar rejects must still keep its list a restriction. The previous parser took
+/// any host with a dot (or `localhost`) whatever its characters, so `script-src
+/// https://my_cdn.example.com` blocked every script; a token that parses to `None` instead makes a
+/// list of such tokens unjudgeable, which is fail-open for script, style, img and form — every script
+/// from any origin runs. Chrome ignores the invalid source and treats the empty rest as `'none'`, so
+/// it blocks.
+#[test]
+fn a_rejected_host_still_restricts_the_list() {
+    for policy in [
+        "script-src https://my_cdn.example.com",
+        "script-src \"https://cdn.example.com\"",
+        "default-src example.com.",
+    ] {
+        assert!(
+            !allows(policy, "https://evil.test/x.js"),
+            "{policy}: a script from another origin ran"
+        );
+        assert!(!inline(policy, None), "{policy}: an inline script ran");
+    }
+    // The same `default-src` fallback carries the malformed host to styles and images.
+    let fallback = ScriptPolicy::parse("default-src example.com.");
+    assert!(!fallback.allows_stylesheet(DOC, "https://b.test/a.css"));
+    assert!(!fallback.allows_image(DOC, "https://b.test/i.png"));
+    let images = ScriptPolicy::parse("img-src example.com.");
+    assert!(!images.allows_image(DOC, "https://b.test/i.png"));
+}
+
 #[test]
 fn a_wildcard_host_source_matches_subdomains_only() {
     // CSP3 6.7.2.10: `*.example.com` becomes the suffix `.example.com`, so the apex is not a match.
