@@ -146,3 +146,101 @@ fn a_deep_stack_of_unmatched_end_tags_stays_linear() {
     println!("2.2 MB: {took:?}");
     assert!(took < Duration::from_secs(1), "scan took {took:?}");
 }
+
+/// The parser's generic end-tag rule stops at a special element: in `<kbd><div></kbd>` the `</kbd>`
+/// is ignored because the open `<div>` is special, so every repetition nests two more levels. The
+/// scan used to honour the end tag, close both elements and answer 2 for a page the parser builds
+/// thousands of levels deep — real depth hidden behind the model's own count.
+#[test]
+fn a_generic_end_tag_stops_at_the_special_element_it_meets() {
+    let html = "<kbd><div></kbd>".repeat(3_000);
+    let scanned = meow_shell::depth::nesting_depth(&html);
+    let built = tree_depth(html, "kbd");
+    println!("kbd/div: scan {scanned}, built {built}");
+    assert!(
+        scanned + IMPLIED >= built,
+        "scan {scanned} (+{IMPLIED}) < built {built}: the model hid the page's depth"
+    );
+}
+
+/// The same page past the cap: the scan must refuse it, as the measure does, instead of handing a
+/// page it counted as two levels to the parser.
+#[test]
+fn a_page_the_model_hid_past_the_cap_is_refused_by_the_scan() {
+    use meow_shell::depth::{TOO_DEEP, nesting_depth};
+    let html = "<kbd><div></kbd>".repeat(4_100); // 8 200 levels the parser builds
+    assert_eq!(
+        nesting_depth(&html),
+        TOO_DEEP,
+        "the scan answered the model's own 2 levels for a page past the cap"
+    );
+}
+
+/// The table answer must not move: a `<table><td>` chain scans as the four levels per pair the
+/// parser inserts, and `<table><tr><td>` as its four, exactly as before the end-tag stop.
+#[test]
+fn the_table_chain_keeps_the_scan_answer() {
+    use meow_shell::depth::nesting_depth;
+    assert_eq!(nesting_depth(&"<table><td>".repeat(2_000)), 8_000);
+    assert_eq!(nesting_depth(&"<table><tr><td>".repeat(1_000)), 4_000);
+}
+
+/// A page genuinely past the cap is still refused by both halves: the scan says `TOO_DEEP` and the
+/// tree the parser builds measures past `MAX_DEPTH + IMPLIED`, so no early exit value can disagree
+/// with the measurement behind it.
+#[test]
+fn a_page_past_the_cap_is_refused_by_the_scan_and_the_measure() {
+    use blitz_dom::DocumentConfig;
+    use blitz_html::HtmlDocument;
+    use meow_shell::depth::{MAX_DEPTH, TOO_DEEP, measure, nesting_depth, over_limit};
+    let html = "<span>".repeat(MAX_DEPTH + 100);
+    assert_eq!(nesting_depth(&html), TOO_DEEP, "the scan refuses it");
+    // The measure is the guard behind the scan, so prove it on the same markup parsed without the
+    // scan (the parser the window uses, on the window's stack): the tree really is past the cap.
+    let (tx, rx) = channel();
+    thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(move || {
+            let doc = HtmlDocument::from_html(
+                &html,
+                DocumentConfig {
+                    html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+                    ..DocumentConfig::default()
+                },
+            )
+            .into_inner();
+            let built = measure(&doc);
+            let _ = tx.send((built, over_limit(&built).is_some()));
+        })
+        .unwrap();
+    let (built, refused) = rx.recv_timeout(Duration::from_secs(300)).unwrap();
+    assert!(
+        built.depth > MAX_DEPTH + IMPLIED,
+        "the measure saw {}, not past {MAX_DEPTH}+{IMPLIED}",
+        built.depth
+    );
+    assert!(refused, "and `over_limit` refuses that tree");
+}
+
+/// The stop only keeps open elements, so it can never lower an answer: a page the model already
+/// over-counted keeps exactly the count it had, and no page becomes loadable by counting less than the
+/// parser builds. The page it did change now counts the two levels per repetition the parser builds.
+#[test]
+fn the_stop_never_lowers_the_scan_answer() {
+    use meow_shell::depth::nesting_depth;
+    assert_eq!(
+        nesting_depth(&"<select><b>".repeat(200)),
+        400,
+        "the repeated select still over-counts, as it did"
+    );
+    assert_eq!(
+        nesting_depth(&"<b><select></b>".repeat(200)),
+        201,
+        "the adoption-agency count did not move"
+    );
+    assert_eq!(
+        nesting_depth(&"<kbd><div></kbd>".repeat(3)),
+        6,
+        "a generic end tag no longer closes through a special"
+    );
+}

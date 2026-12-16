@@ -191,10 +191,6 @@
   let one local page read (and overwrite) another's data, and the browser refuses that over keeping a one-time
   orphan. The old store file stays in the data directory under origin `file` and can be read or copied by hand.
   | data loss | D118 | open, deliberate; the old `file` store is not migrated
-- The markup depth scan (`depth.rs`) is a model of the parser, not a port: an end tag the parser's generic rule
-  would stop at a special element other than a table is still honoured by the scan. html5lib shows no such case,
-  and over-counting is the safe direction; the tree is measured again after the parse anyway. | minor | B2, S10 |
-  open
 - The M7 conformance runner (D28) measures the **tree**, not parse errors or quirks mode. Blitz ignores doctypes
   (`append_doctype_to_document` is a no-op), maps processing instructions to empty comments, parses with
   `scripting_enabled: false`, and does not expose quirks mode in the DOM, so all 694 doctype cases, 84 PI cases, the

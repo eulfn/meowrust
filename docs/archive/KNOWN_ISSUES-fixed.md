@@ -195,3 +195,7 @@
   keeps every URL, and a launch saves back the tabs it did not reopen, so the file can grow past the 64 tabs a
   window holds. A launch fetches only the first 16 (`session::MAX_TABS`). Cap it by bytes like `HISTORY_MAX_BYTES`.
   | minor | review of a45dff9 | open
+- The markup depth scan (`depth.rs`) is a model of the parser, not a port: an end tag the parser's generic rule
+  would stop at a special element other than a table was still honoured by the scan. | minor | B2, S10 |
+  fixed: the scan now stops at html5ever's whole special set, so `<kbd><div></kbd>` counts the levels the
+  parser builds (the decision entry "the depth scan's generic end tag stops at a special element")

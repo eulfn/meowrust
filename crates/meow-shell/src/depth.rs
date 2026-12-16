@@ -19,7 +19,9 @@
 //! the deepest the open-element stack gets: every start tag that is not void pushes one — `/>` included,
 //! because HTML ignores that slash and opens the element — and an end tag closes the nearest open element of
 //! its name, or is ignored when there is none, so an unmatched `</i>`, the tokenizer-dropped `</>`, and a
-//! `</div>` inside a raw-text element can never lower the count. A formatting element (`<b>`, `<i>`, `<a>`,
+//! `</div>` inside a raw-text element can never lower the count. A generic end tag stops at a *special*
+//! element on the way up, as the parser's own rule does: `<kbd><div></kbd>` leaves both open, so the ignored
+//! `</kbd>` cannot lower the count either. A formatting element (`<b>`, `<i>`, `<a>`,
 //! …) closed while another element is still open above it comes back one level down instead, because the
 //! parser's adoption agency reinvents it there. In a table, a `<td>` or `<th>` pushes the `<tbody>` and
 //! `<tr>` the parser inserts around it, and a `<tr>` pushes its `<tbody>` (R3). Nothing inside `<script>`,
@@ -109,18 +111,107 @@ const FORMATTING: [&str; 14] = [
     "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
 ];
 
+/// html5ever's `special_tag` set: the parser's generic end-tag rule stops at the first of these it meets
+/// while looking for the element an end tag names, and ignores the tag from there on. `<kbd><div></kbd>`
+/// repeated therefore nests two levels per repetition — the `</kbd>` never closes through the `<div>` —
+/// which is what the scan has to count too. `<select>` is in here, not only `<table>`.
+const SPECIAL: [&str; 82] = [
+    "address",
+    "applet",
+    "area",
+    "article",
+    "aside",
+    "base",
+    "basefont",
+    "bgsound",
+    "blockquote",
+    "body",
+    "br",
+    "button",
+    "caption",
+    "center",
+    "col",
+    "colgroup",
+    "dd",
+    "details",
+    "dir",
+    "div",
+    "dl",
+    "dt",
+    "embed",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "frame",
+    "frameset",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "hgroup",
+    "hr",
+    "html",
+    "iframe",
+    "img",
+    "input",
+    "isindex",
+    "li",
+    "link",
+    "listing",
+    "main",
+    "marquee",
+    "menu",
+    "meta",
+    "nav",
+    "noembed",
+    "noframes",
+    "noscript",
+    "object",
+    "ol",
+    "p",
+    "param",
+    "plaintext",
+    "pre",
+    "script",
+    "section",
+    "select",
+    "source",
+    "style",
+    "summary",
+    "table",
+    "tbody",
+    "td",
+    "template",
+    "textarea",
+    "tfoot",
+    "th",
+    "thead",
+    "title",
+    "tr",
+    "track",
+    "ul",
+    "wbr",
+    "xmp",
+];
+
 /// Table cells: in table mode the parser inserts `<tbody><tr>` around one (R3).
 const CELLS: [&str; 2] = ["td", "th"];
 
 /// The table sections a row can be inserted into directly.
 const ROWS: [&str; 3] = ["tbody", "thead", "tfoot"];
 
-/// End tags the parser honours even when an open `<table>` sits between the tag and its element: the
+/// End tags the parser honours even when a special element sits between the tag and its element: the
 /// elements with an end-tag rule of their own (the block list, the table's own names and the formatting
 /// elements, which go through the adoption agency). Everything else is the generic rule, which stops at a
-/// special element — `</kbd>` behind a `<table>` is ignored — and honouring those is how
-/// `<kbd><table></kbd>` repeated nests without the count moving (`webkit01.dat#37`). Erring towards
-/// omission here over-counts, which is the safe direction.
+/// special — `</kbd>` behind a `<table>` is ignored — and honouring those is how `<kbd><table></kbd>`
+/// repeated nests without the count moving (`webkit01.dat#37`). Erring towards omission here over-counts,
+/// which is the safe direction.
 const CLOSES_PAST_TABLE: [&str; 60] = [
     "address",
     "article",
@@ -210,6 +301,9 @@ struct Open<'a> {
     /// The stack positions of the open `<table>` elements, so "is there a table above the match" is a
     /// comparison rather than a walk (T1).
     tables: Vec<usize>,
+    /// The stack positions of the open special elements, for the parser's generic end-tag stop: an end
+    /// tag whose element sits below the innermost of these is ignored. A comparison, not a walk (R2, T1).
+    special: Vec<usize>,
     /// How many `<svg>`/`<math>` elements are open: raw text is HTML's, not their content model.
     foreign: usize,
     /// Reused by [`Open::fold`], so a scan allocates once per distinct name, not once per tag.
@@ -222,6 +316,7 @@ impl<'a> Open<'a> {
             names: Vec::new(),
             positions: std::collections::HashMap::new(),
             tables: Vec::new(),
+            special: Vec::new(),
             foreign: 0,
             key: Vec::new(),
         }
@@ -282,6 +377,9 @@ impl<'a> Open<'a> {
         if named(&["table"], name) {
             self.tables.push(index);
         }
+        if named(&SPECIAL, name) {
+            self.special.push(index);
+        }
         if named(&FOREIGN_ROOTS, name) {
             self.foreign += 1;
         }
@@ -298,6 +396,9 @@ impl<'a> Open<'a> {
         if named(&["table"], gone) {
             self.tables.pop();
         }
+        if named(&SPECIAL, gone) {
+            self.special.pop();
+        }
         if named(&FOREIGN_ROOTS, gone) {
             self.foreign -= 1;
         }
@@ -310,12 +411,14 @@ impl<'a> Open<'a> {
     fn close(&mut self, name: &[u8]) -> Option<bool> {
         let opened = self.last_index(name)?;
         // The parser's generic end-tag rule stops at a special element: an end tag whose element sits below
-        // an open `<table>` is ignored unless it has a rule of its own, and honouring those is how
-        // `<kbd><table></kbd>` repeated nests without the count moving. Both halves are O(1) — the match's
-        // index and the innermost table's — so a page cannot make an ignored end tag walk the stack (T1).
+        // an open `<table>`, `<select>`, `<p>` or any other special is ignored unless it has a rule of its
+        // own, and counting it as closed both loses the levels the parser keeps (`<kbd><div></kbd>`) and
+        // lets `<kbd><table></kbd>` repeat without the count moving. The end tags with a rule of their own
+        // still close through one, which errs towards over-counting. Both halves are O(1) — the match's
+        // index and the innermost special's — so a page cannot make an ignored end tag walk the stack (T1).
         // `Some(false)` says "ignored": no pop, no push.
         if !named(&CLOSES_PAST_TABLE, name)
-            && self.tables.last().is_some_and(|table| *table > opened)
+            && self.special.last().is_some_and(|special| *special > opened)
         {
             return Some(false);
         }
