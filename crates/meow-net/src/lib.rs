@@ -3819,12 +3819,22 @@ pub fn fetch_page(doc_url: &str, request: PageRequest<'_>) -> Result<PageRespons
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("accept"));
     let accept = named_accept.map_or(Accept::Any.value(), |(_, value)| *value);
-    let headers: Vec<(&str, &str)> = request
+    // A POST names the document's origin on the wire, as a browser's does; a GET names it nowhere.
+    // The page cannot set it itself — `origin` is a forbidden header — so this is the only source.
+    let origin = if shape.post.is_some() {
+        site::origin(doc_url)
+    } else {
+        None
+    };
+    let mut headers: Vec<(&str, &str)> = request
         .headers
         .iter()
         .copied()
         .filter(|(name, _)| !name.eq_ignore_ascii_case("accept"))
         .collect();
+    if let Some(origin) = &origin {
+        headers.push(("origin", origin.as_str()));
+    }
     // `None`: the HTTP cache (D40) keeps no status or headers, so a page's `fetch()` goes to the network
     // rather than be handed a body with nothing to report about it.
     send(
