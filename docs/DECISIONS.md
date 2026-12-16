@@ -1818,3 +1818,31 @@ GREEN: a page whose `<script>` sets the title and a `<p id=log>` shows the marku
 after `prepare`, the script's title and text after `run_scripts`; `start_with_policy_and_name` still
 shows the script's values in one call; and a spin that spends a 300 ms page budget before
 `run_scripts` leaves the title and log unscripted. Date: 2026-12-16.
+
+## A startup certificate failure is the certificate page, not an exit
+
+Why: the startup target was fetched by `main` through `fetch_page`, which reduces every failure to a
+message, so a certificate error on a launch printed `meow-shell: the certificate for …` and exited 1
+before a window opened, while the same address typed into the bar reached the certificate
+interstitial `Navigator::enter` builds. The compat survey's info-cern row rendered 0/2 for that
+reason: the run never showed the page or its "Continue anyway".
+
+How: the startup target's document is built by `nav::startup_page`. Its fetch is `fetch_document`,
+which keeps a certificate refusal structured (`StartupError::Certificate`) and reduces every other
+failure to the exact message the startup prints; `startup_page` builds a `Page` from the response,
+and for a `LoadError::Certificate` builds `error_page` — the same interstitial a typed address gets,
+with the host, the reason, the fingerprint, and "Continue anyway" only when the host is overridable
+(an HSTS host gets "Go back" only). `main` renders that page, attaches its `CertPage` to the document
+so the shell's click path accepts the certificate the page shows, and does not log a failed page as
+a visit. Every other error still prints `meow-shell: <message>` and exits 1, and a window that
+cannot start still exits 1.
+
+Verify: `crates/meow-shell/tests/certificate.rs::a_startup_certificate_failure_is_the_certificate_page`
+was RED first (`startup_page` answered the certificate message) and is GREEN: the startup document is
+the interstitial, names `127.0.0.12` and the reason, carries the certificate field the click path
+reads, and `certificate_click` on `meow:cert-continue` answers Continue;
+`::a_startup_certificate_page_for_an_hsts_host_offers_no_continue` pins the withheld control. The
+file's 13 tests are GREEN, `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints
+`PROVED`. Re-running the survey's info-cern row on this machine with `--frames 2
+https://info.cern.ch/` renders `rendered 2 frames` (first frame 1137 ms) and exits 0, where the
+survey recorded 0/2. Date: 2026-12-16.

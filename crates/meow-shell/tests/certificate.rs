@@ -198,6 +198,78 @@ fn a_bad_certificate_is_a_page_with_a_way_through() {
     );
 }
 
+/// The startup target is fetched before any window exists, and a certificate failure there is the
+/// same interstitial a typed address gets: the run renders it, the page names the host and the
+/// reason, and it carries the certificate the shell's click path reads, so "Continue anyway" works.
+#[test]
+fn a_startup_certificate_failure_is_the_certificate_page() {
+    let base = serve("127.0.0.12", b"<title>first page</title><p>hello</p>");
+    let url = format!("{base}/page");
+    let page = meow_shell::nav::startup_page(&url).expect("a certificate failure builds a page");
+
+    let refusal = meow_net::load_document(&url).expect_err("a self-signed certificate");
+    let failure = meow_net::certificate_failure(&refusal).expect("a certificate failure");
+    assert!(page.failed, "a certificate page is not a history entry");
+    assert!(
+        page.html
+            .contains("The certificate for this site could not be verified."),
+        "the startup document is not the interstitial: {}",
+        page.html
+    );
+    assert!(
+        page.html.contains("127.0.0.12"),
+        "the page must name the host it is about: {}",
+        page.html
+    );
+    assert!(
+        page.html.contains(&failure.reason),
+        "the page must name the reason: {}",
+        page.html
+    );
+    assert!(
+        page.html.contains("Continue anyway"),
+        "the page offers no way through: {}",
+        page.html
+    );
+    let certificate = page
+        .certificate
+        .clone()
+        .expect("the certificate field the click path reads");
+    assert_eq!(certificate.host, "127.0.0.12");
+    assert_eq!(certificate.url, url);
+    assert_eq!(certificate.reason, failure.reason);
+    assert_eq!(certificate.fingerprint, failure.fingerprint);
+    assert!(certificate.overridable);
+    assert_eq!(
+        meow_shell::nav::certificate_click(
+            &url::Url::parse(meow_nav::CERT_CONTINUE).unwrap(),
+            page.certificate.as_ref()
+        ),
+        Some(meow_nav::CertControl::Continue),
+        "the shell's click path does not read the startup page's certificate"
+    );
+}
+
+/// The startup page goes through the same interstitial as a typed address, which withholds
+/// "Continue anyway" from an HSTS host (RFC 6797 12.1).
+#[test]
+fn a_startup_certificate_page_for_an_hsts_host_offers_no_continue() {
+    let base = serve("127.0.0.13", b"<p>pinned</p>");
+    meow_net::hsts_seed("127.0.0.13", 3600);
+    let page = meow_shell::nav::startup_page(&format!("{base}/page"))
+        .expect("an HSTS certificate failure builds a page");
+    assert!(
+        !page.html.contains("Continue anyway"),
+        "an HSTS startup page offered a certificate bypass: {}",
+        page.html
+    );
+    assert!(page.html.contains("Go back"), "{}", page.html);
+    assert_eq!(
+        page.certificate.map(|certificate| certificate.overridable),
+        Some(false)
+    );
+}
+
 /// "Continue anyway" accepts that one host for the rest of the run and loads the page again — and
 /// the certificate page itself is not a history entry, so the site appears once it really loads.
 #[test]

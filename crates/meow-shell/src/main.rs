@@ -164,69 +164,22 @@ fn run(started: Instant) -> ExitCode {
     // F6: a launch with a target restores them too, behind the target's tab, so saving never replaces
     // the saved session with one tab.
     let restore = if owner { session.load() } else { Vec::new() };
-    let (
-        target,
-        text,
-        policy,
-        header_refresh,
-        referrer_policy,
-        charset,
-        content_type,
-        last_modified,
-    ) = match target {
+    // R29: a target the user gave is fetched through `meow-net` before any window exists, so an
+    // unreadable one is an error naming it and no window is ever opened. A certificate failure is not
+    // unreadable: `startup_page` builds the same interstitial a typed address gets, so the run renders
+    // it and "Continue anyway" accepts the certificate the page shows.
+    let (target, page) = match target {
         None => (
             START_URL.to_owned(),
-            store.start_page(),
-            None,
-            None,
-            meow_net::ReferrerPolicy::default(),
-            "UTF-8",
-            "text/html".to_owned(),
-            None,
+            Page::generated(START_URL, store.start_page()),
         ),
-        Some(target) => {
-            let (
-                html,
-                final_url,
-                script_policy,
-                refresh,
-                referrer_policy,
-                charset,
-                content_type,
-                last_modified,
-            ) = match fetch_page(&target) {
-                Err(error) => {
-                    eprintln!("meow-shell: {error}");
-                    return ExitCode::from(1);
-                }
-                // The 4xx/5xx rule (the body is shown only when it is a page, with the status in its
-                // title), the status line on stderr and the attachment refusal are `fetch_page`'s
-                // now (N1), so this only has to pass them on; `refresh` is the response's header
-                // (B2), which the window queues like a meta refresh.
-                Ok(fetched) => (
-                    fetched.html,
-                    fetched.final_url,
-                    fetched.script_policy,
-                    fetched.refresh,
-                    fetched.referrer_policy,
-                    fetched.charset,
-                    fetched.content_type,
-                    fetched.last_modified,
-                ),
-            };
-            // F3: the page's base URL, script origin and history entry are where the body came from, not
-            // the address that was asked for: an open redirect must not lend its origin to the target.
-            (
-                final_url,
-                html,
-                script_policy,
-                refresh,
-                referrer_policy,
-                charset,
-                content_type,
-                last_modified,
-            )
-        }
+        Some(target) => match meow_shell::nav::startup_page(&target) {
+            Ok(page) => (page.target.clone(), page),
+            Err(error) => {
+                eprintln!("meow-shell: {error}");
+                return ExitCode::from(1);
+            }
+        },
     };
 
     // The history entry the window starts with, kept as Alt+Home's target. Built here rather than
@@ -238,7 +191,7 @@ fn run(started: Instant) -> ExitCode {
     let mut navigator = Navigator::new(cwd.clone());
     // The startup target was fetched before this navigator existed: its policy belongs to the page
     // on screen, so the first link from it follows what the response named.
-    navigator.set_referrer_policy(referrer_policy);
+    navigator.set_referrer_policy(page.referrer_policy);
     if target != START_URL {
         navigator.start(&target);
     }
@@ -296,14 +249,14 @@ fn run(started: Instant) -> ExitCode {
     // load-time write and every later navigation in tab 1 share one name.
     let window_name = meow_shell::new_window_name();
     let mut doc = build_page_named(
-        &text,
-        &target,
+        &page.html,
+        &page.target,
         Some(early.clone()),
-        policy.as_ref(),
+        page.script_policy.as_ref(),
         window_name.clone(),
-        charset,
-        Some(&content_type),
-        last_modified.as_deref(),
+        page.charset,
+        Some(&page.content_type),
+        page.last_modified.as_deref(),
     );
     early.bind(doc.id());
     let links = LinkNav::new({
@@ -313,12 +266,19 @@ fn run(started: Instant) -> ExitCode {
     doc.set_navigation_provider(Arc::new(links.clone()));
     // A navigation a load-time script asked for waited in the page for this queue: play it now.
     doc.deliver_pending_navigation(&links);
+    // The startup document's certificate page, when the target was refused: "Continue anyway" on it
+    // accepts the certificate the page shows, exactly as `make_doc` does for every later page.
+    doc.set_certificate_page(page.certificate.clone());
     let label = page_label(&doc, &target);
-    // The first page is a top-level navigation too; it is not a generated internal page.
-    if let Some(url) = navigator.current() {
+    // The first page is a top-level navigation too; it is not a generated internal page. A failed
+    // page is not a visit, as on the typed path: the refused address did not load.
+    if let Some(url) = navigator.current()
+        && !page.failed
+    {
         store.record_visit(url.as_str(), &label);
     }
-    let first_refresh = header_refresh
+    let first_refresh = page
+        .refresh
         .or_else(|| page_refresh(&doc, &target))
         .filter(|r| r.url.as_str() != target)
         .map(|r| (std::time::Instant::now() + r.delay, r.url));
