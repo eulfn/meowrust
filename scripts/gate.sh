@@ -37,6 +37,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# docs/findings/018-gate-time.md's parallel runner is driven by `wait -n -p`, which bash 5.0 and older
+# refuse with rc=2 and no pid: a failed binary would leave no trace and a red suite could print
+# `TEST ok`. Refuse by name, before any work, when the shell cannot run the runner.
+if [ "${BASH_VERSINFO[0]}" -lt 5 ] || { [ "${BASH_VERSINFO[0]}" -eq 5 ] && [ "${BASH_VERSINFO[1]}" -lt 1 ]; }; then
+  echo "GATE fail bash ${BASH_VERSION}: the parallel test runner needs bash 5.1 or later (wait -n -p)"
+  exit 2
+fi
+
 # P2-6: the conformance data is the gitignored `ref/` of the checkout. A git worktree has none of its own, so
 # use the main checkout's when this one has none and the caller has not pointed at the data.
 if [ ! -d "$ROOT/ref" ]; then
@@ -134,15 +142,20 @@ PY
       /proc/pressure/memory 2>/dev/null)
     avail=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo 2>/dev/null)
     [ -n "$pressure" ] && [ -n "$avail" ] || return 0
-    awk -v p="$pressure" -v a="$avail" 'BEGIN { exit !(p <= 20 && a >= 3145728) }'
+    # 3 GiB unless the caller moves the floor; the workflow selftest raises it above any real
+    # MemAvailable to drive the short-memory path on a roomy box.
+    awk -v p="$pressure" -v a="$avail" -v floor="${GATE_MEMORY_FLOOR_KB:-3145728}" \
+      'BEGIN { exit !(p <= 20 && a >= floor) }'
   }
 
   reap_one() { # take one finished binary; remember the first failure by its log
-    local rc=0 pid
+    local rc=0 pid=${1:-}
     wait -n -p pid || rc=$?
     running=$((running - 1))
     if [ "$rc" -ne 0 ] && [ -z "$failed" ]; then
-      failed=$pid
+      # The pid is what names the log. A shell that left `-p` empty anyway must not lose the failure:
+      # the named sentinel below still fails the gate and prints every suite's log.
+      failed=${pid:-unknown}
     fi
   }
 
@@ -165,8 +178,11 @@ PY
       elif memory_room; then
         break
       else
+        # Memory is short: one binary at a time is exactly the old serial gate's load, so start it
+        # rather than sleep with nothing running — a sleep never frees the memory it is waiting for.
+        # With a binary in flight, wait for it first.
         jobs=1
-        if [ "$running" -gt 0 ]; then reap_one; else sleep 1; fi
+        if [ "$running" -gt 0 ]; then reap_one; else break; fi
       fi
     done
     [ -z "$failed" ] || break
@@ -190,7 +206,12 @@ PY
     reap_one
   done
   if [ -n "$failed" ]; then
-    step_fail TEST "cargo test --locked --workspace" "${log_of[$failed]}"
+    if [ -n "${log_of[$failed]:-}" ]; then
+      step_fail TEST "cargo test --locked --workspace" "${log_of[$failed]}"
+    fi
+    # No pid named a log: show every suite's log rather than report a failure with nothing behind it.
+    cat "$TMP"/tests/*.log >"$TMP/tests/unknown.log" 2>/dev/null || true
+    step_fail TEST "cargo test --locked --workspace" "$TMP/tests/unknown.log"
   fi
 
   if ! cargo test --locked --workspace --doc >"$TMP/doc.log" 2>&1; then
@@ -227,13 +248,15 @@ import sys
 passed = failed = ignored = 0
 for path in sys.argv[1:]:
     text = open(path, encoding="utf-8", errors="replace").read()
-    suites = re.findall(r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored", text)
+    # A suite's own result line counts whether it passed or not: a failing suite the runner did not
+    # flag must still reach the total (and fail the gate below), never vanish from it.
+    suites = re.findall(r"test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored", text)
     if not suites:
         sys.exit(1)
     passed += sum(int(p) for p, _, _ in suites)
     failed += sum(int(f) for _, f, _ in suites)
     ignored += sum(int(i) for _, _, i in suites)
-print(f"{passed}/{passed + failed} {ignored}")
+print(f"{passed}/{passed + failed} {ignored} {failed}")
 PY
 ) || {
   echo "TEST fail"
@@ -242,8 +265,14 @@ PY
   cat "$TMP/test.log" || true
   exit 1
 }
-ignored=${counts##* }
-counts=${counts%% *}
+read -r counts ignored failures <<<"$counts"
+if [ "${failures:-0}" -ne 0 ]; then
+  echo "TEST fail"
+  echo "command: cargo test ${CARGO_ARGS[*]}"
+  echo "gate: $failures failing test(s) in a suite the runner did not flag"
+  cat "$TMP/test.log" || true
+  exit 1
+fi
 echo "TEST ok $counts ignored=$ignored"
 
 # Non-network: a status doc that names a test file or test function no longer on the tree is a gate
