@@ -1450,7 +1450,11 @@
     // form's `name` or `id`, and a name that matches nothing is null rather than a throw.
     get forms() { return collection(document.querySelectorAll("form")); },
     get currentScript() { const id = n.currentScript(); return id == null ? null : wrap(id); },
-    get readyState() { return "complete"; },
+    // `document.readyState`: the engine's stage — "loading" while its scripts run, "interactive"
+    // between DOMContentLoaded and load, "complete" after — so a page that waits for the lifecycle or
+    // branches on "loading" takes the browser's path. An engine with no page lifecycle answers
+    // "complete", as this getter always used to.
+    get readyState() { return n.readyState(); },
     get hidden() { return false; },
     // KNOWN_ISSUES' location entry assumed `document.URL`: the loaded address, which a URL a
     // `pushState` left behind does not change (`location.href` is that one). `documentURI` is the

@@ -53,9 +53,11 @@ fn the_interfaces_and_members_the_survey_named_are_present() {
           document.title = ok.join('|');
         </script>"#);
     assert!(errs.is_empty(), "{errs:?}");
+    // The script runs before `DOMContentLoaded`, so `document.readyState` is `"loading"` here (F019
+    // step 5); it used to read the hardcoded `"complete"`.
     assert_eq!(
         doc.find_title_node().unwrap().text_content(),
-        "function|function|function|true|true|true|true|true|SCRIPT|complete|false||1|0|absetit|itabset|true|true|0|true|z|z|it|ab|object|true|true|x|true|false"
+        "function|function|function|true|true|true|true|true|SCRIPT|loading|false||1|0|absetit|itabset|true|true|0|true|z|z|it|ab|object|true|true|x|true|false"
     );
 }
 

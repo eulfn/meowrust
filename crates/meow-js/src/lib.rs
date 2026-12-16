@@ -1171,6 +1171,30 @@ pub struct Js {
     scrolls: PendingScroll,
     /// The [`SCHEME_GEN`] this document last walked its `MediaQueryList`s for; see [`Js::tick`].
     scheme_gen: Cell<u64>,
+    /// The page lifecycle's stage, which `document.readyState` reads: [`ReadyState::Loading`] while the
+    /// page's scripts run, `Interactive` between `DOMContentLoaded` and `load`, `Complete` after. The
+    /// prelude's getter asks through a native, so the value is the engine's, not a script's.
+    ready: Rc<Cell<ReadyState>>,
+}
+
+/// `document.readyState`, as the engine's lifecycle calls move it. An engine made by [`prepare`] starts
+/// at `Loading`; an engine that never ran a page lifecycle — a document built by hand — stays at
+/// `Complete`, which is what the getter answered before it read a state.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadyState {
+    Loading,
+    Interactive,
+    Complete,
+}
+
+impl ReadyState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Loading => "loading",
+            Self::Interactive => "interactive",
+            Self::Complete => "complete",
+        }
+    }
 }
 
 impl Drop for Js {
@@ -1377,6 +1401,7 @@ impl Js {
         let scrolls: PendingScroll = Rc::default();
         let scroll_y: Rc<Cell<f64>> = Rc::default();
         let policy: Rc<RefCell<meow_net::ScriptPolicy>> = Rc::default();
+        let ready = Rc::new(Cell::new(ReadyState::Complete));
         let base = loaded.clone();
         let (tree_changes, added, inline_handlers) = ctx
             .with(|ctx| {
@@ -1402,6 +1427,7 @@ impl Js {
                     scroll_y.clone(),
                     loaded,
                     policy.clone(),
+                    ready.clone(),
                 )
             })
             .map_err(|e| e.to_string())?;
@@ -1433,6 +1459,7 @@ impl Js {
             scrolls,
             scroll_y,
             scheme_gen: Cell::new(SCHEME_GEN.load(std::sync::atomic::Ordering::Relaxed)),
+            ready,
         })
     }
 
@@ -1648,6 +1675,12 @@ impl Js {
 
     /// `DOMContentLoaded` (on document) or `load` (on window).
     pub fn lifecycle(&self, ty: &str) {
+        // `document.readyState` moves first, so a listener reads the stage its event marks.
+        match ty {
+            "DOMContentLoaded" => self.ready.set(ReadyState::Interactive),
+            "load" => self.ready.set(ReadyState::Complete),
+            _ => {}
+        }
         let _: Option<()> = self.host("lifecycle", |ctx| {
             Ok(rquickjs::String::from_str(ctx.clone(), ty)?.into_value())
         });
@@ -2752,6 +2785,7 @@ fn install<'js>(
     scroll_y: Rc<Cell<f64>>,
     loaded: Option<url::Url>,
     policy: Rc<RefCell<meow_net::ScriptPolicy>>,
+    ready: Rc<Cell<ReadyState>>,
 ) -> rquickjs::Result<Installed> {
     let n = Object::new(ctx.clone())?;
     let budget: Rc<RefCell<DomBudget>> = Rc::default();
@@ -3516,6 +3550,14 @@ fn install<'js>(
     ));
     let doc_type = content_type.clone();
     native!("contentType", |_c, _d| Ok::<_, Error>((*doc_type).clone()));
+    // `document.readyState`: the page lifecycle's stage. `prepare` starts the engine at `"loading"`,
+    // `Js::run_scripts` keeps it there while the page's scripts run, and `Js::lifecycle` moves it to
+    // `"interactive"` at `DOMContentLoaded` and `"complete"` at `load`, before the listeners run, so a
+    // handler reads the stage its event marks. An engine never given that lifecycle stays `"complete"`.
+    let doc_ready = ready.clone();
+    native!("readyState", |_c, _d| Ok::<_, Error>(
+        doc_ready.get().as_str()
+    ));
     // `document.lastModified`: the response's `Last-Modified`, as sent, or "" when it carried none
     // (the prelude answers then with the time the document was made). One string read, nothing else.
     let doc_modified = last_modified;
@@ -4673,6 +4715,8 @@ pub fn prepare(
             // S13: the engine keeps the document's policy, so a script the page adds later gets the
             // same answer the parsed ones got.
             js.set_script_policy(policy.cloned().unwrap_or_default());
+            // F019 step 5: the engine exists and its scripts have not run yet.
+            js.ready.set(ReadyState::Loading);
             Some(js)
         }
     }
@@ -4718,6 +4762,9 @@ impl Js {
     /// `load`. The page's script and page budgets were started by [`prepare`], so each script gets
     /// what is left of them. Errors are returned (one line each) and are the caller's to log.
     pub fn run_scripts(&mut self, doc: &mut BaseDocument) -> Vec<String> {
+        // F019 step 5: the page's scripts run while the document is loading — `prepare` already set
+        // that, and a bare engine (`Js::new`) starts complete until its scripts run here.
+        self.ready.set(ReadyState::Loading);
         let scripts = collect(doc, self.base.as_ref(), Some(&*self.policy.borrow()));
         let mut errors = vec![];
         self.enter(doc, |_| {
