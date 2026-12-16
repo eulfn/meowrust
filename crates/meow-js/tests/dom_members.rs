@@ -364,9 +364,11 @@ fn a_page_cannot_make_a_collection_build_nodes() {
 }
 
 /// `Node.isSameNode` is node identity, not equality: a handle read twice is the same node, while a
-/// clone, an ancestor, a child, a text node and a twin the test parses into a second document are
-/// not — the twin is an `isEqualNode` match all the same. A null, undefined or other non-node
-/// argument answers false, as `isEqualNode` does, and the call never throws.
+/// clone, an ancestor, a child, a text node and a detached twin from `DOMParser` are not — the twin
+/// is an `isEqualNode` match all the same. A null, undefined or other non-node argument answers
+/// false, as `isEqualNode` does, and the call never throws. `document` is a plain object rather than
+/// a `Node` wrapper, so it answers the same comparison for itself, and a `querySelectorAll` entry is
+/// the same wrapper as the element it names.
 #[test]
 fn is_same_node_is_identity_not_equality() {
     let (doc, errs) = run(r#"<div id=twin class=x><b id=kid>k</b>t</div><p id=out></p>
@@ -380,7 +382,10 @@ fn is_same_node_is_identity_not_equality() {
           var quiet = true;
           try {
             [twin.isSameNode(null), twin.isSameNode(undefined), twin.isSameNode({}),
-              twin.isSameNode(7), twin.isSameNode('twin'), twin.isSameNode(document)];
+              twin.isSameNode(7), twin.isSameNode('twin'), twin.isSameNode(document),
+              document.isSameNode(document), document.isSameNode(twin),
+              document.isSameNode(other), document.isSameNode(null),
+              document.isSameNode({})];
           } catch (e) {
             quiet = false;
           }
@@ -391,13 +396,17 @@ fn is_same_node_is_identity_not_equality() {
             twin.isSameNode(null), twin.isSameNode(undefined), twin.isSameNode({}),
             twin.isSameNode(document),
             twin.isSameNode(other), other.isEqualNode(twin), quiet,
+            document.isSameNode(document), document.isSameNode(twin),
+            document.isSameNode(other), document.isSameNode(null),
+            document.isSameNode({}),
+            twin.isSameNode(document.querySelectorAll('#twin')[0]),
           ];
           document.getElementById('out').textContent = r.join(',');
         </script>"#);
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(
         text(&doc, "out"),
-        "true,true,false,false,false,false,false,false,false,false,false,true,true",
-        "isSameNode must be identity: a re-read is same, a clone/ancestor/child/text node/other document's twin is not, and no argument throws"
+        "true,true,false,false,false,false,false,false,false,false,false,true,true,true,false,false,false,false,true",
+        "isSameNode must be identity: a re-read or list entry is same, a clone/ancestor/child/text node/DOMParser twin is not, the document answers for itself, and no argument throws"
     );
 }

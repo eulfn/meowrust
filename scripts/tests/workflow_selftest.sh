@@ -366,28 +366,39 @@ else
   bad "real project bench.sh: $problem; output: $(cat "$OUT")"
 fi
 
-# 8: a test that builds its own dir from std::env::temp_dir() fails the gate. /tmp is RAM on this
-# laptop, and the leftovers of 2026-12-16 held 3.3 GB until the machine swapped; a test dir goes
-# through common::TmpDir under target/tmp instead. The check is text only, but the gate reaches it
-# after the cargo steps, so the crate builds and its test passes.
+# 8: a test that builds its own dir from the OS temp dir fails the gate, whichever spelling it
+# takes. /tmp is RAM on this laptop, and the leftovers of 2026-12-16 held 3.3 GB until the machine
+# swapped; a test dir goes through common::TmpDir under target/tmp instead. The check is text only,
+# but the gate reaches it after the cargo steps, so the crate builds and its test passes.
 TMPDIR_CRATE=$TMP/tmpdir
-mkdir -p "$TMPDIR_CRATE/crates/selftest-tmpdir/src" "$TMPDIR_CRATE/crates/selftest-tmpdir/tests"
-printf '[workspace]\nmembers = ["crates/selftest-tmpdir"]\nresolver = "2"\n' >"$TMPDIR_CRATE/Cargo.toml"
-printf '[package]\nname = "selftest-tmpdir"\nversion = "0.1.0"\nedition = "2024"\n' >"$TMPDIR_CRATE/crates/selftest-tmpdir/Cargo.toml"
-printf 'pub fn answer() -> u32 {\n    42\n}\n' >"$TMPDIR_CRATE/crates/selftest-tmpdir/src/lib.rs"
-cat >"$TMPDIR_CRATE/crates/selftest-tmpdir/tests/temp.rs" <<'EOF'
-#[test]
-fn builds_a_dir_under_temp_dir() {
-    assert!(std::env::temp_dir().exists());
+SELFTEST_CRATE=$TMPDIR_CRATE/crates/selftest-tmpdir
+mkdir -p "$SELFTEST_CRATE/src" "$SELFTEST_CRATE/tests"
+printf '[workspace]\nmembers = ["crates/selftest-tmpdir", "crates/selftest-tmpdir/local-tempfile"]\nresolver = "2"\n' >"$TMPDIR_CRATE/Cargo.toml"
+printf 'pub fn answer() -> u32 {\n    42\n}\n' >"$SELFTEST_CRATE/src/lib.rs"
+mkdir -p "$SELFTEST_CRATE/local-tempfile/src"
+printf '[package]\nname = "tempfile"\nversion = "0.1.0"\nedition = "2024"\n' >"$SELFTEST_CRATE/local-tempfile/Cargo.toml"
+printf 'pub fn tempdir() -> u32 {\n    0\n}\n' >"$SELFTEST_CRATE/local-tempfile/src/lib.rs"
+
+tmpdir_case() { # tmpdir_case <description> <test body> [dependency line]
+  local what=$1 body=$2 dep=${3:-}
+  printf '[package]\nname = "selftest-tmpdir"\nversion = "0.1.0"\nedition = "2024"\n' >"$SELFTEST_CRATE/Cargo.toml"
+  if [ -n "$dep" ]; then printf '\n[dependencies]\n%s\n' "$dep" >>"$SELFTEST_CRATE/Cargo.toml"; fi
+  printf '#[test]\nfn builds_a_dir() {\n%s\n}\n' "$body" >"$SELFTEST_CRATE/tests/temp.rs"
+  lock_tree "$TMPDIR_CRATE"
+  if run_gate "$TMPDIR_CRATE"; then rc=0; else rc=$?; fi
+  if [ "$rc" -ne 0 ] && grep -q '^TMPDIR fail' "$OUT" && grep -q "$what" "$OUT"; then
+    ok "$what: exit $rc, 'TMPDIR fail' and the offending line printed"
+  else
+    bad "$what: exit $rc, output: $(cat "$OUT")"
+  fi
 }
-EOF
-lock_tree "$TMPDIR_CRATE"
-if run_gate "$TMPDIR_CRATE"; then rc=0; else rc=$?; fi
-if [ "$rc" -ne 0 ] && grep -q '^TMPDIR fail' "$OUT" && grep -q 'env::temp_dir' "$OUT"; then
-  ok "env::temp_dir in a test: exit $rc, 'TMPDIR fail' and the offending line printed"
-else
-  bad "env::temp_dir in a test: exit $rc, output: $(cat "$OUT")"
-fi
+
+tmpdir_case 'env::temp_dir' '    assert!(std::env::temp_dir().exists());'
+tmpdir_case 'std::env::{self, temp_dir}' '    use std::env::{self, temp_dir};
+    let _ = env::var("HOME");
+    assert!(temp_dir().exists());'
+tmpdir_case 'TMPDIR' '    let _ = std::env::var("TMPDIR");'
+tmpdir_case 'tempfile' '    assert_eq!(tempfile::tempdir(), 0);' 'tempfile = { path = "local-tempfile" }'
 
 # 9: a page-lifetime collection in the prelude needs its reason on the line above. A throwaway tree with
 # a `crates/meow-js/src/prelude.js` holding one unmarked `new Map()` fails the gate and prints the line;

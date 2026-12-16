@@ -241,9 +241,12 @@
   clipboard-aware shell provider in the tests
 - The S3 cookie fix rejects a `Set-Cookie` whose `Domain` is a public suffix when `send` sees the final response (F012). One gap remains: `Set-Cookie` on a redirect hop is stored by ureq before the final response, so a hop naming a public suffix is not removed here. | minor | batch3 S3 review | open, needs a decision on manual redirects and on checking every hop
 - Content-Security-Policy is enforced for `<script>` elements (`script-src`, falling back to
-  `default-src`), inline styles, images (`img-src`), form actions (`form-action`) and fetch, XHR and
+  `default-src`), inline styles and linked stylesheets (`style-src`), images (`img-src`), form actions
+  (`form-action`) and fetch, XHR and
   beacon (`connect-src`). It fails open in ways chosen for compatibility: a script, style, image or
-  form list naming only tokens this build cannot judge restricts nothing, `*.example.com` also matches
+  form list naming only tokens the parser rejects (a path, `'report-sample'`) restricts nothing; a
+  style or image list naming only `'unsafe-inline'` or a nonce keeps those tokens and so refuses
+  every URL of that kind, while a form list drops them and restricts nothing; `*.example.com` also matches
   `example.com`, a `<meta http-equiv="Content-Security-Policy">` policy is read and intersected
   with the header before the first script (D184), and a
   handler assigned from script (`el.onclick = fn`) is not treated as inline script while an `on…=` attribute is
@@ -253,7 +256,7 @@
   verified. `Content-Security-Policy-Report-Only`
   is ignored, as browsers ignore its
   enforcing half. `connect-src` is fail-closed as a browser is: a list naming no fetchable source
-  refuses every fetch. Frames, fonts, media and external stylesheets are not held to the policy, so
+  refuses every fetch. Frames, fonts and media are not held to the policy, so
   CSP here is not a security boundary yet. | minor | hermes/followups-6079b2b (S13 review 3), hermes/audit-csp-parse (D159) | open, one line
   each until a task closes them
 - `form-action` holds the submit's own action, but a POST it allows that redirects to an origin it would
