@@ -199,6 +199,29 @@ impl Nest {
             .is_some_and(|stack| !stack.is_empty())
     }
 
+    /// Whether an open `select` is in html5ever's default scope: open, and above every open scope
+    /// boundary. `<input>` and `<select>` close a select only then, and the optgroup rule keys on
+    /// it for the same reason; the boundaries are `depth.rs`'s default-scope list. Nine hash
+    /// lookups plus the select's own, so the scan stays linear.
+    fn select_in_default_scope(&self) -> bool {
+        const BOUNDARIES: [&str; 9] = [
+            "applet", "caption", "html", "marquee", "object", "table", "td", "template", "th",
+        ];
+        let positions = self.positions.borrow();
+        let Some(at) = positions
+            .get(&LocalName::from("select"))
+            .and_then(|stack| stack.last().copied())
+        else {
+            return false;
+        };
+        BOUNDARIES.iter().all(|boundary| {
+            positions
+                .get(&LocalName::from(*boundary))
+                .and_then(|stack| stack.last().copied())
+                .is_none_or(|b| b < at)
+        })
+    }
+
     /// Closes what the parser implies before `name` opens its own level — the end tags a sibling start
     /// tag forces, the same shapes `depth.rs` counts by. Without them `"<p>x"` repeated 9 000 times
     /// scans as 9 000 levels deep and an ordinary long page (a Mailman index, a `<select>` menu) is
@@ -211,10 +234,14 @@ impl Nest {
         if named(&["li", "dt", "dd"], name) && self.top_is(&["p"]) {
             self.pop();
         }
-        // In select mode the parser closes the select on these three start tags and reprocesses
-        // them in body mode. The guard must follow, or a select it keeps open pops the repeated
-        // `optgroup`s the parser nests; `close` takes the option/optgroup above it too.
-        if self.foreign.get() == 0 && named(&["input", "select", "textarea"], name) {
+        // html5ever 0.40 has no in-select mode: in body mode `<input>` and `<select>` close a
+        // select that is in default scope (and everything above it), and reprocess the tag;
+        // `<textarea>` never closes one. The guard must follow, or a select it keeps open pops the
+        // repeated `optgroup`s the parser nests; `close` takes the option/optgroup above it too.
+        if self.foreign.get() == 0
+            && named(&["input", "select"], name)
+            && self.select_in_default_scope()
+        {
             self.close(&LocalName::from("select"));
         }
         // A sibling its family cannot nest closes the open one; in svg/math an option is a foreign
@@ -229,12 +256,13 @@ impl Nest {
         if self.top_is(family) {
             self.pop();
         }
-        // An optgroup closes an open optgroup only while a select is open, as the parser's select
-        // mode does; a select these three tags close is already gone above.
+        // An optgroup closes an open optgroup only while a select is in default scope, as the
+        // parser's optgroup rule does; out of scope it inserts a nested one instead. A select these
+        // tags closed is already gone above, so the scope check sees the truth.
         if name == "optgroup"
             && self.foreign.get() == 0
             && self.top_is(&["optgroup"])
-            && self.is_open("select")
+            && self.select_in_default_scope()
         {
             self.pop();
         }
@@ -584,6 +612,31 @@ mod tests {
         assert!(super::nests_too_deep(&format!(
             "<select><input>{}",
             "<optgroup>".repeat(n)
+        )));
+    }
+
+    /// html5ever 0.40 has no in-select mode: `<input>` and `<select>` close a select only while it
+    /// is in default scope, and `<textarea>` never closes one. A page that puts a scope boundary
+    /// between the select and the tag therefore keeps nesting, and the guard must count those
+    /// levels or it stops being a pre-parse bound on the quadratic tree build.
+    #[test]
+    fn a_select_out_of_scope_keeps_the_levels_the_parser_keeps() {
+        let n = super::MAX_DEPTH + 1;
+        let deep = "<div>".repeat(super::MAX_DEPTH - 1);
+        assert!(super::nests_too_deep(
+            &"<select><template>".repeat(super::MAX_DEPTH)
+        ));
+        assert!(super::nests_too_deep(&format!(
+            "<select>{deep}<textarea></textarea>{deep}"
+        )));
+        assert!(super::nests_too_deep(&format!(
+            "<select><template>{}",
+            "<optgroup>".repeat(n)
+        )));
+        assert!(super::nests_too_deep(&format!(
+            "<select><template>{}<input>{}",
+            "<div>".repeat(super::MAX_DEPTH - 3),
+            "<div>".repeat(super::MAX_DEPTH)
         )));
     }
 
