@@ -5,24 +5,23 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-fn temp_path(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("meow-net-{}-{name}", std::process::id()))
-}
+use crate::common::TmpDir;
 
 #[test]
 fn read_file_returns_bytes() {
-    let path = temp_path("read.txt");
+    let dir = TmpDir::new("meow-net");
+    let path = dir.join("read.txt");
     std::fs::write(&path, b"<title>hi</title>").unwrap();
 
     let bytes = meow_net::read_file(path.to_str().unwrap()).unwrap();
 
-    std::fs::remove_file(&path).ok();
     assert_eq!(bytes, b"<title>hi</title>");
 }
 
 #[test]
 fn read_file_error_names_path() {
-    let path = temp_path("does-not-exist.txt");
+    let dir = TmpDir::new("meow-net");
+    let path = dir.join("does-not-exist.txt");
 
     let err = meow_net::read_file(path.to_str().unwrap()).unwrap_err();
 

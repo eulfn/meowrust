@@ -5,10 +5,14 @@
 //! safe behaviour, and the first two fail on the pre-fix tree (there was no total cap, and the file
 //! was the bare JSON map with no origin line).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use blitz_dom::{BaseDocument, DocumentConfig};
 use blitz_html::HtmlDocument;
+
+mod common;
+
+use common::TmpDir;
 
 /// Run `html`'s scripts with `url` as the document URL (which is what decides the origin).
 fn run(url: &str, html: &str) -> (BaseDocument, Vec<String>) {
@@ -31,11 +35,9 @@ fn text(doc: &BaseDocument, id: &str) -> String {
 }
 
 /// A storage directory of this test's own (the override is per thread).
-fn storage(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("meow-js-storage-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    meow_js::set_storage_dir(Some(dir.clone()));
+fn storage(tag: &str) -> TmpDir {
+    let dir = TmpDir::new(&format!("meow-js-storage-{tag}"));
+    meow_js::set_storage_dir(Some(dir.to_path_buf()));
     dir
 }
 

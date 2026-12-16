@@ -4,6 +4,10 @@
 use blitz_dom::{BaseDocument, DocumentConfig};
 use blitz_html::HtmlDocument;
 
+mod common;
+
+use common::TmpDir;
+
 fn run(html: &str) -> (BaseDocument, Vec<String>) {
     let url = "https://prelude.example/";
     let mut doc = HtmlDocument::from_html(
@@ -79,15 +83,12 @@ fn style_reads_back_what_was_set() {
 
 #[test]
 fn a_proto_key_survives_the_storage_snapshot() {
-    let dir = std::env::temp_dir().join(format!("meow-js-p2-15-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    meow_js::set_storage_dir(Some(dir.clone()));
+    let dir = TmpDir::new("meow-js-p2-15");
+    meow_js::set_storage_dir(Some(dir.to_path_buf()));
     let (_doc, errs) = run("<script>localStorage.setItem('__proto__', 'kept');</script>");
     assert!(errs.is_empty(), "{errs:?}");
     let (doc, errs) =
         run("<script>document.title = String(localStorage.getItem('__proto__'));</script>");
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(title(&doc), "kept");
-    let _ = std::fs::remove_dir_all(&dir);
 }

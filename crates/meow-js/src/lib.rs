@@ -18,6 +18,12 @@ use blitz_dom::{BaseDocument, DocumentConfig, LocalName, NodeData, NodeId, QualN
 use blitz_traits::navigation::NavigationOptions;
 use rquickjs::{CatchResultExt, Coerced, Context, Ctx, Error, Function, Object, Runtime};
 
+/// The temp-dir guard the tests use: one file in `tests/common`, compiled here too so the unit tests
+/// drop their directories the way the integration tests do.
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod test_common;
+
 /// Heap ceiling for one document's runtime; a script past it gets an "out of memory" exception.
 pub const MEMORY_LIMIT: usize = 64 << 20;
 /// Wall-clock budget for one script (and for the microtasks it queued); past it the script is interrupted.
@@ -4600,9 +4606,7 @@ mod tests {
         // 65be427 after-promotion 2: another tab of this origin can save a good file between this page's
         // read and the aside that read asked for. Moving that file aside would hide a valid store, so the
         // aside happens only when the file is still exactly what the page could not parse.
-        let dir = std::env::temp_dir().join(format!("meow-aside-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_common::TmpDir::new("meow-aside");
         let origin = "https://a.example";
         let path = dir.join("store.json");
         std::fs::write(&path, format!("{origin}\n{{not json")).unwrap();
@@ -4619,7 +4623,6 @@ mod tests {
         // And a file that is gone is nothing to keep.
         std::fs::remove_file(&path).unwrap();
         assert!(!store_read_unchanged(&path, origin, "{not json"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
