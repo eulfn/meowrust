@@ -178,11 +178,14 @@ if [ -f "$ROOT/docs/MILESTONES.md" ] || [ -f "$ROOT/docs/ALPHA.md" ]; then
   bash "$SCRIPT_DIR/check_doc_tests.sh" "$ROOT"
 fi
 
-# A test seam that raises a security limit stays a test's. `with_page_budget` climbs the page budget a
-# call into JS is clamped to, so a production path that called it could hide real work past the cap;
-# only its own definition in meow-js may name a call. Reads text, needs no cargo.
-if grep -rn 'with_page_budget(' "$ROOT"/crates/*/src --include='*.rs' | grep -v 'pub fn with_page_budget'; then
-  echo "SEAM fail: with_page_budget is called from a crate's src/ (it raises the page budget past its cap)"
+# A test seam that moves a limit stays a test's. `with_page_budget` climbs the page budget a call into
+# JS is clamped to, `with_idle_scale` credits idle time faster than the clock and `with_batch_deadline`
+# shortens the external-script batch deadline; a production path that called one could hide real work
+# past the cap or wait past the deadline. Only their own definitions in meow-js may name a call. Reads
+# text, needs no cargo.
+if grep -rnE 'with_(page_budget|idle_scale|batch_deadline)\(' "$ROOT"/crates/*/src --include='*.rs' \
+  | grep -vE 'pub fn with_(page_budget|idle_scale|batch_deadline)'; then
+  echo "SEAM fail: a meow-js test seam is called from a crate's src/"
   exit 1
 fi
 echo "SEAM ok"

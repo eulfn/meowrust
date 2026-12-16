@@ -1510,7 +1510,9 @@ impl Js {
         } else {
             PAGE_REFILL_HIDDEN
         };
-        let earned = now.saturating_duration_since(self.last.get()).mul_f64(rate);
+        let earned = now
+            .saturating_duration_since(self.last.get())
+            .mul_f64(rate * idle_scale());
         self.spent.set(self.spent.get().saturating_sub(earned));
         self.last.set(now);
     }
@@ -2529,6 +2531,26 @@ thread_local! {
     static PAGE_BUDGET_OVERRIDE: Cell<Option<Duration>> = const { Cell::new(None) };
     /// The one-script budget: [`SCRIPT_BUDGET`], or the value [`with_script_budget`] set.
     static SCRIPT_BUDGET_OVERRIDE: Cell<Option<Duration>> = const { Cell::new(None) };
+    /// How many idle seconds the refill credits per real second: one, or the value
+    /// [`with_idle_scale`] set.
+    static IDLE_SCALE: Cell<f64> = const { Cell::new(1.0) };
+    /// The external-script batch deadline: [`SCRIPT_BATCH_TIMEOUT`], or the value
+    /// [`with_batch_deadline`] set.
+    static BATCH_DEADLINE: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
+/// The external-script batch deadline: [`SCRIPT_BATCH_TIMEOUT`], or the value [`with_batch_deadline`]
+/// set. [`collect`] reads it once, before its workers start, so a test's deadline reaches every one.
+fn batch_deadline() -> Duration {
+    BATCH_DEADLINE
+        .with(Cell::get)
+        .unwrap_or(SCRIPT_BATCH_TIMEOUT)
+}
+
+/// How many idle seconds the refill credits per real second: one, or the value [`with_idle_scale`]
+/// set.
+fn idle_scale() -> f64 {
+    IDLE_SCALE.with(Cell::get)
 }
 
 /// The one-script budget: [`SCRIPT_BUDGET`], or the value [`with_script_budget`] set. Both the call
@@ -2573,6 +2595,44 @@ pub fn with_script_budget<T>(budget: Duration, f: impl FnOnce() -> T) -> T {
         }
     }
     let previous = SCRIPT_BUDGET_OVERRIDE.with(|cell| cell.replace(Some(budget)));
+    let _restore = Restore(previous);
+    f()
+}
+
+/// Run `f` with the refill crediting `scale` idle seconds per real second. The page budget gives a
+/// quarter of a second of JS back per idle second, so a test that watches a spent page come back has
+/// to sit out seconds it cannot pay for in a gate; a faster clock buys the same credit for less wall
+/// time. The rate itself is unchanged. This is a test seam, not a setting; every other caller keeps a
+/// real clock.
+#[doc(hidden)]
+pub fn with_idle_scale<T>(scale: f64, f: impl FnOnce() -> T) -> T {
+    /// Puts the real clock back even when `f` panics.
+    struct Restore(f64);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            IDLE_SCALE.with(|cell| cell.set(self.0));
+        }
+    }
+    let previous = IDLE_SCALE.with(|cell| cell.replace(scale));
+    let _restore = Restore(previous);
+    f()
+}
+
+/// Run `f` with the external-script batch deadline set to `deadline` instead of
+/// [`SCRIPT_BATCH_TIMEOUT`]. The deadline bounds a stalled batch, so the test that proves it has to
+/// hold every fetch past it; a shorter deadline makes that wait short too, while the workers still
+/// take no script once it has passed. This is a test seam, not a setting; every other caller keeps
+/// [`SCRIPT_BATCH_TIMEOUT`].
+#[doc(hidden)]
+pub fn with_batch_deadline<T>(deadline: Duration, f: impl FnOnce() -> T) -> T {
+    /// Puts the previous deadline back even when `f` panics.
+    struct Restore(Option<Duration>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BATCH_DEADLINE.with(|cell| cell.set(self.0));
+        }
+    }
+    let previous = BATCH_DEADLINE.with(|cell| cell.replace(Some(deadline)));
     let _restore = Restore(previous);
     f()
 }
@@ -4134,6 +4194,8 @@ fn collect(
     policy: Option<&meow_net::ScriptPolicy>,
 ) -> Vec<Script> {
     let started = Instant::now();
+    // Read once, here, on the page's own thread: the workers below cannot see a thread-local seam.
+    let deadline = batch_deadline();
     let planned = plan_scripts(doc, base, policy);
 
     // Every external script is fetched concurrently, at most `SCRIPT_THREADS` at a time, and the
@@ -4175,7 +4237,7 @@ fn collect(
                     // names why a script was not fetched.
                     if at >= MAX_EXTERNAL_SCRIPTS
                         || bytes.load(Ordering::Relaxed) >= MAX_EXTERNAL_BYTES
-                        || started.elapsed() >= SCRIPT_BATCH_TIMEOUT
+                        || started.elapsed() >= deadline
                     {
                         break;
                     }
@@ -4214,10 +4276,8 @@ fn collect(
                     "script bodies over {} MiB",
                     MAX_EXTERNAL_BYTES >> 20
                 ))
-            } else if started.elapsed() >= SCRIPT_BATCH_TIMEOUT {
-                Some(format!(
-                    "script batch past its {SCRIPT_BATCH_TIMEOUT:?} deadline"
-                ))
+            } else if started.elapsed() >= deadline {
+                Some(format!("script batch past its {deadline:?} deadline"))
             } else {
                 None
             };
@@ -4807,6 +4867,23 @@ mod tests {
         assert!(
             js.page_deadline.get() > Instant::now() + Duration::from_secs(4),
             "twenty idle seconds earn the whole budget back"
+        );
+    }
+
+    #[test]
+    fn an_idle_half_second_earns_an_eighth_of_a_second_of_js() {
+        // The rate the refill tests shorten the clock for, pinned for the shell's own: a real idle half
+        // second comes back as a quarter of itself, 125 ms, where the seam's eight-times clock would
+        // read about a second. The band's width is the time between this test's two clock reads.
+        let js = Js::new(PLACEHOLDER.with(|d| d.clone()), true).expect("engine");
+        js.spent.set(PAGE_BUDGET);
+        let before = Instant::now();
+        js.last.set(before - Duration::from_millis(500));
+        js.reset_budget();
+        let left = js.page_deadline.get().saturating_duration_since(before);
+        assert!(
+            left > Duration::from_millis(100) && left < Duration::from_millis(250),
+            "half an idle second left {left:?} of JS, not the quarter of a second per second a page earns"
         );
     }
 

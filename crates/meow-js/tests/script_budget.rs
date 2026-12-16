@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use blitz_dom::{BaseDocument, DocumentConfig};
 use blitz_html::HtmlDocument;
-use meow_js::{MAX_EXTERNAL_BYTES, MAX_EXTERNAL_SCRIPTS, SCRIPT_BATCH_TIMEOUT, start};
+use meow_js::{MAX_EXTERNAL_BYTES, MAX_EXTERNAL_SCRIPTS, start, with_batch_deadline};
 
 /// What the fake server served: how many script requests it answered and how many body bytes.
 #[derive(Default)]
@@ -194,19 +194,25 @@ fn only_scripts_past_the_count_cap_are_told_there_are_too_many() {
 /// rest fail with a name and the page goes on.
 #[test]
 fn a_stalled_script_batch_gives_up_at_its_deadline() {
-    let hold = Duration::from_secs(20);
+    // Production's deadline is 15 s and a held fetch has to outlast it, so the wait would be 20: the
+    // seam sets a 3 s deadline and the server holds each fetch 4 s — the same ratio, so the batch has
+    // to end when the deadline passes rather than when the six in flight finally answer — and the
+    // whole test is one 4 s wait instead of 20. Every threshold here is the one the real deadline
+    // meets: the six in flight, and the deadline named in the error.
+    let deadline = Duration::from_secs(3);
+    let hold = Duration::from_secs(4);
     let (base, served) = serve_stall(hold);
     let mut doc = document(&page(300), &base);
 
     let began = Instant::now();
-    let (js, errors) = start(&mut doc, Some(&base));
+    let (js, errors) = with_batch_deadline(deadline, || start(&mut doc, Some(&base)));
     let took = began.elapsed();
     drop(js);
 
     // The deadline, plus the one fetch that was already in flight when it passed (its own timeout).
     let fetch_timeout = Duration::from_secs(30);
     assert!(
-        took < SCRIPT_BATCH_TIMEOUT + fetch_timeout,
+        took < deadline + fetch_timeout,
         "a stalled batch took {took:?}, past the deadline plus one fetch"
     );
     assert_eq!(

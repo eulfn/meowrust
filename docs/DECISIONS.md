@@ -1802,3 +1802,29 @@ GREEN: a page whose `<script>` sets the title and a `<p id=log>` shows the marku
 after `prepare`, the script's title and text after `run_scripts`; `start_with_policy_and_name` still
 shows the script's values in one call; and a spin that spends a 300 ms page budget before
 `run_scripts` leaves the title and log unscripted. Date: 2026-12-16.
+
+## D317: the refill and the script batch have test seams that shorten the wait, not the cap
+
+Why: F018 (`docs/findings/018-gate-time.md`) found `page_refill_hidden` 33 s, `script_budget` 20 s and
+`page_refill` 14 s among the five slowest binaries of a gate run, and all three were waiting on the
+wall clock rather than computing: the refill tests slept 8 s to earn the two seconds of JS a page gets
+at the production quarter-second per idle second, and the stalled-batch test held every fetch 20 s so
+that the batch's 15 s deadline passed. Every gate and every worker's run of those files paid it.
+
+What: two test seams in meow-js, the shape the page and script budget overrides already have — a
+thread-local with a `with_…` closure that restores it, `#[doc(hidden)]` and named only by its test.
+`with_idle_scale` makes the refill credit idle time N times per real second, so the waits become the
+real ones divided by N while the earn is unchanged; `with_batch_deadline` sets the deadline
+`collect` reads, so the test that proves a stalled batch ends at its deadline holds each fetch past a
+3 s deadline instead of a 15 s one and finishes in one 4 s wait. Neither seam raises anything: the
+refill rate, the page and script budgets and the deadline itself are unchanged, and the deadline used
+by a test is shorter than production's. The gate's SEAM step now fails on a call to either seam from a
+crate's `src/`, as it already did for `with_page_budget`. A meow-js unit test pins the production rate
+the shortened clock would otherwise stop proving: half an idle second earns 125 ms of JS.
+
+Verify: `script_budget`'s stalled-batch test was RED without the seam (`left: 24, right: 6` — the
+workers took four rounds of six with the 15 s deadline) and `page_refill_hidden`'s single test was RED
+with the shortened sleep and no seam (`got 250.156499ms` for a one-second wait against the 500 ms
+threshold); both are GREEN with the seams, and the three files are 12 s, 8 s and 4.5 s. The planted
+`IDLE_SCALE` default of 8.0 turned the new rate test RED, so it does discriminate. `scripts/gate.sh`
+prints `GATE ok`. Date: 2026-12-16.
