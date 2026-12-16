@@ -3743,7 +3743,7 @@ fn send_start(
 /// Whether a cached copy may be served to this route at all, judged at the URL its bytes came from:
 /// mixed content by the document's scheme, then its page's `img-src`. A copy is filed under the URL
 /// the page named, but its bytes belong to the final one, and the hops it never took would have been
-/// judged there — so the fresh hit and the `304` that re-serves a stale copy both ask this.
+/// judged there — so both call sites, `send_start`'s fresh hit and `send_once`'s `304`, ask this.
 fn cached_copy_refusal(hit: &cache::Hit, route: Route<'_>) -> Option<NetError> {
     let mixed = match route.jar {
         Jar::ForDocument(doc) => mixed_content_refusal(Some(doc), &hit.final_url),

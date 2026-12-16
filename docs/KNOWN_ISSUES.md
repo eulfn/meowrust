@@ -238,10 +238,10 @@
 - The S3 cookie fix rejects a `Set-Cookie` whose `Domain` is a public suffix when `send` sees the final response (F012). One gap remains: `Set-Cookie` on a redirect hop is stored by ureq before the final response, so a hop naming a public suffix is not removed here. | minor | batch3 S3 review | open, needs a decision on manual redirects and on checking every hop
 - Content-Security-Policy is enforced for `<script>` elements (`script-src`, falling back to
   `default-src`), inline styles, images (`img-src`), form actions (`form-action`) and fetch, XHR and
-  beacon (`connect-src`). It fails open in ways chosen for compatibility: a script or style list naming
-  only tokens this build cannot judge restricts nothing, `*.example.com` also matches `example.com`, a
-  `<meta http-equiv="Content-Security-Policy">` policy is
-  read and intersected with the header before the first script (D184), and a
+  beacon (`connect-src`). It fails open in ways chosen for compatibility: a script, style, image or
+  form list naming only tokens this build cannot judge restricts nothing, `*.example.com` also matches
+  `example.com`, a `<meta http-equiv="Content-Security-Policy">` policy is read and intersected
+  with the header before the first script (D184), and a
   handler assigned from script (`el.onclick = fn`) is not treated as inline script while an `on…=` attribute is
   (it needs `'unsafe-inline'`). `'strict-dynamic'` ignores host, scheme, `'self'` and `'unsafe-inline'`
   (D163) and admits a script the page's own script adds, without its own nonce (CSP3,
