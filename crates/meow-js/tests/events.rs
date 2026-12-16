@@ -215,6 +215,35 @@ fn microtasks_raf_and_lifecycle_events() {
     assert_eq!(text(&doc, "o"), "micro,dcl,onload,load,number");
 }
 
+/// `document.readyState` reads the engine's own stage, not a hardcoded `"complete"`: a classic script
+/// runs while the document is still loading, its own `DOMContentLoaded` listener sees the document
+/// interactive, and a window `load` listener sees it complete. A page that waits on the state, or
+/// branches on `"loading"`, takes the browser's path instead of running its post-load code early.
+#[test]
+fn ready_state_follows_the_documents_lifecycle() {
+    let (doc, _js) = start(
+        "<p id=o></p><script>
+          var log = [];
+          var show = function () { document.getElementById('o').textContent = log.join(','); };
+          log.push('script:' + document.readyState);
+          document.addEventListener('DOMContentLoaded', function () { log.push('dcl:' + document.readyState); show(); });
+          window.addEventListener('load', function () { log.push('load:' + document.readyState); show(); });
+        </script>",
+    );
+    assert_eq!(
+        text(&doc, "o"),
+        "script:loading,dcl:interactive,load:complete"
+    );
+}
+
+/// A page with no `<script>` at all — an inline handler is the only thing to run — still answers
+/// `"complete"` once its lifecycle is done, as it did when the getter was hardcoded.
+#[test]
+fn a_page_with_no_scripts_reads_complete() {
+    let (doc, _js) = start("<body onload=\"document.title = document.readyState\"><p>x</p></body>");
+    assert_eq!(doc.find_title_node().unwrap().text_content(), "complete");
+}
+
 #[test]
 fn listeners_bubble_stop_remove_and_attribute_handlers() {
     let (mut doc, js) = start(

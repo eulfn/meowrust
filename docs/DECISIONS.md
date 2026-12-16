@@ -2116,3 +2116,24 @@ Verify: the single-label row was RED first (`connect-src http://intranet:8080` f
 GREEN on its first run, so the `data:` font/iframe decision needed rows, not a fix. `scripts/gate.sh`
 prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-16.
 
+## D325: document.readyState follows the page lifecycle
+
+Why: the prelude answered `"complete"` from the first script on, so a page that waited for
+`DOMContentLoaded`, or branched on `"loading"`, ran its post-load code early. The prepare/paint split of
+F019 made the lie visible: a page could read `"complete"` before its own scripts had run.
+
+How: the engine keeps a `ReadyState` cell beside its policy. `prepare` starts it at `"loading"`,
+`Js::run_scripts` keeps it there while the page's scripts run, and `Js::lifecycle` sets `"interactive"`
+before `DOMContentLoaded` and `"complete"` before `load`, so a listener reads the stage its event marks.
+`document.readyState` asks a native, so the value is the engine's and a page cannot move it. An engine
+that never ran a page lifecycle — a document built by hand with `Js::new` — starts `"complete"`, which is
+what the getter always answered; a document with no engine has no getter at all. Script order, the
+budgets and the event order are untouched, and the read is one native call like
+`document.characterSet`, so no loop, cap, cookie, storage or trust rule is involved.
+
+Verify: `crates/meow-js/tests/events.rs::ready_state_follows_the_documents_lifecycle` was RED first
+(`script:complete,dcl:complete,load:complete`) and is GREEN on `script:loading,dcl:interactive,load:complete`;
+`crates/meow-js/tests/events.rs::a_page_with_no_scripts_reads_complete` pins the unchanged page. The
+compat survey test now expects `"loading"` where it used to pin the hardcoded `"complete"`. `scripts/gate.sh`
+prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-16.
+
