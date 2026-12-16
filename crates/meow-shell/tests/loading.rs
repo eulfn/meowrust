@@ -212,6 +212,7 @@ fn a_post_entry_needs_no_request_when_it_is_moved_onto() {
         Url::parse(&posted).unwrap(),
         "application/x-www-form-urlencoded",
         b"x=1",
+        None,
     );
     assert_eq!(nav.current().map(|u| u.as_str()), Some(posted.as_str()));
 

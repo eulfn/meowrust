@@ -234,6 +234,7 @@ fn a_closed_post_result_is_not_offered_for_reopen() {
         Url::parse(&format!("{base}/submit")).unwrap(),
         "application/x-www-form-urlencoded",
         b"a=1",
+        None,
     );
     assert!(posted.restore_url().is_none(), "a POST result is not a GET");
 
@@ -599,10 +600,10 @@ fn a_target_blank_link_runs_its_listener_and_only_an_unprevented_click_opens_a_t
     );
     let request = links.take_last().expect("the blank link was not queued");
     assert!(request.new_tab, "the link was queued in place");
-    let (nav, next) = tabs
-        .tab()
-        .nav
-        .open_form_next(request.url.clone(), None, request.download);
+    let (nav, next) =
+        tabs.tab()
+            .nav
+            .open_form_next(request.url.clone(), None, request.download, None);
     assert!(matches!(next, Next::Load(_)), "an http link loads");
     tabs.open(nav, "doc-b".into(), "B".into());
     assert_eq!((tabs.len(), tabs.active()), (2, 0));
@@ -664,7 +665,7 @@ fn a_target_blank_form_opens_a_background_tab_and_leaves_this_one() {
     let (mut nav, next) =
         tabs.tab()
             .nav
-            .open_form_next(request.url.clone(), None, request.download);
+            .open_form_next(request.url.clone(), None, request.download, None);
     let Next::Load(load) = next else {
         panic!("an http form submits")
     };
@@ -701,7 +702,7 @@ fn a_target_blank_form_opens_a_background_tab_and_leaves_this_one() {
     let (mut nav, next) =
         tabs.tab()
             .nav
-            .open_form_next(request.url.clone(), post, request.download);
+            .open_form_next(request.url.clone(), post, request.download, None);
     let Next::Load(load) = next else {
         panic!("an http POST submits")
     };
@@ -766,7 +767,7 @@ fn a_named_form_target_opens_a_background_tab_and_self_and_top_stay() {
     let (mut nav, next) =
         tabs.tab()
             .nav
-            .open_form_next(request.url.clone(), None, request.download);
+            .open_form_next(request.url.clone(), None, request.download, None);
     let Next::Load(load) = next else {
         panic!("an http form submits")
     };

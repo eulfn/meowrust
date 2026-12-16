@@ -157,7 +157,7 @@ fn a_login_form_posts_a_body_and_the_cookie_rides_the_next_get() {
         },
     ]);
     let (content_type, body) = encode_form("application/x-www-form-urlencoded", &data);
-    let page = nav.submit(&login, login.parse().unwrap(), &content_type, &body);
+    let page = nav.submit(&login, login.parse().unwrap(), &content_type, &body, None);
     assert!(!page.failed, "{}", page.html);
     assert!(page.html.contains("logged in"), "{}", page.html);
 
@@ -357,6 +357,7 @@ fn a_cross_site_form_post_sends_no_cookies_and_names_the_submitting_origin() {
         format!("{base_b}transfer").parse().unwrap(),
         &content_type,
         &body,
+        None,
     );
     assert!(!page.failed, "{}", page.html);
     let seen = seen_b.lock().unwrap().clone();
@@ -383,6 +384,7 @@ fn a_cross_site_form_post_sends_no_cookies_and_names_the_submitting_origin() {
         format!("{base_a}transfer").parse().unwrap(),
         &content_type,
         &body,
+        None,
     );
     assert!(!page.failed, "{}", page.html);
     let seen = seen_a.lock().unwrap().clone();
@@ -432,7 +434,7 @@ fn a_scripted_form_submit_reaches_the_server() {
     let (content_type, body) = request.post.expect("a submit is a POST");
 
     let mut nav = Navigator::new(PathBuf::from("."));
-    let answer = nav.submit(&doc_url, request.url, &content_type, &body);
+    let answer = nav.submit(&doc_url, request.url, &content_type, &body, None);
     assert!(!answer.failed, "{}", answer.html);
     assert!(answer.html.contains("logged in"), "{}", answer.html);
     assert_eq!(posts.load(Ordering::SeqCst), 1, "one POST");
@@ -506,7 +508,7 @@ fn a_text_plain_form_posts_one_line_per_control() {
     );
 
     let mut nav = Navigator::new(PathBuf::from("."));
-    let answer = nav.submit(&doc_url, url, &content_type, &body);
+    let answer = nav.submit(&doc_url, url, &content_type, &body, None);
     assert!(!answer.failed, "{}", answer.html);
 
     let seen = seen.lock().unwrap().clone();

@@ -261,9 +261,6 @@
   'nonce-…'` refuses it (fail-closed, CSP3 would admit it). CSP here is not a security boundary yet.
   | minor | hermes/followups-6079b2b (S13 review 3), hermes/audit-csp-parse (D159) | open, one line
   each until a task closes them
-- `form-action` holds the submit's own action, but a POST it allows that redirects to an origin it would
-  refuse is not re-checked: CSP3 judges every hop, and this build follows the redirect within the
-  navigation. | minor | 02-later review | open, needs a check at each redirect hop
 - The cookie-overwrite fix (D159) restores the cookie a `Domain=` header replaced only when it can name
   that cookie's key: a host-only cookie and a `Domain=` cookie of the same name over the site's own host
   cannot both be held by `cookie_store`, so the host-only one cannot always be put back. ureq's

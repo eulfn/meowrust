@@ -599,6 +599,9 @@ struct Route<'a> {
     /// The page's `style-src`, when the request is a linked stylesheet: judged on every hop as
     /// `image_policy` is, so a redirect cannot carry the sheet to a URL the page could not have named.
     style_policy: Option<(&'a ScriptPolicy, &'a str)>,
+    /// The page's `form-action`, when the request is a form POST: judged on every hop as
+    /// `image_policy` is, so a redirect cannot carry the submitted body to a URL the policy refuses.
+    form_policy: Option<(&'a ScriptPolicy, &'a str)>,
 }
 
 impl<'a> Route<'a> {
@@ -627,6 +630,7 @@ impl<'a> Route<'a> {
             navigation: false,
             image_policy: None,
             style_policy: None,
+            form_policy: None,
         }
     }
 
@@ -641,6 +645,7 @@ impl<'a> Route<'a> {
             navigation: false,
             image_policy: None,
             style_policy: None,
+            form_policy: None,
         }
     }
 
@@ -674,6 +679,20 @@ impl<'a> Route<'a> {
             navigation: true,
             image_policy: None,
             style_policy: None,
+            form_policy: None,
+        }
+    }
+
+    /// [`for_form_post`](Self::for_form_post), carrying the document's `form-action`: every hop is
+    /// judged by it before its request goes out.
+    fn for_form_post_with_policy(
+        doc: &'a str,
+        referrer_policy: ReferrerPolicy,
+        policy: Option<&'a ScriptPolicy>,
+    ) -> Route<'a> {
+        Route {
+            form_policy: policy.map(|policy| (policy, doc)),
+            ..Route::for_form_post(doc, referrer_policy)
         }
     }
 
@@ -688,6 +707,7 @@ impl<'a> Route<'a> {
             navigation: false,
             image_policy: None,
             style_policy: None,
+            form_policy: None,
         }
     }
 
@@ -702,6 +722,7 @@ impl<'a> Route<'a> {
             navigation: false,
             image_policy: None,
             style_policy: None,
+            form_policy: None,
         }
     }
 }
@@ -1662,7 +1683,33 @@ pub fn post_for(
     content_type: &str,
     body: &[u8],
 ) -> Result<(Loaded, String), NetError> {
-    post_for_with_referrer(doc_url, url, content_type, body, ReferrerPolicy::default())
+    post_for_with_referrer_and_policy(
+        doc_url,
+        url,
+        content_type,
+        body,
+        ReferrerPolicy::default(),
+        None,
+    )
+}
+
+/// [`post_for`], carrying the submitting document's `form-action` policy: each redirect hop is judged
+/// before its request goes out, so a hop to an origin the policy refuses is never sent the body.
+pub fn post_for_with_policy(
+    doc_url: &str,
+    url: &str,
+    content_type: &str,
+    body: &[u8],
+    policy: Option<&ScriptPolicy>,
+) -> Result<(Loaded, String), NetError> {
+    post_for_with_referrer_and_policy(
+        doc_url,
+        url,
+        content_type,
+        body,
+        ReferrerPolicy::default(),
+        policy,
+    )
 }
 
 /// [`post_for`], carrying the submitting document's `Referrer-Policy`: the POST's `Referer` follows
@@ -1674,6 +1721,19 @@ pub fn post_for_with_referrer(
     body: &[u8],
     referrer_policy: ReferrerPolicy,
 ) -> Result<(Loaded, String), NetError> {
+    post_for_with_referrer_and_policy(doc_url, url, content_type, body, referrer_policy, None)
+}
+
+/// [`post_for_with_referrer`], carrying the document's `form-action`: every redirect hop is judged by
+/// it before its request goes out.
+pub fn post_for_with_referrer_and_policy(
+    doc_url: &str,
+    url: &str,
+    content_type: &str,
+    body: &[u8],
+    referrer_policy: ReferrerPolicy,
+    policy: Option<&ScriptPolicy>,
+) -> Result<(Loaded, String), NetError> {
     post_for_with_limit_and_referrer(
         doc_url,
         url,
@@ -1681,6 +1741,7 @@ pub fn post_for_with_referrer(
         body,
         MAX_BODY_BYTES,
         referrer_policy,
+        policy,
     )
 }
 
@@ -1700,10 +1761,12 @@ pub fn post_for_with_limit(
         body,
         limit,
         ReferrerPolicy::default(),
+        None,
     )
 }
 
-/// [`post_for_with_limit`], with the submitter's `Referrer-Policy`.
+/// [`post_for_with_limit`], with the submitter's `Referrer-Policy` and (when the document has one) its
+/// `form-action` policy.
 fn post_for_with_limit_and_referrer(
     doc_url: &str,
     url: &str,
@@ -1711,6 +1774,7 @@ fn post_for_with_limit_and_referrer(
     body: &[u8],
     limit: usize,
     referrer_policy: ReferrerPolicy,
+    policy: Option<&ScriptPolicy>,
 ) -> Result<(Loaded, String), NetError> {
     if body.len() > limit {
         return Err(NetError::BodyTooLarge {
@@ -1735,7 +1799,7 @@ fn post_for_with_limit_and_referrer(
         shape,
         None,
         Accept::Document.value(),
-        Route::for_form_post(doc_url, referrer_policy),
+        Route::for_form_post_with_policy(doc_url, referrer_policy, policy),
     )
     .and_then(|raw| raw.success(url))
 }
@@ -3576,6 +3640,17 @@ fn send_start(
             && !policy.allows_stylesheet(doc, &current)
         {
             return Err(refused(&current, "refused by the page's style-src".into()));
+        }
+        // `form-action`: a form POST's every hop is judged by the submitting document's policy, so a
+        // redirect cannot carry the submitted body to a URL the policy refuses. The queue-time check
+        // in the shell covers the action the form named, not the hops it redirects to.
+        if let Some((policy, doc)) = route.form_policy
+            && !policy.allows_form_action(doc, &current)
+        {
+            return Err(NetError::Refused {
+                url: current.clone(),
+                reason: "refused by the page's form-action".to_owned(),
+            });
         }
         // The agent for this hop — a top-level request keeps the one it was given (the shared jar), a
         // document-scoped one re-picks against that document for the hop's own site, and an isolated one

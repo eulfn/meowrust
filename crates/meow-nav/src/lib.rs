@@ -528,6 +528,7 @@ impl From<meow_net::NetError> for LoadError {
                     detail: other.to_string(),
                 },
             },
+            N::Refused { url, reason } => LoadError::Refused { url, reason },
         }
     }
 }
