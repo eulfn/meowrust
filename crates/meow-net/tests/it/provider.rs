@@ -1,5 +1,5 @@
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request, Url};
-use meow_net::MeowNetProvider;
+use meow_net::{MeowNetProvider, ScriptPolicy};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc::{Sender, channel};
@@ -243,5 +243,68 @@ fn a_document_image_budget_refuses_the_image_that_would_exceed_it() {
     assert!(
         msg.contains('9'),
         "the error names the 9-pixel budget: {msg}"
+    );
+}
+
+/// A `data:` image is an image: under `img-src 'self'` the provider refuses it before it decodes
+/// anything (CSP3 makes a `data:` URL a source of its own), and `img-src data:` lets it through.
+#[test]
+fn img_src_judges_a_data_image_before_it_decodes() {
+    let self_only = MeowNetProvider::with_policy(
+        "http://example.test/page",
+        Some(ScriptPolicy::parse("img-src 'self'")),
+    );
+    let (_, why) = run(&self_only, "data:image/png;base64,AA").unwrap_err();
+    assert!(why.contains("img-src"), "{why}");
+
+    let data_allowed = MeowNetProvider::with_policy(
+        "http://example.test/page",
+        Some(ScriptPolicy::parse("img-src data:")),
+    );
+    let (_, bytes) = run(&data_allowed, "data:image/png;base64,AA").unwrap();
+    assert_eq!(&bytes[..], &[0]);
+}
+
+/// An image the policy allows at the URL the page named may not be redirected to one it would
+/// refuse: every hop is judged, so the other site is never asked.
+#[test]
+fn an_image_redirect_is_judged_again_on_each_hop() {
+    let other = TcpListener::bind("127.0.0.1:0").unwrap();
+    let other_base = format!("http://{}", other.local_addr().unwrap());
+    let (asked_tx, asked_rx) = channel();
+    thread::spawn(move || {
+        for stream in other.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            asked_tx.send(()).ok();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .ok();
+        }
+    });
+    let image = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", image.local_addr().unwrap());
+    let location = format!("{other_base}/x.png");
+    thread::spawn(move || {
+        for stream in image.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let resp = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(resp.as_bytes()).ok();
+        }
+    });
+    let provider = MeowNetProvider::with_policy(
+        &format!("{base}/page"),
+        Some(ScriptPolicy::parse("img-src 'self'")),
+    );
+    let (_, why) = run(&provider, &format!("{base}/i.png")).unwrap_err();
+    assert!(why.contains("img-src"), "{why}");
+    assert!(
+        asked_rx.recv_timeout(Duration::from_millis(300)).is_err(),
+        "the redirect target was asked"
     );
 }

@@ -129,13 +129,16 @@ impl NetProvider for MeowNetProvider {
         let url = request.url.to_string();
         // `img-src`: a refused image is answered here, before a thread or a request, so a tracking
         // pixel never learns the page's address and never carries the site's cookies.
+        let image = self.policy.is_some() && is_image_request(&request, &url);
         if let Some(policy) = self.policy.as_ref()
-            && is_image_request(&request, &url)
+            && image
             && !policy.allows_image(self.doc_url.as_deref().unwrap_or_default(), &url)
         {
             fail(handler, url, "refused by the page's img-src".into());
             return;
         }
+        // The policy travels with the image request so every redirect hop can be judged too.
+        let image_policy = self.policy.clone().filter(|_| image);
         let slots = Arc::clone(&self.slots);
         let image_pixels = Arc::clone(&self.image_pixels);
         let image_budget = self.image_budget;
@@ -158,12 +161,25 @@ impl NetProvider for MeowNetProvider {
                 // repair, not a policy: it grants nothing the page could not ask for by naming that URL
                 // outright, and every later step (cookies, mixed content, HSTS, redirects) runs on
                 // whichever URL the request it answers went to.
-                let mut result =
-                    fetch_one(&request, &request.url, limit, allow_file, doc_url.as_deref());
+                let mut result = fetch_one(
+                    &request,
+                    &request.url,
+                    limit,
+                    allow_file,
+                    doc_url.as_deref(),
+                    image_policy.as_ref(),
+                );
                 if matches!(result, Err(NetError::Status { status: 404, .. }))
                     && let Some(inner) = repair_root_absolute(&request.url)
                 {
-                    result = fetch_one(&request, &inner, limit, allow_file, doc_url.as_deref());
+                    result = fetch_one(
+                        &request,
+                        &inner,
+                        limit,
+                        allow_file,
+                        doc_url.as_deref(),
+                        image_policy.as_ref(),
+                    );
                 }
                 match result {
                     Ok((final_url, bytes)) => match image_size(&bytes) {
@@ -374,9 +390,12 @@ fn fail(handler: Box<dyn NetHandler>, url: String, why: String) {
 }
 
 /// Whether a sub-resource request is an image: Blitz sets no `Accept` on an image request, so the
-/// extension does, through the same `request_accept` the request itself is sent with.
+/// extension or the `data:image/` media type does, through the same `request_accept` the request
+/// itself is sent with.
 fn is_image_request(request: &Request, url: &str) -> bool {
-    request_accept(request, url).starts_with("image/")
+    url.get(..11)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:image/"))
+        || request_accept(request, url).starts_with("image/")
 }
 
 /// The `Accept` for a sub-resource. A value the caller already put on the request is what it can do
@@ -393,13 +412,15 @@ fn request_accept<'a>(request: &'a Request, url: &'a str) -> &'a str {
     }
 }
 
-/// Returns the URL the bytes came from (the final one after redirects) and the bytes.
+/// Returns the URL the bytes came from (the final one after redirects) and the bytes. An image
+/// request carries the page's `img-src` policy, judged on every redirect hop.
 fn fetch_one(
     request: &Request,
     url: &Url,
     limit: usize,
     allow_file: bool,
     doc_url: Option<&str>,
+    image_policy: Option<&ScriptPolicy>,
 ) -> Result<(String, Vec<u8>), NetError> {
     // shortcut: only GET with no body or abort signal (the one header read is `Accept`, which Blitz
     // sets for the kinds it knows); forms and fetch() arrive in M5.
@@ -415,10 +436,17 @@ fn fetch_one(
             // re-picks this for every redirect hop and re-checks mixed content on each (S5, D73).
             let first_party =
                 doc_url.is_some_and(|doc| crate::site::same_site(Some(doc), url.as_str()));
-            let route = match doc_url {
+            let mut route = match doc_url {
                 Some(doc) => crate::Route::for_document(doc),
                 None => crate::Route::isolated(),
             };
+            if let Some(policy) = image_policy
+                && let Some(doc) = doc_url
+            {
+                // An image is judged by `img-src` on every hop, so a redirect cannot carry it to a
+                // URL the page could not have named.
+                route = crate::Route::for_image(doc, policy);
+            }
             let accept = request_accept(request, url.as_str());
             crate::get_final(
                 crate::agent(),

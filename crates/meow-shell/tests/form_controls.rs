@@ -84,6 +84,71 @@ fn click(doc: &mut PageDoc, selector: &str) {
     doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
 }
 
+/// A click on an `<input>` whose Blitz default action walks past it into its own `<label>` — a submit
+/// here, in a label without `for` — must not loop: the walk climbs to the label, whose bound input is
+/// the very control it started from, and the pinned Blitz 0.3.0-beta.7 has no guard for that.
+#[test]
+fn a_click_on_a_submit_input_inside_its_label_does_not_crash() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>Label</title><body>\
+         <form action=\"http://example.test/f\" method=\"post\">\
+         <label><input type=\"submit\" name=\"go\" value=\"g\"></label></form></body>",
+    );
+    click(&mut doc, "[type=submit]");
+    let request = links.take_last().expect("the form still submitted");
+    assert_eq!(request.url.as_str(), "http://example.test/f");
+}
+
+/// The same walk on a label's text: a `<label for>` whose control is a submit input, clicked on the
+/// label itself, would also loop through the control's own submit and back into the label.
+#[test]
+fn a_click_on_a_label_whose_submit_is_bound_to_it_does_not_crash() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>Label</title><body>\
+         <form action=\"http://example.test/f\" method=\"post\">\
+         <label id=\"lab\" for=\"go\">Send <input id=\"go\" type=\"submit\" name=\"go\" value=\"g\">\
+         </label></form></body>",
+    );
+    click(&mut doc, "#lab");
+    let request = links.take_last().expect("the form still submitted");
+    assert_eq!(request.url.as_str(), "http://example.test/f");
+}
+
+/// A `<input type=button>` inside a label has no default action, so the walk must end quietly: no
+/// submit, no recursion.
+#[test]
+fn a_click_on_a_button_input_inside_its_label_does_not_crash() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>Label</title><body>\
+         <form action=\"http://example.test/f\" method=\"post\">\
+         <label><input type=\"button\" name=\"b\" value=\"x\"></label></form></body>",
+    );
+    click(&mut doc, "[type=button]");
+    assert!(
+        links.take_last().is_none(),
+        "a plain button submitted a form"
+    );
+}
+
+/// The same shape on a scripted page: the page's click listener runs, and the submit the click makes
+/// is the shell's now, not Blitz's looping default action.
+#[test]
+fn a_click_on_a_submit_input_inside_its_label_does_not_crash_on_a_scripted_page() {
+    let (mut doc, links) = scripted(
+        "<!doctype html><title>Label</title><body>\
+         <form action=\"http://example.test/out\" method=\"post\">\
+         <label><input type=\"submit\" name=\"go\" value=\"g\"></label>\
+         <input type=\"hidden\" name=\"hid\" value=\"h\"></form><p id=\"seen\"></p><script>\
+         document.querySelector('[type=submit]').addEventListener('click', function () {\
+           document.getElementById('seen').textContent = 'clicked'; });\
+         </script></body>",
+    );
+    click(&mut doc, "[type=submit]");
+    assert_eq!(text_of(&doc, "#seen"), "clicked");
+    let request = links.take_last().expect("the form submitted");
+    assert_eq!(request.url.as_str(), "http://example.test/out");
+}
+
 /// Enter, pressed and released, on whatever has focus.
 fn press_enter(doc: &mut PageDoc) {
     let event = |state| BlitzKeyEvent {

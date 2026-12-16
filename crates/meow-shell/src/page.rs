@@ -23,8 +23,8 @@ use crate::interact::{
     Activation, LinkNav, NavRequest, Planned, Scroll, apply_scroll, blank_click,
     clear_form_snapshot, click_submit_actions, enter_form, enter_submit_action,
     form_action_allowed, implicit_submission_blocked, new_tab_link_at, plan_activation,
-    queue_enter_submit, queue_file_form, queue_form_submit, scroll_to, snapshot_form, submit_image,
-    toggles,
+    queue_enter_submit, queue_file_form, queue_form_submit, scroll_to, snapshot_form,
+    submit_click_default, submit_image, toggles,
 };
 use crate::nav::CertPage;
 
@@ -568,7 +568,16 @@ impl Document for PageDoc {
                 }
                 return;
             }
-            self.html.handle_ui_event(event);
+            // A click can send Blitz's default-action walk from a `<label>` into the input it is
+            // bound to and back: the walk has no guard, and the call stack overflows. The shell
+            // holds that one default action back and submits for it below.
+            let looping = matches!(&event.data, UiEventData::PointerUp(_))
+                && submitter.is_some_and(|id| recursive_label(&self.inner(), id));
+            {
+                let mut doc = self.inner_mut();
+                let mut driver = EventDriver::new(&mut *doc, ClickGuard { looping });
+                driver.handle_ui_event(event);
+            }
             // A form with a `file:` action is dropped by Blitz, and Blitz's click handler has no
             // branch for an `<input type=image>`; without scripts this is the only place either can
             // be submitted.
@@ -576,6 +585,9 @@ impl Document for PageDoc {
                 queue_file_form(&self.inner(), id, enter, click);
                 if !enter {
                     submit_image(&self.inner(), id);
+                    if looping {
+                        submit_click_default(&self.inner(), id);
+                    }
                 }
             }
         }
@@ -595,6 +607,26 @@ struct JsHandler<'a> {
     /// The policy this page was built with (S13): a click or Enter whose submit the policy refuses
     /// sends nothing, so its default action is prevented before Blitz queues the request.
     policy: Option<meow_net::ScriptPolicy>,
+}
+
+/// Holds back the one default action [`recursive_label`] names, on a page with no script: Blitz still
+/// dispatches the pointer event and its click, only the click's default action is skipped.
+struct ClickGuard {
+    looping: bool,
+}
+
+impl EventHandler for ClickGuard {
+    fn handle_event(
+        &mut self,
+        _chain: &[NodeId],
+        event: &mut DomEvent,
+        _doc: &mut dyn Document,
+        state: &mut EventState,
+    ) {
+        if self.looping && matches!(&event.data, DomEventData::Click(_)) {
+            state.prevent_default();
+        }
+    }
 }
 
 type Init = Vec<(&'static str, Val)>;
@@ -685,6 +717,49 @@ fn toggle_target(doc: &BaseDocument, node: NodeId) -> Option<NodeId> {
         }
     }
     None
+}
+
+/// Whether Blitz's default-action walk, started at `node`, would call itself from inside a
+/// `<label>`: the walk passes over everything it does not stop on until it reaches a label, and the
+/// input that label is bound to is also one it does not stop on (not a text field, not a lowercase
+/// checkbox or radio, not disabled) — so `handle_click` on that input walks back to the same label.
+/// Blitz 0.3.0-beta.7 has no guard for that, and a click on a page's
+/// `<label><input type=submit></label>` overflows the stack; the shell keeps that default action
+/// from running and performs it itself.
+fn recursive_label(doc: &BaseDocument, node: NodeId) -> bool {
+    for id in std::iter::once(node).chain(AncestorTraverser::new(doc, node)) {
+        let Some(el) = doc.get_node(id).and_then(|n| n.element_data()) else {
+            continue;
+        };
+        if el.has_attr(LocalName::from("disabled"))
+            || matches!(el.special_data, SpecialElementData::TextInput(_))
+        {
+            return false;
+        }
+        match &*el.name.local {
+            "input" => {
+                if matches!(el.attr(LocalName::from("type")), Some("checkbox" | "radio")) {
+                    return false;
+                }
+            }
+            "label" => {
+                let Some(bound) = doc.label_bound_input_element(id) else {
+                    continue;
+                };
+                let Some(bound) = bound.element_data() else {
+                    return false;
+                };
+                return !(bound.has_attr(LocalName::from("disabled"))
+                    || matches!(bound.special_data, SpecialElementData::TextInput(_))
+                    || matches!(
+                        bound.attr(LocalName::from("type")),
+                        Some("checkbox" | "radio")
+                    ));
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 impl JsHandler<'_> {
@@ -833,6 +908,12 @@ impl EventHandler for JsHandler<'_> {
                         // Blitz's click handler has no `<input type=image>` branch; the shell
                         // submits the image button itself, with the snapshot above.
                         submit_image(&doc.inner(), chain[0]);
+                        if recursive_label(&doc.inner(), chain[0]) {
+                            // Blitz's own walk would call itself from inside the label; submit
+                            // here and keep the default action (the recursion) from running.
+                            submit_click_default(&doc.inner(), chain[0]);
+                            state.prevent_default();
+                        }
                     }
                 }
             }

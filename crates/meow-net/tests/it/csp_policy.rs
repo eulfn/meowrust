@@ -536,3 +536,23 @@ fn each_variant_falls_back_to_script_src_and_default_src() {
         "and its 'none' refuses element scripts"
     );
 }
+
+/// A `script-src-attr` whose only tokens this build cannot judge does not reopen the handlers a
+/// judgeable `script-src` closed: the attribute list falls back to the element list.
+#[test]
+fn an_unjudgeable_attr_list_falls_back_to_the_element_list() {
+    let strict = ScriptPolicy::parse("script-src 'none'; script-src-attr 'report-sample'");
+    assert!(
+        !strict.allows_inline_handler(),
+        "the element list's 'none' holds"
+    );
+    assert!(!strict.allows_inline_script("alert(1)", None));
+    assert!(
+        handler("script-src-attr 'report-sample'"),
+        "with no element list to fall back to, the policy still restricts nothing"
+    );
+    assert!(
+        handler("script-src 'none'; script-src-attr 'unsafe-inline'"),
+        "a judgeable attribute list still decides on its own"
+    );
+}
