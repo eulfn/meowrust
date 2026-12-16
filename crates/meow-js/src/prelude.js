@@ -395,6 +395,14 @@
       const children = mine[i].childNodes;
       return children.indexOf(theirs[j - 1]) > children.indexOf(mine[i - 1]) ? 4 : 2;
     }
+    // `isSameNode`: true only for this very node, so a handle read twice, a list entry and the
+    // element itself agree; a clone, a nested node and a twin parsed into another document do not.
+    // The `wrap` cache holds one wrapper per engine id, so wrapper identity is node identity — one
+    // comparison, no tree walk — and a null, undefined or other non-node argument answers false
+    // rather than throwing.
+    isSameNode(other) {
+      return other === this;
+    }
     // `isEqualNode`: node type, tag (case-insensitive), every attribute name/value and the children,
     // recursively; text nodes by data. A null, document or other non-node argument is false.
     isEqualNode(other) {
