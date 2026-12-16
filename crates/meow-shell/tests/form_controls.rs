@@ -618,6 +618,48 @@ fn a_disabled_fieldset_disables_its_controls_except_in_its_first_legend() {
     assert_eq!(post_body(&request), "legend=1&live=4&outside=5&go=g");
 }
 
+/// An `<object>` is a listed element: it contributes its name and its `value` attribute — empty when
+/// the attribute is absent — in tree order, and never its fallback text (the old IE `name=fallback`
+/// bug). An object without a name contributes nothing.
+#[test]
+fn an_object_sends_its_value_attribute_and_never_its_fallback() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>Object</title><body>\
+         <form action=\"http://example.test/o\" method=\"post\">\
+         <object name=\"plug\" value=\"v\">fallback words</object>\
+         <object name=\"bare\">more fallback</object>\
+         <object>unnamed fallback</object>\
+         <input type=\"submit\" name=\"go\" value=\"g\"></form></body>",
+    );
+    click(&mut doc, "[type=submit]");
+    let request = links.take_last().expect("the form submitted");
+    assert_eq!(
+        post_body(&request),
+        "plug=v&bare=&go=g",
+        "an object must post its value attribute, never its fallback text"
+    );
+}
+
+/// An object is filtered like every other control: the one inside a disabled `<fieldset>` is not
+/// sent, the one outside it is.
+#[test]
+fn an_object_in_a_disabled_fieldset_is_not_sent() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>Object</title><body>\
+         <form action=\"http://example.test/f\" method=\"post\">\
+         <fieldset disabled><object name=\"off\" value=\"x\">off fallback</object></fieldset>\
+         <object name=\"on\" value=\"y\">on fallback</object>\
+         <input type=\"submit\" name=\"go\" value=\"g\"></form></body>",
+    );
+    click(&mut doc, "[type=submit]");
+    let request = links.take_last().expect("the form submitted");
+    assert_eq!(
+        post_body(&request),
+        "on=y&go=g",
+        "a disabled fieldset did not drop its object"
+    );
+}
+
 /// A textarea's line break goes out as CRLF (`%0D%0A`), as the HTML standard says.
 #[test]
 fn a_textarea_line_break_is_posted_as_crlf() {

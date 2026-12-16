@@ -661,6 +661,13 @@ fn form_data(
             continue;
         }
 
+        if tag == "object" {
+            // A listed element whose form value is its `value` attribute or empty — never its
+            // fallback text, the old IE `name=fallback` bug.
+            push(name, attr(doc, id, "value").unwrap_or_default());
+            continue;
+        }
+
         if tag == "button" && Some(id) == submitter && el.is_submit_button() {
             // A button's form value is its `value` attribute or "" (HTML spec; Blink/Gecko), never
             // its text.
