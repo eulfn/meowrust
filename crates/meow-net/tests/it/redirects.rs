@@ -236,3 +236,69 @@ fn a_307_after_a_post_re_sends_the_body_and_content_type() {
 fn a_308_after_a_post_re_sends_the_body_and_content_type() {
     check_post_redirect("308 Permanent Redirect", true);
 }
+
+/// A form POST answered by `status` with a redirect to *another* origin: what each site sees on the
+/// wire. Fetch makes the request's origin opaque once a hop leaves it, so a 307/308 that keeps the
+/// POST sends `Origin: null` to the second site — it learns that some other origin posted, not which
+/// page did. A 303 turns the POST into a GET, which carries no `Origin` at all.
+fn check_cross_origin_post_redirect(status: &str, keeps_post: bool) {
+    let status = status.to_owned();
+    let (other, seen) = serve_recording("127.0.0.2", |_| resp("200 OK", "", "arrived"));
+    let target = format!("{other}/final");
+    let (base, first) = serve_recording("127.0.0.1", move |record| {
+        match record.line.split_whitespace().nth(1).unwrap_or("/") {
+            "/first" => resp(&status, &format!("Location: {target}\r\n"), ""),
+            _ => resp("404 Not Found", "", ""),
+        }
+    });
+    let (loaded, final_url) = meow_net::post_for(
+        &base,
+        &format!("{base}/first"),
+        "application/x-www-form-urlencoded",
+        b"order=42",
+    )
+    .expect("the redirect chain ends at a 200");
+    assert_eq!(final_url, format!("{other}/final"));
+    assert_eq!(String::from_utf8_lossy(&loaded.bytes), "arrived");
+    let first = first.lock().unwrap();
+    assert_eq!(first.len(), 1, "one request to the first origin: {first:?}");
+    assert_eq!(
+        first[0].origin, base,
+        "the first hop names the document's origin"
+    );
+    drop(first);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1, "the second origin saw one request: {seen:?}");
+    if keeps_post {
+        assert_eq!(seen[0].line, "POST /final HTTP/1.1", "{seen:?}");
+        assert_eq!(seen[0].body, "order=42", "{seen:?}");
+        assert_eq!(
+            seen[0].content_type, "application/x-www-form-urlencoded",
+            "{seen:?}"
+        );
+        assert_eq!(
+            seen[0].origin, "null",
+            "an origin the redirect left is opaque: {seen:?}"
+        );
+    } else {
+        assert_eq!(seen[0].line, "GET /final HTTP/1.1", "{seen:?}");
+        assert_eq!(seen[0].body, "", "{seen:?}");
+        assert_eq!(seen[0].content_type, "", "{seen:?}");
+        assert_eq!(seen[0].origin, "", "a GET carries no Origin: {seen:?}");
+    }
+}
+
+#[test]
+fn a_307_to_another_origin_sends_a_null_origin() {
+    check_cross_origin_post_redirect("307 Temporary Redirect", true);
+}
+
+#[test]
+fn a_308_to_another_origin_sends_a_null_origin() {
+    check_cross_origin_post_redirect("308 Permanent Redirect", true);
+}
+
+#[test]
+fn a_303_to_another_origin_is_a_get_with_no_origin() {
+    check_cross_origin_post_redirect("303 See Other", false);
+}

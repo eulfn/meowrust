@@ -3705,6 +3705,11 @@ fn send_start(
                 format!("redirect Location {location:?} is not a URL"),
             )
         })?;
+        // Fetch makes the request's origin opaque once a redirect leaves it: a 307/308 that keeps
+        // the POST sends `Origin: null` from there on, so the next site learns that some other
+        // origin posted, not which page did. Compared on the address the server named, before the
+        // upgrade below, as the `fetch()` origin check is.
+        let left_origin = site::origin(&current) != site::origin(&next);
         // A page's `fetch()` may not be redirected off its origin: that is a network error, not a
         // request that silently carries the page's place elsewhere (S1/B1). Compared before the
         // upgrade below, on the address the server named, for the same reason as the first URL.
@@ -3726,7 +3731,9 @@ fn send_start(
                 format!("too many redirects (more than {MAX_REDIRECTS})"),
             ));
         }
-        shape = shape.redirect(resp.status().as_u16());
+        shape = shape
+            .redirect(resp.status().as_u16())
+            .left_origin(left_origin);
         current = next;
         // Validators belong to the original URL's stored entry; a followed URL has none.
         validators = None;
@@ -4134,6 +4141,9 @@ struct Shape<'a> {
     /// Set by [`Shape::redirect`] when a POST fell to a GET: the `Origin` header belonged to the POST,
     /// and a GET carries none.
     downgraded: bool,
+    /// Set once a redirect hop left the request's origin: Fetch makes the request's origin opaque, so a
+    /// POST that keeps its method sends `Origin: null` rather than the document's own origin.
+    tainted: bool,
 }
 
 impl<'a> Shape<'a> {
@@ -4143,6 +4153,7 @@ impl<'a> Shape<'a> {
             post: None,
             headers: &[],
             downgraded: false,
+            tainted: false,
         }
     }
 
@@ -4152,6 +4163,7 @@ impl<'a> Shape<'a> {
             post: Some((content_type, body)),
             headers: &[],
             downgraded: false,
+            tainted: false,
         }
     }
 
@@ -4162,13 +4174,22 @@ impl<'a> Shape<'a> {
     }
 
     /// The headers this hop sends: a POST a redirect turned into a GET keeps no `Origin`, because Fetch
-    /// names the origin only on a method that is not a GET.
+    /// names the origin only on a method that is not a GET; a POST that followed a redirect off its
+    /// origin names `null`, the opaque origin Fetch gives it there.
     fn hop_headers(&self) -> impl Iterator<Item = (&'a str, &'a str)> {
-        let downgraded = self.downgraded;
+        let (downgraded, tainted) = (self.downgraded, self.tainted);
         self.headers
             .iter()
             .copied()
-            .filter(move |(name, _)| !(downgraded && name.eq_ignore_ascii_case("origin")))
+            .filter_map(move |(name, value)| {
+                if !name.eq_ignore_ascii_case("origin") {
+                    return Some((name, value));
+                }
+                if downgraded {
+                    return None;
+                }
+                Some((name, if tainted { "null" } else { value }))
+            })
     }
 
     /// The request after a redirect response (D73): `303`, and a POST answered by a `301`/`302`,
@@ -4182,6 +4203,15 @@ impl<'a> Shape<'a> {
                 ..self
             },
             _ => self,
+        }
+    }
+
+    /// The request after a hop that left its origin: the taint never lifts, so a later hop back onto
+    /// the original origin is still made from an opaque one (Fetch does not restore it).
+    fn left_origin(self, crossed: bool) -> Self {
+        Self {
+            tainted: self.tainted || crossed,
+            ..self
         }
     }
 }
