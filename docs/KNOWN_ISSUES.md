@@ -81,8 +81,9 @@
   is simply dropped. The Ctrl/middle-click and tab swap paths run only in a real window and are not covered headless.
   | minor | M5 lane A |
   open
-- JavaScript (M6, D25/D26) gaps: `TextDecoder` is utf-8 only, `structuredClone` copies plain data (no
-  `Blob`/`File`/`ImageData`/transfer), `FormData` holds strings only and reads a form by its markup
+- JavaScript (M6, D25/D26) gaps: `TextDecoder` is utf-8 only, `structuredClone` copies plain data,
+  `Date`, `RegExp`, `ArrayBuffer` and views, `Map`, `Set`, `Error`, `Blob` and `File` (no
+  `ImageData`/transfer), `FormData` holds strings only and reads a form by its markup
   (`checked`/`selected` attributes, no files; `fetch`, `sendBeacon` and XHR send a `FormData` body as
   `application/x-www-form-urlencoded`, so a multipart-only endpoint sees no fields until File/Blob
   support brings multipart);

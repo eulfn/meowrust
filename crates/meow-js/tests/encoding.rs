@@ -92,6 +92,35 @@ fn structured_clone_refuses_functions_and_nodes() {
     );
 }
 
+/// `structuredClone` copies a Blob and a File through their constructors: the clone is a different
+/// object with the same bytes and type, a File keeps its name and lastModified, and the bytes come
+/// back through `arrayBuffer()`. M6's gap list named both as falling through to a plain object.
+#[test]
+fn structured_clone_copies_a_blob_and_a_file() {
+    let (doc, _js) = start(
+        r#"<p id=o></p><script>
+          (async function () {
+            var bytes = new Uint8Array([137, 80, 78, 71, 1, 2]);
+            var blob = new Blob([bytes], { type: "image/png" });
+            var file = new File([bytes], "a.png", { type: "image/png", lastModified: 7 });
+            var bc = structuredClone(blob);
+            var fc = structuredClone(file);
+            var bBytes = new Uint8Array(await bc.arrayBuffer());
+            var fBytes = new Uint8Array(await fc.arrayBuffer());
+            document.getElementById("o").textContent = [
+              bc instanceof Blob, bc !== blob, bc.size, bc.type, bBytes.length, bBytes[0],
+              fc instanceof Blob, fc instanceof File, fc !== file, fc.size, fc.type,
+              fc.name, fc.lastModified, fBytes[0]
+            ].join("|");
+          })();
+        </script>"#,
+    );
+    assert_eq!(
+        text(&doc, "o"),
+        "true|true|6|image/png|6|137|true|true|true|6|image/png|a.png|7|137"
+    );
+}
+
 /// The absent key is read through `String` because `Array.prototype.join` renders a `null` as an
 /// empty string: a bare `f.get("zz")` could not tell a correct `null` from a wrong `undefined`.
 #[test]
