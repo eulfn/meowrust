@@ -397,15 +397,16 @@ fi
 echo "TMPDIR ok"
 
 # BOUNDED: a collection the prelude keeps for the document's life is where an "unbounded" review finding
-# comes from — a page appends to it and nothing removes the entries. So every `new Map()`, `new Set()` or
-# `[]` the prelude builds at its top indent must say, on its line or the one above, why it stays bounded:
+# comes from — a page appends to it and nothing removes the entries. So every Map, Set or array the
+# prelude builds at its top indent — an empty `new Map()`, one seeded with `new Map(iter)`, a literal as
+# `= [..]`, under `const`, `let` or `var` — must say, on its line or the one above, why it stays bounded:
 # the cap constant, where an entry leaves, or the existing limit that stops it. Text only, no cargo; a tree
 # with no prelude (the workflow selftest's throwaway crates) has nothing to check.
 PRELUDE=$ROOT/crates/meow-js/src/prelude.js
 unbounded=""
 if [ -f "$PRELUDE" ]; then
   unbounded=$(awk '
-    /^  (const|let) [A-Za-z_$][A-Za-z0-9_$]* = (new (Map|Set)\(\)|\[\]);/ {
+    /^  (const|let|var) [A-Za-z_$][A-Za-z0-9_$]* = (new (Map|Set)\(|\[)/ {
       if (prev !~ /\/\/ bounded:/ && $0 !~ /\/\/ bounded:/) {
         printf "%d:%s\n", NR, $0
       }
