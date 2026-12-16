@@ -243,6 +243,38 @@ fn a_cache_hit_keeps_the_responses_last_modified() {
     assert_eq!(requests(&heads), 1);
 }
 
+/// A GET form's `form-action` is judged before the HTTP cache is asked: a page stored fresh by an
+/// earlier load must not serve a form submit whose action the submitting page's policy refuses.
+#[test]
+fn a_cached_page_does_not_bypass_a_get_forms_form_action() {
+    let (base, heads) = serve(|_, _| ok("Cache-Control: max-age=60\r\n", "stored"));
+    let url = format!("{base}/save");
+    // The first load stores the page: no policy, so the cache entry is a plain document copy.
+    meow_net::document_from(None, &url).unwrap().read().unwrap();
+    assert_eq!(requests(&heads), 1);
+    let doc = format!("{base}/page");
+    let policy = meow_net::ScriptPolicy::parse("form-action 'none'");
+    let refused = meow_net::document_download_from_with_referrer_and_policy(
+        Some(&doc),
+        &url,
+        meow_net::ReferrerPolicy::default(),
+        Some(&policy),
+    );
+    let err = match refused {
+        Err(e) => e,
+        Ok(_) => panic!("a cached copy was served for a refused GET form action"),
+    };
+    assert!(
+        err.to_string().contains("form-action"),
+        "the error does not name the policy: {err}"
+    );
+    assert_eq!(
+        requests(&heads),
+        1,
+        "the refused form submit made a request"
+    );
+}
+
 #[test]
 fn no_store_is_never_cached() {
     let (base, heads) = serve(|_, _| {

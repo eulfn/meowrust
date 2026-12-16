@@ -3079,6 +3079,40 @@ mod tests {
         );
     }
 
+    /// A refused load never landed: it must not clear the initiator a later Reload of the page still
+    /// on screen is judged by. A POST refused on a redirect hop lands with `initiator: None`, and
+    /// after it the reload of the `a.test` page must still carry `https://a.test/` (S-samesite).
+    #[test]
+    fn a_refused_land_keeps_the_initiators_reload_rule() {
+        let mut nav = Navigator::new(PathBuf::from("/"));
+        nav.land(Completed {
+            page: Page::generated("https://a.test/", "<title>x</title>".to_owned()),
+            requested: Url::parse("https://a.test/").unwrap(),
+            step: Step::Push,
+            initiator: Some("https://a.test/".to_owned()),
+            referrer_policy: ReferrerPolicy::default(),
+        });
+        let refused = nav.land(Completed {
+            page: Page::refused("https://b.test/"),
+            requested: Url::parse("https://a.test/save").unwrap(),
+            step: Step::Post,
+            initiator: None,
+            referrer_policy: ReferrerPolicy::default(),
+        });
+        assert!(refused.refused, "the refused page should be marked refused");
+        let Some(Next::Load(load)) = nav.reload_next() else {
+            panic!("a landed GET page should reload as a load");
+        };
+        let Job::Get { initiator, .. } = load.job else {
+            panic!("a reload is a GET job");
+        };
+        assert_eq!(
+            initiator.as_deref(),
+            Some("https://a.test/"),
+            "a refused land cleared the reload initiator"
+        );
+    }
+
     fn tabs(labels: &[&str], active: usize) -> Tabs<()> {
         let mut tabs = Tabs::new(Navigator::new(PathBuf::from("/")), labels[0].to_owned());
         for label in &labels[1..] {
