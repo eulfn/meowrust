@@ -2127,13 +2127,20 @@ How: the engine keeps a `ReadyState` cell beside its policy. `prepare` starts it
 before `DOMContentLoaded` and `"complete"` before `load`, so a listener reads the stage its event marks.
 `document.readyState` asks a native, so the value is the engine's and a page cannot move it. An engine
 that never ran a page lifecycle — a document built by hand with `Js::new` — starts `"complete"`, which is
-what the getter always answered; a document with no engine has no getter at all. Script order, the
-budgets and the event order are untouched, and the read is one native call like
-`document.characterSet`, so no loop, cap, cookie, storage or trust rule is involved.
+what the getter always answered; a document with no getter at all has no answer. Each of those two moves
+also fires `readystatechange` at the document, non-bubbling and non-cancelable, before the lifecycle
+event itself, so a page that branches on the state and otherwise waits on that event (the domready
+helper) runs its init once instead of never. Script order and the budgets are untouched, and the read is
+one native call like `document.characterSet`, so no loop, cap, cookie, storage or trust rule is involved.
 
 Verify: `crates/meow-js/tests/events.rs::ready_state_follows_the_documents_lifecycle` was RED first
 (`script:complete,dcl:complete,load:complete`) and is GREEN on `script:loading,dcl:interactive,load:complete`;
-`crates/meow-js/tests/events.rs::a_page_with_no_scripts_reads_complete` pins the unchanged page. The
-compat survey test now expects `"loading"` where it used to pin the hardcoded `"complete"`. `scripts/gate.sh`
-prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-16.
+`crates/meow-js/tests/events.rs::a_page_with_no_scripts_reads_complete` pins the unchanged page.
+`readystatechange_fires_at_each_move_before_the_lifecycle_events` was RED first (`dcl,load`, the event
+never fired) and pins both handler kinds and both moves in order, and
+`a_page_that_waits_for_complete_runs_its_init_once` was RED first (its init never ran) and pins the
+helper pattern's single run; `a_runaway_readystatechange_listener_is_cut_by_the_script_budget` pins that
+the added event obeys the script budget. The compat survey test now expects `"loading"` where it used to
+pin the hardcoded `"complete"`. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints
+`PROVED`. Date: 2026-12-16.
 

@@ -2838,6 +2838,14 @@
       },
       lifecycle(type) {
         const ev = new Ev(type, { cancelable: false, bubbles: type === "DOMContentLoaded", target: document });
+        // The Rust side moves the stage before calling this, so a listener reads the new state. A
+        // browser fires `readystatechange` at the document on every move, before `DOMContentLoaded`
+        // and before `load`, and a page that branches on `readyState` and otherwise waits on this
+        // event (the usual domready helper) needs it: without one it would wait forever.
+        // (`document.readyState follows the page lifecycle`.)
+        if (type === "DOMContentLoaded" || type === "load") {
+          walk(new Ev("readystatechange", { cancelable: false, bubbles: false, target: document }), [document]);
+        }
         if (type === "load") {
           // `<body onload=…>` is the window's load handler (P2-15). Every step below is a native call, and
           // a page whose budget is already spent throws from the first one. There is no budget left to
