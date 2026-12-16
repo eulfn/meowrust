@@ -1090,7 +1090,15 @@ impl Navigator {
             ));
         }
         let refusal = match url.scheme() {
-            "http" | "https" | "data" => None,
+            "http" | "https" => None,
+            // Only a typed, startup or restored `data:` URL is a page (they go through `enter` and
+            // `fetch_page`). A page-started one — a link, a script, a targeted open, a refresh — would
+            // be a spoof with nothing in the address bar but `data:…`, so it is refused here, where
+            // every page-started navigation meets.
+            "data" => Some(
+                "a web page cannot open a data: URL as a page; type it in the address bar"
+                    .to_owned(),
+            ),
             "file" if from_file => None,
             "file" => Some("a web page cannot open a local file".to_owned()),
             s => Some(format!("unsupported link scheme {s}")),

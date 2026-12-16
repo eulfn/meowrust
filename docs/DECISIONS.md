@@ -1613,9 +1613,12 @@ Why: a `data:` URL worked as a sub-resource (`<img src="data:…">`) but not as 
 entry became a search for its text, a link was refused as an unsupported scheme, and a page could not
 be built from a `data:text/html,…` payload at all.
 
-How: `parse_entry` takes a `data:` entry as a URL (`Url::parse` percent-encodes the payload), the link
-check accepts the scheme, and both the window load and the startup/restored-tab fetch decode the
-payload through the provider's own `decode_data_url` under the page body cap — no network, no request.
+How: `parse_entry` takes a `data:` entry as a URL (`Url::parse` percent-encodes the payload), and the
+typed entry, the startup target and a restored tab decode the payload through the provider's own
+`decode_data_url` under the page body cap — no network, no request. A page-started `data:` URL — a
+link, a script's `location`, a targeted open, a `<meta http-equiv=refresh>` — is refused in the one
+funnel every page navigation meets: it would be a page built from bytes a hostile page chose, in a tab
+whose address bar shows nothing but `data:…`, and an opaque origin does not stop that spoof.
 The media type (RFC 2397: everything before the comma, `text/plain` when it names no type; a `charset`
 parameter picks the decoding label, `;base64` the transfer encoding) chooses the view exactly as an
 http response's Content-Type does: `text/html` renders, `text/plain` is shown as text, an image shows
@@ -1626,11 +1629,12 @@ document's origin is opaque: its `localStorage` lives in that document's memory,
 never reaches another document's keys, and no store file is written. That drops the earlier per-URL
 hashed store (S13's exception), because a URL a page can reproduce must not let it nail keys to it.
 
-Verify: `crates/meow-shell/tests/data_urls.rs` was RED first (typed and clicked `data:` URLs searched
-or were refused; two `data:` documents read each other's keys; the too-large page named the search URL
+Verify: `crates/meow-shell/tests/data_urls.rs` was RED first (typed `data:` URLs searched and links
+were refused; two `data:` documents read each other's keys; the too-large page named the search URL
 instead) and GREEN after, over five tests: a typed `data:text/html,<p id=x>hi</p>` builds a page whose
 `#x` reads hi with its own URL as base (a relative link does not resolve against it, an absolute one
-does), a clicked `data:` link builds the same page, a second `data:` document reads none of a first
-one's keys and no store file appears, a payload past the body cap is the named too-large page, and a
-`javascript:` link is still refused. `storage_disk.rs`'s two data: tests became one asserting no file
-and no shared keys. Date: 2026-12-16.
+does), a page-started `data:` navigation is the refusal page saying it was not opened (a link and a
+refresh both; RED first as well, when the link loaded the page), a second `data:` document reads none
+of a first one's keys and no store file appears, a payload past the body cap is the named too-large
+page, and a `javascript:` link is still refused. `storage_disk.rs`'s two data: tests became one
+asserting no file and no shared keys. Date: 2026-12-16.
