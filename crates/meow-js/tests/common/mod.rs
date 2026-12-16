@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A directory of this test's own under the checkout's `target/tmp`, removed when the guard drops —
-/// which a failed assertion's unwind still runs. Tests used to build `std::env::temp_dir()` paths and
+/// which a failed assertion's unwind still runs. Tests used to build paths in the OS temp dir and
 /// delete them by hand; a panic skipped that line, and 3 351 `meow-js-storage-*` directories piled up
 /// in `/tmp` (RAM on the laptop) until it spilled into swap.
 pub struct TmpDir(PathBuf);

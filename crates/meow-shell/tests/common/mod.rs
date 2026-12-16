@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A directory of this test's own under the checkout's `target/tmp`, removed when the guard drops —
-/// which a failed assertion's unwind still runs. Tests used to build `std::env::temp_dir()` paths and
+/// which a failed assertion's unwind still runs. Tests used to build paths in the OS temp dir and
 /// delete them by hand; a panic skipped that line, and `/tmp` (RAM on the laptop) collected them.
 #[derive(Debug)]
 pub struct TmpDir(PathBuf);

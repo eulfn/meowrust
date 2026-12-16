@@ -346,13 +346,20 @@ fi
 echo "SEAM ok"
 
 # A test dir must be a common::TmpDir under the checkout's target/tmp: /tmp is RAM on this laptop, and
-# 3.3 GB of test leftovers there on 2026-12-16 pushed the machine into swap. The guard file itself
-# names env::temp_dir in its doc comment, so crates/*/tests/common/mod.rs is the one file exempt.
-# Reads text, needs no cargo.
-tmpdir_hits=$(grep -rn 'env::temp_dir' "$ROOT"/crates/*/tests "$ROOT"/crates/*/src --include='*.rs' 2>/dev/null \
-  | grep -vE '/tests/common/mod\.rs:' || true)
-if [ -n "$tmpdir_hits" ]; then
-  printf '%s\n' "$tmpdir_hits"
+# 3.3 GB of test leftovers there on 2026-12-16 pushed the machine into swap. The same hazard has several
+# spellings, so the qualified path, a `std::env` import that binds `temp_dir` (a bare `temp_dir()` then
+# has no `env::temp_dir` left to match), the `TMPDIR` variable and a `tempfile` dependency in a crate's
+# manifest are all scanned. A literal `/tmp/` is not: tests read it as a path (`file:///tmp/`, an error
+# page's download name) and window_path.rs deliberately puts a short Wayland socket dir there. Reads
+# text, needs no cargo.
+tmpdir_hits=$(grep -rnE 'env::temp_dir|use std::env::\{[^}]*temp_dir|"TMPDIR"' \
+  "$ROOT"/crates/*/tests "$ROOT"/crates/*/src "$ROOT"/crates/*/examples \
+  "$ROOT"/crates/*/benches "$ROOT"/crates/*/build.rs --include='*.rs' 2>/dev/null || true)
+tempfile_hits=$(grep -nE '^[[:space:]]*tempfile[[:space:]]*=' \
+  "$ROOT"/crates/*/Cargo.toml 2>/dev/null || true)
+if [ -n "$tmpdir_hits" ] || [ -n "$tempfile_hits" ]; then
+  [ -z "$tmpdir_hits" ] || printf '%s\n' "$tmpdir_hits"
+  [ -z "$tempfile_hits" ] || printf '%s\n' "$tempfile_hits"
   echo "TMPDIR fail: a test dir must be a common::TmpDir under target/tmp (RAM-backed /tmp leaked 3.3 GB on 2026-12-16)"
   exit 1
 fi

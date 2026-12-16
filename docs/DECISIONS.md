@@ -2189,3 +2189,23 @@ before and 447 ms after — start-up noise, there is nothing to move — and a l
 scripts ran after the frame, as F019 expects (bbc's ~6.7 s -> ~0.4 s is the same shape at network scale).
 Date: 2026-12-17.
 
+## D326: the TMPDIR gate step scans every spelling of the OS temp dir
+
+Why: the step matched only the text `env::temp_dir`, so `use std::env::{self, temp_dir}` with a bare
+`temp_dir()`, a `use std::env::temp_dir` import, `env::var("TMPDIR")` and a `tempfile` dependency all
+built under the OS temp dir and still passed. /tmp is RAM on this laptop: the leftovers of 2026-12-16
+held 3.3 GB there until the machine swapped, so a test that writes there is the hazard the step exists
+for.
+
+How: the grep now matches the qualified path, a `std::env` import that binds `temp_dir`, and the
+`TMPDIR` variable, over `crates/*/{tests,src,examples,benches}` and `crates/*/build.rs`; a
+`tempfile =` entry in any `crates/*/Cargo.toml` fails too. A literal `/tmp/` is still not scanned
+because tests read it as a path (`file:///tmp/`, an error page's download name) and `window_path.rs`
+deliberately puts a short Wayland socket dir there. R7 allows `CARGO_TARGET_TMPDIR`, which is under
+`target/`, for a crate with no `tests/common`, and the blanket `tests/common/mod.rs` exemption is gone
+now that those four doc comments say "the OS temp dir"; `workflow_selftest.sh` gains one case per
+spelling, so a future narrowing of the grep goes red.
+
+Verify: `workflow_selftest.sh` prints `ok (39 checks)`, each spelling's case having been red under the
+old grep first (the braced import, `TMPDIR` and `tempfile` cases exited 0 there); `scripts/gate.sh`
+prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.

@@ -398,7 +398,7 @@
       return children.indexOf(theirs[j - 1]) > children.indexOf(mine[i - 1]) ? 4 : 2;
     }
     // `isSameNode`: true only for this very node, so a handle read twice, a list entry and the
-    // element itself agree; a clone, a nested node and a twin parsed into another document do not.
+    // element itself agree; a clone, a nested node and a detached twin from `DOMParser` do not.
     // The `wrap` cache holds one wrapper per engine id, so wrapper identity is node identity — one
     // comparison, no tree walk — and a null, undefined or other non-node argument answers false
     // rather than throwing.
@@ -1382,6 +1382,9 @@
     // needs that. A node's `ownerDocument` is the document (see `Node`).
     ownerDocument: null,
     _l: {},
+    // The document is a plain object here, not a `Node` wrapper, so this is the one identity
+    // comparison a page can call on it: true only for the document itself.
+    isSameNode(other) { return other === document; },
     getElementById: (id) => wrap(n.byId(String(id))),
     querySelector: (s) => wrap(n.query(String(s))),
     querySelectorAll: (s) => nodeList(n.queryAll(String(s)).map(wrap)),
