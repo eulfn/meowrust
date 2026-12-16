@@ -336,6 +336,11 @@ fn a_src_scripts_error_text_does_not_reach_the_page() {
     );
 }
 
+/// The page's own build of the box is a machine-speed bet against the shipped 2 s script and 5 s page
+/// budgets: about a second here, and a gate's load multiplies it past them. The budgets are proven where
+/// they live (`budgets.rs`); this file proves the pass, so the heavy page runs under both test seams.
+const BUILD_BUDGET: Duration = Duration::from_secs(60);
+
 #[test]
 fn a_page_that_adds_many_scripts_at_once_does_not_stall_the_pass() {
     let (base, _seen) = serve(Duration::ZERO);
@@ -351,14 +356,19 @@ fn a_page_that_adds_many_scripts_at_once_does_not_stall_the_pass() {
           document.getElementById('log').textContent = 'done';\n\
         }, 0);</script>";
     let mut doc = document(html, &format!("{base}/page.html"));
-    let (js, mut errors) = start(&mut doc, Some(&format!("{base}/page.html")));
-    let js = js.expect("the page has scripts");
+    let (errors, took) = meow_js::with_page_budget(BUILD_BUDGET, || {
+        meow_js::with_script_budget(BUILD_BUDGET, || {
+            let (js, mut errors) = start(&mut doc, Some(&format!("{base}/page.html")));
+            let js = js.expect("the page has scripts");
 
-    // The timer's append, and the pass over the entries it connected, in one tick.
-    let began = Instant::now();
-    js.enter(&mut doc, |_| js.tick(Instant::now()));
-    let took = began.elapsed();
-    errors.extend(js.take_errors());
+            // The timer's append, and the pass over the entries it connected, in one tick.
+            let began = Instant::now();
+            js.enter(&mut doc, |_| js.tick(Instant::now()));
+            let took = began.elapsed();
+            errors.extend(js.take_errors());
+            (errors, took)
+        })
+    });
 
     // The page made far more scripts than the cap, so the one refusal the cap logs (the entry just over it)
     // is expected; anything else would be the pass failing.
