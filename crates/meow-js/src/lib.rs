@@ -54,6 +54,11 @@ const MAX_ERRORS: usize = 64;
 /// superlinear in the elements and a native call cannot be interrupted: `<i></i>` x n took 5.3 s at
 /// 28 KB and 22.9 s at 56 KB (debug), so this is far below [`MAX_STRING_BYTES`].
 pub const MAX_HTML_BYTES: usize = 16 << 10;
+/// Largest selector, class list or tag name one query or collection read may hand to Blitz. Parsing
+/// and matching a selector runs inside one native call, which the script interrupt cannot stop, so the
+/// cost must be bounded by the input alone: a class list of repeated tokens otherwise costs tokens x
+/// class tokens x nodes, and a page froze every tab with one read of `'a '.repeat(8e6)`.
+pub const MAX_SELECTOR_BYTES: usize = 4 << 10;
 /// Text bytes a document's scripts may hand to Blitz in total (J3); the 64 MiB JS heap does not cover
 /// the native memory Blitz copies page text into.
 pub const DOM_TEXT_BYTES: usize = 64 << 20;
@@ -2318,6 +2323,15 @@ fn capped_name(ctx: &Ctx<'_>, name: &str) -> rquickjs::Result<()> {
     Ok(())
 }
 
+/// Refuse a selector or a class list past [`MAX_SELECTOR_BYTES`] with a `RangeError`: the parse and
+/// the match run inside one native call, which the script interrupt cannot cut.
+fn capped_selector(ctx: &Ctx<'_>, s: &str) -> rquickjs::Result<()> {
+    if s.len() > MAX_SELECTOR_BYTES {
+        return throw_range(ctx, "selector is longer than 4 KiB");
+    }
+    Ok(())
+}
+
 /// Fill `buf` from the OS random source: Linux's `/dev/urandom`, opened and read through std (no
 /// dependency). One `crypto.getRandomValues`/`crypto.randomUUID` call is the only caller, and the
 /// buffer is already bounded to [`RANDOM_MAX`] there.
@@ -2721,17 +2735,20 @@ fn install<'js>(
     native!("byId", |_c, d, id: String| Ok::<_, Error>(
         d.get_element_by_id(&id).map(fid)
     ));
-    native!("query", |c, d, s: String| match d.query_selector(&s) {
-        Ok(r) => Ok(r.map(fid)),
-        Err(_) => throw(&c, "invalid selector"),
+    native!("query", |c, d, s: String| {
+        capped_selector(&c, &s)?;
+        match d.query_selector(&s) {
+            Ok(r) => Ok(r.map(fid)),
+            Err(_) => throw(&c, "invalid selector"),
+        }
     });
-    native!(
-        "queryAll",
-        |c, d, s: String| match d.query_selector_all(&s) {
+    native!("queryAll", |c, d, s: String| {
+        capped_selector(&c, &s)?;
+        match d.query_selector_all(&s) {
             Ok(r) => Ok(r.iter().map(|&i| fid(i)).collect::<Vec<_>>()),
             Err(_) => throw(&c, "invalid selector"),
         }
-    );
+    });
     let made = added.clone();
     native_write!("create", |c, d, b, tag: String, track: bool| {
         // J3: a tag name is an atom in Blitz, outside the JS heap, so charge it and refuse an absurd one.
@@ -3137,6 +3154,7 @@ fn install<'js>(
     });
     native!("queryIn", |c, d, id: f64, s: String| {
         let id = element(&c, d, id)?;
+        capped_selector(&c, &s)?;
         match d.query_selector_in(id, &s) {
             Ok(r) => Ok(r.map(fid)),
             Err(_) => throw(&c, "invalid selector"),
@@ -3144,6 +3162,7 @@ fn install<'js>(
     });
     native!("queryAllIn", |c, d, id: f64, s: String| {
         let id = element(&c, d, id)?;
+        capped_selector(&c, &s)?;
         match d.query_selector_all_in(id, &s) {
             Ok(r) => Ok(r.iter().map(|&i| fid(i)).collect::<Vec<_>>()),
             Err(_) => throw(&c, "invalid selector"),
@@ -3152,18 +3171,20 @@ fn install<'js>(
     // The element's descendants a collection read selects, in tree order and never the element
     // itself: one iterative walk behind both `getElementsByTagName` and `getElementsByClassName`.
     // `kind` is `"tag"` (`value` a name matched ASCII case-insensitively, `*` for every element, `""`
-    // for none) or `"class"` (`value` split on whitespace, every token required in `class`). A tag
-    // read never parses a selector, so no name can throw. The walk visits nodes that already exist
-    // and builds none, so a page cannot grow the tree by asking for a collection.
+    // for none) or `"class"` (`value` split on whitespace, every token required in `class`). An
+    // argument past `MAX_SELECTOR_BYTES` is refused before the walk, and a tag read parses no
+    // selector. The walk visits nodes that already exist and builds none, so a page cannot grow the
+    // tree by asking for a collection.
     native!("descendants", |c,
                             d,
                             id: f64,
                             kind: String,
                             value: String| {
         let id = element(&c, d, id)?;
+        capped_selector(&c, &value)?;
         let class = LocalName::from("class");
         let by_class = kind == "class";
-        let wanted: Vec<&str> = value.split_whitespace().collect();
+        let wanted: HashSet<&str> = value.split_whitespace().collect();
         let mut out = Vec::new();
         let mut stack: Vec<NodeId> = d
             .get_node(id)
@@ -3175,7 +3196,18 @@ fn install<'js>(
             let keep = if by_class {
                 !wanted.is_empty()
                     && n.attr(class.clone()).is_some_and(|v| {
-                        wanted.iter().all(|w| v.split_whitespace().any(|t| t == *w))
+                        // One pass over the class attribute, not one scan per wanted token: the
+                        // token is looked up in the set, so the read is linear in the class text.
+                        let mut hit: HashSet<&str> = HashSet::new();
+                        for t in v.split_whitespace() {
+                            if hit.len() == wanted.len() {
+                                break;
+                            }
+                            if wanted.contains(t) {
+                                hit.insert(t);
+                            }
+                        }
+                        hit.len() == wanted.len()
                     })
             } else {
                 value == "*" || (*e.name.local).eq_ignore_ascii_case(value.as_str())
