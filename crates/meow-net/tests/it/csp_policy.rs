@@ -127,39 +127,98 @@ fn an_http_source_matches_the_https_upgrade() {
 /// A fetch list is judged by the sources that can match a URL. An empty list and a list that names
 /// only tokens this build cannot judge both name no fetchable source, so every fetch is refused;
 /// only an absent directive is no restriction, and a list with one judgeable source is held to it.
+/// One row per token kind: `'none'`, empty, modifiers only, unknown only, host, host with a port,
+/// a single-label host, an IPv6 literal, a scheme and a mixed list.
 #[test]
 fn a_fetch_list_that_names_no_matching_source_refuses_every_target() {
-    let document = "https://a.test/page";
+    let page = "https://a.test/page";
     let target = "https://a.test/x";
-    let rows: &[(&str, bool)] = &[
+    let rows: &[(&str, &str, &str, bool)] = &[
         // No directive at all: no restriction.
-        ("", true),
+        ("", page, target, true),
         // An empty list.
-        ("connect-src", false),
+        ("connect-src", page, target, false),
         // A single source that can never match.
-        ("connect-src 'none'", false),
+        ("connect-src 'none'", page, target, false),
         // Modifiers only.
-        ("connect-src 'unsafe-inline'", false),
-        ("connect-src 'nonce-x'", false),
-        ("connect-src 'strict-dynamic'", false),
-        // Tokens this build does not know.
-        ("connect-src 'report-sample'", false),
-        ("connect-src intranet", false),
+        ("connect-src 'unsafe-inline'", page, target, false),
+        ("connect-src 'nonce-x'", page, target, false),
+        ("connect-src 'strict-dynamic'", page, target, false),
+        // A token this build does not know.
+        ("connect-src 'report-sample'", page, target, false),
+        // A single-label host source names that host, and this target is another one.
+        ("connect-src intranet", page, target, false),
         // A host, from both directives.
-        ("connect-src https://a.test", true),
-        ("connect-src https://b.test", false),
-        ("connect-src *", true),
-        ("default-src https://a.test", true),
-        ("default-src 'unsafe-inline'", false),
+        ("connect-src https://a.test", page, target, true),
+        ("connect-src https://b.test", page, target, false),
+        ("connect-src *", page, target, true),
+        ("default-src https://a.test", page, target, true),
+        ("default-src 'unsafe-inline'", page, target, false),
         // A judgeable source decides the list whatever else it names.
-        ("connect-src 'unsafe-inline' https://a.test", true),
-        ("connect-src 'unsafe-inline' https://b.test", false),
+        (
+            "connect-src 'unsafe-inline' https://a.test",
+            page,
+            target,
+            true,
+        ),
+        (
+            "connect-src 'unsafe-inline' https://b.test",
+            page,
+            target,
+            false,
+        ),
+        // A host with a port names that port alone.
+        (
+            "connect-src https://a.test:8443",
+            page,
+            "https://a.test:8443/x",
+            true,
+        ),
+        (
+            "connect-src https://a.test:8443",
+            page,
+            "https://a.test:9999/x",
+            false,
+        ),
+        // A single-label host is a host source (CSP3's host grammar), so a page on an intranet
+        // server can name it; it was dropped as an unknown token, which refused every fetch.
+        (
+            "connect-src http://intranet:8080",
+            "http://intranet:8080/page",
+            "http://intranet:8080/api",
+            true,
+        ),
+        (
+            "connect-src http://intranet:8080",
+            "http://intranet:8080/page",
+            "http://intranet:9090/api",
+            false,
+        ),
+        // CSP3's host-part cannot spell an IPv6 literal: a browser ignores the source, and the
+        // fail-closed list then refuses every fetch.
+        (
+            "connect-src http://[::1]:8080",
+            "http://[::1]:8080/page",
+            "http://[::1]:8080/x",
+            false,
+        ),
+        // A scheme source names every URL with that scheme, plus the https upgrade from http.
+        ("connect-src https:", page, "https://b.test/x", true),
+        ("connect-src https:", page, "http://b.test/x", false),
+        ("connect-src http:", page, "https://b.test/x", true),
+        // A host and a scheme in one list: either source is enough.
+        (
+            "connect-src https://b.test https:",
+            page,
+            "https://c.test/x",
+            true,
+        ),
     ];
-    for (header, allows) in rows {
+    for (header, document, url, allows) in rows {
         assert_eq!(
-            ScriptPolicy::parse(header).allows_connect(document, target),
+            ScriptPolicy::parse(header).allows_connect(document, url),
             *allows,
-            "{header:?}"
+            "{header:?} for {url}"
         );
     }
 }
