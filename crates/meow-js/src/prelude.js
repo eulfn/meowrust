@@ -3529,6 +3529,10 @@
         out = new Set();
         seen.set(v, out);
         for (const x of v) out.add(clone(x));
+      } else if (v instanceof File) {
+        out = new File([v._bytes], v.name, { type: v.type, lastModified: v.lastModified });
+      } else if (v instanceof Blob) {
+        out = new Blob([v._bytes], { type: v.type });
       } else if (v instanceof Error) {
         out = new Error(v.message);
         out.name = v.name;
