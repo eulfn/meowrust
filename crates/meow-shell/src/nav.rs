@@ -33,6 +33,15 @@ fn clean_final_url(s: &str) -> String {
         .unwrap_or_else(|_| s.to_owned())
 }
 
+/// The form a URL compares in as a history entry: userinfo and fragment removed. History drops
+/// userinfo, and a fragment never reaches the server, so the same address with another fragment is
+/// the same entry.
+fn entry_url(url: &Url) -> Url {
+    let mut url = without_userinfo(url.clone());
+    url.set_fragment(None);
+    url
+}
+
 /// The request keeps its userinfo (ureq turns it into `Authorization: Basic`; that is the only way to
 /// reach a Basic-auth site here), but an error page and its "Try again" link are on screen and must
 /// not carry the password. Errors meow-net builds name the request URL, so clean them at the boundary.
@@ -714,6 +723,11 @@ impl Page {
 pub struct CertPage {
     pub host: String,
     pub url: String,
+    /// The address the load was asked for; `url` is the hop that failed after any redirect.
+    /// "Continue anyway" matches the current history entry against this, with fragment and
+    /// userinfo removed, so a startup target that redirects into the refused host takes its own
+    /// entry instead of pushing a second one.
+    pub target: String,
     /// TLS's account of the failure, so the page can be shown again unchanged.
     pub reason: String,
     /// False for a host with a live HSTS entry: RFC 6797 12.1 leaves no way to override, so
@@ -1146,10 +1160,11 @@ impl Navigator {
     /// download like any other (D74). The certificate page itself is not a history entry (`failed`),
     /// so this is what puts the site in history — once, now that it loads.
     ///
-    /// A startup target is the exception: the shell records that address before the window exists,
-    /// loaded or not, so the load takes the existing entry's place instead of adding a second one for
-    /// the same site — a push would leave the address and the page it redirects to, and Back would
-    /// then land on the same site again. A typed address has no entry for the replace to take.
+    /// When the current entry is the address the load was asked for (`target`, which is the startup
+    /// target the shell records before the window exists), the load takes that entry's place instead
+    /// of adding a second one for the same site — a push would leave the address and the page it
+    /// redirects to, and Back would then re-run the redirect. The comparison drops fragment and
+    /// userinfo, as history drops userinfo; a typed address has no entry for the replace to take.
     pub fn certificate_continue_next(&mut self, page: &CertPage) -> Next {
         // RFC 6797 12.1: a host that asked for https only gets no recourse to a certificate error. Its
         // page carries no "Continue anyway"; a forced one is a no-op that leaves the same page up.
@@ -1177,16 +1192,18 @@ impl Navigator {
         }
         match parsed {
             Ok(url) => {
-                // The entry this refusal is about, when the shell already recorded it: the startup
+                // The entry this refusal belongs to, when the shell already recorded it: a startup
                 // target goes into history before the window exists, loaded or not, so continuing is
-                // that address loading for real. A push adds the site a second time when it redirects
-                // — `[address, final]`, so Back lands on the same page again — while a typed address
-                // has no entry for a replace to take. The scheme rule the other navigations use is
-                // the push's, so `from_file` is read the same way.
-                let step = if self.current() == Some(&url) {
-                    Step::Replace
-                } else {
-                    Step::Push
+                // that address loading for real. The refused `url` can be a redirect hop, so the
+                // entry is matched against the requested `target`. A push adds the site a second
+                // time when it redirects — `[address, final]`, so Back re-runs the redirect — while
+                // a typed address has no entry for a replace to take. The scheme rule the other
+                // navigations use is the push's, so `from_file` is read the same way.
+                let step = match (self.current(), Url::parse(&page.target)) {
+                    (Some(current), Ok(target)) if entry_url(current) == entry_url(&target) => {
+                        Step::Replace
+                    }
+                    _ => Step::Push,
                 };
                 let from_file = self.current().is_some_and(|u| u.scheme() == "file");
                 self.go_from_next(from_file, url, Download::Allow, self.page_initiator(), step)
@@ -1907,6 +1924,7 @@ pub fn error_page(target: &str, error: &LoadError) -> Page {
         } => Some(CertPage {
             host: host.clone(),
             url: url.clone(),
+            target: target.to_owned(),
             reason: reason.clone(),
             overridable: *overridable,
             fingerprint: *fingerprint,
