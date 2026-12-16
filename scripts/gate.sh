@@ -284,6 +284,19 @@ if [ -f "$ROOT/docs/ALPHA.md" ] && [ -f "$SCRIPT_DIR/docs_check.sh" ]; then
   echo "DOCS ok"
 fi
 
+# docs/DECISIONS.md is append-only and merged from branches: a resolve that keeps both sides' heading
+# leaves one decision looking like two and the numbering no longer follows the file — a state neither
+# side's own diff shows. The check reads text only; the selftest plants each kind of damage, so it
+# cannot rot into a script that passes everything.
+if [ -f "$ROOT/docs/DECISIONS.md" ] && [ -f "$SCRIPT_DIR/decisions_check.sh" ]; then
+  if ! bash "$SCRIPT_DIR/decisions_check.sh" "$ROOT/docs/DECISIONS.md" >"$TMP/decisions.log" 2>&1; then
+    step_fail DOCS "bash scripts/decisions_check.sh docs/DECISIONS.md" "$TMP/decisions.log"
+  fi
+  if ! bash "$SCRIPT_DIR/tests/decisions_check_selftest.sh" "$TMP" >"$TMP/decisions-selftest.log" 2>&1; then
+    step_fail DOCS "bash scripts/tests/decisions_check_selftest.sh" "$TMP/decisions-selftest.log"
+  fi
+fi
+
 # M7/D28: the harness also runs as a cargo test (so its result folds into `tests=`). Cargo captures a
 # passing test's stdout, so run the binary as its own step to surface the count (or the SKIP line).
 # The `-p meow-conformance` gate must run it too: the crate-only path has no workspace step and would
