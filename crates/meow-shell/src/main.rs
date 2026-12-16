@@ -488,6 +488,19 @@ enum Entry {
     },
 }
 
+/// The title the window shows for whichever entry is open, from the entry, the tab's label and the
+/// find prompt: an address bar shows its own line — the seeded URL, the text being typed, or the
+/// completion — so a page whose due scripts run before the first keystroke cannot put the tab's
+/// "Start" over it. `refresh_title` and `paste_into_entry` ask this one place instead of keeping a
+/// copy of the choice each.
+fn entry_title(entry: &Entry, tab: &str, find: &str) -> String {
+    match entry {
+        Entry::Address(entry) => entry.title(),
+        Entry::Find { .. } => find.to_owned(),
+        Entry::None => tab.to_owned(),
+    }
+}
+
 impl Entry {
     /// Ctrl+L: the address bar in front of `current`, whatever was open before.
     fn address(current: Option<String>) -> Self {
@@ -913,11 +926,8 @@ impl Shell {
         // GET can reopen is written (never a form POST's result, never a local file), and the saved
         // tabs still queued for the restore are written too (batch-6 T3).
         self.session.save(&self.session_urls());
-        if matches!(self.entry, Entry::Find { .. }) {
-            self.set_title(window_id, &self.find_title());
-        } else {
-            self.set_title(window_id, &self.tabs.title());
-        }
+        let title = entry_title(&self.entry, &self.tabs.title(), &self.find_title());
+        self.set_title(window_id, &title);
     }
 
     /// Record the visit the active tab owes, under the label that tab has now (F019): its due
@@ -1434,10 +1444,7 @@ impl Shell {
             return;
         }
         self.entry.edit(&self.store, |entry| entry.paste(clip));
-        let title = match &self.entry {
-            Entry::Address(entry) => entry.title(),
-            _ => self.find_title(),
-        };
+        let title = entry_title(&self.entry, &self.tabs.title(), &self.find_title());
         self.set_title(window_id, &title);
     }
 
@@ -2223,8 +2230,10 @@ fn request_clipboard(event_loop: &dyn ActiveEventLoop) -> Option<AsyncRequestSer
 #[cfg(test)]
 mod tests {
     use super::{
-        Entry, RefreshChain, Shell, check_adapter, frames_shortfall, page_may_navigate, parse_args,
+        Entry, RefreshChain, Shell, check_adapter, entry_title, frames_shortfall,
+        page_may_navigate, parse_args,
     };
+    use meow_shell::nav::UrlEntry;
 
     #[test]
     fn a_short_refresh_ping_pong_is_dropped_but_a_timed_redirect_and_a_new_visit_run() {
@@ -2380,5 +2389,59 @@ mod tests {
     #[test]
     fn without_a_frame_limit_there_is_no_shortfall() {
         assert_eq!(frames_shortfall(None, 0), None);
+    }
+
+    /// The address bar's own line, never the tab's label: Ctrl+T opens the entry already seeded, and
+    /// the start page's due scripts run once more before the first keystroke, so what the user saw
+    /// must be what they type over.
+    #[test]
+    fn an_empty_address_entry_shows_its_own_title_not_the_tabs() {
+        let address = UrlEntry::seed(String::new());
+        let expected = address.title();
+        assert_eq!(entry_title(&Entry::Address(address), "Start", ""), expected);
+        assert_ne!(expected, "Start", "the seeded title is the tab label");
+    }
+
+    #[test]
+    fn a_typed_address_entry_shows_its_own_title() {
+        let address = UrlEntry::seed("https://example.test/".to_owned());
+        let expected = address.title();
+        assert_eq!(entry_title(&Entry::Address(address), "Start", ""), expected);
+        assert!(expected.contains("https://example.test/"), "{expected}");
+    }
+
+    #[test]
+    fn find_still_shows_the_find_title() {
+        let entry = Entry::Find {
+            query: UrlEntry::seed("needle".to_owned()),
+            status: Some("find: needle (1/2)".to_owned()),
+        };
+        assert_eq!(
+            entry_title(&entry, "Start", "find: needle (1/2)"),
+            "find: needle (1/2)"
+        );
+    }
+
+    #[test]
+    fn no_entry_shows_the_tab_label() {
+        assert_eq!(
+            entry_title(&Entry::None, "[1/1] Start - meow", ""),
+            "[1/1] Start - meow"
+        );
+    }
+
+    /// A running page's due scripts call `refresh_title` again with the page's own label; while the
+    /// address entry is open that label changes nothing on screen, so the entry's line is the answer
+    /// before and after the scripts and the first keystroke lands in what the user read.
+    #[test]
+    fn a_running_page_cannot_take_the_title_from_an_open_entry() {
+        let address = UrlEntry::seed(String::new());
+        let expected = address.title();
+        let entry = Entry::Address(address);
+        assert_eq!(entry_title(&entry, "Start", ""), expected);
+        assert_eq!(
+            entry_title(&entry, "the page's scripted title", ""),
+            expected
+        );
     }
 }
