@@ -310,9 +310,9 @@ fn an_image_redirect_is_judged_again_on_each_hop() {
     );
 }
 
-/// A `data:` URL that names no media type of its own is still the image Blitz asked for — an image
-/// request carries no `Accept` — so `img-src` judges it; a `data:` stylesheet names its kind through
-/// Blitz's `Accept` and stays a stylesheet.
+/// A `data:` URL that names no media type of its own is judged by what its payload sniffs as: a
+/// PNG is the image Blitz asked for — an image request carries no `Accept` — so `img-src` judges
+/// it, while a `data:` stylesheet names its kind through Blitz's `Accept` and stays a stylesheet.
 #[test]
 fn img_src_judges_a_data_url_that_names_no_media_type() {
     let provider = MeowNetProvider::with_policy(
@@ -321,8 +321,8 @@ fn img_src_judges_a_data_url_that_names_no_media_type() {
     );
     for url in [
         "data:image/png;base64,AA",
-        "data:;base64,AA",
-        "data:application/octet-stream;base64,AA",
+        "data:;base64,iVBORw0KGgo=",
+        "data:application/octet-stream;base64,iVBORw0KGgo=",
         "https://a.test/i.png",
     ] {
         let (_, why) = run(&provider, url).unwrap_err();
@@ -352,4 +352,35 @@ fn img_src_judges_a_data_url_that_names_no_media_type() {
         .expect("handler never called")
         .expect("a data: font is not an image");
     assert_eq!(&bytes[..], &[0]);
+}
+
+/// Blitz sends an image, a font and an iframe with no `Accept`, so an untyped `data:` URL is judged
+/// by what its payload sniffs as: a font and a frame reach the handler, an image is refused. A page
+/// with `img-src 'none'` must not lose its inlined icons and frames, and must not show the image.
+#[test]
+fn an_untyped_data_url_is_judged_by_its_payload() {
+    let provider = MeowNetProvider::with_policy(
+        "https://page.test/",
+        Some(ScriptPolicy::parse("img-src 'none'")),
+    );
+    for (kind, url, bytes) in [
+        // Fontello, IcoMoon and webpack url-loader output an octet-stream woff2.
+        (
+            "font",
+            "data:application/octet-stream;base64,d09GMgABAAA=",
+            &b"wOF2\0\x01\0\0"[..],
+        ),
+        ("iframe", "data:,%3Cp%3Ehi", b"<p>hi"),
+    ] {
+        let (_, got) = run(&provider, url).unwrap_or_else(|(_, why)| panic!("{kind}: {why}"));
+        assert_eq!(&got[..], bytes, "{kind}");
+    }
+
+    for url in [
+        "data:;base64,iVBORw0KGgo=",
+        "data:application/octet-stream;base64,iVBORw0KGgo=",
+    ] {
+        let (_, why) = run(&provider, url).unwrap_err();
+        assert!(why.contains("img-src"), "{url}: {why}");
+    }
 }
