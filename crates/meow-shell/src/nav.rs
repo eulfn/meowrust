@@ -2469,6 +2469,14 @@ fn flat(s: &str, cap: usize) -> String {
     out
 }
 
+/// A page's visit, owed to history once its scripts have run (F019): the URL it landed on and
+/// whether the user typed it. It sits on the tab that showed the page, so a record written after
+/// the active tab changed is filed under the page's own title, never another tab's.
+pub struct Visit {
+    pub url: String,
+    pub typed: bool,
+}
+
 /// One tab: its own history, its own zoom, and its document while it is not the one in the window
 /// (the active tab's document lives in the `View`, so `doc` is `None` for it). `D` is
 /// `Box<dyn Document>` in the shell and a stand-in in tests.
@@ -2484,6 +2492,8 @@ pub struct Tab<D> {
     /// page writes it through the document's engine and the next document here is born with it; a
     /// new tab starts with the empty string and never shares the cell with another tab.
     pub window_name: WindowName,
+    /// The visit this tab's page owes history; see [`Tabs::owe_visit`].
+    pending_visit: Option<Visit>,
 }
 
 /// One Ctrl+= / Ctrl+- step, in tenths: the same 0.1 blitz-shell's own shortcut uses.
@@ -2535,6 +2545,7 @@ impl<D> Tabs<D> {
                 label,
                 zoom: 1.0,
                 window_name,
+                pending_visit: None,
             }],
             active: 0,
             closed: Vec::new(),
@@ -2580,6 +2591,21 @@ impl<D> Tabs<D> {
 
     pub fn tab_mut(&mut self) -> &mut Tab<D> {
         &mut self.tabs[self.active]
+    }
+
+    /// Note the visit the active tab's page owes history (F019). Its scripts have not run when
+    /// `show` lands it, so the record is written once they have, or before the tab is left.
+    pub fn owe_visit(&mut self, url: String, typed: bool) {
+        self.tab_mut().pending_visit = Some(Visit { url, typed });
+    }
+
+    /// Take the visit the active tab owes history, with the label that tab has now. The visit
+    /// belongs to the tab that showed the page, so a record written after a switch files it under
+    /// that tab's title, never the newly active tab's.
+    pub fn take_visit(&mut self) -> Option<(Visit, String)> {
+        let tab = &mut self.tabs[self.active];
+        let visit = tab.pending_visit.take()?;
+        Some((visit, tab.label.clone()))
     }
 
     /// True at [`MAX_OPEN_TABS`]: further opens are refused until a tab is closed. The saved session
@@ -2630,6 +2656,7 @@ impl<D> Tabs<D> {
             label,
             zoom: self.base_zoom,
             window_name,
+            pending_visit: None,
         });
         let i = self.tabs.len() - 1;
         self.tell_visibility(i, false);
@@ -2970,6 +2997,29 @@ mod tests {
                 "[1] (no page loaded yet)".to_owned(),
                 "[2*] https://second.example/page?q=1".to_owned(),
             ]
+        );
+    }
+
+    /// F019: the visit a page owes history belongs to the tab that showed it. It is taken with that
+    /// tab's label, so a record that runs after the user switched tabs files it under the page's own
+    /// title, never the newly active tab's.
+    #[test]
+    fn a_pending_visit_stays_with_the_tab_that_showed_the_page() {
+        let mut tabs = tabs(&["A", "B"], 0);
+        tabs.owe_visit("https://a.test/".to_owned(), false);
+        assert!(tabs.switch(1, |doc| doc));
+        assert!(
+            tabs.take_visit().is_none(),
+            "the tab that became active owes nothing"
+        );
+        assert!(tabs.switch(0, |doc| doc));
+        let (visit, label) = tabs
+            .take_visit()
+            .expect("the first tab still owes its visit");
+        assert_eq!(visit.url, "https://a.test/");
+        assert_eq!(
+            label, "A",
+            "the visit is filed under the tab that showed it"
         );
     }
 

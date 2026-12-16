@@ -276,15 +276,10 @@ fn run(started: Instant) -> ExitCode {
     // page is not a visit, as on the typed path: the refused address did not load. F019: the record
     // is written once the label is final — after the scripts this build left due have run on the
     // window's first turn (`Shell::record_pending_visit`) — so history keeps the title a script set.
-    let mut pending_visit = None;
-    if let Some(url) = navigator.current()
-        && !page.failed
-    {
-        pending_visit = Some(Visit {
-            url: url.to_string(),
-            typed: false,
-        });
-    }
+    let startup_visit = navigator
+        .current()
+        .filter(|_| !page.failed)
+        .map(ToString::to_string);
     let first_refresh = page
         .refresh
         .or_else(|| page_refresh(&doc, &target))
@@ -321,7 +316,9 @@ fn run(started: Instant) -> ExitCode {
         scheme,
     );
     // F019: the startup page's visit, recorded once its due scripts have run.
-    application.pending_visit = pending_visit;
+    if let Some(url) = startup_visit {
+        application.tabs.owe_visit(url, false);
+    }
     application.refresh = first_refresh;
     application.session = session.clone();
     application.add_window(WindowConfig::new(Box::new(doc), VelloWindowRenderer::new()));
@@ -653,10 +650,6 @@ struct Shell {
     abandoned: loading::Abandoned,
     /// Whether the cap's one line has been printed for this episode; cleared once a slot comes back.
     cap_noted: bool,
-    /// The visit the window owes the store, waiting for the page's label to be final (F019): the
-    /// scripts a build left due have not run when `show` lands the page, so the record is written by
-    /// [`Shell::record_pending_visit`] on the turn that runs them.
-    pending_visit: Option<Visit>,
 }
 
 /// One navigation in flight (D94): the load's worker, and — for a Ctrl/middle-clicked link — the new
@@ -667,13 +660,6 @@ struct Pending {
     new_tab: Option<Navigator>,
     /// The load answers an address the user typed (T4, U1): its landing is recorded as typed, and a page's
     /// own navigation cannot supersede it. It is dropped with the load, so Esc or a newer load clears it.
-    typed: bool,
-}
-
-/// A visit the window owes the store (F019): `show` stashes it, and the turn that runs the page's due
-/// scripts records it under the label the page has then — the title a script set, not the markup's.
-struct Visit {
-    url: String,
     typed: bool,
 }
 
@@ -733,7 +719,6 @@ impl Shell {
             pending_scroll: None,
             abandoned: loading::Abandoned::default(),
             cap_noted: false,
-            pending_visit: None,
         }
     }
 
@@ -765,10 +750,7 @@ impl Shell {
         // a redirect, a meta refresh, a restored tab — is a page's record, which Enter will not take.
         // F019: the write waits for the label the page has once its due scripts have run.
         if !page.failed && !page.url.starts_with("meow://") {
-            self.pending_visit = Some(Visit {
-                url: page.url.clone(),
-                typed,
-            });
+            self.tabs.owe_visit(page.url.clone(), typed);
         }
         self.tabs.tab_mut().label = label;
         // An automatic refresh's landing extends the chain; any navigation the user made — typed, a
@@ -930,15 +912,15 @@ impl Shell {
         }
     }
 
-    /// Record the visit the last [`Shell::show`] owed, under the label the page has now (F019): its due
+    /// Record the visit the active tab owes, under the label that tab has now (F019): its due
     /// scripts have run by the time the window asks, so the title they set is the one history keeps.
     /// A page whose scripts never ran (the next page replaced it first) is recorded with the markup's
-    /// title, which is all there is.
+    /// title, which is all there is; the visit stays with the tab that showed the page, so a switch
+    /// cannot file it under the tab that became active.
     fn record_pending_visit(&mut self) {
-        let Some(visit) = self.pending_visit.take() else {
+        let Some((visit, label)) = self.tabs.take_visit() else {
             return;
         };
-        let label = self.tabs.tab().label.clone();
         if visit.typed {
             self.store.record_typed(&visit.url, &label);
         } else {
@@ -1403,6 +1385,9 @@ impl Shell {
 
     /// Show tab `i`: its document goes into the view, the one it replaces is kept for its tab.
     fn switch_tab(&mut self, window_id: WindowId, i: usize) {
+        // F019: the tab being left owes its visit, recorded under its own label before another tab
+        // becomes active — a switch is not a reason to lose it or to file it under the new title.
+        self.record_pending_visit();
         // The old tab's pending navigation belongs to the old tab (D94).
         self.cancel_current_load(window_id);
         // D143: remember where the tab being left is scrolled, on its current entry, so a later
@@ -1498,6 +1483,8 @@ impl Shell {
                 return true;
             }
             Action::CloseTab => {
+                // F019: the tab being closed owes its visit first, under its own label.
+                self.record_pending_visit();
                 // Closing the active tab abandons its pending navigation (D94).
                 self.cancel_current_load(window_id);
                 let windows = &mut self.inner.windows;
