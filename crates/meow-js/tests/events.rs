@@ -244,6 +244,66 @@ fn a_page_with_no_scripts_reads_complete() {
     assert_eq!(doc.find_title_node().unwrap().text_content(), "complete");
 }
 
+/// `readystatechange` fires at the document each time the stage moves, before `DOMContentLoaded` and
+/// before `load`, through both a listener and the `onreadystatechange` IDL handler. A page that waits
+/// on the event instead of polling would otherwise never wake, now that the getter reports the stage.
+#[test]
+fn readystatechange_fires_at_each_move_before_the_lifecycle_events() {
+    let (doc, _js) = start(
+        "<p id=o></p><script>
+          var log = [];
+          var show = function () { document.getElementById('o').textContent = log.join(','); };
+          document.addEventListener('readystatechange', function (e) { log.push('rs:' + document.readyState + (e.target === document) + e.bubbles); show(); });
+          document.onreadystatechange = function () { log.push('ors:' + document.readyState); show(); };
+          document.addEventListener('DOMContentLoaded', function () { log.push('dcl'); show(); });
+          window.addEventListener('load', function () { log.push('load'); show(); });
+        </script>",
+    );
+    assert_eq!(
+        text(&doc, "o"),
+        "ors:interactive,rs:interactivetruefalse,dcl,ors:complete,rs:completetruefalse,load"
+    );
+}
+
+/// The domready helper pattern: branch on the state, else wait for `readystatechange` to say
+/// `"complete"`. It must run its init, exactly once, and never before the page is complete.
+#[test]
+fn a_page_that_waits_for_complete_runs_its_init_once() {
+    let (doc, _js) = start(
+        "<p id=o></p><script>
+          var calls = 0;
+          var go = function () { calls++; document.getElementById('o').textContent = calls + ':' + document.readyState; };
+          if (document.readyState === 'complete') go();
+          else document.addEventListener('readystatechange', function () {
+            if (document.readyState === 'complete') go();
+          });
+        </script>",
+    );
+    assert_eq!(text(&doc, "o"), "1:complete");
+}
+
+/// A `readystatechange` listener runs under the page's script budget like any other handler: one that
+/// never returns is cut, so the page cannot hang the engine from the event this change added.
+#[test]
+fn a_runaway_readystatechange_listener_is_cut_by_the_script_budget() {
+    let t = Instant::now();
+    let (doc, _js, errs) = start_keeping_errors(
+        "<p id=o>0</p><script>
+          document.addEventListener('readystatechange', function () { while (true) {} });
+        </script>",
+    );
+    assert!(
+        t.elapsed() < Duration::from_secs(10),
+        "took {:?}",
+        t.elapsed()
+    );
+    assert!(
+        errs.iter().any(|e| e.contains("budget")),
+        "the run was cut, not completed: {errs:?}"
+    );
+    assert_eq!(text(&doc, "o"), "0", "the page's own code never ran again");
+}
+
 #[test]
 fn listeners_bubble_stop_remove_and_attribute_handlers() {
     let (mut doc, js) = start(
