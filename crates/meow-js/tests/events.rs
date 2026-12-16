@@ -1,5 +1,8 @@
 //! M6 part 2 (D27), window-free: timers, listeners and the extra DOM, driven straight through `Js`.
 
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use blitz_dom::{BaseDocument, DocumentConfig};
@@ -47,6 +50,43 @@ fn start_keeping_errors(html: &str) -> (BaseDocument, Js, Vec<String>) {
     .into_inner();
     let (js, errs) = meow_js::start(&mut doc, None);
     (doc, js.expect("engine"), errs)
+}
+
+/// A loopback server answering every request with a script that records `document.readyState`: an
+/// external `src` needs an origin to resolve against.
+fn serve_defer() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf);
+            let body = "log.push('defer:' + document.readyState);";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    base
+}
+
+/// [`start`], with the document's own base: a `src` script resolves against it.
+fn start_at(base: &str, html: &str) -> (BaseDocument, Js) {
+    let mut doc = HtmlDocument::from_html(
+        html,
+        DocumentConfig {
+            base_url: Some(base.to_owned()),
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let (js, errs) = meow_js::start(&mut doc, Some(base));
+    assert!(errs.is_empty(), "{errs:?}");
+    (doc, js.expect("engine"))
 }
 
 fn text(doc: &BaseDocument, id: &str) -> String {
@@ -233,6 +273,31 @@ fn ready_state_follows_the_documents_lifecycle() {
     assert_eq!(
         text(&doc, "o"),
         "script:loading,dcl:interactive,load:complete"
+    );
+}
+
+/// A `defer` external script runs after the parser's own scripts and before `DOMContentLoaded`, and
+/// the parser is done by then: HTML has `document.readyState` `"interactive"`, as browsers report,
+/// while the inline script that preceded it still reads `"loading"`.
+#[test]
+fn a_deferred_script_reads_the_document_interactive() {
+    let base = serve_defer();
+    let (doc, _js) = start_at(
+        &base,
+        "<p id=o></p><script>
+          var log = [];
+          var show = function () { document.getElementById('o').textContent = log.join(','); };
+          log.push('inline:' + document.readyState);
+        </script>
+        <script defer src=\"/d.js\"></script>
+        <script>
+          document.addEventListener('DOMContentLoaded', function () { log.push('dcl:' + document.readyState); show(); });
+          window.addEventListener('load', function () { log.push('load:' + document.readyState); show(); });
+        </script>",
+    );
+    assert_eq!(
+        text(&doc, "o"),
+        "inline:loading,defer:interactive,dcl:interactive,load:complete"
     );
 }
 

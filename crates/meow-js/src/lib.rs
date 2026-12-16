@@ -1172,8 +1172,9 @@ pub struct Js {
     /// The [`SCHEME_GEN`] this document last walked its `MediaQueryList`s for; see [`Js::tick`].
     scheme_gen: Cell<u64>,
     /// The page lifecycle's stage, which `document.readyState` reads: [`ReadyState::Loading`] while the
-    /// page's scripts run, `Interactive` between `DOMContentLoaded` and `load`, `Complete` after. The
-    /// prelude's getter asks through a native, so the value is the engine's, not a script's.
+    /// parser's own and `async` scripts run, `Interactive` from the deferred batch to `load`,
+    /// `Complete` after. The prelude's getter asks through a native, so the value is the engine's, not
+    /// a script's.
     ready: Rc<Cell<ReadyState>>,
 }
 
@@ -4151,6 +4152,9 @@ struct Script {
     source: Result<String, String>,
     /// A `src` script: its error is muted for the page, as a non-CORS external script's is.
     external: bool,
+    /// A `defer` external script: it runs after the parser's own and `async` scripts, when HTML has
+    /// the document `"interactive"` — before `DOMContentLoaded`.
+    deferred: bool,
 }
 
 /// When a classic external script runs: with the parser's own scripts in document order, after them
@@ -4416,13 +4420,14 @@ fn collect(
     }
     debug_assert_eq!(order.len(), planned.len(), "a script fell out of the order");
 
-    let mut planned: Vec<Option<(NodeId, String, ScriptSource)>> = planned
+    let mut planned: Vec<Option<(NodeId, String, ScriptSource, bool)>> = planned
         .into_iter()
-        .map(|(id, label, source, _)| Some((id, label, source)))
+        .map(|(id, label, source, timing)| Some((id, label, source, timing == Timing::Defer)))
         .collect();
     let mut scripts = Vec::with_capacity(order.len());
     for index in order {
-        let (id, label, source) = planned[index].take().expect("a script was ordered twice");
+        let (id, label, source, deferred) =
+            planned[index].take().expect("a script was ordered twice");
         let external = matches!(source, ScriptSource::External { .. });
         scripts.push(Script {
             id,
@@ -4434,6 +4439,7 @@ fn collect(
                     .unwrap_or_else(|| Err("script was not fetched".into())),
             },
             external,
+            deferred,
         });
     }
     scripts
@@ -4763,12 +4769,20 @@ impl Js {
     /// what is left of them. Errors are returned (one line each) and are the caller's to log.
     pub fn run_scripts(&mut self, doc: &mut BaseDocument) -> Vec<String> {
         // F019 step 5: the page's scripts run while the document is loading — `prepare` already set
-        // that, and a bare engine (`Js::new`) starts complete until its scripts run here.
+        // that, and a bare engine (`Js::new`) starts complete until its scripts run here. This is the
+        // one call for a document: `PageDoc::run_scripts` takes `scripts_due` once, and a second call
+        // on a live engine would move the state back after `load`.
         self.ready.set(ReadyState::Loading);
         let scripts = collect(doc, self.base.as_ref(), Some(&*self.policy.borrow()));
         let mut errors = vec![];
         self.enter(doc, |_| {
             for s in scripts {
+                // A deferred script runs once the parser is done, when HTML has the document
+                // `"interactive"` — before `DOMContentLoaded`; the parser's own and `async` scripts
+                // still read `"loading"`.
+                if s.deferred {
+                    self.ready.set(ReadyState::Interactive);
+                }
                 CURRENT_SCRIPT.with(|c| c.set(Some(s.id)));
                 let (r, refused) = match s.source {
                     Ok(src) => (self.eval_script(&s.label, &src, s.external), false),
