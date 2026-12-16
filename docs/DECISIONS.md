@@ -1718,3 +1718,23 @@ fallback while `script-src 'unsafe-inline'` still runs the page's timer), and
 `connect_src_judges_a_relative_fetch_at_the_pushed_location` was RED first (`sent`: the check
 judged `/x` while the fetch asked `/sub/x`) and is GREEN after, a policy naming only `/x` refusing a
 `fetch('x')` made after `pushState('/sub/')` with the server seeing no `/sub/x`. Date: 2026-12-15.
+
+## D313: a `--frames` run prints the first paint and the network totals, both before the frame count
+
+Why: the branch's net line and staging's first-paint line ("a `--frames` run reports time to first paint,
+before the frame count") were each written to print immediately before `rendered`, and the rebase puts both
+in the same block. Dropping either would lose a number the run reports, so both stay, and the order is
+fixed here rather than left to whoever edits the block.
+
+How: a `--frames` run prints `first frame <ms> ms` when a frame was painted, then `net <bytes> bytes
+<requests> requests <cache hits> cache hits`, then `rendered <N> frames`; the adapter line keeps its place
+after the count. Both lines are additive: `scripts/headless_window.sh` and the survey parse `^rendered`
+and `^adapter:` anchored, and the first-paint test requires its line before `rendered`, not immediately
+before it. The counters are process-wide and never reset; no cap, timeout or budget a page can reach
+changes.
+
+Verify: `crates/meow-shell/tests/window_path.rs::the_first_frame_reports_its_time_before_the_rendered_line`
+is GREEN with the net line between the two, and `crates/meow-net/tests/net_bytes.rs`::
+two_loads_of_one_cacheable_page_count_its_bytes_one_request_and_one_hit is GREEN (one request, one cache
+hit, at least the 1000 body bytes); `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh`
+prints `PROVED`. Date: 2026-12-16.

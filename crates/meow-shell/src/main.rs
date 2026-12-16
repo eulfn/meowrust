@@ -372,6 +372,14 @@ fn run(started: Instant) -> ExitCode {
         if first > 0 {
             println!("first frame {first} ms");
         }
+        // What the whole run cost the network: response body bytes, requests that went out, and the
+        // answers the HTTP cache gave without one. `--frames` only, so an interactive run's terminal
+        // stays as it was.
+        let net = meow_net::net_stats();
+        println!(
+            "net {} bytes {} requests {} cache hits",
+            net.bytes, net.requests, net.cache_hits
+        );
         println!("rendered {rendered_count} frames");
     }
     // R30: name the adapter the probe selected, after the frame count, so the headless proof can
