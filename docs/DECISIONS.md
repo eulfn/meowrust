@@ -2329,3 +2329,27 @@ keeps the method and body; in `crates/meow-shell/tests/csp.rs`,
 allowed action redirects cross-origin leaves the second server with no request, returns a `refused`
 page, and adds no history entry. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh`
 prints `PROVED`. Date: 2026-12-17.
+
+## D333: a deferred script runs with the document interactive
+
+Why: `run_scripts` ran every script with `document.readyState` `"loading"`, but a `defer` script runs
+after the parser is done: HTML has the document `"interactive"` by then, `DOMContentLoaded` comes after
+the deferred batch, and only `load` makes it `"complete"`. A page that branched on the state — the
+domready helper pattern — took the loading path inside its own deferred script. The d7cf03d review also
+asked for the one-call assumption on `run_scripts`' Loading reset to be written down.
+
+How: `collect` keeps each script's timing as a `deferred` flag on the script it builds, and
+`run_scripts` sets `ReadyState::Interactive` when the deferred batch begins. The order is the parser's
+own scripts, then `async`, then `defer`, so the parser's own and `async` scripts still read
+`"loading"`; `DOMContentLoaded` and `load` keep their order and their listeners read `"interactive"`
+and `"complete"` as before. The Loading reset now says in a comment that it is the one call for a
+document (`PageDoc::run_scripts` takes `scripts_due` once; a second call would move the state back).
+
+Number: D329 is the highest on staging and no unmerged branch holds D330, so this is D330.
+
+Verify: `crates/meow-js/tests/events.rs` has `a_deferred_script_reads_the_document_interactive` (RED
+first: the deferred script read `"loading"`), and the existing
+`ready_state_follows_the_documents_lifecycle`, `readystatechange_fires_at_each_move_before_the_lifecycle_events`,
+`a_page_that_waits_for_complete_runs_its_init_once` and `a_page_with_no_scripts_reads_complete` stay
+green. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date:
+2026-12-17.
