@@ -735,8 +735,9 @@ fn build_page_with_policy_and_budget(
         (None, Some(meta)) => Some(meta.clone()),
         (None, None) => None,
     };
-    // S13: the page's own `<style>` blocks and `style=` attributes are ours to hold to `style-src`
-    // (or its `default-src` fallback) before the first style pass; linked sheets are Blitz's provider.
+    // S13: the page's own `<style>` blocks and `style=` attributes are ours to hold to the
+    // element and attribute style lists before the first style pass; linked sheets are Blitz's
+    // provider.
     if let Some(policy) = effective.as_ref() {
         refuse_inline_styles(&mut doc, policy);
     }
@@ -857,8 +858,9 @@ pub fn page_refresh(doc: &blitz_dom::BaseDocument, base: &str) -> Option<meow_na
 /// behaviour: no policy from the document.
 /// S13: drop the document's own inline style that the policy refuses, before Blitz's first style pass:
 /// a `<style>` block's text is removed (the element stays, as a browser keeps it while ignoring the
-/// sheet) and a refused `style=` attribute is deleted. Linked stylesheets are loaded by Blitz's net
-/// provider and are not covered here. The build calls this once, before the scripts run;
+/// sheet) when `style-src-elem` refuses it, and a refused `style=` attribute is deleted when
+/// `style-src-attr` refuses it. Linked stylesheets are loaded by Blitz's net provider and are not
+/// covered here. The build calls this once, before the scripts run;
 /// [`page::PageDoc::refuse_if_too_deep`] calls it again when a script has changed the tree, so a style
 /// added after the parse is held to the same rule.
 pub(crate) fn refuse_inline_styles(
@@ -877,7 +879,7 @@ pub(crate) fn refuse_inline_styles(
             !policy.allows_inline_style(nonce.as_deref())
         })
         .collect();
-    let drop_attributes = !policy.allows_inline_style(None);
+    let drop_attributes = !policy.allows_style_attribute();
     let styled: Vec<_> = if drop_attributes {
         doc.query_selector_all("[style]")
             .unwrap_or_default()

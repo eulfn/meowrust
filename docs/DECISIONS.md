@@ -2353,3 +2353,31 @@ first: the deferred script read `"loading"`), and the existing
 `a_page_that_waits_for_complete_runs_its_init_once` and `a_page_with_no_scripts_reads_complete` stay
 green. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date:
 2026-12-17.
+
+## D334: `style-src-elem` and `style-src-attr` are parsed and judged apart
+
+Why: CSP3 splits the style directive the way it splits scripts, but `Policy::parse` read only
+`style-src`, so `style-src-attr 'none'` with no `style-src` left every `style=` attribute applying
+(fail-open) and `style-src-elem` was ignored.
+
+How: `Policy` keeps two style lists beside each other: `style_sources` resolves `style-src-elem`, then
+`style-src`, then `default-src`, and governs `<style>` blocks (`allows_inline_style`, with the element's
+nonce) and linked stylesheets (`allows_stylesheet`); `style_attr_sources` resolves `style-src-attr`,
+then `style-src`, then `default-src`, and governs `style=` attributes through the new
+`allows_style_attribute`. The attribute list never falls back to the element list: a nonce or hash never
+authorises an attribute — a hash removes `'unsafe-inline'` from the list and a listed nonce makes it
+inert, as for blocks — so only `'unsafe-inline'` allows it. Both lists count in the parse filter, so a
+header naming only `style-src-attr` is a policy rather than nothing. The shell's `refuse_inline_styles`
+asks the block list for `<style>` elements and the attribute list for `style=` attributes. No cap,
+budget or trust rule changes; the lists are read once at build time.
+
+Verify: `crates/meow-net/tests/it/csp_policy.rs::style_src_attr_overrides_style_src_for_style_attributes`,
+`::style_src_elem_overrides_style_src_for_style_blocks`,
+`::style_src_elem_nonce_does_not_authorise_a_style_attribute` and
+`::style_src_attr_alone_refuses_only_attributes` were RED first (no `allows_style_attribute` method) and
+GREEN after; `crates/meow-shell/tests/csp.rs::`
+`style_src_attr_holds_style_attributes_and_elem_holds_style_blocks` proves end to end through the real
+page path that `style-src 'unsafe-inline'; style-src-attr 'none'` keeps the block and strips the
+attribute, and `style-src-elem 'none'; style-src 'unsafe-inline'` refuses the block and applies the
+attribute. Existing `style-src`/`default-src` cases stay green. `scripts/gate.sh` prints `GATE ok` and
+`scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.
