@@ -10,9 +10,11 @@ use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
 use blitz_traits::net::Method;
 use meow_nav::Url;
 use meow_shell::build_document;
+use meow_shell::build_page;
 use meow_shell::interact::Scroll::{Bottom, Lines, Pages, Top};
 use meow_shell::interact::{LinkNav, Scroll, apply_scroll, scroll_for_key};
 use meow_shell::nav::{Download, Navigator};
+use meow_shell::page::PageDoc;
 use winit::keyboard::KeyCode;
 
 const PAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/links.html");
@@ -42,6 +44,66 @@ fn click(doc: &mut HtmlDocument, selector: &str) {
         .synthetic_click_event_data(Default::default());
     doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
     doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
+}
+
+/// The given markup as a `PageDoc` (the shell's own click path), laid out in an 800x600 window, with a
+/// `LinkNav` the click can queue into.
+fn built(html: &str) -> (PageDoc, LinkNav) {
+    let mut page = build_page(html, "https://e.test/", None);
+    let links = LinkNav::new(|| {});
+    page.set_navigation_provider(Arc::new(links.clone()));
+    page.viewport_mut().window_size = (800, 600);
+    page.resolve_at_frame_time();
+    (page, links)
+}
+
+/// The pointer pair a user's click sends through the page, so the shell's own guard runs.
+fn click_page(page: &mut PageDoc, selector: &str) {
+    let id = page.query_selector(selector).unwrap().unwrap();
+    let event = page
+        .get_node(id)
+        .unwrap()
+        .synthetic_click_event_data(Default::default());
+    page.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
+    page.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
+}
+
+/// The label guard stops where Blitz's own default-action walk stops: a link carrying `href` is the
+/// click's own action. Walking past it reached the `<label>` and its bound submit, so the guard held
+/// the link's navigation back and the shell submitted the form instead.
+#[test]
+fn a_click_on_a_link_inside_a_label_navigates_it_and_submits_nothing() {
+    let (mut page, links) = built(
+        "<!doctype html><title>Link in a label</title><body>\
+         <form action=\"http://example.test/f\" method=\"post\">\
+         <label for=\"go\"><a id=\"terms\" href=\"http://example.test/l\">terms</a></label>\
+         <input id=\"go\" type=\"submit\" name=\"go\" value=\"g\"></form></body>",
+    );
+    click_page(&mut page, "#terms");
+    let urls: Vec<String> = links.take().iter().map(|r| r.url.to_string()).collect();
+    assert_eq!(
+        urls,
+        ["http://example.test/l"],
+        "the click on the link must navigate it and reach the form action with nothing"
+    );
+}
+
+/// The loop guard still fires for `<label><input type=button><input type=submit></label>` (the
+/// label's bound input is the button, so Blitz's walk would call itself), but the action it performs
+/// is the submit the click meets, not a search restarted from the label's button.
+#[test]
+fn a_click_on_a_submit_beside_a_button_input_in_one_label_submits() {
+    let (mut page, links) = built(
+        "<!doctype html><title>Button beside a submit</title><body>\
+         <form action=\"http://example.test/f\" method=\"post\">\
+         <label><input type=\"button\" value=\"b\"><input id=\"go\" type=\"submit\" name=\"go\" value=\"g\"></label>\
+         </form></body>",
+    );
+    click_page(&mut page, "#go");
+    let request = links
+        .take_last()
+        .expect("the submit beside the button input submitted the form");
+    assert_eq!(request.url.as_str(), "http://example.test/f");
 }
 
 #[test]
