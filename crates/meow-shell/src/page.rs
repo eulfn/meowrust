@@ -737,6 +737,10 @@ fn recursive_label(doc: &BaseDocument, node: NodeId) -> bool {
             return false;
         }
         match &*el.name.local {
+            // Blitz's walk stops here and never reaches the label: a link navigates, and the first
+            // `<summary>` of a `<details>` toggles it.
+            "a" if el.has_attr(LocalName::from("href")) => return false,
+            "summary" if first_summary_of_details(doc, id) => return false,
             "input" => {
                 if matches!(el.attr(LocalName::from("type")), Some("checkbox" | "radio")) {
                     return false;
@@ -760,6 +764,25 @@ fn recursive_label(doc: &BaseDocument, node: NodeId) -> bool {
         }
     }
     false
+}
+
+/// Whether `id` is the first `<summary>` child of a `<details>`: the one Blitz's walk toggles the
+/// details open for, and stops at.
+fn first_summary_of_details(doc: &BaseDocument, id: NodeId) -> bool {
+    let Some(parent) = doc.get_node(id).and_then(|n| n.parent) else {
+        return false;
+    };
+    let Some(parent_node) = doc.get_node(parent) else {
+        return false;
+    };
+    parent_node
+        .element_data()
+        .is_some_and(|el| &*el.name.local == "details")
+        && parent_node.children.iter().copied().find(|child| {
+            doc.get_node(*child)
+                .and_then(|n| n.element_data())
+                .is_some_and(|el| &*el.name.local == "summary")
+        }) == Some(id)
 }
 
 impl JsHandler<'_> {

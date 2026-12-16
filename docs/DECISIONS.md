@@ -1107,8 +1107,9 @@ read.
 How: `Policy` keeps an `attr_sources` list (and `attr_has_hash`) beside `sources`, both built by one
 `script_list` helper that applies the same rules — an empty directive restricts everything, a list of only
 tokens this build cannot judge restricts nothing, and a hash-only list restricts to the inline script it
-names. A `script-src-attr` list of only unjudgeable tokens falls back to the element list instead of
-restricting nothing, so it cannot reopen the handlers `script-src` closed. The element list resolves
+names. A `script-src-attr` list of only unjudgeable tokens falls back to `script-src`, then
+`default-src`, instead of restricting nothing, so it cannot reopen the handlers `script-src` closed;
+it never falls back to `script-src-elem`. The element list resolves
 `script-src-elem`, then `script-src`, then `default-src`; the attribute
 list resolves `script-src-attr`, then `script-src`, then `default-src`. `allows_inline`,
 `allows_inline_script`, `allows_external` and `allows_added_external` keep reading the element list, and
@@ -1128,7 +1129,7 @@ script_src_attr_holds_the_pages_handlers_and_elem_its_scripts` was RED for the s
 to end that a click runs no `onclick=` handler under `script-src-attr 'none'` and that the same handler runs
 under `script-src 'none'; script-src-attr 'unsafe-inline'`. `crates/meow-net/tests/csp_policy.rs::
 strict_dynamic_makes_unsafe_inline_inert_for_handlers` was RED first (all three strict-dynamic cases
-allowed the handler) and GREEN after; `::an_unjudgeable_attr_list_falls_back_to_the_element_list` was RED
+allowed the handler) and GREEN after; `::an_unjudgeable_attr_list_falls_back_to_script_src` was RED
 first (`script-src 'none'; script-src-attr 'report-sample'` ran the handler) and holds that exception.
 Date: 2026-12-15.
 
@@ -1185,14 +1186,21 @@ answering `allows_image` under every policy; the shell hands the response's poli
 no cookies and no page address leave the browser. The helper that judged a `style-src` list is
 `url_sources` now that an `img-src` list is judged by the same URL rules; a `default-src`-only policy
 still restricts images as it restricts scripts, and a policy naming none of them still restricts nothing
-(`restricts`).
+(`restricts`). A fresh cache hit is judged by the same list at the URL the copy came from, not only at
+the one the page named, and every source follows CSP3's scheme-part matching: `http:`, `http://host`
+and `'self'` on an http document also match the https upgrade HSTS or a redirect makes (each side on its
+scheme's default port for `'self'`), while an `https:` source never matches http.
 
 Verify: `crates/meow-net/tests/csp_policy.rs` pins parsing, the `default-src` fallback and the judging of
 every URL a page may name (`img_src` cases, 20 tests); `crates/meow-shell/tests/csp.rs::img_src_none_never_fetches_the_pages_images`
 proves the provider refuses the request itself, so a hostile page cannot make a disallowed image fetch,
-and `img_src_judges_every_image_url_including_data` keeps `data:` images honest (24 tests). The
-`form-action` cases from the other side of the rebase stay green in the same runs, and the gate prints
-`GATE ok tests=1188/1188` with the headless proof `PROVED`. Date: 2026-12-15.
+and `img_src_judges_every_image_url_including_data` keeps `data:` images honest (24 tests).
+`an_http_source_matches_the_https_upgrade` pins the http→https arms (`'self'` on the default ports
+included, a non-default port has to agree), and the meow-net lib test
+`a_cached_image_whose_final_url_the_page_refuses_is_not_served` proves a fresh hit is refused at the
+URL it came from. The `form-action` cases from the other side of the rebase stay green in the same
+runs, and the gate prints `GATE ok tests=1305/1305` with the headless proof `PROVED`. Date:
+2026-12-15, the cache hit and the upgrade 2026-12-16.
 ## D292: the session file is capped at 512 KiB and a load never reads past it
 
 Why: `Session::save` wrote every open tab's URL and `Session::load` read the whole file back with
@@ -1675,20 +1683,24 @@ so its shell guard (`recursive_label`, `ClickGuard`, `submit_click_default`) and
 describe the same hostile shape from two sides. The rebase keeps both: the shell still holds back and
 performs the default action for the shapes it names, and every other click is bounded by the vendored
 walk, which crosses at most one label. Staging's label refactor removed the branch's `label_control`
-helper, so `submit_click_default` reads the label's bound control through `label_bound_input_element`,
-the same accessor the vendored walk and `submit_walk` use.
+helper, so `submit_click_default` starts its search at the clicked node through `clicked_submit_control`,
+the same bounded walk `submit_image` uses.
 
 How: the guard runs once per click, before Blitz's default action, on the shape `recursive_label` names
-(a label whose bound control is not disabled, a text field, a checkbox or a radio). When it fires, the
+(a label whose bound control is not disabled, a text field, a checkbox or a radio). It now also mirrors
+the two stops that lie between the click and the label — a link with an `href` and the first
+`<summary>` of a `<details>` — so a click whose default action the walk already handles is left to
+Blitz instead of submitting the label's form. When it fires, the
 scriptless path's `ClickGuard` and the scripted path's `JsHandler` prevent the default action and
 `submit_click_default` sends the control's form once; an image button is still left to `submit_image`.
 A click the guard does not name goes through Blitz unchanged. The submit search is the same bounded
 ancestor walk, so no loop a page can trigger is added, and no cap or budget changes.
 
-Verify: `crates/meow-shell/tests/form_controls.rs` is GREEN 42/42, carrying both the branch's
-wrapping-label tests and staging's one- and two-label tests, and `crates/meow-shell/tests/csp.rs`'s
-label tests stay green; `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints
-`PROVED`. Date: 2026-12-16.
+Verify: `crates/meow-shell/tests/form_controls.rs` is GREEN 45/45, carrying both the branch's
+wrapping-label tests and staging's one- and two-label tests, the link-in-a-label and
+summary-in-a-label cases, and a submit beside a `<input type=button>` in one label (all RED before the
+walk stops and the search start were fixed); `crates/meow-shell/tests/csp.rs`'s label tests stay green;
+`scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-16.
 
 ## D312: `connect-src` gates every request a page sends
 
@@ -1696,10 +1708,11 @@ Why: a page under `connect-src 'none'` could still `fetch` its own host, and the
 and a beacon could send the same way; the directive was parsed nowhere, so the policy promised a
 block the engine did not keep.
 
-How: the `Content-Security-Policy` parser reads `connect-src` (first occurrence, falling back to
+How: the parser reads `connect-src` (first occurrence, falling back to
 `default-src` and not to `script-src`) into `connect_sources`, judged against the same URI and host
 sources a script URL uses: `'none'` matches nothing, an empty list refuses every target, and a list
-naming only script modifiers (`'unsafe-inline'`, a nonce, `'strict-dynamic'`) judges nothing. One
+naming only tokens this build cannot judge (`'unsafe-inline'`, a nonce, an unknown token) refuses
+every target too, as a browser does — only an absent directive is no restriction. One
 native (`connectAllowed`) judges the URL the prelude resolved against `location` — the pushed history
 entry included, so the policy sees exactly what `fetchStart` will ask — and the prelude calls it before
 `fetchStart` in `fetch` and `sendBeacon` (XHR goes through `fetch`), so a refused target starts no
@@ -1716,7 +1729,10 @@ log stays empty) and `connect_src_falls_back_to_default_src` (`default-src 'none
 fallback while `script-src 'unsafe-inline'` still runs the page's timer), and
 `connect_src_judges_a_relative_fetch_at_the_pushed_location` was RED first (`sent`: the check
 judged `/x` while the fetch asked `/sub/x`) and is GREEN after, a policy naming only `/x` refusing a
-`fetch('x')` made after `pushState('/sub/')` with the server seeing no `/sub/x`. Date: 2026-12-15.
+`fetch('x')` made after `pushState('/sub/')` with the server seeing no `/sub/x`.
+`a_connect_list_that_names_no_matching_source_refuses_every_target` (one row per token kind) and
+`a_default_src_of_modifiers_only_refuses_fetch_without_a_request` were RED first (the fetch was sent
+and resolved) and are GREEN after. Date: 2026-12-15, the fail-closed list 2026-12-16.
 
 ## D313: a `--frames` run prints the first paint and the network totals, both before the frame count
 

@@ -1795,8 +1795,9 @@ fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<Raw, NetE
 /// relative path, a hash — is read as no restriction at all, so a page that pins its scripts in a
 /// way nobody here can check keeps the behaviour it had before policies existed instead of losing
 /// every script to a list that cannot match anything. The exception is `script-src-attr`: an
-/// attribute list this build cannot judge falls back to the element list rather than reopening the
-/// handlers that list closed. The path prefix of a host source
+/// attribute list this build cannot judge falls back to `script-src`, then `default-src`, rather
+/// than reopening the handlers that list closed; it never falls back to `script-src-elem`. The path
+/// prefix of a host source
 /// (`https://cdn.example.com/js/`) is not compared either, which can only allow more.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScriptPolicy {
@@ -1830,8 +1831,8 @@ struct Policy {
     /// too, and no handler text can match it through this build's element-only hash check.
     attr_has_hash: bool,
     /// The same for `connect-src`, falling back to `default-src`: whether a `fetch`, XHR or beacon may
-    /// leave for a URL. `None` when neither directive is named or the list holds only tokens this
-    /// build cannot judge; an empty list refuses every target.
+    /// leave for a URL. `None` when neither directive is named; a list that names only tokens this
+    /// build cannot judge refuses every target, and so does an empty one.
     connect_sources: Option<Vec<Source>>,
     /// The hash sources this policy names, with their decoded digests. A hash allows exactly the inline
     /// script whose text digests to it (CSP3).
@@ -2114,7 +2115,7 @@ impl Policy {
             style_sources: style_raw.as_deref().and_then(url_sources),
             image_sources: image_raw.as_deref().and_then(url_sources),
             form_sources: form.as_deref().and_then(form_sources_of),
-            connect_sources: connect_raw.as_deref().and_then(connect_sources),
+            connect_sources: connect_raw.as_deref().map(connect_sources),
             hashes,
             has_hash,
         }
@@ -2325,13 +2326,12 @@ fn form_sources_of(raw: &[&str]) -> Option<Vec<Source>> {
     Some(sources)
 }
 
-/// The sources a `connect-src` list names, or `None` when it names only tokens this build cannot
-/// judge: such a list stays fail-open, as the script rule's unjudgeable tokens do. `'unsafe-inline'`,
-/// a nonce and `'strict-dynamic'` are script modifiers and mean nothing to a network target, so a list
-/// naming only those judges nothing; an empty list refuses every target, as CSP3 says.
-fn connect_sources(raw: &[&str]) -> Option<Vec<Source>> {
-    let sources: Vec<Source> = raw
-        .iter()
+/// The sources a `connect-src` list names, or its `default-src` fallback. A list that names only
+/// tokens this build cannot judge — a modifier, a nonce, an unknown host — still forbids every
+/// fetch: no source in it can match a URL, and a policy that allows anything says `*`. Only an
+/// absent directive is no restriction, which the caller passes as `None`.
+fn connect_sources(raw: &[&str]) -> Vec<Source> {
+    raw.iter()
         .filter_map(|token| Source::parse(token))
         .filter(|source| {
             matches!(
@@ -2343,11 +2343,7 @@ fn connect_sources(raw: &[&str]) -> Option<Vec<Source>> {
                     | Source::Host { .. }
             )
         })
-        .collect();
-    if sources.is_empty() {
-        return raw.is_empty().then_some(Vec::new());
-    }
-    Some(sources)
+        .collect()
 }
 
 /// Whether `token` is a `'sha256-…'`, `'sha384-…'` or `'sha512-…'` hash source. The algorithm keyword is
@@ -2484,7 +2480,12 @@ impl Source {
             // is a modifier the caller reads: none of them matches a URL by itself.
             Self::Nothing | Self::Inline | Self::StrictDynamic | Self::Nonce(_) => false,
             Self::AnyHttp => matches!(url.scheme.as_deref(), Some("http" | "https")),
-            Self::Scheme(scheme) => url.scheme.as_deref() == Some(scheme.as_str()),
+            // CSP3's scheme-part matching allows the secure upgrade: `http:` also matches `https:`,
+            // the other way round never matches.
+            Self::Scheme(scheme) => {
+                url.scheme.as_deref() == Some(scheme.as_str())
+                    || (scheme.as_str() == "http" && url.scheme.as_deref() == Some("https"))
+            }
             Self::SameOrigin => same_origin(document, url),
             Self::Host {
                 scheme,
@@ -2503,10 +2504,14 @@ impl Source {
                 } else {
                     url_host == host
                 };
-                // A source with no scheme matches the document's own scheme; `https:` matches too,
-                // which is the upgrade the spec allows. With a scheme, both must agree.
+                // A source with a scheme follows CSP3's scheme-part matching — `http:` matches the
+                // https upgrade, `https:` does not match http — where a source without one matches
+                // the document's own scheme or that upgrade.
                 let scheme_ok = match scheme {
-                    Some(scheme) => url.scheme.as_deref() == Some(scheme.as_str()),
+                    Some(scheme) => {
+                        url.scheme.as_deref() == Some(scheme.as_str())
+                            || (scheme.as_str() == "http" && url.scheme.as_deref() == Some("https"))
+                    }
                     None => url.scheme == document.scheme || url.scheme.as_deref() == Some("https"),
                 };
                 // A source that names no port allows any; one that names the scheme's default
@@ -2577,13 +2582,21 @@ impl Parts {
 /// Whether two URLs share an origin: scheme, host and effective port. A `file:` page's origin is
 /// opaque on the web, so `'self'` never matches one — as a browser has it.
 fn same_origin(a: &Parts, b: &Parts) -> bool {
-    if a.scheme.as_deref() != b.scheme.as_deref() || a.scheme.is_none() {
+    let Some(a_scheme) = a.scheme.as_deref() else {
+        return false;
+    };
+    if a_scheme == "file" {
         return false;
     }
-    if a.scheme.as_deref() == Some("file") {
+    // CSP3: `'self'` on an http origin matches the same host over https when each side runs on its
+    // scheme's default port — the upgrade HSTS or a redirect makes. The reverse never matches.
+    let upgrade = a_scheme == "http" && b.scheme.as_deref() == Some("https");
+    if a_scheme != b.scheme.as_deref().unwrap_or_default() && !upgrade {
         return false;
     }
-    a.host == b.host && a.effective_port() == b.effective_port()
+    let ports_match = a.effective_port() == b.effective_port()
+        || (upgrade && a.effective_port() == Some(80) && b.effective_port() == Some(443));
+    a.host == b.host && ports_match
 }
 
 /// Whether `domain` is a public suffix: a name shared by unrelated sites, which no single site
@@ -3450,6 +3463,17 @@ fn send_start(
                 // The stored response may itself have come from an http URL it was redirected to.
                 if let Some(why) = mixed(&hit.final_url) {
                     return Err(refused(&hit.final_url, why));
+                }
+                // The copy is judged by the page's `img-src` at the URL it came from, as the hops
+                // it never took would have been: a hit is filed under the URL the page named, but
+                // its bytes belong to the final one.
+                if let Some((policy, doc)) = route.image_policy
+                    && !policy.allows_image(doc, &hit.final_url)
+                {
+                    return Err(refused(
+                        &hit.final_url,
+                        "refused by the page's img-src".into(),
+                    ));
                 }
                 NET_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
                 return Ok(Start::Cached(hit));
@@ -5021,5 +5045,72 @@ mod tests {
             "the pathless cookie filed at /a was not snapshotted: {:?}",
             snapshot.iter().map(|(key, _)| key).collect::<Vec<_>>()
         );
+    }
+
+    /// One row per kind of `connect-src` token. A list that names only tokens this build cannot
+    /// match forbids every fetch: no source in it can match a URL, and a policy that allows anything
+    /// says `*`. Only an absent directive allows it.
+    #[test]
+    fn a_connect_list_that_names_no_matching_source_refuses_every_target() {
+        let document = "https://a.test/";
+        let target = "https://a.test/x";
+        let rows: &[(&str, bool)] = &[
+            ("connect-src", false),
+            ("connect-src 'none'", false),
+            ("connect-src 'unsafe-inline'", false),
+            ("connect-src 'nonce-x'", false),
+            ("connect-src 'strict-dynamic'", false),
+            ("connect-src 'report-sample'", false),
+            ("default-src 'unsafe-inline'", false),
+            ("connect-src https://a.test", true),
+            ("connect-src *", true),
+            ("connect-src https://b.test", false),
+        ];
+        for (header, allows) in rows {
+            let policy = ScriptPolicy::parse(header);
+            assert_eq!(policy.allows_connect(document, target), *allows, "{header}");
+        }
+    }
+
+    /// A fresh cache hit is judged by the requesting page's `img-src` at the URL the copy came from,
+    /// not only by mixed content. A redirected response is never stored (a copy belongs to the URL it
+    /// was fetched from), so this holds the guard for a copy whose final URL the page refused while
+    /// the named one was allowed.
+    #[test]
+    fn a_cached_image_whose_final_url_the_page_refuses_is_not_served() {
+        let document = "http://127.0.0.77/";
+        let url = "http://127.0.0.77/i.png";
+        cache::store(
+            cache::Key {
+                site: site::partition_of(document),
+                url: url.to_owned(),
+                first_party: true,
+            },
+            cache::Hit {
+                bytes: Arc::new(vec![1, 2, 3]),
+                charset: None,
+                final_url: "http://elsewhere.test/i.png".to_owned(),
+                content_type: Some("image/png".to_owned()),
+                content_disposition: None,
+                csp: None,
+            },
+            &cache::Meta {
+                cache_control: "max-age=3600".to_owned(),
+                ..cache::Meta::default()
+            },
+        );
+        let policy = ScriptPolicy::parse("img-src 'self'");
+        let Err(err) = send(
+            &build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT),
+            url,
+            1024,
+            Shape::get(),
+            Some(true),
+            "image/png",
+            Route::for_image(document, &policy),
+        ) else {
+            panic!("a cached image from a refused URL was served");
+        };
+        assert!(err.to_string().contains("img-src"), "{err}");
     }
 }
