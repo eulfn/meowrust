@@ -2543,10 +2543,15 @@ impl Source {
         {
             return Some(Self::Nonce(nonce.to_owned()));
         }
-        // A scheme source: `https:`, `data:`, `blob:`, `ws:`.
+        // A scheme source: `https:`, `data:`, `blob:`, `ws:`, `chrome-extension:`. CSP3's scheme
+        // grammar is ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ), so a scheme may carry `-`, `+`, `.`
+        // and digits after its first letter; one without a leading letter is not a scheme source, and
+        // a token like `chrome-extension:` must not fall through to the host grammar.
         if let Some(scheme) = token.to_ascii_lowercase().strip_suffix(':') {
-            return (!scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphabetic()))
-                .then(|| Self::Scheme(scheme.to_owned()));
+            let mut chars = scheme.chars();
+            let well_formed = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic())
+                && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+            return well_formed.then(|| Self::Scheme(scheme.to_owned()));
         }
         let (scheme, authority) = match token.split_once("://") {
             Some((scheme, rest)) => (Some(scheme.to_ascii_lowercase()), rest),
@@ -2563,7 +2568,20 @@ impl Source {
             None => (target, None),
         };
         let wildcard = authority.starts_with("*.");
-        let host = host.trim_start_matches("*.").to_ascii_lowercase();
+        // One `*.` prefix at most: a token like `*.*.example.com` keeps its second `*` and then fails
+        // the host grammar below, instead of widening to a wildcard for `example.com`.
+        let host = host.strip_prefix("*.").unwrap_or(host).to_ascii_lowercase();
+        // A host-part of exactly `*` is CSP3's host wildcard: any host under the source's scheme
+        // (`https://*` names every https host). `*` alone is `AnyHttp`, matched before this.
+        if host == "*" {
+            return Some(Self::Host {
+                scheme,
+                host,
+                port,
+                path,
+                wildcard: false,
+            });
+        }
         // CSP3's host grammar: one or more labels of letters, digits and `-`, joined by dots. A
         // single-label host (`intranet`) and an IPv4 address are hosts too — the old rule that a
         // host needed a dot or was `localhost` dropped `http://intranet:8080` as an unknown token,
@@ -2619,7 +2637,10 @@ impl Source {
                 let Some(url_host) = url.host.as_deref() else {
                     return false;
                 };
-                let host_ok = if *wildcard {
+                let host_ok = if host.as_str() == "*" {
+                    // A bare `*` host-part (`https://*`) names every host under the source's scheme.
+                    true
+                } else if *wildcard {
                     // CSP3 6.7.2.10: `*.` keeps the dot, so `*.example.com` is the suffix
                     // `.example.com`; the bare host is not a wildcard match.
                     url_host.ends_with(&format!(".{host}"))
