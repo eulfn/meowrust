@@ -443,6 +443,59 @@ fn style_src_self_never_fetches_another_sites_stylesheet() {
     );
 }
 
+/// A same-origin stylesheet the policy allows may not be redirected to one it would refuse: every
+/// hop is judged, so the other site is never asked. The test above pins the URL the page named;
+/// this pins a hop only the first server named.
+#[test]
+fn a_stylesheet_redirect_is_judged_again_on_each_hop() {
+    let (other, other_log) = serve_site("", String::new(), "#box{width:321px}".to_owned());
+    let location = format!("{other}/x.css");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    let log: Log = Arc::default();
+    let record = log.clone();
+    let html = "<!doctype html><html><head><link rel=stylesheet href=\"/own.css\"></head>\
+                <body><div id=box>x</div></body></html>";
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut buf = [0u8; 2048];
+            let read = stream.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..read]).into_owned();
+            let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+            record.lock().unwrap().push(path.clone());
+            let response = if path == "/own.css" {
+                format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\
+                     Connection: close\r\n\r\n"
+                )
+            } else {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\
+                     Content-Security-Policy: style-src 'self'\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{html}",
+                    html.len()
+                )
+            };
+            stream.write_all(response.as_bytes()).ok();
+        }
+    });
+    let doc = page(&format!("{base}/page"));
+    assert!(
+        asked_within(&log, "/own.css", Duration::from_millis(500)),
+        "the same-origin sheet was not requested"
+    );
+    assert!(
+        !asked_within(&other_log, "/x.css", Duration::from_millis(500)),
+        "style-src 'self' let a redirect carry the sheet to another site"
+    );
+    assert!(
+        (width(&doc, "box") - 321.0).abs() > 0.5,
+        "the refused stylesheet applied: width {}",
+        width(&doc, "box")
+    );
+}
+
 /// The directive decides a stylesheet URL: `'self'` admits the page's own origin only, `default-src`
 /// stands in when `style-src` is absent, a list for another kind says nothing, and a list naming only
 /// tokens this build cannot judge keeps failing open.
@@ -465,6 +518,10 @@ fn style_src_judges_a_stylesheet_url() {
         meow_net::ScriptPolicy::parse("style-src 'report-sample'").allows_stylesheet(doc, other)
     );
     assert!(meow_net::ScriptPolicy::parse("").allows_stylesheet(doc, other));
+    // A linked sheet cannot carry the element's nonce to the provider, which sees only its URL, so
+    // a nonce-only list refuses it: the policy fails closed where it cannot judge.
+    let nonce_only = meow_net::ScriptPolicy::parse("style-src 'nonce-AbC+/123'");
+    assert!(!nonce_only.allows_stylesheet(doc, own));
 }
 
 /// A nonce still admits the `<style>` element a script builds with it under a nonce-only policy.

@@ -256,8 +256,10 @@
   verified. `Content-Security-Policy-Report-Only`
   is ignored, as browsers ignore its
   enforcing half. `connect-src` is fail-closed as a browser is: a list naming no fetchable source
-  refuses every fetch. Frames, fonts and media are not held to the policy, so
-  CSP here is not a security boundary yet. | minor | hermes/followups-6079b2b (S13 review 3), hermes/audit-csp-parse (D159) | open, one line
+  refuses every fetch. Frames, fonts and media are not held to the policy, and a linked stylesheet
+  cannot present its element's nonce to the provider, which sees only the URL, so `style-src
+  'nonce-…'` refuses it (fail-closed, CSP3 would admit it). CSP here is not a security boundary yet.
+  | minor | hermes/followups-6079b2b (S13 review 3), hermes/audit-csp-parse (D159) | open, one line
   each until a task closes them
 - `form-action` holds the submit's own action, but a POST it allows that redirects to an origin it would
   refuse is not re-checked: CSP3 judges every hop, and this build follows the redirect within the

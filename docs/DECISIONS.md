@@ -2217,3 +2217,24 @@ spelling, so a future narrowing of the grep goes red.
 Verify: `workflow_selftest.sh` prints `ok (39 checks)`, each spelling's case having been red under the
 old grep first (the braced import, `TMPDIR` and `tempfile` cases exited 0 there); `scripts/gate.sh`
 prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.
+
+## D328: the replaceable viewport globals and the Origin taint rebase onto staging keeps both sides
+
+Why: the branch lets a strict-mode script assign `innerWidth`, `innerHeight` and `devicePixelRatio`
+by replacing each accessor with a data property, as a browser's `[Replaceable]` does, and makes a form
+POST's redirect taint need a hop that leaves the URL the request started on, so the page's direct
+partner still sees its origin. Staging meanwhile rewrote `Source::parse` and appended its token table
+at the same end of `meow-net/src/lib.rs`'s test module (D325, "A CSP table judges every input kind"),
+and rewrote the CSP bullet in `docs/KNOWN_ISSUES.md`, so replaying the branch conflicted in both.
+
+How: keep both sides. `mod tests` holds staging's `a_token_the_old_rule_restricted_still_parses` and
+the branch's `a_cached_stylesheet_whose_final_url_the_page_refuses_is_not_served` as separate
+functions; the KNOWN_ISSUES bullet keeps staging's frames/fonts/media sentence and adds the branch's
+nonce-only `style-src` line, which is fail-closed. The `left_origin` hunk and the prelude's setters
+merged without conflict and are unchanged. No test was edited to pass.
+
+Number: D326 is the highest on staging, and D327 is held by `hermes/decision-merge-damage` (its
+heading renumber), so this is D328.
+
+Verify: `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`, both on
+this tree. Date: 2026-12-17.

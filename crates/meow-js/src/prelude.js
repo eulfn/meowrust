@@ -1532,12 +1532,28 @@
   g.self = g;
   // A responsive script measures its viewport: `innerWidth`/`innerHeight` in CSS pixels, and
   // `devicePixelRatio` the scale they were divided by. Each read asks the document's own viewport, so a
-  // resize is seen and nothing is cached.
+  // resize is seen and nothing is cached. Each is [Replaceable]: a strict-mode write replaces the
+  // accessor with a data property instead of throwing and ending the script.
   const viewport = () => n.viewport();
   Object.defineProperties(g, {
-    innerWidth: { get: () => viewport().width, enumerable: true, configurable: true },
-    innerHeight: { get: () => viewport().height, enumerable: true, configurable: true },
-    devicePixelRatio: { get: () => viewport().dpr, enumerable: true, configurable: true },
+    innerWidth: {
+      get: () => viewport().width,
+      set: (v) => expando(g, "innerWidth", v),
+      enumerable: true,
+      configurable: true,
+    },
+    innerHeight: {
+      get: () => viewport().height,
+      set: (v) => expando(g, "innerHeight", v),
+      enumerable: true,
+      configurable: true,
+    },
+    devicePixelRatio: {
+      get: () => viewport().dpr,
+      set: (v) => expando(g, "devicePixelRatio", v),
+      enumerable: true,
+      configurable: true,
+    },
   });
   // `window.name` is the tab's, not the document's: the shell hands every document built in a tab the
   // same cell, so a name a page writes survives navigation and reload, and a new tab starts with "".

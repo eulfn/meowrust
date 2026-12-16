@@ -238,9 +238,10 @@ fn a_308_after_a_post_re_sends_the_body_and_content_type() {
 }
 
 /// A form POST answered by `status` with a redirect to *another* origin: what each site sees on the
-/// wire. Fetch makes the request's origin opaque once a hop leaves it, so a 307/308 that keeps the
-/// POST sends `Origin: null` to the second site — it learns that some other origin posted, not which
-/// page did. A 303 turns the POST into a GET, which carries no `Origin` at all.
+/// wire. Fetch taints a request's origin only once a hop leaves the URL the request started on, and
+/// the first hop's target is the page's direct partner: it sees the page's origin. A hop after that
+/// sees `null`, so it learns that some other origin posted, not which page did. A 303 turns the POST
+/// into a GET, which carries no `Origin` at all.
 fn check_cross_origin_post_redirect(status: &str, keeps_post: bool) {
     let status = status.to_owned();
     let (other, seen) = serve_recording("127.0.0.2", |_| resp("200 OK", "", "arrived"));
@@ -277,8 +278,8 @@ fn check_cross_origin_post_redirect(status: &str, keeps_post: bool) {
             "{seen:?}"
         );
         assert_eq!(
-            seen[0].origin, "null",
-            "an origin the redirect left is opaque: {seen:?}"
+            seen[0].origin, base,
+            "the direct partner sees the page's origin: {seen:?}"
         );
     } else {
         assert_eq!(seen[0].line, "GET /final HTTP/1.1", "{seen:?}");
@@ -289,16 +290,108 @@ fn check_cross_origin_post_redirect(status: &str, keeps_post: bool) {
 }
 
 #[test]
-fn a_307_to_another_origin_sends_a_null_origin() {
+fn a_307_to_another_origin_names_the_documents_origin() {
     check_cross_origin_post_redirect("307 Temporary Redirect", true);
 }
 
 #[test]
-fn a_308_to_another_origin_sends_a_null_origin() {
+fn a_308_to_another_origin_names_the_documents_origin() {
     check_cross_origin_post_redirect("308 Permanent Redirect", true);
 }
 
 #[test]
 fn a_303_to_another_origin_is_a_get_with_no_origin() {
     check_cross_origin_post_redirect("303 See Other", false);
+}
+
+/// A page on A posts to B, and B answers `307` to C: B, the page's direct partner, sees A, while C
+/// sees `null` — the taint Fetch sets when the hop left the URL the request started on. This is the
+/// leak the taint exists for, so both halves are pinned.
+#[test]
+fn a_307_through_a_second_origin_sends_null_to_the_third() {
+    let (page, _) = serve_recording("127.0.0.1", |_| resp("200 OK", "", "page"));
+    let (third, third_seen) = serve_recording("127.0.0.3", |_| resp("200 OK", "", "arrived"));
+    let target = format!("{third}/final");
+    let (middle, middle_seen) = serve_recording("127.0.0.2", move |record| {
+        match record.line.split_whitespace().nth(1).unwrap_or("/") {
+            "/first" => resp(
+                "307 Temporary Redirect",
+                &format!("Location: {target}\r\n"),
+                "",
+            ),
+            _ => resp("404 Not Found", "", ""),
+        }
+    });
+    let (loaded, final_url) = meow_net::post_for(
+        &format!("{page}/page"),
+        &format!("{middle}/first"),
+        "application/x-www-form-urlencoded",
+        b"order=42",
+    )
+    .expect("the redirect chain ends at a 200");
+    assert_eq!(final_url, format!("{third}/final"));
+    assert_eq!(String::from_utf8_lossy(&loaded.bytes), "arrived");
+    let middle = middle_seen.lock().unwrap();
+    assert_eq!(
+        middle.len(),
+        1,
+        "one request to the middle site: {middle:?}"
+    );
+    assert_eq!(
+        middle[0].origin, page,
+        "the direct partner sees the page's origin: {middle:?}"
+    );
+    drop(middle);
+    let third = third_seen.lock().unwrap();
+    assert_eq!(third.len(), 1, "one request to the third site: {third:?}");
+    assert_eq!(
+        third[0].origin, "null",
+        "a hop past the direct partner is tainted: {third:?}"
+    );
+}
+
+/// A page on A posts to B, and B answers `307` back to A: the first hop off the page's origin set
+/// the taint, so A receives `null` — the document's own origin is not restored.
+#[test]
+fn a_307_back_to_the_documents_origin_sends_null() {
+    let (home, home_seen) = serve_recording("127.0.0.1", |record| {
+        match record.line.split_whitespace().nth(1).unwrap_or("/") {
+            "/final" => resp("200 OK", "", "arrived"),
+            _ => resp("404 Not Found", "", ""),
+        }
+    });
+    let target = format!("{home}/final");
+    let (middle, middle_seen) = serve_recording("127.0.0.2", move |_| {
+        resp(
+            "307 Temporary Redirect",
+            &format!("Location: {target}\r\n"),
+            "",
+        )
+    });
+    let (loaded, final_url) = meow_net::post_for(
+        &format!("{home}/page"),
+        &format!("{middle}/first"),
+        "application/x-www-form-urlencoded",
+        b"order=42",
+    )
+    .expect("the redirect chain ends at a 200");
+    assert_eq!(final_url, format!("{home}/final"));
+    assert_eq!(String::from_utf8_lossy(&loaded.bytes), "arrived");
+    let middle = middle_seen.lock().unwrap();
+    assert_eq!(
+        middle.len(),
+        1,
+        "one request to the middle site: {middle:?}"
+    );
+    assert_eq!(
+        middle[0].origin, home,
+        "the direct partner sees the page's origin: {middle:?}"
+    );
+    drop(middle);
+    let home_seen = home_seen.lock().unwrap();
+    assert_eq!(home_seen.len(), 1, "one request home: {home_seen:?}");
+    assert_eq!(
+        home_seen[0].origin, "null",
+        "the taint never lifts: {home_seen:?}"
+    );
 }
