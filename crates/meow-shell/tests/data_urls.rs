@@ -72,15 +72,28 @@ fn a_typed_data_url_builds_a_page() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A clicked `data:` link is the same document as a typed one: the link's URL goes through the same
-/// load path as an http link.
+/// A page cannot send the tab to a `data:` page: a link click, a script's `location`, a
+/// `target=_blank` open and a `<meta http-equiv=refresh>` all reach one funnel, and the page a hostile
+/// page could build there is a spoof with nothing in the address bar but `data:…`. Only the address
+/// bar, the startup target and a restored tab load one.
 #[test]
-fn a_clicked_data_link_builds_the_same_page() {
+fn a_page_started_data_navigation_is_refused() {
     let (mut nav, dir) = navigator();
     let url = Url::parse("data:text/html,<p id=y>clicked</p>").unwrap();
-    let page = nav.go(url, Download::Allow);
-    assert!(!page.failed, "{}", page.html);
-    assert_eq!(read(&page.html, &page.url, "y"), "clicked");
+    let page = nav.go(url.clone(), Download::Allow);
+    assert!(page.failed, "a link opened a data: page: {}", page.html);
+    assert!(
+        page.html.contains("cannot open a data: URL"),
+        "{}",
+        page.html
+    );
+    let page = nav.follow_refresh(url);
+    assert!(page.failed, "a refresh opened a data: page: {}", page.html);
+    assert!(
+        page.html.contains("cannot open a data: URL"),
+        "{}",
+        page.html
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
