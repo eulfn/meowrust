@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
 # What a released meow-shell makes of the web: 25 real, mostly static pages, each loaded on its own in
-# `--frames 2` mode under a private headless weston, recording per site the load result, the wall time
-# of the run, whether the shell crashed, and how many JavaScript errors the page's scripts logged.
+# `--frames 2` mode under a private headless weston, recording per site the load result, the time to
+# the first frame, the wall time of the run, whether the shell crashed, and how many JavaScript errors
+# the page's scripts logged.
 #
 # This is not a test and deliberately outside the gate: it needs the network, and what it records is
 # what the network and those 25 sites said on one day, not a property of this tree. Nothing here is a
 # pass/fail criterion — the script exits 0 once it has run, whatever the pages did.
 #
-# The numbers it prints are the ones a finding quotes: the wall time is the whole `--frames 2` run
-# (process start, fetch, parse, style, layout, two paints), which is an upper bound on the time to the
-# first frame — the shell prints no per-frame timing. Sub-resources (CSS, images, scripts that arrive
-# late) are not necessarily in it: the run ends after the second frame. The peak KiB column is the
-# run's resident high-water mark as its parent saw it (`ru_maxrss`), the number to quote when the
-# question is memory; the wall time now spans the python3 wrapper too (about 20 ms of startup).
+# The numbers it prints are the ones a finding quotes. `first ms` is the shell's own `first frame
+# <n> ms` line — the time a person waits for something to appear — with `-` for a run that painted no
+# frame (a load error, say). The wall time is the whole `--frames 2` run (process start, fetch, parse,
+# style, layout, two paints, and every script or sub-resource it waited for after the first paint), so
+# it is an upper bound on that time, not the number to quote for perceived speed. Sub-resources (CSS,
+# images, scripts that arrive late) are not necessarily in it: the run ends after the second frame.
+# The peak KiB column is the run's resident high-water mark as its parent saw it (`ru_maxrss`), the
+# number to quote when the question is memory; the wall time now spans the python3 wrapper too (about
+# 20 ms of startup).
 #
 # Screenshots are not taken: the headless path has no trigger for one (D53's Ctrl+Shift+S is a key
 # press, and this binary has no flag for it). F011 records that as a gap with a proposed task.
@@ -166,8 +170,8 @@ NOTES=$OUT/notes.txt
 : >"$TABLE"
 : >"$SUMMARY"
 : >"$NOTES"
-echo "| site | url | result | frames | wall ms | js errors | sub-res errors | console | note | peak KiB |" >>"$TABLE"
-echo "|---|---|---|---|---|---|---|---|---|---|" >>"$TABLE"
+echo "| site | url | result | frames | wall ms | first ms | js errors | sub-res errors | console | note | peak KiB |" >>"$TABLE"
+echo "|---|---|---|---|---|---|---|---|---|---|---|" >>"$TABLE"
 
 ok=0
 error=0
@@ -270,6 +274,10 @@ PY
 
   frames=$(sed -nE 's/^rendered ([0-9]+) frames$/\1/p' "$OUT/$name.out" | head -n1)
   frames=${frames:-0}
+  # Time to the first frame, as the shell printed it in --frames mode; a run that painted none has no
+  # line, and the cell says so.
+  first=$(sed -nE 's/^first frame ([0-9]+) ms$/\1/p' "$OUT/$name.out" | head -n1)
+  first=${first:--}
   js=$(grep -cE '^meow-js: ' "$OUT/$name.err" || true)
   # Sub-resources the provider refused ("meow-net: dropped <url>: <why>") and console output: the
   # first is a piece of the page that is missing, the second is the page talking, not failing.
@@ -308,8 +316,8 @@ PY
 
   # The table's note is one line; `|` would end the cell.
   note=$(printf '%s' "$note" | tr -d '\r' | tr '|' '/' | cut -c1-120)
-  printf '| %s | %s | %s | %s/%s | %s | %s | %s | %s | %s | %s |\n' \
-    "$name" "$url" "$result" "$frames" "$FRAMES" "$ms" "$js" "$sub" "$console" "$note" "$peak" >>"$TABLE"
+  printf '| %s | %s | %s | %s/%s | %s | %s | %s | %s | %s | %s | %s |\n' \
+    "$name" "$url" "$result" "$frames" "$FRAMES" "$ms" "$first" "$js" "$sub" "$console" "$note" "$peak" >>"$TABLE"
   if [ "$result" != "ok" ]; then
     printf '%s\n' "$note" >>"$NOTES"
   fi
@@ -324,6 +332,19 @@ done <<<"$SITES"
 # The warm shader cache is tens of MB of Mesa state and is only worth keeping with the rest of an
 # --out run; without one, the temp dir keeps the table, the summary and every run's output, not this.
 [ "$KEEP_PROFILES" -eq 1 ] || rm -rf "$CACHE"
+
+# The middle of each timing column, so a finding can quote one number over the 25 sites: the median
+# wall time and the median time to the first frame — `-` when no run printed one. `ok k/n` is the
+# loaded count the last line of the summary starts with.
+column() { # column <number>
+  awk -F'|' -v c="$1" '$4 ~ /(ok|error|timeout|crash)/ && $c ~ /[0-9]/ { gsub(/ /, "", $c); print $c }' "$TABLE"
+}
+median() { # the middle number of stdin, one per line; `-` when there is none
+  sort -n | awk '{ v[NR] = $1 } END { if (NR == 0) print "-"; else print v[int((NR + 1) / 2)] }'
+}
+median_wall=$(column 6 | median)
+median_first=$(column 7 | median)
+echo "median wall $median_wall ms, first $median_first ms, ok $ok/$COUNT" >>"$TABLE"
 
 {
   echo "sites: $COUNT  ok: $ok  error: $error  crash: $crash  timeout: $timeout_count  peak KiB total: $peak_total"
