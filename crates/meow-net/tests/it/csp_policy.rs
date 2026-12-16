@@ -124,6 +124,46 @@ fn an_http_source_matches_the_https_upgrade() {
     }
 }
 
+/// A fetch list is judged by the sources that can match a URL. An empty list and a list that names
+/// only tokens this build cannot judge both name no fetchable source, so every fetch is refused;
+/// only an absent directive is no restriction, and a list with one judgeable source is held to it.
+#[test]
+fn a_fetch_list_that_names_no_matching_source_refuses_every_target() {
+    let document = "https://a.test/page";
+    let target = "https://a.test/x";
+    let rows: &[(&str, bool)] = &[
+        // No directive at all: no restriction.
+        ("", true),
+        // An empty list.
+        ("connect-src", false),
+        // A single source that can never match.
+        ("connect-src 'none'", false),
+        // Modifiers only.
+        ("connect-src 'unsafe-inline'", false),
+        ("connect-src 'nonce-x'", false),
+        ("connect-src 'strict-dynamic'", false),
+        // Tokens this build does not know.
+        ("connect-src 'report-sample'", false),
+        ("connect-src intranet", false),
+        // A host, from both directives.
+        ("connect-src https://a.test", true),
+        ("connect-src https://b.test", false),
+        ("connect-src *", true),
+        ("default-src https://a.test", true),
+        ("default-src 'unsafe-inline'", false),
+        // A judgeable source decides the list whatever else it names.
+        ("connect-src 'unsafe-inline' https://a.test", true),
+        ("connect-src 'unsafe-inline' https://b.test", false),
+    ];
+    for (header, allows) in rows {
+        assert_eq!(
+            ScriptPolicy::parse(header).allows_connect(document, target),
+            *allows,
+            "{header:?}"
+        );
+    }
+}
+
 #[test]
 fn none_blocks_inline_and_external_alike() {
     assert!(!allows("script-src 'none'", "https://site.example/a.js"));

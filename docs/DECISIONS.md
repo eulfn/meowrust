@@ -1844,3 +1844,27 @@ with the shortened sleep and no seam (`got 250.156499ms` for a one-second wait a
 threshold); both are GREEN with the seams, and the three files are 12 s, 8 s and 4.5 s. The planted
 `IDLE_SCALE` default of 8.0 turned the new rate test RED, so it does discriminate. `scripts/gate.sh`
 prints `GATE ok`. Date: 2026-12-16.
+
+## D318: A `connect-src` list that names no URL refuses every fetch
+
+Why: `connect-src` gates every request a page sends, but a list that named only tokens this build
+cannot judge answered `None` — no restriction — so `connect-src 'unsafe-inline'`, a nonce,
+`'strict-dynamic'` or an unknown host allowed every fetch. No source in such a list can match a URL,
+and a browser refuses every fetch there; only an absent directive is no restriction, and a policy
+that allows anything says `*`. This reverses the fail-open sentence in `connect-src` gates every
+request a page sends: that choice kept a page reachable, and at the cost of a block the policy
+promised and the engine did not keep.
+
+How: `connect_sources` keeps the filter to the sources that can match a URL and always answers a
+list: `None` only when neither `connect-src` nor its `default-src` fallback is named. An empty list
+and a list naming only tokens this build cannot judge both become an empty source list, so every
+`fetch`, XHR and beacon is refused before `fetchStart`; a list with any judgeable source is held to
+that source alone. No cap, budget or timeout changes.
+
+Verify: `crates/meow-net/tests/it/csp_policy.rs::a_fetch_list_that_names_no_matching_source_refuses_every_target`
+was RED first (`connect-src 'unsafe-inline'` allowed the fetch) and is GREEN after: one row per token
+kind — absent, empty, `'none'`, modifiers-only, unknown-only, host and mixed. The end-to-end
+`crates/meow-shell/tests/csp.rs::a_default_src_of_modifiers_only_refuses_fetch_without_a_request` was
+RED first (`sent`: the fetch was asked for and resolved) and is GREEN after, the promise rejecting
+while the loopback server never sees `/unjudged`. `scripts/gate.sh` prints `GATE ok` and
+`scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-16.

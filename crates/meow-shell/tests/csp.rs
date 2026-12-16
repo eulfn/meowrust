@@ -831,7 +831,8 @@ fn connect_src_none_refuses_fetch_xhr_and_beacon_without_a_request() {
 }
 
 /// A `default-src` that names only `'unsafe-inline'` names no fetchable source, so every fetch is
-/// refused: no source in the list can match a URL, and a policy that allows anything says `*`.
+/// refused: no source in the list can match a URL, and a policy that allows anything says `*`. The
+/// page's own inline script runs, which is what asks.
 #[test]
 fn a_default_src_of_modifiers_only_refuses_fetch_without_a_request() {
     let (base, log) = serve(
