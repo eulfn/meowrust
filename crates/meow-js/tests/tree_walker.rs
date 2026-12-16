@@ -1,6 +1,8 @@
 //! `document.createTreeWalker`: the subtree walk a sanitizer or template helper runs (the
 //! DOMPurify-style loop), which threw as "not a function" before.
 
+use std::time::Duration;
+
 use blitz_dom::{BaseDocument, DocumentConfig};
 use blitz_html::HtmlDocument;
 
@@ -122,6 +124,12 @@ fn previous_node_walks_back_the_same_path_and_parent_node_climbs() {
     );
 }
 
+/// What a heavy page may cost in wall time under the test seams: the shipped budgets are proven in
+/// `budgets.rs`, and a loaded laptop loses a two-second bet to the clock. This test's walk spends one
+/// budget charge per `nextNode`, so a real budget would cut the page long before the walk's end and
+/// the failure would name the budget instead of the walk.
+const PROBE_BUDGET: Duration = Duration::from_secs(60);
+
 /// A chain as deep as the engine allows walks to its end: the walk is iterative, so depth costs heap,
 /// not stack — a recursive walker dies long before this depth. The tree is built by the parser because
 /// the tree cap (8 195 levels, which a page may not raise) is the ceiling, and building that deep from
@@ -130,15 +138,19 @@ fn previous_node_walks_back_the_same_path_and_parent_node_climbs() {
 fn a_chain_as_deep_as_the_cap_allows_walks_to_its_end_without_overflowing_the_stack() {
     const LEVELS: usize = 8000;
     let chain = "<div>".repeat(LEVELS) + "<span id=last>x</span>" + &"</div>".repeat(LEVELS);
-    let (doc, errs) = run(&format!(
-        r#"{chain}<p id=log></p>
+    let (doc, errs) = meow_js::with_page_budget(PROBE_BUDGET, || {
+        meow_js::with_script_budget(PROBE_BUDGET, || {
+            run(&format!(
+                r#"{chain}<p id=log></p>
         <script>
           var w = document.createTreeWalker(document.body.firstChild, NodeFilter.SHOW_ELEMENT);
           var n = 0;
           while (w.nextNode()) n++;
           document.getElementById('log').textContent = n + ':' + w.currentNode.id;
         </script>"#
-    ));
+            ))
+        })
+    });
     assert!(errs.is_empty(), "{errs:?}");
     // The outer div is the root and never visited; below it sit 7 999 divs and the span.
     assert_eq!(text(&doc, "log"), "8000:last");
