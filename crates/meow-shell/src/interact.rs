@@ -662,12 +662,9 @@ fn form_data(
         }
 
         if tag == "button" && Some(id) == submitter && el.is_submit_button() {
-            // A submit button with no `value` attribute carries its own text content, as a browser's
-            // does; the label is page text, so it is encoded like any other value.
-            let value = attr(doc, id, "value")
-                .map(str::to_owned)
-                .unwrap_or_else(|| text_of(doc, id));
-            push(name, &value);
+            // A button's form value is its `value` attribute or "" (HTML spec; Blink/Gecko), never
+            // its text.
+            push(name, attr(doc, id, "value").unwrap_or_default());
         }
     }
     entries
