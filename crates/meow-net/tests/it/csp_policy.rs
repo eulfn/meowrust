@@ -53,6 +53,77 @@ fn img_src_restricts_images_and_not_scripts() {
     );
 }
 
+/// CSP3 lets an insecure expression match the secure upgrade: `http:` matches `https:`, an
+/// `http://host` source matches `https://host`, and `'self'` on an http document matches the same
+/// host over https on the default ports. The reverse never matches, and a non-default port has to
+/// agree with the upgrade.
+#[test]
+fn an_http_source_matches_the_https_upgrade() {
+    let rows: &[(&str, &str, &str, bool)] = &[
+        (
+            "img-src 'self'",
+            "http://a.test/",
+            "https://a.test/i.png",
+            true,
+        ),
+        (
+            "img-src 'self'",
+            "http://a.test/",
+            "http://a.test/i.png",
+            true,
+        ),
+        (
+            "img-src 'self'",
+            "https://a.test/",
+            "http://a.test/i.png",
+            false,
+        ),
+        (
+            "img-src 'self'",
+            "http://a.test/",
+            "https://b.test/i.png",
+            false,
+        ),
+        (
+            "img-src 'self'",
+            "http://a.test:8080/",
+            "https://a.test:8080/i.png",
+            true,
+        ),
+        (
+            "img-src 'self'",
+            "http://a.test:8080/",
+            "https://a.test/i.png",
+            false,
+        ),
+        (
+            "img-src http:",
+            "http://a.test/",
+            "https://b.test/i.png",
+            true,
+        ),
+        (
+            "img-src http://a.test",
+            "http://a.test/",
+            "https://a.test/i.png",
+            true,
+        ),
+        (
+            "img-src https://a.test",
+            "http://a.test/",
+            "http://a.test/i.png",
+            false,
+        ),
+    ];
+    for (header, document, url, allowed) in rows {
+        assert_eq!(
+            ScriptPolicy::parse(header).allows_image(document, url),
+            *allowed,
+            "{header}: {document} -> {url}"
+        );
+    }
+}
+
 #[test]
 fn none_blocks_inline_and_external_alike() {
     assert!(!allows("script-src 'none'", "https://site.example/a.js"));
@@ -538,9 +609,9 @@ fn each_variant_falls_back_to_script_src_and_default_src() {
 }
 
 /// A `script-src-attr` whose only tokens this build cannot judge does not reopen the handlers a
-/// judgeable `script-src` closed: the attribute list falls back to the element list.
+/// judgeable `script-src` closed: the attribute list falls back to `script-src`, then `default-src`.
 #[test]
-fn an_unjudgeable_attr_list_falls_back_to_the_element_list() {
+fn an_unjudgeable_attr_list_falls_back_to_script_src() {
     let strict = ScriptPolicy::parse("script-src 'none'; script-src-attr 'report-sample'");
     assert!(
         !strict.allows_inline_handler(),

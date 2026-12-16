@@ -830,6 +830,35 @@ fn connect_src_none_refuses_fetch_xhr_and_beacon_without_a_request() {
     }
 }
 
+/// A `default-src` that names only `'unsafe-inline'` names no fetchable source, so every fetch is
+/// refused: no source in the list can match a URL, and a policy that allows anything says `*`.
+#[test]
+fn a_default_src_of_modifiers_only_refuses_fetch_without_a_request() {
+    let (base, log) = serve(
+        "Content-Security-Policy: default-src 'unsafe-inline'\r\n",
+        "<p id=log>idle</p><script>\
+         setTimeout(function () {\
+           fetch('/unjudged').then(\
+             function () { document.getElementById('log').textContent = 'sent'; },\
+             function (e) { document.getElementById('log').textContent = 'refused:' + (e instanceof TypeError); });\
+         }, 0);\
+         </script>"
+            .to_owned(),
+        String::new(),
+    );
+    let mut doc = page(&format!("{base}/page"));
+    settle(&mut doc, |doc| text(doc, "log") != "idle");
+    assert_eq!(
+        text(&doc, "log"),
+        "refused:true",
+        "a modifiers-only default-src did not refuse the fetch"
+    );
+    assert!(
+        !asked(&log, "/unjudged"),
+        "a refused fetch reached the server"
+    );
+}
+
 /// A click that meets two submit controls submits both, and both are held to `form-action`: the walk
 /// used to stop at the first control, so a button nested over an input with its own `formaction` went
 /// unchecked and Blitz submitted it after the input's own submit.

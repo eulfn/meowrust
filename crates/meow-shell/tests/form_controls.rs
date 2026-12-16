@@ -1229,3 +1229,51 @@ fn a_click_between_two_labels_submits_the_first_hops_control_once() {
         "the click submitted more than once"
     );
 }
+
+/// A link inside a label whose control is a submit button: Blitz's walk stops at the `<a href>` and
+/// navigates, so the label's submit must not be held back — the link's own action wins.
+#[test]
+fn a_click_on_a_link_inside_a_label_follows_the_link() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>l</title><body>\
+         <form action=\"http://example.test/f\" method=\"post\">\
+         <label for=go><a id=l href=\"http://example.test/l\">terms</a></label>\
+         <input id=go type=submit name=go value=x></form></body>",
+    );
+    click(&mut doc, "#l");
+    let requests = links.take();
+    assert_eq!(requests.len(), 1, "the click queued more than the link");
+    assert_eq!(requests[0].url.as_str(), "http://example.test/l");
+}
+
+/// The first `<summary>` of a `<details>` toggles it, which is where Blitz's walk stops; a label
+/// around them does not turn the click into a form submit.
+#[test]
+fn a_click_on_a_first_summary_inside_a_label_does_not_submit() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>l</title><body>\
+         <form action=\"http://example.test/f\" method=\"post\">\
+         <label for=go><details><summary id=s>more</summary>x</details></label>\
+         <input id=go type=submit name=go value=x></form></body>",
+    );
+    click(&mut doc, "#s");
+    assert!(
+        links.take().is_empty(),
+        "a summary click submitted the form"
+    );
+}
+
+/// A label binds its first labelable control, the `<input type=button>` here; the submit inside the
+/// same label still submits when clicked, rather than being searched for from the bound control.
+#[test]
+fn a_click_on_a_submit_beside_a_button_in_its_label_submits() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>l</title><body>\
+         <form action=\"http://example.test/go\">\
+         <label><input type=button value=b><input id=go type=submit name=go value=x></label>\
+         </form></body>",
+    );
+    click(&mut doc, "#go");
+    let request = links.take_last().expect("the click submitted nothing");
+    assert_eq!(request.url.as_str(), "http://example.test/go?go=x");
+}

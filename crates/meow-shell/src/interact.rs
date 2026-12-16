@@ -734,21 +734,10 @@ pub fn submit_image(doc: &BaseDocument, node: NodeId) -> bool {
 /// from inside a `<label>`: submit the control's form once, as Blitz's submit arm would. An image
 /// button is left to [`submit_image`], which also carries the click's coordinates.
 pub(crate) fn submit_click_default(doc: &BaseDocument, node: NodeId) {
-    // The label's bound control, by the same accessor the vendored walk uses: a click on the label
-    // itself has to hop to that control before the submit search starts.
-    let target = if is_tag(doc, node, "label") {
-        doc.label_bound_input_element(node).map(|n| n.id)
-    } else {
-        AncestorTraverser::new(doc, node)
-            .find(|id| is_tag(doc, *id, "label"))
-            .and_then(|label| doc.label_bound_input_element(label))
-            .map(|n| n.id)
-    }
-    .unwrap_or(node);
-    let Some(control) = std::iter::once(target)
-        .chain(AncestorTraverser::new(doc, target))
-        .find(|id| is_submit_control(doc, *id))
-    else {
+    // The same search the submit path uses, started at the clicked node: the first submit control
+    // there or above it, hopping to the control a `<label>` is bound to. Starting at the label's
+    // bound control instead missed a submit that sits beside a `<input type=button>` in one label.
+    let Some(control) = clicked_submit_control(doc, node) else {
         return;
     };
     if is_image_button(doc, control) {

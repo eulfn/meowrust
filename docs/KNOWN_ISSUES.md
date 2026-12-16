@@ -278,3 +278,8 @@
   page's cookie-based login (double-submit CSRF), consent banner or session check reads an empty jar and can
   never set one. A parked task covers it (`held/lith-03-document-cookie`). | minor | audit-document-cookie |
   open, parked
+- An `<img>` whose URL is a `data:` URL that is not `data:image/…` skips `img-src`: Blitz gives the
+  provider no request kind, so `is_image_request` reads only the `data:image/` media type, and a page under
+  `img-src 'none'` can still display `data:;base64,…` bytes. The bytes are the page's own and nothing
+  leaves the machine, so this is a conformance gap rather than an egress one; judging every `data:` URL
+  needs a request kind from Blitz. | minor | 02-later-fef3314-254cba8 review | open, needs a request kind
