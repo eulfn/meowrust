@@ -115,6 +115,12 @@ impl PageDoc {
         self
     }
 
+    /// The policy this page was built with, for a submit that must carry it to the network layer: the
+    /// first check is the shell's, every redirect hop's is [`meow_net`]'s.
+    pub fn script_policy(&self) -> Option<&meow_net::ScriptPolicy> {
+        self.policy.as_ref()
+    }
+
     /// Remember how to make this page's document config again (P2-12).
     pub fn with_config(mut self, config: Box<dyn Fn() -> DocumentConfig>) -> Self {
         self.config = Some(config);

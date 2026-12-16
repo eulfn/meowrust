@@ -2293,3 +2293,33 @@ start tags that re-open or rebuild (`<select>` when one is open, `<table>` insid
 formatting reconstruction), so such a page is refused by the model although the parser would build it
 shallower; the stop itself can only add open elements, so it never turns a refusal into a load.
 `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.
+## D332: a form POST's form-action is judged on every redirect hop
+
+Why: the queue-time check in `interact::queue_form_submit` judged only the action the form named, and
+the POST then went through the network layer's hop loop, which judged each redirect for mixed content,
+`img-src` and `style-src` but not `form-action`. A page under `form-action 'self'` could submit to its
+own origin, have that origin answer 302 to another one, and the other origin received the submitted
+body (the form-action `KNOWN_ISSUES` entry, now closed).
+
+How: the submitting document's `ScriptPolicy` and URL travel on the POST the way `image_policy` and
+`style_policy` travel on a sub-resource `Route`: the shell takes the policy from the page that owned the
+form and hands it to `Page::nav::submit_next`, the job carries it to `meow_net`, and
+`Route::for_form_post_with_policy` stores it. The hop loop asks `policy.allows_form_action(doc,
+&current)` before the request for that hop goes out, so a refused origin sees no request; the refusal is
+`NetError::Refused { url, reason }`, which `meow-nav` maps to its own `Refused` and the shell turns into
+`Page::refused`. The shell prints the same bounded, escaped stderr line the queue path prints, keeps the
+document on screen, and records no history entry — a refused landing is never shown or recorded. A POST
+with no policy behaves exactly as before, and a hop the policy allows still carries the method and body
+for a 307/308.
+
+Number: D328 is the highest on staging; the two unmerged branches hold D326 and D192, so this is D329.
+
+Verify: in `crates/meow-net/tests/it/redirects.rs`,
+`a_form_post_redirect_is_held_to_form_action_at_every_hop` proves the refused origin's request log stays
+empty and the error names form-action, `a_form_post_redirect_inside_the_policy_is_followed` proves an
+allowed hop still lands its body, and `a_307_a_form_action_allows_keeps_the_body` proves an allowed 307
+keeps the method and body; in `crates/meow-shell/tests/csp.rs`,
+`a_submit_redirected_off_its_form_action_is_refused_and_the_page_stays` proves a real submit whose
+allowed action redirects cross-origin leaves the second server with no request, returns a `refused`
+page, and adds no history entry. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh`
+prints `PROVED`. Date: 2026-12-17.

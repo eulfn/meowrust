@@ -874,6 +874,14 @@ impl Shell {
     /// The certificate page the window is showing, when the document on screen is one (D81). It is
     /// read from that document, not kept beside it, so a tab switch, a history move or a document swap
     /// cannot leave a stale grant behind: only the page the user is looking at answers.
+    /// The document on screen's `form-action` policy, cloned for a POST: the shell's queue-time check
+    /// judges the action the form named, and `meow-net` judges every redirect hop with this copy.
+    fn active_script_policy(&self) -> Option<meow_net::ScriptPolicy> {
+        let view = self.inner.windows.values().next()?;
+        let any = view.doc.as_ref() as &dyn std::any::Any;
+        any.downcast_ref::<PageDoc>()?.script_policy().cloned()
+    }
+
     fn showing_certificate(&self) -> Option<CertPage> {
         let view = self.inner.windows.values().next()?;
         let any = view.doc.as_ref() as &dyn std::any::Any;
@@ -1043,6 +1051,12 @@ impl Shell {
         let Some(window_id) = self.inner.windows.keys().next().copied() else {
             return;
         };
+        // A form POST refused on a redirect hop lands nothing: the same no-request refusal the queue
+        // path makes, so the page on screen and its history stay; only the loading title is put back.
+        if done.refused() {
+            self.refresh_title(window_id);
+            return;
+        }
         match pending.new_tab {
             Some(mut nav) => {
                 if self.tabs.is_full() {
@@ -1187,6 +1201,7 @@ impl Shell {
             url: final_url,
             html,
             failed: false,
+            refused: false,
             downloaded: false,
             certificate: None,
             script_policy,
@@ -1867,11 +1882,13 @@ impl ApplicationHandler for Shell {
                     .post
                     .as_ref()
                     .map(|(content_type, body)| (content_type.as_str(), body.as_slice()));
-                let (nav, next) =
-                    self.tabs
-                        .tab()
-                        .nav
-                        .open_form_next(request.url.clone(), post, request.download);
+                let policy = self.active_script_policy();
+                let (nav, next) = self.tabs.tab().nav.open_form_next(
+                    request.url.clone(),
+                    post,
+                    request.download,
+                    policy.as_ref(),
+                );
                 match next {
                     Next::Page(page) => {
                         self.open_tab(window_id, nav, &page, None);
@@ -1906,7 +1923,8 @@ impl ApplicationHandler for Shell {
                 // A form POST: the body was encoded when the submit was queued.
                 Some((content_type, body)) => {
                     // The page the form was submitted from decides whether this POST is cross-site
-                    // (S4); it is the active tab's page, the one the form was clicked in.
+                    // (S4); it is the active tab's page, the one the form was clicked in. Its
+                    // `form-action` travels with the POST, so every redirect hop is judged too.
                     let doc_url = self
                         .tabs
                         .tab()
@@ -1914,10 +1932,14 @@ impl ApplicationHandler for Shell {
                         .current()
                         .map(ToString::to_string)
                         .unwrap_or_default();
-                    self.tabs
-                        .tab()
-                        .nav
-                        .submit_next(&doc_url, request.url, &content_type, &body)
+                    let policy = self.active_script_policy();
+                    self.tabs.tab().nav.submit_next(
+                        &doc_url,
+                        request.url,
+                        &content_type,
+                        &body,
+                        policy.as_ref(),
+                    )
                 }
                 // A same-document fragment navigation — `location.hash = …`, or a fragment link that
                 // reached the queue — moves the page on screen instead of loading it: no fetch, same

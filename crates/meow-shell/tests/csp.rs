@@ -57,6 +57,35 @@ fn serve_with(header: impl Fn(u16) -> String, body: String, script: String) -> (
     (base, log)
 }
 
+/// A loopback server on `ip` that answers every request with `reply(path)` and records the paths it
+/// saw: two of them put the submitting document and a redirect target on different origins.
+fn serve_reply(ip: &str, reply: impl Fn(&str) -> String + Send + 'static) -> (String, Log) {
+    let listener = TcpListener::bind(format!("{ip}:0")).expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    let log: Log = Arc::default();
+    let record = log.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut buf = [0u8; 4096];
+            let read = stream.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..read]).into_owned();
+            let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+            record.lock().unwrap().push(path.clone());
+            let _ = stream.write_all(reply(&path).as_bytes());
+        }
+    });
+    (base, log)
+}
+
+/// An HTTP/1.1 response with a body and the headers a test needs.
+fn response(status: &str, extra: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
 /// The document `url` serves, built the way the shell builds it: the response's policy goes to the
 /// engine with the page.
 fn page(url: &str) -> PageDoc {
@@ -910,6 +939,49 @@ fn form_action_refuses_a_submit_the_policy_does_not_allow() {
     assert!(
         !queued,
         "form-action 'self' queued a submit to a foreign origin"
+    );
+}
+
+/// `form-action` is judged on every redirect hop end to end: a submit the policy allows can answer
+/// 302 to an origin it refuses, and that hop must get no request. The refused landing is a page the
+/// shell never shows or records, so the document on screen stays — the queue path's no-request
+/// refusal, one hop later.
+#[test]
+fn a_submit_redirected_off_its_form_action_is_refused_and_the_page_stays() {
+    let (second, seen) = serve_reply("127.0.0.2", |_| response("200 OK", "", "leaked"));
+    let target = format!("{second}/landing");
+    let document = "<!doctype html><title>f</title><body>\
+        <form id=f action=\"/save\" method=post><input name=x value=1></form></body>";
+    let (first, _) = serve_reply("127.0.0.1", move |path| match path {
+        "/save" => response("302 Found", &format!("Location: {target}\r\n"), ""),
+        _ => response(
+            "200 OK",
+            "Content-Security-Policy: form-action 'self'\r\n",
+            document,
+        ),
+    });
+    let fetched = meow_shell::nav::fetch_page(&format!("{first}/page")).expect("the page loads");
+    assert!(
+        fetched.script_policy.is_some(),
+        "the fixture's form-action did not parse"
+    );
+    let mut nav = meow_shell::nav::Navigator::new(std::path::PathBuf::from("/"));
+    let page = nav.submit(
+        &fetched.final_url,
+        format!("{first}/save").parse().unwrap(),
+        "application/x-www-form-urlencoded",
+        b"x=1",
+        fetched.script_policy.as_ref(),
+    );
+    assert!(page.refused, "the refused redirect landed as a page");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "the refused origin was sent the form body: {:?}",
+        seen.lock().unwrap()
+    );
+    assert!(
+        nav.back_next().is_none(),
+        "a refused submit entered history"
     );
 }
 

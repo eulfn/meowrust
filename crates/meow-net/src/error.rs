@@ -23,6 +23,13 @@ pub enum NetError {
         path: String,
         source: std::io::Error,
     },
+    /// A policy the requesting page named refuses the request: `form-action`, judged on every
+    /// redirect hop of a form POST. The shell turns it into the same no-request refusal the queue
+    /// makes, so the page on screen stays.
+    Refused {
+        url: String,
+        reason: String,
+    },
 }
 
 impl fmt::Display for NetError {
@@ -42,6 +49,7 @@ impl fmt::Display for NetError {
                 write!(f, "body for {url} is larger than the {limit} byte limit")
             }
             NetError::Io { path, source } => write!(f, "failed to read {path}: {source}"),
+            NetError::Refused { url, reason } => write!(f, "refused {url}: {reason}"),
         }
     }
 }
@@ -53,6 +61,7 @@ impl Error for NetError {
             NetError::Status { .. } => None,
             NetError::BodyTooLarge { .. } => None,
             NetError::Io { source, .. } => Some(source),
+            NetError::Refused { .. } => None,
         }
     }
 }

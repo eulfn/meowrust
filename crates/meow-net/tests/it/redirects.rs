@@ -167,8 +167,9 @@ fn serve_recording(
 }
 
 /// A form POST answered by `status` with a redirect: check what method, content type and body the
-/// second hop actually carries, as recorded by the server on the wire.
-fn check_post_redirect(status: &str, keeps_post: bool) {
+/// second hop actually carries, as recorded by the server on the wire. `policy` is the submitting
+/// document's `form-action`, judged on every hop.
+fn check_post_redirect(status: &str, keeps_post: bool, policy: Option<&meow_net::ScriptPolicy>) {
     let status = status.to_owned();
     let (base, seen) = serve_recording("127.0.0.1", move |record| {
         match record.line.split_whitespace().nth(1).unwrap_or("/") {
@@ -176,11 +177,12 @@ fn check_post_redirect(status: &str, keeps_post: bool) {
             _ => resp("200 OK", "", "arrived"),
         }
     });
-    let (loaded, final_url) = meow_net::post_for(
+    let (loaded, final_url) = meow_net::post_for_with_policy(
         &base,
         &format!("{base}/first"),
         "application/x-www-form-urlencoded",
         b"order=42",
+        policy,
     )
     .expect("the redirect chain ends at a 200");
     assert_eq!(final_url, format!("{base}/final"));
@@ -214,27 +216,92 @@ fn check_post_redirect(status: &str, keeps_post: bool) {
 
 #[test]
 fn a_302_after_a_post_is_followed_by_a_get_with_no_body() {
-    check_post_redirect("302 Found", false);
+    check_post_redirect("302 Found", false, None);
 }
 
 #[test]
 fn a_301_after_a_post_is_followed_by_a_get_with_no_body() {
-    check_post_redirect("301 Moved Permanently", false);
+    check_post_redirect("301 Moved Permanently", false, None);
 }
 
 #[test]
 fn a_303_after_a_post_is_followed_by_a_get_with_no_body() {
-    check_post_redirect("303 See Other", false);
+    check_post_redirect("303 See Other", false, None);
 }
 
 #[test]
 fn a_307_after_a_post_re_sends_the_body_and_content_type() {
-    check_post_redirect("307 Temporary Redirect", true);
+    check_post_redirect("307 Temporary Redirect", true, None);
 }
 
 #[test]
 fn a_308_after_a_post_re_sends_the_body_and_content_type() {
-    check_post_redirect("308 Permanent Redirect", true);
+    check_post_redirect("308 Permanent Redirect", true, None);
+}
+
+/// The same 307 with the submitting document's `form-action 'self'`: a hop inside the allowed origin
+/// is judged and allowed, so it still carries the method and body — the check must not stop a chain
+/// the policy permits.
+#[test]
+fn a_307_a_form_action_allows_keeps_the_body() {
+    let policy = meow_net::ScriptPolicy::parse("form-action 'self'");
+    check_post_redirect("307 Temporary Redirect", true, Some(&policy));
+}
+
+/// `form-action` is judged on every redirect hop, not only against the action the form named: a POST
+/// to an action the policy allows that answers 302 to an origin it refuses must not send the body to
+/// that origin, and the error must name the policy (KNOWN_ISSUES.md, the form-action entry).
+#[test]
+fn a_form_post_redirect_is_held_to_form_action_at_every_hop() {
+    let (second, seen) = serve_recording("127.0.0.2", |_| resp("200 OK", "", "leaked"));
+    let target = format!("{second}/final");
+    let (first, _) = serve_recording("127.0.0.1", move |record| {
+        match record.line.split_whitespace().nth(1).unwrap_or("/") {
+            "/first" => resp("302 Found", &format!("Location: {target}\r\n"), ""),
+            _ => resp("404 Not Found", "", ""),
+        }
+    });
+    let policy = meow_net::ScriptPolicy::parse("form-action 'self'");
+    let err = meow_net::post_for_with_policy(
+        &format!("{first}/page"),
+        &format!("{first}/first"),
+        "application/x-www-form-urlencoded",
+        b"order=42",
+        Some(&policy),
+    )
+    .expect_err("the refused hop was sent the form body");
+    assert!(
+        err.to_string().contains("form-action"),
+        "the error does not name the policy: {err}"
+    );
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "the refused origin saw a request: {:?}",
+        seen.lock().unwrap()
+    );
+}
+
+/// A same-origin 302 is inside `form-action 'self'`: the chain follows and the final body lands.
+#[test]
+fn a_form_post_redirect_inside_the_policy_is_followed() {
+    let (base, seen) = serve_recording("127.0.0.1", |record| {
+        match record.line.split_whitespace().nth(1).unwrap_or("/") {
+            "/first" => resp("302 Found", "Location: /final\r\n", ""),
+            _ => resp("200 OK", "", "arrived"),
+        }
+    });
+    let policy = meow_net::ScriptPolicy::parse("form-action 'self'");
+    let (loaded, final_url) = meow_net::post_for_with_policy(
+        &format!("{base}/page"),
+        &format!("{base}/first"),
+        "application/x-www-form-urlencoded",
+        b"order=42",
+        Some(&policy),
+    )
+    .expect("an allowed redirect is followed");
+    assert_eq!(final_url, format!("{base}/final"));
+    assert_eq!(String::from_utf8_lossy(&loaded.bytes), "arrived");
+    assert_eq!(seen.lock().unwrap().len(), 2, "one request per hop");
 }
 
 /// A form POST answered by `status` with a redirect to *another* origin: what each site sees on the
