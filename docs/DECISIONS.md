@@ -2053,11 +2053,13 @@ a debug build, and 8 300 took 1.73 s.
 
 What: `meow-cli`'s `dump` counts the markup's open levels before it parses, on html5ever's own tokenizer,
 so the count sees exactly the tags the parse will see. A sink keeps the open-element stack — a start tag
-opens a level unless it is void, an end tag closes the nearest open element of its name and everything
-above it, and an end tag with none open is ignored — and answers the raw-text start tags (`title`,
+first closes the sibling the parser would have ended (an open `p` before `li`/`dt`/`dd`, the open member
+of a family that cannot nest, a table cell or row), then opens a level unless it is void; an end tag
+closes the nearest open element of its name and everything above it, and an end tag with none open is
+ignored — and answers the raw-text start tags (`title`,
 `textarea`, `style`, `xmp`, `iframe`, `noembed`, `noframes`, `script`, `plaintext`), so what is inside
 them is text and opens nothing; a comment or a CDATA section opens nothing either. Past `MAX_DEPTH` — the
-same 8192 `depth.rs` refuses at, and on this shape the two counts agree — `dump` returns
+same 8192 `depth.rs` refuses at — `dump` returns
 `DumpError::TooDeep`, the binary prints one `meow: ` line and exits 1, and nothing of the tree reaches
 stdout, not even the `title:` line. The decoded text is fed to the tokenizer in 64 KiB chunks, so a
 refused page is tokenized only one chunk past the level that passed the limit, and the tokenizer's BOM
@@ -2075,8 +2077,11 @@ Test first: `crates/meow-cli/tests/dump.rs` — the 60 000-level page was RED at
 the 8 300-level one was RED at exit 0 in 1.73 s; GREEN now: a page past the limit is refused with exit 1,
 one `meow: ` line naming 8192 and no stdout, a 4 000-level page still dumps all 4 000 levels of its tree,
 and the 60 000-level page is refused in well under a second (the whole suite ran in 0.67 s). The encoding
-and URL suites are unchanged, and `meow-cli`'s own unit tests pin the count at the limit, around void
-elements and a stray end tag, and inside a comment and each raw-text element.
+and URL suites are unchanged; `meow-cli`'s own unit tests pin the count at the limit, around void
+elements and a stray end tag, inside a comment and each raw-text element, and on the sibling families the
+parser closes — paragraphs, list items, options, `dt`/`dd`, table cells and rows — where the first guard
+counted 9 000 siblings as 9 000 levels, and `tests/dump.rs` dumps a 9 000-element page of unclosed
+paragraphs.
 
 Verify: `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`, both on this
 tree. Date: 2026-12-16.

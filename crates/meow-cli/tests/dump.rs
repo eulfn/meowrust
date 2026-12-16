@@ -143,6 +143,19 @@ fn a_page_at_4000_levels_still_dumps_its_tree() {
     fs::remove_file(path).ok();
 }
 
+/// A long page of unclosed siblings is one level, not a deep one: the parser closes each `<p>` on the
+/// next, and Mailman indexes, `<select>` menus and tables ship exactly this shape. The guard must not
+/// refuse a page the window loads.
+#[test]
+fn a_long_page_of_unclosed_siblings_still_dumps() {
+    let path = page("long-siblings", &"<p>x".repeat(9_000));
+    let out = meow(&["dump", path.to_str().unwrap()]);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "exit: {:?}", out.status);
+    assert_eq!(stdout.lines().last(), Some("title: (none)"));
+    fs::remove_file(path).ok();
+}
+
 /// The shape `docs/KNOWN_ISSUES.md` records for `meow dump`: 64 000 nested `<div>` (704 KB) takes the
 /// 0.40.1 tree builder 7.5 s in a release build, minutes in a debug build, and this test runs the debug
 /// binary. The guard tokenizes, so the bound is orders of magnitude above the refusal's real cost and
