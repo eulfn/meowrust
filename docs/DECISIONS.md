@@ -1779,3 +1779,26 @@ part under the cap takes the encoding path it always did.
 Verify: both tests above were RED first (`interrupted (script budget exceeded)` at their over-cap
 construction) and are GREEN after, the `binary` file alone at 10/10 in 1.16 s, and `scripts/gate.sh`
 prints `GATE ok`. Date: 2026-12-16.
+
+## D316: the engine is prepared without running the document's scripts
+
+Why: F019 (`019-first-paint-before-scripts`) measured the first frame waiting for every classic
+`<script>` (bbc.com/news: ~6.4 s of scripts before the paint). The engine and the script run have to
+be two calls before the window can paint between them; this step only splits them in meow-js, so no
+caller changes behaviour yet.
+
+How: `prepare` builds the runtime, the prelude and the natives, resets a cross-origin `window.name`,
+and decides whether the page has anything to run — a classic `<script>` the policy allows or an
+inline `on...=` handler — with the same plan `collect` fetches from (`plan_scripts`), without
+fetching. `Js::run_scripts` plans and collects the page's scripts, runs them in document order on the
+prepared engine, then fires `DOMContentLoaded` and `load`. `start_with_policy_and_name` is `prepare`
+followed by `run_scripts`, so every existing caller keeps one call, one engine and the same
+`(Option<Js>, Vec<String>)`. Both budgets are started in `Js::named`, at `prepare`; `run_scripts`
+never restarts them, and a script run after the page budget is spent is cut like any other script.
+No cap, budget or timeout moved, and `readyState` is untouched (F019's step 5).
+
+Verify: `crates/meow-js/tests/prepared.rs` was RED first (no `prepare`, no `run_scripts`) and is
+GREEN: a page whose `<script>` sets the title and a `<p id=log>` shows the markup and an empty log
+after `prepare`, the script's title and text after `run_scripts`; `start_with_policy_and_name` still
+shows the script's values in one call; and a spin that spends a 300 ms page budget before
+`run_scripts` leaves the title and log unscripted. Date: 2026-12-16.

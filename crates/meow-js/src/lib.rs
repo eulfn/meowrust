@@ -1124,6 +1124,9 @@ pub struct Js {
     /// The end of the current Rust-to-JS call's share of what is left of [`PAGE_BUDGET`]: callbacks
     /// inside one call never run past it, however often a budget is reset.
     page_deadline: Rc<Cell<Instant>>,
+    /// The address the document was loaded from, as `location` reports it: [`Js::run_scripts`]
+    /// collects the page's scripts against it, and the policy judges their URLs against it.
+    base: Option<url::Url>,
     /// Calls to natives that may have changed the document (P2-8): see [`Js::tree_changes`].
     tree_changes: Rc<Cell<u64>>,
     /// What [`Js::tree_changes`] read at the last pass over the scripts the page added (F4); `None` before
@@ -1365,6 +1368,7 @@ impl Js {
         let scrolls: PendingScroll = Rc::default();
         let scroll_y: Rc<Cell<f64>> = Rc::default();
         let policy: Rc<RefCell<meow_net::ScriptPolicy>> = Rc::default();
+        let base = loaded.clone();
         let (tree_changes, added, inline_handlers) = ctx
             .with(|ctx| {
                 install(
@@ -1405,6 +1409,7 @@ impl Js {
             last: Cell::new(t0),
             visible: Cell::new(true),
             page_deadline,
+            base,
             tree_changes,
             added_pass: Cell::new(None),
             handles,
@@ -4086,16 +4091,17 @@ fn script_type(node: &blitz_dom::Node) -> String {
     }
 }
 
-fn collect(
+/// The document's `<script>` elements a run would take, before anything is fetched: the element, its
+/// log label, its source and its timing. [`prepare`] asks this to decide whether an engine is needed;
+/// [`collect`] asks it again to fetch and order them.
+fn plan_scripts(
     doc: &BaseDocument,
-    base: Option<&str>,
+    base: Option<&url::Url>,
     policy: Option<&meow_net::ScriptPolicy>,
-) -> Vec<Script> {
-    let started = Instant::now();
+) -> Vec<(NodeId, String, ScriptSource, Timing)> {
     let Ok(ids) = doc.query_selector_all("script") else {
         return vec![];
     };
-    let base = base.and_then(|b| url::Url::parse(b).ok());
     let mut planned: Vec<(NodeId, String, ScriptSource, Timing)> = vec![];
     for (i, id) in ids.into_iter().enumerate() {
         let Some(node) = doc.get_node(id) else {
@@ -4106,7 +4112,7 @@ fn collect(
         };
         // S13: a `<script>` the document's `Content-Security-Policy` refuses is not fetched and not
         // run at all, and the page keeps going around it.
-        if !policy.is_none_or(|policy| allowed_by_policy(node, &source, base.as_ref(), policy)) {
+        if !policy.is_none_or(|policy| allowed_by_policy(node, &source, base, policy)) {
             continue;
         }
         let label = match &source {
@@ -4119,6 +4125,16 @@ fn collect(
         };
         planned.push((id, label, source, timing));
     }
+    planned
+}
+
+fn collect(
+    doc: &BaseDocument,
+    base: Option<&url::Url>,
+    policy: Option<&meow_net::ScriptPolicy>,
+) -> Vec<Script> {
+    let started = Instant::now();
+    let planned = plan_scripts(doc, base, policy);
 
     // Every external script is fetched concurrently, at most `SCRIPT_THREADS` at a time, and the
     // results are put back in document order below: execution order is the document's (which is what a
@@ -4163,7 +4179,7 @@ fn collect(
                     {
                         break;
                     }
-                    let result = fetch(base.as_ref(), src, integrity);
+                    let result = fetch(base, src, integrity);
                     if let Ok((_, size)) = &result {
                         bytes.fetch_add(*size, Ordering::Relaxed);
                     }
@@ -4208,7 +4224,7 @@ fn collect(
             fetched[index] = Some(match why {
                 Some(why) => Err(why),
                 None => {
-                    let result = fetch(base.as_ref(), src, integrity);
+                    let result = fetch(base, src, integrity);
                     if let Ok((_, size)) = &result {
                         bytes.fetch_add(*size, Ordering::Relaxed);
                     }
@@ -4484,15 +4500,19 @@ pub fn start_with_policy(
     )
 }
 
-/// [`start_with_policy`] with the browsing context's `window.name`, in the tab's own cell: the shell
-/// hands the same cell to every document it builds in a tab, so the name survives navigation and
-/// reload. The value is cut to [`MAX_WINDOW_NAME_BYTES`] before any script reads it. `referrer` is
-/// the URL of the page whose link led to this document; a typed address, a bookmark, a history move
-/// and a restored tab pass "". `charset`, `content_type` and `last_modified` are the response's own
-/// answers, as the shell read them.
+/// [`start_with_policy`]'s first half, without the scripts: the runtime, the prelude, the natives
+/// and the inline-handler scan, on the document's own `base` and policy. `window_name` is the
+/// browsing context's cell (the shell hands the same one to every document in a tab); `referrer`,
+/// `charset`, `content_type` and `last_modified` are the response's own answers. The window name is
+/// cut to [`MAX_WINDOW_NAME_BYTES`] before any script reads it.
+///
+/// `None` when the page has nothing to run (no classic `<script>` the policy allows and no inline
+/// `on...=` handler) or when the engine cannot start, whose error is printed. The script and page
+/// budgets start here, where the engine is made: [`Js::run_scripts`] is held to what is left of
+/// them, never to a fresh burst.
 #[allow(clippy::too_many_arguments)]
-pub fn start_with_policy_and_name(
-    doc: &mut BaseDocument,
+pub fn prepare(
+    doc: &BaseDocument,
     base: Option<&str>,
     policy: Option<&meow_net::ScriptPolicy>,
     window_name: Rc<WindowName>,
@@ -4500,7 +4520,7 @@ pub fn start_with_policy_and_name(
     charset: &str,
     content_type: &str,
     last_modified: &str,
-) -> (Option<Js>, Vec<String>) {
+) -> Option<Js> {
     let initial = truncate_window_name(&window_name.name.borrow()).to_owned();
     *window_name.name.borrow_mut() = initial;
     // The address the document was loaded from, which `location` and `document.URL` report: blitz's
@@ -4518,18 +4538,16 @@ pub fn start_with_policy_and_name(
     {
         window_name.name.borrow_mut().clear();
     }
-    let scripts = collect(doc, base, policy);
-    if scripts.is_empty() && !has_inline_handlers(doc) {
-        return (None, vec![]);
+    if plan_scripts(doc, loaded.as_ref(), policy).is_empty() && !has_inline_handlers(doc) {
+        return None;
     }
     // The bindings need the document for as long as the engine lives, and a `&mut` cannot be 'static, so it
     // is moved into an Rc and swapped in and out (`Js::enter`). The placeholder is made once per thread,
     // not once per page: BaseDocument::new scans the system fonts.
     let shared = PLACEHOLDER.with(Rc::clone);
-    let mut errors = vec![];
     // A page built with no usable address of its own has no store to persist to (01-opaque-document-store).
     let persistent = loaded.is_some();
-    let js = match Js::named(
+    match Js::named(
         shared,
         persistent,
         window_name,
@@ -4540,48 +4558,89 @@ pub fn start_with_policy_and_name(
         loaded,
     ) {
         Err(e) => {
-            errors.push(format!("meow-js: cannot start: {e}"));
+            to_stderr(&format!("meow-js: cannot start: {e}"));
             None
         }
-        Ok(js) => {
-            let mut js = js;
+        Ok(mut js) => {
             // S13: the engine keeps the document's policy, so a script the page adds later gets the
             // same answer the parsed ones got.
             js.set_script_policy(policy.cloned().unwrap_or_default());
-            js.enter(doc, |_| {
-                for s in scripts {
-                    CURRENT_SCRIPT.with(|c| c.set(Some(s.id)));
-                    let (r, refused) = match s.source {
-                        Ok(src) => (js.eval_script(&s.label, &src, s.external), false),
-                        Err(e) => (Err(format!("meow-js: {}:0: {e}", s.label)), true),
-                    };
-                    // S-sri: a script the loader would not run — a digest that does not match, a fetch
-                    // that failed — fires `error` on its element, as the added-script path already does.
-                    // The page goes on: the next script runs either way.
-                    if refused {
-                        js.fire("error", false, &[s.id], &[]);
-                    }
-                    CURRENT_SCRIPT.with(|c| c.set(None));
-                    if let Some(e) = r.err() {
-                        push_error(&mut errors, e);
-                    }
-                    js.run_added();
-                }
-                js.lifecycle("DOMContentLoaded");
-                js.run_added();
-                js.lifecycle("load");
-                js.run_added();
-            });
-            for e in js.take_errors() {
-                push_error(&mut errors, e);
-            }
             Some(js)
         }
+    }
+}
+
+/// [`prepare`], then every classic `<script>` of `doc` in document order and the `DOMContentLoaded`
+/// and `load` events, on that one engine. Errors are printed to stderr and returned (one
+/// `meow-js: <file/inline #n>:<line>: <message>` each); the page still shows. The engine is returned
+/// so the caller can keep feeding it events and timers (`None`: the page has no script and no inline
+/// handler).
+#[allow(clippy::too_many_arguments)]
+pub fn start_with_policy_and_name(
+    doc: &mut BaseDocument,
+    base: Option<&str>,
+    policy: Option<&meow_net::ScriptPolicy>,
+    window_name: Rc<WindowName>,
+    referrer: &str,
+    charset: &str,
+    content_type: &str,
+    last_modified: &str,
+) -> (Option<Js>, Vec<String>) {
+    let Some(mut js) = prepare(
+        doc,
+        base,
+        policy,
+        window_name,
+        referrer,
+        charset,
+        content_type,
+        last_modified,
+    ) else {
+        return (None, vec![]);
     };
+    let errors = js.run_scripts(doc);
     for e in &errors {
         to_stderr(e);
     }
-    (js, errors)
+    (Some(js), errors)
+}
+
+impl Js {
+    /// Run every classic `<script>` of `doc` in document order, then fire `DOMContentLoaded` and
+    /// `load`. The page's script and page budgets were started by [`prepare`], so each script gets
+    /// what is left of them. Errors are returned (one line each) and are the caller's to log.
+    pub fn run_scripts(&mut self, doc: &mut BaseDocument) -> Vec<String> {
+        let scripts = collect(doc, self.base.as_ref(), Some(&*self.policy.borrow()));
+        let mut errors = vec![];
+        self.enter(doc, |_| {
+            for s in scripts {
+                CURRENT_SCRIPT.with(|c| c.set(Some(s.id)));
+                let (r, refused) = match s.source {
+                    Ok(src) => (self.eval_script(&s.label, &src, s.external), false),
+                    Err(e) => (Err(format!("meow-js: {}:0: {e}", s.label)), true),
+                };
+                // S-sri: a script the loader would not run — a digest that does not match, a fetch
+                // that failed — fires `error` on its element, as the added-script path already does.
+                // The page goes on: the next script runs either way.
+                if refused {
+                    self.fire("error", false, &[s.id], &[]);
+                }
+                CURRENT_SCRIPT.with(|c| c.set(None));
+                if let Some(e) = r.err() {
+                    push_error(&mut errors, e);
+                }
+                self.run_added();
+            }
+            self.lifecycle("DOMContentLoaded");
+            self.run_added();
+            self.lifecycle("load");
+            self.run_added();
+        });
+        for e in self.take_errors() {
+            push_error(&mut errors, e);
+        }
+        errors
+    }
 }
 
 /// [`start`] for callers that only want the scripts' effect on the document (the engine is dropped).
