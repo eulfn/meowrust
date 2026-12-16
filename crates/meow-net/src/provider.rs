@@ -465,8 +465,10 @@ fn data_payload_is_image(url: &str) -> bool {
     sniffs_as_image(&payload_head(meta, payload))
 }
 
-/// How much of a `data:` payload is decoded for the sniff: 24 base64 characters (18 bytes) or 48
-/// percent-encoded bytes. A page's payload can be megabytes, and the signature is at the front.
+/// How much of a `data:` payload is decoded for the sniff: the base64 branch reads the payload until
+/// it has 24 base64 characters (18 bytes), however much whitespace or percent-escaping precedes them;
+/// the raw branch reads 48 percent-encoded bytes. A page's payload can be megabytes, and the
+/// signature is at the front.
 const SNIFF_BASE64_CHARS: usize = 24;
 const SNIFF_RAW_BYTES: usize = 48;
 
@@ -476,9 +478,11 @@ const SNIFF_RAW_BYTES: usize = 48;
 /// empty, and so sniffs as no image: Blitz could not have decoded it as one either.
 fn payload_head(meta: &str, payload: &str) -> Vec<u8> {
     let bytes = payload.as_bytes();
-    let decoded = percent_decode(&bytes[..bytes.len().min(SNIFF_RAW_BYTES)]);
     if meta.to_ascii_lowercase().ends_with(";base64") {
-        let chars: Vec<u8> = decoded
+        // The whole payload, not a raw window: `data:;base64,` + 48 spaces + a PNG is a PNG
+        // `decode_data_url` renders and `base64_decode` skips the whitespace for, so padding must not
+        // push the signature out of what the sniff sees.
+        let chars: Vec<u8> = percent_decode(bytes)
             .into_iter()
             .filter(|c| !c.is_ascii_whitespace())
             .take(SNIFF_BASE64_CHARS)
@@ -486,7 +490,7 @@ fn payload_head(meta: &str, payload: &str) -> Vec<u8> {
         let whole = chars.len() - chars.len() % 4;
         base64_decode(&chars[..whole]).unwrap_or_default()
     } else {
-        decoded
+        percent_decode(&bytes[..bytes.len().min(SNIFF_RAW_BYTES)])
     }
 }
 
@@ -728,6 +732,39 @@ mod tests {
         }
         for head in [&b"wOF2\0\x01\0\0"[..], b"<p>hi", b"body{}", b""] {
             assert!(!sniffs_as_image(head), "{head:?}");
+        }
+    }
+
+    /// The sniff and the decoder that feeds Blitz must answer the same question for a `data:` URL:
+    /// `img-src` is judged on the sniff, and Blitz renders what `decode_data_url` hands it, so the two
+    /// may never disagree. Padding in front of the signature is the shape that hides an image from one
+    /// and not the other, because the decoder skips whitespace and percent-escapes and the sniff reads
+    /// a prefix. Every row here is a URL whose payload the decoder turns into an image (or does not).
+    #[test]
+    fn the_sniff_matches_the_decoder_through_padding() {
+        for url in [
+            "data:;base64,iVBORw0KGgo=".to_owned(),
+            format!("data:;base64,{}iVBORw0KGgo=", " ".repeat(48)),
+            format!("data:;base64,{}iVBORw0KGgo=", "%20".repeat(16)),
+            format!("data:;base64,{}iVBORw0KGgo=", "%0A".repeat(16)),
+            format!(
+                "data:;base64,{}{}iVBORw0KGgo=",
+                " ".repeat(30),
+                "%20".repeat(20)
+            ),
+            "data:;base64,%69VBORw0KGgo=".to_owned(),
+            format!("data:text/plain;base64,{}R0lGODlh", "%20".repeat(16)),
+            "data:text/plain,%89PNG%0D%0A%1A%0A".to_owned(),
+            "data:text/plain,%0A%0A<svg xmlns=\"http://www.w3.org/2000/svg\">".to_owned(),
+            "data:,<svg xmlns=\"http://www.w3.org/2000/svg\">".to_owned(),
+            "data:text/html,%3Cp%3Ehi".to_owned(),
+        ] {
+            let decoded = decode_data_url(&url, usize::MAX).unwrap();
+            assert_eq!(
+                data_payload_is_image(&url),
+                sniffs_as_image(&decoded),
+                "{url}: the decoder gave {decoded:?}"
+            );
         }
     }
 
