@@ -3284,7 +3284,13 @@
   // same 1 MiB cap and total as the text the page hands Blitz.
   const blobPartBytes = (part) => {
     if (part instanceof Blob) return part._bytes;
-    if (typeof part === "string") return new TextEncoder().encode(part);
+    if (typeof part === "string") {
+      // UTF-8 is never shorter than the JS string: a part already over the cap in characters cannot
+      // come back under it, so refuse before the encode spends the script's 2 s budget on bytes that
+      // are thrown away.
+      n.blobBytes(part.length);
+      return new TextEncoder().encode(part);
+    }
     if (part instanceof ArrayBuffer) return new Uint8Array(part.slice(0));
     if (ArrayBuffer.isView(part)) {
       return new Uint8Array(part.buffer.slice(part.byteOffset, part.byteOffset + part.byteLength));
