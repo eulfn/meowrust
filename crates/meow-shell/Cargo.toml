@@ -26,6 +26,8 @@ blitz-dom.workspace = true
 blitz-html.workspace = true
 blitz-traits.workspace = true
 blitz-shell.workspace = true
+# F016: `FontContext` and the `Blob` the bundled bullet glyph is registered through.
+parley.workspace = true
 # D57: the offscreen painter behind Ctrl+Shift+S (the window's own path, to an image buffer).
 blitz-paint.workspace = true
 anyrender.workspace = true

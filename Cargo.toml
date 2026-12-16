@@ -50,6 +50,11 @@ blitz-dom = { version = "=0.3.0-beta.7", default-features = false, features = ["
 blitz-html = "=0.3.0-beta.7"
 blitz-traits = "=0.3.0-beta.7"
 blitz-shell = "=0.3.0-beta.7"
+# F016: a document's font collection is parley's `FontContext`, and registering the bundled bullet glyph
+# into the one a window keeps needs `parley::fontique::Blob`, which blitz-dom re-exports the type of but
+# not the `Blob` it takes. Not a new package: blitz-dom 0.3.0-beta.7 already depends on parley 0.14.0
+# (`features = ["std"]`), and this pin is that version. Apache-2.0 OR MIT.
+parley = { version = "=0.14.0", default-features = false, features = ["std"] }
 # D57: `meow-shell` paints the document itself for Ctrl+Shift+S — `blitz_paint::paint_scene` into
 # anyrender_vello's offscreen image renderer, the same painter blitz-shell feeds the window with.
 blitz-paint = "=0.3.0-beta.7"
