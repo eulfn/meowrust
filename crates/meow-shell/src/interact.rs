@@ -627,12 +627,17 @@ fn form_data(
                         push(&format!("{name}.y"), &y.to_string());
                     }
                 }
-                "submit" | "button" | "reset" => {
-                    // Only the submit control that was clicked contributes its name=value.
-                    if Some(id) == submitter && kind != "reset" {
-                        push(name, attr(doc, id, "value").unwrap_or_default());
+                "submit" => {
+                    // Only the submit control that was clicked contributes its name=value, and with
+                    // no `value` attribute it carries its label: an `<input type=submit>`'s is
+                    // `Submit`, its own default value.
+                    if Some(id) == submitter {
+                        push(name, attr(doc, id, "value").unwrap_or("Submit"));
                     }
                 }
+                // A reset control and a plain button have no default action that submits, so a click
+                // on one sends nothing through this arm.
+                "button" | "reset" => {}
                 "file" => {}
                 "hidden" if name.eq_ignore_ascii_case("_charset_") => push(name, "UTF-8"),
                 _ => push(
@@ -657,7 +662,12 @@ fn form_data(
         }
 
         if tag == "button" && Some(id) == submitter && el.is_submit_button() {
-            push(name, attr(doc, id, "value").unwrap_or_default());
+            // A submit button with no `value` attribute carries its own text content, as a browser's
+            // does; the label is page text, so it is encoded like any other value.
+            let value = attr(doc, id, "value")
+                .map(str::to_owned)
+                .unwrap_or_else(|| text_of(doc, id));
+            push(name, &value);
         }
     }
     entries
