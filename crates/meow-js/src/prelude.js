@@ -2172,19 +2172,41 @@
     },
   };
 
-  // F013 (D90): `window.matchMedia`, the query mozilla.org's animation module builds `allowsMotion`
+  // F013: `window.matchMedia`, the query mozilla.org's animation module builds `allowsMotion`
   // from. `matches` asks the native each time, so a scheme the shell changes later is seen.
-  // `mqls` is every list this page made, with the answer it last saw: the walk below is bounded by
-  // that list, and it lives in this document's own prelude, so a page that is gone keeps nothing.
+  // `mqls` holds the lists a page has given a `change` listener (or an `onchange` function), with
+  // the answer each last saw, so a `matchMedia()` call a page makes and drops stays collectable. It
+  // lives in this document's own prelude, so a page that is gone keeps nothing.
   const mqls = [];
+  // A list joins the walk only once it can hear `change`, with the answer as of now (not as of
+  // construction), so a list made inside the walk never fires in the walk that made it.
+  const hear = (mq) => {
+    if (mq._watched) return;
+    mq._watched = true;
+    mq._last = n.mediaMatches(mq.media);
+    mqls.push(mq);
+  };
+  // An own accessor, because `invoke` reads `onX` only through hasOwnProperty. The functions are
+  // shared, so no closure cycle; setting no function registers nothing, as no handler could fire.
+  const onchangeDesc = {
+    get() { return this._on; },
+    set(f) { this._on = f; if (typeof f === "function") hear(this); },
+    enumerable: true,
+    configurable: true,
+  };
   class MediaQueryList {
     constructor(media) {
       this.media = String(media);
-      this.onchange = null;
-      mqls.push({ mq: this, last: n.mediaMatches(this.media) });
+      this._on = null;
+      Object.defineProperty(this, "onchange", onchangeDesc);
     }
     get matches() { return n.mediaMatches(this.media); }
-    addEventListener(type, fn, opts) { ET.addEventListener.call(this, type, fn, opts); }
+    addEventListener(type, fn, opts) {
+      ET.addEventListener.call(this, type, fn, opts);
+      // Register on a listener that was really added: a non-function or a duplicate adds none, and
+      // a page that calls this on a dropped list must not grow the walk.
+      if (String(type) === "change" && this._l && this._l.change && this._l.change.length) hear(this);
+    }
     removeEventListener(type, fn) { ET.removeEventListener.call(this, type, fn); }
     addListener(fn) { this.addEventListener("change", fn); }
     removeListener(fn) { this.removeEventListener("change", fn); }
@@ -2196,11 +2218,11 @@
   // the caller that set the scheme: each list's answer is asked again, and only a flip fires one
   // `change` — `onchange` first, then the listeners, through the same helpers any event uses.
   const mediaSchemeChanged = () => {
-    for (const entry of mqls) {
-      const now = n.mediaMatches(entry.mq.media);
-      if (now === entry.last) continue;
-      entry.last = now;
-      entry.mq.dispatchEvent(new Ev("change", { matches: now, media: entry.mq.media }));
+    for (const mq of mqls) {
+      const now = n.mediaMatches(mq.media);
+      if (now === mq._last) continue;
+      mq._last = now;
+      mq.dispatchEvent(new Ev("change", { matches: now, media: mq.media }));
     }
   };
 

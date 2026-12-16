@@ -1687,8 +1687,8 @@ impl Js {
     /// Walk the page's `MediaQueryList`s when the shell's scheme changed since this document last
     /// looked: the native is asked again, and every list whose answer flipped gets one `change`. This
     /// runs on the event loop's tick, not in the caller that set the scheme, so no handler runs inside
-    /// [`set_prefers_dark`]. The walk is bounded by the lists the page itself made, and it lives in the
-    /// document's own prelude, so a page that is gone keeps nothing alive.
+    /// [`set_prefers_dark`]. The walk is bounded by the lists the page has given a `change` listener
+    /// to, and it lives in the document's own prelude, so a page that is gone keeps nothing alive.
     fn media_scheme_changed(&self) -> bool {
         let changed = SCHEME_GEN.load(std::sync::atomic::Ordering::Relaxed);
         if changed == self.scheme_gen.get() {
