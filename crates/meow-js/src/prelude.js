@@ -2163,26 +2163,35 @@
 
   // F013 (D90): `window.matchMedia`, the query mozilla.org's animation module builds `allowsMotion`
   // from. `matches` asks the native each time, so a scheme the shell changes later is seen.
+  // `mqls` is every list this page made, with the answer it last saw: the walk below is bounded by
+  // that list, and it lives in this document's own prelude, so a page that is gone keeps nothing.
+  const mqls = [];
   class MediaQueryList {
     constructor(media) {
       this.media = String(media);
       this.onchange = null;
-      this._l = [];
+      mqls.push({ mq: this, last: n.mediaMatches(this.media) });
     }
     get matches() { return n.mediaMatches(this.media); }
-    addEventListener(type, fn) {
-      if (type === "change" && typeof fn === "function" && this._l.indexOf(fn) < 0) this._l.push(fn);
-    }
-    removeEventListener(type, fn) {
-      const i = this._l.indexOf(fn);
-      if (type === "change" && i >= 0) this._l.splice(i, 1);
-    }
+    addEventListener(type, fn, opts) { ET.addEventListener.call(this, type, fn, opts); }
+    removeEventListener(type, fn) { ET.removeEventListener.call(this, type, fn); }
     addListener(fn) { this.addEventListener("change", fn); }
     removeListener(fn) { this.removeEventListener("change", fn); }
-    dispatchEvent() { return true; }
+    dispatchEvent(ev) { return ET.dispatchEvent.call(this, ev); }
   }
   g.MediaQueryList = MediaQueryList;
   g.matchMedia = (query) => new MediaQueryList(query);
+  // The window's scheme changed (Ctrl+Shift+D). The event loop calls this on its next tick, never
+  // the caller that set the scheme: each list's answer is asked again, and only a flip fires one
+  // `change` — `onchange` first, then the listeners, through the same helpers any event uses.
+  const mediaSchemeChanged = () => {
+    for (const entry of mqls) {
+      const now = n.mediaMatches(entry.mq.media);
+      if (now === entry.last) continue;
+      entry.last = now;
+      entry.mq.dispatchEvent(new Ev("change", { matches: now, media: entry.mq.media }));
+    }
+  };
 
   // --- fetch: the request runs on a Rust thread and the promise settles when the event loop polls for
   // it (`Js::poll_fetches`), so a page never blocks the UI on the network. Same origin only for now; a
@@ -2747,6 +2756,8 @@
 
   Object.defineProperty(g, "__meow", {
     value: {
+      // D90: `window.matchMedia`'s lists hear a scheme flip here; the walk lives beside the lists.
+      mediaSchemeChanged,
       // A throw the engine caught after JS unwound (a `<script>`'s): report it to the page, and say
       // whether a handler took it.
       error(init) {
