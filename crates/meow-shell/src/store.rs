@@ -726,6 +726,7 @@ fn cell(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_tmp::TmpDir;
 
     fn os(value: &str) -> Option<OsString> {
         Some(OsString::from(value))
@@ -798,11 +799,8 @@ mod tests {
 
     /// A home of this test's own, created.
     #[cfg(unix)]
-    fn owned_home(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("meow-store-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn owned_home(tag: &str) -> TmpDir {
+        TmpDir::new(&format!("store-{tag}"))
     }
 
     /// The permission bits of `path`, with the file-type bits masked off.
@@ -830,7 +828,6 @@ mod tests {
         assert_eq!(mode(&dir), 0o700, "the profile directory is 0700");
         assert_eq!(mode(&dir.join(HISTORY_FILE)), 0o600);
         assert_eq!(mode(&dir.join(BOOKMARKS_FILE)), 0o600);
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// An existing profile file keeps its mode: this is not a migration — an append never chmods — and a
@@ -853,7 +850,6 @@ mod tests {
             "an old file is not chmodded by an append"
         );
         assert_eq!(mode(&dir), 0o755, "an old directory is not chmodded");
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// A mode that cannot be set costs the mode, not the save: the helper is silent, and a profile path
@@ -877,8 +873,7 @@ mod tests {
     #[test]
     fn a_tighten_pass_privates_what_an_older_profile_owns_and_nothing_else() {
         use std::os::unix::fs::PermissionsExt as _;
-        let home = std::env::temp_dir().join(format!("meow-store-tighten-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
+        let home = TmpDir::new("store-tighten");
         let data = home.join(".local/share/meowrust");
         let storage = data.join("storage");
         let state = home.join(".local/state/meowrust");
@@ -933,7 +928,6 @@ mod tests {
         assert_eq!(mode(&foreign), 0o644, "a file the profile does not own");
         assert_eq!(mode(&other), 0o644, "a storage file that is not a store");
         assert_eq!(failed, 0, "a healthy profile reported failures");
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// An old build or a crash can leave the temp file 0644; truncating it does not change its mode,
@@ -943,9 +937,7 @@ mod tests {
     #[test]
     fn write_private_makes_an_old_temp_file_private() {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = std::env::temp_dir().join(format!("meow-store-write-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TmpDir::new("store-write");
         let path = dir.join("x.tmp");
         std::fs::write(&path, "old").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -954,7 +946,6 @@ mod tests {
 
         assert_eq!(mode(&path), 0o600, "the old temp file stayed 0644");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// fd56c7b review: `write_private` opened the temp path with `truncate`, so a symlink planted
@@ -965,9 +956,7 @@ mod tests {
     fn write_private_does_not_follow_a_symlink_at_the_temp_path() {
         use std::os::unix::fs::symlink;
 
-        let dir = std::env::temp_dir().join(format!("meow-store-symlink-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TmpDir::new("store-symlink");
         let victim = dir.join("victim");
         std::fs::write(&victim, "keep").unwrap();
         let path = dir.join("x.tmp");
@@ -982,7 +971,6 @@ mod tests {
             "the write followed the symlink"
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The stores keep derivatives beside themselves that hold the same page data: the kept copies of a
@@ -994,9 +982,7 @@ mod tests {
     #[test]
     fn a_tighten_pass_reaches_the_stores_kept_copies_and_temps() {
         use std::os::unix::fs::PermissionsExt as _;
-        let home =
-            std::env::temp_dir().join(format!("meow-store-tighten-copies-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
+        let home = TmpDir::new("store-tighten-copies");
         let data = home.join(".local/share/meowrust");
         let storage = data.join("storage");
         std::fs::create_dir_all(&storage).unwrap();
@@ -1025,7 +1011,6 @@ mod tests {
         assert_eq!(mode(&shell_tmp), 0o600, "the shell's temp stayed readable");
         assert_eq!(mode(&foreign), 0o644, "a file the profile does not own");
         assert_eq!(failed, 0, "a healthy profile reported failures");
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// A symlink is never chmodded through: the file it points at keeps its mode, and the link itself is
@@ -1034,8 +1019,7 @@ mod tests {
     #[test]
     fn a_symlink_in_the_profile_is_not_chmodded_through() {
         use std::os::unix::fs::PermissionsExt as _;
-        let home = std::env::temp_dir().join(format!("meow-store-link-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
+        let home = TmpDir::new("store-link");
         let data = home.join(".local/share/meowrust");
         let storage = data.join("storage");
         std::fs::create_dir_all(&storage).unwrap();
@@ -1054,6 +1038,5 @@ mod tests {
             "the pass followed a symlink out of the profile"
         );
         assert_eq!(failed, 0, "a symlink counted as a failure");
-        let _ = std::fs::remove_dir_all(&home);
     }
 }

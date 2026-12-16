@@ -9,7 +9,7 @@
 use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 use std::thread;
 
@@ -17,11 +17,13 @@ use meow_shell::nav::{Navigator, Tabs, fetch_page};
 use meow_shell::session::{MAX_OPEN_TABS, SESSION_MAX_BYTES, Session, landed};
 use meow_shell::store::Store;
 
+mod common;
+
+use common::TmpDir;
+
 /// A data home of this test's own.
-fn home(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("meow-session-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
+fn home(tag: &str) -> TmpDir {
+    TmpDir::new(&format!("session-{tag}"))
 }
 
 /// Serves one response with `content_type`, `status` and `body` on loopback and returns its URL. The
@@ -97,7 +99,6 @@ fn a_saved_session_round_trips_in_order() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(names, vec!["session".to_owned()], "{names:?}");
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]
@@ -113,7 +114,6 @@ fn an_empty_or_missing_file_is_no_session() {
     // Saving nothing removes the file, so a launch with no tabs opens the start page.
     session.save(&[]);
     assert!(!session.path().expect("a data home").exists());
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 /// A page can navigate a tab to a URL as large as `nav::MAX_URL_BYTES` (2 MiB) and a window holds
@@ -142,7 +142,6 @@ fn a_session_over_the_cap_writes_no_more_than_the_cap() {
         "the tabs kept are the first ones, in order"
     );
     assert!(loaded.len() < urls.len(), "the list was written whole");
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 /// The save's bytes are shared by every tab, so a URL that spends nearly all of them must lose only
@@ -173,7 +172,6 @@ fn a_long_url_loses_only_its_own_tab() {
         ],
         "a long URL took the other tabs' restore with it"
     );
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 /// A hand-edited or foreign file larger than the cap is not read whole at startup: only the whole
@@ -195,7 +193,6 @@ fn a_session_file_over_the_cap_is_not_read_whole() {
         "a URL past the cap or cut by it was restored: {loaded:?}"
     );
     assert!(loaded.len() <= SESSION_MAX_BYTES / line.len());
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]
@@ -216,7 +213,6 @@ fn a_corrupt_file_is_no_session() {
     )
     .unwrap();
     assert_eq!(session.load(), vec!["https://ok.example/".to_owned()]);
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]
@@ -286,7 +282,6 @@ fn a_saved_tab_whose_fetch_failed_stays_in_the_queue_and_in_the_next_save() {
     assert_eq!(pending, vec![saved[1].clone()]);
     session.save(&pending);
     assert_eq!(session.load(), vec![saved[1].clone()]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -304,7 +299,6 @@ fn a_lock_that_cannot_be_taken_says_why_and_the_session_is_read_only() {
         session.load().is_empty(),
         "a read-only session saves nothing"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -315,7 +309,6 @@ fn a_lock_another_instance_holds_is_not_an_error() {
     let mut second = Session::for_data_home(&dir);
     assert!(second.try_own().is_none());
     assert!(second.lock_error().is_none());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Serialises the tests that change the process environment: they are the only readers of these two
@@ -418,7 +411,6 @@ fn with_no_home_nothing_is_written_under_the_working_directory() {
             "nothing lands in the working directory"
         );
     });
-    let _ = std::fs::remove_dir_all(&cwd);
 }
 
 /// A relative `XDG_DATA_HOME` is ignored as the XDG spec says: with no `HOME` either, there is no data
@@ -445,7 +437,6 @@ fn a_relative_xdg_data_home_is_ignored() {
             "a relative XDG_DATA_HOME must not move the profile into the working directory"
         );
     });
-    let _ = std::fs::remove_dir_all(&cwd);
 }
 
 /// A relative `HOME` counts as unset, for the same reason.
@@ -471,7 +462,6 @@ fn a_relative_home_counts_as_unset() {
             "a relative HOME must not move the profile into the working directory"
         );
     });
-    let _ = std::fs::remove_dir_all(&cwd);
 }
 
 /// An absolute `HOME` is still the data home: the session, history and bookmarks land under
@@ -501,20 +491,19 @@ fn an_absolute_home_still_gets_the_history_bookmarks_and_session() {
             "the working directory stays empty when there is a real data home"
         );
     });
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A navigator for a tab that will only be given a URL, with no downloads directory to resolve.
-fn tab_nav() -> Navigator {
-    Navigator::without_downloads(std::env::temp_dir())
+fn tab_nav(cwd: &TmpDir) -> Navigator {
+    Navigator::without_downloads(cwd.path().to_path_buf())
 }
 
 /// Open a restored URL the way the shell does: the live tab cap refuses it.
-fn open_restored(tabs: &mut Tabs<()>, url: &str) -> bool {
+fn open_restored(tabs: &mut Tabs<()>, url: &str, cwd: &TmpDir) -> bool {
     if tabs.is_full() {
         return false;
     }
-    let mut nav = tab_nav();
+    let mut nav = tab_nav(cwd);
     nav.start(url);
     tabs.open(nav, (), url.to_owned());
     true
@@ -536,14 +525,14 @@ fn a_restored_tab_refused_at_the_cap_keeps_its_url_for_the_next_save() {
     assert_eq!(pending, vec![one.clone(), two.clone()]);
 
     // A window already at MAX_OPEN_TABS: the restore's open is refused.
-    let mut tabs: Tabs<()> = Tabs::new(tab_nav(), "start".into());
+    let mut tabs: Tabs<()> = Tabs::new(tab_nav(&dir), "start".into());
     while tabs.len() < MAX_OPEN_TABS {
-        let mut nav = tab_nav();
+        let mut nav = tab_nav(&dir);
         nav.start(&format!("https://t{}.example/", tabs.len()));
         tabs.open(nav, (), format!("T{}", tabs.len()));
     }
     assert!(tabs.is_full());
-    let opened = open_restored(&mut tabs, &one);
+    let opened = open_restored(&mut tabs, &one, &dir);
     landed(&mut pending, &one, opened);
     assert!(!opened, "the tab cap refuses the restored tab");
     assert_eq!(
@@ -580,10 +569,10 @@ fn a_restored_tab_refused_at_the_cap_keeps_its_url_for_the_next_save() {
         "{saved_again:?}"
     );
 
-    let mut fresh: Tabs<()> = Tabs::new(tab_nav(), "start".into());
+    let mut fresh: Tabs<()> = Tabs::new(tab_nav(&dir), "start".into());
     let mut queue = saved_again;
     while let Some(url) = queue.first().cloned() {
-        let opened = open_restored(&mut fresh, &url);
+        let opened = open_restored(&mut fresh, &url, &dir);
         landed(&mut queue, &url, opened);
         assert!(opened, "{url} opens into the freed window");
     }
@@ -605,8 +594,8 @@ fn a_session_with_the_same_url_twice_keeps_its_second_tab_when_the_first_opens()
     let mut pending = session.load();
     assert_eq!(pending, vec![url.clone(), other.clone(), url.clone()]);
 
-    let mut tabs: Tabs<()> = Tabs::new(tab_nav(), "start".into());
-    let opened = open_restored(&mut tabs, &url);
+    let mut tabs: Tabs<()> = Tabs::new(tab_nav(&dir), "start".into());
+    let opened = open_restored(&mut tabs, &url, &dir);
     assert!(opened);
     landed(&mut pending, &url, opened);
     assert_eq!(
@@ -625,7 +614,6 @@ fn a_session_with_the_same_url_twice_keeps_its_second_tab_when_the_first_opens()
         2,
         "{saved:?}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// S1's rule for every writer of profile data (5778ae3 follow-up): with no absolute `HOME` and no
@@ -675,7 +663,6 @@ fn a_relative_home_leaves_the_crash_report_screenshot_and_storage_in_no_director
     with_environment(&cwd, None, None, Some(OsStr::new("relative-home")), || {
         assert_the_profile_stays_out_of(&cwd);
     });
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A relative `XDG_DATA_HOME` is ignored for storage too: meow-js used to take a non-empty one and put
@@ -688,7 +675,6 @@ fn a_relative_xdg_data_home_leaves_storage_in_no_directory() {
     with_environment(&cwd, Some(OsStr::new("relative/data")), None, None, || {
         assert_the_profile_stays_out_of(&cwd);
     });
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// An empty `HOME` is no home: `PathBuf::from("").join("Pictures")` is the relative `Pictures`, which
@@ -701,7 +687,6 @@ fn an_empty_home_is_no_home() {
     with_environment(&cwd, None, None, Some(OsStr::new("")), || {
         assert_the_profile_stays_out_of(&cwd);
     });
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The regression the rule must not cost: an absolute `HOME` still lands each writer where it lands
@@ -747,7 +732,6 @@ fn an_absolute_home_still_lands_the_crash_report_screenshot_and_storage_where_th
             "the working directory stays empty"
         );
     });
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The permission bits of `path`, with the file-type bits masked off.
@@ -804,7 +788,6 @@ fn the_profile_files_and_directories_are_private() {
             );
         }
     });
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// 167ec67's after-promotion 2, through the entry point the shell calls at startup: a profile written
@@ -815,8 +798,7 @@ fn the_profile_files_and_directories_are_private() {
 fn starting_up_tightens_a_profile_written_before_the_private_modes() {
     use std::os::unix::fs::PermissionsExt as _;
     let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
-    let root = std::env::temp_dir().join(format!("meow-tighten-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = TmpDir::new("tighten");
     let data = root.join("data");
     let state = root.join("state");
     let profile = data.join("meowrust");
@@ -862,7 +844,6 @@ fn starting_up_tightens_a_profile_written_before_the_private_modes() {
     );
     assert_eq!(mode(&crashes), 0o700, "the crash directory stayed listable");
     assert_eq!(mode(&foreign), 0o644, "a file the profile does not own");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The credentials in an address reach the server as ureq's `Authorization: Basic` header (D158), so
@@ -886,7 +867,7 @@ fn credentials_in_a_url_are_never_recorded_or_shown() {
             let state = data.join(".local/state/meowrust");
 
             // The startup target, recorded the way the shell records its first page.
-            let mut nav = tab_nav();
+            let mut nav = tab_nav(&root);
             nav.start("https://user:pass@host.test/p");
             let clean = nav.current().unwrap().as_str().to_owned();
             let tabs: Tabs<()> = Tabs::new(nav, clean.clone());
@@ -900,14 +881,14 @@ fn credentials_in_a_url_are_never_recorded_or_shown() {
             // A redirect whose Location carries userinfo: what lands is what gets recorded.
             let landed = serve("text/html", "200 OK", "<title>ok</title><p>hi</p>");
             let asked = redirect(landed.replacen("http://", "http://user:pass@", 1));
-            let mut nav = tab_nav();
+            let mut nav = tab_nav(&root);
             let page = nav.enter(&asked);
             assert!(!page.failed, "{}", page.html);
             assert!(!page.url.contains("pass@"), "{}", page.url);
             store.record_visit(&page.url, "redirected");
 
             // The same address without credentials is recorded exactly as today.
-            let mut plain = tab_nav();
+            let mut plain = tab_nav(&root);
             plain.start("https://host.test/p");
             store.record_visit(plain.current().unwrap().as_str(), "plain");
             assert_eq!(store.history()[0].url, "https://host.test/p");
@@ -926,5 +907,4 @@ fn credentials_in_a_url_are_never_recorded_or_shown() {
             assert_eq!(session.load(), vec!["https://host.test/p".to_owned()]);
         },
     );
-    let _ = std::fs::remove_dir_all(&root);
 }

@@ -4,13 +4,16 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::Duration;
 
 use meow_shell::nav::Navigator;
 use meow_shell::store::Store;
+
+mod common;
+
+use common::TmpDir;
 
 const BODY: &str = "<!doctype html><title>basic</title><p>private</p>";
 
@@ -58,7 +61,8 @@ fn asserts_basic_auth(head: &str) {
 #[test]
 fn a_typed_userinfo_url_sends_basic_auth_but_records_no_password() {
     let (base, heads) = serve("200 OK", "text/html; charset=utf-8", BODY);
-    let mut nav = Navigator::without_downloads(std::env::temp_dir());
+    let tmp = TmpDir::new("basic");
+    let mut nav = Navigator::without_downloads(tmp.path().to_path_buf());
     let page = nav.enter(&with_userinfo(&base));
     assert!(!page.failed, "{}", page.html);
 
@@ -68,21 +72,19 @@ fn a_typed_userinfo_url_sends_basic_auth_but_records_no_password() {
             .expect("the request arrived"),
     );
 
-    let root: PathBuf = std::env::temp_dir().join(format!("meow-basic-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let store = Store::for_data_home(&root);
+    let store = Store::for_data_home(tmp.path());
     store.record_visit(&page.url, "basic");
-    let history = std::fs::read_to_string(root.join("meowrust/history.tsv")).expect("history");
+    let history = std::fs::read_to_string(tmp.join("meowrust/history.tsv")).expect("history");
     assert!(history.contains("/private"), "{history}");
     assert!(!history.contains("pass@"), "{history}");
     assert!(!page.url.contains("pass@"), "{}", page.url);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn a_failed_basic_auth_load_keeps_the_password_out_of_the_error_page() {
     let (base, heads) = serve("404 Not Found", "text/plain", "no such page");
-    let mut nav = Navigator::without_downloads(std::env::temp_dir());
+    let tmp = TmpDir::new("basic");
+    let mut nav = Navigator::without_downloads(tmp.path().to_path_buf());
     let page = nav.enter(&with_userinfo(&base));
     assert!(page.failed, "{}", page.html);
     asserts_basic_auth(

@@ -2,12 +2,14 @@
 
 use std::time::{Duration, Instant};
 
+mod common;
+
+use common::TmpDir;
+
 #[test]
 fn two_tabs_of_one_origin_do_not_erase_each_others_keys() {
-    let dir = std::env::temp_dir().join(format!("meow-shell-storage-tabs-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    meow_js::set_storage_dir(Some(dir.clone()));
+    let dir = TmpDir::new("storage-tabs");
+    meow_js::set_storage_dir(Some(dir.path().to_path_buf()));
     let base = "https://a.test/";
     let mut a = meow_shell::build_page(
         "<script>localStorage.setItem('a','1'); setTimeout(() => localStorage.setItem('c','3'), 0);</script>",
@@ -25,6 +27,5 @@ fn two_tabs_of_one_origin_do_not_erase_each_others_keys() {
         .find_title_node()
         .map(|n| n.text_content())
         .unwrap_or_default();
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(title, "23", "tab A's later write erased tab B's key");
 }

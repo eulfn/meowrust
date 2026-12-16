@@ -8,14 +8,12 @@ use meow_nav::Url;
 use meow_shell::nav::{Navigator, Next};
 use meow_shell::settings::{self, MAX_BYTES};
 
-fn temp_dir(name: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("meow-{name}-{nanos}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+mod common;
+
+use common::TmpDir;
+
+fn temp_dir(name: &str) -> TmpDir {
+    TmpDir::new(name)
 }
 
 fn os(s: &str) -> Option<OsString> {
@@ -54,7 +52,6 @@ fn the_read_is_bounded_and_takes_only_a_regular_file() {
     let lines = usize::try_from(MAX_BYTES).unwrap() / line.len() + 1;
     std::fs::write(&file, line.repeat(lines)).unwrap();
     assert!(settings::read(&file).is_err(), "a file past MAX_BYTES");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -78,11 +75,10 @@ fn home_of(nav: &mut Navigator) -> Option<String> {
 #[test]
 fn a_new_or_restored_tab_has_the_windows_home() {
     let dir = temp_dir("settings-home");
-    let mut nav = Navigator::with_downloads(dir.clone(), dir.clone());
+    let mut nav = Navigator::with_downloads(dir.path().to_path_buf(), dir.path().to_path_buf());
     nav.set_home(Url::parse("https://h.test/").unwrap());
     // New tabs and restored tabs are both made by `sibling`.
     let mut tab = nav.sibling();
     assert_eq!(home_of(&mut tab).as_deref(), Some("https://h.test/"));
     assert_eq!(tab.current(), None, "the new tab has no history");
-    std::fs::remove_dir_all(&dir).ok();
 }

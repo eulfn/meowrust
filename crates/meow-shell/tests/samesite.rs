@@ -11,6 +11,10 @@ use std::thread;
 use meow_nav::Url;
 use meow_shell::nav::{Download, Navigator};
 
+mod common;
+
+use common::TmpDir;
+
 type Seen = Arc<Mutex<Vec<String>>>;
 
 /// Serves every request on `ip` with a small page and the same Strict cookie, and records each head.
@@ -76,7 +80,8 @@ fn cookies(seen: &Seen, path: &str) -> Vec<String> {
 fn a_cross_site_link_and_its_reload_do_not_send_the_strict_cookie() {
     let (other, _) = serve("127.0.0.5", "other");
     let (site, seen) = serve("127.0.0.6", "site");
-    let mut nav = Navigator::with_downloads(".".into(), std::env::temp_dir());
+    let tmp = TmpDir::new("samesite");
+    let mut nav = Navigator::with_downloads(".".into(), tmp.path().to_path_buf());
     // Typed: the site sets the Strict cookie.
     nav.enter(&format!("{site}/typed"));
     // Typed: a page on another site, the initiator of the link below.

@@ -12,6 +12,10 @@ use std::thread;
 
 use meow_shell::nav::Navigator;
 
+mod common;
+
+use common::TmpDir;
+
 /// A TLS server on one address, answering every path with `body` under the certificate in `cert` and
 /// `key` (DER). Unlike [`serve`] it can be stopped, so a test can put a *different* certificate on
 /// the same host:port next.
@@ -175,8 +179,9 @@ fn serve(ip: &'static str, body: &'static [u8]) -> String {
 
 #[test]
 fn a_bad_certificate_is_a_page_with_a_way_through() {
+    let tmp = TmpDir::new("certificate");
     let base = serve("127.0.0.9", b"<title>first page</title><p>hello</p>");
-    let mut nav = Navigator::with_downloads(".".into(), std::env::temp_dir());
+    let mut nav = Navigator::with_downloads(".".into(), tmp.path().to_path_buf());
     let page = nav.enter(&format!("{base}/page"));
 
     assert!(page.failed, "a certificate failure did not load the page");
@@ -197,8 +202,9 @@ fn a_bad_certificate_is_a_page_with_a_way_through() {
 /// the certificate page itself is not a history entry, so the site appears once it really loads.
 #[test]
 fn continue_anyway_loads_that_host_for_the_rest_of_the_run() {
+    let tmp = TmpDir::new("certificate");
     let base = serve("127.0.0.1", b"<title>first page</title><p>hello</p>");
-    let mut nav = Navigator::with_downloads(".".into(), std::env::temp_dir());
+    let mut nav = Navigator::with_downloads(".".into(), tmp.path().to_path_buf());
     let url = format!("{base}/page");
 
     let refused = nav.enter(&url);
@@ -228,7 +234,7 @@ fn continue_anyway_loads_that_host_for_the_rest_of_the_run() {
     );
 
     // In memory for this run: another navigator in the same process gets through without asking.
-    let mut fresh = Navigator::with_downloads(".".into(), std::env::temp_dir());
+    let mut fresh = Navigator::with_downloads(".".into(), tmp.path().to_path_buf());
     let again = fresh.enter(&format!("{base}/page"));
     assert!(!again.failed, "{}", again.html);
     assert!(again.html.contains("hello"), "{}", again.html);
@@ -239,6 +245,7 @@ fn continue_anyway_loads_that_host_for_the_rest_of_the_run() {
 /// certificate.
 #[test]
 fn an_accepted_host_does_not_cover_another_origin() {
+    let tmp = TmpDir::new("certificate");
     let accepted = serve("127.0.0.2", b"<title>a</title><p>hello</p>");
     let other = serve("127.0.0.3", b"<title>b</title><p>other</p>");
     meow_net::accept_certificate(
@@ -247,7 +254,7 @@ fn an_accepted_host_does_not_cover_another_origin() {
         &shown_certificate(&format!("{accepted}/page")),
     );
 
-    let mut nav = Navigator::with_downloads(".".into(), std::env::temp_dir());
+    let mut nav = Navigator::with_downloads(".".into(), tmp.path().to_path_buf());
     let page = nav.enter(&format!("{other}/page"));
     assert!(
         page.failed,
@@ -442,6 +449,7 @@ fn shown_certificate(url: &str) -> [u8; 32] {
 /// server must not decide which certificate "Continue anyway" binds to.
 #[test]
 fn a_failed_request_cannot_choose_which_certificate_continue_accepts() {
+    let tmp = TmpDir::new("certificate");
     let first = TlsServer::start(
         "127.0.0.10",
         0,
@@ -451,7 +459,7 @@ fn a_failed_request_cannot_choose_which_certificate_continue_accepts() {
     );
     let port = first.port();
     let url = format!("{}/page", first.base);
-    let mut nav = Navigator::with_downloads(".".into(), std::env::temp_dir());
+    let mut nav = Navigator::with_downloads(".".into(), tmp.path().to_path_buf());
     let pending = nav
         .enter(&url)
         .certificate
@@ -491,6 +499,7 @@ fn a_failed_request_cannot_choose_which_certificate_continue_accepts() {
 /// differ only by port; accepting one must leave the other refused.
 #[test]
 fn an_accepted_certificate_does_not_cover_another_port_of_the_host() {
+    let tmp = TmpDir::new("certificate");
     let accepted = serve("127.0.0.5", b"<title>a</title><p>hello</p>");
     let other = serve("127.0.0.5", b"<title>b</title><p>other</p>");
     assert_ne!(port_of(&accepted), port_of(&other));
@@ -508,7 +517,7 @@ fn an_accepted_certificate_does_not_cover_another_port_of_the_host() {
         port_of(&other)
     ));
 
-    let mut nav = Navigator::with_downloads(".".into(), std::env::temp_dir());
+    let mut nav = Navigator::with_downloads(".".into(), tmp.path().to_path_buf());
     let page = nav.enter(&format!("{other}/page"));
     assert!(
         page.failed,
@@ -524,11 +533,12 @@ fn an_accepted_certificate_does_not_cover_another_port_of_the_host() {
 /// such control, and Continue through the API accepts nothing.
 #[test]
 fn a_known_hsts_host_offers_no_certificate_continue() {
+    let tmp = TmpDir::new("certificate");
     let base = serve("127.0.0.6", b"<title>pinned</title><p>hi</p>");
     // A self-signed fixture can never be learned from (8.1), so seed the entry a verified https load
     // would have left behind: the state this test is about, not the way it was reached.
     meow_net::hsts_seed("127.0.0.6", 3600);
-    let mut nav = Navigator::with_downloads(".".into(), std::env::temp_dir());
+    let mut nav = Navigator::with_downloads(".".into(), tmp.path().to_path_buf());
     let page = nav.enter(&format!("{base}/page"));
 
     assert!(page.failed, "the certificate failure did not load a page");
@@ -563,6 +573,7 @@ fn a_known_hsts_host_offers_no_certificate_continue() {
 /// another MITM — and that one must be refused, not accepted silently under the first one's exception.
 #[test]
 fn an_accepted_certificate_does_not_cover_a_different_certificate_for_that_server() {
+    let tmp = TmpDir::new("certificate");
     let first = TlsServer::start(
         "127.0.0.7",
         0,
@@ -588,7 +599,7 @@ fn an_accepted_certificate_does_not_cover_a_different_certificate_for_that_serve
         "the certificate page must name the certificate it is about"
     );
 
-    let mut nav = Navigator::with_downloads(".".into(), std::env::temp_dir());
+    let mut nav = Navigator::with_downloads(".".into(), tmp.path().to_path_buf());
     let pending = nav
         .enter(&url)
         .certificate

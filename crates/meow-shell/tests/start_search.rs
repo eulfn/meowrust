@@ -4,13 +4,17 @@
 use meow_nav::Url;
 use meow_shell::store::Store;
 
+mod common;
+
+use common::TmpDir;
+
 #[test]
 fn the_start_page_searches_the_configured_engine() {
     // A GET form drops its action's query, so the engine's own pairs must come back as hidden inputs.
     let engine = Url::parse("https://s.test/find?client=meow&x=%22%3E").unwrap();
     assert!(meow_nav::set_search_url(engine));
-    let home = std::env::temp_dir().join(format!("meow-start-search-{}", std::process::id()));
-    let html = Store::for_data_home(&home).start_page();
+    let home = TmpDir::new("start-search");
+    let html = Store::for_data_home(home.path()).start_page();
 
     assert!(
         html.contains("<form method=\"get\" action=\"https://s.test/find\">"),

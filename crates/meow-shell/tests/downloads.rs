@@ -2,20 +2,17 @@
 //! reports where it went. Window-free; no compositor involved.
 
 use std::net::TcpListener;
-use std::path::PathBuf;
 use std::thread;
 
 use blitz_dom::Document;
 use meow_shell::nav::{Download, Navigator, Next};
 
-fn temp_home() -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let home = std::env::temp_dir().join(format!("meow-download-home-{nanos}"));
-    std::fs::create_dir_all(&home).unwrap();
-    home
+mod common;
+
+use common::TmpDir;
+
+fn temp_home() -> TmpDir {
+    TmpDir::new("download-home")
 }
 
 /// Serves one response and returns its URL. `extra` carries Content-Type/Disposition headers.
@@ -52,7 +49,6 @@ fn a_pdf_is_saved_to_the_temp_home_and_replaced_with_a_status_page() {
     assert!(page.html.contains("downloaded to"));
     assert!(page.html.contains(&saved.to_string_lossy().into_owned()));
     assert_eq!(std::fs::read(&saved).unwrap(), b"%PDF-1.7 body");
-    std::fs::remove_dir_all(&home).unwrap();
 }
 
 #[test]
@@ -70,7 +66,6 @@ fn a_repeat_download_gets_a_numbered_name_and_never_overwrites() {
         std::fs::read(dir.join("report (1).pdf")).unwrap(),
         b"second"
     );
-    std::fs::remove_dir_all(&home).unwrap();
 }
 
 /// Serves one response whose body is `len` bytes of `x`, written in 4 KiB chunks so the client reads
@@ -120,7 +115,6 @@ fn a_download_larger_than_the_limit_saves_whole() {
     let bytes = std::fs::read(&saved).expect("the saved file");
     assert_eq!(bytes.len(), body, "saved {} of {body} bytes", bytes.len());
     assert!(bytes.iter().all(|byte| *byte == b'x'));
-    std::fs::remove_dir_all(&home).unwrap();
 }
 
 /// A write that fails part-way leaves no file: neither under the target's name nor under the
@@ -137,7 +131,6 @@ fn a_short_write_leaves_no_target_file() {
     });
     assert!(result.is_err(), "a failed write reported success");
     assert!(files_in(&dir).is_empty(), "a file was left behind");
-    std::fs::remove_dir_all(&home).unwrap();
 }
 
 #[test]
@@ -163,7 +156,6 @@ fn html_is_still_rendered_and_attachment_wins_over_the_type() {
         std::fs::read(home.join("Downloads").join("x.html")).unwrap(),
         b"<h1>hello</h1>"
     );
-    std::fs::remove_dir_all(&home).unwrap();
 }
 
 // --- S11/S12: who may start a download, what history does with one, and how long a name may be ---
@@ -261,7 +253,6 @@ fn a_script_navigation_does_not_download() {
         "the page must say a script asked for a file, and name it: {}",
         page.html
     );
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 /// S11: a download is not a history entry, so Back, Forward and Reload never fetch the attachment
@@ -294,7 +285,6 @@ fn a_download_is_not_a_history_entry() {
         1,
         "a history move fetched the attachment again"
     );
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 /// S12: a 300-character name used to fail with ENAMETOOLONG ("The download could not be saved.").
@@ -323,7 +313,6 @@ fn a_long_file_name_is_saved_truncated_with_its_extension() {
         names[0].len()
     );
     assert!(names[0].ends_with(".desktop"), "{}", names[0]);
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 /// The file names in a directory; empty when it was never created.
@@ -368,7 +357,6 @@ fn a_meta_refresh_to_an_attachment_writes_no_file() {
         "a meta refresh saved {:?}",
         files_in(&home.join("Downloads"))
     );
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 /// S11 (batch-4 blocker B2): the "Download not started" page used to be recorded under the
@@ -417,7 +405,6 @@ fn a_refused_script_download_is_not_saved_by_reload_back_or_forward() {
         "history moves saved {:?}",
         files_in(&home.join("Downloads"))
     );
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 /// S11/B2, the other half of "the mark belongs to its own request": a script that asks to navigate
@@ -469,7 +456,6 @@ fn a_download_stopped_before_it_is_saved_writes_no_file() {
         !home.join("Downloads").join("notes.pdf").exists(),
         "a stopped download was saved"
     );
-    std::fs::remove_dir_all(&home).unwrap();
 }
 
 #[test]
@@ -482,7 +468,7 @@ fn a_download_with_no_downloads_directory_is_a_named_error_and_writes_nothing_he
         "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"notes.pdf\"\r\n",
         "%PDF-1.7 body",
     );
-    let mut nav = Navigator::without_downloads(cwd.clone());
+    let mut nav = Navigator::without_downloads(cwd.path().to_path_buf());
     let page = nav.enter(&url);
 
     assert!(
@@ -500,5 +486,4 @@ fn a_download_with_no_downloads_directory_is_a_named_error_and_writes_nothing_he
         std::fs::read_dir(&cwd).unwrap().next().is_none(),
         "nothing may be written into the directory the browser was started from"
     );
-    std::fs::remove_dir_all(&cwd).unwrap();
 }

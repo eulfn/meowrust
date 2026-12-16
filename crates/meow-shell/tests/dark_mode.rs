@@ -13,6 +13,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use winit::keyboard::KeyCode;
 
+mod common;
+
+use common::TmpDir;
+
 /// `PATH` and `GTK_THEME` are process-wide. Every test here that stubs `gdbus` holds this lock for
 /// the whole time its stub is installed, so no other test in this binary reads either variable.
 static PORTAL_ENV: Mutex<()> = Mutex::new(());
@@ -41,9 +45,7 @@ impl Drop for EnvGuard {
 
 fn with_gdbus_stub(script: &str, theme: Option<&str>, body: impl FnOnce()) {
     let _lock = PORTAL_ENV.lock().unwrap();
-    let dir = std::env::temp_dir().join(format!("meow-portal-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TmpDir::new("portal");
     let gdbus = dir.join("gdbus");
     std::fs::write(&gdbus, format!("#!/bin/sh\nexec {script}\n")).unwrap();
     std::fs::set_permissions(&gdbus, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -52,7 +54,7 @@ fn with_gdbus_stub(script: &str, theme: Option<&str>, body: impl FnOnce()) {
         path: std::env::var_os("PATH"),
         theme: std::env::var_os("GTK_THEME"),
     };
-    let mut stub_path = dir.clone().into_os_string();
+    let mut stub_path = dir.path().as_os_str().to_owned();
     stub_path.push(":");
     stub_path.push(std::env::var_os("PATH").unwrap_or_default());
     // SAFETY: the guard above restores both values, and PORTAL_ENV is held for the whole stub lifetime.
@@ -65,7 +67,6 @@ fn with_gdbus_stub(script: &str, theme: Option<&str>, body: impl FnOnce()) {
     }
     body();
     drop(guard);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// `color` of `#probe` with the viewport scheme set to `scheme`, after a full resolve.
@@ -90,8 +91,9 @@ fn a_page_follows_the_scheme_through_prefers_color_scheme() {
 
 #[test]
 fn a_built_in_page_is_dark_when_the_scheme_is_dark() {
+    let tmp = TmpDir::new("dark");
     let mut page = build_page(
-        meow_shell::store::Store::for_data_home(std::env::temp_dir())
+        meow_shell::store::Store::for_data_home(tmp.path())
             .start_page()
             .as_str(),
         meow_shell::store::START_URL,

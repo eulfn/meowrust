@@ -5,36 +5,29 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use meow_shell::nav::{Action, UrlEntry, key_action};
 use meow_shell::store::Store;
 use winit::keyboard::KeyCode;
 
+mod common;
+
+use common::TmpDir;
+
 /// A throwaway stand-in for $XDG_DATA_HOME.
-struct Home(PathBuf);
+struct Home(TmpDir);
 
 impl Home {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("meow-accept-{}-{seq}", std::process::id()));
-        fs::create_dir_all(&dir).expect("create the temp data home");
-        Self(dir)
+        Self(TmpDir::new("accept"))
     }
 
     fn store(&self) -> Store {
-        Store::for_data_home(&self.0)
+        Store::for_data_home(self.0.path())
     }
 
     fn file(&self, name: &str) -> PathBuf {
-        self.0.join("meowrust").join(name)
-    }
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        self.0.path().join("meowrust").join(name)
     }
 }
 

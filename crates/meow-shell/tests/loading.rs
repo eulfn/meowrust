@@ -3,7 +3,6 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 use std::time::Duration;
@@ -12,14 +11,12 @@ use meow_shell::loading::{self, Abandoned, Loading};
 use meow_shell::nav::{Download, Navigator, Next};
 use url::Url;
 
-fn temp_dir() -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("meow-loading-{nanos}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+mod common;
+
+use common::TmpDir;
+
+fn temp_dir() -> TmpDir {
+    TmpDir::new("loading")
 }
 
 /// A fresh navigator whose downloads land in `dir` (never used by these tests, but it must exist).
@@ -361,7 +358,6 @@ fn a_url_over_the_cap_is_refused_however_the_navigation_was_asked_for() {
         matches!(nav.follow_refresh_next(long_but_ok), Next::Load(_)),
         "a long URL under the cap still loads"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A loopback server whose attachment body arrives one chunk at a time: after the headers it sends
@@ -442,7 +438,6 @@ fn a_stopped_download_ends_the_stream_and_leaves_no_temporary_file() {
         leftover.is_empty(),
         "a stopped download left its temporary file: {leftover:?}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The same slow request without a stop still lands and saves its file.
@@ -469,5 +464,4 @@ fn an_unstopped_download_still_completes() {
         dir.join("big.bin").is_file(),
         "the unstopped download was not saved"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }

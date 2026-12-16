@@ -13,6 +13,10 @@ use blitz_traits::time::Timestamp;
 use meow_shell::screenshot;
 use meow_shell::{build_page, page::PageDoc};
 
+mod common;
+
+use common::TmpDir;
+
 /// A fixed instant: `secs` after the epoch.
 fn at(secs: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(secs)
@@ -87,7 +91,7 @@ fn saving_writes_the_frame_at_the_viewport_size() {
     let mut page = page("<body style=\"margin:0\"><h1>Screenshot</h1></body>");
     let (width, height) = page.viewport().window_size;
     assert!(width > 0 && height > 0);
-    let dir = std::env::temp_dir().join(format!("meowrust-shot-{}", std::process::id()));
+    let dir = TmpDir::new("shot");
     let path = screenshot::path_for(&dir, at(0));
 
     screenshot::save(&mut page, &path).expect("saved");
@@ -103,7 +107,6 @@ fn saving_writes_the_frame_at_the_viewport_size() {
     // The heading is painted: at least one pixel is not the white the rest of the page is.
     let painted = image.pixels().any(|px| px.0 != [255, 255, 255, 255]);
     assert!(painted, "the frame has content, not just the background");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -118,7 +121,7 @@ fn a_panic_in_the_renderer_is_an_error_not_the_end_of_the_process() {
 #[test]
 fn a_second_shot_in_the_same_second_gets_its_own_file() {
     let mut page = page("<body style=\"margin:0\"><h1>Twice</h1></body>");
-    let dir = std::env::temp_dir().join(format!("meowrust-shot-twice-{}", std::process::id()));
+    let dir = TmpDir::new("shot-twice");
     let path = screenshot::path_for(&dir, at(5));
 
     let first = screenshot::save(&mut page, &path).expect("first");
@@ -135,7 +138,6 @@ fn a_second_shot_in_the_same_second_gets_its_own_file() {
         before,
         "the first is untouched"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 fn page(html: &str) -> PageDoc {
