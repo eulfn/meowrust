@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use blitz_dom::Document;
+use blitz_dom::{Document, NodeId};
 use blitz_traits::events::{BlitzKeyEvent, KeyState, UiEvent, UiEventData};
 use blitz_traits::time::Timestamp;
 use keyboard_types::Modifiers;
@@ -263,6 +263,61 @@ fn img_src_none_never_fetches_the_pages_images() {
             "{policy}: the page did not lay out"
         );
     }
+}
+
+/// The directive decides a `data:` image whose URL names no media type too: refused, its bytes are
+/// never decoded; allowed, the same bytes are. Blitz asks for an image without an `Accept`, so the
+/// `data:` URL itself is all there is to classify.
+#[test]
+fn img_src_none_never_decodes_a_data_url_that_names_no_media_type() {
+    const PIXEL: &str = "data:;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let body = format!("<img id=pic src=\"{PIXEL}\"><div id=box>x</div>");
+
+    let (base, _) = serve(
+        "Content-Security-Policy: img-src 'none'\r\n",
+        body.clone(),
+        String::new(),
+    );
+    let mut doc = page(&format!("{base}/page"));
+    let pic = doc
+        .query_selector("#pic")
+        .expect("the query")
+        .expect("the image element");
+    assert!(
+        !poll_decoded(&mut doc, pic),
+        "a refused data: image was decoded"
+    );
+    assert!(width(&doc, "box") > 200.0, "the page did not lay out");
+
+    let (base, _) = serve("", body, String::new());
+    let mut doc = page(&format!("{base}/page"));
+    let pic = doc
+        .query_selector("#pic")
+        .expect("the query")
+        .expect("the image element");
+    assert!(
+        poll_decoded(&mut doc, pic),
+        "an allowed data: image was never decoded"
+    );
+}
+
+/// Resolve frames until the image at `id` has decoded, bounded so a refusal cannot hang the test.
+fn poll_decoded(doc: &mut PageDoc, id: NodeId) -> bool {
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        doc.resolve_frame(Timestamp::from_duration(start.elapsed()));
+        let decoded = doc
+            .get_node(id)
+            .and_then(|n| n.element_data())
+            .and_then(|e| e.image_data())
+            .is_some();
+        if decoded {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    false
 }
 
 /// The directive decides every image URL, including a `data:` one (decoded, never fetched), and a

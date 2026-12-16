@@ -309,3 +309,47 @@ fn an_image_redirect_is_judged_again_on_each_hop() {
         "the redirect target was asked"
     );
 }
+
+/// A `data:` URL that names no media type of its own is still the image Blitz asked for — an image
+/// request carries no `Accept` — so `img-src` judges it; a `data:` stylesheet names its kind through
+/// Blitz's `Accept` and stays a stylesheet.
+#[test]
+fn img_src_judges_a_data_url_that_names_no_media_type() {
+    let provider = MeowNetProvider::with_policy(
+        "https://page.test/",
+        Some(ScriptPolicy::parse("img-src 'none'")),
+    );
+    for url in [
+        "data:image/png;base64,AA",
+        "data:;base64,AA",
+        "data:application/octet-stream;base64,AA",
+        "https://a.test/i.png",
+    ] {
+        let (_, why) = run(&provider, url).unwrap_err();
+        assert!(why.contains("img-src"), "{url}: {why}");
+    }
+
+    let (tx, rx) = channel();
+    let mut req = Request::get(Url::parse("data:text/css,body%7B%7D").unwrap());
+    req.headers
+        .insert("accept", "text/css,*/*;q=0.1".parse().unwrap());
+    provider.fetch(0, req, Box::new(Probe(tx)));
+    let (_, bytes) = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("handler never called")
+        .expect("a data: stylesheet is not an image");
+    assert_eq!(&bytes[..], b"body{}");
+
+    // A `data:` font names its own media type, so `img-src` does not judge it either.
+    let (tx, rx) = channel();
+    provider.fetch(
+        0,
+        Request::get(Url::parse("data:font/woff2;base64,AA").unwrap()),
+        Box::new(Probe(tx)),
+    );
+    let (_, bytes) = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("handler never called")
+        .expect("a data: font is not an image");
+    assert_eq!(&bytes[..], &[0]);
+}

@@ -383,19 +383,52 @@ fn jpeg_size(b: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-/// Logs one line naming the URL and tells the handler, so Blitz stops waiting on it.
+/// Logs one line naming the URL and tells the handler, so Blitz stops waiting on it. A `data:` URL
+/// carries its payload in the URL itself, so the line names a prefix of it: a refusal must not be
+/// the one place a page can put arbitrary bytes into the shell's stderr.
 fn fail(handler: Box<dyn NetHandler>, url: String, why: String) {
-    eprintln!("meow-net: dropped {url}: {why}");
+    eprintln!("meow-net: dropped {}: {why}", shown_url(&url));
     handler.error(url, why);
 }
 
+/// The URL a log line may show: a `data:` URL by its first [`SHOWN_DATA_URL_CHARS`] characters, every
+/// other URL whole.
+fn shown_url(url: &str) -> String {
+    if has_scheme(url, "data") {
+        url.chars().take(SHOWN_DATA_URL_CHARS).collect()
+    } else {
+        url.to_owned()
+    }
+}
+
+/// How much of a `data:` URL a log line names; the same prefix `decode_data_url`'s errors carry.
+const SHOWN_DATA_URL_CHARS: usize = 64;
+
 /// Whether a sub-resource request is an image: Blitz sets no `Accept` on an image request, so the
 /// extension or the `data:image/` media type does, through the same `request_accept` the request
-/// itself is sent with.
+/// itself is sent with. A `data:` URL whose media type is empty or `application/octet-stream` names
+/// no kind at all, so the bytes can only be an image — Blitz sniffed them — while a `data:` stylesheet
+/// carries `text/css` and a `data:` font names its own type, and both stay what they are.
 fn is_image_request(request: &Request, url: &str) -> bool {
+    let accept = request_accept(request, url);
     url.get(..11)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:image/"))
-        || request_accept(request, url).starts_with("image/")
+        || accept.starts_with("image/")
+        || (accept == "*/*" && has_scheme(url, "data") && data_names_no_kind(url))
+}
+
+/// Whether a `data:` URL's media type is empty, absent or `application/octet-stream` — the shapes
+/// whose payload can only be recognised by sniffing, as a browser sniffs an image.
+fn data_names_no_kind(url: &str) -> bool {
+    let rest = url.get("data:".len()..).unwrap_or_default();
+    let rest = rest.split('#').next().unwrap_or(rest);
+    match rest.split_once(',') {
+        Some((meta, _)) => {
+            let media = meta.split(';').next().unwrap_or("").trim();
+            media.is_empty() || media.eq_ignore_ascii_case("application/octet-stream")
+        }
+        None => false,
+    }
 }
 
 /// The `Accept` for a sub-resource. A value the caller already put on the request is what it can do
@@ -589,6 +622,15 @@ mod tests {
         assert_eq!(base64_decode(b"aGVsbG8=x"), None);
         assert_eq!(base64_decode(b"a"), None);
         assert_eq!(percent_decode("a%20b%zz%4"), b"a b%zz%4");
+    }
+
+    /// A `data:` URL is logged by its prefix only: its payload is in the URL, and a refusal line must
+    /// stay one bounded line whatever the page put there.
+    #[test]
+    fn a_data_url_is_logged_by_its_prefix_only() {
+        let long = format!("data:;base64,{}", "A".repeat(4096));
+        assert_eq!(shown_url(&long), long[..SHOWN_DATA_URL_CHARS].to_owned());
+        assert_eq!(shown_url("https://a.test/i.png"), "https://a.test/i.png");
     }
 
     /// The BBC stylesheet shape: an absolute URL behind a root path. A plain URL is left alone, and a
