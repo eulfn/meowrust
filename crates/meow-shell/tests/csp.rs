@@ -1063,6 +1063,50 @@ fn a_get_form_redirected_off_its_form_action_is_refused_and_stays() {
     );
 }
 
+/// A GET form on a page with no policy keeps the ordinary navigation path: its allowed target lands
+/// as a page and enters history. Only a policy can refuse a hop.
+#[test]
+fn a_get_form_with_no_policy_lands_its_allowed_target() {
+    let (server, _) = serve_reply("127.0.0.1", |path| match path.split('?').next() {
+        Some("/save") => response(
+            "200 OK",
+            "",
+            "<!doctype html><title>landed</title><body>landed</body>",
+        ),
+        _ => response(
+            "200 OK",
+            "",
+            "<!doctype html><title>f</title><body><form id=f action=\"/save\"></form></body>",
+        ),
+    });
+    let fetched = meow_shell::nav::fetch_page(&format!("{server}/page")).expect("the page loads");
+    assert!(
+        fetched.script_policy.is_none(),
+        "the fixture should carry no policy"
+    );
+    let mut nav = meow_shell::nav::Navigator::new(std::path::PathBuf::from("/"));
+    nav.enter(&format!("{server}/page"));
+    let next = nav.form_get_next(
+        format!("{server}/save?q=1").parse().unwrap(),
+        meow_shell::nav::Download::Allow,
+        fetched.script_policy.as_ref(),
+    );
+    let page = match next {
+        meow_shell::nav::Next::Load(load) => nav.land(load.run()),
+        meow_shell::nav::Next::Page(_) => panic!("a GET form queued no load"),
+    };
+    assert!(
+        !page.refused,
+        "a GET form with no policy was refused: {}",
+        page.url
+    );
+    assert!(
+        page.url.starts_with(&server) && page.url.ends_with("/save?q=1"),
+        "the allowed GET form did not land its target: {}",
+        page.url
+    );
+}
+
 /// A pointer click through the shell's own event path (as js_events.rs drives one).
 fn click(doc: &mut PageDoc, selector: &str) {
     let id = doc.query_selector(selector).unwrap().unwrap();

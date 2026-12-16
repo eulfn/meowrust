@@ -3658,6 +3658,13 @@ fn send_start(
     if let Some(why) = mixed(url) {
         return Err(refused(url, why));
     }
+    // `form-action` is judged before the cache is asked too, as mixed content is: a stored copy
+    // must not serve a GET form for a URL the submitting page's policy refuses.
+    if let Some((policy, doc)) = route.form_policy
+        && !policy.allows_form_action(doc, url)
+    {
+        return Err(refused(url, "refused by the page's form-action".into()));
+    }
     // The origin a `fetch()` must stay on, if it is one: the *document's*, not the request's, so a
     // request that leaves it is refused here — before the cache is asked and before anything is sent —
     // even when the caller forgot to compare (S1/B1). Every redirect hop is held to it below. A
@@ -4019,6 +4026,14 @@ fn cached_copy_refusal(hit: &cache::Hit, route: Route<'_>) -> Option<NetError> {
         return Some(refused(
             &hit.final_url,
             "refused by the page's style-src".into(),
+        ));
+    }
+    if let Some((policy, doc)) = route.form_policy
+        && !policy.allows_form_action(doc, &hit.final_url)
+    {
+        return Some(refused(
+            &hit.final_url,
+            "refused by the page's form-action".into(),
         ));
     }
     None
