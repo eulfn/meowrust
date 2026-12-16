@@ -395,6 +395,61 @@ fn a_wildcard_host_source_matches_subdomains_only() {
     );
 }
 
+/// A host-part of exactly `*` names every host under the source's scheme: `https://*` is an image
+/// source for any https host, and the scheme still decides (no plain-http image under `https://*`).
+#[test]
+fn a_bare_star_host_matches_any_host_under_its_scheme() {
+    let images = ScriptPolicy::parse("img-src https://*");
+    assert!(
+        images.allows_image(DOC, "https://a.example/i.png"),
+        "https://* refused an https image on another host"
+    );
+    assert!(
+        !images.allows_image(DOC, "http://a.example/i.png"),
+        "https://* admitted a plain-http image"
+    );
+    let any_http = ScriptPolicy::parse("img-src http://*");
+    assert!(any_http.allows_image(DOC, "http://a.example/i.png"));
+    // The http source keeps CSP3's secure upgrade, as `http:` does.
+    assert!(any_http.allows_image(DOC, "https://a.example/i.png"));
+}
+
+/// CSP3's scheme grammar is ALPHA *(ALPHA / DIGIT / "+" / "-" / "."), so a scheme source may carry
+/// `-`, `+`, `.` and digits after its first letter; `chrome-extension:` is a scheme, not a host.
+#[test]
+fn a_scheme_source_follows_the_csp_scheme_grammar() {
+    let styles = ScriptPolicy::parse("style-src chrome-extension:");
+    assert!(
+        styles.allows_stylesheet(DOC, "chrome-extension://abc/x.css"),
+        "chrome-extension: was misread as a host source"
+    );
+    assert!(
+        !styles.allows_stylesheet(DOC, "https://abc/x.css"),
+        "chrome-extension: admitted an https stylesheet"
+    );
+    // A leading digit is not a scheme: the token is not a scheme source.
+    let digit = ScriptPolicy::parse("style-src 1chrome:");
+    assert!(!digit.allows_stylesheet(DOC, "https://abc/x.css"));
+}
+
+/// Only one `*.` prefix is a wildcard; `*.*.example.com` is not a source for `example.com`, so the
+/// list admits nothing rather than widening to the whole of `example.com`.
+#[test]
+fn a_double_star_host_source_admits_nothing() {
+    let images = ScriptPolicy::parse("img-src *.*.example.com");
+    assert!(images.restricts(), "the img-src directive must restrict");
+    for url in [
+        "https://a.example.com/i.png",
+        "https://example.com/i.png",
+        "https://a.b.example.com/i.png",
+    ] {
+        assert!(
+            !images.allows_image(DOC, url),
+            "*.*.example.com admitted {url}"
+        );
+    }
+}
+
 /// A host source keeps its port: `https://cdn.example:8443` names one origin, not the whole host.
 #[test]
 fn a_host_source_port_must_match_the_url() {
