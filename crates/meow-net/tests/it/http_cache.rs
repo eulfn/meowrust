@@ -203,6 +203,46 @@ fn last_modified_is_revalidated_with_if_modified_since() {
     assert_eq!(sent(&heads, "if-modified-since").as_deref(), Some(lm));
 }
 
+/// A stored response's date is not lost: a page loaded from the cache reports the `Last-Modified` its
+/// response carried, not "now" because no header came off the wire.
+#[test]
+fn a_cache_hit_keeps_the_responses_last_modified() {
+    let lm = "Sun, 06 Nov 1994 08:49:37 GMT";
+    let (base, heads) = serve(move |_, _| {
+        ok(
+            &format!("Cache-Control: max-age=60\r\nLast-Modified: {lm}\r\n"),
+            "dated body",
+        )
+    });
+    let url = format!("{base}/dated-page");
+    // The first load stores what the wire said.
+    let first = meow_net::document_from(None, &url).unwrap();
+    assert_eq!(first.last_modified.as_deref(), Some(lm));
+    first.read().unwrap();
+    assert_eq!(requests(&heads), 1);
+    // The streaming document path answers from the stored copy.
+    let second = meow_net::document_from(None, &url).unwrap();
+    assert_eq!(
+        second.last_modified.as_deref(),
+        Some(lm),
+        "fetched_from_hit dropped the stored date"
+    );
+    second.read().unwrap();
+    assert_eq!(
+        requests(&heads),
+        1,
+        "the second load was served from the cache"
+    );
+    // The whole-document path (a startup target or restored tab) reads the same copy.
+    let third = meow_net::load_document(&url).unwrap();
+    assert_eq!(
+        third.loaded.last_modified.as_deref(),
+        Some(lm),
+        "cached_response dropped the stored date"
+    );
+    assert_eq!(requests(&heads), 1);
+}
+
 #[test]
 fn no_store_is_never_cached() {
     let (base, heads) = serve(|_, _| {

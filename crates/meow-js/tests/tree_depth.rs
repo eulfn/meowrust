@@ -1,6 +1,8 @@
 //! P2-1: the depth limit holds inside the DOM natives, so no script ever makes a tree that style, layout or
 //! the tree's own recursive drop could overflow on. Iterative walks here, so these tests cannot overflow.
 
+use std::time::Duration;
+
 use blitz_dom::{BaseDocument, DocumentConfig, LocalName};
 use blitz_html::HtmlDocument;
 
@@ -55,6 +57,12 @@ const PIECES: &str = "function piece(n) {\
       return [top, bot];\
     }";
 
+/// The join test parses three 4000-node chains inside one script before the append it measures; a
+/// loaded gate can cut that setup at the 2 s script budget, the deep-DOM probe flake this file already
+/// fixed once. The seams give the build 60 s, as `script_fetch` and `dom_members` do for their heavy
+/// pages; the depth cap and the refusal under test are unchanged.
+const BUILD_BUDGET: Duration = Duration::from_secs(60);
+
 #[test]
 fn appending_top_down_stops_at_the_limit() {
     let (doc, errs) = run(&format!(
@@ -84,7 +92,9 @@ fn joining_two_detached_chains_is_refused_where_the_depth_adds_up() {
     // (the div plus 4000 <i>), so the setHtml precheck allows all three (1 + 2*4000 + 2 < 8195). Joining
     // a and b reaches about 8002, allowed; appending c at the bottom of that reaches about 12003 and is
     // the refusal under test — the marker proves the first two appends ran and the error is this one.
-    let (doc, errs) = run("<body><script>\
+    let (doc, errs) = meow_js::with_page_budget(BUILD_BUDGET, || {
+        meow_js::with_script_budget(BUILD_BUDGET, || {
+            run("<body><script>\
         var a = document.createElement('div'), b = document.createElement('div'), c = document.createElement('div');\
         a.innerHTML = '<i>'.repeat(4000);\
         b.innerHTML = '<i>'.repeat(4000);\
@@ -94,7 +104,9 @@ fn joining_two_detached_chains_is_refused_where_the_depth_adds_up() {
         while (e.firstChild) e = e.firstChild;\
         document.body.setAttribute('data-marker', 'joined');\
         e.appendChild(c);\
-        </script>");
+        </script>")
+        })
+    });
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert!(errs[0].contains("nest too deeply"), "{errs:?}");
     assert!(

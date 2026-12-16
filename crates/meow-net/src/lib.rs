@@ -1045,8 +1045,8 @@ pub struct Loaded {
     pub charset: Option<String>,
     pub content_type: Option<String>,
     pub content_disposition: Option<String>,
-    /// The response's `Last-Modified`, as sent (nothing for a local file or a cache hit, neither of
-    /// which stands behind such a header): what `document.lastModified` reports.
+    /// The response's `Last-Modified` (nothing for a local file; a cache hit carries the date its
+    /// stored response had): what `document.lastModified` reports.
     pub last_modified: Option<String>,
     pub csp: Option<String>,
     /// The response's `Referrer-Policy`, parsed: the next navigation this document starts sends what
@@ -1157,7 +1157,7 @@ pub struct FetchedDocument {
     pub final_url: String,
     pub content_type: Option<String>,
     pub content_disposition: Option<String>,
-    /// The response's `Last-Modified`, as sent: `document.lastModified` reports it verbatim.
+    /// The response's `Last-Modified`, as sent or as stored: `document.lastModified` reports it verbatim.
     pub last_modified: Option<String>,
     pub csp: Option<String>,
     /// The response's `Referrer-Policy`, parsed: the next navigation this document starts sends what
@@ -1179,7 +1179,8 @@ pub struct FetchedDocument {
 }
 
 enum FetchedBody {
-    /// The cached copy: the HTTP cache keeps neither status nor headers, so a hit is a `200` with none.
+    /// The cached copy: the HTTP cache keeps neither status nor other headers, so a hit is a `200`
+    /// with the body and date it stored.
     Cached(Arc<Vec<u8>>),
     /// The response body, not yet read.
     Live(ureq::Body),
@@ -1272,6 +1273,7 @@ impl FetchedDocument {
                         content_type: loaded.content_type.clone(),
                         content_disposition: loaded.content_disposition.clone(),
                         csp: loaded.csp.clone(),
+                        last_modified: loaded.last_modified.clone(),
                     };
                     cache::store(key, hit, meta);
                 }
@@ -1556,8 +1558,8 @@ fn fetched_from_hit(hit: cache::Hit, url: &str, limit: usize) -> Result<FetchedD
         final_url: hit.final_url,
         content_type: hit.content_type,
         content_disposition: hit.content_disposition,
-        // The cache keeps no status and no headers: a hit carries no `Last-Modified`.
-        last_modified: None,
+        // The stored copy carries the date its response did, so a reload does not report "now".
+        last_modified: hit.last_modified,
         csp: hit.csp,
         // The cache keeps no status and no headers: a hit carries no `Referrer-Policy`.
         referrer_policy: ReferrerPolicy::default(),
@@ -1775,8 +1777,9 @@ fn cache_meta(headers: &ureq::http::HeaderMap) -> cache::Meta {
 }
 
 /// A stored response as if it had just come off the wire, held to the caller's size limit. The cache
-/// keeps no status and no headers, so a hit is a `200` with none: the document paths never read them, and
-/// a page's `fetch()` bypasses the cache rather than be told a body has no headers (D47).
+/// keeps no status and no headers but the response's date, so a hit is a `200` with its body and that
+/// date: the document paths never read the rest, and a page's `fetch()` bypasses the cache rather than
+/// be told a body has no headers.
 fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<Raw, NetError> {
     if hit.bytes.len() > limit {
         return Err(NetError::BodyTooLarge {
@@ -1792,8 +1795,8 @@ fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<Raw, NetE
             charset: hit.charset,
             content_type: hit.content_type,
             content_disposition: hit.content_disposition,
-            // The cache keeps no status and no headers: a hit carries no `Last-Modified`.
-            last_modified: None,
+            // The stored copy carries the date its response did, so a reload does not report "now".
+            last_modified: hit.last_modified,
             csp: hit.csp,
             referrer_policy: ReferrerPolicy::default(),
             // The cache keeps no status and no headers: a hit carries no `Refresh`.
@@ -3847,6 +3850,7 @@ fn send_once(
                     content_type: started.content_type.clone(),
                     content_disposition: started.content_disposition.clone(),
                     csp: started.csp.clone(),
+                    last_modified: started.last_modified.clone(),
                 };
                 cache::store(key.clone(), hit, meta);
             }
@@ -5139,6 +5143,7 @@ mod tests {
                 content_type: Some("image/png".to_owned()),
                 content_disposition: None,
                 csp: None,
+                last_modified: None,
             },
             &cache::Meta {
                 cache_control: "max-age=3600".to_owned(),
@@ -5197,6 +5202,7 @@ mod tests {
                 content_type: Some("image/png".to_owned()),
                 content_disposition: None,
                 csp: None,
+                last_modified: None,
             },
             &cache::Meta {
                 cache_control: "max-age=0".to_owned(),
