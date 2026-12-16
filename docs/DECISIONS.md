@@ -1761,3 +1761,22 @@ Verify: `crates/meow-shell/tests/document_meta.rs` was RED first (`document.last
 `new Date` parses it), `a_response_without_the_header_answers_a_date` (a date that parses, not
 `undefined`), and `a_document_with_no_response_answers_a_date` (built by hand, still a date).
 Date: 2026-12-16.
+## D315: an over-cap Blob part is refused before it is encoded
+
+Why: `new Blob([...])` encodes every string part to UTF-8 in the prelude (`TextEncoder.encode`,
+a per-character JS loop), and only then does the `blobBytes` native refuse a total over
+`MAX_STRING_BYTES`. A part already over the cap therefore spent ~1.1 s (debug build) producing bytes
+that were thrown away, and the two tests that build a 1 MiB + 1 part
+(`an_over_cap_blob_is_refused_with_the_text_cap_error`,
+`a_response_blob_over_the_cap_rejects_instead_of_throwing`) lost their 2 s script budget to it in a
+full gate, where the test binary's tests run in parallel.
+
+How: a string part's length is checked through the same `blobBytes` native before `TextEncoder.encode`
+runs. UTF-8 is never shorter than the JS string — every UTF-16 code unit is one to three bytes, and a
+surrogate pair is two units for four bytes — so a character count over the cap is already a byte count
+over it; the part is refused with the same `RangeError` and the native's message. No cap moved, and a
+part under the cap takes the encoding path it always did.
+
+Verify: both tests above were RED first (`interrupted (script budget exceeded)` at their over-cap
+construction) and are GREEN after, the `binary` file alone at 10/10 in 1.16 s, and `scripts/gate.sh`
+prints `GATE ok`. Date: 2026-12-16.
