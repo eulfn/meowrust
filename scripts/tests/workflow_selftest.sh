@@ -119,6 +119,92 @@ else
   bad "failing test: exit $rc, output: $(cat "$OUT")"
 fi
 
+# 3b: the full gate builds every workspace test binary once and runs four at a time (docs/findings/
+# 018-gate-time.md). Two integration binaries that each hold for 700 ms can only overlap if they run
+# beside each other; cargo's own runner starts them one after another, so this check is red on the
+# serial gate and green on the parallel one. `TEST ok 2/2` proves both binaries ran and both counted.
+PAR_CRATE=$TMP/parallel
+new_crate "$PAR_CRATE" selftest-parallel
+cat >"$PAR_CRATE/src/lib.rs" <<'EOF'
+//! Selftest fixture: the integration binaries carry the tests.
+EOF
+mkdir -p "$PAR_CRATE/tests/mark"
+cat >"$PAR_CRATE/tests/mark/mod.rs" <<'EOF'
+//! Writes when this binary held, so the selftest can tell whether two binaries ran at the same time.
+
+use std::io::Write;
+
+pub fn hold(tag: &str) {
+    let Ok(path) = std::env::var("SELFTEST_MARK") else {
+        return;
+    };
+    let stamp = |edge: &str| {
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("the clock")
+            .as_millis();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&path)
+            .expect("the mark file");
+        writeln!(file, "{tag} {edge} {ms}").expect("a mark line");
+    };
+    stamp("start");
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    stamp("end");
+}
+EOF
+for tag in one two; do
+  printf 'mod mark;\n\n#[test]\nfn holds_for_a_moment() {\n    mark::hold("%s");\n}\n' "$tag" \
+    >"$PAR_CRATE/tests/$tag.rs"
+done
+export SELFTEST_MARK=$TMP/marks
+: >"$SELFTEST_MARK"
+if run_gate "$PAR_CRATE"; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 0 ] && grep -qx 'TEST ok 2/2 ignored=0' "$OUT"; then counted=ok; else counted=bad; fi
+overlap=$(python3 - "$SELFTEST_MARK" <<'PY'
+import sys
+
+spans = {}
+for line in open(sys.argv[1], encoding="utf-8"):
+    tag, edge, ms = line.split()
+    spans.setdefault(tag, {})[edge] = int(ms)
+if len(spans) < 2 or any(len(s) != 2 for s in spans.values()):
+    print(f"marks incomplete: {spans}")
+    sys.exit(1)
+a, b = (spans[tag] for tag in sorted(spans)[:2])
+print("overlapped" if a["start"] < b["end"] and b["start"] < a["end"] else "serial")
+PY
+) || overlap="unreadable"
+if [ "$counted" = ok ] && [ "$overlap" = overlapped ]; then
+  ok "two test binaries ran at the same time and both were counted ($overlap)"
+else
+  bad "parallel test binaries: exit $rc, $counted, holds: $overlap; output: $(cat "$OUT")"
+fi
+
+# 3c: a failing integration binary fails the gate with its own output. The parallel runner starts the
+# binaries itself, so this failure path is its code; the assertion's stdout is what must reach the log.
+FAILBIN_CRATE=$TMP/failbin
+new_crate "$FAILBIN_CRATE" selftest-failbin
+cat >"$FAILBIN_CRATE/src/lib.rs" <<'EOF'
+//! Selftest fixture: the integration binary carries the test.
+EOF
+mkdir -p "$FAILBIN_CRATE/tests"
+cat >"$FAILBIN_CRATE/tests/boom.rs" <<'EOF'
+#[test]
+fn reports_its_own_failure() {
+    println!("selftest-binary-failed");
+    assert_eq!(1, 2, "the failing binary's own assertion");
+}
+EOF
+if run_gate "$FAILBIN_CRATE"; then rc=0; else rc=$?; fi
+if [ "$rc" -ne 0 ] && grep -qx 'TEST fail' "$OUT" && grep -q 'selftest-binary-failed' "$OUT"; then
+  ok "a failing test binary fails the gate and its own output is in the log"
+else
+  bad "failing test binary: exit $rc, output: $(cat "$OUT")"
+fi
+
 # 4: the same crate with a formatting violation.
 FMT_CRATE=$TMP/fmt
 new_crate "$FMT_CRATE" selftest-fmt

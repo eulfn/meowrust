@@ -84,8 +84,126 @@ if ! cargo clippy --locked "${CARGO_ARGS[@]}" --all-targets -- -D warnings >"$TM
 fi
 echo "CLIPPY ok"
 
-if ! cargo test --locked "${CARGO_ARGS[@]}" >"$TMP/test.log" 2>&1; then
-  step_fail TEST "cargo test --locked ${CARGO_ARGS[*]}" "$TMP/test.log"
+if [ -n "$CRATE" ]; then
+  if ! cargo test --locked -p "$CRATE" >"$TMP/test.log" 2>&1; then
+    step_fail TEST "cargo test --locked -p $CRATE" "$TMP/test.log"
+  fi
+else
+  # F018 (docs/findings/018-gate-time.md): `cargo test --workspace` started its 163 binaries one
+  # after another, and 63 % of the gate was that run. Build them once, then run four at a time;
+  # their logs are concatenated in one fixed order, so the count below and the TEST line do not move.
+  if ! cargo test --locked --workspace --no-run --message-format=json-render-diagnostics \
+      >"$TMP/build.json" 2>"$TMP/build.log"; then
+    step_fail TEST "cargo test --locked --workspace --no-run" "$TMP/build.log"
+  fi
+  python3 - "$TMP/build.json" >"$TMP/binaries" <<'PY'
+import json
+import sys
+
+rows = set()
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    try:
+        message = json.loads(line)
+    except json.JSONDecodeError:
+        continue
+    if message.get("reason") != "compiler-artifact" or not message.get("profile", {}).get("test"):
+        continue
+    binary = message.get("executable")
+    if binary:
+        rows.add((binary, message["manifest_path"]))
+for binary, manifest in sorted(rows):
+    print(f"{binary}\t{manifest}")
+PY
+  if [ ! -s "$TMP/binaries" ]; then
+    echo "TEST fail"
+    echo "command: cargo test --locked --workspace"
+    echo "gate: the test build reported no runnable binaries"
+    cat "$TMP/build.log" || true
+    exit 1
+  fi
+
+  jobs=4
+  running=0
+  failed=""
+  mkdir -p "$TMP/tests"
+  declare -A log_of=()
+
+  memory_room() { # the owner's rule: a run starts only while memory is easy (build-lock.sh does the same)
+    local pressure avail
+    pressure=$(awk '/^some / { for (i = 1; i <= NF; i++) if ($i ~ /^avg10=/) { sub(/^avg10=/, "", $i); print $i; exit } }' \
+      /proc/pressure/memory 2>/dev/null)
+    avail=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo 2>/dev/null)
+    [ -n "$pressure" ] && [ -n "$avail" ] || return 0
+    awk -v p="$pressure" -v a="$avail" 'BEGIN { exit !(p <= 20 && a >= 3145728) }'
+  }
+
+  reap_one() { # take one finished binary; remember the first failure by its log
+    local rc=0 pid
+    wait -n -p pid || rc=$?
+    running=$((running - 1))
+    if [ "$rc" -ne 0 ] && [ -z "$failed" ]; then
+      failed=$pid
+    fi
+  }
+
+  index=0
+  # The divide is by physical cores: eight logical CPUs are four cores with a hyperthread sibling
+  # each, and a test that measures its own wall time gets the sibling's time, not a spare core's.
+  cores=$(awk -F: '
+    /^physical id/ { split($2, f, " "); phys = f[1] }
+    /^core id/ { split($2, f, " "); seen[phys "/" f[1]] = 1 }
+    END { print length(seen) }
+  ' /proc/cpuinfo 2>/dev/null)
+  if [ -z "$cores" ] || [ "$cores" -lt 1 ] 2>/dev/null; then
+    cores=$(nproc 2>/dev/null || echo 1)
+  fi
+  while IFS=$'\t' read -r binary manifest; do
+    while :; do
+      [ -z "$failed" ] || break
+      if [ "$running" -ge "$jobs" ]; then
+        reap_one
+      elif memory_room; then
+        break
+      else
+        jobs=1
+        if [ "$running" -gt 0 ]; then reap_one; else sleep 1; fi
+      fi
+    done
+    [ -z "$failed" ] || break
+    index=$((index + 1))
+    log="$TMP/tests/$index.log"
+    # Four binaries at once, each opening its own test threads, put more runnable threads on the
+    # physical cores than the box can schedule; a test that measures its own wall time (depth_scan's
+    # 1 MiB scan against 1 s, form_snapshot's 400 ms) then fails on the load, not on the code.
+    # Dividing the cores keeps a measured test where a serial run leaves it. Tests that sleep still
+    # overlap across binaries, which is the point.
+    threads=$((cores / jobs))
+    [ "$threads" -ge 1 ] || threads=1
+    (
+      cd "${manifest%/*}" && CARGO_MANIFEST_DIR="${manifest%/*}" "$binary" --test-threads="$threads" >"$log" 2>&1
+    ) &
+    log_of[$!]=$log
+    running=$((running + 1))
+  done <"$TMP/binaries"
+
+  while [ "$running" -gt 0 ]; do
+    reap_one
+  done
+  if [ -n "$failed" ]; then
+    step_fail TEST "cargo test --locked --workspace" "${log_of[$failed]}"
+  fi
+
+  if ! cargo test --locked --workspace --doc >"$TMP/doc.log" 2>&1; then
+    step_fail TEST "cargo test --locked --workspace --doc" "$TMP/doc.log"
+  fi
+
+  index=0
+  : >"$TMP/test.log"
+  while IFS=$'\t' read -r binary manifest; do
+    index=$((index + 1))
+    cat "$TMP/tests/$index.log" >>"$TMP/test.log"
+  done <"$TMP/binaries"
+  cat "$TMP/doc.log" >>"$TMP/test.log"
 fi
 
 # The vendored fontique (D25) is outside the workspace, so --workspace skips its tests: run its
