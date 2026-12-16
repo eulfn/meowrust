@@ -105,13 +105,16 @@ const CHUNK: usize = 64 << 10;
 /// Whether `html` opens more than [`MAX_DEPTH`] levels, read off the parse's own tokenizer rather than
 /// the bytes: behind `<script>`, `<style>`, `<title>` and the other raw-text elements, inside a comment
 /// and inside a CDATA section, the tokenizer emits no tags, so markup text there cannot pass for tags.
-/// Every other start tag opens a level unless it is void, and an end tag closes the nearest open element
-/// of its name and everything above it — the rules `crates/meow-shell/src/depth.rs` counts by.
+/// Every other start tag first closes the sibling the parser would have ended (an open `p` before
+/// `li`/`dt`/`dd`, the open member of a family that cannot nest, a table cell or row), then opens a
+/// level unless it is void, and an end tag closes the nearest open element of its name and everything
+/// above it — the shapes `crates/meow-shell/src/depth.rs` counts by, modelled on the tokenizer's tags.
 ///
-/// A markup model is not the tree: it over-counts where the parser implies elements (`html`, `body`, the
-/// table sections) and under-counts where the parser inserts levels the markup cannot see (a formatting
-/// element the adoption agency reopens, a table cell's implied row). It is the cheap exit that keeps the
-/// common shape — nested elements — away from the quadratic parse, not a measurement of the result.
+/// A markup model is not the tree, and this does not claim to agree with that scan everywhere: it
+/// over-counts where the parser implies elements (`html`, `body`, the table sections) and under-counts
+/// where the parser inserts levels the markup cannot see (a formatting element the adoption agency
+/// reopens, a table cell's implied row). It is the cheap exit that keeps the common shape — nested
+/// elements — away from the quadratic parse, not a measurement of the result.
 fn nests_too_deep(html: &str) -> bool {
     // The tokenizer drops a BOM at the start of every `feed`; a chunk boundary in the middle of the
     // document must not drop one, so the option is off here.
@@ -166,6 +169,7 @@ impl Nest {
     }
 
     fn push(&self, name: LocalName) {
+        self.close_implied(&name);
         let mut open = self.open.borrow_mut();
         let index = open.len();
         self.positions
@@ -179,6 +183,70 @@ impl Nest {
         open.push(name);
         if open.len() > MAX_DEPTH {
             self.too_deep.set(true);
+        }
+    }
+
+    /// Whether the innermost open element is one of `set`.
+    fn top_is(&self, set: &[&str]) -> bool {
+        self.open.borrow().last().is_some_and(|top| named(set, top))
+    }
+
+    /// Whether an element called `name` is open. Its position list stays behind, empty, once it closes,
+    /// so the list's last entry is what says it is still on the stack.
+    fn is_open(&self, name: &str) -> bool {
+        self.positions
+            .borrow()
+            .get(&LocalName::from(name))
+            .is_some_and(|stack| !stack.is_empty())
+    }
+
+    /// Closes what the parser implies before `name` opens its own level — the end tags a sibling start
+    /// tag forces, the same shapes `depth.rs` counts by. Without them `"<p>x"` repeated 9 000 times
+    /// scans as 9 000 levels deep and an ordinary long page (a Mailman index, a `<select>` menu) is
+    /// refused. Every rule looks at the innermost open element only, so the scan stays linear; the
+    /// implied `tbody`/`tr` levels are not pushed, which can only count a table lower than the parser
+    /// builds it, never higher.
+    fn close_implied(&self, name: &LocalName) {
+        let name: &str = name;
+        // A list item or a description-list item closes the paragraph it is in.
+        if named(&["li", "dt", "dd"], name) && self.top_is(&["p"]) {
+            self.pop();
+        }
+        // A sibling its family cannot nest closes the open one; in svg/math an option is a foreign
+        // element and nests.
+        let family: &[&str] = match name {
+            "p" => &["p"],
+            "li" => &["li"],
+            "dt" | "dd" => &["dt", "dd"],
+            "option" | "optgroup" if self.foreign.get() == 0 => &["option"],
+            _ => &[],
+        };
+        if self.top_is(family) {
+            self.pop();
+        }
+        // An optgroup closes an open optgroup only while a select is open. A stale position list can
+        // only make this pop when the parser would not, which under-counts one level.
+        if name == "optgroup"
+            && self.foreign.get() == 0
+            && self.top_is(&["optgroup"])
+            && self.is_open("select")
+        {
+            self.pop();
+        }
+        // Table cells: a new cell closes the cell on top, and a new row closes the cell and the row on
+        // top. Outside a table the parser ignores a stray cell, and this leaves it at one level — the
+        // same over-count every stray tag gets.
+        if self.is_open("table") {
+            if named(&["td", "th"], name) && self.top_is(&["td", "th"]) {
+                self.pop();
+            } else if name == "tr" {
+                if self.top_is(&["td", "th"]) {
+                    self.pop();
+                }
+                if self.top_is(&["tr"]) {
+                    self.pop();
+                }
+            }
         }
     }
 
@@ -492,6 +560,28 @@ mod tests {
         assert!(!super::nests_too_deep(
             &"</div>".repeat(super::MAX_DEPTH + 1)
         ));
+    }
+
+    /// The end tags the parser implies for siblings, the rules `depth.rs` counts by: a new sibling in a
+    /// family the parser cannot nest closes the open one, so `"<p>x"` repeated 9 000 times is an
+    /// ordinary long page, not a 9 000-level one. Without them the guard refused pages the window loads.
+    #[test]
+    fn unclosed_siblings_the_parser_closes_open_one_level() {
+        let n = super::MAX_DEPTH + 1;
+        for (wrap, item) in [
+            ("", "<p>x"),
+            ("<ul>", "<li>x"),
+            ("<ul>", "<li><p>x"),
+            ("<select>", "<option>x"),
+            ("<dl>", "<dt>x<dd>y"),
+            ("<table><tr>", "<td>x"),
+            ("<table>", "<tr><td>x"),
+        ] {
+            let html = format!("{wrap}{}", item.repeat(n));
+            assert!(!super::nests_too_deep(&html), "{item:?} x {n} refused");
+        }
+        // A `<p>` inside another element still nests.
+        assert!(super::nests_too_deep(&"<p><b>".repeat(n)));
     }
 
     /// The count reads the parse's own tokenizer, so what is text to it cannot pass for tags: a comment,
