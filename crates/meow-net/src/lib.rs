@@ -747,6 +747,18 @@ pub fn fetch_for(doc_url: &str, url: &str) -> Result<Vec<u8>, NetError> {
 /// The one place an agent is configured, so the test-only [`fetch_with_timeout`] agent cannot drift
 /// from the shared one in anything but its timeouts.
 fn build_agent(connect: Duration, total: Duration) -> ureq::Agent {
+    agent_with_resolver(connect, total, DnsResolver::default())
+}
+
+/// `build_agent` with a resolver of the caller's choosing: the same connector chain, TLS
+/// configuration and timeouts, so a test can drive it with an address list no real DNS returns (a
+/// dead IPv6 address ahead of a listener on loopback). Test-only, like [`fetch_with_timeout`].
+#[doc(hidden)]
+pub fn agent_with_resolver(
+    connect: Duration,
+    total: Duration,
+    resolver: impl ureq::unversioned::resolver::Resolver,
+) -> ureq::Agent {
     // Building ureq's client also builds its TLS configuration, which is where the crypto provider is
     // first set up (F011 1): count it, so an exit cannot tear the process down inside it.
     let _inflight = inflight::InFlight::enter();
@@ -772,7 +784,7 @@ fn build_agent(connect: Duration, total: Duration) -> ureq::Agent {
         ().chain(ConnectProxyConnector::default())
             .chain(TcpConnector::default())
             .chain(PinnedTlsConnector),
-        DnsResolver::default(),
+        resolver,
     )
 }
 
