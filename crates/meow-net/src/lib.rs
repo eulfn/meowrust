@@ -3721,11 +3721,14 @@ fn send_start(
                 format!("redirect Location {location:?} is not a URL"),
             )
         })?;
-        // Fetch makes the request's origin opaque once a redirect leaves it: a 307/308 that keeps
-        // the POST sends `Origin: null` from there on, so the next site learns that some other
-        // origin posted, not which page did. Compared on the address the server named, before the
-        // upgrade below, as the `fetch()` origin check is.
-        let left_origin = site::origin(&current) != site::origin(&next);
+        // Fetch taints the request's origin when a redirect leaves the current URL's origin, but
+        // only when the request did not start there: a POST answered by a hop on the page's own
+        // origin still names that origin to the next site, the page's direct partner. From a hop
+        // after that, `Origin: null` says some other origin posted, not which page. Compared on the
+        // address the server named, before the upgrade below, as the `fetch()` origin check is.
+        let here = site::origin(&current);
+        let left_origin =
+            here != site::origin(&next) && route.referrer.and_then(site::origin) != here;
         // A page's `fetch()` may not be redirected off its origin: that is a network error, not a
         // request that silently carries the page's place elsewhere (S1/B1). Compared before the
         // upgrade below, on the address the server named, for the same reason as the first URL.
@@ -4157,8 +4160,9 @@ struct Shape<'a> {
     /// Set by [`Shape::redirect`] when a POST fell to a GET: the `Origin` header belonged to the POST,
     /// and a GET carries none.
     downgraded: bool,
-    /// Set once a redirect hop left the request's origin: Fetch makes the request's origin opaque, so a
-    /// POST that keeps its method sends `Origin: null` rather than the document's own origin.
+    /// Set once a redirect hop left the origin the request started on: Fetch makes the request's
+    /// origin opaque there, so a POST that keeps its method sends `Origin: null` rather than the
+    /// document's own origin.
     tainted: bool,
 }
 
@@ -4190,8 +4194,8 @@ impl<'a> Shape<'a> {
     }
 
     /// The headers this hop sends: a POST a redirect turned into a GET keeps no `Origin`, because Fetch
-    /// names the origin only on a method that is not a GET; a POST that followed a redirect off its
-    /// origin names `null`, the opaque origin Fetch gives it there.
+    /// names the origin only on a method that is not a GET; a POST that followed a redirect off the
+    /// origin it started on names `null`, the opaque origin Fetch gives it there.
     fn hop_headers(&self) -> impl Iterator<Item = (&'a str, &'a str)> {
         let (downgraded, tainted) = (self.downgraded, self.tainted);
         self.headers
@@ -5377,5 +5381,47 @@ mod tests {
         ] {
             assert_eq!(Source::parse(token), Some(Source::Nothing), "{token:?}");
         }
+    }
+
+    /// A fresh cache hit is judged by the requesting page's `style-src` at the URL the copy came
+    /// from, not only at the URL the page named: a copy fetched elsewhere is not served under a
+    /// policy that would refuse that elsewhere.
+    #[test]
+    fn a_cached_stylesheet_whose_final_url_the_page_refuses_is_not_served() {
+        let document = "http://127.0.0.79/";
+        let url = "http://127.0.0.79/own.css";
+        cache::store(
+            cache::Key {
+                site: site::partition_of(document),
+                url: url.to_owned(),
+                first_party: true,
+            },
+            cache::Hit {
+                bytes: Arc::new(b"#a{color:red}".to_vec()),
+                charset: None,
+                final_url: "http://elsewhere.test/x.css".to_owned(),
+                content_type: Some("text/css".to_owned()),
+                content_disposition: None,
+                csp: None,
+                last_modified: None,
+            },
+            &cache::Meta {
+                cache_control: "max-age=3600".to_owned(),
+                ..cache::Meta::default()
+            },
+        );
+        let policy = ScriptPolicy::parse("style-src 'self'");
+        let Err(err) = send(
+            &build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT),
+            url,
+            1024,
+            Shape::get(),
+            Some(true),
+            "text/css",
+            Route::for_stylesheet(document, &policy),
+        ) else {
+            panic!("a cached stylesheet from a refused URL was served");
+        };
+        assert!(err.to_string().contains("style-src"), "{err}");
     }
 }
