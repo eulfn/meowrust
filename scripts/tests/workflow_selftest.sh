@@ -389,6 +389,41 @@ else
   bad "env::temp_dir in a test: exit $rc, output: $(cat "$OUT")"
 fi
 
+# 9: a page-lifetime collection in the prelude needs its reason on the line above. A throwaway tree with
+# a `crates/meow-js/src/prelude.js` holding one unmarked `new Map()` fails the gate and prints the line;
+# the same declaration with `// bounded:` passes. The check reads text, but the gate reaches it after the
+# cargo steps, so the crate builds and its (empty) suite passes.
+BOUNDED_TREE=$TMP/bounded
+mkdir -p "$BOUNDED_TREE/crates/meow-js/src"
+printf '[workspace]\nmembers = ["crates/meow-js"]\nresolver = "2"\n' >"$BOUNDED_TREE/Cargo.toml"
+printf '[package]\nname = "meow-js"\nversion = "0.1.0"\nedition = "2024"\n' \
+  >"$BOUNDED_TREE/crates/meow-js/Cargo.toml"
+printf 'pub fn answer() -> u32 {\n    42\n}\n' >"$BOUNDED_TREE/crates/meow-js/src/lib.rs"
+bounded_prelude() { # bounded_prelude [line above the declaration]
+  {
+    printf '(function (n, g) {\n'
+    [ $# -eq 0 ] || printf '%s\n' "$1"
+    printf '  const seen = new Map();\n  g.seen = seen;\n})(null, globalThis);\n'
+  } >"$BOUNDED_TREE/crates/meow-js/src/prelude.js"
+}
+lock_tree "$BOUNDED_TREE"
+bounded_prelude
+if run_gate "$BOUNDED_TREE"; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 1 ] && grep -qx 'BOUNDED fail: a collection a page can append to needs a cap, pruning, or the reason it stays bounded' "$OUT" \
+  && grep -q 'const seen = new Map();' "$OUT"; then
+  ok "BOUNDED: an unmarked page-lifetime collection fails the gate and prints the line"
+else
+  bad "BOUNDED unmarked: exit $rc, output: $(cat "$OUT")"
+fi
+
+bounded_prelude '  // bounded: MAX_SEEN (10) drops the oldest.'
+if run_gate "$BOUNDED_TREE"; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 0 ] && grep -qx 'BOUNDED ok' "$OUT" && grep -qx 'GATE ok tests=0/0 perf=skipped' "$OUT"; then
+  ok "BOUNDED: the same collection with '// bounded:' above it passes"
+else
+  bad "BOUNDED marked: exit $rc, output: $(cat "$OUT")"
+fi
+
 # --perf with a baseline, end to end, on a throwaway tree (proves R10's regression branch).
 PERF_DIR=$TMP/perf
 mkdir -p "$PERF_DIR/crates/meow-net" "$PERF_DIR/crates/meow-cli" \

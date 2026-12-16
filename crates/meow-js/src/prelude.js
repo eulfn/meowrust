@@ -2,9 +2,11 @@
 // `getElementById("a") === getElementById("a")`. A native call on a dead id throws, which is the stale handle.
 // Events, timers and `__meow` (the host object the Rust side calls) live here too (D27).
 (function (n, g) {
-  const cache = new Map();
+  const cache = new Map(); // bounded: one entry per wrapped node id, and the document's node table caps ids.
   // D100: `customElements`' registry, name -> the page's class, and the `whenDefined` promises still waiting.
+  // bounded: one entry per name a define() registered; a repeat throws, and MEMORY_LIMIT ends a define loop.
   const ce = new Map();
+  // bounded: a name's list is deleted when its define() lands; MEMORY_LIMIT ends a page that only asks.
   const ceWaiting = new Map();
   const kebab = (s) => s.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
   // `el.dataset` is a view of the `data-*` attributes; property reads and writes go to the element
@@ -1561,7 +1563,9 @@
     if (!map.has(key) && map.size >= MAX_CONSOLE_LABELS) map.delete(map.keys().next().value);
     map.set(key, value);
   };
+  // bounded: MAX_CONSOLE_LABELS (1000) — remember() deletes the oldest label past the cap.
   const consoleTimers = new Map();
+  // bounded: MAX_CONSOLE_LABELS (1000) — remember() deletes the oldest label past the cap.
   const consoleCounts = new Map();
   Object.defineProperties(console, {
     time: {
@@ -2324,6 +2328,7 @@
     r.redirected = redirected;
     return r;
   };
+  // bounded: MAX_PENDING_FETCHES (16), refused past, and an entry leaves when its request settles.
   const FETCHES = new Map();
   let fetchSeq = 0;
   g.Headers = Headers;
@@ -2559,6 +2564,7 @@
 
   // --- timers: a list scanned for the earliest (due, seq); the shell calls tick() from its event loop ---
   let seq = 0;
+  // bounded: fired and cleared entries leave; MAX_TIMERS_PER_TICK caps a tick, MEMORY_LIMIT the list.
   let timers = [];
   const addTimer = (fn, delay, repeat, args) => {
     if (typeof fn !== "function") return 0;
@@ -2654,6 +2660,7 @@
   // The tree-changing natives are wrapped at the prelude method level, so every scripted
   // appendChild, removeChild, insertBefore, setAttribute, removeAttribute, textContent and
   // innerHTML change funnels through moRecord below before a microtask delivers the records.
+  // bounded: disconnect() splices it out; MEMORY_LIMIT ends a page that only ever observes.
   const moObservers = [];
   const moSchedule = (o) => {
     if (o.scheduled) return;

@@ -358,6 +358,46 @@ if [ -n "$tmpdir_hits" ]; then
 fi
 echo "TMPDIR ok"
 
+# BOUNDED: a collection the prelude keeps for the document's life is where an "unbounded" review finding
+# comes from — a page appends to it and nothing removes the entries. So every `new Map()`, `new Set()` or
+# `[]` the prelude builds at its top indent must say, on its line or the one above, why it stays bounded:
+# the cap constant, where an entry leaves, or the existing limit that stops it. Text only, no cargo; a tree
+# with no prelude (the workflow selftest's throwaway crates) has nothing to check.
+#
+# One collection's reason is another branch's: `mqls`, whose comment and constructor hermes/review-165b011
+# rewrites so a list a page makes and drops stops being kept. Its marker and any cap land with that fix, so
+# this tree names it here instead: the gate prints a note for it every run, and the name goes when it lands.
+PRELUDE=$ROOT/crates/meow-js/src/prelude.js
+BOUNDED_PENDING="mqls"
+unbounded=""
+if [ -f "$PRELUDE" ]; then
+  found=$(awk -v pending="$BOUNDED_PENDING" '
+    /^  (const|let) [A-Za-z_$][A-Za-z0-9_$]* = (new (Map|Set)\(\)|\[\]);/ {
+      if (prev !~ /\/\/ bounded:/ && $0 !~ /\/\/ bounded:/) {
+        name = $0
+        sub(/^  (const|let) /, "", name)
+        sub(/ = .*/, "", name)
+        if (index(" " pending " ", " " name " ") > 0) {
+          print "BOUNDED note " name ": its reason lands with hermes/review-165b011"
+        } else {
+          printf "%d:%s\n", NR, $0
+        }
+      }
+    }
+    { prev = $0 }
+  ' "$PRELUDE")
+  if [ -n "$found" ]; then
+    printf '%s\n' "$found" | grep '^BOUNDED note' || true
+    unbounded=$(printf '%s\n' "$found" | grep -v '^BOUNDED note' || true)
+  fi
+fi
+if [ -n "$unbounded" ]; then
+  printf '%s\n' "$unbounded"
+  echo "BOUNDED fail: a collection a page can append to needs a cap, pruning, or the reason it stays bounded"
+  exit 1
+fi
+echo "BOUNDED ok"
+
 # A decision is named in a code comment by its title, not its number (AGENTS.md): docs/DECISIONS.md
 # entries get renumbered when branches merge and the old ones sit in docs/archive/, so a number
 # written into a comment goes stale. The references already on the tree stay; only a line this branch
