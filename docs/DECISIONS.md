@@ -1738,3 +1738,26 @@ is GREEN with the net line between the two, and `crates/meow-net/tests/net_bytes
 two_loads_of_one_cacheable_page_count_its_bytes_one_request_and_one_hit is GREEN (one request, one cache
 hit, at least the 1000 body bytes); `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh`
 prints `PROVED`. Date: 2026-12-16.
+
+## D314: a page reads when its response was last modified
+
+Why: `document.lastModified` was nowhere in the prelude, so a page that prints "last updated" read
+`undefined` and showed nothing, although the response's `Last-Modified` header carried the answer.
+
+How: the header is threaded exactly as `Content-Type` and the charset are. meow-net keeps it on the
+response it reads (`Loaded.last_modified`), a cache hit or a local file has none (the cache keeps no
+headers), and the shell carries it from the fetch through `Page` into
+`build_page_with_policy_and_budget`, which hands it to the engine beside `content_type`. A document
+built with no response — the start page, the help page — passes `None`, as does every
+`build_page`/`build_document` caller. The prelude's `get lastModified()` returns the header verbatim
+when there is one and `new Date().toUTCString()` otherwise, which is the standard's answer for a
+document with no such header; it reads one string and cannot throw, and it runs no style, layout or
+native beyond that read. Nothing a page can call loops, retries or recurses here, no cap or budget
+moves, and the header is a response's own value, so no cookie, storage or trust rule is touched.
+
+Verify: `crates/meow-shell/tests/document_meta.rs` was RED first (`document.lastModified` read
+`undefined`) and is GREEN: `the_document_reads_the_responses_last_modified_verbatim` (served
+`Last-Modified: Tue, 15 Dec 2026 06:33:30 GMT`, the page reads that string back and its own
+`new Date` parses it), `a_response_without_the_header_answers_a_date` (a date that parses, not
+`undefined`), and `a_document_with_no_response_answers_a_date` (built by hand, still a date).
+Date: 2026-12-16.

@@ -437,6 +437,7 @@ pub fn build_page_with_policy(
         new_window_name(),
         "UTF-8",
         None,
+        None,
     )
 }
 
@@ -445,6 +446,7 @@ pub fn build_page_with_policy(
 /// the same cell to the next document this tab shows. `charset` is the encoding the response's body
 /// was decoded with — what `document.characterSet` reports — and `content_type` the MIME type
 /// `document.contentType` does; a document no response stands behind is UTF-8 and `text/html`.
+#[allow(clippy::too_many_arguments)]
 pub fn build_page_named(
     html: &str,
     target: &str,
@@ -453,6 +455,7 @@ pub fn build_page_named(
     window_name: WindowName,
     charset: &str,
     content_type: Option<&str>,
+    last_modified: Option<&str>,
 ) -> page::PageDoc {
     build_page_with_referrer(
         html,
@@ -463,6 +466,7 @@ pub fn build_page_named(
         window_name,
         charset,
         content_type,
+        last_modified,
     )
 }
 
@@ -480,6 +484,7 @@ pub fn build_page_with_referrer(
     window_name: WindowName,
     charset: &str,
     content_type: Option<&str>,
+    last_modified: Option<&str>,
 ) -> page::PageDoc {
     build_page_with_policy_and_budget(
         html,
@@ -491,6 +496,7 @@ pub fn build_page_with_referrer(
         window_name,
         charset,
         content_type,
+        last_modified,
     )
 }
 
@@ -513,6 +519,7 @@ pub fn build_document_with_node_budget(
         new_window_name(),
         "UTF-8",
         None,
+        None,
     )
     .into_html()
 }
@@ -528,6 +535,7 @@ fn build_page_with_policy_and_budget(
     window_name: WindowName,
     charset: &str,
     content_type: Option<&str>,
+    last_modified: Option<&str>,
 ) -> page::PageDoc {
     // D218: a scripting browser has a `<noscript>`'s content as text, while blitz parses it as elements
     // and even fetches an `<img>` in it; the content is made text before the parse, so no element or
@@ -634,6 +642,7 @@ fn build_page_with_policy_and_budget(
         referrer.unwrap_or(""),
         charset,
         content_type.unwrap_or("text/html"),
+        last_modified.unwrap_or(""),
     );
     let queued = queue.take();
     // F1: scripts build DOM through natives that do not check depth, so the tree is measured again now they

@@ -1430,6 +1430,11 @@
     // when the document is built; a script never chooses them.
     get characterSet() { return n.characterSet(); },
     get contentType() { return n.contentType(); },
+    // `document.lastModified`: the response's `Last-Modified` header, verbatim, so a page that prints
+    // "last updated" reads the server's own words. When the response named none — and when the
+    // document stands behind no response at all — the standard's answer is the time the document was
+    // made, spelled the way a response header is. One string read, so it cannot throw.
+    get lastModified() { return n.lastModified() || new Date().toUTCString(); },
     set title(v) { n.setTitle(String(v)); },
     // F011 failure 5 (D80): what the survey's pages asked the document for.
     get scripts() { return document.querySelectorAll("script"); },

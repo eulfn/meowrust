@@ -1044,6 +1044,9 @@ pub struct Loaded {
     pub charset: Option<String>,
     pub content_type: Option<String>,
     pub content_disposition: Option<String>,
+    /// The response's `Last-Modified`, as sent (nothing for a local file or a cache hit, neither of
+    /// which stands behind such a header): what `document.lastModified` reports.
+    pub last_modified: Option<String>,
     pub csp: Option<String>,
     /// The response's `Referrer-Policy`, parsed: the next navigation this document starts sends what
     /// it allows. A local file or a cache hit carries the default (no header).
@@ -1074,6 +1077,7 @@ pub fn load(target: &str) -> Result<Loaded, NetError> {
             charset: None,
             content_type: None,
             content_disposition: None,
+            last_modified: None,
             csp: None,
             referrer_policy: ReferrerPolicy::default(),
             refresh: None,
@@ -1152,6 +1156,8 @@ pub struct FetchedDocument {
     pub final_url: String,
     pub content_type: Option<String>,
     pub content_disposition: Option<String>,
+    /// The response's `Last-Modified`, as sent: `document.lastModified` reports it verbatim.
+    pub last_modified: Option<String>,
     pub csp: Option<String>,
     /// The response's `Referrer-Policy`, parsed: the next navigation this document starts sends what
     /// it allows (a cache hit has no header and the default).
@@ -1211,6 +1217,7 @@ impl FetchedDocument {
             final_url,
             content_type,
             content_disposition,
+            last_modified,
             csp,
             referrer_policy,
             refresh,
@@ -1227,6 +1234,7 @@ impl FetchedDocument {
             charset,
             content_type,
             content_disposition,
+            last_modified,
             csp,
             referrer_policy,
             refresh,
@@ -1501,6 +1509,7 @@ fn document_start(
         final_url: started.final_url,
         content_type: started.content_type,
         content_disposition: started.content_disposition,
+        last_modified: started.last_modified,
         csp: started.csp,
         referrer_policy: started.referrer_policy,
         refresh: started.refresh,
@@ -1527,6 +1536,8 @@ fn fetched_from_hit(hit: cache::Hit, url: &str, limit: usize) -> Result<FetchedD
         final_url: hit.final_url,
         content_type: hit.content_type,
         content_disposition: hit.content_disposition,
+        // The cache keeps no status and no headers: a hit carries no `Last-Modified`.
+        last_modified: None,
         csp: hit.csp,
         // The cache keeps no status and no headers: a hit carries no `Referrer-Policy`.
         referrer_policy: ReferrerPolicy::default(),
@@ -1761,6 +1772,8 @@ fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<Raw, NetE
             charset: hit.charset,
             content_type: hit.content_type,
             content_disposition: hit.content_disposition,
+            // The cache keeps no status and no headers: a hit carries no `Last-Modified`.
+            last_modified: None,
             csp: hit.csp,
             referrer_policy: ReferrerPolicy::default(),
             // The cache keeps no status and no headers: a hit carries no `Refresh`.
@@ -3347,6 +3360,8 @@ struct Started {
     headers: Vec<(String, String)>,
     content_type: Option<String>,
     content_disposition: Option<String>,
+    /// The response's `Last-Modified`, as sent: what `document.lastModified` reports.
+    last_modified: Option<String>,
     refresh: Option<String>,
     csp: Option<String>,
     /// The final response's `Referrer-Policy`, parsed: the next navigation started from this document
@@ -3665,6 +3680,7 @@ fn send_start(
     };
     let (content_type, content_disposition) =
         (header("content-type"), header("content-disposition"));
+    let last_modified = header("last-modified");
     // B2/refresh: an HTTP `Refresh` header is the meta-refresh instruction, carried as sent; the
     // shell parses it with `meow_nav::parse_refresh` against the final URL.
     let refresh = header("refresh");
@@ -3698,6 +3714,7 @@ fn send_start(
         headers,
         content_type,
         content_disposition,
+        last_modified,
         refresh,
         csp,
         referrer_policy,
@@ -3797,6 +3814,7 @@ fn send_once(
             charset,
             content_type: started.content_type,
             content_disposition: started.content_disposition,
+            last_modified: started.last_modified,
             csp: started.csp,
             referrer_policy: started.referrer_policy,
             refresh: started.refresh,

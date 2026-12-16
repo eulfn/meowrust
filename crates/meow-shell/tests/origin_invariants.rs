@@ -335,6 +335,7 @@ fn check(
         meow_shell::new_window_name(),
         page.charset,
         Some(page.content_type.as_str()),
+        page.last_modified.as_deref(),
     );
     settle(&mut doc);
     // The document's own `<img>` goes to the other host: one request from another thread, which

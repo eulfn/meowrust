@@ -141,6 +141,8 @@ struct LoadedHttp {
     /// decided (`document.contentType`).
     charset: &'static str,
     content_type: String,
+    /// The response's `Last-Modified`, as sent: `document.lastModified` reports it verbatim.
+    last_modified: Option<String>,
 }
 #[allow(clippy::too_many_arguments)]
 fn load_http(
@@ -209,6 +211,7 @@ fn load_http(
                 referrer_policy: response_policy,
                 charset,
                 content_type,
+                last_modified: loaded.last_modified.clone(),
             })
         }
         // An image or a text file: `page_html` draws it on a page of this browser's own.
@@ -227,6 +230,7 @@ fn load_http(
                 referrer_policy: response_policy,
                 charset,
                 content_type,
+                last_modified: loaded.last_modified.clone(),
             })
         }
         TopLevel::StatusPage => Err(LoadError::Status {
@@ -249,6 +253,7 @@ fn load_http(
                     referrer_policy: response_policy,
                     charset: "UTF-8",
                     content_type: content_type.clone(),
+                    last_modified: None,
                 });
             }
             // S1: with no downloads directory (no `HOME`, or one that is not absolute) there is nowhere the
@@ -286,6 +291,7 @@ fn load_http(
                 referrer_policy: response_policy,
                 charset: "UTF-8",
                 content_type,
+                last_modified: None,
             })
         }
     }
@@ -333,6 +339,8 @@ pub struct Fetched {
     /// document's scripts read as `document.characterSet` and `document.contentType`.
     pub charset: &'static str,
     pub content_type: String,
+    /// The response's `Last-Modified`, as sent: `document.lastModified` reports it verbatim.
+    pub last_modified: Option<String>,
     pub script_policy: Option<meow_net::ScriptPolicy>,
     /// The final response's `Referrer-Policy`: what the next navigation from this page may send.
     pub referrer_policy: ReferrerPolicy,
@@ -361,6 +369,7 @@ pub fn fetch_page(target: &str) -> Result<Fetched, String> {
             final_url: page.final_url,
             charset: page.charset,
             content_type: page.content_type,
+            last_modified: page.last_modified,
             script_policy: page.script_policy,
             referrer_policy: page.referrer_policy,
             refresh: page.refresh,
@@ -442,6 +451,7 @@ pub fn fetch_page(target: &str) -> Result<Fetched, String> {
         final_url,
         charset,
         content_type: document_type(url.as_ref(), loaded.content_type.as_deref()),
+        last_modified: loaded.last_modified.clone(),
         script_policy: response.loaded.script_policy(),
         referrer_policy: response.loaded.referrer_policy,
         refresh,
@@ -581,6 +591,9 @@ pub struct Page {
     /// or `<meta>` decided.
     pub charset: &'static str,
     pub content_type: String,
+    /// The response's `Last-Modified`, as sent: `document.lastModified` reports it verbatim. A page
+    /// this browser generated stands behind no response and has none.
+    pub last_modified: Option<String>,
 }
 
 impl Page {
@@ -602,6 +615,7 @@ impl Page {
             referrer_policy: ReferrerPolicy::default(),
             charset: "UTF-8",
             content_type: "text/html".to_owned(),
+            last_modified: None,
         }
     }
 
@@ -1425,6 +1439,7 @@ fn view_source_page(
                 referrer_policy,
                 charset,
                 content_type: "text/html".to_owned(),
+                last_modified: None,
             }
         }
         Err(e) => error_page(&named, &clean_error(e.into())),
@@ -1457,6 +1472,7 @@ fn load(
             referrer_policy: ReferrerPolicy::default(),
             charset: "UTF-8",
             content_type: "text/html".to_owned(),
+            last_modified: None,
         };
     }
     if shown.scheme() == "view-source" {
@@ -1486,6 +1502,7 @@ fn load(
                     referrer_policy: ReferrerPolicy::default(),
                     charset,
                     content_type: document_type(Some(&shown), loaded.content_type.as_deref()),
+                    last_modified: loaded.last_modified.clone(),
                 }
             }
             Err(e) => error_page(shown.as_str(), &clean_error(e.into())),
@@ -1526,6 +1543,7 @@ fn page_from(loaded: LoadedHttp) -> Page {
         referrer_policy: loaded.referrer_policy,
         charset: loaded.charset,
         content_type: loaded.content_type,
+        last_modified: loaded.last_modified,
     }
 }
 
@@ -1564,6 +1582,8 @@ fn load_data(url: &Url, limit: usize) -> Result<LoadedHttp, LoadError> {
         charset,
         content_type: Some(content_type.clone()),
         content_disposition: None,
+        // No response stands behind a `data:` URL, so it names no `Last-Modified`.
+        last_modified: None,
         csp: None,
         referrer_policy: ReferrerPolicy::default(),
         refresh: None,
@@ -1578,6 +1598,7 @@ fn load_data(url: &Url, limit: usize) -> Result<LoadedHttp, LoadError> {
         referrer_policy: ReferrerPolicy::default(),
         charset,
         content_type,
+        last_modified: None,
     })
 }
 
@@ -1682,6 +1703,7 @@ fn post_http(
                 script_policy: loaded.script_policy(),
                 refresh,
                 referrer: None,
+                last_modified: loaded.last_modified.clone(),
                 referrer_policy: loaded.referrer_policy,
                 charset,
                 content_type: document_type(
@@ -1745,6 +1767,7 @@ pub fn error_page(target: &str, error: &LoadError) -> Page {
         referrer_policy: ReferrerPolicy::default(),
         charset: "UTF-8",
         content_type: "text/html".to_owned(),
+        last_modified: None,
     }
 }
 
