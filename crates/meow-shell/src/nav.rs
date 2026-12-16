@@ -348,19 +348,48 @@ pub struct Fetched {
     pub refresh: Option<meow_nav::Refresh>,
 }
 
+/// Why [`fetch_document`] failed: a certificate refusal carries what the certificate interstitial
+/// needs, and every other failure is already worded as the startup's line.
+enum StartupError {
+    /// The certificate the target presented, and the address the page names. The error is boxed:
+    /// `LoadError` is large, and this is the `Result` of the hot fetch path.
+    Certificate {
+        target: String,
+        error: Box<LoadError>,
+    },
+    /// Every other failure, as the message the startup prints before exiting 1.
+    Named(String),
+}
+
+impl StartupError {
+    fn message(self) -> String {
+        match self {
+            StartupError::Certificate { error, .. } => error.to_string(),
+            StartupError::Named(message) => message,
+        }
+    }
+}
+
 /// Fetch `target` as a top-level page (batch-6 T3). The startup target and every restored tab go
 /// through this, so neither can show a `text/plain` body — or an image — as an HTML document in that
 /// site's origin, with its scripts, storage and cookies: the view is [`page_html`]'s, the same choice
 /// in-window navigation makes. A file read from disk has no `Content-Type`, so its name decides, as
 /// for a `file://` page. The error is a message: startup names it, and the restore skips that tab.
 pub fn fetch_page(target: &str) -> Result<Fetched, String> {
+    fetch_document(target).map_err(StartupError::message)
+}
+
+/// [`fetch_page`] keeping the one failure that is not a dead end: a certificate refusal, which
+/// [`startup_page`] turns into the same interstitial a typed address gets.
+fn fetch_document(target: &str) -> Result<Fetched, StartupError> {
     // A `data:` target is a document of its own: decoded in-process under the page body cap, with the
     // media type choosing the view as an http response's Content-Type does. A failed decode is the
     // message the startup names, like any other unreadable target.
     if let Ok(url) = Url::parse(target)
         && url.scheme() == "data"
     {
-        let page = load_data(&url, meow_net::MAX_BODY_BYTES).map_err(|e| e.to_string())?;
+        let page = load_data(&url, meow_net::MAX_BODY_BYTES)
+            .map_err(|e| StartupError::Named(e.to_string()))?;
         let is_page = view::kind(&url, Some(page.content_type.as_str())) == Kind::Page;
         return Ok(Fetched {
             status: 200,
@@ -377,8 +406,16 @@ pub fn fetch_page(target: &str) -> Result<Fetched, String> {
     }
     // The startup target and a restored tab may carry userinfo: keep it on the request, because ureq
     // turns it into `Authorization: Basic`. The page and the error string name the cleaned URL.
-    let response =
-        meow_net::load_document(target).map_err(|e| clean_error(e.into()).to_string())?;
+    let response = meow_net::load_document(target).map_err(|e| {
+        let error = clean_error(e.into());
+        match error {
+            error @ LoadError::Certificate { .. } => StartupError::Certificate {
+                target: clean_final_url(target),
+                error: Box::new(error),
+            },
+            error => StartupError::Named(error.to_string()),
+        }
+    })?;
     let loaded = &response.loaded;
     let final_url = clean_final_url(&response.final_url);
     let url = view_url(&clean_final_url(target), &final_url);
@@ -425,9 +462,9 @@ pub fn fetch_page(target: &str) -> Result<Fetched, String> {
                 // No `Download::Allow` caller: startup and restore have nowhere to save it, and the tab
                 // that does is the one that will (S11).
                 TopLevel::Attachment => {
-                    return Err(format!(
+                    return Err(StartupError::Named(format!(
                         "{final_url} is a download; open it in a tab to save it"
-                    ));
+                    )));
                 }
             }
         }
@@ -456,6 +493,32 @@ pub fn fetch_page(target: &str) -> Result<Fetched, String> {
         referrer_policy: response.loaded.referrer_policy,
         refresh,
     })
+}
+
+/// The document the window opens with for `target`: [`fetch_page`]'s result as a [`Page`], so main
+/// only has to build the document. A certificate failure is not one of the errors that exit: it is
+/// the same interstitial a typed address gets, so the run renders it and "Continue anyway" accepts
+/// the certificate it names. Every other failure is `Err` with the line the startup prints.
+pub fn startup_page(target: &str) -> Result<Page, String> {
+    match fetch_document(target) {
+        Ok(fetched) => Ok(Page {
+            target: fetched.final_url.clone(),
+            url: fetched.final_url,
+            html: fetched.html,
+            failed: false,
+            downloaded: false,
+            certificate: None,
+            script_policy: fetched.script_policy,
+            refresh: fetched.refresh,
+            referrer: None,
+            referrer_policy: fetched.referrer_policy,
+            charset: fetched.charset,
+            content_type: fetched.content_type,
+            last_modified: fetched.last_modified,
+        }),
+        Err(StartupError::Certificate { target, error }) => Ok(error_page(&target, &error)),
+        Err(StartupError::Named(message)) => Err(message),
+    }
 }
 
 /// The type `document.contentType` reports: the response's `Content-Type` without its parameters,
