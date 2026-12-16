@@ -14,7 +14,8 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -772,5 +773,133 @@ fn a_saved_tab_that_fails_to_load_keeps_its_url_in_the_session() {
     assert!(
         saved.lines().any(|line| line == good),
         "the tab that loaded was erased from the session: {saved}"
+    );
+}
+
+/// How long the held script keeps the server from answering. Longer than this laptop's window start-up
+/// (the headless proof's first frame is 1.3-1.5 s), short enough that two runs fit the test's bounds.
+const SCRIPT_HOLD: Duration = Duration::from_secs(3);
+
+/// The one `first frame <ms> ms` line's number.
+fn first_frame_ms(stdout: &str) -> Option<u64> {
+    stdout.lines().find_map(|line| {
+        line.strip_prefix("first frame ")?
+            .strip_suffix(" ms")?
+            .parse()
+            .ok()
+    })
+}
+
+/// F019 step 3: the window paints the parsed page before a load-time script's fetch completes. The
+/// server answers the page at once and holds `/slow.js` for [`SCRIPT_HOLD`]; that script is the only
+/// thing that sets the page's title. The same page runs twice, held and not held, so the window's own
+/// start-up cost is subtracted out: the held run's first frame may not inherit the wait. The script
+/// must still run after the frame — the history entry carries the title it set — which is what a
+/// window that never ran it would lose.
+#[test]
+fn a_held_load_time_script_does_not_hold_the_first_frame() {
+    let began = Instant::now();
+    let Some(mut compositor) = start_compositor() else {
+        note(SKIP_LINE);
+        return;
+    };
+
+    // Bind first: the page's `<script src>` names the port.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let page_url = format!("{origin}/page.html");
+    let held = Arc::new(AtomicBool::new(true));
+    let hold = held.clone();
+    std::thread::spawn(move || {
+        use std::io::Read as _;
+        let page = "<!doctype html><title>markup</title><body><p id=p>parsed</p>\
+                    <script src=\"/slow.js\"></script></body>";
+        let script = "document.title = 'scripted';";
+        for stream in listener.incoming() {
+            let Ok(mut socket) = stream else { continue };
+            let mut request = [0u8; 4096];
+            let read = socket.read(&mut request).unwrap_or(0);
+            let head = String::from_utf8_lossy(&request[..read]).into_owned();
+            let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+            let (kind, reply) = if path.ends_with(".js") {
+                if hold.load(Ordering::Relaxed) {
+                    std::thread::sleep(SCRIPT_HOLD);
+                }
+                ("text/javascript", script)
+            } else {
+                ("text/html", page)
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+            let _ = socket.write_all(head.as_bytes());
+            let _ = socket.flush();
+        }
+    });
+
+    let dir = runtime_dir("first-paint");
+    let _cleanup = DirGuard(dir.clone());
+    let data = dir.join("data");
+    let state = dir.join("state");
+    fs::create_dir_all(&data).expect("the data home");
+    fs::create_dir_all(&state).expect("the state home");
+    let env = [
+        ("XDG_RUNTIME_DIR", compositor.runtime_dir_str()),
+        ("WAYLAND_DISPLAY", compositor.socket_name.as_str()),
+        ("XDG_DATA_HOME", data.to_str().expect("UTF-8 data home")),
+        ("XDG_STATE_HOME", state.to_str().expect("UTF-8 state home")),
+    ];
+
+    let held_run = run_shell(&["--frames", "2", &page_url], &env, RUN_DEADLINE, &dir);
+    // The server is shared by both runs; only the script's answer changes.
+    held.store(false, Ordering::Relaxed);
+    let fast_run = run_shell(&["--frames", "2", &page_url], &env, RUN_DEADLINE, &dir);
+
+    assert!(compositor.alive(), "weston died during the runs");
+    for run in [&held_run, &fast_run] {
+        assert!(
+            !run.timed_out(),
+            "meow-shell did not exit within {RUN_DEADLINE:?}; stderr: {}",
+            run.stderr
+        );
+        if run.stderr.contains("no usable wgpu adapter") {
+            note("SKIP: no usable wgpu adapter, first-paint proof not run");
+            return;
+        }
+        assert_eq!(run.exit_code(), 0, "stderr: {}", run.stderr);
+    }
+
+    let slow = first_frame_ms(&held_run.stdout).unwrap_or_else(|| {
+        panic!(
+            "no `first frame` line in the held run's stdout: {}",
+            held_run.stdout
+        )
+    });
+    let fast = first_frame_ms(&fast_run.stdout).unwrap_or_else(|| {
+        panic!(
+            "no `first frame` line in the fast run's stdout: {}",
+            fast_run.stdout
+        )
+    });
+    assert!(
+        slow < fast + SCRIPT_HOLD.as_millis() as u64 / 2,
+        "the first frame waited for the held script: {slow} ms held against {fast} ms not held \
+         (hold {} ms)",
+        SCRIPT_HOLD.as_millis()
+    );
+
+    let history = std::fs::read_to_string(data.join("meowrust/history.tsv")).expect("history");
+    assert!(
+        history
+            .lines()
+            .any(|line| line.starts_with(&page_url) && line.split('\t').nth(1) == Some("scripted")),
+        "the script never ran after the first frame; history: {history}"
+    );
+
+    assert!(
+        began.elapsed() < OVERALL_DEADLINE,
+        "two runs must fit {OVERALL_DEADLINE:?}, took {:?}",
+        began.elapsed()
     );
 }

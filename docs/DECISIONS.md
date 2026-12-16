@@ -2137,3 +2137,38 @@ Verify: `crates/meow-js/tests/events.rs::ready_state_follows_the_documents_lifec
 compat survey test now expects `"loading"` where it used to pin the hardcoded `"complete"`. `scripts/gate.sh`
 prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-16.
 
+## D325: the window paints a page before it runs its scripts
+
+Why: F019 measured the first frame waiting for every script — bbc.com/news showed nothing for ~6.4 s of
+script fetching (F014's phase table) — and step 2 had split the engine from the run (`prepare` +
+`PageDoc::run_scripts`) while every build entry point still ran the scripts before it returned. Steps 3 and
+4 move the window's run to after the first frame.
+
+What: the window's two builds (the startup page and `make_doc` for every navigation, tab and restore) use
+`build_page_with_referrer_unscripted`, so the document handed to the view has its scripts due. At the top of
+`about_to_wait`, before the turn's own work, `Shell::run_due_scripts` runs them for the page in the window
+and for the pages of the tabs behind it (a parked page's scripts are due too, and its engine's budget is
+already counting down). Each goes through `run_scripts_and_label`: deliver the page's queued navigation,
+run the scripts, deliver what they queued, read `page_label`; the tab label, the window title and the next
+frame then carry the script's title, and the view is asked for the redraw the scripted tree needs. The visit
+a page owed history is recorded after its scripts have run (`Shell::record_pending_visit`, stashed by `show`
+and by the startup path) instead of inside `show`, so history keeps the title the script set; a page
+replaced before its scripts ran is recorded with its markup title, which is all there is.
+
+No cap, budget or policy moved: the budget still starts at `prepare` (earlier, never later), the depth, node
+and text limits are unchanged and the depth re-measure still ends `run_scripts` (a tree a script deepens is
+refused a frame after the frame that showed it, the one-frame window F019 records), and cookies, storage and
+certificate trust are untouched. `readyState` is unchanged (F019 step 5) and KNOWN_ISSUES now says so.
+
+Test first: `crates/meow-shell/tests/window_path.rs` was RED at 3 900 ms against 838 ms with the script held
+3 s: a loopback server holds `slow.js`, the same page runs held and not, the held run's first frame may not
+inherit the wait, and its history entry carries the title the script set. `tests/tabs_forms.rs` pins `markup`
+before and `scripted` after `run_scripts_and_label`, and the history title recorded with that label.
+
+Verify: `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`, both on this
+tree. First frame, release build, private headless weston: `bench/pages/medium.html` (no scripts) 295 ms
+before and 447 ms after — start-up noise, there is nothing to move — and a local page of 20 inline scripts
+(about 3 s of script) 3 272 ms before against 310 ms after, its run still taking 3 446 ms in all because the
+scripts ran after the frame, as F019 expects (bbc's ~6.7 s -> ~0.4 s is the same shape at network scale).
+Date: 2026-12-17.
+

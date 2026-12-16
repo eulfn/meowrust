@@ -206,6 +206,13 @@ impl PageDoc {
         }
     }
 
+    /// Whether a build left this page's scripts due, so [`PageDoc::run_scripts`] has not run them yet:
+    /// a window that paints first asks this on its next turn (F019), and a page that has run them, or
+    /// was built by hand, answers `false`.
+    pub fn scripts_due(&self) -> bool {
+        self.scripts_due
+    }
+
     /// Play the clicks the page's scripts asked for (`HTMLElement.prototype.click`), in order. The
     /// engine holds the document while a script runs, so `click()` only queues; here each request
     /// becomes the pointer pair a user's click sends, through [`Document::handle_ui_event`]: the

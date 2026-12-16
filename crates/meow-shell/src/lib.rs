@@ -483,13 +483,12 @@ pub fn build_page_unscripted(
     target: &str,
     shell: Option<Arc<dyn ShellProvider>>,
 ) -> page::PageDoc {
-    build_page_with_policy_and_budget(
+    build_page_with_referrer_unscripted(
         html,
         target,
         shell,
         None,
         None,
-        depth::MAX_NODES,
         new_window_name(),
         "UTF-8",
         None,
@@ -549,6 +548,37 @@ pub fn build_page_named(
     )
 }
 
+/// [`build_page_with_referrer`] with the document's scripts still due: the same document, engine,
+/// policy and budget, with [`page::PageDoc::run_scripts`] left to run the scripts. It is the window's
+/// build (F019 steps 3 and 4): the first frame paints the parsed page and the window runs the scripts
+/// on its next turn. A caller that wants the scripted page [`build_page_with_referrer`] hands out
+/// calls `run_scripts` itself.
+#[allow(clippy::too_many_arguments)]
+pub fn build_page_with_referrer_unscripted(
+    html: &str,
+    target: &str,
+    shell: Option<Arc<dyn ShellProvider>>,
+    policy: Option<&meow_net::ScriptPolicy>,
+    referrer: Option<&str>,
+    window_name: WindowName,
+    charset: &str,
+    content_type: Option<&str>,
+    last_modified: Option<&str>,
+) -> page::PageDoc {
+    build_page_with_policy_and_budget(
+        html,
+        target,
+        shell,
+        policy,
+        referrer,
+        depth::MAX_NODES,
+        window_name,
+        charset,
+        content_type,
+        last_modified,
+    )
+}
+
 /// [`build_page_with_policy`], with the URL of the page whose link led here: the document's scripts
 /// read it as `document.referrer`. `None` for a typed address, a bookmark, a history move or a
 /// restored tab, all of which read "". A script never chooses it; the shell passes in the navigation's
@@ -565,13 +595,12 @@ pub fn build_page_with_referrer(
     content_type: Option<&str>,
     last_modified: Option<&str>,
 ) -> page::PageDoc {
-    let mut page = build_page_with_policy_and_budget(
+    let mut page = build_page_with_referrer_unscripted(
         html,
         target,
         shell,
         policy,
         referrer,
-        depth::MAX_NODES,
         window_name,
         charset,
         content_type,
@@ -694,8 +723,9 @@ fn build_page_with_policy_and_budget(
     if let Some(page) = base.as_deref() {
         install_base_href(&mut doc, page);
     }
-    // M6/D25: the one place JavaScript runs: after parse, before the first paint, fresh per document
-    // (every navigation and tab builds its document here). Errors are logged by meow-js, the page shows.
+    // The one JavaScript host: JavaScript starts here, fresh per document (every navigation and tab
+    // builds its document here); the page's scripts run later, on the `PageDoc` (F019). Errors are
+    // logged by meow-js, the page shows.
     // S13: a page may also declare its own policy in `<meta http-equiv>`; intersect it with the header
     // before the first script, so the document can only tighten what the response already set.
     let declared = page_script_policy(&doc);
@@ -717,10 +747,9 @@ fn build_page_with_policy_and_budget(
     // the queue waits there with them.
     let queue = crate::interact::LinkNav::new(|| {});
     doc.set_navigation_provider(Arc::new(queue.clone()));
-    // The one place JavaScript starts: after the parse, before the first paint, fresh per document
-    // (every navigation and tab builds its document here). The engine is prepared here and its scripts
-    // are left due (F019 step 2): every page entry point runs them before it returns, and a window that
-    // paints first runs them on its next turn. Errors are logged by meow-js, the page shows.
+    // The engine is prepared here and its scripts are left due (F019 steps 2 and 3): the window-free
+    // entry points run them before they return, and the window paints first and runs them on its next
+    // turn (`Shell::run_due_scripts`). Errors are logged by meow-js, the page shows.
     let js = meow_js::prepare(
         &doc,
         base.as_deref(),
@@ -788,6 +817,23 @@ pub fn page_label(doc: &blitz_dom::BaseDocument, fallback: &str) -> String {
         .map(|n| n.text_content())
         .unwrap_or_default();
     meow_nav::display_title(&raw, fallback)
+}
+
+/// Run a page's scripts if its build left them due, and answer the label it has now (F019 steps 3 and
+/// 4): the load-time navigations the page queued are handed to `links` before the scripts run, the
+/// scripts run, what they queued is handed over too, and the title is read again — a script may have
+/// set it. The window calls this for every page whose scripts are due on its first turn after the
+/// paint, so the label a tab, the window title and the history entry carry are the script's, never the
+/// markup's.
+pub fn run_scripts_and_label(
+    page: &mut page::PageDoc,
+    links: &crate::interact::LinkNav,
+    fallback: &str,
+) -> String {
+    page.deliver_pending_navigation(links);
+    page.run_scripts();
+    page.deliver_pending_navigation(links);
+    page_label(page, fallback)
 }
 
 /// The first valid `<meta http-equiv="refresh">` of `doc`, resolved against `base`.

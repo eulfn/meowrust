@@ -250,8 +250,9 @@ for the rest of the run and loads the page; nothing is saved, so the next start 
 
 Real gaps, roughly in the order you will meet them:
 
-- **Heavy pages are slow to appear.** Every script runs before the first paint, up to 5 seconds of
-  JavaScript per page, so a news site with large scripts shows nothing for several seconds.
+- **Heavy pages paint first, then run their scripts.** A page appears as soon as it is parsed and laid
+  out; its JavaScript then runs on the next turn, up to 5 seconds per page, and a news site's scripts can
+  hold the window for seconds after the page is on screen (F019).
 - **No visible tab strip and no drawn address bar.** Tabs exist and the title counts them, but you cannot
   click a tab; the address is typed in the title (no mouse, no cursor movement).
 - **Not every page looks right.** Layout, fonts and CSS come from Blitz and are younger than the browsers

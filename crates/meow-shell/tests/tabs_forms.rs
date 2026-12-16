@@ -12,13 +12,17 @@ use blitz_traits::time::Timestamp;
 use meow_shell::build_document;
 use meow_shell::build_page;
 use meow_shell::build_page_named;
+use meow_shell::build_page_unscripted;
 use meow_shell::interact::{
     Activation, LinkNav, activate, link_at, new_tab_link_at, page_wants_keys, snapshot_form,
 };
 use meow_shell::nav::{Action, Navigator, Next, Tabs, key_action};
 use meow_shell::new_window_name;
 use meow_shell::page::{PageDoc, unload_document};
+use meow_shell::page_label;
+use meow_shell::run_scripts_and_label;
 use meow_shell::session::MAX_OPEN_TABS;
+use meow_shell::store::Store;
 use url::Url;
 use winit::keyboard::KeyCode;
 
@@ -1061,4 +1065,38 @@ fn a_scripted_submit_to_a_blank_target_stays_in_place() {
         !request.new_tab,
         "a scripted submit to target=_blank opened a background tab"
     );
+}
+
+/// F019 step 4: the title a load-time script sets is the tab's label and the history entry's title.
+/// A window builds its page with the scripts still due — the first frame shows the markup's `<title>`
+/// — and runs them on its next turn; the label it takes, and the visit it records, are read after
+/// that, never the markup's.
+#[test]
+fn a_scripts_title_becomes_the_tab_label_and_the_history_title() {
+    let url = "http://example.test/scripted";
+    let html = "<!doctype html><title>markup</title><body><p id=log>before</p>\
+                <script>document.title = 'scripted';</script></body>";
+    let mut page = build_page_unscripted(html, url, None);
+    let links = LinkNav::new(|| {});
+    assert_eq!(
+        page_label(&page, url),
+        "markup",
+        "the frame before the scripts shows the markup's title"
+    );
+
+    // The window's step for a due page: deliver the queue, run the scripts, take the title again.
+    let label = run_scripts_and_label(&mut page, &links, url);
+    assert_eq!(label, "scripted", "the tab label is the script's title");
+
+    let home = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("tabs-forms-title-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let store = Store::for_data_home(&home);
+    store.record_visit(url, &label);
+    assert_eq!(
+        store.history().first().map(|entry| entry.title.as_str()),
+        Some("scripted"),
+        "the history entry carries the title the script set"
+    );
+    let _ = std::fs::remove_dir_all(&home);
 }

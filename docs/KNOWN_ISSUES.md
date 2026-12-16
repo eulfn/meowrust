@@ -87,8 +87,9 @@
   `application/x-www-form-urlencoded`, so a multipart-only endpoint sees no fields until File/Blob
   support brings multipart);
   `XMLHttpRequest` is asynchronous and text-only (D125), no `IndexedDB`, no
-  modules; classic scripts honour `async` and `defer` (D185), and every parsed script still runs before the
-  first paint. The DOM matches `prelude.js` today: the document has
+  modules; classic scripts honour `async` and `defer` (D185), and every parsed script still runs — after
+  the first paint now (F019), and `readyState` reads `complete` from the start (F019 step 5, open). The DOM
+  matches `prelude.js` today: the document has
   `getElementById`, `querySelector`/`querySelectorAll`, `getElementsByTagName`/`getElementsByClassName`,
   `getElementsByName`, `createElement`, `createTextNode`, `body`/`head`/`documentElement`, `title`,
   `scripts`/`currentScript`, `links`/`anchors`/`images`, `readyState`, `hidden`, `fonts`, `hasFocus`,
