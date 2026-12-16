@@ -1980,3 +1980,48 @@ machine, and the three measured runs above were green.
 Verify: `scripts/tests/workflow_selftest.sh` gained two checks — two integration binaries that each
 hold 700 ms must overlap and both be counted (`TEST ok 2/2`; red on the serial gate, `holds: serial`)
 and a failing integration binary must fail the gate with its own output in the log. Date: 2026-12-16.
+
+## D322: the shell prepares a page and runs its scripts on the PageDoc
+
+Why: F019 (`docs/findings/019-first-paint-before-scripts.md`) measured the first frame waiting for every
+classic `<script>` (bbc.com/news: ~6.4 s of scripts before the paint). The engine and its scripts are now
+two calls in meow-js (`prepare` + `Js::run_scripts`, per the entry "the engine is prepared without running
+the document's scripts"), and this gives meow-shell the same two halves, so the window can paint between
+them in the next step.
+
+What: `build_page_with_policy_and_budget` calls `meow_js::prepare` instead of
+`start_with_policy_and_name`, and hands the `PageDoc` the engine marked "scripts due" with what running
+them needs — the temporary `LinkNav` the build installs (a load-time navigation still waits there for the
+window's own queue) and the main document's node-budget bookkeeping, `MainBudget`: the budget, the nodes
+the markup scan reserved from it, and whether that reservation was taken. `PageDoc::run_scripts` is the
+one place they run: it runs them, logs their errors, takes the queue's navigations into
+`pending_navigation` as the build used to, then runs the F1 re-measure — the block that used to sit at
+the end of the build — and the `adjust_main_budget` call, and clears the mark. A tree past a limit is
+replaced by the refusal page with the config the build kept (base, providers, shell) *and* the viewport
+the window has given the page by then, as `refuse_if_too_deep` already does for a tree a timer deepened;
+the F1 block never needed the viewport because it ran before any window had one. Every existing entry
+point (`build_page`, `build_page_with_policy`, `build_page_named`, `build_page_with_referrer`,
+`build_document`, the node-budget test seam) is `build_page_unscripted` followed by `run_scripts`, so
+every caller still gets a scripted page; `main.rs` is untouched — the window still runs them at build
+until the next step.
+
+No cap moved: the depth, node and text limits are judged by the same `over_limit`, the js budgets still
+start at `prepare` (the clock starts earlier, never later) and `run_scripts` does not restart them, the
+engine a refused page drops is dropped the same way, and nothing about cookies, storage or the
+certificate trust changed.
+
+Test first: `crates/meow-shell/tests/script_depth.rs` was RED first — `the build refused a page only its
+script takes past a limit`, and the title test's `the unscripted page already shows the script's title` —
+and is GREEN: a page a script takes past the text limit is not refused at the build, is refused by
+`run_scripts`, and that refusal keeps the page's base URL, zoom and window size; a script-set title
+appears only after `run_scripts`. The text limit stands in for depth there on purpose: the natives stop an
+append at `MAX_TREE_DEPTH`, so only a `textContent` one level past it counts as past the limit, and
+reaching that costs a full script budget of appends or a debug parse of an 8 000-level page — both flaky
+under a gate run. The depth limit itself is still pinned by that file's other tests.
+
+Verify: `scripts/gate.sh` prints `GATE ok` (tests=1318/1318) and `scripts/headless_window.sh` prints
+`PROVED`. The first frame of `bench/pages/medium.html` on the headless wrapper (the exact
+`cargo run --frames 3` command needs a display this shell has none of) is 4 597 ms without the change,
+4 187 ms with it, and 2 022 ms on the gated tree in a quieter run: the spread is this loaded laptop, and
+the split moves the same scripts and the same measure rather than adding work. Date: 2026-12-16.
+
