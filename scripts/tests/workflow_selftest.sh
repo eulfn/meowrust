@@ -205,6 +205,63 @@ else
   bad "failing test binary: exit $rc, output: $(cat "$OUT")"
 fi
 
+# 3d: the parallel runner needs bash 5.1's `wait -n -p`; on 5.0 and older the option is refused with
+# rc=2 and no pid, so a failed binary would leave no trace and a red suite could print `TEST ok`. The
+# gate must refuse by name and exit 2 before any work. No bash 4 lives on this box, so the refusal is
+# driven on a copy whose version comparison is forced to fail: the branch under test is what runs.
+OLD_GATE=$TMP/gate-old-bash.sh
+if python3 - "$GATE" "$OLD_GATE" <<'PY'
+import sys
+
+src = open(sys.argv[1], encoding="utf-8").read()
+needle = (
+    'if [ "${BASH_VERSINFO[0]}" -lt 5 ] || '
+    '{ [ "${BASH_VERSINFO[0]}" -eq 5 ] && [ "${BASH_VERSINFO[1]}" -lt 1 ]; }; then'
+)
+if needle not in src:
+    sys.exit(1)
+open(sys.argv[2], "w", encoding="utf-8").write(src.replace(needle, "if true; then", 1))
+PY
+then
+  if (cd "$NOMANIFEST" && bash "$OLD_GATE") >"$OUT" 2>&1; then rc=0; else rc=$?; fi
+  if [ "$rc" -eq 2 ] && grep -qE '^GATE fail bash .*: the parallel test runner needs bash 5\.1' "$OUT" \
+    && ! grep -q '^FMT' "$OUT"; then
+    ok "old bash: one 'GATE fail bash' line and exit 2, before any step"
+  else
+    bad "old bash: exit $rc, output: $(cat "$OUT")"
+  fi
+else
+  bad "old bash: gate.sh has no version comparison the selftest can pin"
+fi
+
+# 3e: a memory-short box must not stall the runner, and must not run two binaries either. A floor
+# above any real MemAvailable makes the memory gate false for every binary; with nothing running the
+# next one must still start (one binary at a time is exactly the old serial gate's load) instead of
+# sleeping for ever. The marks are the assertion: on the sleeping gate this run never ends, and on a
+# gate that ignores the floor the two binaries still overlap.
+: >"$SELFTEST_MARK"
+if (cd "$PAR_CRATE" && CARGO_TARGET_DIR=$TARGET_DIR SELFTEST_MARK=$SELFTEST_MARK \
+    GATE_MEMORY_FLOOR_KB=999999999999 timeout 120 bash "$GATE") >"$OUT" 2>&1; then rc=0; else rc=$?; fi
+floored=$(python3 - "$SELFTEST_MARK" <<'PY'
+import sys
+
+spans = {}
+for line in open(sys.argv[1], encoding="utf-8"):
+    tag, edge, ms = line.split()
+    spans.setdefault(tag, {})[edge] = int(ms)
+if len(spans) < 2 or any(len(s) != 2 for s in spans.values()):
+    print(f"marks incomplete: {spans}")
+    sys.exit(1)
+a, b = (spans[tag] for tag in sorted(spans)[:2])
+print("overlapped" if a["start"] < b["end"] and b["start"] < a["end"] else "serial")
+PY
+) || floored="unreadable"
+if [ "$rc" -eq 0 ] && grep -qx 'TEST ok 2/2 ignored=0' "$OUT" && [ "$floored" = serial ]; then
+  ok "memory floor forced short: one binary at a time and the run still ends in TEST ok"
+else
+  bad "memory floor forced short: exit $rc, holds: $floored; output: $(cat "$OUT")"
+fi
+
 # 4: the same crate with a formatting violation.
 FMT_CRATE=$TMP/fmt
 new_crate "$FMT_CRATE" selftest-fmt
