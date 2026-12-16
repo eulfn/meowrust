@@ -242,3 +242,24 @@ fn an_upgrade_constructs_one_element_once() {
         "an element was constructed more than once"
     );
 }
+
+/// A constructor that reaches its own node during the upgrade gets the one cached wrapper and runs once.
+#[test]
+fn a_constructor_that_queries_its_own_element_runs_once() {
+    let (doc, errs) = run(r#"<x-r id=r></x-r><i id=out></i>
+        <script>
+          var runs = 0;
+          class XR extends HTMLElement {
+            constructor() { super(); runs += 1; this.me = document.getElementById('r'); }
+          }
+          customElements.define('x-r', XR);
+          var r = document.getElementById('r');
+          document.getElementById('out').textContent = runs + ':' + (r.me === r);
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "1:true",
+        "the constructor forked or re-ran its element"
+    );
+}
