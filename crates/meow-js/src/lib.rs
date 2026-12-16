@@ -3648,6 +3648,19 @@ fn install<'js>(
     native!("mediaMatches", |_c, _d, query: String| {
         Ok::<_, Error>(media_query_matches(&query, prefers_dark()))
     });
+    // A responsive page's measurements: the viewport in CSS pixels — the window's physical size divided
+    // by the scale it renders at, the same division `scroll_into_view` makes — and that scale as
+    // `devicePixelRatio`. Asked on every read, so a resize is seen, and a document with no window
+    // reports its own default viewport.
+    native!("viewport", |c, d| {
+        let viewport = d.viewport();
+        let scale = viewport.scale_f64();
+        let o = Object::new(c.clone())?;
+        o.set("width", f64::from(viewport.window_size.0) / scale)?;
+        o.set("height", f64::from(viewport.window_size.1) / scale)?;
+        o.set("dpr", scale)?;
+        Ok(o.into_value())
+    });
     // F011 failure 5: in a debug build the prelude wraps the objects a page's script sees, and a
     // read of a member the bindings do not know is printed as `meow-js: missing <interface>.<member>`,
     // so the compat survey says what to implement. It is a diagnostic, not a page error: it is not
