@@ -2205,17 +2205,23 @@ built under the OS temp dir and still passed. /tmp is RAM on this laptop: the le
 held 3.3 GB there until the machine swapped, so a test that writes there is the hazard the step exists
 for.
 
-How: the grep now matches the qualified path, a `std::env` import that binds `temp_dir`, and the
-`TMPDIR` variable, over `crates/*/{tests,src,examples,benches}` and `crates/*/build.rs`; a
-`tempfile =` entry in any `crates/*/Cargo.toml` fails too. A literal `/tmp/` is still not scanned
-because tests read it as a path (`file:///tmp/`, an error page's download name) and `window_path.rs`
-deliberately puts a short Wayland socket dir there. R7 allows `CARGO_TARGET_TMPDIR`, which is under
-`target/`, for a crate with no `tests/common`, and the blanket `tests/common/mod.rs` exemption is gone
-now that those four doc comments say "the OS temp dir"; `workflow_selftest.sh` gains one case per
-spelling, so a future narrowing of the grep goes red.
+How: the grep matches the qualified path and the `TMPDIR` variable over
+`crates/*/{tests,src,examples,benches}` and `crates/*/build.rs`; a braced `std::env` import that binds
+`temp_dir` is read as a block from `std::env::{` to its closing `}`, because rustfmt breaks the list
+one name per line or across a continuation line and a line-at-a-time grep sees neither; and a
+`tempfile` entry in any crate's or the root manifest fails whichever spelling it takes (`=`,
+`.workspace = true` with the version in the root's `[workspace.dependencies]`, or its own
+`[dev-dependencies.tempfile]` table). A literal `/tmp/` is still not scanned because tests read it as a
+path (`file:///tmp/`, an error page's download name) and `window_path.rs` deliberately puts a short
+Wayland socket dir there. R7 allows `CARGO_TARGET_TMPDIR`, which is under `target/`, for a crate with
+no `tests/common`, and the blanket `tests/common/mod.rs` exemption is gone now that those four doc
+comments say "the OS temp dir".
 
-Verify: `workflow_selftest.sh` prints `ok (39 checks)`, each spelling's case having been red under the
-old grep first (the braced import, `TMPDIR` and `tempfile` cases exited 0 there); `scripts/gate.sh`
+Verify: `workflow_selftest.sh` prints `selftest ok (43 checks)`, each spelling's case having been red under the
+previous grep first (the two import layouts, `tempfile.workspace = true` and
+`[dev-dependencies.tempfile]` cases exited 0 there), and each case asks for the printed hit line — a
+`temp.rs:` or `Cargo.toml:` line carrying the text — rather than any line containing it, which the
+`TMPDIR fail` line and cargo's `Compiling tempfile` line both satisfied before; `scripts/gate.sh`
 prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.
 
 ## D328: the replaceable viewport globals and the Origin taint rebase onto staging keeps both sides

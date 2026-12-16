@@ -379,26 +379,74 @@ mkdir -p "$SELFTEST_CRATE/local-tempfile/src"
 printf '[package]\nname = "tempfile"\nversion = "0.1.0"\nedition = "2024"\n' >"$SELFTEST_CRATE/local-tempfile/Cargo.toml"
 printf 'pub fn tempdir() -> u32 {\n    0\n}\n' >"$SELFTEST_CRATE/local-tempfile/src/lib.rs"
 
-tmpdir_case() { # tmpdir_case <description> <test body> [dependency line]
-  local what=$1 body=$2 dep=${3:-}
+# The gate prints a hit with its file and line; the `TMPDIR fail` line and cargo's `Compiling
+# tempfile` line are not a proof, so a case asks for the hit line itself — a `temp.rs:` or
+# `Cargo.toml:` line that carries the offending text.
+printed() { # printed <file prefix> <text>
+  awk -v file="$1" -v text="$2" 'index($0, file) && index($0, text) { found = 1 } END { exit !found }' "$OUT"
+}
+
+tmpdir_case() { # tmpdir_case <description> <printed text> <test body> [dependency line] [hit file]
+  local what=$1 text=$2 body=$3 dep=${4:-} hit=${5:-temp.rs:}
   printf '[package]\nname = "selftest-tmpdir"\nversion = "0.1.0"\nedition = "2024"\n' >"$SELFTEST_CRATE/Cargo.toml"
   if [ -n "$dep" ]; then printf '\n[dependencies]\n%s\n' "$dep" >>"$SELFTEST_CRATE/Cargo.toml"; fi
   printf '#[test]\nfn builds_a_dir() {\n%s\n}\n' "$body" >"$SELFTEST_CRATE/tests/temp.rs"
   lock_tree "$TMPDIR_CRATE"
   if run_gate "$TMPDIR_CRATE"; then rc=0; else rc=$?; fi
-  if [ "$rc" -ne 0 ] && grep -q '^TMPDIR fail' "$OUT" && grep -q "$what" "$OUT"; then
-    ok "$what: exit $rc, 'TMPDIR fail' and the offending line printed"
+  if [ "$rc" -ne 0 ] && grep -q '^TMPDIR fail' "$OUT" && printed "$hit" "$text"; then
+    ok "$what: exit $rc, 'TMPDIR fail' and the hit line printed"
   else
     bad "$what: exit $rc, output: $(cat "$OUT")"
   fi
 }
 
-tmpdir_case 'env::temp_dir' '    assert!(std::env::temp_dir().exists());'
-tmpdir_case 'std::env::{self, temp_dir}' '    use std::env::{self, temp_dir};
+tmpdir_case 'env::temp_dir' 'env::temp_dir' '    assert!(std::env::temp_dir().exists());'
+tmpdir_case 'std::env::{self, temp_dir}' 'use std::env::{self, temp_dir}' '    use std::env::{self, temp_dir};
     let _ = env::var("HOME");
     assert!(temp_dir().exists());'
-tmpdir_case 'TMPDIR' '    let _ = std::env::var("TMPDIR");'
-tmpdir_case 'tempfile' '    assert_eq!(tempfile::tempdir(), 0);' 'tempfile = { path = "local-tempfile" }'
+tmpdir_case 'TMPDIR' 'TMPDIR' '    let _ = std::env::var("TMPDIR");'
+tmpdir_case 'tempfile' 'tempfile =' '    assert_eq!(tempfile::tempdir(), 0);' 'tempfile = { path = "local-tempfile" }' 'Cargo.toml:'
+
+# rustfmt breaks a braced import where the list stops fitting: one name per line, or the list on a
+# continuation line. Both layouts are planted (the `skip` keeps rustfmt from undoing them), because
+# a grep that reads one line at a time sees neither.
+tmpdir_case 'multi-line std::env import' 'temp_dir,' '    #[rustfmt::skip]
+    use std::env::{
+        self,
+        temp_dir,
+    };
+    let _ = env::var("HOME");
+    assert!(temp_dir().exists());'
+tmpdir_case 'continuation-line std::env import' 'temp_dir,' '    #[rustfmt::skip]
+    use std::env::{
+        self, temp_dir,
+    };
+    let _ = env::var("HOME");
+    assert!(temp_dir().exists());'
+
+# The repo spells a dependency `name.workspace = true` in the crate and the version in the root's
+# [workspace.dependencies]; the root line is a hit of its own, so the case asks for the crate's line
+# and proves that spelling is scanned.
+printf '[workspace]\nmembers = ["crates/selftest-tmpdir", "crates/selftest-tmpdir/local-tempfile"]\nresolver = "2"\n\n[workspace.dependencies]\ntempfile = { path = "crates/selftest-tmpdir/local-tempfile" }\n' >"$TMPDIR_CRATE/Cargo.toml"
+printf '[package]\nname = "selftest-tmpdir"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]\ntempfile.workspace = true\n' >"$SELFTEST_CRATE/Cargo.toml"
+printf '#[test]\nfn builds_a_dir() {\n    assert_eq!(tempfile::tempdir(), 0);\n}\n' >"$SELFTEST_CRATE/tests/temp.rs"
+lock_tree "$TMPDIR_CRATE"
+if run_gate "$TMPDIR_CRATE"; then rc=0; else rc=$?; fi
+if [ "$rc" -ne 0 ] && grep -q '^TMPDIR fail' "$OUT" && printed 'Cargo.toml:' 'tempfile.workspace = true'; then
+  ok "tempfile.workspace = true: exit $rc, 'TMPDIR fail' and the crate's line printed"
+else
+  bad "tempfile.workspace = true: exit $rc, output: $(cat "$OUT")"
+fi
+
+# A dependency declared as its own table is the same entry under another spelling.
+printf '[package]\nname = "selftest-tmpdir"\nversion = "0.1.0"\nedition = "2024"\n\n[dev-dependencies.tempfile]\npath = "local-tempfile"\n' >"$SELFTEST_CRATE/Cargo.toml"
+lock_tree "$TMPDIR_CRATE"
+if run_gate "$TMPDIR_CRATE"; then rc=0; else rc=$?; fi
+if [ "$rc" -ne 0 ] && grep -q '^TMPDIR fail' "$OUT" && printed 'Cargo.toml:' '[dev-dependencies.tempfile]'; then
+  ok "[dev-dependencies.tempfile]: exit $rc, 'TMPDIR fail' and the table line printed"
+else
+  bad "[dev-dependencies.tempfile]: exit $rc, output: $(cat "$OUT")"
+fi
 
 # 9: a page-lifetime collection in the prelude needs its reason on the line above. A throwaway tree with
 # a `crates/meow-js/src/prelude.js` holding one unmarked `new Map()` fails the gate and prints the line;
