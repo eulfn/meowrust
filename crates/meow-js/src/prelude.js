@@ -2,11 +2,11 @@
 // `getElementById("a") === getElementById("a")`. A native call on a dead id throws, which is the stale handle.
 // Events, timers and `__meow` (the host object the Rust side calls) live here too (D27).
 (function (n, g) {
-  const cache = new Map(); // bounded: one entry per wrapped node id, and the document's node table caps ids.
+  const cache = new Map(); // bounded: one entry per wrapped node id, and DOM_NODES (200 000) caps the node table.
   // D100: `customElements`' registry, name -> the page's class, and the `whenDefined` promises still waiting.
-  // bounded: one entry per name a define() registered; a repeat throws, and MEMORY_LIMIT ends a define loop.
+  // bounded: one entry per name a define() registered; a repeat throws, and MEMORY_LIMIT (64 MiB) ends a define loop.
   const ce = new Map();
-  // bounded: a name's list is deleted when its define() lands; MEMORY_LIMIT ends a page that only asks.
+  // bounded: a name's list is deleted when its define() lands; MEMORY_LIMIT (64 MiB) ends a page that only asks.
   const ceWaiting = new Map();
   const kebab = (s) => s.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
   // `el.dataset` is a view of the `data-*` attributes; property reads and writes go to the element
@@ -27,6 +27,7 @@
   // names what a page wanted. Otherwise nothing is wrapped. Symbols and the engine's own probes
   // (`then`, `toJSON`, `$$typeof`, …) are not page reads and are passed through.
   const DEBUG = n.debug();
+  // bounded: constant
   const PROBES = new Set(["then", "toJSON", "inspect", "$$typeof", "__esModule"]);
   const watch = (target, name) =>
     DEBUG
@@ -1744,6 +1745,7 @@
   // A browser keeps at most 50 session-history entries per document: the cap stops a page's push loop
   // from growing the array, every stored state and its strings until the tab dies.
   const HISTORY_MAX = 50;
+  // bounded: HISTORY_MAX (50), shift() past it
   const histEntries = [{ state: null, href: null }];
   let histAt = 0;
   const hrefNow = () => histEntries[histAt].href ?? n.getHref();
@@ -1924,6 +1926,7 @@
   // read yet. The answer is the element's inline `style` attribute, then the initial value for `display`
   // (inline for phrasing tags, block for the rest) and `visibility`, and "" for every other property. The
   // split on `;` ignores a `;` inside a quoted value. Upgrade when a cheap computed read exists.
+  // bounded: constant
   const PHRASING = new Set(["a", "abbr", "b", "bdi", "bdo", "br", "cite", "code", "em", "font", "i", "img",
     "input", "kbd", "label", "mark", "q", "s", "samp", "select", "small", "span", "strong", "sub", "sup",
     "textarea", "time", "u", "var", "button"]);
@@ -2699,7 +2702,7 @@
   // The tree-changing natives are wrapped at the prelude method level, so every scripted
   // appendChild, removeChild, insertBefore, setAttribute, removeAttribute, textContent and
   // innerHTML change funnels through moRecord below before a microtask delivers the records.
-  // bounded: disconnect() splices it out; MEMORY_LIMIT ends a page that only ever observes.
+  // bounded: disconnect() splices it out; MEMORY_LIMIT (64 MiB) ends a page that only ever observes.
   const moObservers = [];
   const moSchedule = (o) => {
     if (o.scheduled) return;

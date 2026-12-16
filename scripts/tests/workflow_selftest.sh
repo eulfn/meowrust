@@ -483,6 +483,41 @@ else
   bad "BOUNDED marked: exit $rc, output: $(cat "$OUT")"
 fi
 
+# A collection seeded with data hides the same hazard behind `= [` or a constructor argument, and `var`
+# declares one just as `const` does. Each spelling gets the same pair the `new Map()` case has.
+bounded_seeded_prelude() { # bounded_seeded_prelude [line above the declaration] [declaration]
+  {
+    printf '(function (n, g) {\n'
+    [ -z "${1:-}" ] || printf '%s\n' "$1"
+    printf '%s\n})(null, globalThis);\n' "${2:-  const x = [1];}"
+  } >"$BOUNDED_TREE/crates/meow-js/src/prelude.js"
+}
+bounded_seeded_prelude
+if run_gate "$BOUNDED_TREE"; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 1 ] && grep -qx 'BOUNDED fail: a collection a page can append to needs a cap, pruning, or the reason it stays bounded' "$OUT" \
+  && grep -q 'const x = \[1\];' "$OUT"; then
+  ok "BOUNDED: an unmarked seeded array fails the gate and prints the line"
+else
+  bad "BOUNDED seeded: exit $rc, output: $(cat "$OUT")"
+fi
+
+bounded_seeded_prelude '  // bounded: constant'
+if run_gate "$BOUNDED_TREE"; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 0 ] && grep -qx 'BOUNDED ok' "$OUT" && grep -qx 'GATE ok tests=0/0 perf=skipped' "$OUT"; then
+  ok "BOUNDED: the same seeded array with '// bounded:' above it passes"
+else
+  bad "BOUNDED seeded marked: exit $rc, output: $(cat "$OUT")"
+fi
+
+bounded_seeded_prelude '' '  var seen = new Map(entries);'
+if run_gate "$BOUNDED_TREE"; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 1 ] && grep -qx 'BOUNDED fail: a collection a page can append to needs a cap, pruning, or the reason it stays bounded' "$OUT" \
+  && grep -q 'var seen = new Map(entries);' "$OUT"; then
+  ok "BOUNDED: an unmarked 'var' collection built from an iterable fails the gate"
+else
+  bad "BOUNDED var seeded: exit $rc, output: $(cat "$OUT")"
+fi
+
 # --perf with a baseline, end to end, on a throwaway tree (proves R10's regression branch).
 PERF_DIR=$TMP/perf
 mkdir -p "$PERF_DIR/crates/meow-net" "$PERF_DIR/crates/meow-cli" \
