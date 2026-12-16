@@ -1453,6 +1453,8 @@
     get documentURI() { return n.getHref(); },
     get baseURI() { return n.getBaseHref(); },
     get compatMode() { return "CSS1Compat"; },
+    // This build scrolls the document element, so that is the page's scrolling element.
+    get scrollingElement() { return document.documentElement; },
     get cookie() { return ""; },
     set cookie(_v) {},
     // The page whose link led here; empty for a typed address, a bookmark, a history move or a
@@ -1511,6 +1513,15 @@
   g.onerror = null;
   // F011 failure 4 (D77): a bundle feature-detects `self` on its first line; it is the global object.
   g.self = g;
+  // A responsive script measures its viewport: `innerWidth`/`innerHeight` in CSS pixels, and
+  // `devicePixelRatio` the scale they were divided by. Each read asks the document's own viewport, so a
+  // resize is seen and nothing is cached.
+  const viewport = () => n.viewport();
+  Object.defineProperties(g, {
+    innerWidth: { get: () => viewport().width, enumerable: true, configurable: true },
+    innerHeight: { get: () => viewport().height, enumerable: true, configurable: true },
+    devicePixelRatio: { get: () => viewport().dpr, enumerable: true, configurable: true },
+  });
   // `window.name` is the tab's, not the document's: the shell hands every document built in a tab the
   // same cell, so a name a page writes survives navigation and reload, and a new tab starts with "".
   // The native caps it (truncating rather than refusing) and charges no page budget for the write.
