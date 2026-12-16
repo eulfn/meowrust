@@ -1869,6 +1869,7 @@ RED first (`sent`: the fetch was asked for and resolved) and is GREEN after, the
 while the loopback server never sees `/unjudged`. `scripts/gate.sh` prints `GATE ok` and
 `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-16.
 ## D319: one font collection per window thread, cloned into every document
+## D320: one font collection per window thread, cloned into every document
 
 Why: F016 (`docs/findings/016-parse-fixed-cost.md`) measured `HtmlDocument::from_html` on an 831-byte
 page at 18.4 ms and found almost none of it is parsing: blitz's `BaseDocument::new` builds a font
