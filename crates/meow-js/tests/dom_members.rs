@@ -362,3 +362,42 @@ fn a_page_cannot_make_a_collection_build_nodes() {
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(text(&doc, "out"), "5000,5000,true");
 }
+
+/// `Node.isSameNode` is node identity, not equality: a handle read twice is the same node, while a
+/// clone, an ancestor, a child, a text node and a twin the test parses into a second document are
+/// not — the twin is an `isEqualNode` match all the same. A null, undefined or other non-node
+/// argument answers false, as `isEqualNode` does, and the call never throws.
+#[test]
+fn is_same_node_is_identity_not_equality() {
+    let (doc, errs) = run(r#"<div id=twin class=x><b id=kid>k</b>t</div><p id=out></p>
+        <script>
+          var twin = document.getElementById('twin');
+          var again = document.getElementById('twin');
+          var clone = twin.cloneNode(true);
+          var parsed = new DOMParser().parseFromString(
+            '<div id="twin" class="x"><b id="kid">k</b>t</div>', 'text/html');
+          var other = parsed.getElementById('twin');
+          var quiet = true;
+          try {
+            [twin.isSameNode(null), twin.isSameNode(undefined), twin.isSameNode({}),
+              twin.isSameNode(7), twin.isSameNode('twin'), twin.isSameNode(document)];
+          } catch (e) {
+            quiet = false;
+          }
+          var r = [
+            twin.isSameNode(twin), twin.isSameNode(again), twin.isSameNode(clone),
+            twin.isSameNode(twin.parentNode), twin.isSameNode(document.getElementById('kid')),
+            twin.isSameNode(twin.lastChild),
+            twin.isSameNode(null), twin.isSameNode(undefined), twin.isSameNode({}),
+            twin.isSameNode(document),
+            twin.isSameNode(other), other.isEqualNode(twin), quiet,
+          ];
+          document.getElementById('out').textContent = r.join(',');
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "true,true,false,false,false,false,false,false,false,false,false,true,true",
+        "isSameNode must be identity: a re-read is same, a clone/ancestor/child/text node/other document's twin is not, and no argument throws"
+    );
+}
