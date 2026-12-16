@@ -2195,7 +2195,7 @@ before and 447 ms after — start-up noise, there is nothing to move — and a l
 scripts ran after the frame, as F019 expects (bbc's ~6.7 s -> ~0.4 s is the same shape at network scale).
 Date: 2026-12-17.
 
-## D326: the TMPDIR gate step scans every spelling of the OS temp dir
+## D328: the TMPDIR gate step scans every spelling of the OS temp dir
 
 Why: the step matched only the text `env::temp_dir`, so `use std::env::{self, temp_dir}` with a bare
 `temp_dir()`, a `use std::env::temp_dir` import, `env::var("TMPDIR")` and a `tempfile` dependency all
@@ -2216,7 +2216,7 @@ Verify: `workflow_selftest.sh` prints `ok (39 checks)`, each spelling's case hav
 old grep first (the braced import, `TMPDIR` and `tempfile` cases exited 0 there); `scripts/gate.sh`
 prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.
 
-## D328: the replaceable viewport globals and the Origin taint rebase onto staging keeps both sides
+## D329: the replaceable viewport globals and the Origin taint rebase onto staging keeps both sides
 
 Why: the branch lets a strict-mode script assign `innerWidth`, `innerHeight` and `devicePixelRatio`
 by replacing each accessor with a data property, as a browser's `[Replaceable]` does, and makes a form
@@ -2231,13 +2231,13 @@ functions; the KNOWN_ISSUES bullet keeps staging's frames/fonts/media sentence a
 nonce-only `style-src` line, which is fail-closed. The `left_origin` hunk and the prelude's setters
 merged without conflict and are unchanged. No test was edited to pass.
 
-Number: D326 is the highest on staging, and D327 is held by `hermes/decision-merge-damage` (its
-heading renumber), so this is D328.
+Number: the TMPDIR gate step was the highest on staging at D326, and `hermes/decision-merge-damage`
+holds D327 for the paint entry and D328 for the TMPDIR entry's renumber, so this is D329.
 
 Verify: `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`, both on
 this tree. Date: 2026-12-17.
 
-## D329: a CSP directive with no judgeable source restricts everything
+## D330: a CSP directive with no judgeable source restricts everything
 
 Why: `script-src /js/` or `script-src 'report-sample'` names only tokens `Source::parse` rejects. The
 parser read that as an unjudgeable list and left the rule fail-open, so a page that pinned its scripts
@@ -2260,7 +2260,8 @@ change: `script-src 'report-sample'` did not restrict), `a_host_path_source_matc
 `no_header_and_directives_this_build_does_not_judge_restrict_nothing`; `csp_kinds` and the meow-shell
 `csp` suite stay green. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints
 `PROVED`. Date: 2026-12-17.
-## D327: the depth scan's generic end tag stops at a special element
+
+## D331: the depth scan's generic end tag stops at a special element
 
 Why: the parser's generic end-tag rule walks up from the current node and stops at the first special
 element it meets, ignoring the tag there; the scan closed the named element whenever it found one open.
@@ -2291,6 +2292,7 @@ start tags that re-open or rebuild (`<select>` when one is open, `<table>` insid
 formatting reconstruction), so such a page is refused by the model although the parser would build it
 shallower; the stop itself can only add open elements, so it never turns a refusal into a load.
 `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.
+
 ## D332: a form POST's form-action is judged on every redirect hop
 
 Why: the queue-time check in `interact::queue_form_submit` judged only the action the form named, and
