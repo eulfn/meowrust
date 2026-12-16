@@ -195,6 +195,29 @@ else
   bad "real project bench.sh: $problem; output: $(cat "$OUT")"
 fi
 
+# 8: a test that builds its own dir from std::env::temp_dir() fails the gate. /tmp is RAM on this
+# laptop, and the leftovers of 2026-12-16 held 3.3 GB until the machine swapped; a test dir goes
+# through common::TmpDir under target/tmp instead. The check is text only, but the gate reaches it
+# after the cargo steps, so the crate builds and its test passes.
+TMPDIR_CRATE=$TMP/tmpdir
+mkdir -p "$TMPDIR_CRATE/crates/selftest-tmpdir/src" "$TMPDIR_CRATE/crates/selftest-tmpdir/tests"
+printf '[workspace]\nmembers = ["crates/selftest-tmpdir"]\nresolver = "2"\n' >"$TMPDIR_CRATE/Cargo.toml"
+printf '[package]\nname = "selftest-tmpdir"\nversion = "0.1.0"\nedition = "2024"\n' >"$TMPDIR_CRATE/crates/selftest-tmpdir/Cargo.toml"
+printf 'pub fn answer() -> u32 {\n    42\n}\n' >"$TMPDIR_CRATE/crates/selftest-tmpdir/src/lib.rs"
+cat >"$TMPDIR_CRATE/crates/selftest-tmpdir/tests/temp.rs" <<'EOF'
+#[test]
+fn builds_a_dir_under_temp_dir() {
+    assert!(std::env::temp_dir().exists());
+}
+EOF
+lock_tree "$TMPDIR_CRATE"
+if run_gate "$TMPDIR_CRATE"; then rc=0; else rc=$?; fi
+if [ "$rc" -ne 0 ] && grep -q '^TMPDIR fail' "$OUT" && grep -q 'env::temp_dir' "$OUT"; then
+  ok "env::temp_dir in a test: exit $rc, 'TMPDIR fail' and the offending line printed"
+else
+  bad "env::temp_dir in a test: exit $rc, output: $(cat "$OUT")"
+fi
+
 # --perf with a baseline, end to end, on a throwaway tree (proves R10's regression branch).
 PERF_DIR=$TMP/perf
 mkdir -p "$PERF_DIR/crates/meow-net" "$PERF_DIR/crates/meow-cli" \

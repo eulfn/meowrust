@@ -190,6 +190,19 @@ if grep -rnE 'with_(page_budget|idle_scale|batch_deadline)\(' "$ROOT"/crates/*/s
 fi
 echo "SEAM ok"
 
+# A test dir must be a common::TmpDir under the checkout's target/tmp: /tmp is RAM on this laptop, and
+# 3.3 GB of test leftovers there on 2026-12-16 pushed the machine into swap. The guard file itself
+# names env::temp_dir in its doc comment, so crates/*/tests/common/mod.rs is the one file exempt.
+# Reads text, needs no cargo.
+tmpdir_hits=$(grep -rn 'env::temp_dir' "$ROOT"/crates/*/tests "$ROOT"/crates/*/src --include='*.rs' 2>/dev/null \
+  | grep -vE '/tests/common/mod\.rs:' || true)
+if [ -n "$tmpdir_hits" ]; then
+  printf '%s\n' "$tmpdir_hits"
+  echo "TMPDIR fail: a test dir must be a common::TmpDir under target/tmp (RAM-backed /tmp leaked 3.3 GB on 2026-12-16)"
+  exit 1
+fi
+echo "TMPDIR ok"
+
 # A decision is named in a code comment by its title, not its number (AGENTS.md): docs/DECISIONS.md
 # entries get renumbered when branches merge and the old ones sit in docs/archive/, so a number
 # written into a comment goes stale. The references already on the tree stay; only a line this branch
