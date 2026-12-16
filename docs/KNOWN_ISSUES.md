@@ -16,9 +16,11 @@
   the DOM gets its own type in M2
 - html5ever 0.40.1's tree builder is quadratic in nesting depth for `<div>`, `<ul><li>` and the like: each start
   tag scans the stack of open elements ("has a p element in button scope"). Upstream measured 64k nested `<div>`
-  (704 KB) at 7.5 s; a page that size can stall `meow dump` for seconds to minutes. `<span>` does not trigger it,
-  which is why the depth test uses it. Fixed upstream by servo/html5ever#811 (a nesting limit of 512, as browsers
-  have; 64k `<div>` then take 135 ms), merged 2026-11-03 but not released yet: crates.io's newest is 0.40.1
+  (704 KB) at 7.5 s; `meow dump` took 101 s on 60 000 nested `<div>` in a debug build before it began refusing
+  markup past the window's depth (the same 8192 `depth.rs` refuses at), counted on the parse's own tokenizer.
+  `<span>` does not trigger it, which is why the depth test uses it. Fixed upstream by servo/html5ever#811 (a
+  nesting limit of 512, as browsers have; 64k `<div>` then take 135 ms), merged 2026-11-03 but not released
+  yet: crates.io's newest is 0.40.1
   (2026-09-14). Other quadratic inputs stay open in servo/html5ever#812. | minor | review after M0 (#1) | open,
   upstream: bump html5ever and markup5ever_rcdom once the release after 0.40.1 ships; trees deeper than 512 are
   then reshaped, so recheck `deep_nesting_does_not_overflow_the_stack`

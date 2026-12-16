@@ -3,7 +3,8 @@
 - Project: [servo/html5ever](https://github.com/servo/html5ever) (`html5ever` + `markup5ever_rcdom`)
 - Version: `html5ever` 0.40.1 (released 2026-09-14), `markup5ever_rcdom` 0.40.1+unofficial —
   crates.io's newest at the time of writing
-- Our decision: D64 (the depth pre-scan that also covers this); recorded in `docs/KNOWN_ISSUES.md`
+- Our decision: D64 (the depth pre-scan that also covers this) and D324 (the dump-side count); recorded in
+  `docs/KNOWN_ISSUES.md`
 - Status: **fixed upstream in servo/html5ever#811 (merged 2026-11-03), not released; #812 still open**
 
 ## Minimal reproduction
@@ -36,9 +37,11 @@ takes about 135 ms. It was merged 2026-11-03 but is not in a released crate yet,
   markup first and `build_page` refuses anything deeper than `depth::MAX_DEPTH` (8192) with a generated
   page that names the limit (D64, D74). The scan itself is linear: `cargo test -p meow-shell --test
   depth_scan` scans 1 MiB in about 100 ms.
-- `meow dump` (`meow-cli`) still parses through html5ever directly, so a crafted page can still stall it
-  for seconds to minutes. That tool is a debugging path, not the window; it is recorded rather than
-  capped.
+- `meow dump` (`meow-cli`) counts the markup's open levels on html5ever's own tokenizer and refuses a page
+  past the same 8192 before the parse, so the nested-element shape is one linear pass instead of the
+  quadratic parse. The count is a markup model: it cannot see levels the tree builder inserts itself (the
+  adoption agency, table sections), which `depth.rs`'s module doc records as where a pre-parse count is
+  bypassed.
 - When the release after 0.40.1 ships, bump `html5ever`/`markup5ever_rcdom`, drop the workaround where it
   is no longer needed, and re-run `deep_nesting_does_not_overflow_the_stack` — trees deeper than 512 are
   then reshaped by the parser.

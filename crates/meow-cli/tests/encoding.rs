@@ -42,7 +42,8 @@ fn a_windows_1252_page_prints_cafe_and_keeps_the_title_line() {
 
 #[test]
 fn undeclared_windows_1252_bytes_print_the_replacement_character() {
-    let (tree, _) = meow_cli::tree(b"<html><body><p>caf\xE9</p></body></html>");
+    let (tree, _) =
+        meow_cli::tree(b"<html><body><p>caf\xE9</p></body></html>").expect("a shallow page parses");
     assert!(tree.contains("caf\u{FFFD}"), "tree:\n{tree}");
 }
 

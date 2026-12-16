@@ -104,3 +104,65 @@ fn fixture_pages_live_under_the_target_tmpdir() {
     assert!(path.starts_with(env!("CARGO_TARGET_TMPDIR")), "{path:?}");
     fs::remove_file(path).ok();
 }
+
+/// Nested `<div>`s are the shape that makes html5ever's tree builder quadratic (`docs/KNOWN_ISSUES.md`),
+/// so `dump` refuses markup past the depth the window parses before the parse runs. The refusal is one
+/// stderr line prefixed `meow: ` and exit 1, and no tree is printed — not even the `title:` line.
+#[test]
+fn a_page_nested_past_the_limit_is_refused_by_name_and_exits_1() {
+    let path = page("deep", &"<div>".repeat(8_300));
+    let out = meow(&["dump", path.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "exit: {:?}", out.status);
+    assert!(
+        out.stdout.is_empty(),
+        "a refused page prints no tree:\n{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(stderr.starts_with("meow: "), "stderr: {stderr}");
+    assert!(
+        stderr.contains("nests more than 8192 levels"),
+        "the error names the limit: {stderr}"
+    );
+    assert_eq!(stderr.lines().count(), 1, "one line of stderr: {stderr}");
+    fs::remove_file(path).ok();
+}
+
+#[test]
+fn a_page_at_4000_levels_still_dumps_its_tree() {
+    let path = page("deep-but-allowed", &"<div>".repeat(4_000));
+    let out = meow(&["dump", path.to_str().unwrap()]);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "exit: {:?}", out.status);
+    assert_eq!(stdout.matches("<div>\n").count(), 4_000, "every level");
+    assert!(
+        stdout.contains("[depth "),
+        "the deepest lines name their depth"
+    );
+    assert_eq!(stdout.lines().last(), Some("title: (none)"));
+    fs::remove_file(path).ok();
+}
+
+/// The shape `docs/KNOWN_ISSUES.md` records for `meow dump`: 64 000 nested `<div>` (704 KB) takes the
+/// 0.40.1 tree builder 7.5 s in a release build, minutes in a debug build, and this test runs the debug
+/// binary. The guard tokenizes, so the bound is orders of magnitude above the refusal's real cost and
+/// still far below the parse it avoids.
+#[test]
+fn the_known_issues_shape_is_refused_without_the_parse() {
+    let path = page("known-issues-deep", &"<div>".repeat(60_000));
+    let started = std::time::Instant::now();
+    let out = meow(&["dump", path.to_str().unwrap()]);
+    let elapsed = started.elapsed();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "exit: {:?}", out.status);
+    assert!(out.stdout.is_empty(), "no tree printed");
+    assert!(
+        stderr.contains("nests more than 8192 levels"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(10),
+        "refused after {elapsed:?}; parsing this page takes minutes"
+    );
+    fs::remove_file(path).ok();
+}

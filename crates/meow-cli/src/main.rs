@@ -26,16 +26,16 @@ fn dump(target: &str) -> ExitCode {
     };
 
     let mut out = BufWriter::new(io::stdout().lock());
-    let written = meow_cli::dump(&loaded.bytes, loaded.charset.as_deref(), &mut out)
+    let printed = meow_cli::dump(&loaded.bytes, loaded.charset.as_deref(), &mut out)
         .and_then(|title| {
             let title = title
                 .as_deref()
                 .map_or("(none)".into(), meow_cli::escape_controls);
-            writeln!(out, "title: {title}")
+            writeln!(out, "title: {title}").map_err(meow_cli::DumpError::from)
         })
-        .and_then(|()| out.flush());
-    if let Err(error) = written {
-        eprintln!("meow: writing to stdout: {error}");
+        .and_then(|()| out.flush().map_err(meow_cli::DumpError::from));
+    if let Err(error) = printed {
+        eprintln!("meow: {error}");
         return ExitCode::from(1);
     }
 
