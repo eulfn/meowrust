@@ -852,8 +852,9 @@ pub fn page_refresh(doc: &blitz_dom::BaseDocument, base: &str) -> Option<meow_na
 
 /// Every `<meta http-equiv="Content-Security-Policy">` this document declares, intersected into one
 /// policy its scripts must also satisfy (CSP3 enforces all of them, not just the first). A missing
-/// `content`, or a meta whose every source this crate cannot judge, adds no restriction; no meta at
-/// all leaves today's behaviour: no policy from the document.
+/// `content` adds no restriction; a meta whose directive names only sources this crate cannot judge
+/// is an empty source list and restricts, as the header's does. No meta at all leaves today's
+/// behaviour: no policy from the document.
 /// S13: drop the document's own inline style that the policy refuses, before Blitz's first style pass:
 /// a `<style>` block's text is removed (the element stays, as a browser keeps it while ignoring the
 /// sheet) and a refused `style=` attribute is deleted. Linked stylesheets are loaded by Blitz's net

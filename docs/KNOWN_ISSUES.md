@@ -243,19 +243,18 @@
 - Content-Security-Policy is enforced for `<script>` elements (`script-src`, falling back to
   `default-src`), inline styles and linked stylesheets (`style-src`), images (`img-src`), form actions
   (`form-action`) and fetch, XHR and
-  beacon (`connect-src`). It fails open in ways chosen for compatibility: a script, style, image or
-  form list naming only tokens the parser rejects (a path, `'report-sample'`) restricts nothing; a
-  style or image list naming only `'unsafe-inline'` or a nonce keeps those tokens and so refuses
-  every URL of that kind, while a form list drops them and restricts nothing; `*.example.com` also matches
-  `example.com`, a `<meta http-equiv="Content-Security-Policy">` policy is read and intersected
-  with the header before the first script (D184), and a
+  beacon (`connect-src`). A directive naming only tokens the parser rejects (a path,
+  `'report-sample'`) is an empty source list and restricts everything, as CSP3's is; `*.example.com`
+  also matches `example.com`, a `<meta http-equiv="Content-Security-Policy">` policy is read and
+  intersected with the header before the first script (D184), and a
   handler assigned from script (`el.onclick = fn`) is not treated as inline script while an `on…=` attribute is
   (it needs `'unsafe-inline'`). `'strict-dynamic'` ignores host, scheme, `'self'` and `'unsafe-inline'`
   (D163) and admits a script the page's own script adds, without its own nonce (CSP3,
   `allows_added_external`); a parser-inserted script still needs the nonce, and hash sources are never
-  verified. `Content-Security-Policy-Report-Only`
-  is ignored, as browsers ignore its
-  enforcing half. `connect-src` is fail-closed as a browser is: a list naming no fetchable source
+  verified. A style or image list naming only `'unsafe-inline'` or a nonce keeps those tokens and so
+  refuses every URL of that kind, while a form list drops them and so refuses every submit.
+  `Content-Security-Policy-Report-Only` is ignored, as browsers ignore its enforcing half.
+  `connect-src` is fail-closed as a browser is: a list naming no fetchable source
   refuses every fetch. Frames, fonts and media are not held to the policy, and a linked stylesheet
   cannot present its element's nonce to the provider, which sees only the URL, so `style-src
   'nonce-…'` refuses it (fail-closed, CSP3 would admit it). CSP here is not a security boundary yet.

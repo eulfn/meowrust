@@ -2238,3 +2238,27 @@ heading renumber), so this is D328.
 
 Verify: `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`, both on
 this tree. Date: 2026-12-17.
+
+## D329: a CSP directive with no judgeable source restricts everything
+
+Why: `script-src /js/` or `script-src 'report-sample'` names only tokens `Source::parse` rejects. The
+parser read that as an unjudgeable list and left the rule fail-open, so a page that pinned its scripts
+in a way this build cannot check ran every script — a divergence from CSP3, whose empty source list
+matches nothing (0e947c6 review). An absent directive must still mean "no restriction", or every page
+without a policy would lose its scripts.
+
+How: a directive that is present but whose tokens are all ignored now parses to `Some(empty)`, the
+same list an empty directive has. An unknown quoted keyword and a bare path are ignored, not
+unjudgeable, so `script-src /js/` refuses every external script while `script-src
+https://site.example/js/` keeps its host and path matching. The rule covers `script-src`,
+`script-src-elem`, `script-src-attr`, `style-src`, `img-src` and `form-action`; `connect-src` was
+already fail-closed. `script-src-attr` now falls back to `script-src`/`default-src` only when it is
+absent. `Source::parse` and its old-parent `Nothing` fallback are unchanged, so a malformed host still
+keeps its list a restriction.
+
+Verify: `csp_policy::a_directive_with_no_judgeable_source_restricts_everything` (RED before the
+change: `script-src 'report-sample'` did not restrict), `a_host_path_source_matches_its_prefix`,
+`an_unjudgeable_attr_list_refuses_handlers`, and the unchanged
+`no_header_and_directives_this_build_does_not_judge_restrict_nothing`; `csp_kinds` and the meow-shell
+`csp` suite stay green. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints
+`PROVED`. Date: 2026-12-17.
