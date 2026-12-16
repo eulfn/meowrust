@@ -177,6 +177,30 @@ fn serve(ip: &'static str, body: &'static [u8]) -> String {
     serve_paths(ip, respond)
 }
 
+/// Serves a 302 to `to` for `from`, and a `<title>home</title>` page for anything else.
+fn serve_redirect(ip: &'static str, from: &'static str, to: &'static str) -> String {
+    let respond: &'static (dyn Fn(&str, &str) -> Vec<u8> + Send + Sync) =
+        Box::leak(Box::new(move |path: &str, _: &str| {
+            if path == from {
+                return format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\
+                     Connection: close\r\n\r\n"
+                )
+                .into_bytes();
+            }
+            let body = b"<title>home</title><p>home</p>";
+            let mut out = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n",
+                body.len()
+            )
+            .into_bytes();
+            out.extend_from_slice(body);
+            out
+        }));
+    serve_paths(ip, respond)
+}
+
 #[test]
 fn a_bad_certificate_is_a_page_with_a_way_through() {
     let tmp = TmpDir::new("certificate");
@@ -310,6 +334,94 @@ fn continue_anyway_loads_that_host_for_the_rest_of_the_run() {
     let again = fresh.enter(&format!("{base}/page"));
     assert!(!again.failed, "{}", again.html);
     assert!(again.html.contains("hello"), "{}", again.html);
+}
+
+/// A startup target is fetched before the window exists, and the shell records it as a history entry
+/// whether or not the page loaded — a refusal included, because the address is what the user typed.
+/// "Continue anyway" then loads that address for real: it takes that entry's place, so the site is
+/// one entry, as it is for a typed address that had none while its certificate page was up. A push
+/// leaves `[address, final]` when the site redirects (as a site's `/` usually does), and Back loads
+/// the address again — the same page, which is the finding.
+#[test]
+fn continue_anyway_on_a_startup_failure_takes_the_entry_in_place() {
+    let tmp = TmpDir::new("certificate-startup-history");
+    let base = serve_redirect("127.0.0.14", "/page", "/home");
+    let url = format!("{base}/page");
+    let landed = format!("{base}/home");
+
+    let refused = meow_shell::nav::startup_page(&url).expect("a certificate failure builds a page");
+    assert!(
+        refused.failed,
+        "the startup load did not fail: {}",
+        refused.html
+    );
+    let mut nav = Navigator::with_downloads(".".into(), tmp.path().to_path_buf());
+    nav.start(&url);
+    assert_eq!(
+        nav.current().map(ToString::to_string),
+        Some(url.clone()),
+        "the start target is the entry the refusal is about"
+    );
+
+    let pending = refused
+        .certificate
+        .clone()
+        .expect("the refusal says what it is about");
+    let page = nav.certificate_continue(&pending);
+    assert!(
+        !page.failed,
+        "the accepted host still failed: {}",
+        page.html
+    );
+    assert!(page.html.contains("home"), "{}", page.html);
+    assert_eq!(
+        nav.current().map(ToString::to_string),
+        Some(landed.clone()),
+        "the entry the refusal was about took the page it loaded"
+    );
+    let back = nav.back();
+    assert!(
+        back.is_none(),
+        "Back went to {:?}: Continue pushed a second entry instead of taking the refused one's place",
+        back.map(|page| page.url)
+    );
+}
+
+/// The in-place rule is for an entry that already is the refused address. A typed address has no
+/// entry while its certificate page is up, so its Continue still pushes the site's one entry — and a
+/// second flow on a fresh navigator, for a host this run has not accepted yet, still loads the page.
+#[test]
+fn a_second_continue_anyway_flow_still_loads_the_page() {
+    let tmp = TmpDir::new("certificate-second-flow");
+    let base = serve("127.0.0.15", b"<p>second</p>");
+    let url = format!("{base}/page");
+
+    let mut nav = Navigator::with_downloads(".".into(), tmp.path().to_path_buf());
+    let refused = nav.enter(&url);
+    assert!(refused.failed, "{}", refused.html);
+    assert!(
+        nav.current().is_none(),
+        "the certificate page is not a history entry"
+    );
+    let pending = refused.certificate.clone().expect("a certificate failure");
+    let page = nav.certificate_continue(&pending);
+    assert!(
+        !page.failed,
+        "the accepted host still failed: {}",
+        page.html
+    );
+    assert!(page.html.contains("second"), "{}", page.html);
+    assert_eq!(
+        nav.current().map(ToString::to_string),
+        Some(url.clone()),
+        "the typed Continue must still record the site once"
+    );
+    let back = nav.back();
+    assert!(
+        back.is_none(),
+        "the typed Continue pushed a second entry: {:?}",
+        back.map(|page| page.url)
+    );
 }
 
 /// The exception is one host's. Accepting 127.0.0.2 says nothing about 127.0.0.3 — not for a

@@ -1108,6 +1108,11 @@ impl Navigator {
     /// the address again as an ordinary navigation — the user's own, clicked on that page, so it may
     /// download like any other (D74). The certificate page itself is not a history entry (`failed`),
     /// so this is what puts the site in history — once, now that it loads.
+    ///
+    /// A startup target is the exception: the shell records that address before the window exists,
+    /// loaded or not, so the load takes the existing entry's place instead of adding a second one for
+    /// the same site — a push would leave the address and the page it redirects to, and Back would
+    /// then land on the same site again. A typed address has no entry for the replace to take.
     pub fn certificate_continue_next(&mut self, page: &CertPage) -> Next {
         // RFC 6797 12.1: a host that asked for https only gets no recourse to a certificate error. Its
         // page carries no "Continue anyway"; a forced one is a no-op that leaves the same page up.
@@ -1134,7 +1139,21 @@ impl Navigator {
             meow_net::accept_certificate(&page.host, port, &fingerprint);
         }
         match parsed {
-            Ok(url) => self.go_next(url, Download::Allow),
+            Ok(url) => {
+                // The entry this refusal is about, when the shell already recorded it: the startup
+                // target goes into history before the window exists, loaded or not, so continuing is
+                // that address loading for real. A push adds the site a second time when it redirects
+                // — `[address, final]`, so Back lands on the same page again — while a typed address
+                // has no entry for a replace to take. The scheme rule the other navigations use is
+                // the push's, so `from_file` is read the same way.
+                let step = if self.current() == Some(&url) {
+                    Step::Replace
+                } else {
+                    Step::Push
+                };
+                let from_file = self.current().is_some_and(|u| u.scheme() == "file");
+                self.go_from_next(from_file, url, Download::Allow, self.page_initiator(), step)
+            }
             Err(_) => Next::Page(error_page(
                 &page.url,
                 &LoadError::BadUrl {
