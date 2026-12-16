@@ -130,6 +130,9 @@ impl NetProvider for MeowNetProvider {
         // `img-src`: a refused image is answered here, before a thread or a request, so a tracking
         // pixel never learns the page's address and never carries the site's cookies.
         let image = self.policy.is_some() && is_image_request(&request, &url);
+        // `style-src`: a refused stylesheet is answered here too — the other site never learns the
+        // page's address and no thread or request is spent on it.
+        let sheet = self.policy.is_some() && is_stylesheet_request(&request, &url);
         if let Some(policy) = self.policy.as_ref()
             && image
             && !policy.allows_image(self.doc_url.as_deref().unwrap_or_default(), &url)
@@ -137,8 +140,17 @@ impl NetProvider for MeowNetProvider {
             fail(handler, url, "refused by the page's img-src".into());
             return;
         }
-        // The policy travels with the image request so every redirect hop can be judged too.
+        if let Some(policy) = self.policy.as_ref()
+            && sheet
+            && !policy.allows_stylesheet(self.doc_url.as_deref().unwrap_or_default(), &url)
+        {
+            fail(handler, url, "refused by the page's style-src".into());
+            return;
+        }
+        // The policy travels with the image or stylesheet request so every redirect hop can be judged
+        // too.
         let image_policy = self.policy.clone().filter(|_| image);
+        let style_policy = self.policy.clone().filter(|_| sheet);
         let slots = Arc::clone(&self.slots);
         let image_pixels = Arc::clone(&self.image_pixels);
         let image_budget = self.image_budget;
@@ -168,6 +180,7 @@ impl NetProvider for MeowNetProvider {
                     allow_file,
                     doc_url.as_deref(),
                     image_policy.as_ref(),
+                    style_policy.as_ref(),
                 );
                 if matches!(result, Err(NetError::Status { status: 404, .. }))
                     && let Some(inner) = repair_root_absolute(&request.url)
@@ -179,6 +192,7 @@ impl NetProvider for MeowNetProvider {
                         allow_file,
                         doc_url.as_deref(),
                         image_policy.as_ref(),
+                        style_policy.as_ref(),
                     );
                 }
                 match result {
@@ -417,6 +431,17 @@ fn is_image_request(request: &Request, url: &str) -> bool {
         || (accept == "*/*" && has_scheme(url, "data") && untyped_data_is_image(url))
 }
 
+/// The `Accept` blitz-dom 0.3.0-beta.7 stamps on a `<link rel=stylesheet>` (or an `@import`) request:
+/// Fetch's default for a request with the "style" destination, and the only thing that tells a
+/// stylesheet apart from the page's other sub-resources at the provider.
+const STYLESHEET_ACCEPT: &str = "text/css,*/*;q=0.1";
+
+/// Whether a sub-resource request is a linked stylesheet: Blitz marks one with
+/// [`STYLESHEET_ACCEPT`], read through the same `request_accept` the request is sent with.
+fn is_stylesheet_request(request: &Request, url: &str) -> bool {
+    request_accept(request, url) == STYLESHEET_ACCEPT
+}
+
 /// Whether a `data:` URL that names no media type carries an image, decided by the payload's first
 /// bytes the way a browser sniffs a response that names no type. A page can inline a font or an
 /// iframe like this too, and neither sniffs as an image, so `img-src` leaves them alone.
@@ -489,8 +514,9 @@ fn request_accept<'a>(request: &'a Request, url: &'a str) -> &'a str {
     }
 }
 
-/// Returns the URL the bytes came from (the final one after redirects) and the bytes. An image
-/// request carries the page's `img-src` policy, judged on every redirect hop.
+/// Returns the URL the bytes came from (the final one after redirects) and the bytes. An image request
+/// carries the page's `img-src` policy, and a linked stylesheet its `style-src`, judged on every
+/// redirect hop.
 fn fetch_one(
     request: &Request,
     url: &Url,
@@ -498,6 +524,7 @@ fn fetch_one(
     allow_file: bool,
     doc_url: Option<&str>,
     image_policy: Option<&ScriptPolicy>,
+    style_policy: Option<&ScriptPolicy>,
 ) -> Result<(String, Vec<u8>), NetError> {
     // shortcut: only GET with no body or abort signal (the one header read is `Accept`, which Blitz
     // sets for the kinds it knows); forms and fetch() arrive in M5.
@@ -523,6 +550,12 @@ fn fetch_one(
                 // An image is judged by `img-src` on every hop, so a redirect cannot carry it to a
                 // URL the page could not have named.
                 route = crate::Route::for_image(doc, policy);
+            } else if let Some(policy) = style_policy
+                && let Some(doc) = doc_url
+            {
+                // A linked stylesheet is judged by `style-src` on every hop in the same way; Blitz's
+                // stylesheet `Accept` is neither an image's nor `*/*`, so a request is one or the other.
+                route = crate::Route::for_stylesheet(doc, policy);
             }
             let accept = request_accept(request, url.as_str());
             crate::get_final(

@@ -596,6 +596,9 @@ struct Route<'a> {
     /// request goes out, as mixed content is, so a redirect cannot carry the image to a URL the page
     /// could not have named.
     image_policy: Option<(&'a ScriptPolicy, &'a str)>,
+    /// The page's `style-src`, when the request is a linked stylesheet: judged on every hop as
+    /// `image_policy` is, so a redirect cannot carry the sheet to a URL the page could not have named.
+    style_policy: Option<(&'a ScriptPolicy, &'a str)>,
 }
 
 impl<'a> Route<'a> {
@@ -623,6 +626,7 @@ impl<'a> Route<'a> {
             referrer_policy,
             navigation: false,
             image_policy: None,
+            style_policy: None,
         }
     }
 
@@ -636,6 +640,7 @@ impl<'a> Route<'a> {
             referrer_policy: ReferrerPolicy::default(),
             navigation: false,
             image_policy: None,
+            style_policy: None,
         }
     }
 
@@ -644,6 +649,15 @@ impl<'a> Route<'a> {
     fn for_image(doc: &'a str, policy: &'a ScriptPolicy) -> Route<'a> {
         Route {
             image_policy: Some((policy, doc)),
+            ..Route::for_document(doc)
+        }
+    }
+
+    /// [`for_document`](Self::for_document) for a linked stylesheet: every hop is judged by the page's
+    /// `style-src` before its request goes out.
+    fn for_stylesheet(doc: &'a str, policy: &'a ScriptPolicy) -> Route<'a> {
+        Route {
+            style_policy: Some((policy, doc)),
             ..Route::for_document(doc)
         }
     }
@@ -659,6 +673,7 @@ impl<'a> Route<'a> {
             referrer_policy,
             navigation: true,
             image_policy: None,
+            style_policy: None,
         }
     }
 
@@ -672,6 +687,7 @@ impl<'a> Route<'a> {
             referrer_policy: ReferrerPolicy::default(),
             navigation: false,
             image_policy: None,
+            style_policy: None,
         }
     }
 
@@ -685,6 +701,7 @@ impl<'a> Route<'a> {
             referrer_policy: ReferrerPolicy::default(),
             navigation: false,
             image_policy: None,
+            style_policy: None,
         }
     }
 }
@@ -1982,6 +1999,16 @@ impl ScriptPolicy {
             .all(|policy| policy.allows_image(document, url))
     }
 
+    /// Whether a linked stylesheet at `url` may be fetched by the document at `document`, under every
+    /// policy: `style-src`, falling back to `default-src`. `'self'` admits the document's own origin,
+    /// a listed host or scheme its URLs, and a policy naming neither directive — or only tokens this
+    /// build cannot judge — restricts nothing, as the image rule does not.
+    pub fn allows_stylesheet(&self, document: &str, url: &str) -> bool {
+        self.policies
+            .iter()
+            .all(|policy| policy.allows_stylesheet(document, url))
+    }
+
     /// Whether a script at `url` may be fetched and run by the document at `document`, under every
     /// policy. `nonce` is the element's `nonce` attribute, when it has one: a nonce the policy names
     /// authorises the script on its own, whatever its URL (CSP3), and under `'strict-dynamic'` it is the
@@ -2224,6 +2251,18 @@ impl Policy {
     /// cannot judge restricts nothing, as the style list's unjudgeable tokens do not.
     fn allows_image(&self, document: &str, url: &str) -> bool {
         let Some(sources) = &self.image_sources else {
+            return true;
+        };
+        let document = Parts::of(document);
+        let url = Parts::of(url);
+        sources.iter().any(|source| source.matches(&document, &url))
+    }
+
+    /// Whether a linked stylesheet at `url` may be fetched by the document at `document`: `style-src`,
+    /// with the `default-src` fallback already applied at parse time. This is the URL half of the list
+    /// `allows_inline_style` reads; a directive naming only unjudgeable tokens restricts nothing.
+    fn allows_stylesheet(&self, document: &str, url: &str) -> bool {
+        let Some(sources) = &self.style_sources else {
             return true;
         };
         let document = Parts::of(document);
@@ -3515,6 +3554,13 @@ fn send_start(
         {
             return Err(refused(&current, "refused by the page's img-src".into()));
         }
+        // `style-src`: a linked stylesheet is judged the same way on every hop, so a redirect cannot
+        // carry the sheet to a URL the page could not have named.
+        if let Some((policy, doc)) = route.style_policy
+            && !policy.allows_stylesheet(doc, &current)
+        {
+            return Err(refused(&current, "refused by the page's style-src".into()));
+        }
         // The agent for this hop — a top-level request keeps the one it was given (the shared jar), a
         // document-scoped one re-picks against that document for the hop's own site, and an isolated one
         // is a fresh, cookie-less agent every time (D73) — and, with it, the acceptance order that jar
@@ -3764,9 +3810,10 @@ fn send_start(
 }
 
 /// Whether a cached copy may be served to this route at all, judged at the URL its bytes came from:
-/// mixed content by the document's scheme, then its page's `img-src`. A copy is filed under the URL
-/// the page named, but its bytes belong to the final one, and the hops it never took would have been
-/// judged there — so both call sites, `send_start`'s fresh hit and `send_once`'s `304`, ask this.
+/// mixed content by the document's scheme, then its page's `img-src` or `style-src`. A copy is filed
+/// under the URL the page named, but its bytes belong to the final one, and the hops it never took
+/// would have been judged there — so both call sites, `send_start`'s fresh hit and `send_once`'s
+/// `304`, ask this.
 fn cached_copy_refusal(hit: &cache::Hit, route: Route<'_>) -> Option<NetError> {
     let mixed = match route.jar {
         Jar::ForDocument(doc) => mixed_content_refusal(Some(doc), &hit.final_url),
@@ -3781,6 +3828,14 @@ fn cached_copy_refusal(hit: &cache::Hit, route: Route<'_>) -> Option<NetError> {
         return Some(refused(
             &hit.final_url,
             "refused by the page's img-src".into(),
+        ));
+    }
+    if let Some((policy, doc)) = route.style_policy
+        && !policy.allows_stylesheet(doc, &hit.final_url)
+    {
+        return Some(refused(
+            &hit.final_url,
+            "refused by the page's style-src".into(),
         ));
     }
     None
