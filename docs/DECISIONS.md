@@ -1923,15 +1923,23 @@ and for a `LoadError::Certificate` builds `error_page` — the same interstitial
 with the host, the reason, the fingerprint, and "Continue anyway" only when the host is overridable
 (an HSTS host gets "Go back" only). `main` renders that page, attaches its `CertPage` to the document
 so the shell's click path accepts the certificate the page shows, and does not log a failed page as
-a visit. Every other error still prints `meow-shell: <message>` and exits 1, and a window that
-cannot start still exits 1.
+a visit. The refused address is still in history before that, because `main` records the typed start
+target whether or not it loaded: "Continue anyway" loads that address in the entry's place when the
+current entry already is it (`Step::Replace`), so the site is one entry and Back does not land on the
+same page again, as it did when the load pushed a second one. A typed address has no entry while its
+certificate page is up, so its Continue still pushes the site's single entry. Every other error still
+prints `meow-shell: <message>` and exits 1, and a window that cannot start still exits 1.
 
 Verify: `crates/meow-shell/tests/certificate.rs::a_startup_certificate_failure_is_the_certificate_page`
 was RED first (`startup_page` answered the certificate message) and is GREEN: the startup document is
 the interstitial, names `127.0.0.12` and the reason, carries the certificate field the click path
 reads, and `certificate_click` on `meow:cert-continue` answers Continue;
 `::a_startup_certificate_page_for_an_hsts_host_offers_no_continue` pins the withheld control. The
-file's 13 tests are GREEN, `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints
+in-place rule was RED first too: `::continue_anyway_on_a_startup_failure_takes_the_entry_in_place`
+against a self-signed server whose refused address redirects failed with `Back went to
+Some("…/home")` (the address and the final URL as two entries) and is GREEN, while
+`::a_second_continue_anyway_flow_still_loads_the_page` keeps the typed flow's single entry. The
+file's 15 tests are GREEN, `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints
 `PROVED`. Re-running the survey's info-cern row on this machine with `--frames 2
 https://info.cern.ch/` renders `rendered 2 frames` (first frame 1137 ms) and exits 0, where the
 survey recorded 0/2. Date: 2026-12-16.
