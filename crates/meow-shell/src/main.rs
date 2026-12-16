@@ -34,8 +34,7 @@ use meow_shell::screenshot;
 use meow_shell::session::Session;
 use meow_shell::store::{BOOKMARKS_URL, HELP_URL, HISTORY_URL, START_URL, Store};
 use meow_shell::{
-    EarlyRedraw, build_document, build_page_named, build_page_with_referrer, page_label,
-    page_refresh,
+    EarlyRedraw, build_document, build_page_with_referrer_unscripted, page_label, page_refresh,
 };
 use url::Url;
 use winit::application::ApplicationHandler;
@@ -248,11 +247,14 @@ fn run(started: Instant) -> ExitCode {
     // The first tab's `window.name` cell: the document built here gets it, and `Tabs` keeps it, so a
     // load-time write and every later navigation in tab 1 share one name.
     let window_name = meow_shell::new_window_name();
-    let mut doc = build_page_named(
+    let mut doc = build_page_with_referrer_unscripted(
         &page.html,
         &page.target,
         Some(early.clone()),
         page.script_policy.as_ref(),
+        // F019: the startup page is built with its scripts due — the window paints it first and runs
+        // them on the first turn — so it is the unscripted build that the window's paths all use.
+        None,
         window_name.clone(),
         page.charset,
         Some(&page.content_type),
@@ -271,11 +273,17 @@ fn run(started: Instant) -> ExitCode {
     doc.set_certificate_page(page.certificate.clone());
     let label = page_label(&doc, &target);
     // The first page is a top-level navigation too; it is not a generated internal page. A failed
-    // page is not a visit, as on the typed path: the refused address did not load.
+    // page is not a visit, as on the typed path: the refused address did not load. F019: the record
+    // is written once the label is final — after the scripts this build left due have run on the
+    // window's first turn (`Shell::record_pending_visit`) — so history keeps the title a script set.
+    let mut pending_visit = None;
     if let Some(url) = navigator.current()
         && !page.failed
     {
-        store.record_visit(url.as_str(), &label);
+        pending_visit = Some(Visit {
+            url: url.to_string(),
+            typed: false,
+        });
     }
     let first_refresh = page
         .refresh
@@ -312,6 +320,8 @@ fn run(started: Instant) -> ExitCode {
         links,
         scheme,
     );
+    // F019: the startup page's visit, recorded once its due scripts have run.
+    application.pending_visit = pending_visit;
     application.refresh = first_refresh;
     application.session = session.clone();
     application.add_window(WindowConfig::new(Box::new(doc), VelloWindowRenderer::new()));
@@ -643,6 +653,10 @@ struct Shell {
     abandoned: loading::Abandoned,
     /// Whether the cap's one line has been printed for this episode; cleared once a slot comes back.
     cap_noted: bool,
+    /// The visit the window owes the store, waiting for the page's label to be final (F019): the
+    /// scripts a build left due have not run when `show` lands the page, so the record is written by
+    /// [`Shell::record_pending_visit`] on the turn that runs them.
+    pending_visit: Option<Visit>,
 }
 
 /// One navigation in flight (D94): the load's worker, and — for a Ctrl/middle-clicked link — the new
@@ -653,6 +667,13 @@ struct Pending {
     new_tab: Option<Navigator>,
     /// The load answers an address the user typed (T4, U1): its landing is recorded as typed, and a page's
     /// own navigation cannot supersede it. It is dropped with the load, so Esc or a newer load clears it.
+    typed: bool,
+}
+
+/// A visit the window owes the store (F019): `show` stashes it, and the turn that runs the page's due
+/// scripts records it under the label the page has then — the title a script set, not the markup's.
+struct Visit {
+    url: String,
     typed: bool,
 }
 
@@ -712,12 +733,16 @@ impl Shell {
             pending_scroll: None,
             abandoned: loading::Abandoned::default(),
             cap_noted: false,
+            pending_visit: None,
         }
     }
 
     /// Swap the window's document for `page` and show its URL in the title. Successful web pages
     /// are visits; the two generated internal pages are not.
     fn show(&mut self, window_id: WindowId, page: Page, typed: bool) {
+        // F019: the page being replaced still owes its visit; its label is final unless its scripts
+        // never ran, and then the markup's title is all the store will get.
+        self.record_pending_visit();
         // A page that is shown supersedes any request still in flight (D94).
         self.stop_pending();
         // The page on screen decides the next navigation's `Referer`; a page loaded outside a `Load`
@@ -738,12 +763,12 @@ impl Shell {
         let label = page_label(&doc, &page.url);
         // T4: only an address the user typed is recorded as such; everything else — a link, a script,
         // a redirect, a meta refresh, a restored tab — is a page's record, which Enter will not take.
+        // F019: the write waits for the label the page has once its due scripts have run.
         if !page.failed && !page.url.starts_with("meow://") {
-            if typed {
-                self.store.record_typed(&page.url, &label);
-            } else {
-                self.store.record_visit(&page.url, &label);
-            }
+            self.pending_visit = Some(Visit {
+                url: page.url.clone(),
+                typed,
+            });
         }
         self.tabs.tab_mut().label = label;
         // An automatic refresh's landing extends the chain; any navigation the user made — typed, a
@@ -822,7 +847,9 @@ impl Shell {
 
     fn make_doc(&self, page: &Page, window_name: meow_shell::WindowName) -> PageDoc {
         let early = EarlyRedraw::new(self.proxy.clone());
-        let mut doc = build_page_with_referrer(
+        // F019: the window's build, with the scripts due — the page paints first and
+        // `Shell::run_due_scripts` runs them on the next turn.
+        let mut doc = build_page_with_referrer_unscripted(
             &page.html,
             &page.target,
             Some(early.clone()),
@@ -900,6 +927,85 @@ impl Shell {
             self.set_title(window_id, &self.find_title());
         } else {
             self.set_title(window_id, &self.tabs.title());
+        }
+    }
+
+    /// Record the visit the last [`Shell::show`] owed, under the label the page has now (F019): its due
+    /// scripts have run by the time the window asks, so the title they set is the one history keeps.
+    /// A page whose scripts never ran (the next page replaced it first) is recorded with the markup's
+    /// title, which is all there is.
+    fn record_pending_visit(&mut self) {
+        let Some(visit) = self.pending_visit.take() else {
+            return;
+        };
+        let label = self.tabs.tab().label.clone();
+        if visit.typed {
+            self.store.record_typed(&visit.url, &label);
+        } else {
+            self.store.record_visit(&visit.url, &label);
+        }
+    }
+
+    /// F019 steps 3 and 4: run the scripts the builds left due — the page in the window, then the
+    /// pages of the tabs behind it, which are loaded but never painted — and take the label each page
+    /// has after them. It runs at the top of the turn, so the first frame paints the parsed document
+    /// and the scripts land a frame later; the page's queued navigation is delivered by
+    /// [`meow_shell::run_scripts_and_label`], and the visit the page's `show` owed history is written
+    /// once its label is the script's.
+    fn run_due_scripts(&mut self, window_id: WindowId) {
+        let mut relabelled = false;
+        // The page in the window: the active tab's document. Its label is the one its scripts leave.
+        let fallback = self
+            .tabs
+            .tab()
+            .nav
+            .current()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        let mut active_label = None;
+        {
+            let Some(view) = self.inner.windows.get_mut(&window_id) else {
+                return;
+            };
+            let any = &mut *view.doc as &mut dyn std::any::Any;
+            if let Some(page) = any.downcast_mut::<PageDoc>()
+                && page.scripts_due()
+            {
+                active_label = Some(meow_shell::run_scripts_and_label(
+                    page,
+                    &self.links,
+                    &fallback,
+                ));
+                // What a script built is what the next frame shows.
+                view.request_redraw();
+            }
+        }
+        if let Some(label) = active_label {
+            self.tabs.tab_mut().label = label;
+            // F019 step 4: the visit `show` owed history is recorded under the script's title.
+            self.record_pending_visit();
+            relabelled = true;
+        }
+
+        // The tabs behind the active one: nothing paints them, so their scripts are not tied to a
+        // frame. They run here all the same — the tab must be scripted before the user switches to
+        // it, and the budget its engine was made with is already counting down.
+        let links = self.links.clone();
+        self.tabs.for_each_parked(|nav, label, doc| {
+            let any = &mut **doc as &mut dyn std::any::Any;
+            let Some(page) = any.downcast_mut::<PageDoc>() else {
+                return;
+            };
+            if !page.scripts_due() {
+                return;
+            }
+            let fallback = nav.current().map(ToString::to_string).unwrap_or_default();
+            *label = meow_shell::run_scripts_and_label(page, &links, &fallback);
+            relabelled = true;
+        });
+
+        if relabelled {
+            self.refresh_title(window_id);
         }
     }
 
@@ -1985,6 +2091,12 @@ impl ApplicationHandler for Shell {
     }
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        // F019: the scripts the builds left due run at the top of the turn — after the page painted,
+        // before anything else this turn does — so the window shows the parsed page first and the
+        // scripts land a frame later, with the title, tree and navigation they make.
+        if let Some(window_id) = self.inner.windows.keys().next().copied() {
+            self.run_due_scripts(window_id);
+        }
         self.inner.about_to_wait(event_loop);
         // A finished load may have woken us without a user event of its own (D94); collect it here too.
         self.poll_load();

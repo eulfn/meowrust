@@ -39,12 +39,14 @@ Exact versions are pinned in the workspace `Cargo.toml`; why each was chosen is 
 2. The fetch runs off the window thread (`loading.rs`, `Loading`): `meow_net::load_document` follows
    redirects and returns the body, final URL, charset and headers. Esc abandons it.
 3. `build_page` decodes the text, builds the document with `HtmlDocument::from_html` and a `MeowNetProvider`
-   for its sub-resources, checks the depth and node caps, then runs every script
-   (`meow_js::start_with_policy_and_name`): external scripts are fetched six at a time and run in document
-   order. Only then does the window get the document.
+   for its sub-resources, checks the depth and node caps, then prepares the page's scripts
+   (`meow_js::prepare`): external scripts are fetched six at a time and run in document order — but not yet.
+   A window-free caller runs them before it returns.
 4. `view.replace_document` hands it to blitz-shell. On `RedrawRequested` blitz-dom resolves style, layout and
-   text, blitz-paint paints, and vello draws on the wgpu surface.
-5. Sub-resources (stylesheets, images, fonts) arrive on fetch threads and request a redraw.
+   text, blitz-paint paints, and vello draws on the wgpu surface. The first frame is the parsed page.
+5. On the next turn (`Shell::run_due_scripts` in `about_to_wait`) the shell runs the page's due scripts and
+   takes the label and history title they leave; the frame after that shows what they changed (F019).
+6. Sub-resources (stylesheets, images, fonts) arrive on fetch threads and request a redraw.
 
 The first page of a run is loaded before the window exists, so an unreadable target is a one-line error and
 no window. A link click, form submit or middle-click goes through `LinkNav::navigate_to`, which only queues the

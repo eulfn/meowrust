@@ -2569,6 +2569,24 @@ impl<D> Tabs<D> {
         self.tabs.len() >= MAX_OPEN_TABS
     }
 
+    /// Run `f` on every tab's document that is not in the window — the tabs behind the active one,
+    /// whose pages are loaded but not painted — with that tab's navigator and label. F019's scripts
+    /// step uses it: a parked page's scripts are due even while nothing shows it, and its label
+    /// follows them.
+    pub fn for_each_parked(&mut self, mut f: impl FnMut(&Navigator, &mut String, &mut D)) {
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            if i == self.active {
+                continue;
+            }
+            let Tab {
+                nav, doc, label, ..
+            } = tab;
+            if let Some(doc) = doc.as_mut() {
+                f(nav, label, doc);
+            }
+        }
+    }
+
     /// Append an inactive tab; returns its index. Refused at [`MAX_OPEN_TABS`]: nothing is added and
     /// the active index comes back, so a caller that switches to the returned tab stays where it is.
     pub fn open(&mut self, nav: Navigator, doc: D, label: String) -> usize {
