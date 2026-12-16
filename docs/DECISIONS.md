@@ -2134,7 +2134,7 @@ regression was RED first too: `csp_policy.rs::a_rejected_host_still_restricts_th
 true`); both are GREEN after. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh`
 prints `PROVED`. Date: 2026-12-16.
 
-## D325: document.readyState follows the page lifecycle
+## D330: document.readyState follows the page lifecycle
 
 Why: the prelude answered `"complete"` from the first script on, so a page that waited for
 `DOMContentLoaded`, or branched on `"loading"`, ran its post-load code early. The prepare/paint split of
@@ -2162,7 +2162,7 @@ the added event obeys the script budget. The compat survey test now expects `"lo
 pin the hardcoded `"complete"`. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints
 `PROVED`. Date: 2026-12-16.
 
-## D325: the window paints a page before it runs its scripts
+## D331: the window paints a page before it runs its scripts
 
 Why: F019 measured the first frame waiting for every script — bbc.com/news showed nothing for ~6.4 s of
 script fetching (F014's phase table) — and step 2 had split the engine from the run (`prepare` +
@@ -2262,3 +2262,34 @@ change: `script-src 'report-sample'` did not restrict), `a_host_path_source_matc
 `no_header_and_directives_this_build_does_not_judge_restrict_nothing`; `csp_kinds` and the meow-shell
 `csp` suite stay green. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints
 `PROVED`. Date: 2026-12-17.
+## D327: the depth scan's generic end tag stops at a special element
+
+Why: the parser's generic end-tag rule walks up from the current node and stops at the first special
+element it meets, ignoring the tag there; the scan closed the named element whenever it found one open.
+`<kbd><div></kbd>` repeated is the case that shows the cost: the `</kbd>` never closes through the
+`<div>`, so the page nests two levels per repetition, while the scan answered 2 for 3 000 repetitions
+that build 6 002 levels. The early exit was blind exactly where the page is deep, and a page of 4 100
+repetitions (8 200 levels, past `MAX_DEPTH`) reached the parser with the scan's answer of 2.
+
+How: `Open` keeps the stack positions of the open special elements beside the table positions, and
+`close` ignores a generic end tag when the innermost special sits above the match — one comparison, the
+same shape as the table stop it replaces, so the cost stays linear and the `TOO_DEEP` early exit is
+untouched. The special set is html5ever 0.40.1's `special_tag` verbatim, so `<select>`, `<p>`, `<td>`
+and the rest stop the walk, not only `<table>`. End tags with a rule of their own (the block list, the
+table's names, the formatting elements) still close through a special, and a formatting element still
+comes back one level down through the adoption agency, so where a case is unclear the model counts
+more, never less.
+
+Verify: `a_generic_end_tag_stops_at_the_special_element_it_meets` was RED first (scan 2 against a built
+6 002) and is GREEN; `a_page_the_model_hid_past_the_cap_is_refused_by_the_scan` was RED first (2 for a
+page past the cap) and now answers `TOO_DEEP`; `the_table_chain_keeps_the_scan_answer` pins
+`<table><td>` at 8 000 for 2 000 pairs and `<table><tr><td>` at 4 000 for 1 000;
+`a_page_past_the_cap_is_refused_by_the_scan_and_the_measure` parses the same markup without the scan
+and finds the measure past the cap and `over_limit` refusing it; `the_stop_never_lowers_the_scan_answer`
+pins that an over-counted page keeps its old count (`<select><b>` × 200 still 400, `<b><select></b>` ×
+200 still 201). The S10/B3 tests, `depth_reconstruction`, `depth_html5lib` over all 1 973 cases and
+`deep_pages` stay green. Not covered, and still over-counting by design: the scan does not model the
+start tags that re-open or rebuild (`<select>` when one is open, `<table>` inside `<table>`, active-
+formatting reconstruction), so such a page is refused by the model although the parser would build it
+shallower; the stop itself can only add open elements, so it never turns a refusal into a load.
+`scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.
