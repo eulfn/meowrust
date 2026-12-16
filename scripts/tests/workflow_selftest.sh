@@ -448,6 +448,40 @@ else
   bad "[dev-dependencies.tempfile]: exit $rc, output: $(cat "$OUT")"
 fi
 
+# The import spellings that hide a bare `temp_dir()` from the qualified-path grep: a nested group,
+# a glob and an alias. The root goes back to a plain workspace so a hit can only be the import.
+printf '[workspace]\nmembers = ["crates/selftest-tmpdir", "crates/selftest-tmpdir/local-tempfile"]\nresolver = "2"\n' >"$TMPDIR_CRATE/Cargo.toml"
+tmpdir_case 'nested std::{env::{self, temp_dir}}' 'use std::{env::{self, temp_dir}}' '    #[rustfmt::skip]
+    use std::{env::{self, temp_dir}};
+    let _ = env::var("HOME");
+    assert!(temp_dir().exists());'
+tmpdir_case 'glob std::env::*' 'temp_dir' '    use std::env::*;
+    assert!(temp_dir().exists());'
+tmpdir_case 'aliased std::env as e' 'e::temp_dir' '    use std::env as e;
+    assert!(e::temp_dir().exists());'
+
+# The rest are manifest spellings of the same dependency: a renamed `package = "tempfile"` value, a
+# quoted key, and a target-specific table.
+tmpdir_case 'renamed tempfile dependency' 'package = "tempfile"' '    assert_eq!(tmp::tempdir(), 0);' 'tmp = { package = "tempfile", path = "local-tempfile" }' 'Cargo.toml:'
+tmpdir_case 'quoted tempfile dependency key' '"tempfile" =' '    assert_eq!(tempfile::tempdir(), 0);' '"tempfile" = { path = "local-tempfile" }' 'Cargo.toml:'
+cat >"$SELFTEST_CRATE/Cargo.toml" <<'EOF'
+[package]
+name = "selftest-tmpdir"
+version = "0.1.0"
+edition = "2024"
+
+[target.'cfg(unix)'.dev-dependencies.tempfile]
+path = "local-tempfile"
+EOF
+printf '#[test]\nfn builds_a_dir() {\n    assert_eq!(tempfile::tempdir(), 0);\n}\n' >"$SELFTEST_CRATE/tests/temp.rs"
+lock_tree "$TMPDIR_CRATE"
+if run_gate "$TMPDIR_CRATE"; then rc=0; else rc=$?; fi
+if [ "$rc" -ne 0 ] && grep -q '^TMPDIR fail' "$OUT" && printed 'Cargo.toml:' "[target.'cfg(unix)'.dev-dependencies.tempfile]"; then
+  ok "[target.'cfg(unix)'.dev-dependencies.tempfile]: exit $rc, 'TMPDIR fail' and the table line printed"
+else
+  bad "[target.'cfg(unix)'.dev-dependencies.tempfile]: exit $rc, output: $(cat "$OUT")"
+fi
+
 # 9: a page-lifetime collection in the prelude needs its reason on the line above. A throwaway tree with
 # a `crates/meow-js/src/prelude.js` holding one unmarked `new Map()` fails the gate and prints the line;
 # the same declaration with `// bounded:` passes. The check reads text, but the gate reaches it after the
