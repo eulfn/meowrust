@@ -4,10 +4,14 @@
 //! each asserted the safe behaviour and failed on the pre-fix tree.
 
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use blitz_dom::{BaseDocument, DocumentConfig};
 use blitz_html::HtmlDocument;
+
+mod common;
+
+use common::TmpDir;
 
 /// Mirrors `meow_js::STORAGE_TOTAL_QUOTA` so this file also compiles against the pre-fix tree.
 const TOTAL_CAP: u64 = 10 * 1024 * 1024;
@@ -34,11 +38,9 @@ fn text(doc: &BaseDocument, id: &str) -> String {
 }
 
 /// A storage directory of this test's own (the override is per thread).
-fn storage(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("meow-js-r4-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    meow_js::set_storage_dir(Some(dir.clone()));
+fn storage(tag: &str) -> TmpDir {
+    let dir = TmpDir::new(&format!("meow-js-r4-{tag}"));
+    meow_js::set_storage_dir(Some(dir.to_path_buf()));
     dir
 }
 
@@ -82,13 +84,12 @@ fn disk_use_stays_under_the_total_cap() {
     );
     assert!(errs.is_empty(), "{errs:?}");
     let files = names(&dir).len() as u64;
-    let physical: u64 = std::fs::read_dir(&dir)
+    let physical: u64 = std::fs::read_dir(&*dir)
         .unwrap()
         .filter_map(|e| e.ok())
         .filter_map(|e| e.metadata().ok())
         .map(|m| m.blocks() * 512)
         .sum();
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         text(&doc, "o"),
         "QuotaExceededError",
@@ -117,7 +118,6 @@ fn a_multibyte_value_near_the_total_cap_is_refused_and_not_kept() {
            </script>"#,
     );
     assert!(errs.is_empty(), "{errs:?}");
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         text(&doc, "o"),
         "QuotaExceededError/true",
@@ -129,9 +129,7 @@ fn a_multibyte_value_near_the_total_cap_is_refused_and_not_kept() {
 /// rolled back, so `getItem` does not report a value that was never stored.
 #[test]
 fn a_failed_save_rolls_back_the_in_memory_value() {
-    let dir = std::env::temp_dir().join(format!("meow-js-r4-{}-blocked", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TmpDir::new("meow-js-r4-blocked");
     let blocked = dir.join("blocked");
     std::fs::write(&blocked, b"not a directory").unwrap();
     meow_js::set_storage_dir(Some(blocked)); // the storage "directory" is a plain file
@@ -144,7 +142,6 @@ fn a_failed_save_rolls_back_the_in_memory_value() {
            </script>"#,
     );
     assert!(errs.is_empty(), "{errs:?}");
-    let _ = std::fs::remove_dir_all(dir);
     assert_eq!(
         text(&doc, "o"),
         "yes/true",
@@ -156,9 +153,7 @@ fn a_failed_save_rolls_back_the_in_memory_value() {
 /// (and throw) again, or the page sees a successful write that never reached the disk.
 #[test]
 fn a_second_write_after_a_failed_first_still_throws() {
-    let dir = std::env::temp_dir().join(format!("meow-js-r4-{}-blocked-twice", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TmpDir::new("meow-js-r4-blocked-twice");
     let blocked = dir.join("blocked");
     std::fs::write(&blocked, b"not a directory").unwrap();
     meow_js::set_storage_dir(Some(blocked));
@@ -172,7 +167,6 @@ fn a_second_write_after_a_failed_first_still_throws() {
            </script>"#,
     );
     assert!(errs.is_empty(), "{errs:?}");
-    let _ = std::fs::remove_dir_all(dir);
     assert_eq!(
         text(&doc, "o"),
         "yes/yes",
@@ -191,7 +185,6 @@ fn storage_files_are_named_by_the_escaped_origin() {
     );
     assert!(errs.is_empty(), "{errs:?}");
     let names = names(&dir);
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         names,
         vec!["https%3A%2F%2Fa.example.json".to_owned()],
@@ -224,7 +217,6 @@ fn an_origin_with_a_very_long_name_is_hashed_and_still_stored() {
     );
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(text(&doc, "o"), "v", "the next run finds the hashed file");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A `data:` document's origin is opaque: it has no store file, so its `localStorage` lives in that
@@ -245,7 +237,6 @@ fn a_data_document_has_no_store_file_and_no_shared_keys() {
     );
     assert!(errs.is_empty(), "{errs:?}");
     let names = names(&dir);
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         text(&doc, "o"),
         "seen=null",
@@ -269,7 +260,6 @@ fn a_document_with_no_url_still_has_a_store() {
     );
     assert!(errs.is_empty(), "{errs:?}");
     let names = names(&dir);
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         text(&doc, "o"),
         "v",
@@ -327,7 +317,6 @@ fn a_twenty_thousand_key_merge_is_indexed_and_writes_the_old_file() {
         .chain((19_500..20_000).map(|i| (format!("k{i}"), format!("v{i}"))))
         .chain((0..500).map(|i| (format!("n{i}"), format!("n{i}"))))
         .collect();
-    let _ = std::fs::remove_dir_all(&dir);
 
     assert!(
         comparisons < 100_000,
@@ -374,7 +363,6 @@ fn two_documents_with_an_opaque_origin_do_not_share_one_store() {
         "one address-less page read another's localStorage"
     );
     let names = names(&dir);
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(
         names.is_empty(),
         "an opaque-origin document wrote a store: {names:?}"
@@ -427,7 +415,6 @@ fn an_unparseable_store_is_set_aside_once_before_the_first_write() {
     );
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(text(&doc, "o"), "v,v2", "a valid file round-trips");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The 65be427 review's after-promotion 3: a second unparseable file replaced the first `.aside` copy,
@@ -463,7 +450,6 @@ fn a_second_unparseable_store_keeps_the_first_aside_copy() {
         format!("{origin}\n{{second corrupt"),
         "the second keep has its own name: {all:?}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The 39c12b1 review: the `.aside-N` copies were never pruned, so every unreadable store ever seen
@@ -495,7 +481,6 @@ fn a_third_unparseable_store_prunes_the_oldest_aside_copy() {
                 .ends_with("{corrupt 3")),
         "the newest copy survives: {asides:?}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// 167ec67's after-promotion 1: the data directory is created by whichever writer comes first, and on a
@@ -504,9 +489,9 @@ fn a_third_unparseable_store_prunes_the_oldest_aside_copy() {
 /// store file in it 0644, and those files hold page data, often login state.
 #[test]
 fn a_store_file_and_the_directories_it_makes_are_private() {
-    let root = std::env::temp_dir().join(format!("meow-js-r4-{}-private", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let guard = TmpDir::new("meow-js-r4-private");
     // Neither this directory nor the ones above it exist: meow-js makes them, which is the case here.
+    let root = guard.join("root");
     let dir = root.join("meowrust/storage");
     meow_js::set_storage_dir(Some(dir.clone()));
     let (_, errs) = run(
@@ -517,7 +502,6 @@ fn a_store_file_and_the_directories_it_makes_are_private() {
     let file = dir.join("https%3A%2F%2Fprivate.example.json");
     let mode = |path: &Path| std::fs::metadata(path).unwrap().mode() & 0o777;
     let shown = (mode(&root), mode(&dir), mode(&file));
-    let _ = std::fs::remove_dir_all(&root);
     assert_eq!(
         shown,
         (0o700, 0o700, 0o600),
@@ -549,6 +533,5 @@ fn a_stale_temp_file_does_not_keep_its_old_mode() {
         .permissions()
         .mode()
         & 0o777;
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(mode, 0o600, "the store kept the stale temp's mode");
 }

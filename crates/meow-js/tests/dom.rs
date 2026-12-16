@@ -5,6 +5,10 @@ use std::time::{Duration, Instant};
 use blitz_dom::{BaseDocument, DocumentConfig, LocalName};
 use blitz_html::HtmlDocument;
 
+mod common;
+
+use common::TmpDir;
+
 // The shell's `build_document` sets the same parser provider; without it `innerHTML` does nothing.
 fn config() -> DocumentConfig {
     DocumentConfig {
@@ -148,10 +152,9 @@ fn stale_handle_throws() {
 
 #[test]
 fn src_script_runs_in_order_and_missing_src_is_an_error() {
-    let dir = std::env::temp_dir().join(format!("meow-js-src-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TmpDir::new("meow-js-src");
     std::fs::write(dir.join("a.js"), "window.v = 'from-file';").unwrap();
-    let base = url::Url::from_directory_path(&dir)
+    let base = url::Url::from_directory_path(&*dir)
         .unwrap()
         .join("page.html")
         .unwrap();
@@ -164,7 +167,6 @@ fn src_script_runs_in_order_and_missing_src_is_an_error() {
     assert_eq!(text(&doc, "p"), "from-file");
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert!(errs[0].starts_with("meow-js: nope.js:0:"), "{errs:?}");
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// T8 (batch 6): `appendChild` accepts the root, so a page can move `<html>` under a detached element

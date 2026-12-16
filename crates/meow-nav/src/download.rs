@@ -9,6 +9,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use url::Url;
 
+/// The temp-dir guard the tests use: one file in `tests/common`, compiled here too so the unit tests
+/// drop their directories the way the integration tests do.
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod test_common;
+
 /// A top-level response is saved rather than rendered when it declares `attachment`, or when
 /// its media type is neither HTML nor a `text/*` or `image/*` type. A missing `Content-Type`
 /// stays renderable: treating it as a download would turn header-less loopback pages into files.
@@ -394,8 +400,7 @@ mod tests {
 
     #[test]
     fn saving_never_overwrites_and_numbers_before_the_extension() {
-        let dir = std::env::temp_dir().join(format!("meow-download-unit-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = super::test_common::TmpDir::new("meow-download-unit");
         let first = save(&dir, "a.pdf", b"one").unwrap();
         let second = save(&dir, "a.pdf", b"two").unwrap();
         let third = save(&dir, "a.pdf", b"three").unwrap();
@@ -405,17 +410,15 @@ mod tests {
         assert_eq!(std::fs::read(&first).unwrap(), b"one");
         assert_eq!(std::fs::read(&second).unwrap(), b"two");
         assert_eq!(std::fs::read(&third).unwrap(), b"three");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_save_leaves_no_temporary_file_and_a_failed_one_leaves_nothing() {
         // FR9: only the final names are in the directory afterwards.
-        let dir = std::env::temp_dir().join(format!("meow-download-part-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = super::test_common::TmpDir::new("meow-download-part");
         save(&dir, "a.pdf", b"one").unwrap();
         save(&dir, "a.pdf", b"two").unwrap();
-        let mut names: Vec<String> = std::fs::read_dir(&dir)
+        let mut names: Vec<String> = std::fs::read_dir(&*dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
@@ -425,7 +428,6 @@ mod tests {
         let blocked = dir.join("a.pdf").join("inside");
         assert!(save(&blocked, "b.pdf", b"x").is_err());
         assert!(!blocked.exists());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// S1: a browser started by a service or a sandbox has no `HOME`, and it must not write a page's

@@ -7,6 +7,10 @@
 //! built (every request here must not go through it), and `inflight.rs` asserts the process-wide
 //! in-flight counter is idle, which another module's request would falsify.
 
+// `tests/common/mod.rs`: the temp-dir guard, one file shared with the other test binaries.
+#[path = "../common/mod.rs"]
+mod common;
+
 mod cookies;
 mod csp_policy;
 mod download;

@@ -5,30 +5,23 @@
 
 use meow_nav::{EntryError, History, Reached, parse_entry, search_url};
 use proptest::prelude::*;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use url::Url;
 
+mod common;
+
+use common::TmpDir;
+
 /// An empty directory for the `cwd` argument, one per test function so the tests cannot share files.
-struct Cwd(PathBuf);
+struct Cwd(TmpDir);
 
 impl Cwd {
     fn new(name: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("meow-nav-properties-{}-{name}", std::process::id()));
-        // A crashed earlier run of this pid cannot leave files behind: start from nothing.
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        Self(std::fs::canonicalize(&dir).expect("canonical temp dir"))
+        Self(TmpDir::new(&format!("meow-nav-properties-{name}")))
     }
 
     fn path(&self) -> &Path {
         &self.0
-    }
-}
-
-impl Drop for Cwd {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

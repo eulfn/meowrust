@@ -6,6 +6,8 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread;
 use std::time::Duration;
 
+use crate::common::TmpDir;
+
 struct Probe(Sender<Result<(String, Bytes), (String, String)>>);
 
 impl NetHandler for Probe {
@@ -86,7 +88,8 @@ fn http_body_over_the_cap_is_dropped() {
 
 #[test]
 fn file_url_reads_off_disk() {
-    let path = std::env::temp_dir().join(format!("meow-net-prov-{}.css", std::process::id()));
+    let dir = TmpDir::new("meow-net-prov");
+    let path = dir.join("style.css");
     std::fs::write(&path, b"p{margin:0}").unwrap();
     let url = Url::from_file_path(&path).unwrap();
     let got = run(&MeowNetProvider::new_for("file:///doc.html"), url.as_str());
@@ -94,7 +97,6 @@ fn file_url_reads_off_disk() {
         &MeowNetProvider::with_limit("file:///doc.html", 3),
         url.as_str(),
     );
-    std::fs::remove_file(&path).ok();
     assert_eq!(&got.unwrap().1[..], b"p{margin:0}");
     assert!(over.unwrap_err().1.contains("larger than"));
 }
@@ -111,14 +113,14 @@ const FILE_DOC: &str = "file:///doc.html";
 
 #[test]
 fn file_sub_resources_are_refused_for_a_remote_document() {
-    let path = std::env::temp_dir().join(format!("meow-net-remote-{}.css", std::process::id()));
+    let dir = TmpDir::new("meow-net-remote");
+    let path = dir.join("style.css");
     std::fs::write(&path, b"p{}").unwrap();
     let url = Url::from_file_path(&path).unwrap();
     let remote = run(
         &MeowNetProvider::new_for("https://example.com/"),
         url.as_str(),
     );
-    std::fs::remove_file(&path).ok();
     assert!(remote.unwrap_err().1.contains("not a local file"));
 }
 
@@ -133,8 +135,8 @@ fn non_regular_files_are_refused_and_never_hang() {
         let err = run(&p, target).unwrap_err().1;
         assert!(err.contains("not a regular file"), "{target}: {err}");
     }
-    let fifo = std::env::temp_dir().join(format!("meow-net-fifo-{}", std::process::id()));
-    std::fs::remove_file(&fifo).ok();
+    let dir = TmpDir::new("meow-net-fifo");
+    let fifo = dir.join("fifo");
     assert!(
         std::process::Command::new("mkfifo")
             .arg(&fifo)
@@ -143,7 +145,6 @@ fn non_regular_files_are_refused_and_never_hang() {
             .success()
     );
     let got = run(&p, Url::from_file_path(&fifo).unwrap().as_str());
-    std::fs::remove_file(&fifo).ok();
     assert!(got.unwrap_err().1.contains("not a regular file"));
 }
 

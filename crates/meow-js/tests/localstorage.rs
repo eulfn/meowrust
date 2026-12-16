@@ -2,11 +2,15 @@
 //! (this document only). Each test runs in its own thread with its own storage directory, so no test
 //! sees another's files or the real data directory.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use blitz_dom::{BaseDocument, DocumentConfig};
 use blitz_html::HtmlDocument;
+
+mod common;
+
+use common::TmpDir;
 
 /// A document over `html` with `url` as its address, scripts not run yet.
 fn page(url: &str, html: &str) -> BaseDocument {
@@ -34,11 +38,9 @@ fn text(doc: &BaseDocument, id: &str) -> String {
 }
 
 /// A storage directory of this test's own (the override is per thread).
-fn storage(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("meow-js-storage-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    meow_js::set_storage_dir(Some(dir.clone()));
+fn storage(tag: &str) -> TmpDir {
+    let dir = TmpDir::new(&format!("meow-js-storage-{tag}"));
+    meow_js::set_storage_dir(Some(dir.to_path_buf()));
     dir
 }
 
@@ -358,5 +360,4 @@ fn a_key_named_proto_is_saved_and_read_back() {
     );
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(text(&doc, "o"), "kept");
-    let _ = std::fs::remove_dir_all(&dir);
 }
