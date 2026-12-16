@@ -2521,10 +2521,17 @@ impl Source {
         };
         let wildcard = authority.starts_with("*.");
         let host = host.trim_start_matches("*.").to_ascii_lowercase();
-        // A wildcard is judged on its own: `*.example` names a parent the dot after the `*` already
-        // separated, so it does not need a second dot to be a host (and matches `example` itself, which
-        // can only allow more than the spec's subdomain rule).
-        if host.is_empty() || !(wildcard || host.contains('.') || host == "localhost") {
+        // CSP3's host grammar: one or more labels of letters, digits and `-`, joined by dots. A
+        // single-label host (`intranet`) and an IPv4 address are hosts too — the old rule that a
+        // host needed a dot or was `localhost` dropped `http://intranet:8080` as an unknown token,
+        // and a connect-src list that named only it refused every fetch. A quoted keyword this
+        // build does not know (`'report-sample'`) and a path source (`/js/`) fail the grammar and
+        // stay unjudgeable, as before.
+        let host_ok = !host.is_empty()
+            && host.split('.').all(|label| {
+                !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            });
+        if !host_ok {
             return None;
         }
         Some(Self::Host {

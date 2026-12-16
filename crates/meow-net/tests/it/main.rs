@@ -12,6 +12,7 @@
 mod common;
 
 mod cookies;
+mod csp_kinds;
 mod csp_policy;
 mod download;
 mod gif_size;

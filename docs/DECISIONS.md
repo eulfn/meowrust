@@ -2043,3 +2043,34 @@ first (`fetched_from_hit dropped the stored date`: `None` for a date the server 
 both document paths, with the server asked once. `scripts/gate.sh` prints `GATE ok` and
 `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-16.
 
+## D324: A CSP table judges every input kind, and a single-label host is a host
+
+Why: two reviews (`connect-src` tokens, and `data:` fonts/iframes judged by `img-src`) found the same
+class of bug: each CSP decision in meow-net had a test for the reported shape and no row for the
+neighbouring input kinds. The connect table, written first, found a real parse bug: `Source::parse`
+required a host to contain a dot or be `localhost`, so `connect-src http://intranet:8080` was dropped
+as an unknown token and `connect_sources`' fail-closed list refused every fetch. CSP3's host grammar
+is `[ "*." ] 1*host-char *( "." 1*host-char )` with `host-char = ALPHA / DIGIT / "-"`, which names a
+single-label host and an IPv4 address.
+
+How: `Source::parse` checks the host part against that grammar instead of the dot/`localhost` rule. A
+quoted keyword this build does not know (`'report-sample'`) and a path source (`/js/`) fail the
+grammar and stay unjudgeable, as before. An IPv6 literal still fails the port split, and that matches
+CSP3: its host-part cannot spell one, so no URL matches that source, and the fail-closed connect list
+refuses every fetch (the table pins that answer). Two tables now pin the class:
+`crates/meow-net/tests/it/csp_kinds.rs` walks each sub-resource kind Blitz sends — image, font with no
+`Accept`, iframe with no `Accept`, stylesheet with `text/css,*/*;q=0.1` — at http same-origin, http
+cross-origin, a typed `data:` URL and an untyped one, under `img-src 'self'`, `default-src 'self'` and
+`img-src 'none'`, each row naming the directive that loads or refuses it; a font or iframe row only
+requires that `img-src` never refuses it, since `font-src` and `frame-src` are not implemented.
+`csp_policy.rs::a_fetch_list_that_names_no_matching_source_refuses_every_target` gains rows for a host
+with a port, a single-label host, an IPv6 literal and a scheme, one document and target per row.
+
+No cap, budget or timeout moves; the grammar check is a linear scan of one header token, and no
+cookie, storage or certificate rule is touched.
+
+Verify: the single-label row was RED first (`connect-src http://intranet:8080` for
+`http://intranet:8080/api`: `left: false, right: true`) and is GREEN after; the provider table was
+GREEN on its first run, so the `data:` font/iframe decision needed rows, not a fix. `scripts/gate.sh`
+prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-16.
+
