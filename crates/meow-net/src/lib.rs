@@ -55,7 +55,8 @@ pub struct NetStats {
 /// `bytes` counts what ureq hands back, not always what the wire carried: the workspace builds ureq
 /// 3.6 with its default features (the `ureq` line in `Cargo.toml` adds `cookies` to them), so its
 /// `gzip` support is on and ureq asks for and transparently inflates gzip. A gzipped response
-/// therefore counts its decompressed size, and brotli is not enabled at all.
+/// therefore counts its decompressed size, and brotli is not enabled at all. A body that fails
+/// mid-transfer counts the bytes that arrived before the error, so a failed page read is not free.
 pub fn net_stats() -> NetStats {
     NetStats {
         bytes: NET_BYTES.load(Ordering::Relaxed),
@@ -1246,23 +1247,15 @@ impl FetchedDocument {
                 }
                 loaded.bytes = bytes.as_ref().clone();
             }
-            FetchedBody::Live(mut body) => {
-                loaded.bytes = match body.with_config().limit(limit as u64).read_to_vec() {
-                    Ok(bytes) => {
-                        NET_BYTES.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-                        bytes
-                    }
+            FetchedBody::Live(body) => {
+                loaded.bytes = match read_body(&url, limit, body) {
+                    Ok(bytes) => bytes,
                     Err(err) => {
                         // A body that never arrived is no page: the copy the URL had is gone with it.
                         if let Some(key) = &key {
                             cache::remove(key);
                         }
-                        return Err(match err {
-                            ureq::Error::BodyExceedsLimit(_) => {
-                                NetError::BodyTooLarge { url, limit }
-                            }
-                            other => transport_error(&url, other),
-                        });
+                        return Err(err);
                     }
                 };
             }
@@ -1352,6 +1345,42 @@ impl std::error::Error for StreamError {
     }
 }
 
+/// [`read`](FetchedDocument::read)'s and [`stream`](FetchedDocument::stream)'s body chunk: one
+/// 16 KiB buffer at a time, so a body that dies mid-transfer is counted as far as it came instead of
+/// costing nothing.
+const BODY_CHUNK: usize = 16 * 1024;
+
+/// A body read's `err`, as both body paths report it: the cap names the URL, and anything else is a
+/// transport failure. ureq's own error names no URL.
+fn body_error(url: &str, limit: usize, err: std::io::Error) -> NetError {
+    match ureq::Error::from(err) {
+        ureq::Error::BodyExceedsLimit(_) => NetError::BodyTooLarge {
+            url: url.to_owned(),
+            limit,
+        },
+        other => transport_error(url, other),
+    }
+}
+
+/// Reads a buffered body one [`BODY_CHUNK`] at a time, counting every chunk as it arrives: a server
+/// that promises a `Content-Length` and closes early is a transfer this process paid for, though the
+/// load still fails. A body past `limit` stops with the same `BodyTooLarge` the streaming path gives.
+fn read_body(url: &str, limit: usize, body: ureq::Body) -> Result<Vec<u8>, NetError> {
+    let mut reader = body.into_with_config().limit(limit as u64).reader();
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; BODY_CHUNK];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => return Ok(bytes),
+            Ok(read) => {
+                NET_BYTES.fetch_add(read as u64, Ordering::Relaxed);
+                bytes.extend_from_slice(&buf[..read]);
+            }
+            Err(err) => return Err(body_error(url, limit, err)),
+        }
+    }
+}
+
 /// Copies a streamed body to `out`, holding one chunk at a time. A body past `limit` is refused with
 /// the same [`NetError::BodyTooLarge`] the buffered read gives, rather than ureq's own error, which
 /// names no URL.
@@ -1362,8 +1391,7 @@ fn copy_body(
     out: &mut dyn Write,
     stop: &AtomicBool,
 ) -> Result<u64, StreamError> {
-    const CHUNK: usize = 16 * 1024;
-    let mut buf = [0u8; CHUNK];
+    let mut buf = [0u8; BODY_CHUNK];
     let mut total = 0u64;
     loop {
         // Esc while the body is still arriving ends the stream at the next chunk; the temp file is
@@ -1374,15 +1402,7 @@ fn copy_body(
         let read = match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(read) => read,
-            Err(err) => {
-                return Err(StreamError::Net(match ureq::Error::from(err) {
-                    ureq::Error::BodyExceedsLimit(_) => NetError::BodyTooLarge {
-                        url: url.to_owned(),
-                        limit,
-                    },
-                    other => transport_error(url, other),
-                }));
-            }
+            Err(err) => return Err(StreamError::Net(body_error(url, limit, err))),
         };
         NET_BYTES.fetch_add(read as u64, Ordering::Relaxed);
         out.write_all(&buf[..read]).map_err(StreamError::Write)?;
@@ -3804,23 +3824,12 @@ fn send_once(
         .key
         .as_ref()
         .map(|_| cache_meta(started.resp.headers()));
-    let mut body = started.resp.into_body();
+    let body = started.resp.into_body();
     // ureq keeps any quotes around the label (`charset="utf-8"`); encoding_rs would reject them.
     let charset = body
         .charset()
         .map(|label| label.trim_matches(['"', '\'']).to_owned());
-    let bytes = body
-        .with_config()
-        .limit(limit as u64)
-        .read_to_vec()
-        .map_err(|err| match err {
-            ureq::Error::BodyExceedsLimit(_) => NetError::BodyTooLarge {
-                url: url.to_owned(),
-                limit,
-            },
-            other => transport_error(url, other),
-        })?;
-    NET_BYTES.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+    let bytes = read_body(url, limit, body)?;
     // RFC 9111: a cacheable 200 replaces the stored copy, and anything else drops it.
     if let Some(key) = &started.key {
         // R5: a stored response belongs to the URL it was fetched from, and this one came from a
