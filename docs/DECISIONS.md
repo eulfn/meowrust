@@ -1760,9 +1760,9 @@ Why: `document.lastModified` was nowhere in the prelude, so a page that prints "
 `undefined` and showed nothing, although the response's `Last-Modified` header carried the answer.
 
 How: the header is threaded exactly as `Content-Type` and the charset are. meow-net keeps it on the
-response it reads (`Loaded.last_modified`), a cache hit or a local file has none (the cache keeps no
-headers), and the shell carries it from the fetch through `Page` into
-`build_page_with_policy_and_budget`, which hands it to the engine beside `content_type`. A document
+response it reads (`Loaded.last_modified`), and on a cache hit's stored copy ("a cache hit keeps the
+response's Last-Modified"); a local file has none. The shell carries it from the fetch through `Page`
+into `build_page_with_policy_and_budget`, which hands it to the engine beside `content_type`. A document
 built with no response — the start page, the help page — passes `None`, as does every
 `build_page`/`build_document` caller. The prelude's `get lastModified()` returns the header verbatim
 when there is one and `new Date().toUTCString()` otherwise, which is the standard's answer for a
@@ -2024,4 +2024,23 @@ Verify: `scripts/gate.sh` prints `GATE ok` (tests=1318/1318) and `scripts/headle
 `cargo run --frames 3` command needs a display this shell has none of) is 4 597 ms without the change,
 4 187 ms with it, and 2 022 ms on the gated tree in a quieter run: the spread is this loaded laptop, and
 the split moves the same scripts and the same measure rather than adding work. Date: 2026-12-16.
+
+## D323: a cache hit keeps the response's Last-Modified
+
+Why: D314 threads the response's `Last-Modified` into `document.lastModified`, but the HTTP cache kept
+no headers: the first load read the server's date, and the next, served from the stored copy, read
+"now". A page that prints "last updated" changed its answer on a reload for no reason, and the date the
+response carried was lost from the cache.
+
+How: `cache::Hit` carries the response's `Last-Modified` beside the `Content-Security-Policy` it already
+kept. The two places that file a `200` copy it from the response the headers name, the entry keeps it as
+its revalidation validator (one string and one size charge, not a second copy), a `304` replaces it with
+the header it carried, and `fetched_from_hit`/`cached_response` report it as the hit's date. Nothing a
+page can call loops, retries or recurses here; no cap or budget moves, and the date is a response's own
+value, so no cookie, storage or trust rule is touched.
+
+Verify: `crates/meow-net/tests/it/http_cache.rs::a_cache_hit_keeps_the_responses_last_modified` was RED
+first (`fetched_from_hit dropped the stored date`: `None` for a date the server sent) and is GREEN on
+both document paths, with the server asked once. `scripts/gate.sh` prints `GATE ok` and
+`scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-16.
 

@@ -63,13 +63,15 @@ pub(crate) struct Hit {
     /// The stored `Content-Security-Policy`, for the same reason: a page served from this copy must
     /// run under the policy its response carried, or a reload would be the way around it.
     pub csp: Option<String>,
+    /// The stored `Last-Modified`, for the same reason: a page served from this copy reports the date
+    /// its response carried, and revalidation sends the same string. The cache keeps no other header.
+    pub last_modified: Option<String>,
 }
 
 #[derive(Debug)]
 struct Entry {
     hit: Hit,
     etag: Option<String>,
-    last_modified: Option<String>,
     stored_at: Instant,
     lifetime: Duration,
     last_used: u64,
@@ -89,8 +91,8 @@ impl Entry {
             + string(&self.hit.content_type)
             + string(&self.hit.content_disposition)
             + string(&self.hit.csp)
+            + string(&self.hit.last_modified)
             + string(&self.etag)
-            + string(&self.last_modified)
             + 256
     }
 
@@ -136,10 +138,10 @@ impl Cache {
         entry.last_used = tick;
         if entry.fresh(now) {
             Lookup::Fresh(entry.hit.clone())
-        } else if entry.etag.is_some() || entry.last_modified.is_some() {
+        } else if entry.etag.is_some() || entry.hit.last_modified.is_some() {
             Lookup::Stale {
                 etag: entry.etag.clone(),
-                last_modified: entry.last_modified.clone(),
+                last_modified: entry.hit.last_modified.clone(),
             }
         } else {
             self.remove(key);
@@ -171,15 +173,13 @@ impl Cache {
             return;
         }
         let etag = meta.etag.clone();
-        let last_modified = meta.last_modified.clone();
-        if lifetime.is_zero() && etag.is_none() && last_modified.is_none() {
+        if lifetime.is_zero() && etag.is_none() && meta.last_modified.is_none() {
             return; // stale at once and nothing to revalidate with
         }
         self.tick += 1;
         let entry = Entry {
             hit,
             etag,
-            last_modified,
             stored_at: now,
             lifetime,
             last_used: self.tick,
@@ -209,7 +209,7 @@ impl Cache {
             entry.etag = meta.etag.clone();
         }
         if meta.last_modified.is_some() {
-            entry.last_modified = meta.last_modified.clone();
+            entry.hit.last_modified = meta.last_modified.clone();
         }
         entry.stored_at = now;
         entry.last_used = tick;
@@ -414,6 +414,7 @@ mod tests {
             content_type: None,
             content_disposition: None,
             csp: None,
+            last_modified: None,
         }
     }
 

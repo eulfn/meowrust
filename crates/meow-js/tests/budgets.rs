@@ -213,28 +213,44 @@ fn a_callback_is_cut_at_the_budget_the_call_was_given() {
 
 /// A selector under the 4 KiB cap can still nest `:is(` 819 deep — the most the cap allows. The parse
 /// and the match run inside one native call, which the script interrupt cannot cut, and the selector
-/// parser recurses per level, so the reviewer asked whether that recursion is bounded. It must return
-/// or throw — a native stack overflow would abort the process and take every tab with it.
+/// parser recurses per level, so this must return or throw: a native stack overflow would abort the
+/// process and take every tab with it. `:is` is the deepest form; `:not`, `:where` and `:has` reach the
+/// same parser and are probed at their own depth under the cap.
 #[test]
 fn a_deeply_nested_selector_does_not_overflow_the_native_stack() {
-    let nested = format!("{}a{}", ":is(".repeat(819), ")".repeat(819));
-    assert_eq!(
-        nested.len(),
-        meow_js::MAX_SELECTOR_BYTES,
-        "the probe must sit exactly at the cap"
-    );
-    let (doc, errs, took) = run(&format!(
-        r#"<title>t</title><div id=d></div><script>
+    // State the stack, rather than inherit the harness's: a gate that raised RUST_MIN_STACK would
+    // otherwise widen the test's stack and weaken this proof without a word.
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            for pseudo in [":is(", ":not(", ":where(", ":has("] {
+                let depth = (meow_js::MAX_SELECTOR_BYTES - 1) / (pseudo.len() + 1);
+                let nested = format!("{}a{}", pseudo.repeat(depth), ")".repeat(depth));
+                assert!(
+                    nested.len() <= meow_js::MAX_SELECTOR_BYTES,
+                    "{pseudo} at {depth} is over the cap"
+                );
+                assert!(
+                    nested.len() + pseudo.len() + 1 > meow_js::MAX_SELECTOR_BYTES,
+                    "{pseudo} at {depth} is not the deepest the cap allows"
+                );
+                let (doc, errs, took) = run(&format!(
+                    r#"<title>t</title><div id=d></div><script>
           try {{ document.getElementById('d').querySelector('{nested}');
                  document.title = 'returned'; }}
           catch (e) {{ document.title = 'threw:' + e.name; }}
         </script>"#
-    ));
-    assert!(took < Duration::from_secs(3), "took {took:?}");
-    assert!(errs.is_empty(), "{errs:?}");
-    let out = caught(&doc);
-    assert!(
-        out == "returned" || out.starts_with("threw:"),
-        "the query neither returned nor threw: {out:?}"
-    );
+                ));
+                assert!(took < Duration::from_secs(3), "{pseudo} took {took:?}");
+                assert!(errs.is_empty(), "{pseudo}: {errs:?}");
+                let out = caught(&doc);
+                assert!(
+                    out == "returned" || out.starts_with("threw:"),
+                    "{pseudo}: the query neither returned nor threw: {out:?}"
+                );
+            }
+        })
+        .expect("the probe thread")
+        .join()
+        .expect("the probe thread");
 }
