@@ -132,9 +132,10 @@ fn a_page_that_used_its_budget_answers_again_after_idling() {
 
 #[test]
 fn the_idle_scale_seam_refuses_a_scale_that_cannot_be_a_rate() {
-    // A NaN, infinite or negative scale would travel into `Duration::mul_f64` inside `refill` and
-    // panic on the first call into JS: the typo must fail at the seam instead.
-    for scale in [f64::NAN, f64::INFINITY, -1.0] {
+    // A NaN, infinite, negative or absurdly large scale would travel into `Duration::mul_f64` inside
+    // `refill` and panic on the first call into JS: the typo must fail at the seam instead. A huge
+    // finite rate is the one the old `is_finite && >= 0.0` check let through.
+    for scale in [f64::NAN, f64::INFINITY, -1.0, 1e300] {
         let refused = std::panic::catch_unwind(|| with_idle_scale(scale, || {})).is_err();
         assert!(refused, "with_idle_scale accepted {scale}");
     }

@@ -2634,11 +2634,12 @@ pub fn with_script_budget<T>(budget: Duration, f: impl FnOnce() -> T) -> T {
 /// real clock.
 #[doc(hidden)]
 pub fn with_idle_scale<T>(scale: f64, f: impl FnOnce() -> T) -> T {
-    // A NaN, infinite or negative scale would travel into `Duration::mul_f64` inside `refill` and
-    // panic on the first call into JS; fail here, where the typo is.
+    // A NaN, infinite, negative or absurdly large scale would travel into `Duration::mul_f64` inside
+    // `refill` and panic on the first call into JS; fail here, where the typo is. A test wants a
+    // faster clock, not a billionfold one.
     assert!(
-        scale.is_finite() && scale >= 0.0,
-        "with_idle_scale: {scale} is not a finite, non-negative rate"
+        scale.is_finite() && (0.0..=1e6).contains(&scale),
+        "with_idle_scale: {scale} is not a rate between 0 and 1e6"
     );
     /// Puts the real clock back even when `f` panics.
     struct Restore(f64);
