@@ -248,6 +248,68 @@ fn the_clicked_submit_control_is_the_one_sent() {
     );
 }
 
+/// A submit control with no `value` attribute carries its label, as a browser's does: the clicked
+/// `<button>`'s own text content, and an `<input type=submit>`'s default `Submit`. Before this both
+/// sent an empty value (`go=`), one of the two form rules `docs/KNOWN_ISSUES.md` still listed as
+/// missing. A reset or a plain button input contributes nothing of its own.
+#[test]
+fn a_submit_control_without_a_value_sends_its_label() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>Label</title><body>\
+         <form action=\"http://example.test/button\" method=\"post\">\
+         <button name=\"go\">Save</button></form></body>",
+    );
+    click(&mut doc, "button");
+    let request = links.take_last().expect("the form submitted");
+    assert_eq!(post_body(&request), "go=Save");
+
+    let (mut doc, links) = build(
+        "<!doctype html><title>Label</title><body>\
+         <form action=\"http://example.test/input\" method=\"post\">\
+         <input type=\"reset\" name=\"r\" value=\"reset\">\
+         <input type=\"button\" name=\"b\" value=\"b\">\
+         <input type=\"submit\" name=\"go\"></form></body>",
+    );
+    click(&mut doc, "[type=submit]");
+    let request = links.take_last().expect("the form submitted");
+    assert_eq!(post_body(&request), "go=Submit");
+}
+
+/// The `value` attribute still wins over the label, for both kinds of submit control.
+#[test]
+fn an_explicit_value_wins_over_the_label() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>Value</title><body>\
+         <form action=\"http://example.test/v\" method=\"post\">\
+         <button name=\"go\" value=\"save\">Save</button>\
+         <input type=\"submit\" name=\"alt\" value=\"other\"></form></body>",
+    );
+    click(&mut doc, "button");
+    assert_eq!(
+        post_body(&links.take_last().expect("the button submitted")),
+        "go=save"
+    );
+    click(&mut doc, "[type=submit]");
+    assert_eq!(
+        post_body(&links.take_last().expect("the input submitted")),
+        "alt=other"
+    );
+}
+
+/// The label is page text, so a page cannot smuggle a second pair through it: the value is encoded
+/// like any other, and `&` and `=` inside it stay inside the one value.
+#[test]
+fn a_submit_labels_text_cannot_inject_another_pair() {
+    let (mut doc, links) = build(
+        "<!doctype html><title>Inject</title><body>\
+         <form action=\"http://example.test/i\" method=\"post\">\
+         <button name=\"go\">a&amp;b=c</button></form></body>",
+    );
+    click(&mut doc, "button");
+    let request = links.take_last().expect("the form submitted");
+    assert_eq!(post_body(&request), "go=a%26b%3Dc");
+}
+
 /// M5: an `<input type=image>` reports where it was clicked. The test's synthetic click lands at the
 /// centre of the image's laid-out box, so the submit must carry that centre — `name=x.y` with the
 /// integer `name.x` and `name.y` — and the other image input, never clicked, must add no field.
