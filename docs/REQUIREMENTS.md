@@ -25,9 +25,8 @@ R7. `scripts/gate.sh` runs, in order: `cargo fmt --all --check`, `cargo clippy -
     or the `tempfile` crate; a test dir goes through `common::TmpDir` under `target/tmp`, or
     `CARGO_TARGET_TMPDIR` for a crate with no `tests/common`), BOUNDED (every `new Map()`, `new Set()` or
     `[]` the prelude keeps for the document's life says under `// bounded:`, on its line or the one above,
-    what caps it: a cap constant, where an entry leaves, or the limit that stops a page; one the script
-    names as another branch's fix prints `BOUNDED note <name>` instead) and DECREF (no line a branch adds
-    to a crate's `src/` names a decision by its `D`-number); with
+    what caps it: a cap constant, where an entry leaves, or the limit that stops a page) and DECREF (no line
+    a branch adds to a crate's `src/` names a decision by its `D`-number); with
     `--perf`, the bench. It stops at the first failing step and exits non-zero.
 R8. On success `scripts/gate.sh` prints one line per step and exactly one final line
     `GATE ok tests=<passed>/<total> perf=<ok|skipped|regressed>`, then exits 0.

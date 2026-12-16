@@ -370,33 +370,17 @@ echo "TMPDIR ok"
 # `[]` the prelude builds at its top indent must say, on its line or the one above, why it stays bounded:
 # the cap constant, where an entry leaves, or the existing limit that stops it. Text only, no cargo; a tree
 # with no prelude (the workflow selftest's throwaway crates) has nothing to check.
-#
-# One collection's reason is another branch's: `mqls`, whose comment and constructor hermes/review-165b011
-# rewrites so a list a page makes and drops stops being kept. Its marker and any cap land with that fix, so
-# this tree names it here instead: the gate prints a note for it every run, and the name goes when it lands.
 PRELUDE=$ROOT/crates/meow-js/src/prelude.js
-BOUNDED_PENDING="mqls"
 unbounded=""
 if [ -f "$PRELUDE" ]; then
-  found=$(awk -v pending="$BOUNDED_PENDING" '
+  unbounded=$(awk '
     /^  (const|let) [A-Za-z_$][A-Za-z0-9_$]* = (new (Map|Set)\(\)|\[\]);/ {
       if (prev !~ /\/\/ bounded:/ && $0 !~ /\/\/ bounded:/) {
-        name = $0
-        sub(/^  (const|let) /, "", name)
-        sub(/ = .*/, "", name)
-        if (index(" " pending " ", " " name " ") > 0) {
-          print "BOUNDED note " name ": its reason lands with hermes/review-165b011"
-        } else {
-          printf "%d:%s\n", NR, $0
-        }
+        printf "%d:%s\n", NR, $0
       }
     }
     { prev = $0 }
   ' "$PRELUDE")
-  if [ -n "$found" ]; then
-    printf '%s\n' "$found" | grep '^BOUNDED note' || true
-    unbounded=$(printf '%s\n' "$found" | grep -v '^BOUNDED note' || true)
-  fi
 fi
 if [ -n "$unbounded" ]; then
   printf '%s\n' "$unbounded"
