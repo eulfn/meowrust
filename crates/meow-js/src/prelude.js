@@ -43,6 +43,7 @@
     if (id == null) return null;
     let e = cache.get(id);
     if (!e) {
+      let def;
       if (n.kind(id) === 3) e = new Text(id, NODE_TOKEN);
       else if (n.kind(id) === 8) e = new Comment(id, NODE_TOKEN);
       else {
@@ -50,14 +51,15 @@
         e = tag === "link" ? new HTMLLinkElement(id, NODE_TOKEN)
           : tag === "script" ? new HTMLScriptElement(id, NODE_TOKEN)
           : new HTMLElement(id, NODE_TOKEN);
-        const def = ce.get(tag);
-        if (def) {
-          Object.setPrototypeOf(e, def.prototype);
-          constructElement(e, def);
-        }
+        def = ce.get(tag);
+        if (def) Object.setPrototypeOf(e, def.prototype);
       }
       e = watch(e, e.constructor.name);
       cache.set(id, e);
+      // After the cache, never before: a constructor that reaches its own node (`getElementById`,
+      // `querySelectorAll`) must get this wrapper, which `ceBuilt` skips, or it builds a second one and
+      // runs itself again until the stack runs out.
+      if (def) constructElement(e, def);
     }
     return e;
   };
