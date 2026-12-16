@@ -408,3 +408,64 @@ fn fetch_page_refuses_a_cross_origin_request_before_it_is_sent() {
         "the request reached the other origin before it was refused"
     );
 }
+
+/// The connector chain the shell's agent is built from tries every resolved address: a dead IPv6
+/// address ahead of a listening loopback server — the shape `www.gnu.org` has on a host with no
+/// IPv6 route — must not end the request while the second address answers. The survey's gnu row
+/// failed on such a host even though both A and AAAA were resolved.
+#[test]
+fn a_request_tries_every_resolved_address() {
+    use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
+
+    /// Resolves every name to `[2001:db8::1]:1` and then to `second`, as a resolver with a dead
+    /// IPv6 address first would.
+    #[derive(Debug)]
+    struct DeadV6Then(std::net::SocketAddr);
+
+    impl Resolver for DeadV6Then {
+        fn resolve(
+            &self,
+            _uri: &ureq::http::Uri,
+            _config: &ureq::config::Config,
+            _timeout: ureq::unversioned::transport::NextTimeout,
+        ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+            let mut addrs = self.empty();
+            addrs.push("[2001:db8::1]:1".parse().unwrap());
+            addrs.push(self.0);
+            Ok(addrs)
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let second = listener.local_addr().expect("addr");
+    let served = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("accept");
+        let mut request = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = socket.read(&mut buf).expect("read the request");
+            if n == 0 {
+                break;
+            }
+            request.extend_from_slice(&buf[..n]);
+        }
+        let response = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecond";
+        socket.write_all(response.as_bytes()).ok();
+    });
+
+    let agent = meow_net::agent_with_resolver(
+        Duration::from_millis(200),
+        Duration::from_secs(5),
+        DeadV6Then(second),
+    );
+    let mut response = agent
+        .get("http://two-addresses.test/")
+        .call()
+        .expect("the request did not fall through to the second address");
+    assert_eq!(
+        response.body_mut().read_to_string().expect("body"),
+        "second",
+        "the request did not land on the listening address"
+    );
+    served.join().expect("the server thread");
+}
