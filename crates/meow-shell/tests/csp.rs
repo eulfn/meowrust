@@ -345,6 +345,128 @@ fn img_src_judges_every_image_url_including_data() {
     assert!(meow_net::ScriptPolicy::parse("").allows_image(doc, "https://example.test/i.png"));
 }
 
+/// A loopback server for a page and its stylesheet: a `.css` path answers `sheet` as `text/css`,
+/// everything else answers `page` as `text/html`, and every path is recorded. `header` is the
+/// response header block (the page's `Content-Security-Policy` or nothing).
+fn serve_site(header: &str, page: String, sheet: String) -> (String, Log) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    let log: Log = Arc::default();
+    let record = log.clone();
+    let header = header.to_owned();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut buf = [0u8; 2048];
+            let read = stream.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..read]).into_owned();
+            let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+            record.lock().unwrap().push(path.clone());
+            let (content_type, reply) = if path.ends_with(".css") {
+                ("text/css", sheet.as_str())
+            } else {
+                ("text/html", page.as_str())
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n{header}\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+            stream.write_all(response.as_bytes()).ok();
+        }
+    });
+    (base, log)
+}
+
+/// Resolve frames until the element at `id` lays out `want` pixels wide, bounded so a sheet the
+/// policy refused cannot hang the test.
+fn poll_width(doc: &mut PageDoc, id: &str, want: f64) -> bool {
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        doc.resolve_frame(Timestamp::from_duration(start.elapsed()));
+        if (width(doc, id) - want).abs() < 0.5 {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+/// `style-src` holds a linked stylesheet the way `img-src` holds an image: a page under
+/// `style-src 'self'` never asks another site for its sheet, while its own same-origin sheet still
+/// applies; a page with no policy loads the other site's sheet and applies it.
+#[test]
+fn style_src_self_never_fetches_another_sites_stylesheet() {
+    let (other, other_log) = serve_site("", String::new(), "#box{width:321px}".to_owned());
+    let html = format!(
+        "<!doctype html><html><head><link rel=stylesheet href=\"{other}/x.css\">\
+         <link rel=stylesheet href=\"/own.css\"></head><body><div id=box>x</div></body></html>"
+    );
+    let (base, log) = serve_site(
+        "Content-Security-Policy: style-src 'self'\r\n",
+        html,
+        "#box{width:123px}".to_owned(),
+    );
+    let mut doc = page(&format!("{base}/page"));
+    let seen = asked_within(&other_log, "/x.css", Duration::from_millis(500));
+    assert!(
+        !seen,
+        "style-src 'self' let the page ask another site for its stylesheet"
+    );
+    assert!(
+        asked(&log, "/own.css"),
+        "the same-origin sheet was not requested"
+    );
+    assert!(
+        poll_width(&mut doc, "box", 123.0),
+        "the same-origin sheet never applied: width {}",
+        width(&doc, "box")
+    );
+
+    // No policy: the other site's sheet is fetched and applied, as before the directive existed.
+    let (other, other_log) = serve_site("", String::new(), "#box{width:321px}".to_owned());
+    let html = format!(
+        "<!doctype html><html><head><link rel=stylesheet href=\"{other}/x.css\"></head>\
+         <body><div id=box>x</div></body></html>"
+    );
+    let (base, _log) = serve_site("", html, String::new());
+    let mut doc = page(&format!("{base}/page"));
+    assert!(
+        asked_within(&other_log, "/x.css", Duration::from_millis(500)),
+        "a page with no policy did not fetch the linked stylesheet"
+    );
+    assert!(
+        poll_width(&mut doc, "box", 321.0),
+        "a page with no policy did not apply the linked stylesheet: width {}",
+        width(&doc, "box")
+    );
+}
+
+/// The directive decides a stylesheet URL: `'self'` admits the page's own origin only, `default-src`
+/// stands in when `style-src` is absent, a list for another kind says nothing, and a list naming only
+/// tokens this build cannot judge keeps failing open.
+#[test]
+fn style_src_judges_a_stylesheet_url() {
+    let doc = "https://example.test/page";
+    let own = "https://example.test/s.css";
+    let other = "https://other.test/s.css";
+    let none = meow_net::ScriptPolicy::parse("style-src 'none'");
+    assert!(!none.allows_stylesheet(doc, own));
+    assert!(!none.allows_stylesheet(doc, other));
+    let itself = meow_net::ScriptPolicy::parse("style-src 'self'");
+    assert!(itself.allows_stylesheet(doc, own));
+    assert!(!itself.allows_stylesheet(doc, other));
+    let fallback = meow_net::ScriptPolicy::parse("default-src 'none'");
+    assert!(!fallback.allows_stylesheet(doc, own));
+    let scripts = meow_net::ScriptPolicy::parse("script-src 'none'");
+    assert!(scripts.allows_stylesheet(doc, other));
+    assert!(
+        meow_net::ScriptPolicy::parse("style-src 'report-sample'").allows_stylesheet(doc, other)
+    );
+    assert!(meow_net::ScriptPolicy::parse("").allows_stylesheet(doc, other));
+}
+
 /// A nonce still admits the `<style>` element a script builds with it under a nonce-only policy.
 #[test]
 fn a_nonce_lets_a_script_add_its_style_block() {
