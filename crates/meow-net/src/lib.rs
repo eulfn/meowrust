@@ -599,8 +599,8 @@ struct Route<'a> {
     /// The page's `style-src`, when the request is a linked stylesheet: judged on every hop as
     /// `image_policy` is, so a redirect cannot carry the sheet to a URL the page could not have named.
     style_policy: Option<(&'a ScriptPolicy, &'a str)>,
-    /// The page's `form-action`, when the request is a form POST: judged on every hop as
-    /// `image_policy` is, so a redirect cannot carry the submitted body to a URL the policy refuses.
+    /// The page's `form-action`, for a form POST or a GET form's navigation: judged on every hop as
+    /// `image_policy` is, so a redirect cannot carry the submission to a URL the policy refuses.
     form_policy: Option<(&'a ScriptPolicy, &'a str)>,
 }
 
@@ -1512,14 +1512,17 @@ pub fn document_download_from_with_referrer(
     document_download_from_with_referrer_and_policy(initiator, target, referrer_policy, None)
 }
 
-/// [`document_download_from_with_referrer`], carrying the submitting page's `form-action` for a GET
-/// form: every redirect hop is judged by it before its request goes out, as a POST's hops are, so an
-/// allowed action that answers 302 to a URL the policy refuses is never sent the form's query.
+/// [`document_download_from_with_referrer`], carrying the submitting document's `form-action` for a
+/// GET form, with the submitting document's own URL as the document it is judged against: every
+/// redirect hop is judged by it before its request goes out, as a POST's hops are, so an allowed
+/// action that answers 302 to a URL the policy refuses is never sent the form's query. The document
+/// URL is its own argument, not `initiator`: a `data:` or `file:` page has no http(s) initiator, and
+/// its policy still judges the form's hops.
 pub fn document_download_from_with_referrer_and_policy(
     initiator: Option<&str>,
     target: &str,
     referrer_policy: ReferrerPolicy,
-    form_policy: Option<&ScriptPolicy>,
+    form_policy: Option<(&ScriptPolicy, &str)>,
 ) -> Result<FetchedDocument, NetError> {
     document_start(
         agent(),
@@ -1546,7 +1549,7 @@ fn document_start(
     retry: bool,
     save: Option<Duration>,
     referrer_policy: ReferrerPolicy,
-    form_policy: Option<&ScriptPolicy>,
+    form_policy: Option<(&ScriptPolicy, &str)>,
 ) -> Result<FetchedDocument, NetError> {
     let started = match send_start(
         agent,
@@ -1557,7 +1560,7 @@ fn document_start(
         Route {
             // A GET form's hop is judged with the page that submitted it as the document, the same
             // `form-action` rule a POST's hops get.
-            form_policy: form_policy.zip(initiator),
+            form_policy,
             ..Route::top_from_with_referrer(initiator, referrer_policy)
         },
         save,
@@ -5599,5 +5602,38 @@ mod tests {
             panic!("a cached stylesheet from a refused URL was served");
         };
         assert!(err.to_string().contains("style-src"), "{err}");
+    }
+
+    /// Every policy a `Route` carries is judged against a cached copy, as its live request is: a
+    /// field `cached_copy_refusal` forgot would let a stored response skip the rule.
+    #[test]
+    fn every_route_policy_is_judged_against_a_cached_copy() {
+        let hit = cache::Hit {
+            bytes: Arc::new(Vec::new()),
+            charset: None,
+            final_url: "https://b.test/file".to_owned(),
+            content_type: None,
+            content_disposition: None,
+            csp: None,
+            last_modified: None,
+        };
+        let doc = "https://a.test/";
+        let policy = ScriptPolicy::parse("img-src 'self'; style-src 'self'; form-action 'self'");
+        let routes: [(&str, Route); 3] = [
+            ("img-src", Route::for_image(doc, &policy)),
+            ("style-src", Route::for_stylesheet(doc, &policy)),
+            (
+                "form-action",
+                Route::for_form_post_with_policy(doc, ReferrerPolicy::default(), Some(&policy)),
+            ),
+        ];
+        for (name, route) in routes {
+            let refusal = cached_copy_refusal(&hit, route)
+                .unwrap_or_else(|| panic!("cached_copy_refusal ignores the route's {name} policy"));
+            assert!(
+                refusal.to_string().contains(name),
+                "the refusal does not name {name}: {refusal}"
+            );
+        }
     }
 }

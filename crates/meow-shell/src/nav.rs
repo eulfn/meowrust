@@ -162,7 +162,7 @@ fn load_http(
     initiator: Option<&str>,
     limit: usize,
     referrer_policy: ReferrerPolicy,
-    form_policy: Option<&meow_net::ScriptPolicy>,
+    form_policy: Option<(&meow_net::ScriptPolicy, &str)>,
 ) -> Result<LoadedHttp, LoadError> {
     // The full URL goes to meow-net: ureq reads its userinfo and sends `Authorization: Basic`, which
     // is the only way to reach a Basic-auth site in this browser (fbe57fd review blocker 1). The
@@ -794,9 +794,11 @@ enum Job {
         initiator: Option<String>,
         /// The `Referrer-Policy` the starting page named, applied to every hop's `Referer`.
         referrer_policy: ReferrerPolicy,
-        /// A GET form's `form-action`, judged on every redirect hop with the submitting page (the
-        /// load's initiator) as the document; `None` for a link or a typed load.
-        form_policy: Option<meow_net::ScriptPolicy>,
+        /// A GET form's `form-action` and the submitting document's URL it is judged against on
+        /// every redirect hop; `None` for a link or a typed load. The document URL is kept apart
+        /// from `initiator`: a `data:` or `file:` page has no http(s) initiator, and its policy
+        /// still judges the form's hops.
+        form_policy: Option<(meow_net::ScriptPolicy, String)>,
     },
     Post {
         doc_url: String,
@@ -841,14 +843,19 @@ impl Load {
         self
     }
 
-    /// Carry the submitting page's `form-action` on a GET form's load: every redirect hop is judged
-    /// by it, as a POST's is. A load that is not a `Job::Get` keeps its own policy.
-    fn with_form_policy(mut self, policy: Option<&meow_net::ScriptPolicy>) -> Self {
+    /// Carry the submitting page's `form-action` and its document URL on a GET form's load: every
+    /// redirect hop is judged by it, as a POST's is. A load that is not a `Job::Get` keeps its own
+    /// policy.
+    fn with_form_policy(
+        mut self,
+        policy: Option<&meow_net::ScriptPolicy>,
+        doc: Option<String>,
+    ) -> Self {
         if let Job::Get {
             form_policy: slot, ..
         } = &mut self.job
         {
-            *slot = policy.cloned();
+            *slot = policy.zip(doc).map(|(policy, doc)| (policy.clone(), doc));
         }
         self
     }
@@ -882,7 +889,9 @@ impl Load {
                     initiator.as_deref(),
                     limit,
                     referrer_policy,
-                    form_policy.as_ref(),
+                    form_policy
+                        .as_ref()
+                        .map(|(policy, doc)| (policy, doc.as_str())),
                 );
                 (url, page, initiator, referrer_policy)
             }
@@ -1116,8 +1125,9 @@ impl Navigator {
         download: Download,
         policy: Option<&meow_net::ScriptPolicy>,
     ) -> Next {
+        let doc = self.current().map(ToString::to_string);
         match self.go_next(url, download) {
-            Next::Load(load) => Next::Load(load.with_form_policy(policy)),
+            Next::Load(load) => Next::Load(load.with_form_policy(policy, doc)),
             page => page,
         }
     }
@@ -1130,8 +1140,9 @@ impl Navigator {
         download: Download,
         policy: Option<&meow_net::ScriptPolicy>,
     ) -> Next {
+        let doc = self.current().map(ToString::to_string);
         match self.replace_next(url, download) {
-            Next::Load(load) => Next::Load(load.with_form_policy(policy)),
+            Next::Load(load) => Next::Load(load.with_form_policy(policy, doc)),
             page => page,
         }
     }
@@ -1201,9 +1212,10 @@ impl Navigator {
             }
             None => {
                 // A GET form: its document's `form-action` travels on the load, as the POST's does.
+                let doc = self.current().map(ToString::to_string);
                 match nav.go_from_next(from_file, url, download, self.page_initiator(), Step::Push)
                 {
-                    Next::Load(load) => Next::Load(load.with_form_policy(policy)),
+                    Next::Load(load) => Next::Load(load.with_form_policy(policy, doc)),
                     page => page,
                 }
             }
@@ -1673,7 +1685,7 @@ fn load(
     initiator: Option<&str>,
     limit: usize,
     referrer_policy: ReferrerPolicy,
-    form_policy: Option<&meow_net::ScriptPolicy>,
+    form_policy: Option<(&meow_net::ScriptPolicy, &str)>,
 ) -> Page {
     // `url` keeps its userinfo all the way to meow-net: ureq reads it and sends Basic credentials.
     // `shown` is what the document, its title and any error page name, so it never carries them.
