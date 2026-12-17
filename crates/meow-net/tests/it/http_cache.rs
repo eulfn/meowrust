@@ -258,7 +258,7 @@ fn a_cached_page_does_not_bypass_a_get_forms_form_action() {
         Some(&doc),
         &url,
         meow_net::ReferrerPolicy::default(),
-        Some(&policy),
+        Some((&policy, doc.as_str())),
     );
     let err = match refused {
         Err(e) => e,
