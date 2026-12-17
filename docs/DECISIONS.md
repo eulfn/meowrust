@@ -2433,7 +2433,10 @@ How: a new native `computedStyle(node id, property)` beside `getAttr` returns bl
 `BaseDocument::resolved_style_value` for an element; blitz-dom resolves a `display: none` subtree's own
 style on demand and answers `""` for an unknown property or a node outside the document. `computedValue`
 keeps the inline `style` attribute's own string as the first answer, returns the native's string when it
-is non-empty, and keeps the initial `display`/`visibility` fallback for a detached node. The Proxy and
+is non-empty, and keeps the initial `display`/`visibility` fallback for a detached node. The native
+answers `""` while no style pass has run — the document root has no primary styles, which is the order
+`build_page` starts the page's scripts in — so the first script run keeps that fallback and resolved
+values apply from the first frame on (timers and event handlers). The Proxy and
 `getPropertyValue` are unchanged. No cap, budget or trust rule changes: the native refuses a stale handle
 as `getAttr` does, and the script deadline still bounds what a page can call in a loop.
 
@@ -2442,9 +2445,10 @@ color `""`; inherited color `""`; the `display: none` subtree read `block`) and 
 `a_stylesheet_rule_gives_the_resolved_display_and_color`, `a_child_inherits_color_from_its_parent`,
 `a_node_inside_display_none_resolves_its_own_display_and_color`,
 `an_unknown_property_on_a_resolved_element_is_empty`,
-`inline_style_still_wins_over_a_stylesheet_rule` and `a_detached_element_keeps_the_initial_display`; the
-four earlier tests stay green with the harness resolving style before the scripts, as the shell's first
-frame does. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`.
+`inline_style_still_wins_over_a_stylesheet_rule`, `a_detached_element_keeps_the_initial_display` and
+`first_run_without_a_style_pass_keeps_the_initial_display` (RED before the fix, `inline|inline`; it runs
+the page's scripts with no style pass, the order `build_page` uses) and the other ten tests stay green.
+`scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`.
 Date: 2026-12-17.
 ## D338: `Response.formData()` parses urlencoded pairs and multipart text parts
 

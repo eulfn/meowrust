@@ -11,7 +11,8 @@ fn run(html: &str) -> (BaseDocument, Vec<String>) {
         ..DocumentConfig::default()
     };
     let mut doc = HtmlDocument::from_html(html, config).into_inner();
-    // The shell's first frame resolves style before the page's scripts run.
+    // as after the first frame (timers, events): the shell's first frame resolves style before the
+    // page's scripts run.
     doc.resolve_at_time_origin();
     let errs = meow_js::run_document_scripts(&mut doc, None);
     (doc, errs)
@@ -168,4 +169,35 @@ fn a_detached_element_keeps_the_initial_display() {
          document.getElementById('out').textContent = d.display + '|' + s.display + '|' + s.visibility;",
     );
     assert_eq!(got, "block|inline|visible");
+}
+
+/// The shell's real order: `build_page` parses the page and starts its scripts without a style pass,
+/// so the stylist is still unflushed and only the inline style and the initial display/visibility
+/// answer.
+fn run_unresolved(html: &str) -> (BaseDocument, Vec<String>) {
+    let config = DocumentConfig {
+        html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+        ..DocumentConfig::default()
+    };
+    let mut doc = HtmlDocument::from_html(html, config).into_inner();
+    let errs = meow_js::run_document_scripts(&mut doc, None);
+    (doc, errs)
+}
+
+fn report_unresolved(body: &str, script: &str) -> String {
+    let (doc, errs) = run_unresolved(&format!(
+        "<!doctype html><style>#x {{ color: rgb(1, 2, 3) }}</style><body>{body}<i id=out></i><script>{script}</script>"
+    ));
+    assert!(errs.is_empty(), "{errs:?}");
+    out(&doc)
+}
+
+#[test]
+fn first_run_without_a_style_pass_keeps_the_initial_display() {
+    let got = report_unresolved(
+        "<div id=x>x</div><span id=s>y</span>",
+        "var x = getComputedStyle(document.getElementById('x')), s = getComputedStyle(document.getElementById('s'));\
+         document.getElementById('out').textContent = x.display + '|' + s.display;",
+    );
+    assert_eq!(got, "block|inline");
 }
