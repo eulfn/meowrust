@@ -222,6 +222,22 @@ fn a_page_past_the_cap_is_refused_by_the_scan_and_the_measure() {
     assert!(refused, "and `over_limit` refuses that tree");
 }
 
+/// A `<p>` start tag closes an open `<p>` in button scope even when other elements sit above it:
+/// the parser keeps `<span><p>a<p>b</span>` a few levels deep, so a repeated wrapped page must not
+/// reach `TOO_DEEP` and be refused as too deep.
+#[test]
+fn a_paragraph_in_button_scope_closes_through_wrapped_elements() {
+    use meow_shell::depth::{TOO_DEEP, nesting_depth};
+    for wrap in ["span", "label", "sup", "kbd"] {
+        let html = format!("<{wrap}><p>a<p>b</{wrap}>").repeat(5_000);
+        let depth = nesting_depth(&html);
+        assert!(
+            depth < TOO_DEEP,
+            "{wrap}: wrapped paragraphs scanned as depth {depth}"
+        );
+    }
+}
+
 /// The stop only keeps open elements, so it can never lower an answer: a page the model already
 /// over-counted keeps exactly the count it had, and no page becomes loadable by counting less than the
 /// parser builds. The page it did change now counts the two levels per repetition the parser builds.

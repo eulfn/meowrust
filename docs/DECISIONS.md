@@ -2353,3 +2353,27 @@ first: the deferred script read `"loading"`), and the existing
 `a_page_that_waits_for_complete_runs_its_init_once` and `a_page_with_no_scripts_reads_complete` stay
 green. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date:
 2026-12-17.
+
+## D334: the depth scan closes an open `<p>` in button scope through wrapped elements
+
+Why: `push_start` popped an open `<p>` only when it was on top of the scan's stack, so
+`<span><p>a<p>b</span>` repeated grew the scan by two levels per repetition while the parser stayed two
+deep (the next `<p>` closes the old one in button scope); about 4,100 repetitions reached `TOO_DEEP` and
+an ordinary wrapped page was refused as too deep.
+
+How: `Open` gains an O(1) `in_button_scope` lookup beside `in_default_scope` (the default HTML scope
+boundaries plus `<button>`, with `<select>` now counted as the default-scope boundary it is) and a
+`pop_through` helper that closes an element found in the `positions` map and everything above it. When a
+`<p>` or a block start tag arrives and a `<p>` is in button scope, the scan pops through that `<p>`
+instead of only the top, keeping the existing top-is fast path and the special-element end-tag rule
+unchanged. Formatting elements above the `<p>` keep the old over-count, as the scan does not model
+active-formatting reconstruction; `<table>` is left out of the closing set because it closes a `<p>`
+only outside quirks mode, and foreign content keeps the old over-count because its rules do not run
+the in-body p-closing rule. `MAX_DEPTH`, `TOO_DEEP` and the refusal page do not change, and the pops are
+amortized linear in the pushed tags.
+
+Verify: `crates/meow-shell/tests/depth_scan.rs::`
+`a_paragraph_in_button_scope_closes_through_wrapped_elements` was RED first and GREEN after for
+`<span>`, `<label>`, `<sup>` and `<kbd>` wrappers repeated 5,000 times (all below `TOO_DEEP`); the
+existing upper-bound, linearity and table tests, and the `depth.rs` unit tests, stay green.
+`scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.
