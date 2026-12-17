@@ -2584,3 +2584,25 @@ part says `application/octet-stream` (including the overwritten `_type`, which `
 again when the part is written), a plain Blob's filename is `blob`, and the body matches the
 expected bytes exactly. The `fetch`, `xhr`, `binary` and `encoding` test files stay green.
 `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.
+## D343: a revalidated copy is judged by the form-action of the URL it came from
+
+Why: `document_start` returned a cached hit on a 304 without re-running the route's policy. A stale
+entry can hold bytes fetched through a redirect: a page whose `form-action 'self'` submits a GET
+form to `/a` revalidated `/a` with a 304 and was served a cross-origin landing page that had been
+filed under `/a`, although the form never fetched that landing target. The fresh path already
+judged every hop, so the revalidated path was the gap.
+
+How: `document_start` builds its route with the submitting document's `form-policy` tuple (policy
+and document URL, the pair the signature already carries) and passes that same route to
+`send_start`; when the live response is a 304 with a revalidated key, it now calls
+`cached_copy_refusal(&hit, route)` before `fetched_from_hit`, so the stored bytes are judged at the
+URL they came from. A 304 without a cached entry still takes the old retry/live path, and an
+allowed cached copy is served as before. No cap, timeout or trust rule changes; the cached copy
+remains bounded by the body limit, and the refusal is the same form refusal the shell shows.
+
+Verify: `crates/meow-shell/tests/csp.rs::a_get_form_does_not_serve_a_revalidated_copy_from_a_refused_redirect`
+loads `/a` once (302 to a second origin), seeds the stale copy under `/a` with the landing bytes,
+then submits a GET form to `/a` with `form-action 'self'`; the conditional request gets 304 and the
+page is refused instead of served. The existing `csp` form-action and revalidation tests stay
+green; `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`.
+Date: 2026-12-17.
