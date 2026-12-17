@@ -2483,6 +2483,127 @@ fn subtree_height(d: &BaseDocument, from: NodeId, limit: usize) -> usize {
     deepest
 }
 
+/// HTML-escape `s` for text content the way Blitz's serializer does (`html_escape::encode_text`):
+/// `&`, `<` and `>`.
+fn push_text_escaped(out: &mut String, s: &str) {
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+}
+
+/// HTML-escape `s` for a double-quoted attribute value the way Blitz's serializer does
+/// (`html_escape::encode_quoted_attribute`): text's three plus `"` and `'`.
+fn push_attr_escaped(out: &mut String, s: &str) {
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#x27;"),
+            _ => out.push(ch),
+        }
+    }
+}
+
+/// An attribute's name as the HTML fragment serializer writes it (Blitz's `write_attr_name`).
+fn push_attr_name(name: &QualName, out: &mut String) {
+    match name.ns {
+        ns!() | ns!(html) => {}
+        ns!(xml) => out.push_str("xml:"),
+        ns!(xmlns) if name.local.as_str() == "xmlns" => {}
+        ns!(xmlns) => out.push_str("xmlns:"),
+        ns!(xlink) => out.push_str("xlink:"),
+        _ => {
+            if let Some(prefix) = name.prefix.as_deref() {
+                out.push_str(prefix);
+                out.push(':');
+            }
+        }
+    }
+    out.push_str(&name.local);
+}
+
+/// Whether a text node's parent is an HTML raw-text element: its text is written unescaped.
+fn in_raw_text_element(d: &BaseDocument, node: &blitz_dom::Node) -> bool {
+    node.parent
+        .and_then(|id| d.get_node(id))
+        .and_then(|p| p.element_data())
+        .is_some_and(|el| {
+            el.name.ns == ns!(html)
+                && matches!(
+                    el.name.local.as_ref(),
+                    "style" | "script" | "xmp" | "iframe" | "noembed" | "noframes" | "plaintext"
+                )
+        })
+}
+
+/// Write `id` and its subtree to `out` as HTML, walking with an explicit stack: the depth cap is
+/// 8192, so a recursive serializer would overflow the thread's stack on a page-built tree. The
+/// markup is Blitz's `Node::outer_html` (attributes in their stored order, a childless element
+/// written `<tag />`, a raw-text element's text unescaped, an anonymous block or the document
+/// written as nothing), plus a comment written `<!--data-->` at every depth — Blitz's serializer
+/// leaves one out, so `innerHTML` and `outerHTML` lost any comment below the top level.
+fn write_html(d: &BaseDocument, id: NodeId, out: &mut String) {
+    enum Step {
+        Open(NodeId),
+        Close(NodeId),
+    }
+    let mut stack = vec![Step::Open(id)];
+    while let Some(step) = stack.pop() {
+        let id = match step {
+            Step::Open(id) => id,
+            Step::Close(id) => {
+                if let Some(el) = d.get_node(id).and_then(|n| n.element_data()) {
+                    out.push_str("</");
+                    out.push_str(&el.name.local);
+                    out.push('>');
+                }
+                continue;
+            }
+        };
+        let Some(node) = d.get_node(id) else { continue };
+        match &node.data {
+            NodeData::Comment { contents } => {
+                out.push_str("<!--");
+                out.push_str(contents);
+                out.push_str("-->");
+            }
+            NodeData::Text(data) => {
+                if in_raw_text_element(d, node) {
+                    out.push_str(data.content.as_str());
+                } else {
+                    push_text_escaped(out, data.content.as_str());
+                }
+            }
+            NodeData::Element(data) => {
+                out.push('<');
+                out.push_str(&data.name.local);
+                for attr in data.attrs() {
+                    out.push(' ');
+                    push_attr_name(&attr.name, out);
+                    out.push_str("=\"");
+                    push_attr_escaped(out, &attr.value);
+                    out.push('"');
+                }
+                if node.children.is_empty() {
+                    out.push_str(" />");
+                } else {
+                    out.push('>');
+                    stack.push(Step::Close(id));
+                    stack.extend(node.children.iter().rev().copied().map(Step::Open));
+                }
+            }
+            NodeData::AnonymousBlock(_) | NodeData::Document(_) => {}
+        }
+    }
+}
+
 /// The nodes one `setHtml` parse can add, estimated from the markup before the parse: one per start
 /// tag plus, for each non-formatting start tag, one clone per open formatting element (the
 /// active-formatting reconstruction). An estimate, not a measurement: the list is simpler than the
@@ -3373,25 +3494,21 @@ fn install<'js>(
     });
     native!("getHtml", |c, d, id: f64| {
         let id = element(&c, d, id)?;
-        Ok(d.get_node(id)
-            .map(|n| {
-                n.children
-                    .iter()
-                    .filter_map(|&k| d.get_node(k))
-                    .map(|k| match &k.data {
-                        // blitz serializes a comment as nothing; a browser writes `<!--data-->`.
-                        NodeData::Comment { contents } => format!("<!--{contents}-->"),
-                        _ => k.outer_html(),
-                    })
-                    .collect::<String>()
-            })
-            .unwrap_or_default())
+        let mut out = String::new();
+        if let Some(n) = d.get_node(id) {
+            for &child in &n.children {
+                write_html(d, child, &mut out);
+            }
+        }
+        Ok::<_, Error>(out)
     });
-    // `outerHTML`: the node's own markup, through the same serializer `getHtml` runs per child. A text
-    // node serializes as its escaped text; anything without markup (a comment, the document) is empty.
+    // `outerHTML`: the node's own markup, from the same serializer `getHtml` runs per child: an
+    // element, a text node's (escaped) text, a comment as `<!--data-->`, the document as nothing.
     native!("getOuterHtml", |c, d, id: f64| {
         let id = node(&c, d, id)?;
-        Ok(d.get_node(id).map(|n| n.outer_html()).unwrap_or_default())
+        let mut out = String::new();
+        write_html(d, id, &mut out);
+        Ok::<_, Error>(out)
     });
     // Text fields hold their text in the editor, not the attribute; everything else reads `value`.
     native!("getValue", |c, d, id: f64| {

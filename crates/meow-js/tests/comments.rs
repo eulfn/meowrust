@@ -77,3 +77,91 @@ fn a_comment_is_a_comment_node_and_serializes_back() {
         "the comment's type, data, empty children, silent text and round trip"
     );
 }
+
+/// `innerHTML` writes a comment at any depth: one nested inside a span comes out inside the span's
+/// markup, and reparsing that markup keeps it a comment node.
+#[test]
+fn inner_html_writes_a_comment_nested_inside_a_child() {
+    let (doc, errs) = run(
+        r#"<!doctype html><title>c</title><body><div id=p><span><!--x--><b>y</b></span></div><p id=out></p>
+        <script>
+          var p = document.getElementById('p');
+          var html = p.innerHTML;
+          var host = document.createElement('div');
+          host.innerHTML = html;
+          var c = host.firstChild.firstChild;
+          document.getElementById('out').textContent = [html, String(c.nodeType), c.data].join('|');
+        </script></body>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "<span><!--x--><b>y</b></span>|8|x",
+        "a comment nested inside a child is dropped from innerHTML or its reparse"
+    );
+}
+
+/// `span.outerHTML` carries a comment nested inside the span.
+#[test]
+fn outer_html_carries_a_nested_comment() {
+    let (doc, errs) = run(
+        r#"<!doctype html><title>c</title><body><div id=p><span id=s><!--x--><b>y</b></span></div><p id=out></p>
+        <script>
+          document.getElementById('out').textContent = document.getElementById('s').outerHTML;
+        </script></body>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "<span id=\"s\"><!--x--><b>y</b></span>",
+        "outerHTML dropped a comment nested inside the element"
+    );
+}
+
+/// A `createComment` appended inside a nested element serializes in the ancestor's `innerHTML`, and a
+/// write to its `data` shows in the next read.
+#[test]
+fn a_created_comment_inside_a_nested_element_serializes_and_tracks_data() {
+    let (doc, errs) = run(
+        r#"<!doctype html><title>c</title><body><div id=p><span id=s>a</span></div><p id=out></p>
+        <script>
+          var p = document.getElementById('p');
+          var made = document.createComment('y');
+          document.getElementById('s').appendChild(made);
+          var before = p.innerHTML;
+          made.data = 'z';
+          document.getElementById('out').textContent = before + '|' + p.innerHTML;
+        </script></body>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "<span id=\"s\">a<!--y--></span>|<span id=\"s\">a<!--z--></span>",
+        "a created comment in a nested element or its data write is missing from innerHTML"
+    );
+}
+
+/// The depth cap is 8192, so a page can build a chain thousands deep: `innerHTML` walks it with an
+/// explicit stack, writing a comment at the bottom and closing every element, instead of recursing.
+#[test]
+fn inner_html_walks_a_deeply_nested_comment() {
+    let (doc, errs) = run(
+        r#"<!doctype html><title>c</title><body><div id=p></div><p id=out></p>
+        <script>
+          var p = document.getElementById('p');
+          p.innerHTML = '<i>'.repeat(4000) + '<!--deep-->';
+          var html = p.innerHTML;
+          document.getElementById('out').textContent = [
+            String(html.indexOf('<!--deep-->') === 3 * 4000),
+            String(html.endsWith('</i>'.repeat(4000))),
+            String(html.length),
+          ].join('|');
+        </script></body>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "true|true|28011",
+        "a 4000-deep subtree with a comment at the bottom did not serialize"
+    );
+}
