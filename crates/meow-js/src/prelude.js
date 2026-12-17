@@ -8,6 +8,8 @@
   const ce = new Map();
   // bounded: a name's list is deleted when its define() lands; MEMORY_LIMIT (64 MiB) ends a page that only asks.
   const ceWaiting = new Map();
+  // bounded: keyed weakly by the defined class; the names one class observes, lowercased, read once at define.
+  const ceObserved = new WeakMap();
   const kebab = (s) => s.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
   // `el.dataset` is a view of the `data-*` attributes; property reads and writes go to the element
   // (F011 failure 5). It has no ownKeys, so a spread or `Object.keys` sees nothing — pages read named members.
@@ -60,7 +62,7 @@
       e = watch(e, e.constructor.name);
       cache.set(id, e);
       // After the cache, never before: a constructor that reaches its own node (`getElementById`,
-      // `querySelectorAll`) must get this wrapper, which `ceBuilt` skips, or it builds a second one and
+      // `querySelectorAll`) must get this wrapper, which `ceClass` skips, or it builds a second one and
       // runs itself again until the stack runs out.
       if (def) constructElement(e, def);
     }
@@ -79,13 +81,15 @@
   // `HTMLElement`'s tokenless branch — and the members it leaves are forwarded onto the element, so a
   // closure that writes `this.hits` advances where the element reads it. A constructor that throws is
   // logged once and the element stays usable; one that returns another object is refused the same way.
-  const ceBuilt = new WeakSet();
+  // The class each upgraded element was constructed with: the attribute reaction and the removal
+  // walk look the class's observed list up through it.
+  const ceClass = new WeakMap();
   let constructing = null;
   const constructElement = (el, ctor) => {
-    if (ceBuilt.has(el)) return;
+    if (ceClass.has(el)) return;
     // Marked before the run: a constructor that creates another element of its own class must not
     // construct that element's ancestor again, and the node budget bounds how many it can create.
-    ceBuilt.add(el);
+    ceClass.set(el, ctor);
     const newTarget = function () {};
     newTarget.prototype = el;
     const outer = constructing;
@@ -900,6 +904,9 @@
       // The observer sees the child that arrived, not the fragment that carried it (which is empty
       // once the loop is done).
       moRecord("childList", parent._id, { addedNodes: [k] });
+      // The fragment's children never pass the element `appendChild`/`insertBefore` wrappers, so the
+      // custom element connected reaction is called here; a detached fragment connects nothing.
+      if (ce.size && parent.isConnected) ceTree(k, "connectedCallback");
     }
   };
   // `NodeFilter`: the answers a walk's filter gives and the mask bits its `whatToShow` is made of.
@@ -2165,9 +2172,37 @@
     configurable: true,
   });
 
-  // D100: `customElements`. Defining a name makes every element with that tag, now or created later, take the
-  // class's prototype, runs the class's constructor once on it, and calls `connectedCallback` once on those
-  // already in the document. `attributeChangedCallback` and `disconnectedCallback` are never called.
+  // Runs one custom element reaction like an event handler: its own script slice (`n.budget`, capped by
+  // the page's deadline) and a throw logged, never out of the operation that triggered it.
+  const ceCall = (el, name, args) => {
+    try {
+      const f = el[name];
+      if (typeof f !== "function") return;
+      n.budget();
+      f.apply(el, args);
+    } catch (e) {
+      n.err(name, errText(e));
+    }
+  };
+  // Calls `name` on every upgraded custom element in `node`'s subtree — `node` itself first, children in
+  // tree order — so an inserted or removed subtree reacts as a whole. Iterative, so a deep tree costs
+  // heap; only the subtree a script just inserted or removed is walked, never the document.
+  const ceTree = (node, name) => {
+    const stack = [node];
+    while (stack.length) {
+      const w = stack.pop();
+      if (ceClass.has(w)) ceCall(w, name, []);
+      const kids = w.childNodes;
+      for (let i = kids.length - 1; i >= 0; i -= 1) stack.push(kids[i]);
+    }
+  };
+
+  // A minimal `customElements` in the JS prelude: defining a name makes every element with that tag,
+  // now or created later, take the class's prototype and runs the class's constructor once on it.
+  // `connectedCallback` runs on those already in the document and on an upgraded element inserted into
+  // it; `disconnectedCallback` runs once when an upgraded element leaves the document (`removeChild`,
+  // `replaceChild`); `observedAttributes` is read once per class here and `attributeChangedCallback`
+  // hears those names from setAttribute/removeAttribute.
   g.customElements = {
     define(name, ctor) {
       name = String(name);
@@ -2175,6 +2210,19 @@
       if (typeof ctor !== "function") throw new TypeError("the constructor is not a function");
       if (ce.has(name)) throw new Error("custom element already defined: " + name);
       if (!HTMLElement.prototype.isPrototypeOf(ctor.prototype)) throw new TypeError("the class must extend HTMLElement");
+      // Read once per class: a getter runs here, not once per element or per change, and its entries
+      // are lowercased like the attribute names the DOM stores. A getter that throws observes nothing
+      // and is logged, so the script that defined the class keeps running.
+      if (!ceObserved.has(ctor)) {
+        const observed = new Set();
+        try {
+          const list = ctor.observedAttributes;
+          if (list != null) for (const a of list) observed.add(String(a).toLowerCase());
+        } catch (e) {
+          n.err("observedAttributes", errText(e));
+        }
+        ceObserved.set(ctor, observed);
+      }
       ce.set(name, ctor);
       // A valid name may hold a `.`, which a type selector reads as a class, so it is escaped (the rest of the
       // name grammar is identifier-safe). The tag is compared again, so a selector that matched more than the
@@ -2184,9 +2232,7 @@
         if (el.tagName.toLowerCase() !== name) continue;
         Object.setPrototypeOf(el, ctor.prototype);
         constructElement(el, ctor);
-        if (typeof el.connectedCallback === "function") {
-          try { el.connectedCallback(); } catch (e) { n.err("connectedCallback", errText(e)); }
-        }
+        ceCall(el, "connectedCallback", []);
       }
       for (const resolve of ceWaiting.get(name) ?? []) resolve(ctor);
       ceWaiting.delete(name);
@@ -2766,26 +2812,59 @@
       return r;
     };
   };
+  // A custom element reaction follows the tree: an upgraded element inserted (or moved) into a
+  // connected parent hears connectedCallback, one removed from a connected parent hears
+  // disconnectedCallback. Only the subtree that moved is walked, never the document.
   moPatch(Element.prototype, "appendChild", (el, a) => {
-    // A fragment's children are recorded one by one where they move; the fragment itself has no
-    // childList entry.
-    if (!(a[0] && a[0]._fragment)) moRecord("childList", el._id, { addedNodes: [a[0]] });
+    // A fragment's children are recorded one by one where they move (`adoptFragment`); the fragment
+    // itself has no childList entry and is not a custom element.
+    if (a[0] && a[0]._fragment) return;
+    moRecord("childList", el._id, { addedNodes: [a[0]] });
+    if (ce.size && el.isConnected) ceTree(a[0], "connectedCallback");
   });
   moPatch(Element.prototype, "insertBefore", (el, a) => {
-    if (!(a[0] && a[0]._fragment)) moRecord("childList", el._id, { addedNodes: [a[0]] });
+    if (a[0] && a[0]._fragment) return;
+    moRecord("childList", el._id, { addedNodes: [a[0]] });
+    if (ce.size && el.isConnected) ceTree(a[0], "connectedCallback");
   });
-  moPatch(Element.prototype, "removeChild", (el, a) =>
-    moRecord("childList", el._id, { removedNodes: [a[0]] }));
+  moPatch(Element.prototype, "removeChild", (el, a) => {
+    moRecord("childList", el._id, { removedNodes: [a[0]] });
+    // A parent still in the document after the removal means the removed child was in it too.
+    if (ce.size && el.isConnected) ceTree(a[0], "disconnectedCallback");
+  });
   moPatch(Element.prototype, "replaceChild", (el, a) => {
     // A fragment's arriving children were recorded by the move; a plain new child is added here. The
     // old child is always one removedNodes entry.
     const added = a[0] && a[0]._fragment ? [] : [a[0]];
     moRecord("childList", el._id, { addedNodes: added, removedNodes: [a[1]] });
+    if (a[0] === a[1] || !ce.size || !el.isConnected) return; // replaceChild(c, c) replaces nothing
+    ceTree(a[1], "disconnectedCallback");
+    for (const k of added) ceTree(k, "connectedCallback");
   });
-  moPatch(Element.prototype, "setAttribute", (el, a) =>
-    moRecord("attributes", el._id, { attributeName: String(a[0]) }));
-  moPatch(Element.prototype, "removeAttribute", (el, a) =>
-    moRecord("attributes", el._id, { attributeName: String(a[0]) }));
+  // Custom element attribute reactions: an observed attribute (the class's list read once at define,
+  // names lowercased) hears attributeChangedCallback(name, oldValue, newValue) once per change, with
+  // `null` for an absent old or new value. The wrapper reads the old value before the native call and
+  // the new one after it, on the same path as the MutationObserver record.
+  const moAttr = (method, removing) => {
+    const orig = Element.prototype[method];
+    Element.prototype[method] = function (...args) {
+      const name = String(args[0]);
+      const key = name.toLowerCase();
+      const ctor = ceClass.get(this);
+      const observed = ctor && ceObserved.get(ctor);
+      const heard = observed && observed.has(key);
+      const oldValue = heard ? (n.getAttr(this._id, key) ?? null) : null;
+      const r = orig.apply(this, args);
+      moRecord("attributes", this._id, { attributeName: name });
+      if (heard) {
+        const newValue = removing ? null : (n.getAttr(this._id, key) ?? null);
+        ceCall(this, "attributeChangedCallback", [key, oldValue, newValue]);
+      }
+      return r;
+    };
+  };
+  moAttr("setAttribute", false);
+  moAttr("removeAttribute", true);
   const moText = Object.getOwnPropertyDescriptor(Node.prototype, "textContent");
   Object.defineProperty(Node.prototype, "textContent", {
     configurable: true,

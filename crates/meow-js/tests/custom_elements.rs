@@ -263,3 +263,89 @@ fn a_constructor_that_queries_its_own_element_runs_once() {
         "the constructor forked or re-ran its element"
     );
 }
+
+/// `observedAttributes` names the attributes that call `attributeChangedCallback(name, oldValue,
+/// newValue)`: the list is read once per class at define (not per element or per change), only the
+/// observed names reach the callback, and an absent old or new value is `null`.
+#[test]
+fn attribute_changes_reach_the_observed_attributes_of_an_upgraded_element() {
+    let (doc, errs) = run(r#"<x-g id=g></x-g><i id=out></i>
+        <script>
+          var log = [];
+          var reads = 0;
+          class XG extends HTMLElement {
+            static get observedAttributes() { reads += 1; return ['x']; }
+            attributeChangedCallback(name, oldValue, newValue) {
+              log.push(name + ':' + oldValue + ':' + newValue);
+            }
+          }
+          customElements.define('x-g', XG);
+          var g = document.getElementById('g');
+          g.setAttribute('x', '1');
+          g.setAttribute('x', '2');
+          g.removeAttribute('x');
+          g.setAttribute('y', '1');
+          document.getElementById('out').textContent = log.join(',') + ' reads=' + reads;
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "x:null:1,x:1:2,x:2:null reads=1",
+        "attributeChangedCallback did not hear the observed attribute, or heard too much"
+    );
+}
+
+/// `disconnectedCallback` runs once when an upgraded element leaves the document (`remove()`, which
+/// goes through `removeChild`, and `replaceChild`), and appending it again runs `connectedCallback`.
+#[test]
+fn removing_an_upgraded_element_disconnects_and_appending_it_again_reconnects() {
+    let (doc, errs) = run(r#"<x-h id=h></x-h><div id=box></div><i id=out></i>
+        <script>
+          var log = [];
+          class XH extends HTMLElement {
+            connectedCallback() { log.push('on'); }
+            disconnectedCallback() { log.push('off'); }
+          }
+          customElements.define('x-h', XH);
+          var h = document.getElementById('h');
+          var box = document.getElementById('box');
+          h.remove();
+          box.appendChild(h);
+          box.replaceChild(document.createElement('span'), h);
+          document.getElementById('out').textContent = log.join(',');
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "on,off,on,off",
+        "lifecycle callbacks did not follow the element out and back in, or fired more than once"
+    );
+}
+
+/// A removed or inserted subtree reacts as a whole: an upgraded custom element inside it hears
+/// `disconnectedCallback` / `connectedCallback` with the container it travels in.
+#[test]
+fn lifecycle_callbacks_follow_a_whole_subtree() {
+    let (doc, errs) = run(
+        r#"<div id=wrap><x-i id=i></x-i></div><div id=box></div><i id=out></i>
+        <script>
+          var log = [];
+          class XI extends HTMLElement {
+            connectedCallback() { log.push('on'); }
+            disconnectedCallback() { log.push('off'); }
+          }
+          customElements.define('x-i', XI);
+          var wrap = document.getElementById('wrap');
+          var box = document.getElementById('box');
+          wrap.remove();
+          box.appendChild(wrap);
+          document.getElementById('out').textContent = log.join(',');
+        </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "on,off,on",
+        "a subtree's custom elements missed their lifecycle callbacks"
+    );
+}

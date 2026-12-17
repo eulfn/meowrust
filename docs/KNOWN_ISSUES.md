@@ -124,8 +124,9 @@
   `getSelection` (D49: `toString` reads the text Ctrl+C copies, `rangeCount`/`isCollapsed` count the
   selection's ranges without building it — a selection made only of inline boxes is still a range — and
   `removeAllRanges` clears it; no `anchorNode`/`focusNode`/`getRangeAt`) and
-  `customElements` (D100; the class's constructor runs once per element, then `connectedCallback`,
-  `attributeChangedCallback`/`disconnectedCallback` never), and the `HTMLElement`/
+  `customElements` (the class's constructor runs once per element; `connectedCallback` when the
+  element is connected, `attributeChangedCallback` for the names `observedAttributes` lists, and
+  `disconnectedCallback` when an upgraded element leaves the document), and the `HTMLElement`/
   `HTMLLinkElement`/`HTMLScriptElement` interfaces exist for `instanceof`. `DOMParser` parses `text/html`
   into a fragment-backed object whose `documentElement` is its body (no `head`, `createElement` or
   `importNode`), and one parse is held to the same 16 KiB `innerHTML` cap, so a whole fetched page
