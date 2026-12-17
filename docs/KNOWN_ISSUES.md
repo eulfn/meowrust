@@ -84,10 +84,11 @@
   open
 - JavaScript (M6, D25/D26) gaps: `TextDecoder` is utf-8 only, `structuredClone` copies plain data,
   `Date`, `RegExp`, `ArrayBuffer` and views, `Map`, `Set`, `Error`, `Blob` and `File` (no
-  `ImageData`/transfer), `FormData` holds strings only and reads a form by its markup
-  (`checked`/`selected` attributes, no files; `fetch`, `sendBeacon` and XHR send a `FormData` body as
-  `application/x-www-form-urlencoded`, so a multipart-only endpoint sees no fields until File/Blob
-  support brings multipart);
+  `ImageData`/transfer), `FormData` reads a form by its markup (`checked`/`selected` attributes, no
+  files) and holds strings plus `Blob`/`File` values: `fetch` (and XHR, which hands its body to
+  fetch) sends it as multipart with one binary part per Blob (the File's name else `blob`, its type
+  else `application/octet-stream`), while `sendBeacon` still sends the URL-encoded pairs and a Blob
+  there is its string form;
   `XMLHttpRequest` is asynchronous and text-only (D125), no `IndexedDB`, no
   modules; classic scripts honour `async` and `defer` (D185), and every parsed script still runs — after
   the first paint now (F019), and `readyState` reads `complete` from the start (F019 step 5, open). The DOM

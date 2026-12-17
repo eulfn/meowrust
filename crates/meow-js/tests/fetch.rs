@@ -11,9 +11,9 @@ use blitz_dom::{BaseDocument, DocumentConfig};
 use blitz_html::HtmlDocument;
 use meow_js::{Js, start};
 
-/// Reads one whole request (the head, then `Content-Length` bytes of body) as text. The read timeout is
-/// what ends it, so a request with no body does not wait for more.
-fn read_request(stream: &mut TcpStream) -> String {
+/// Reads one whole request (the head, then `Content-Length` bytes of body) as the bytes that arrived.
+/// The read timeout is what ends it, so a request with no body does not wait for more.
+fn read_request_bytes(stream: &mut TcpStream) -> Vec<u8> {
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
     let mut raw = Vec::new();
     let mut buf = [0u8; 1024];
@@ -38,7 +38,12 @@ fn read_request(stream: &mut TcpStream) -> String {
             Ok(n) => raw.extend_from_slice(&buf[..n]),
         }
     }
-    String::from_utf8_lossy(&raw).into_owned()
+    raw
+}
+
+/// Reads one whole request as text: the tests whose bodies are all text read it this way.
+fn read_request(stream: &mut TcpStream) -> String {
+    String::from_utf8_lossy(&read_request_bytes(stream)).into_owned()
 }
 
 /// Answers every request with `respond(request)` and hands back each request it read.
@@ -53,6 +58,24 @@ fn serve(respond: impl Fn(&str) -> String + Send + 'static) -> (String, Receiver
             let response = respond(&request);
             stream.write_all(response.as_bytes()).ok();
             // Dropping the stream closes it: one request per connection.
+            tx.send(request).ok();
+        }
+    });
+    (base, rx)
+}
+
+/// Like [`serve`], but hands back each request as the raw bytes that arrived: a multipart body with
+/// a `Blob` part in it is not valid UTF-8, so reading it as text would lose the bytes under test.
+fn serve_bytes(respond: impl Fn(&[u8]) -> String + Send + 'static) -> (String, Receiver<Vec<u8>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = channel();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let request = read_request_bytes(&mut stream);
+            let response = respond(&request);
+            stream.write_all(response.as_bytes()).ok();
             tx.send(request).ok();
         }
     });
@@ -414,6 +437,152 @@ fn a_form_data_body_is_sent_multipart_not_stringified() {
     assert!(
         body.ends_with(&format!("line1\r\nline2\r\n--{boundary}--\r\n")),
         "{request}"
+    );
+}
+
+/// A `File` entry is one binary multipart part: the File's name in `filename`, its type in the
+/// part's `Content-Type`, and its bytes as they are, while a string entry beside it stays one text
+/// part. `get`, `getAll` and `entries` hand the File back, not its string form.
+#[test]
+fn a_form_data_file_is_sent_as_a_binary_part_with_its_name_and_bytes() {
+    let (base, seen) = serve_bytes(|_| ok_json("{}"));
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><p id="s">waiting</p><script>
+          var fd = new FormData();
+          var bytes = new Uint8Array(256);
+          for (var i = 0; i < 256; i++) bytes[i] = i;
+          var file = new File([bytes], "x.bin", { type: "application/octet-stream" });
+          fd.append("f", file);
+          fd.append("note", "line1\nline2");
+          var got = fd.get("f");
+          var entry = fd.entries().next().value;
+          document.getElementById("o").textContent = [
+            got === file, got instanceof File, got.name, fd.getAll("f")[0] === file,
+            entry[0] === "f" && entry[1] === file, fd.has("f"), fd.has("missing"),
+          ].join(",");
+          fetch("/submit", { method: "post", body: fd }).then(function (r) {
+            document.getElementById("s").textContent = "status " + r.status;
+          }).catch(function (e) { document.getElementById("s").textContent = "ERR " + e; });
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+
+    settle(&mut doc, &js);
+
+    assert_eq!(text(&doc, "o"), "true,true,x.bin,true,true,true,false");
+    assert_eq!(text(&doc, "s"), "status 200");
+    let request = seen
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the POST");
+    let split = request
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("a head and a body");
+    let head = String::from_utf8_lossy(&request[..split]).into_owned();
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("\r\ncontent-type: multipart/form-data; boundary="),
+        "{head}"
+    );
+    let boundary = boundary_of(&head);
+    let body = &request[split + 4..];
+    let file_head = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x.bin\"\r\n\
+         Content-Type: application/octet-stream\r\n\r\n"
+    );
+    assert!(
+        body.starts_with(file_head.as_bytes()),
+        "the File part's head, got {:?}",
+        String::from_utf8_lossy(&body[..body.len().min(file_head.len() + 32)])
+    );
+    let rest = &body[file_head.len()..];
+    let bytes: Vec<u8> = (0u8..=255).collect();
+    assert!(
+        rest.starts_with(&bytes),
+        "the File's 256 bytes did not arrive intact"
+    );
+    let tail = format!(
+        "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\n\
+         line1\r\nline2\r\n--{boundary}--\r\n"
+    );
+    assert_eq!(
+        &rest[bytes.len()..],
+        tail.as_bytes(),
+        "the string entry is its own text part and the closing boundary ends the body"
+    );
+}
+
+/// A page's own File name and Blob type cannot break the part framing: the filename gets the field
+/// name's escaping, and a type with a line break is no type at all — at construction (a Blob's type
+/// is printable ASCII only) and again when the part is written, since a script can overwrite the
+/// blob's own `_type` — so the part says `application/octet-stream`. A plain Blob has no name, so
+/// its part says `blob`.
+#[test]
+fn a_file_name_and_blob_type_cannot_break_the_multipart_framing() {
+    let (base, seen) = serve_bytes(|_| ok_json("{}"));
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          var fd = new FormData();
+          var typed = new File([new Uint8Array([1, 65, 10, 66])], 'a"\r\nX-Injected: 1', {
+            type: "text/plain\r\nX-Injected: 1",
+          });
+          var plain = new Blob([new Uint8Array([0, 255])]);
+          var tampered = new File([new Uint8Array([9])], "t.txt", { type: "text/plain" });
+          tampered._type = "text/plain\r\nX-Injected: 1";
+          fd.append("f", typed);
+          fd.append("p", plain);
+          fd.append("t", tampered);
+          document.getElementById("o").textContent = [
+            typed.type === "", plain.type === "", plain.name === undefined,
+          ].join(",");
+          fetch("/submit", { method: "post", body: fd }).then(function (r) {
+            document.getElementById("o").textContent += "|status " + r.status;
+          }).catch(function (e) { document.getElementById("o").textContent += "|ERR " + e; });
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+
+    settle(&mut doc, &js);
+
+    assert_eq!(text(&doc, "o"), "true,true,true|status 200");
+    let request = seen
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the POST");
+    let split = request
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("a head and a body");
+    let head = String::from_utf8_lossy(&request[..split]).into_owned();
+    let boundary = boundary_of(&head);
+    let body = &request[split + 4..];
+    let mut expected = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a%22  X-Injected: 1\"\r\n\
+         Content-Type: application/octet-stream\r\n\r\n"
+    )
+    .into_bytes();
+    expected.extend_from_slice(&[1, 65, 10, 66]);
+    expected.extend_from_slice(
+        format!(
+            "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"p\"; filename=\"blob\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    expected.extend_from_slice(&[0, 255]);
+    expected.extend_from_slice(
+        format!(
+            "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"t\"; filename=\"t.txt\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    expected.extend_from_slice(&[9]);
+    expected.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    assert_eq!(
+        body,
+        expected.as_slice(),
+        "a page-controlled name or type broke the part framing: {:?}",
+        String::from_utf8_lossy(body)
     );
 }
 
