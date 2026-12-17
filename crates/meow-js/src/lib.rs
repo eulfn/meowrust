@@ -300,6 +300,19 @@ struct Storage {
     dropped: Option<String>,
     /// Key and value bytes, what [`STORAGE_QUOTA`] counts.
     bytes: usize,
+    /// Set when the page's first `storage` listener asks `watchStorage`: each tick then polls the
+    /// origin's file for another tab's writes.
+    watching: bool,
+    /// The origin file's entries as this tab last saw them: read at [`init`](Self::init), replaced by
+    /// each poll, and left behind a successful flush so a change that lands with that flush is still
+    /// diffed instead of being folded into the map silently.
+    seen: Vec<(String, String)>,
+    /// Keys this tab wrote since the last poll: the poll skips those as its own writes, but a key
+    /// another tab changed afterwards still looks like a change.
+    owned: HashSet<String>,
+    /// The last write was a clear, which removed every key at once; the poll skips those removals
+    /// until the file has been read back, then forgets them.
+    clear_owned: bool,
 }
 
 impl Storage {
@@ -312,6 +325,12 @@ impl Storage {
         self.origin = origin;
         self.path = path;
         self.loaded = true;
+        if let Some(path) = &self.path {
+            self.seen = read_storage(path, &self.origin)
+                .as_deref()
+                .and_then(json_entries)
+                .unwrap_or_default();
+        }
     }
 
     fn get(&self, key: &str) -> Option<String> {
@@ -362,12 +381,14 @@ impl Storage {
             return Ok(false);
         }
         self.touched.push(key.clone());
+        self.owned.insert(key.clone());
         self.dirty = was_dirty || flush_now;
         if flush_now
             && self.last_flush.is_none()
             && let Err(e) = self.flush(true, Instant::now())
         {
             self.touched.pop();
+            self.owned.remove(&key);
             self.rollback(key, old, was_dirty);
             return Err(e);
         }
@@ -399,6 +420,7 @@ impl Storage {
             self.bytes -= key.len() + value.len();
         }
         self.touched.push(key.to_owned());
+        self.owned.insert(key.to_owned());
         self.dirty = was_dirty || flush_now;
         if flush_now
             && self.last_flush.is_none()
@@ -409,6 +431,7 @@ impl Storage {
                 self.bytes += key.len() + self.entries[i].1.len();
             }
             self.touched.pop();
+            self.owned.remove(key);
             self.dirty = was_dirty;
             return Err(e);
         }
@@ -419,6 +442,10 @@ impl Storage {
     fn clear(&mut self, flush_now: bool) -> std::io::Result<()> {
         let was_dirty = self.dirty;
         let old = std::mem::take(&mut self.entries);
+        // Every key this map had is now gone by this tab's own write, so the poll must not report
+        // those removals as another tab's; the file the poll reads back is what proves the clear.
+        self.owned.extend(old.iter().map(|(key, _)| key.clone()));
+        self.clear_owned = true;
         let old_bytes = self.bytes;
         self.bytes = 0;
         self.cleared = true;
@@ -471,6 +498,13 @@ impl Storage {
         self.dirty = false;
         self.touched.clear();
         self.cleared = false;
+        // A clean store that is not listening does not poll, so it needs no record of what it wrote.
+        // A listening store keeps that record until its poll has read the file back and told the
+        // difference between its own writes and another tab's changes from the flush that carried both.
+        if !self.watching {
+            self.owned.clear();
+            self.clear_owned = false;
+        }
         Ok(true)
     }
 
@@ -582,6 +616,163 @@ impl Storage {
         }
         out.extend(appended);
         out
+    }
+
+    /// The page added its first `storage` listener: start polling the origin file on each clean tick.
+    /// A clean store adopts the file as its map and snapshot (so changes before the listener does not
+    /// fire); a dirty store keeps its snapshot, and the pending write plus the file's other changes
+    /// are resolved together by the next flush and poll.
+    fn watch(&mut self) {
+        self.watching = true;
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        let file = read_storage(&path, &self.origin)
+            .as_deref()
+            .and_then(json_entries)
+            .unwrap_or_default();
+        if !self.dirty {
+            self.entries = file.clone();
+            self.bytes = self
+                .entries
+                .iter()
+                .map(|(key, value)| key.len() + value.len())
+                .sum();
+        }
+        self.seen = if self.dirty && !self.seen.is_empty() {
+            self.seen.clone()
+        } else {
+            file
+        };
+    }
+
+    /// Poll the origin file for another tab's writes: diff its entries against the last-seen snapshot,
+    /// merge the changed keys into the map and return one `(key, old, new)` per changed key for the
+    /// page's `storage` events. Keys this tab wrote since the last poll are its own writes and are
+    /// skipped even when a flush in the same tick carried the file's other changes; a file that
+    /// cannot be read is ignored, leaving the map and snapshot alone. Both sides are one pass over
+    /// the file's bounded entries.
+    fn poll(&mut self) -> Vec<(String, Option<String>, Option<String>)> {
+        if !self.watching || self.dirty {
+            return Vec::new();
+        }
+        let Some(path) = self.path.clone() else {
+            return Vec::new();
+        };
+        storage_polled();
+        let Some(file) = read_storage(&path, &self.origin)
+            .as_deref()
+            .and_then(json_entries)
+        else {
+            return Vec::new();
+        };
+        if file == self.seen {
+            self.owned.clear();
+            self.clear_owned = false;
+            return Vec::new();
+        }
+        let file_at: HashMap<&str, &str> = file
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        let entries_at: HashMap<&str, &str> = self
+            .entries
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        let own_only: HashSet<String> = self
+            .owned
+            .iter()
+            .filter(|key| {
+                entries_at.get(key.as_str()).is_some_and(|value| {
+                    file_at
+                        .get(key.as_str())
+                        .is_some_and(|file_value| file_value == value)
+                })
+            })
+            .cloned()
+            .collect();
+        let mut old_at: HashMap<&str, usize> = HashMap::with_capacity(self.seen.len());
+        for (i, (key, _)) in self.seen.iter().enumerate() {
+            old_at.entry(key.as_str()).or_insert(i);
+        }
+        let new_keys: HashSet<&str> = file.iter().map(|(key, _)| key.as_str()).collect();
+        let mut changes: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+        for (key, value) in &file {
+            if own_only.contains(key) {
+                continue;
+            }
+            match old_at.get(key.as_str()) {
+                Some(&i) if self.seen[i].1 == *value => {}
+                Some(&i) => {
+                    // A key this tab wrote and another tab then changed reports the tab's own
+                    // value as the old one, not the older snapshot the other write superseded.
+                    let old = if self.owned.contains(key) {
+                        entries_at
+                            .get(key.as_str())
+                            .map(|entry_value| (*entry_value).to_owned())
+                            .unwrap_or_else(|| self.seen[i].1.clone())
+                    } else {
+                        self.seen[i].1.clone()
+                    };
+                    changes.push((key.clone(), Some(old), Some(value.clone())));
+                }
+                None => changes.push((key.clone(), None, Some(value.clone()))),
+            }
+        }
+        for (key, value) in &self.seen {
+            if own_only.contains(key) || new_keys.contains(key.as_str()) {
+                continue;
+            }
+            if self.clear_owned && self.owned.contains(key) {
+                continue;
+            }
+            let old = if self.owned.contains(key) {
+                entries_at
+                    .get(key.as_str())
+                    .map(|entry_value| (*entry_value).to_owned())
+                    .unwrap_or_else(|| value.clone())
+            } else {
+                value.clone()
+            };
+            changes.push((key.clone(), Some(old), None));
+        }
+        let changed: HashMap<&str, Option<&str>> = changes
+            .iter()
+            .map(|(key, _, new)| (key.as_str(), new.as_deref()))
+            .collect();
+        let mut kept: HashSet<String> = HashSet::with_capacity(self.entries.len());
+        let mut out: Vec<(String, String)> = Vec::with_capacity(self.entries.len() + changes.len());
+        for (key, value) in std::mem::take(&mut self.entries) {
+            match changed.get(key.as_str()) {
+                Some(Some(new)) => {
+                    kept.insert(key.clone());
+                    out.push((key, (*new).to_owned()));
+                }
+                Some(None) => {}
+                None => {
+                    kept.insert(key.clone());
+                    out.push((key, value));
+                }
+            }
+        }
+        for (key, _, new) in &changes {
+            if let Some(value) = new
+                && kept.insert(key.clone())
+            {
+                out.push((key.clone(), value.clone()));
+            }
+        }
+        self.entries = out;
+        self.bytes = self
+            .entries
+            .iter()
+            .map(|(key, value)| key.len() + value.len())
+            .sum();
+        self.seen = file;
+        self.owned.clear();
+        self.clear_owned = false;
+        changes
     }
 
     /// Take the refused-write message, if any, so a tick or a drop logs it once.
@@ -844,6 +1035,9 @@ thread_local! {
     /// Key comparisons [`Storage::merge_with_file`] has made on this thread: a test seam for the
     /// index (b98910f review), never read by the browser itself.
     static MERGE_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Origin-file reads by [`Storage::poll`] on this thread: a `#[doc(hidden)]` test seam for
+    /// checking that a page without a `storage` listener never polls.
+    static STORAGE_POLLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How many times this thread has written an atomic file (see [`write_atomic`]); a `#[doc(hidden)]`
@@ -859,10 +1053,21 @@ pub fn merge_comparisons() -> usize {
     MERGE_COMPARISONS.with(std::cell::Cell::get)
 }
 
+/// How many origin-file reads this thread's storage polls have made; a `#[doc(hidden)]` test seam.
+#[doc(hidden)]
+pub fn storage_polls() -> usize {
+    STORAGE_POLLS.with(std::cell::Cell::get)
+}
+
 /// Record one key comparison in the merge. A scan counts every entry it walks; the indexed merge
 /// counts one per map lookup, which is the single comparison a hash lookup makes.
 fn merge_compared() {
     MERGE_COMPARISONS.with(|n| n.set(n.get() + 1));
+}
+
+/// Record one origin-file read by a storage poll.
+fn storage_polled() {
+    STORAGE_POLLS.with(|n| n.set(n.get() + 1));
 }
 
 /// Write `contents` to `path` atomically: a temp file in the same directory, renamed into place, so a
@@ -1704,10 +1909,18 @@ impl Js {
         self.run_added();
         // After the callbacks: a timer's `setItem` is part of this tick, and the file is written at most
         // once a second. A failed write keeps the map dirty and the next tick retries it; a batched
-        // write the merge dropped for the quota is reported once.
-        let (result, dropped) = {
+        // write the merge dropped for the quota is reported once. Only a clean store that asked for a
+        // `storage` listener polls the origin file, once per tick.
+        let (result, dropped, events) = {
             let mut storage = self.storage.borrow_mut();
-            (storage.flush(false, now), storage.take_dropped())
+            let result = storage.flush(false, now);
+            let dropped = storage.take_dropped();
+            let events = if result.is_ok() {
+                storage.poll()
+            } else {
+                Vec::new()
+            };
+            (result, dropped, events)
         };
         if let Err(e) = result {
             self.log_error(format!("meow-js: storage: {e}"));
@@ -1715,7 +1928,41 @@ impl Js {
         if let Some(message) = dropped {
             self.log_error(message);
         }
+        self.dispatch_storage(events);
         ran
+    }
+
+    /// Dispatch another tab's `localStorage` changes on the window as one non-bubbling `storage`
+    /// event per changed key; the prelude builds each event with this tab's URL and `localStorage`.
+    fn dispatch_storage(&self, events: Vec<(String, Option<String>, Option<String>)>) {
+        if events.is_empty() {
+            return;
+        }
+        let _: Option<()> = self.host("storageChanged", |ctx| {
+            let init = Object::new(ctx.clone())?;
+            init.set(
+                "keys",
+                events
+                    .iter()
+                    .map(|(key, _, _)| key.clone())
+                    .collect::<Vec<_>>(),
+            )?;
+            init.set(
+                "oldValue",
+                events
+                    .iter()
+                    .map(|(_, old, _)| old.clone())
+                    .collect::<Vec<_>>(),
+            )?;
+            init.set(
+                "newValue",
+                events
+                    .iter()
+                    .map(|(_, _, new)| new.clone())
+                    .collect::<Vec<_>>(),
+            )?;
+            Ok(init.into_value())
+        });
     }
 
     /// Walk the page's `MediaQueryList`s when the shell's scheme changed since this document last
@@ -4044,6 +4291,15 @@ fn install<'js>(
         store
             .clear(flush)
             .map_err(|e| rquickjs::Exception::throw_message(&c, &format!("storage: {e}")))
+    });
+    // The page added its first `storage` listener: bind the origin store (so its file is the poll's
+    // snapshot) and let `Js::tick` poll it once per clean tick for another tab's writes.
+    storage_native!("watchStorage", store, |_c, d| {
+        let (origin, path) = storage_slot(d.url(), persistent);
+        let mut store = store.borrow_mut();
+        store.init(origin, path);
+        store.watch();
+        Ok::<_, Error>(())
     });
     // The page asks before saving whether a value keeps the total under the cap, so `setItem` can
     // throw its own `QuotaExceededError` instead of surfacing the native's generic error (S13).
