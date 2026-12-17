@@ -135,6 +135,83 @@ fn file_reader_reads_an_array_buffer_of_the_same_length() {
     assert_eq!(text(&doc, "o"), "true,6");
 }
 
+/// `readAsDataURL` runs on the same zero-delay timer as the other reads: LOADING and a null result
+/// until the tick, then a `data:` URL with the File's type and the base64 of its exact bytes.
+#[test]
+fn file_reader_read_as_data_url_prefixes_the_type_and_base64_of_the_bytes() {
+    let (mut doc, js) = page(
+        r#"<!doctype html><title>reader</title><body><p id=o></p>
+        <script>
+          var r = new FileReader();
+          r.onload = function () {
+            document.getElementById("o").textContent = "loaded|" + r.result + "|" + r.readyState;
+          };
+          r.readAsDataURL(new File([new Uint8Array([0, 1, 2])], "b.bin", { type: "text/plain" }));
+          document.getElementById("o").textContent =
+            [r.readyState, r.result === null ? "null" : "result"].join(",");
+        </script></body>"#,
+    );
+    assert_eq!(
+        text(&doc, "o"),
+        "1,null",
+        "readAsDataURL answered before a tick"
+    );
+    settle(&mut doc, &js);
+    assert_eq!(text(&doc, "o"), "loaded|data:text/plain;base64,AAEC|2");
+}
+
+/// A Blob with no type gets `application/octet-stream` in its data URL.
+#[test]
+fn file_reader_read_as_data_url_defaults_an_untyped_blob_to_application_octet_stream() {
+    let (mut doc, js) = page(
+        r#"<!doctype html><title>reader</title><body><p id=o></p>
+        <script>
+          var r = new FileReader();
+          r.onload = function () { document.getElementById("o").textContent = r.result; };
+          r.readAsDataURL(new Blob(["hi"]));
+        </script></body>"#,
+    );
+    settle(&mut doc, &js);
+    assert_eq!(text(&doc, "o"), "data:application/octet-stream;base64,aGk=");
+}
+
+/// A 1 MiB Blob is encoded in bounded chunks: the data URL's base64 decodes back to the same bytes
+/// without a stack overflow. `btoa` and `atob` over a megabyte take seconds in a debug build, far
+/// past the 2 s script budget, so this probe uses the budget test seams the other large probes use;
+/// the production budgets are untouched.
+#[test]
+fn file_reader_read_as_data_url_round_trips_a_megabyte_without_a_stack_overflow() {
+    const PROBE_BUDGET: Duration = Duration::from_secs(60);
+    let out = meow_js::with_page_budget(PROBE_BUDGET, || {
+        meow_js::with_script_budget(PROBE_BUDGET, || {
+            let (mut doc, js) = page(
+                r#"<!doctype html><title>reader</title><body><p id=o></p>
+                <script>
+                  var bytes = new Uint8Array(1024 * 1024);
+                  for (var i = 0; i < bytes.length; i += 1) bytes[i] = i & 255;
+                  var prefix = "data:application/octet-stream;base64,";
+                  var r = new FileReader();
+                  r.onload = function () {
+                    var url = r.result;
+                    var prefixed = url.slice(0, prefix.length) === prefix;
+                    var bin = atob(url.slice(prefix.length));
+                    var same = bin.length === bytes.length;
+                    for (var j = 0; same && j < bytes.length; j += 1) {
+                      if (bin.charCodeAt(j) !== bytes[j]) same = false;
+                    }
+                    document.getElementById("o").textContent =
+                      [prefixed, bin.length, same, r.readyState].join(",");
+                  };
+                  r.readAsDataURL(new Blob([bytes]));
+                </script></body>"#,
+            );
+            settle(&mut doc, &js);
+            text(&doc, "o")
+        })
+    });
+    assert_eq!(out, "true,1048576,true,2");
+}
+
 /// A second read while one is running is refused with the state error a browser throws, and the first
 /// read still lands.
 #[test]

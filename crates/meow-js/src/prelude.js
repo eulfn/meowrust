@@ -3300,7 +3300,7 @@
   // throw an `InvalidCharacterError` on a bad string; `atob` ignores ASCII whitespace, as the spec says.
   const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   const invalidChar = (msg) => new DOMException(msg, "InvalidCharacterError");
-  g.btoa = (data) => {
+  const btoa = (data) => {
     const s = String(data);
     let out = "";
     for (let i = 0; i < s.length; i += 3) {
@@ -3315,6 +3315,7 @@
     }
     return out;
   };
+  g.btoa = btoa;
   g.atob = (data) => {
     // Forgiving-base64: strip ASCII whitespace, then reject any character outside the alphabet or a
     // trailing pad, and a length no whole group of four can stand for.
@@ -3729,6 +3730,21 @@
     }
     readAsText(blob) { this._read(blob, (b) => new TextDecoder().decode(b._bytes)); }
     readAsArrayBuffer(blob) { this._read(blob, (b) => b._bytes.slice().buffer); }
+    readAsDataURL(blob) {
+      this._read(blob, (b) => {
+        // A chunk is a multiple of 3 bytes so its base64 carries no padding to join across, and
+        // bounded so the bytes are never spread into one `String.fromCharCode` call.
+        const chunk = 3 * 4096;
+        const bytes = b._bytes;
+        const parts = [];
+        for (let at = 0; at < bytes.length; at += chunk) {
+          const piece = bytes.subarray(at, Math.min(at + chunk, bytes.length));
+          parts.push(btoa(String.fromCharCode.apply(null, piece)));
+        }
+        const type = b.type === "" ? "application/octet-stream" : b.type;
+        return "data:" + type + ";base64," + parts.join("");
+      });
+    }
   }
   g.Blob = Blob;
   g.File = File;
