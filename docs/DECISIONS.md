@@ -2541,3 +2541,46 @@ data URL `atob` round-trips to the same bytes without a stack overflow (behind t
 seams, as the other large probes), and `readAsText`, `readAsArrayBuffer`, the second-read refusal
 and the rest of the file stay green. `scripts/gate.sh` prints `GATE ok` and
 `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.
+
+## D342: a FormData Blob or File is a binary multipart part
+
+Why: `FormData` stored `String(v)`, so a page that appended a `Blob` or `File` uploaded
+`"[object Object]"`, and the multipart serializer wrote every value as text. A file upload built
+with `new File([bytes], "x.bin")` reached a server as a text part with no filename, no type and no
+bytes.
+
+How: `FormData.append`/`set` keep a `Blob` or `File` value as the object and stringify everything
+else; `get`, `getAll`, `entries`, `values` and `forEach` hand the stored value back, and `set`,
+`delete` and `has` keep matching by name. A Blob part is written as `Content-Disposition: form-data;
+name="…"; filename="…"` (the File's name, else `blob`; escaped as a field name is), `Content-Type:`
+the blob's type or `application/octet-stream`, a blank line, the raw bytes and CRLF; a string part
+is unchanged. A Blob's type is now printable ASCII only (anything outside U+0020..U+007E is the
+empty string, as the File API says), so a page-controlled type cannot inject a header line into the
+part. `fetchStart` takes the body as a JS string, so when a FormData holds a Blob the prelude packs
+the whole multipart body one byte per code unit (`packedBytes`: UTF-8 for every text piece, the
+Blob's bytes raw) and passes `FETCH_BINARY_BODY` in its flags argument (shared with
+`FETCH_IGNORE_RESPONSE`, because rquickjs's `Function::new` takes at most seven parameters);
+`unpack_binary_body` reads the code units back as bytes and refuses one over 0xFF. `sendBeacon`
+keeps its urlencoded FormData body (a Blob there is its string form) and XHR keeps handing its
+FormData to fetch unchanged, so it is multipart too.
+
+Ceiling: each Blob's bytes were already capped at 1 MiB by `blobBytes` at construction, the packed
+body and the assembled multipart live in the 64 MiB JS heap, and the copy moved into the fetch
+thread is the request body `fetch_page` already sends. The encoder is one pass over the entries the
+FormData holds; the name, filename and type are escaped or dropped so no page-controlled byte
+breaks the part framing.
+
+Verify: `crates/meow-js/tests/fetch.rs::a_form_data_file_is_sent_as_a_binary_part_with_its_name_and_bytes`
+was RED first (`get("f")` was the string `[object Object]`: `false,false,,false,false,true,false`)
+and GREEN after: the server sees `filename="x.bin"`, `Content-Type: application/octet-stream`, the
+256 bytes 0..=255 intact, the string entry as its own CRLF-normalised text part, `get("f")` is the
+File, `getAll` and `entries` return it too, and the existing
+`a_form_data_body_is_sent_multipart_not_stringified` stays green.
+`a_file_name_and_blob_type_cannot_break_the_multipart_framing` was RED first (`typed.type === ""`
+was false and the type's CRLF reached the part header; a second RED after that fix: a File whose
+`_type` the script overwrote with `text/plain\r\nX-Injected: 1` still injected the header line) and
+GREEN after: the filename with a quote and a line break is escaped to `a%22  X-Injected: 1`, every
+part says `application/octet-stream` (including the overwritten `_type`, which `blobType` filters
+again when the part is written), a plain Blob's filename is `blob`, and the body matches the
+expected bytes exactly. The `fetch`, `xhr`, `binary` and `encoding` test files stay green.
+`scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.

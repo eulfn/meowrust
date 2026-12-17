@@ -1493,6 +1493,22 @@ fn header_pairs(flat: &[String]) -> Result<Vec<(String, String)>, String> {
     Ok(pairs)
 }
 
+/// `fetchStart`'s flags argument, the prelude's `FETCH_BINARY_BODY` and `FETCH_IGNORE_RESPONSE`: bit
+/// 1 says the body is packed one byte per JS code unit (`unpack_binary_body`), bit 2 says the
+/// response is nobody's to read (a beacon, whose result the poller drops).
+const FETCH_BINARY_BODY: u32 = 1;
+const FETCH_IGNORE_RESPONSE: u32 = 2;
+
+/// A binary `fetch()` body — the prelude's multipart body when a `FormData` holds a `Blob` or `File`
+/// (`multipartBody` in prelude.js) — is packed one byte per JS code unit, because the native takes
+/// the body as a string. Read those code units back as the bytes they stand for; a code unit over
+/// 0xFF never comes from the prelude, and is refused rather than truncated.
+fn unpack_binary_body(text: &str) -> Option<Vec<u8>> {
+    text.chars()
+        .map(|ch| u8::try_from(u32::from(ch)).ok())
+        .collect()
+}
+
 /// The Fetch standard's forbidden request-header names, lowercase. The browser owns these (framing, the
 /// target host, cookies, the origin): a page that could set them could smuggle a second request past a
 /// proxy or speak for another origin.
@@ -4383,7 +4399,9 @@ fn install<'js>(
                       method: String,
                       headers: Vec<String>,
                       body: Option<String>,
-                      ignore_response: bool| {
+                      flags: u32| {
+                    let binary_body = flags & FETCH_BINARY_BODY != 0;
+                    let ignore_response = flags & FETCH_IGNORE_RESPONSE != 0;
                     if Instant::now() > deadline.get() {
                         return throw(&c, "script budget exceeded");
                     }
@@ -4401,6 +4419,16 @@ fn install<'js>(
                     if method == "GET" && body.is_some() {
                         return Ok(Some("a GET fetch cannot carry a body".to_owned()));
                     }
+                    let body: Option<Vec<u8>> = match body {
+                        Some(text) if binary_body => match unpack_binary_body(&text) {
+                            Some(bytes) => Some(bytes),
+                            None => {
+                                return Ok(Some("binary fetch body is not byte-packed".to_owned()));
+                            }
+                        },
+                        Some(text) => Some(text.into_bytes()),
+                        None => None,
+                    };
                     let pairs = match header_pairs(&headers) {
                         Ok(pairs) => pairs,
                         Err(why) => return Ok(Some(why)),
@@ -4434,9 +4462,8 @@ fn install<'js>(
                                     .iter()
                                     .map(|(name, value)| (name.as_str(), value.as_str()))
                                     .collect();
-                                let body = body
-                                    .as_deref()
-                                    .map(|text| (content_type.as_str(), text.as_bytes()));
+                                let body =
+                                    body.as_deref().map(|bytes| (content_type.as_str(), bytes));
                                 let request = meow_net::PageRequest {
                                     url: &target,
                                     method: &method,

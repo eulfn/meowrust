@@ -2021,6 +2021,11 @@
     }
     return bytes;
   };
+  // `fetchStart`'s last argument: bit 1 says the body is packed one byte per code unit (a `Blob` or
+  // `File` part), bit 2 says the response is nobody's to read (a beacon). The native's
+  // `FETCH_BINARY_BODY` and `FETCH_IGNORE_RESPONSE` are the same two bits.
+  const FETCH_BINARY_BODY = 1;
+  const FETCH_IGNORE_RESPONSE = 2;
   g.navigator = {
     userAgent,
     appName: "Netscape",
@@ -2041,7 +2046,9 @@
     // and the document going away does not abort it.
     sendBeacon(url, data) {
       // A FormData body is the URL-encoded pairs a form submission sends; anything else is the
-      // `text/plain` body this beacon has always sent.
+      // `text/plain` body this beacon has always sent. A beacon keeps that urlencoded handling — a
+      // Blob or File entry is its string form there; only fetch's multipart body carries a Blob's
+      // bytes.
       const form = data instanceof FormData;
       const body = form
         ? Array.from(data).map(([k, v]) => formEnc(k) + "=" + formEnc(v)).join("&")
@@ -2055,7 +2062,7 @@
       const refused = n.fetchStart(++fetchSeq, target, "POST", [
         "Content-Type",
         form ? "application/x-www-form-urlencoded" : "text/plain;charset=UTF-8",
-      ], body, true);
+      ], body, FETCH_IGNORE_RESPONSE);
       return refused == null;
     },
   };
@@ -2073,19 +2080,56 @@
   // A `FormData` fetch body is multipart, as a browser sends it: one part per entry and a boundary the
   // header names. The name escaping and CRLF normalisation are the shell form encoder's (`encode_form`
   // in crates/meow-shell/src/interact.rs), so a page-controlled name cannot break the framing; the
-  // encoding is one bounded pass over the entries the FormData holds.
+  // encoding is one bounded pass over the entries the FormData holds. A Blob or File value is one
+  // binary part — its File name (else `blob`), its type (else `application/octet-stream`) and its
+  // bytes as they are — while a string entry stays a text part. `fetchStart` takes the body as a JS
+  // string, so a body that holds a Blob is packed one byte per code unit here and the native reads
+  // those code units back as bytes (`unpack_binary_body` in lib.rs); the second value says which.
   let multipartSeq = 0;
   const multipartName = (name) =>
     name.replace(/%/g, "%25").replace(/"/g, "%22").replace(/[\r\n]/g, " ");
   const multipartCrlf = (text) =>
     text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n/g, "\r\n");
-  const multipartBody = (data, boundary) => {
-    let body = "";
-    for (const [name, value] of data) {
-      body += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" +
-        multipartName(name) + "\"\r\n\r\n" + multipartCrlf(value) + "\r\n";
+  const MULTIPART_BYTE_CHUNK = 4096;
+  // One code unit per byte; `fromCharCode.apply` takes a bounded argument list, so the bytes are
+  // handed over in fixed chunks.
+  const packedBytes = (bytes) => {
+    let out = "";
+    for (let i = 0; i < bytes.length; i += MULTIPART_BYTE_CHUNK) {
+      out += String.fromCharCode.apply(null, bytes.subarray(i, i + MULTIPART_BYTE_CHUNK));
     }
-    return body + "--" + boundary + "--\r\n";
+    return out;
+  };
+  const multipartBody = (data, boundary) => {
+    const entries = Array.from(data);
+    if (entries.every(([, value]) => !(value instanceof Blob))) {
+      let body = "";
+      for (const [name, value] of entries) {
+        body += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" +
+          multipartName(name) + "\"\r\n\r\n" + multipartCrlf(value) + "\r\n";
+      }
+      return [body + "--" + boundary + "--\r\n", false];
+    }
+    const encoder = new TextEncoder();
+    const pack = (text) => packedBytes(encoder.encode(text));
+    const chunks = [];
+    for (const [name, value] of entries) {
+      if (value instanceof Blob) {
+        const filename = value instanceof File ? String(value.name) : "blob";
+        // `blobType` again, not just at construction: `_type` is a plain property a script can
+        // overwrite with a line break, and that must not reach the part's header.
+        chunks.push(pack("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" +
+          multipartName(name) + "\"; filename=\"" + multipartName(filename) +
+          "\"\r\nContent-Type: " + (blobType(value.type) || "application/octet-stream") + "\r\n\r\n"));
+        chunks.push(packedBytes(value._bytes));
+        chunks.push("\r\n");
+      } else {
+        chunks.push(pack("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" +
+          multipartName(name) + "\"\r\n\r\n" + multipartCrlf(value) + "\r\n"));
+      }
+    }
+    chunks.push(pack("--" + boundary + "--\r\n"));
+    return [chunks.join(""), true];
   };
   const multipartBoundary = () => {
     multipartSeq += 1;
@@ -2606,11 +2650,14 @@
     if (o.headers && typeof o.headers.forEach === "function") o.headers.forEach((v, k) => pairs.push(String(k), String(v)));
     else if (o.headers) for (const k of Object.keys(o.headers)) pairs.push(k, String(o.headers[k]));
     let body = o.body == null ? null : String(o.body);
+    let binaryBody = false;
     if (o.body instanceof FormData) {
       // A FormData body is the multipart a form submission sends, not its string form and not the
       // urlencoded pairs; the page's own content type still wins over the one this adds.
       const boundary = multipartBoundary();
-      body = multipartBody(o.body, boundary);
+      const multipart = multipartBody(o.body, boundary);
+      body = multipart[0];
+      binaryBody = multipart[1];
       if (!pairs.some((k, i) => i % 2 === 0 && String(k).toLowerCase() === "content-type")) {
         pairs.push("content-type", "multipart/form-data; boundary=" + boundary);
       }
@@ -2627,7 +2674,7 @@
         return;
       }
       let refused;
-      try { refused = n.fetchStart(id, target, method, pairs, body, false); }
+      try { refused = n.fetchStart(id, target, method, pairs, body, binaryBody ? FETCH_BINARY_BODY : 0); }
       catch (e) { reject(e); return; }
       if (refused != null) { reject(new TypeError(String(refused))); return; }
       FETCHES.set(id, { resolve, reject });
@@ -2728,8 +2775,9 @@
         init.headers[k] = init.headers[k] === undefined ? this._h[i + 1] : init.headers[k] + ", " + this._h[i + 1];
       }
       if (body != null && this._m !== "GET" && this._m !== "HEAD") {
-        // A FormData body stays a FormData, so fetch sends it as a form submission; anything else is
-        // the text XHR sends.
+        // A FormData body stays a FormData, so fetch sends it as the multipart a form submission
+        // sends (Blob parts included); anything else is the text XHR sends. XHR keeps that handling:
+        // it hands the FormData to fetch unchanged and encodes nothing itself.
         init.body = body instanceof FormData ? body : String(body);
       }
       this._fire("loadstart");
@@ -3660,7 +3708,14 @@
     }
     return all;
   };
-  const blobType = (type) => (type === undefined ? "" : String(type).toLowerCase());
+  // A Blob's type is printable ASCII only: a type with a character outside U+0020..U+007E (a line
+  // break, say) is the empty string, as the File API says, so it can never reach a multipart part's
+  // `Content-Type` header and break that part's framing.
+  const blobType = (type) => {
+    if (type === undefined) return "";
+    const text = String(type);
+    return /^[\x20-\x7e]*$/.test(text) ? text.toLowerCase() : "";
+  };
   // `ToIntegerOrInfinity` as `slice` reads it: unparsable is 0, the rest is truncated (and ±Infinity
   // clamps later, against the blob's own size).
   const blobIndex = (v) => {
@@ -3827,16 +3882,20 @@
     }
     return out;
   };
+  // A Blob or File entry stays the object itself — its bytes, name and type are what a multipart
+  // part needs — while every other value is stored as its string, as before.
+  const formValue = (v) => (v instanceof Blob ? v : String(v));
   class FormData {
     constructor(form) {
       this._p = form === undefined || form === null ? [] : formPairs(form);
     }
-    append(k, v) { this._p.push([String(k), String(v)]); }
+    append(k, v) { this._p.push([String(k), formValue(v)]); }
     set(k, v) {
       k = String(k);
+      v = formValue(v);
       const i = this._p.findIndex((e) => e[0] === k);
-      if (i < 0) { this._p.push([k, String(v)]); return; }
-      this._p[i][1] = String(v);
+      if (i < 0) { this._p.push([k, v]); return; }
+      this._p[i][1] = v;
       this._p = this._p.filter((e, j) => j <= i || e[0] !== k);
     }
     get(k) { const e = this._p.find((x) => x[0] === String(k)); return e ? e[1] : null; }
