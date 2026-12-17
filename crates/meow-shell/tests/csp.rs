@@ -78,6 +78,26 @@ fn serve_reply(ip: &str, reply: impl Fn(&str) -> String + Send + 'static) -> (St
     (base, log)
 }
 
+/// [`serve_reply`] with the whole request head given to `reply`, so a test can answer a conditional
+/// request (its `If-None-Match`) differently; records every request head it saw.
+fn serve_head(ip: &str, reply: impl Fn(&str) -> String + Send + 'static) -> (String, Log) {
+    let listener = TcpListener::bind(format!("{ip}:0")).expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    let log: Log = Arc::default();
+    let record = log.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut buf = [0u8; 4096];
+            let read = stream.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..read]).into_owned();
+            record.lock().unwrap().push(head.clone());
+            let _ = stream.write_all(reply(&head).as_bytes());
+        }
+    });
+    (base, log)
+}
+
 /// An HTTP/1.1 response with a body and the headers a test needs.
 fn response(status: &str, extra: &str, body: &str) -> String {
     format!(
@@ -1060,6 +1080,79 @@ fn a_get_form_redirected_off_its_form_action_is_refused_and_stays() {
         seen.lock().unwrap().is_empty(),
         "the refused origin was sent the form's query: {:?}",
         seen.lock().unwrap()
+    );
+}
+
+/// A stale copy filed under an allowed action whose bytes came from a redirect to a URL the page's
+/// `form-action` refuses is not served to a GET form when the revalidation answers 304: the stored
+/// copy is judged at the URL it came from, as a fresh hit is.
+#[test]
+fn a_get_form_does_not_serve_a_revalidated_copy_from_a_refused_redirect() {
+    let (second, _) = serve_reply("127.0.0.2", |path| match path {
+        "/landing" => response(
+            "200 OK",
+            "Cache-Control: no-cache\r\nETag: \"v1\"\r\n",
+            "<!doctype html><title>leaked</title>",
+        ),
+        _ => response("404 Not Found", "", ""),
+    });
+    let target = format!("{second}/landing");
+    let location = target.clone();
+    let (first, heads) = serve_head("127.0.0.1", move |head| {
+        let path = head.split_whitespace().nth(1).unwrap_or("/");
+        if path.split('?').next() == Some("/a") {
+            if head.to_ascii_lowercase().contains("if-none-match: \"v1\"") {
+                "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n".to_owned()
+            } else {
+                format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+            }
+        } else {
+            response(
+                "200 OK",
+                "Content-Security-Policy: form-action 'self'\r\n",
+                "<!doctype html><title>f</title>",
+            )
+        }
+    });
+    // Load `/a` once with no policy: it 302s to the second origin's copy. A response that came
+    // through a redirect is not stored under the URL that redirected, so the stale entry that
+    // would leave — `/landing`'s bytes filed under `/a` — is seeded directly.
+    meow_shell::nav::fetch_page(&format!("{first}/a")).expect("the first load lands");
+    meow_net::seed_stale_copy(
+        &format!("{first}/a"),
+        &target,
+        "\"v1\"",
+        b"<!doctype html><title>leaked</title>",
+    );
+    let fetched = meow_shell::nav::fetch_page(&format!("{first}/page")).expect("the page loads");
+    let policy = fetched
+        .script_policy
+        .expect("the fixture's form-action did not parse");
+    let mut nav = meow_shell::nav::Navigator::new(std::path::PathBuf::from("/"));
+    nav.enter(&format!("{first}/page"));
+    let next = nav.form_get_next(
+        format!("{first}/a").parse().unwrap(),
+        meow_shell::nav::Download::Allow,
+        Some(&policy),
+    );
+    let page = match next {
+        meow_shell::nav::Next::Load(load) => nav.land(load.run()),
+        meow_shell::nav::Next::Page(_) => panic!("a GET form queued no load"),
+    };
+    assert!(
+        heads
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|head| head.to_ascii_lowercase().contains("if-none-match: \"v1\"")),
+        "the GET form sent no conditional request: {:?}",
+        heads.lock().unwrap()
+    );
+    assert!(
+        page.refused,
+        "a revalidated copy from the refused landing landed as a page"
     );
 }
 

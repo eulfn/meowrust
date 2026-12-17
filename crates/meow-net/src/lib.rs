@@ -599,8 +599,9 @@ struct Route<'a> {
     /// The page's `style-src`, when the request is a linked stylesheet: judged on every hop as
     /// `image_policy` is, so a redirect cannot carry the sheet to a URL the page could not have named.
     style_policy: Option<(&'a ScriptPolicy, &'a str)>,
-    /// The page's `form-action`, for a form POST or a GET form's navigation: judged on every hop as
-    /// `image_policy` is, so a redirect cannot carry the submission to a URL the policy refuses.
+    /// The page's `form-action`, when the request is a form POST or a GET form's navigation: judged
+    /// on every hop as `image_policy` is, so a redirect cannot carry the submitted body or query to
+    /// a URL the policy refuses.
     form_policy: Option<(&'a ScriptPolicy, &'a str)>,
 }
 
@@ -1551,18 +1552,19 @@ fn document_start(
     referrer_policy: ReferrerPolicy,
     form_policy: Option<(&ScriptPolicy, &str)>,
 ) -> Result<FetchedDocument, NetError> {
+    let route = Route {
+        // A GET form's hop is judged with the page that submitted it as the document, the same
+        // `form-action` rule a POST's hops get.
+        form_policy,
+        ..Route::top_from_with_referrer(initiator, referrer_policy)
+    };
     let started = match send_start(
         agent,
         target,
         Shape::get(),
         cache,
         Accept::Document.value(),
-        Route {
-            // A GET form's hop is judged with the page that submitted it as the document, the same
-            // `form-action` rule a POST's hops get.
-            form_policy,
-            ..Route::top_from_with_referrer(initiator, referrer_policy)
-        },
+        route,
         save,
     )? {
         Start::Cached(hit) => return fetched_from_hit(hit, target, limit),
@@ -1573,6 +1575,11 @@ fn document_start(
         && started.status == 304
     {
         if let Some(hit) = cache::revalidated(key, &cache_meta(started.resp.headers())) {
+            // The revalidated copy is judged like the fresh one: its bytes belong to the URL it came
+            // from, and no hop of this request went there.
+            if let Some(err) = cached_copy_refusal(&hit, route) {
+                return Err(err);
+            }
             return fetched_from_hit(hit, target, limit);
         }
         if retry {
@@ -1705,6 +1712,36 @@ fn get_shared(url: &str, limit: usize, accept: &str) -> Result<Loaded, NetError>
 /// A GET that neither uses nor fills the HTTP cache (the test agents with their own timeouts).
 fn get(agent: &ureq::Agent, url: &str, limit: usize, accept: &str) -> Result<Loaded, NetError> {
     get_final(agent, url, limit, None, accept, Route::top()).map(|(loaded, _)| loaded)
+}
+
+/// File a stale cache copy under `url` whose bytes came from `final_url`, with `etag` as its
+/// validator, for a test that needs an entry the current rules cannot produce: a response that came
+/// through a redirect is not stored in the HTTP cache, so a live load can no longer leave a stale
+/// copy filed under one URL and fetched through another. Not part of the browser's behaviour;
+/// nothing in a normal run calls it.
+#[doc(hidden)]
+pub fn seed_stale_copy(url: &str, final_url: &str, etag: &str, body: &[u8]) {
+    cache::store(
+        cache::Key {
+            site: site::partition_of(url),
+            url: url.to_owned(),
+            first_party: true,
+        },
+        cache::Hit {
+            bytes: Arc::new(body.to_vec()),
+            charset: None,
+            final_url: final_url.to_owned(),
+            content_type: Some("text/html".to_owned()),
+            content_disposition: None,
+            csp: None,
+            last_modified: None,
+        },
+        &cache::Meta {
+            cache_control: "no-cache".to_owned(),
+            etag: Some(etag.to_owned()),
+            ..cache::Meta::default()
+        },
+    );
 }
 
 /// POSTs `body` as a form submission made by the document at `doc_url` (S4). Same cap, timeouts,
@@ -4006,10 +4043,10 @@ fn send_start(
 }
 
 /// Whether a cached copy may be served to this route at all, judged at the URL its bytes came from:
-/// mixed content by the document's scheme, then its page's `img-src` or `style-src`. A copy is filed
-/// under the URL the page named, but its bytes belong to the final one, and the hops it never took
-/// would have been judged there — so both call sites, `send_start`'s fresh hit and `send_once`'s
-/// `304`, ask this.
+/// mixed content by the document's scheme, then its page's `img-src`, `style-src` or `form-action`.
+/// A copy is filed under the URL the page named, but its bytes belong to the final one, and the
+/// hops it never took would have been judged there — so `send_start`'s fresh hit and the `304`
+/// re-serves (`send_once`'s and `document_start`'s) all ask this.
 fn cached_copy_refusal(hit: &cache::Hit, route: Route<'_>) -> Option<NetError> {
     let mixed = match route.jar {
         Jar::ForDocument(doc) => mixed_content_refusal(Some(doc), &hit.final_url),
@@ -4037,10 +4074,12 @@ fn cached_copy_refusal(hit: &cache::Hit, route: Route<'_>) -> Option<NetError> {
     if let Some((policy, doc)) = route.form_policy
         && !policy.allows_form_action(doc, &hit.final_url)
     {
-        return Some(refused(
-            &hit.final_url,
-            "refused by the page's form-action".into(),
-        ));
+        // The variant the shell reads as a form refusal (like the hop loop's), so the page on
+        // screen stays instead of a generic error page.
+        return Some(NetError::Refused {
+            url: hit.final_url.clone(),
+            reason: "refused by the page's form-action".to_owned(),
+        });
     }
     None
 }
