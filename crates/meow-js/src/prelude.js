@@ -1954,11 +1954,12 @@
   };
   g.getSelection = () => selection;
   // getComputedStyle (M6). The element's inline `style` attribute answers first, as the raw string it
-  // holds; a property it does not name is the document's resolved style from the style pass the shell
-  // runs before the page's scripts (a `display: none` subtree is resolved on demand). A detached node
-  // has no resolved style, so it keeps the initial `display` (inline for phrasing tags, block for the
-  // rest) and `visibility`; an unknown property is "". The split on `;` ignores a `;` inside a quoted
-  // value.
+  // holds; a property it does not name is the document's resolved style from the pass the first frame
+  // runs, so the page's first script run sees only the inline style and the initial fallback while
+  // timers and event handlers see the resolved values (a `display: none` subtree is resolved on
+  // demand). A detached node has no resolved style, so it keeps the initial `display` (inline for
+  // phrasing tags, block for the rest) and `visibility`; an unknown property is "". The split on `;`
+  // ignores a `;` inside a quoted value.
   // bounded: constant
   const PHRASING = new Set(["a", "abbr", "b", "bdi", "bdo", "br", "cite", "code", "em", "font", "i", "img",
     "input", "kbd", "label", "mark", "q", "s", "samp", "select", "small", "span", "strong", "sub", "sup",

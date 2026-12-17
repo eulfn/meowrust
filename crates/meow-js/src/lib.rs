@@ -3472,11 +3472,17 @@ fn install<'js>(
             .map(str::to_owned))
     });
     // `getComputedStyle` for a property the inline `style` attribute does not name: blitz-dom's
-    // resolved value from the style pass (a `display: none` subtree's own style is computed on
-    // demand), and "" for an unknown property or a node outside the document, where the prelude's
+    // resolved value from the style pass (a `display: none` subtree is resolved on demand), and "" for
+    // an unknown property, a node outside the document, or before the first frame, where the prelude's
     // initial display/visibility fallback applies.
     native!("computedStyle", |c, d, id: f64, prop: String| {
         let id = element(&c, d, id)?;
+        // No style pass has run yet (the shell starts the page's scripts in `build_page` without one),
+        // so the stylist is unflushed and every node would resolve to CSS initial values
+        // (`display: inline` for a div). Answer "" and let the prelude apply the initial value.
+        if d.root_element().primary_styles().is_none() {
+            return Ok::<_, Error>(String::new());
+        }
         Ok::<_, Error>(d.resolved_style_value(id, &prop))
     });
     native!("attrNames", |c, d, id: f64| {
