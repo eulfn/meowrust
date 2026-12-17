@@ -2495,3 +2495,24 @@ missing it) and GREEN after: `inner_html_writes_a_comment_nested_inside_a_child`
 `inner_html_walks_a_deeply_nested_comment` (a 4000-deep chain with a comment at the bottom); the
 existing comment, clone and `dom_members` `innerHTML` tests stay green. `scripts/gate.sh` prints
 `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.
+## D340: `FileReader.readAsDataURL` builds a data URL in bounded base64 chunks
+
+Why: a page that builds a Blob (a generated CSV, an image preview) and wants a URL for it had only
+`readAsText` and `readAsArrayBuffer`; `readAsDataURL` was missing and the rest of the script stopped.
+
+How: `readAsDataURL(blob)` runs on the same `_read` zero-delay timer, single-read rule and
+`load`/`error` events as the other reads, and sets `result` to
+`data:<blob.type or application/octet-stream>;base64,<bytes as base64>`. The bytes are converted in
+bounded chunks of 3 * 4096 bytes — a multiple of 3 so no chunk's base64 carries padding to join
+across, and bounded so `String.fromCharCode.apply` never spreads a megabyte onto the argument stack
+— and each chunk is encoded by the prelude's own `btoa` (held as a local const so a page replacing
+`window.btoa` does not change it). Work is bounded by the per-blob cap. No cap, timeout or script
+budget changes.
+
+Verify: `crates/meow-js/tests/binary.rs` was RED first (`readAsDataURL` not a function, three tests)
+and GREEN after: a File of bytes 0,1,2 with type `text/plain` gives `data:text/plain;base64,AAEC`
+on the tick with `readyState` 2, an untyped Blob gives `application/octet-stream`, a 1 MiB Blob's
+data URL `atob` round-trips to the same bytes without a stack overflow (behind the budget test
+seams, as the other large probes), and `readAsText`, `readAsArrayBuffer`, the second-read refusal
+and the rest of the file stay green. `scripts/gate.sh` prints `GATE ok` and
+`scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.
