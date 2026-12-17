@@ -2649,20 +2649,23 @@ impl Source {
             None => (target, None),
         };
         let wildcard = authority.starts_with("*.");
-        // One `*.` prefix at most: a token like `*.*.example.com` keeps its second `*` and then fails
-        // the host grammar below, instead of widening to a wildcard for `example.com`.
-        let host = host.strip_prefix("*.").unwrap_or(host).to_ascii_lowercase();
         // A host-part of exactly `*` is CSP3's host wildcard: any host under the source's scheme
-        // (`https://*` names every https host). `*` alone is `AnyHttp`, matched before this.
+        // (`https://*` names every https host). `*` alone is `AnyHttp`, matched before this. Test it
+        // before stripping `*.`, so `*.*` does not strip down to `*` and admit every host: CSP3's
+        // host-part is `"*" / [ "*." ] 1*host-char *( "." 1*host-char )`, so a bare `*` is the only
+        // wildcard host and `*.*` is invalid.
         if host == "*" {
             return Some(Self::Host {
                 scheme,
-                host,
+                host: "*".to_owned(),
                 port,
                 path,
                 wildcard: false,
             });
         }
+        // One `*.` prefix at most: a token like `*.*.example.com` keeps its second `*` and then fails
+        // the host grammar below, instead of widening to a wildcard for `example.com`.
+        let host = host.strip_prefix("*.").unwrap_or(host).to_ascii_lowercase();
         // CSP3's host grammar: one or more labels of letters, digits and `-`, joined by dots. A
         // single-label host (`intranet`) and an IPv4 address are hosts too — the old rule that a
         // host needed a dot or was `localhost` dropped `http://intranet:8080` as an unknown token,

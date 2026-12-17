@@ -432,21 +432,35 @@ fn a_scheme_source_follows_the_csp_scheme_grammar() {
     assert!(!digit.allows_stylesheet(DOC, "https://abc/x.css"));
 }
 
-/// Only one `*.` prefix is a wildcard; `*.*.example.com` is not a source for `example.com`, so the
-/// list admits nothing rather than widening to the whole of `example.com`.
+/// Only one `*.` prefix is a wildcard: `*.*.example.com` is not a source for `example.com`, and
+/// `*.*` must not strip down to a bare `*` host that admits every host. Each malformed host token
+/// leaves its directive restricting and admits no http or https URL.
 #[test]
 fn a_double_star_host_source_admits_nothing() {
-    let images = ScriptPolicy::parse("img-src *.*.example.com");
-    assert!(images.restricts(), "the img-src directive must restrict");
-    for url in [
-        "https://a.example.com/i.png",
-        "https://example.com/i.png",
-        "https://a.b.example.com/i.png",
+    for policy in [
+        "img-src *.*",
+        "img-src https://*.*",
+        "img-src *.*:443",
+        "img-src *.*.example.com",
+        "img-src *.",
+        "img-src **",
+        "img-src https://*.",
     ] {
+        let images = ScriptPolicy::parse(policy);
         assert!(
-            !images.allows_image(DOC, url),
-            "*.*.example.com admitted {url}"
+            images.restricts(),
+            "{policy} must leave its directive restricting"
         );
+        for url in [
+            "https://a.example/i.png",
+            "https://a.example.com/i.png",
+            "https://example.com/i.png",
+            "https://a.b.example.com/i.png",
+            "https://site.example/i.png",
+            "http://a.example/i.png",
+        ] {
+            assert!(!images.allows_image(DOC, url), "{policy} admitted {url}");
+        }
     }
 }
 
