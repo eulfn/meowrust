@@ -119,8 +119,10 @@
   `behavior: "smooth"` scrolls at once, and a `display:none` element does nothing); form state is `value` (input,
   textarea, select, option), `checked`/`defaultChecked`/`disabled`, and a select's `options`/`selectedOptions`/
   `selectedIndex` with an option's `selected`/`value` (`form_state.rs`; a change by script fires no event and a
-  radio is exclusive within its form); globally there is `getComputedStyle` (D128: the inline style, then the
-  initial `display`/`visibility`, `""` for the rest, because no style pass has run while scripts do),
+  radio is exclusive within its form); globally there is `getComputedStyle` (D136: the inline style's own
+  string, then the document's resolved style from the pass the shell's first frame runs — a `display: none`
+  subtree resolved on demand — and the initial `display`/`visibility` only for a detached node, `""` for
+  the rest),
   `getSelection` (D49: `toString` reads the text Ctrl+C copies, `rangeCount`/`isCollapsed` count the
   selection's ranges without building it — a selection made only of inline boxes is still a range — and
   `removeAllRanges` clears it; no `anchorNode`/`focusNode`/`getRangeAt`) and
