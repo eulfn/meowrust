@@ -2400,3 +2400,27 @@ first (the methods did not exist) and GREEN after: `owe_visit_at(1, …)` is ret
 by `take_parked_visits`, not by the active tab's `take_visit`, and survives a switch. The existing
 `a_pending_visit_stays_with_the_tab_that_showed_the_page`, tab-limit and restore tests stay green.
 `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.
+## D336: `Response.formData()` parses urlencoded pairs and multipart text parts
+
+Why: a page that POSTs a form with `fetch` and reads `response.formData()` threw, because `Response`
+had `text`, `json`, `blob` and `clone` but no `formData`.
+
+How: `Response.formData()` consumes the body once like `text()` (a used body rejects with a
+`TypeError`), then parses by the Content-Type's essence: `application/x-www-form-urlencoded` splits
+and decodes pairs as `URLSearchParams` does through `formDec`; `multipart/form-data` requires a
+`boundary` parameter (quoted or unquoted), normalises line ends to CRLF with the existing
+`multipartCrlf`, splits on `--boundary`, reads `Content-Disposition` `name` (quoted with backslash
+escapes or unquoted; a `filename=` parameter is accepted and its value stays the part's string
+text), ignores other part headers, drops text before the first boundary and the epilogue after
+`--boundary--`. It resolves a `FormData` of string entries (binary parts stay out of scope); an
+unsupported or malformed Content-Type or body rejects with a `TypeError`, after the body is spent.
+Every scan is one pass over the body string and nothing new is kept, so no cap, timeout or script
+budget changes.
+
+Verify: `crates/meow-js/tests/fetch.rs` was RED first (`formData` not a function, five tests) and
+GREEN after: urlencoded `a=1&b=two+words` gives `1` and `two words`, a multipart body with quoted
+and unquoted names, a `filename=` part, a CRLF-normalised line break, an ignored part header and an
+epilogue resolves every value, a second call rejects `TypeError`, `text/html`, a missing boundary
+and a truncated body reject `TypeError`, an already-used body rejects `TypeError`, and the existing
+Response tests stay green. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh`
+prints `PROVED`. Date: 2026-12-17.

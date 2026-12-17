@@ -660,3 +660,120 @@ fn a_response_clones_before_its_body_is_used() {
         "a clone sent a request of its own"
     );
 }
+
+/// `Response.formData()` reads an `application/x-www-form-urlencoded` body with the pair splitting and
+/// decoding the URL parser uses.
+#[test]
+fn a_response_form_data_parses_urlencoded_pairs() {
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          new Response("a=1&b=two+words", { headers: { "content-type": "application/x-www-form-urlencoded" } })
+            .formData().then(function (fd) {
+              document.getElementById("o").textContent = [
+                fd instanceof FormData, fd.get("a"), fd.get("b"), fd.get("missing") === null].join("|");
+            });
+        </script>"#,
+        "http://example.test/page.html",
+    );
+
+    settle(&mut doc, &js);
+
+    assert_eq!(text(&doc, "o"), "true|1|two words|true");
+}
+
+/// `Response.formData()` reads a `multipart/form-data` body: text parts named by `Content-Disposition`
+/// with quoted or unquoted parameters, CRLF-normalised line breaks, a `filename=` part kept as a string,
+/// other part headers ignored and the epilogue after the closing boundary dropped.
+#[test]
+fn a_response_form_data_parses_multipart_text_parts() {
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          var body = "--B\r\nContent-Disposition: form-data; name=\"first\"\r\nContent-Type: text/plain\r\n\r\none\r\n" +
+            "--B\r\nContent-Disposition: form-data; name=second\r\n\r\ntwo\nlines\r\n" +
+            "--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"notes.txt\"\r\n\r\nhello\r\n" +
+            "--B--\r\nepilogue\r\n";
+          new Response(body, { headers: { "content-type": "multipart/form-data; boundary=\"B\"" } })
+            .formData().then(function (fd) {
+              document.getElementById("o").textContent = [
+                fd instanceof FormData, fd.get("first"), fd.get("second").split("\r\n").length,
+                fd.get("second").indexOf("\r\n") >= 0, fd.get("file"), fd.has("epilogue")].join("|");
+            });
+        </script>"#,
+        "http://example.test/page.html",
+    );
+
+    settle(&mut doc, &js);
+
+    assert_eq!(text(&doc, "o"), "true|one|2|true|hello|false");
+}
+
+/// `formData()` consumes the body once: a second call rejects with a TypeError.
+#[test]
+fn a_second_form_data_call_rejects_after_the_body_is_used() {
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          var r = new Response("a=1", { headers: { "content-type": "application/x-www-form-urlencoded" } });
+          r.formData().then(function (fd) {
+            var used = r.bodyUsed;
+            return r.formData().then(
+              function () { return "resolved"; },
+              function (e) {
+                return [used, e instanceof TypeError ? "TypeError" : String(e), fd.get("a"), r.bodyUsed].join("|");
+              });
+          }).then(function (line) { document.getElementById("o").textContent = line; });
+        </script>"#,
+        "http://example.test/page.html",
+    );
+
+    settle(&mut doc, &js);
+
+    assert_eq!(text(&doc, "o"), "true|TypeError|1|true");
+}
+
+/// An unsupported or malformed Content-Type (`text/html`, a multipart header without a boundary, a
+/// multipart body without its closing boundary) rejects `formData()` with a TypeError.
+#[test]
+fn a_response_form_data_refuses_an_unsupported_or_malformed_content_type() {
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          function check(what, p) {
+            return p.then(function () { return what + "=resolved"; },
+                          function (e) { return what + "=" + (e instanceof TypeError ? "TypeError" : String(e)); });
+          }
+          Promise.all([
+            check("html", new Response("<p>x</p>", { headers: { "content-type": "text/html" } }).formData()),
+            check("no-boundary", new Response("--x", { headers: { "content-type": "multipart/form-data" } }).formData()),
+            check("truncated", new Response("--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1",
+              { headers: { "content-type": "multipart/form-data; boundary=b" } }).formData()),
+          ]).then(function (rows) { document.getElementById("o").textContent = rows.join(","); });
+        </script>"#,
+        "http://example.test/page.html",
+    );
+
+    settle(&mut doc, &js);
+
+    assert_eq!(
+        text(&doc, "o"),
+        "html=TypeError,no-boundary=TypeError,truncated=TypeError"
+    );
+}
+
+/// A Response whose body was already used (`text()`) rejects `formData()` with a TypeError.
+#[test]
+fn a_response_form_data_rejects_an_already_used_body() {
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          var r = new Response("a=1", { headers: { "content-type": "application/x-www-form-urlencoded" } });
+          r.text().then(function (t) {
+            return r.formData().then(
+              function () { return "resolved|" + t; },
+              function (e) { return [t, e instanceof TypeError ? "TypeError" : String(e), r.bodyUsed].join("|"); });
+          }).then(function (line) { document.getElementById("o").textContent = line; });
+        </script>"#,
+        "http://example.test/page.html",
+    );
+
+    settle(&mut doc, &js);
+
+    assert_eq!(text(&doc, "o"), "a=1|TypeError|true");
+}
