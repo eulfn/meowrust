@@ -2470,3 +2470,28 @@ epilogue resolves every value, a second call rejects `TypeError`, `text/html`, a
 and a truncated body reject `TypeError`, an already-used body rejects `TypeError`, and the existing
 Response tests stay green. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh`
 prints `PROVED`. Date: 2026-12-17.
+## D339: `innerHTML` and `outerHTML` serialize the whole subtree with an explicit stack
+
+Why: `getHtml` and `getOuterHtml` wrapped a comment only as a direct child and left every other node
+to Blitz's `Node::outer_html`, which writes a comment as nothing; a comment nested inside a child (a
+`p` holding `<span><!--x--><b>y</b></span>`) was dropped from `innerHTML` and from a deep clone's
+round trip, and `outerHTML` lost it at every depth.
+
+How: `write_html` walks the node with an explicit `Vec` stack of open and close steps (the depth cap
+is 8192, so a recursive serializer could overflow the thread's stack on a page-built tree). It writes
+what Blitz's `outer_html` writes — elements with attributes in their stored order (`<tag />` when
+childless), text escaped with `html_escape`'s text set (`&`, `<`, `>`), attribute values with its
+quoted-attribute set (adding `"` and `'`), an HTML raw-text parent's text unescaped (style, script,
+xmp, iframe, noembed, noframes, plaintext), an anonymous block or the document as nothing — and a
+comment as `<!--data-->` at every depth. Two small escape helpers replace a new direct dependency on
+`html-escape`, matching the character sets of the crate Blitz uses. No cap, budget or trust rule
+changes: each node is visited once and the walk is bounded by the node budget.
+
+Verify: `crates/meow-js/tests/comments.rs` was RED first (`p.innerHTML` read `<span><b>y</b></span>`
+without the nested comment, and `span.outerHTML` and a comment created inside a nested element were
+missing it) and GREEN after: `inner_html_writes_a_comment_nested_inside_a_child`,
+`outer_html_carries_a_nested_comment`,
+`a_created_comment_inside_a_nested_element_serializes_and_tracks_data` and
+`inner_html_walks_a_deeply_nested_comment` (a 4000-deep chain with a comment at the bottom); the
+existing comment, clone and `dom_members` `innerHTML` tests stay green. `scripts/gate.sh` prints
+`GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.

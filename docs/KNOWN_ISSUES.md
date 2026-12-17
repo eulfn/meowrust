@@ -139,10 +139,6 @@
   character the selection covers, inside one native call the script deadline cannot interrupt, so one
   `toString()` or Ctrl+C over a big page with many inline boxes pays it; `rangeCount`/`isCollapsed` no
   longer reach that path.
-- A comment is a node (`document.createComment`, nodeType 8) and a deep clone or import copies one, but
-  `innerHTML` keeps a comment only as a direct child: one nested inside a child is dropped by blitz's
-  serializer, so a round trip through `innerHTML` loses it. | minor | 02-later review | open, needs a
-  recursive serializer
   Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`,
   `beforeunload`, `unload`, `message`; `CustomEvent` carries `detail`, and `window.postMessage(data, targetOrigin)` delivers a `MessageEvent`
   (`data`, the page's own `origin`, the window as `source`) on a zero-delay timer, dropping a foreign `targetOrigin`
