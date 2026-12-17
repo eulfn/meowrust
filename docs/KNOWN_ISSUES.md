@@ -133,7 +133,10 @@
   `HTMLLinkElement`/`HTMLScriptElement` interfaces exist for `instanceof`. `DOMParser` parses `text/html`
   into a fragment-backed object whose `documentElement` is its body (no `head`, `createElement` or
   `importNode`), and one parse is held to the same 16 KiB `innerHTML` cap, so a whole fetched page
-  cannot be parsed through it. Absent: `document.write`, `outerHTML` and a rendered shadow tree —
+  cannot be parsed through it. `document.write`/`writeln` insert markup after the running script
+  element (or at the end of `body` outside one) through that same 16 KiB parse, without opening the
+  document, and a written `<script>` runs like an appended one under `MAX_ADDED_SCRIPTS`. Absent: a
+  rendered shadow tree —
   `attachShadow`/`shadowRoot` exist so a component's `connectedCallback` runs and can fill its root,
   but nothing in that root is styled or laid out. blitz-dom's selected-text read stays
   quadratic in one hostile shape: it scans every inline box of a root for each object-replacement

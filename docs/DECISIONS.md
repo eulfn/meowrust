@@ -2584,3 +2584,22 @@ part says `application/octet-stream` (including the overwritten `_type`, which `
 again when the part is written), a plain Blob's filename is `blob`, and the body matches the
 expected bytes exactly. The `fetch`, `xhr`, `binary` and `encoding` test files stay green.
 `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.
+## D343: `document.write` inserts at the running script, or at the end of `body` outside one
+
+Why: an inline `<script>document.write('<p>…</p>')</script>` threw a TypeError and lost the rest of
+the script, because `document` had no `write`/`writeln` (KNOWN_ISSUES listed it as absent).
+
+How: `write`/`writeln` stringify every argument into one string (`writeln` ends it with a newline) and
+insert the markup through the detached `innerHTML` setter's parse — the same 16 KiB cap, node and depth
+budgets, and `RangeError` past the cap. While a script is running and its element is in the document,
+the markup goes right after that element in its parent (the slot the parser would have filled), else it
+is appended to `body`; a write never opens the document, so it appends. A `<script>` in the markup is
+rebuilt with `createElement` and moved in instead of being inserted as parsed, so it runs through the
+added-script queue like one the page appends and counts against MAX_ADDED_SCRIPTS.
+
+Verify: `crates/meow-js/tests/document_write.rs` was RED first (all five tests: `document.write` was
+not a function) and GREEN after: a write after the running script leaves the `<p>` as its next sibling
+and a later script reads it by id, a timer's write lands in `body`, a written `<script>` sets a global
+on the next tick, a 16 KiB + 1 write throws `RangeError` and the page continues, and 300 written
+scripts stop at the added-script cap (256 ran, the refusal is reported, the page continues).
+`scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.

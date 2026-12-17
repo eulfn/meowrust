@@ -909,6 +909,38 @@
       if (ce.size && parent.isConnected) ceTree(k, "connectedCallback");
     }
   };
+  // document.write/writeln (M7): stringify every argument and insert the markup where the parser would
+  // put it — right after the running script element when there is one in the document, else at the end
+  // of `body` (a shortcut: no implicit `document.open`, so a write appends). The markup takes the
+  // detached `innerHTML` setter's path, so its 16 KiB cap, node/depth budgets and `RangeError` past
+  // the cap are the ones there already. A `<script>` in it is rebuilt with `createElement` and
+  // inserted, so it runs like a script the page appends and counts against MAX_ADDED_SCRIPTS.
+  const writeMarkup = (text) => {
+    const cur = document.currentScript;
+    const inline = cur != null && cur.isConnected;
+    const host = inline ? cur.parentNode : document.body;
+    const ref = inline ? cur.nextSibling : null;
+    const parsed = document.createDocumentFragment();
+    parsed.innerHTML = text; // the setter's own cap: a bigger string throws its RangeError
+    const moved = document.createDocumentFragment();
+    for (const k of parsed.childNodes.slice()) {
+      if (k.nodeType === 1 && n.tag(k._id) === "script") {
+        parsed.removeChild(k);
+        // One parsed by `innerHTML` never runs; one the page appends runs through the added-script
+        // queue, so the write rebuilds it rather than moving it.
+        const s = document.createElement("script");
+        for (const name of n.attrNames(k._id)) {
+          const v = n.getAttr(k._id, name);
+          if (v != null) s.setAttribute(name, v);
+        }
+        s.textContent = k.textContent;
+        moved.appendChild(s);
+      } else {
+        moved.appendChild(k);
+      }
+    }
+    adoptFragment(host, moved, ref);
+  };
   // `NodeFilter`: the answers a walk's filter gives and the mask bits its `whatToShow` is made of.
   // Only the node kinds this DOM has are named, and `SHOW_ALL` is every bit, so a mask never has to
   // list them. There is no `NodeFilter` constructor in a browser either.
@@ -1463,6 +1495,8 @@
     // form's `name` or `id`, and a name that matches nothing is null rather than a throw.
     get forms() { return collection(document.querySelectorAll("form")); },
     get currentScript() { const id = n.currentScript(); return id == null ? null : wrap(id); },
+    write: (...args) => writeMarkup(args.map((a) => String(a)).join("")),
+    writeln: (...args) => writeMarkup(args.map((a) => String(a)).join("") + "\n"),
     // `document.readyState`: the engine's stage — "loading" while its scripts run, "interactive"
     // between DOMContentLoaded and load, "complete" after — so a page that waits for the lifecycle or
     // branches on "loading" takes the browser's path. An engine with no page lifecycle answers
