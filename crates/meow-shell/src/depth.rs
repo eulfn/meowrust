@@ -30,7 +30,9 @@
 //! button scope through any elements above it, as the parser does, so `<span><p>a<p>b</span>` stays
 //! shallow. It over-counts where the parser implies or reparents (a formatting element above an open
 //! `<p>` keeps its old level), in a cell outside any table, and where foreign content
-//! honours `/>`, which is the safe direction. A script that builds a deep DOM is a different path: `meow-js`
+//! honours `/>`, which is the safe direction. A `<form>` is left out of that list on purpose: html5ever
+//! ignores it, without closing the `<p>`, while another form is open, so the scan must keep the `<p>`
+//! open and count the `form` over it. A script that builds a deep DOM is a different path: `meow-js`
 //! refuses an insertion past [`MAX_DEPTH`] + [`IMPLIED`] (D107), and `measure` re-checks after scripts run.
 //!
 //! The scan also bounds the *elements the parse can create* (T2): one per start tag, plus, for a formatting
@@ -278,10 +280,13 @@ const CLOSES_PAST_TABLE: [&str; 60] = [
 ];
 
 /// Start tags that close an open `<p>` in button scope (html5ever's in-body rule): the block
-/// elements, headings, `pre`/`listing`, `form`, the list items, and raw-text `xmp`/`plaintext`.
-/// `<table>` closes a `<p>` only outside quirks mode, which this scan does not track, so it is left
-/// out and over-counts; `<hr>` is void and never reaches [`push_start`].
-const CLOSES_P: [&str; 39] = [
+/// elements, headings, `pre`/`listing`, the list items, and raw-text `xmp`/`plaintext`. `form` is
+/// left out: html5ever ignores it, without closing the `<p>`, while another form is open, so counting
+/// it would pop a `<p>` the parser keeps and hide the depth behind the model. `<table>` closes a `<p>`
+/// only outside quirks mode, which this scan does not track, so it is left out and over-counts; `<hr>`
+/// is void and never reaches [`push_start`]. The depth scan tests walk it, so a closer the parser can
+/// ignore shows up as an under-count instead of a hidden depth.
+pub const CLOSES_P: [&str; 38] = [
     "address",
     "article",
     "aside",
@@ -315,7 +320,6 @@ const CLOSES_P: [&str; 39] = [
     "h6",
     "pre",
     "listing",
-    "form",
     "li",
     "dd",
     "dt",

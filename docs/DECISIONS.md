@@ -2470,3 +2470,25 @@ epilogue resolves every value, a second call rejects `TypeError`, `text/html`, a
 and a truncated body reject `TypeError`, an already-used body rejects `TypeError`, and the existing
 Response tests stay green. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh`
 prints `PROVED`. Date: 2026-12-17.
+## D339: the depth scan leaves `<form>` out of the `<p>`-closing set
+
+Why: the scan closes an open `<p>` on any start tag in `CLOSES_P` that is in button scope, but html5ever
+ignores a `<form>` start tag while another form is open and no `<template>` is open, without closing the
+`<p>` (tree_builder rules.rs). The scan popped the `<p>` and pushed the `form`, so a page of
+`<form>` + (`<p>` + spans + `<form><object>`) repeated counted two levels per repetition where the parser
+built about 242: 8 001 deep for a page the parser builds 968 000, inside the cap, so the scan answered
+and the page was parsed in full and refused only then — the early limit the scan exists for was hidden
+behind the model, and the upper bound the module doc and the scan test state was false.
+
+How: `"form"` is out of `CLOSES_P` (the set is `[&str; 38]` now) and the const is `pub` because the depth
+scan test walks it; the module doc and the const's comment say why. The scan now keeps the `<p>` open and
+counts the `form` over it, over-counting by two per ignored form — the safe direction — and refuses such
+a page at `TOO_DEEP` before the parser allocates. `MAX_DEPTH`, `TOO_DEEP`, `IMPLIED` and every refusal
+path are unchanged; each of the other 37 names closes a `<p>` unconditionally in rules.rs.
+
+Verify: `depth_scan.rs::an_ignored_nested_form_keeps_the_paragraph_open` was RED first — the big page
+answered 320 where the parser builds 9 681 (and 50 against a built 244 on the small one) — and GREEN
+after, asserting `TOO_DEEP` and `scan + IMPLIED >= built`. `every_closes_p_name_is_an_upper_bound` walks
+all 38 names in that page shape and was RED for `form` (50 vs 244) and GREEN for every name after. The
+rest of `depth_scan.rs` stays green. `scripts/gate.sh` prints `GATE ok` and
+`scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.

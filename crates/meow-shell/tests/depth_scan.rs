@@ -260,3 +260,47 @@ fn the_stop_never_lowers_the_scan_answer() {
         "a generic end tag no longer closes through a special"
     );
 }
+
+/// An ignored nested `<form>` (html5ever: the form pointer is set and no `<template>` is open, so the
+/// tag is a parse error and ignored) closes no `<p>`, so the scan must not pop it. Counting the `form`
+/// popped the `<p>` and the level was hidden behind the model; the scan must count the `<p>` and the
+/// `form` instead. The big page is the bypass: 242 levels per repetition build about 9 681, so the scan
+/// has to refuse before the parser allocates, and the small one proves the direction against the tree.
+#[test]
+fn an_ignored_nested_form_keeps_the_paragraph_open() {
+    use meow_shell::depth::{TOO_DEEP, nesting_depth};
+    let unit = format!("<p>{}<form><object>", "<span>".repeat(240));
+    let html = format!("<form>{}", unit.repeat(40)); // the parser builds 1 + 40*242 = 9 681 levels
+    assert_eq!(nesting_depth(&html), TOO_DEEP);
+    // and against the built tree, small enough to parse:
+    let unit = format!("<p>{}<form><object>", "<span>".repeat(10));
+    let html = format!("<form>{}", unit.repeat(20));
+    let scanned = nesting_depth(&html);
+    let built = tree_depth(html, "object");
+    assert!(
+        scanned + IMPLIED >= built,
+        "scan {scanned} (+{IMPLIED}) < built {built}"
+    );
+}
+
+/// Every start tag in the closing set must not pop a `<p>` the parser keeps open, or the scan under-counts
+/// the tree it is supposed to bound. Each closer is used where the parser keeps it in scope and the next
+/// `<p>` would close it through it, so a closer the parser can ignore or treat specially shows up as a
+/// built tree deeper than the scan says.
+#[test]
+fn every_closes_p_name_is_an_upper_bound() {
+    let mut bad = Vec::new();
+    for name in meow_shell::depth::CLOSES_P {
+        let unit = format!("<p>{}<{name}><object>", "<span>".repeat(10));
+        let html = format!("<form>{}", unit.repeat(20));
+        let scanned = meow_shell::depth::nesting_depth(&html);
+        let built = tree_depth(html, "object");
+        println!("{name}: scan {scanned}, built {built}");
+        if scanned + IMPLIED < built {
+            bad.push(format!(
+                "{name}: scan {scanned} (+{IMPLIED} implied) < built {built}"
+            ));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
