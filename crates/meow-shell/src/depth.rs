@@ -26,8 +26,10 @@
 //! parser's adoption agency reinvents it there. In a table, a `<td>` or `<th>` pushes the `<tbody>` and
 //! `<tr>` the parser inserts around it, and a `<tr>` pushes its `<tbody>` (R3). Nothing inside `<script>`,
 //! `<style>`, `<textarea>`, `<title>`, `<xmp>`, `<iframe>`, `<noembed>`, `<noframes>` or `<plaintext>` is
-//! counted (there it is text, not an element). It over-counts where the parser implies or reparents
-//! (a `<p>` inside a `<span>` inside a `<p>` counts both, and the parser keeps only one open), in a cell outside any table, and where foreign content
+//! counted (there it is text, not an element). A `<p>` or block start tag closes an open `<p>` in
+//! button scope through any elements above it, as the parser does, so `<span><p>a<p>b</span>` stays
+//! shallow. It over-counts where the parser implies or reparents (a formatting element above an open
+//! `<p>` keeps its old level), in a cell outside any table, and where foreign content
 //! honours `/>`, which is the safe direction. A script that builds a deep DOM is a different path: `meow-js`
 //! refuses an insertion past [`MAX_DEPTH`] + [`IMPLIED`] (D107), and `measure` re-checks after scripts run.
 //!
@@ -275,6 +277,52 @@ const CLOSES_PAST_TABLE: [&str; 60] = [
     "u",
 ];
 
+/// Start tags that close an open `<p>` in button scope (html5ever's in-body rule): the block
+/// elements, headings, `pre`/`listing`, `form`, the list items, and raw-text `xmp`/`plaintext`.
+/// `<table>` closes a `<p>` only outside quirks mode, which this scan does not track, so it is left
+/// out and over-counts; `<hr>` is void and never reaches [`push_start`].
+const CLOSES_P: [&str; 39] = [
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "center",
+    "details",
+    "dialog",
+    "dir",
+    "div",
+    "dl",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "header",
+    "hgroup",
+    "main",
+    "menu",
+    "nav",
+    "ol",
+    "p",
+    "search",
+    "section",
+    "summary",
+    "ul",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "pre",
+    "listing",
+    "form",
+    "li",
+    "dd",
+    "dt",
+    "plaintext",
+    "xmp",
+];
+
 /// Foreign content: inside `<svg>` or `<math>` a `<title>` is an element, not raw text (R3).
 const FOREIGN_ROOTS: [&str; 2] = ["svg", "math"];
 
@@ -341,16 +389,16 @@ impl<'a> Open<'a> {
             .and_then(|stack| stack.last().copied())
     }
 
-    /// Whether an open `name` is in html5ever's default scope: open, and above every open scope boundary
-    /// (V1b). The boundaries are the default scope's HTML ones; the foreign ones need `foreign > 0`, and the
-    /// callers that ask only do so with none open. Ten hash lookups, so the scan stays linear.
-    fn in_default_scope(&mut self, name: &[u8]) -> bool {
-        const BOUNDARIES: [&[u8]; 9] = [
+    /// Whether an open `name` sits in the scope bounded by html5ever's default HTML boundaries plus
+    /// `extra`: open, and above every open boundary. One hash lookup per boundary, so O(1).
+    fn in_scope(&mut self, name: &[u8], extra: &[&[u8]]) -> bool {
+        const BOUNDARIES: [&[u8]; 10] = [
             b"applet",
             b"caption",
             b"html",
             b"marquee",
             b"object",
+            b"select",
             b"table",
             b"td",
             b"template",
@@ -361,7 +409,27 @@ impl<'a> Open<'a> {
         };
         BOUNDARIES
             .iter()
-            .all(|boundary| self.last_index(boundary).is_none_or(|b| b < at))
+            .chain(extra.iter())
+            .all(|boundary| self.last_index(boundary).is_none_or(|b| b <= at))
+    }
+
+    /// Whether an open `name` is in html5ever's default scope: open, and above every open scope boundary
+    /// (V1b). The boundaries are the default scope's HTML ones; the foreign ones need `foreign > 0`, and the
+    /// callers that ask only do so with none open.
+    fn in_default_scope(&mut self, name: &[u8]) -> bool {
+        self.in_scope(name, &[])
+    }
+
+    /// Whether an open `name` is in html5ever's button scope: the default scope plus `<button>` as
+    /// the only extra boundary. One more lookup, so still O(1).
+    fn in_button_scope(&mut self, name: &[u8]) -> bool {
+        self.in_scope(name, &[b"button" as &[u8]])
+    }
+
+    /// Whether any element named in `set` is open above stack position `at`.
+    fn any_above(&mut self, set: &[&str], at: usize) -> bool {
+        set.iter()
+            .any(|name| self.last_index(name.as_bytes()).is_some_and(|i| i > at))
     }
 
     fn push(&mut self, name: &'a [u8]) {
@@ -423,10 +491,15 @@ impl<'a> Open<'a> {
             return Some(false);
         }
         let reinvented = opened + 1 < self.names.len() && named(&FORMATTING, name);
-        while self.names.len() > opened {
+        self.pop_through(opened);
+        Some(reinvented)
+    }
+
+    /// Closes the element at stack position `at` and everything above it.
+    fn pop_through(&mut self, at: usize) {
+        while self.names.len() > at {
             self.pop();
         }
-        Some(reinvented)
     }
 
     fn top_is(&self, set: &[&str]) -> bool {
@@ -444,8 +517,10 @@ fn push_start<'a>(open: &mut Open<'a>, name: &'a [u8]) {
     // the same family (a `p` in button scope, an open `li`, `option`, `dt`/`dd`), and the element is the
     // innermost one, so this is a pop and never a walk. Without it `<p>x` repeated 9 000 times scans as
     // 9 000 levels deep and an ordinary long page is refused.
+    let mut closed_p = false;
     if named(&["li", "dt", "dd"], name) && open.top_is(&["p"]) {
         open.pop();
+        closed_p = true;
     }
     let family: &[&str] = if named(&["p"], name) {
         &["p"]
@@ -461,6 +536,22 @@ fn push_start<'a>(open: &mut Open<'a>, name: &'a [u8]) {
     };
     if open.top_is(family) {
         open.pop();
+        closed_p |= named(&["p"], name);
+    }
+    // A `<p>` or a block start tag closes an open `<p>` in button scope even when elements sit
+    // above it: `<span><p>a<p>b</span>` repeats without nesting in the parser, so the next `<p>`
+    // pops the old one through the span using its stack position. Formatting elements above the
+    // `<p>` are left to the safe over-count here, as the scan does not model the parser's
+    // active-formatting reconstruction; inside foreign content the parser's in-body rule does not
+    // run either, so `foreign` must be zero.
+    if open.foreign == 0
+        && !closed_p
+        && named(&CLOSES_P, name)
+        && open.in_button_scope(b"p")
+        && let Some(at) = open.last_index(b"p")
+        && !open.any_above(&FORMATTING, at)
+    {
+        open.pop_through(at);
     }
     // V1/V1b: the parser closes an open optgroup only while a select is in default scope; elsewhere they
     // nest, and a `<marquee>`, `<object>` or `<applet>` between the select and the optgroup is a boundary.
