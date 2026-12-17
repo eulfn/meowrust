@@ -2400,3 +2400,27 @@ first (the methods did not exist) and GREEN after: `owe_visit_at(1, …)` is ret
 by `take_parked_visits`, not by the active tab's `take_visit`, and survives a switch. The existing
 `a_pending_visit_stays_with_the_tab_that_showed_the_page`, tab-limit and restore tests stay green.
 `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.
+## D336: `getComputedStyle` reads the document's resolved style after the inline style
+
+Why: the M6 shortcut answered a property the inline `style` attribute does not name with the initial
+`display`/`visibility`, and `""` for every other property, because no style pass had run while scripts
+did; a page that measured a stylesheet rule, an inherited value or an element inside a `display: none`
+subtree got `""` (or the initial `display`) instead of what the engine resolves.
+
+How: a new native `computedStyle(node id, property)` beside `getAttr` returns blitz-dom's
+`BaseDocument::resolved_style_value` for an element; blitz-dom resolves a `display: none` subtree's own
+style on demand and answers `""` for an unknown property or a node outside the document. `computedValue`
+keeps the inline `style` attribute's own string as the first answer, returns the native's string when it
+is non-empty, and keeps the initial `display`/`visibility` fallback for a detached node. The Proxy and
+`getPropertyValue` are unchanged. No cap, budget or trust rule changes: the native refuses a stale handle
+as `getAttr` does, and the script deadline still bounds what a page can call in a loop.
+
+Verify: `crates/meow-js/tests/computed_style.rs` was RED first (stylesheet `display: flex` read `block`,
+color `""`; inherited color `""`; the `display: none` subtree read `block`) and GREEN after:
+`a_stylesheet_rule_gives_the_resolved_display_and_color`, `a_child_inherits_color_from_its_parent`,
+`a_node_inside_display_none_resolves_its_own_display_and_color`,
+`an_unknown_property_on_a_resolved_element_is_empty`,
+`inline_style_still_wins_over_a_stylesheet_rule` and `a_detached_element_keeps_the_initial_display`; the
+four earlier tests stay green with the harness resolving style before the scripts, as the shell's first
+frame does. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`.
+Date: 2026-12-17.

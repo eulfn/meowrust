@@ -1922,10 +1922,12 @@
     removeAllRanges() { n.clearSelection(); },
   };
   g.getSelection = () => selection;
-  // getComputedStyle (M6). shortcut: scripts run before any style pass, so blitz-dom has no computed values to
-  // read yet. The answer is the element's inline `style` attribute, then the initial value for `display`
-  // (inline for phrasing tags, block for the rest) and `visibility`, and "" for every other property. The
-  // split on `;` ignores a `;` inside a quoted value. Upgrade when a cheap computed read exists.
+  // getComputedStyle (M6). The element's inline `style` attribute answers first, as the raw string it
+  // holds; a property it does not name is the document's resolved style from the style pass the shell
+  // runs before the page's scripts (a `display: none` subtree is resolved on demand). A detached node
+  // has no resolved style, so it keeps the initial `display` (inline for phrasing tags, block for the
+  // rest) and `visibility`; an unknown property is "". The split on `;` ignores a `;` inside a quoted
+  // value.
   // bounded: constant
   const PHRASING = new Set(["a", "abbr", "b", "bdi", "bdo", "br", "cite", "code", "em", "font", "i", "img",
     "input", "kbd", "label", "mark", "q", "s", "samp", "select", "small", "span", "strong", "sub", "sup",
@@ -1938,6 +1940,8 @@
         return d.slice(at + 1).replace(/!\s*important\s*$/i, "").trim();
       }
     }
+    const resolved = n.computedStyle(el._id, prop);
+    if (resolved !== "") return resolved;
     if (prop === "display") return PHRASING.has(n.tag(el._id)) ? "inline" : "block";
     if (prop === "visibility") return "visible";
     return "";

@@ -3087,6 +3087,14 @@ fn install<'js>(
             .and_then(|n| n.attr(LocalName::from(name.to_ascii_lowercase().as_str())))
             .map(str::to_owned))
     });
+    // `getComputedStyle` for a property the inline `style` attribute does not name: blitz-dom's
+    // resolved value from the style pass (a `display: none` subtree's own style is computed on
+    // demand), and "" for an unknown property or a node outside the document, where the prelude's
+    // initial display/visibility fallback applies.
+    native!("computedStyle", |c, d, id: f64, prop: String| {
+        let id = element(&c, d, id)?;
+        Ok::<_, Error>(d.resolved_style_value(id, &prop))
+    });
     native!("attrNames", |c, d, id: f64| {
         let id = element(&c, d, id)?;
         Ok::<_, Error>(
