@@ -2422,7 +2422,7 @@ Verify: `crates/meow-shell/tests/depth_scan.rs::`
 `<span>`, `<label>`, `<sup>` and `<kbd>` wrappers repeated 5,000 times (all below `TOO_DEEP`); the
 existing upper-bound, linearity and table tests, and the `depth.rs` unit tests, stay green.
 `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.
-## D336: `getComputedStyle` reads the document's resolved style after the inline style
+## D337: `getComputedStyle` reads the document's resolved style after the inline style
 
 Why: the M6 shortcut answered a property the inline `style` attribute does not name with the initial
 `display`/`visibility`, and `""` for every other property, because no style pass had run while scripts
@@ -2446,3 +2446,27 @@ color `""`; inherited color `""`; the `display: none` subtree read `block`) and 
 four earlier tests stay green with the harness resolving style before the scripts, as the shell's first
 frame does. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`.
 Date: 2026-12-17.
+## D338: `Response.formData()` parses urlencoded pairs and multipart text parts
+
+Why: a page that POSTs a form with `fetch` and reads `response.formData()` threw, because `Response`
+had `text`, `json`, `blob` and `clone` but no `formData`.
+
+How: `Response.formData()` consumes the body once like `text()` (a used body rejects with a
+`TypeError`), then parses by the Content-Type's essence: `application/x-www-form-urlencoded` splits
+and decodes pairs as `URLSearchParams` does through `formDec`; `multipart/form-data` requires a
+`boundary` parameter (quoted or unquoted), normalises line ends to CRLF with the existing
+`multipartCrlf`, splits on `--boundary`, reads `Content-Disposition` `name` (quoted with backslash
+escapes or unquoted; a `filename=` parameter is accepted and its value stays the part's string
+text), ignores other part headers, drops text before the first boundary and the epilogue after
+`--boundary--`. It resolves a `FormData` of string entries (binary parts stay out of scope); an
+unsupported or malformed Content-Type or body rejects with a `TypeError`, after the body is spent.
+Every scan is one pass over the body string and nothing new is kept, so no cap, timeout or script
+budget changes.
+
+Verify: `crates/meow-js/tests/fetch.rs` was RED first (`formData` not a function, five tests) and
+GREEN after: urlencoded `a=1&b=two+words` gives `1` and `two words`, a multipart body with quoted
+and unquoted names, a `filename=` part, a CRLF-normalised line break, an ignored part header and an
+epilogue resolves every value, a second call rejects `TypeError`, `text/html`, a missing boundary
+and a truncated body reject `TypeError`, an already-used body rejects `TypeError`, and the existing
+Response tests stay green. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh`
+prints `PROVED`. Date: 2026-12-17.

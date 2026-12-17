@@ -2355,6 +2355,93 @@
     values() { return Array.from(this._m.values()); }
     entries() { return Array.from(this._m.entries()); }
   }
+  // `Response.formData()` reads the body as `form-data`: URL-encoded pairs split and decoded as
+  // `URLSearchParams` does, or a multipart/form-data body whose text parts come from each
+  // Content-Disposition `name`. A `filename=` parameter is accepted and its value stays the part's
+  // string text; other part headers are ignored, as are anything before the first boundary and the
+  // epilogue after the closing one. Every scan is one pass over the bounded body string.
+  const formDataUrlEncoded = (body) => {
+    const fd = new FormData();
+    for (const part of body.replace(/^\?/, "").split("&")) {
+      if (!part) continue;
+      const i = part.indexOf("=");
+      if (i < 0) fd.append(formDec(part), "");
+      else fd.append(formDec(part.slice(0, i)), formDec(part.slice(i + 1)));
+    }
+    return fd;
+  };
+  // A Content-Disposition parameter, quoted (with backslash escapes) or unquoted, or null.
+  const dispositionParam = (value, wanted) => {
+    let at = 0;
+    while (at < value.length) {
+      while (at < value.length && (value[at] === ";" || value[at] === " " || value[at] === "\t")) at += 1;
+      const start = at;
+      while (at < value.length && value[at] !== "=" && value[at] !== ";") at += 1;
+      const key = value.slice(start, at).trim().toLowerCase();
+      if (value[at] !== "=") continue;
+      at += 1;
+      while (at < value.length && (value[at] === " " || value[at] === "\t")) at += 1;
+      let v;
+      if (value[at] === '"') {
+        at += 1;
+        v = "";
+        while (at < value.length && value[at] !== '"') {
+          if (value[at] === "\\" && at + 1 < value.length) at += 1;
+          v += value[at];
+          at += 1;
+        }
+        if (at < value.length) at += 1;
+      } else {
+        const from = at;
+        while (at < value.length && value[at] !== ";") at += 1;
+        v = value.slice(from, at).trim();
+      }
+      if (key === wanted) return v;
+    }
+    return null;
+  };
+  const headerBoundary = (header) => {
+    for (const param of header.split(";").slice(1)) {
+      const eq = param.indexOf("=");
+      if (eq < 0 || param.slice(0, eq).trim().toLowerCase() !== "boundary") continue;
+      let v = param.slice(eq + 1).trim();
+      if (v.length >= 2 && v.startsWith('"') && v.endsWith('"')) v = v.slice(1, -1);
+      return v;
+    }
+    return null;
+  };
+  const formDataMultipart = (body, boundary) => {
+    if (!boundary) throw new TypeError("multipart/form-data has no boundary");
+    const fd = new FormData();
+    const sections = multipartCrlf(body).split("--" + boundary);
+    let closed = false;
+    for (let i = 1; i < sections.length; i += 1) {
+      let section = sections[i];
+      if (section.startsWith("--")) {
+        closed = true;
+        break;
+      }
+      if (!section.startsWith("\r\n")) throw new TypeError("multipart body is malformed");
+      section = section.slice(2);
+      if (section.endsWith("\r\n")) section = section.slice(0, -2);
+      const split = section.indexOf("\r\n\r\n");
+      if (split < 0) throw new TypeError("multipart body is malformed");
+      let disposition = null;
+      for (const line of section.slice(0, split).split("\r\n")) {
+        const colon = line.indexOf(":");
+        if (colon > 0 && line.slice(0, colon).trim().toLowerCase() === "content-disposition") {
+          disposition = line.slice(colon + 1).trim();
+          break;
+        }
+      }
+      if (disposition === null) throw new TypeError("multipart part has no Content-Disposition");
+      const name = dispositionParam(disposition, "name");
+      if (name === null) throw new TypeError("multipart part has no name");
+      fd.append(name, section.slice(split + 4));
+    }
+    if (!closed) throw new TypeError("multipart body has no closing boundary");
+    return fd;
+  };
   // A Response a page builds takes the spec shape `(body, init)`; the fetch thread builds one with
   // `responseFromNetwork` below, which fills the fields only a network answer has. The body is a
   // string here (the shell decodes a response before the page sees it), defaults to "", and is
@@ -2377,6 +2464,22 @@
       return Promise.resolve(t);
     }
     json() { return this.text().then((t) => JSON.parse(t)); }
+    // Consumes the body once, as `text()` does, before parsing; everything it cannot parse rejects
+    // with a TypeError, after the body is already spent, as a browser's formData() does.
+    formData() {
+      if (this._body === null) return Promise.reject(new TypeError("body already used"));
+      const body = this._body;
+      this._body = null;
+      const header = this.headers.get("content-type") || "";
+      const essence = header.split(";")[0].trim().toLowerCase();
+      try {
+        if (essence === "application/x-www-form-urlencoded") return Promise.resolve(formDataUrlEncoded(body));
+        if (essence === "multipart/form-data") return Promise.resolve(formDataMultipart(body, headerBoundary(header)));
+        throw new TypeError("formData: unsupported Content-Type " + essence);
+      } catch (e) {
+        return Promise.reject(e instanceof TypeError ? e : new TypeError(String(e)));
+      }
+    }
     // The body the page already holds, as a Blob of the same bytes: the spec gives it the response's
     // Content-Type, and the body is used up once the Blob is built. Over the per-blob cap the promise
     // is rejected instead; a synchronous throw here would skip the caller's `.catch` and lose the body.
