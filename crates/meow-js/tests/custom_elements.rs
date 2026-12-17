@@ -349,3 +349,25 @@ fn lifecycle_callbacks_follow_a_whole_subtree() {
         "a subtree's custom elements missed their lifecycle callbacks"
     );
 }
+
+/// A `connectedCallback` that inserts a custom element child must not call the child's callback
+/// a second time from the enclosing walk: the walk collects its targets before it runs page code,
+/// so the child is called once, by the append that inserted it.
+#[test]
+fn a_connected_callback_inserting_a_child_calls_it_once() {
+    let (doc, errs) = run(r#"<div id=box></div><i id=out></i>
+        <script>
+          var log = [];
+          class XC extends HTMLElement { connectedCallback() { log.push('c'); } }
+          class XP extends HTMLElement {
+            connectedCallback() { log.push('p'); this.appendChild(document.createElement('x-c')); }
+          }
+          customElements.define('x-c', XC);
+          customElements.define('x-p', XP);
+          var box = document.getElementById('box');
+          box.appendChild(document.createElement('x-p'));
+          document.getElementById('out').textContent = log.join(',');
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "out"), "p,c");
+}

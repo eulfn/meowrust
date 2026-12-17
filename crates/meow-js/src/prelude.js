@@ -2189,16 +2189,20 @@
     }
   };
   // Calls `name` on every upgraded custom element in `node`'s subtree — `node` itself first, children in
-  // tree order — so an inserted or removed subtree reacts as a whole. Iterative, so a deep tree costs
-  // heap; only the subtree a script just inserted or removed is walked, never the document.
+  // tree order — so an inserted or removed subtree reacts as a whole. The targets are collected before
+  // any callback runs: a reaction that inserts children reacts for them itself (the appendChild
+  // wrapper), so this walk must not visit them a second time. Iterative, so a deep tree costs heap;
+  // only the subtree a script just inserted or removed is walked, never the document.
   const ceTree = (node, name) => {
+    const hit = [];
     const stack = [node];
     while (stack.length) {
       const w = stack.pop();
-      if (ceClass.has(w)) ceCall(w, name, []);
+      if (ceClass.has(w)) hit.push(w);
       const kids = w.childNodes;
       for (let i = kids.length - 1; i >= 0; i -= 1) stack.push(kids[i]);
     }
+    for (const w of hit) ceCall(w, name, []);
   };
 
   // A minimal `customElements` in the JS prelude: defining a name makes every element with that tag,
