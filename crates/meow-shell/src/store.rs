@@ -372,27 +372,10 @@ impl Store {
         let Some(dir) = &self.dir else {
             return;
         };
-        // A bookmarks file that exists but cannot be read at all — a directory in its place, a permission
-        // or disk error — is not an empty one, and the rewrite below would replace it with the one new
-        // record. Say so and keep what is there. (A byte that is not UTF-8 no longer stops this: the
-        // read decodes lossily, and such a file is copied aside below.)
-        let bytes = match fs::read(dir.join(BOOKMARKS_FILE)) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => {
-                eprintln!("meow-shell: cannot read {BOOKMARKS_FILE}: {e}");
-                return;
-            }
+        let Some(bytes) = self.bookmarks_bytes(dir) else {
+            return;
         };
-        // What the rewrite cannot copy is kept first, once: the first damaged write writes the backup,
-        // and a later one leaves it alone, because by then that backup is the only copy of what the
-        // first write lost. A backup that cannot be written stops the rewrite rather than dropping the
-        // lines it holds.
-        if damaged(&bytes)
-            && !dir.join(BACKUP_FILE).exists()
-            && let Err(e) = self.rewrite_bytes(BACKUP_FILE, &bytes)
-        {
-            eprintln!("meow-shell: cannot write {BACKUP_FILE}: {e}");
+        if !self.backup_damaged(dir, &bytes) {
             return;
         }
         let url = cell(url);
@@ -406,6 +389,72 @@ impl Store {
             title: cell(title),
             time: now_secs(),
         });
+        self.write_bookmarks(records);
+    }
+
+    /// Remove `url`'s record: the file is rewritten without it through [`Store::rewrite`], with
+    /// the same damaged-file backup ([`damaged`]) and caps ([`BOOKMARKS_MAX`], [`BOOKMARKS_MAX_BYTES`])
+    /// as [`Store::bookmark`]. Returns whether a record was removed; a URL that is not bookmarked
+    /// leaves the file exactly as it is — no rewrite and no backup — and a file that cannot be read
+    /// at all is left alone too.
+    pub fn unbookmark(&self, url: &str) -> bool {
+        if url.len() > RECORD_URL_MAX {
+            return false;
+        }
+        let Some(dir) = &self.dir else {
+            return false;
+        };
+        let Some(bytes) = self.bookmarks_bytes(dir) else {
+            return false;
+        };
+        let url = cell(url);
+        let mut records = self.bookmarks();
+        let before = records.len();
+        records.retain(|entry| entry.url != url);
+        if records.len() == before {
+            return false;
+        }
+        if !self.backup_damaged(dir, &bytes) {
+            return false;
+        }
+        self.write_bookmarks(records);
+        true
+    }
+
+    /// The bookmarks file's bytes for a rewrite: `None` when there is no data home, or the file
+    /// exists but cannot be read at all — a directory in its place, a permission or disk error — and
+    /// the rewrite would replace it with only the new records, so it is left alone; `Some` of an
+    /// empty Vec when there is no file yet. (A byte that is not UTF-8 does not stop this: the read
+    /// decodes lossily, and such a file is copied aside by [`Store::backup_damaged`].)
+    fn bookmarks_bytes(&self, dir: &Path) -> Option<Vec<u8>> {
+        match fs::read(dir.join(BOOKMARKS_FILE)) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+            Err(e) => {
+                eprintln!("meow-shell: cannot read {BOOKMARKS_FILE}: {e}");
+                None
+            }
+        }
+    }
+
+    /// What the rewrite cannot copy is kept first, once: the first damaged write writes the backup,
+    /// and a later one leaves it alone, because by then that backup is the only copy of what the
+    /// first write lost. A backup that cannot be written stops the rewrite (`false`) rather than
+    /// dropping the lines it holds.
+    fn backup_damaged(&self, dir: &Path, bytes: &[u8]) -> bool {
+        if damaged(bytes)
+            && !dir.join(BACKUP_FILE).exists()
+            && let Err(e) = self.rewrite_bytes(BACKUP_FILE, bytes)
+        {
+            eprintln!("meow-shell: cannot write {BACKUP_FILE}: {e}");
+            return false;
+        }
+        true
+    }
+
+    /// Write `records` as the bookmarks file through [`Store::rewrite`]: past [`BOOKMARKS_MAX`]
+    /// records or [`BOOKMARKS_MAX_BYTES`] the oldest are dropped; the newest record is always kept.
+    fn write_bookmarks(&self, records: Vec<Entry>) {
         let first = records.len().saturating_sub(BOOKMARKS_MAX);
         let lines: Vec<String> = records[first..]
             .iter()

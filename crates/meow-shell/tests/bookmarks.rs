@@ -129,6 +129,24 @@ fn ctrl_d_b_and_h_are_bookmark_keys() {
     );
 }
 
+/// Ctrl+Shift+B removes the current page's bookmark; plain Ctrl+B still opens the list, and the
+/// key is not a page action while the address bar or find is open.
+#[test]
+fn ctrl_shift_b_is_the_unbookmark_key() {
+    assert_eq!(
+        key_action(false, true, false, true, KeyCode::KeyB, None),
+        Action::Unbookmark
+    );
+    assert_eq!(
+        key_action(false, true, false, false, KeyCode::KeyB, None),
+        Action::ShowBookmarks
+    );
+    assert_eq!(
+        key_action(true, true, false, true, KeyCode::KeyB, None),
+        Action::Swallow
+    );
+}
+
 /// T7 (batch 6): the address bar reads the history file on every keystroke, and a page can add a record
 /// per navigation, so the file is capped. Past the cap the oldest records go and the newest stay, and
 /// the last write is still a whole record.
@@ -422,4 +440,79 @@ fn a_byte_that_does_not_decode_is_backed_up_verbatim() {
     );
     let saved = fs::read_to_string(&file).expect("the rewritten file is valid UTF-8");
     assert!(saved.contains("https://a.test/"), "{saved}");
+}
+
+/// Removing one bookmark keeps the other records and rewrites the file; the generated bookmarks
+/// page no longer lists the removed URL.
+#[test]
+fn unbookmarking_one_url_keeps_the_other_and_the_page_drops_it() {
+    let home = Home::new();
+    let store = home.store();
+    store.bookmark("https://example.com/a", "A <title>");
+    store.bookmark("https://example.com/b", "B");
+
+    assert!(
+        store.unbookmark("https://example.com/a"),
+        "a bookmark was not removed"
+    );
+
+    let rows = rows(&home.file("bookmarks.tsv"));
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0][0], "https://example.com/b");
+    let html = store.bookmarks_page();
+    assert!(
+        !html.contains("https://example.com/a"),
+        "the removed bookmark is still listed: {html}"
+    );
+    assert!(html.contains("https://example.com/b"), "{html}");
+}
+
+/// A URL that is not bookmarked leaves the file exactly as it is: no rewrite and no backup.
+#[test]
+fn unbookmarking_a_missing_url_leaves_the_file_byte_identical() {
+    let home = Home::new();
+    let store = home.store();
+    store.bookmark("https://example.com/a", "A");
+    let file = home.file("bookmarks.tsv");
+    let before = fs::read(&file).expect("the bookmarks file");
+
+    assert!(!store.unbookmark("https://example.com/missing"));
+
+    assert_eq!(
+        fs::read(&file).expect("the bookmarks file"),
+        before,
+        "a missing URL rewrote the file"
+    );
+    assert!(
+        !home.file("bookmarks.tsv.bak").exists(),
+        "a missing URL wrote a backup"
+    );
+}
+
+/// The rewrite drops every line the reader skips, so unbookmarking from a damaged file copies it
+/// aside first, as a bookmark write does.
+#[test]
+fn unbookmarking_from_a_damaged_file_backs_it_up_first() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let home = Home::new();
+    let file = home.file("bookmarks.tsv");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let original = "https://a.test/\tA\t1700000000\t0\n\
+                    half\ta cell\n\
+                    https://b.test/\tB\t1700000001\t1\n";
+    fs::write(&file, original).unwrap();
+
+    assert!(home.store().unbookmark("https://a.test/"));
+
+    let urls: Vec<String> = rows(&file).into_iter().map(|row| row[0].clone()).collect();
+    assert_eq!(urls, ["https://b.test/"], "only the removed bookmark went");
+    let backup = home.file("bookmarks.tsv.bak");
+    assert_eq!(
+        fs::read(&backup).expect("the backup"),
+        original.as_bytes(),
+        "the backup is not the file's own bytes"
+    );
+    let mode = fs::metadata(&backup).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "the backup is not private");
 }

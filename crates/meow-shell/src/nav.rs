@@ -2043,6 +2043,8 @@ pub enum Action {
     Find,
     /// Ctrl+D: bookmark the current page.
     Bookmark,
+    /// Ctrl+Shift+B: remove the current page's bookmark.
+    Unbookmark,
     /// Ctrl+Shift+D: flip the desktop colour scheme (D67): pages get `prefers-color-scheme: dark`, and
     /// the built-in pages wear their dark style, until it is flipped again.
     ToggleDark,
@@ -2126,6 +2128,7 @@ pub fn key_action(
         KeyCode::KeyF if ctrl && !alt => Find,
         KeyCode::KeyD if ctrl && shift && !alt => ToggleDark,
         KeyCode::KeyD if ctrl && !alt => Bookmark,
+        KeyCode::KeyB if ctrl && shift && !alt => Unbookmark,
         KeyCode::KeyB if ctrl && !alt => ShowBookmarks,
         KeyCode::KeyH if ctrl && !alt => ShowHistory,
         KeyCode::KeyU if ctrl && !alt => ViewSource,
@@ -2256,6 +2259,14 @@ pub fn bindings() -> Vec<Binding> {
             KeyCode::KeyD,
             CTRL,
             Bookmark,
+        ),
+        row(
+            "Ctrl+Shift+B",
+            "Remove this page from bookmarks",
+            false,
+            KeyCode::KeyB,
+            CTRL | SHIFT,
+            Unbookmark,
         ),
         row(
             "Ctrl+B",

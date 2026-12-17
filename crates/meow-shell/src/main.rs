@@ -1645,6 +1645,19 @@ impl Shell {
                 }
                 return true;
             }
+            Action::Unbookmark => {
+                // Ctrl+Shift+B: take the current page's bookmark off. A generated page has none and
+                // an unbookmarked URL leaves the file alone, so both are a no-op; the title says
+                // the bookmark came off for TITLE_HOLD, like the screenshot and dark-mode keys.
+                let Some(url) = self.tabs.tab().nav.current().map(|u| u.to_string()) else {
+                    return true;
+                };
+                if !url.starts_with("meow://") && self.store.unbookmark(&url) {
+                    self.set_title(window_id, "Bookmark removed");
+                    self.title_until = Some(Instant::now() + TITLE_HOLD);
+                }
+                return true;
+            }
             Action::ShowBookmarks | Action::ShowHistory => {
                 let (url, html) = if action == Action::ShowBookmarks {
                     (BOOKMARKS_URL, self.store.bookmarks_page())
