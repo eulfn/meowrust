@@ -87,7 +87,7 @@ impl From<io::Error> for DumpError {
 /// past its `MAX_DEPTH`, and this is that number. `dump` prints a tree instead of building a window, so
 /// the shell's measurement of the parsed tree has nothing to measure here — the count comes from the
 /// markup, before the tree builder sees it.
-const MAX_DEPTH: usize = 8192;
+pub const MAX_DEPTH: usize = 8192;
 
 /// Elements that open no level, the list `depth.rs` refuses on.
 const VOID: [&str; 14] = [
@@ -98,6 +98,12 @@ const VOID: [&str; 14] = [
 /// Foreign content roots: inside these a `<title>` is an element, not raw text.
 const FOREIGN_ROOTS: [&str; 2] = ["svg", "math"];
 
+/// The elements html5ever's `generate_implied_end_tags` pops (its `cursory_implied_end`): the chain
+/// an `<option>` or `<optgroup>` start closes while a select is in default scope.
+const IMPLIED_END: [&str; 10] = [
+    "dd", "dt", "li", "option", "optgroup", "p", "rb", "rp", "rt", "rtc",
+];
+
 /// How much of the document one `feed` gets. The tokenizer cannot be interrupted, so a page past the
 /// limit is tokenized this far beyond the level that passed it and no further.
 const CHUNK: usize = 64 << 10;
@@ -105,17 +111,20 @@ const CHUNK: usize = 64 << 10;
 /// Whether `html` opens more than [`MAX_DEPTH`] levels, read off the parse's own tokenizer rather than
 /// the bytes: behind `<script>`, `<style>`, `<title>` and the other raw-text elements, inside a comment
 /// and inside a CDATA section, the tokenizer emits no tags, so markup text there cannot pass for tags.
-/// Every other start tag first closes the sibling the parser would have ended (an open `p` before
-/// `li`/`dt`/`dd`, the open member of a family that cannot nest, a table cell or row), then opens a
-/// level unless it is void, and an end tag closes the nearest open element of its name and everything
-/// above it — the shapes `crates/meow-shell/src/depth.rs` counts by, modelled on the tokenizer's tags.
 ///
-/// A markup model is not the tree, and this does not claim to agree with that scan everywhere: it
-/// over-counts where the parser implies elements (`html`, `body`, the table sections) and under-counts
-/// where the parser inserts levels the markup cannot see (a formatting element the adoption agency
-/// reopens, a table cell's implied row). It is the cheap exit that keeps the common shape — nested
-/// elements — away from the quadratic parse, not a measurement of the result.
-fn nests_too_deep(html: &str) -> bool {
+/// Every other start tag first closes what the parser would end (the open member of a family it cannot
+/// nest, the `p` a list item closes, a table cell or row, the option/optgroup chain an `<option>` or
+/// `<optgroup>` pops, a select an `<input>`/`<select>` closes in default scope), then opens a level
+/// unless it is void or a tag the parser inserts nothing for (a repeated `<html>`/`<body>`, a cell
+/// outside a table, a `<select>` in default scope). An end tag closes the nearest open element of its
+/// name and everything above it.
+///
+/// A markup model is not the tree, and this does not claim to agree with `crates/meow-shell/src/depth.rs`
+/// everywhere: it over-counts where the parser merges or drops an element and under-counts the implied
+/// table sections and the levels the adoption agency reopens. It is the cheap exit that keeps the common
+/// shape — nested elements — away from the quadratic parse, not a measurement of the result.
+/// `crates/meow-cli/tests/depth_guard.rs` checks it against the tree html5ever builds.
+pub fn nests_too_deep(html: &str) -> bool {
     // The tokenizer drops a BOM at the start of every `feed`; a chunk boundary in the middle of the
     // document must not drop one, so the option is off here.
     let opts = TokenizerOpts {
@@ -190,6 +199,14 @@ impl Nest {
         self.open.borrow().last().is_some_and(|top| named(set, top))
     }
 
+    /// Whether the innermost open element is in `cursory_implied_end`, except `optgroup` when
+    /// `except_optgroup` (the `<option>` arm's `generate_implied_end_except(optgroup)`).
+    fn top_is_implied_end(&self, except_optgroup: bool) -> bool {
+        self.open.borrow().last().is_some_and(|top| {
+            named(&IMPLIED_END, top) && !(except_optgroup && named(&["optgroup"], top))
+        })
+    }
+
     /// Whether an element called `name` is open. Its position list stays behind, empty, once it closes,
     /// so the list's last entry is what says it is still on the stack.
     fn is_open(&self, name: &str) -> bool {
@@ -250,21 +267,24 @@ impl Nest {
             "p" => &["p"],
             "li" => &["li"],
             "dt" | "dd" => &["dt", "dd"],
-            "option" | "optgroup" if self.foreign.get() == 0 => &["option"],
             _ => &[],
         };
         if self.top_is(family) {
             self.pop();
         }
-        // An optgroup closes an open optgroup only while a select is in default scope, as the
-        // parser's optgroup rule does; out of scope it inserts a nested one instead. A select these
-        // tags closed is already gone above, so the scope check sees the truth.
-        if name == "optgroup"
-            && self.foreign.get() == 0
-            && self.top_is(&["optgroup"])
-            && self.select_in_default_scope()
-        {
-            self.pop();
+        // html5ever 0.40 has no in-select mode: with a select in default scope an `<option>` ends the
+        // cursory implied-end chain except `<optgroup>`, and an `<optgroup>` ends the whole chain
+        // (`generate_implied_end_except(optgroup)` / `generate_implied_end_tags`); out of scope both
+        // end only an open `<option>`. Each element pops once, so the loop stays linear.
+        if self.foreign.get() == 0 && named(&["option", "optgroup"], name) {
+            if self.select_in_default_scope() {
+                let except_optgroup = name == "option";
+                while self.top_is_implied_end(except_optgroup) {
+                    self.pop();
+                }
+            } else if self.top_is(&["option"]) {
+                self.pop();
+            }
         }
         // Table cells: a new cell closes the cell on top, and a new row closes the cell and the row on
         // top. Inside svg/math a cell is a foreign element and nests, so the table's rules apply only
@@ -322,10 +342,19 @@ impl TokenSink for Nest {
         };
         match tag.kind {
             TagKind::StartTag => {
+                let name: &str = &tag.name;
+                // html5ever inserts nothing for a repeated `<html>`/`<body>` in body mode (it merges
+                // the attributes into the open element), for a cell outside a table, and for a
+                // `<select>` with a select in default scope (it pops the old select). Pushing them
+                // would count levels the parser's tree never gets.
+                let inserts_nothing = self.foreign.get() == 0
+                    && (named(&["html", "body"], name) && self.is_open(name)
+                        || named(&["td", "th"], name) && !self.is_open("table")
+                        || name == "select" && self.select_in_default_scope());
                 // A void tag can close what the parser implies too (`<input>` ends a select), so
                 // every start tag goes through the rules, whether or not it opens a level.
                 self.close_implied(&tag.name);
-                if !named(&VOID, &tag.name) {
+                if !inserts_nothing && !named(&VOID, &tag.name) {
                     self.push(tag.name.clone());
                 }
                 if self.foreign.get() == 0
