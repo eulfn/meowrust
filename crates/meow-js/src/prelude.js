@@ -1745,6 +1745,19 @@
   };
   g.localStorage = makeStorage(true);
   g.sessionStorage = makeStorage(false);
+  // A page that adds a `storage` listener asks the native to watch this origin's file: the engine
+  // polls it on each clean tick and calls __meow.storageChanged with another tab's changed keys.
+  // Pages that never ask have nothing polled.
+  let storageWatched = false;
+  const windowAddEventListener = g.addEventListener;
+  g.addEventListener = (type, listener, options) => {
+    windowAddEventListener(type, listener, options);
+    if (!storageWatched && String(type) === "storage" &&
+        (typeof listener === "function" || (listener && typeof listener.handleEvent === "function"))) {
+      storageWatched = true;
+      n.watchStorage();
+    }
+  };
   // F013 (D90): the components a page reads off `location` — `location.search` is what a page feeds to
   // URLSearchParams. One parse per distinct href, like a browser's cached location object.
   // P2-5: `pushState`/`replaceState` move `location` without a navigation, so the components come from
@@ -1868,9 +1881,20 @@
       this.relatedTarget = init.relatedTarget ?? null;
     }
   }
+  class StorageEvent extends Ev {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.key = init.key ?? null;
+      this.oldValue = init.oldValue ?? null;
+      this.newValue = init.newValue ?? null;
+      this.url = init.url ?? "";
+      this.storageArea = init.storageArea ?? null;
+    }
+  }
   g.MouseEvent = MouseEvent;
   g.KeyboardEvent = KeyboardEvent;
   g.FocusEvent = FocusEvent;
+  g.StorageEvent = StorageEvent;
   // No network timings exist for a page loaded by this build, so `timeOrigin` is the epoch millisecond
   // this engine started — the prelude is evaluated once, when the document's engine is created — and
   // every `timing` mark is that origin. A load-time beacon reading `performance.timing.responseStart`
@@ -2940,6 +2964,20 @@
         FETCHES.delete(init.id);
         if (init.error != null) p.reject(new TypeError(String(init.error)));
         else p.resolve(responseFromNetwork(init.status, new Headers(init.headers), init.body == null ? "" : String(init.body), String(init.url), !!init.redirected));
+      },
+      // Another tab's `localStorage` write: one non-bubbling `storage` event on the window per
+      // changed key, with this document's URL and its `localStorage` as the event's area.
+      storageChanged(init) {
+        for (let i = 0; i < init.keys.length; i += 1) {
+          g.dispatchEvent(new StorageEvent("storage", {
+            bubbles: false,
+            key: String(init.keys[i]),
+            oldValue: init.oldValue[i] == null ? null : String(init.oldValue[i]),
+            newValue: init.newValue[i] == null ? null : String(init.newValue[i]),
+            url: n.getHref(),
+            storageArea: g.localStorage,
+          }));
+        }
       },
       dispatch(init) {
         const { type, bubbles, chain } = init;

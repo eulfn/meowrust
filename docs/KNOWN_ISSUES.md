@@ -182,7 +182,9 @@
   batched merge that would pass the origin or all-origin cap drops that key and logs it) and
   `sessionStorage` (that document alone,
   never on disk); two live tabs of one origin keep each other's keys, since each write merges per key, and only a key
-  both tabs write is last-writer-wins; a document with an opaque origin (`about:`,
+  both tabs write is last-writer-wins; a page that adds a `storage` listener hears another tab's writes — the engine
+  polls the origin file once each clean tick and dispatches one non-bubbling `storage` event per changed key on the
+  window, while a tab's own writes never fire on it; a document with an opaque origin (`about:`,
   `blob:`, or one built with no address of its own) keeps a store of its own in memory — never shared with
   another document and never written — and a file that does not parse is treated as empty. Since D118 a `file://` page
   owns `file://<path>` as its own origin instead of sharing one `file` store, and an escaped origin over 200

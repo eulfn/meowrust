@@ -1,10 +1,25 @@
-//! P2-3: two tabs of one origin must not erase each other's `localStorage` keys.
+//! P2-3: two tabs of one origin must not erase each other's `localStorage` keys, and a `storage`
+//! listener hears another tab's writes without seeing its own.
 
 use std::time::{Duration, Instant};
 
 mod common;
 
 use common::TmpDir;
+
+fn text(page: &meow_shell::page::PageDoc, id: &str) -> String {
+    let node = page.get_element_by_id(id).expect("element");
+    page.get_node(node).expect("node").text_content()
+}
+
+fn origin_file(dir: &std::path::Path) -> std::path::PathBuf {
+    let mut files = std::fs::read_dir(dir)
+        .expect("storage dir")
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"));
+    files.next().expect("one origin store file")
+}
 
 #[test]
 fn two_tabs_of_one_origin_do_not_erase_each_others_keys() {
@@ -28,4 +43,293 @@ fn two_tabs_of_one_origin_do_not_erase_each_others_keys() {
         .map(|n| n.text_content())
         .unwrap_or_default();
     assert_eq!(title, "23", "tab A's later write erased tab B's key");
+}
+
+/// Another tab's write is diffed on the next tick and dispatched on the window as a non-bubbling
+/// `storage` event with the key, old value, new value, URL and `localStorage` area, after the map
+/// has been merged so a handler's `getItem` already sees it.
+#[test]
+fn another_tabs_write_fires_a_storage_event_and_lands_in_the_map() {
+    let dir = TmpDir::new("storage-event");
+    meow_js::set_storage_dir(Some(dir.path().to_path_buf()));
+    let base = "https://a.test/";
+    let mut b = meow_shell::build_page(
+        r#"<p id="o">waiting</p><script>
+          var log = [];
+          window.addEventListener("storage", function (e) {
+            log.push([
+              e.type, e.key === null ? "null" : e.key,
+              e.oldValue === null ? "null" : e.oldValue,
+              e.newValue === null ? "null" : e.newValue,
+              String(e instanceof StorageEvent), String(e instanceof Event),
+              String(e.bubbles), String(e.target === window),
+              String(e.storageArea === localStorage), e.url].join(","));
+            document.getElementById("o").textContent =
+              log.join(";") + "|get:" + localStorage.getItem("k");
+          });
+        </script>"#,
+        base,
+        None,
+    );
+    let _a = meow_shell::build_page("<script>localStorage.setItem('k','1')</script>", base, None);
+    let now = Instant::now();
+    b.tick(now + Duration::from_secs(1));
+    assert_eq!(
+        text(&b, "o"),
+        "storage,k,null,1,true,true,false,true,true,https://a.test/|get:1"
+    );
+}
+
+/// Two changed keys in one write by another tab fire one `storage` event each, in file order, with
+/// `oldValue`/`newValue` null on an addition and a removal and the map already merged.
+#[test]
+fn changed_keys_fire_one_storage_event_each_including_a_removal() {
+    let dir = TmpDir::new("storage-remove");
+    meow_js::set_storage_dir(Some(dir.path().to_path_buf()));
+    let base = "https://a.test/";
+    let mut b = meow_shell::build_page(
+        r#"<p id="o">none</p><script>
+          var log = [];
+          window.addEventListener("storage", function (e) {
+            log.push([e.key, e.oldValue === null ? "null" : e.oldValue,
+                      e.newValue === null ? "null" : e.newValue].join(":"));
+            document.getElementById("o").textContent = log.join(";") +
+              "|k=" + String(localStorage.getItem("k")) + "|j=" + String(localStorage.getItem("j"));
+          });
+        </script>"#,
+        base,
+        None,
+    );
+    let _first =
+        meow_shell::build_page("<script>localStorage.setItem('k','1')</script>", base, None);
+    let now = Instant::now();
+    b.tick(now + Duration::from_secs(1));
+    assert!(text(&b, "o").ends_with("|k=1|j=null"));
+    let mut second = meow_shell::build_page(
+        "<script>localStorage.removeItem('k'); localStorage.setItem('j','2')</script>",
+        base,
+        None,
+    );
+    second.tick(now + Duration::from_secs(3));
+    b.tick(now + Duration::from_secs(3));
+    assert_eq!(text(&b, "o"), "k:null:1;j:null:2;k:1:null|k=null|j=2");
+}
+
+/// A tab's own write never fires a `storage` event on that tab, while a later write by another
+/// tab still does.
+#[test]
+fn a_tabs_own_write_fires_no_storage_event_on_itself() {
+    let dir = TmpDir::new("storage-own");
+    meow_js::set_storage_dir(Some(dir.path().to_path_buf()));
+    let base = "https://a.test/";
+    let mut b = meow_shell::build_page(
+        r#"<p id="o">none</p><script>
+          var log = [];
+          window.addEventListener("storage", function (e) {
+            log.push(e.key + ":" + e.newValue);
+            document.getElementById("o").textContent = log.join(";");
+          });
+          localStorage.setItem("mine", "1");
+        </script>"#,
+        base,
+        None,
+    );
+    let now = Instant::now();
+    b.tick(now + Duration::from_secs(1));
+    assert_eq!(
+        text(&b, "o"),
+        "none",
+        "a tab's own write fired a storage event on it"
+    );
+    let _a = meow_shell::build_page(
+        "<script>localStorage.setItem('theirs','2')</script>",
+        base,
+        None,
+    );
+    b.tick(now + Duration::from_secs(2));
+    assert_eq!(text(&b, "o"), "theirs:2");
+}
+
+/// A tab's own batched write must not swallow the other tab's change that lands with the flush:
+/// the flush writes the whole map, but the poll still sees the file against the previous snapshot
+/// and reports the other tab's key.
+#[test]
+fn a_dirty_write_does_not_swallow_another_tabs_change() {
+    let dir = TmpDir::new("storage-dirty");
+    meow_js::set_storage_dir(Some(dir.path().to_path_buf()));
+    let base = "https://a.test/";
+    let mut a =
+        meow_shell::build_page("<script>localStorage.setItem('k','1')</script>", base, None);
+    let now = Instant::now();
+    a.tick(now + Duration::from_secs(1));
+    let mut b = meow_shell::build_page(
+        r#"<p id="o">none</p><script>
+          document.getElementById("o").textContent = "";
+          window.addEventListener("storage", function (e) {
+            document.getElementById("o").textContent += e.key + ":" + e.oldValue + ":" + e.newValue + "|";
+          });
+          localStorage.setItem("y", "2");
+          setTimeout(function () { localStorage.setItem("y", "3"); }, 300);
+        </script>"#,
+        base,
+        None,
+    );
+    b.tick(now + Duration::from_secs(2));
+    let mut c =
+        meow_shell::build_page("<script>localStorage.setItem('k','2')</script>", base, None);
+    c.tick(now + Duration::from_secs(3));
+    b.tick(now + Duration::from_secs(4));
+    assert_eq!(
+        text(&b, "o"),
+        "k:1:2|",
+        "a flush of this tab's own write dropped another tab's change"
+    );
+}
+
+/// A tab's own `clear()` removes every key without firing a `storage` event on itself.
+#[test]
+fn a_tab_clear_fires_no_storage_event_on_itself() {
+    let dir = TmpDir::new("storage-clear");
+    meow_js::set_storage_dir(Some(dir.path().to_path_buf()));
+    let base = "https://a.test/";
+    let mut b = meow_shell::build_page(
+        r#"<p id="o">none</p><script>
+          document.getElementById("o").textContent = "";
+          window.addEventListener("storage", function (e) {
+            document.getElementById("o").textContent += e.key + ":" + e.oldValue + ":" + e.newValue + "|";
+          });
+          localStorage.setItem("k1", "1");
+          localStorage.setItem("k2", "2");
+          setTimeout(function () { localStorage.clear(); }, 300);
+        </script>"#,
+        base,
+        None,
+    );
+    let now = Instant::now();
+    b.tick(now + Duration::from_secs(1));
+    b.tick(now + Duration::from_secs(2));
+    assert_eq!(
+        text(&b, "o"),
+        "",
+        "a tab's own clear fired storage events on it"
+    );
+}
+
+/// When this tab wrote a key and another tab changed it afterwards, the event's old value is this
+/// tab's value, not the older snapshot the other write superseded.
+#[test]
+fn a_tab_own_write_then_another_tabs_change_reports_the_tabs_value() {
+    let dir = TmpDir::new("storage-own-old");
+    meow_js::set_storage_dir(Some(dir.path().to_path_buf()));
+    let base = "https://a.test/";
+    let mut a =
+        meow_shell::build_page("<script>localStorage.setItem('k','1')</script>", base, None);
+    let now = Instant::now();
+    a.tick(now + Duration::from_secs(1));
+    let mut b = meow_shell::build_page(
+        r#"<p id="o">none</p><script>
+          document.getElementById("o").textContent = "";
+          window.addEventListener("storage", function (e) {
+            document.getElementById("o").textContent += e.key + ":" + e.oldValue + ":" + e.newValue + "|";
+          });
+          localStorage.setItem("k", "2");
+        </script>"#,
+        base,
+        None,
+    );
+    b.tick(now + Duration::from_secs(2));
+    let mut c =
+        meow_shell::build_page("<script>localStorage.setItem('k','3')</script>", base, None);
+    c.tick(now + Duration::from_secs(3));
+    b.tick(now + Duration::from_secs(4));
+    assert_eq!(text(&b, "o"), "k:2:3|");
+}
+
+/// A page of another origin never hears a write to `https://a.test/`'s store.
+#[test]
+fn a_page_of_another_origin_gets_no_storage_event() {
+    let dir = TmpDir::new("storage-origin");
+    meow_js::set_storage_dir(Some(dir.path().to_path_buf()));
+    let listener = r#"<p id="o">none</p><script>
+          window.addEventListener("storage", function (e) {
+            var o = document.getElementById("o");
+            o.textContent = (o.textContent === "none" ? "" : o.textContent + ";") + e.key;
+          });
+        </script>"#;
+    let mut b = meow_shell::build_page(listener, "https://a.test/", None);
+    let mut c = meow_shell::build_page(listener, "https://b.test/", None);
+    let _a = meow_shell::build_page(
+        "<script>localStorage.setItem('k','1')</script>",
+        "https://a.test/",
+        None,
+    );
+    let now = Instant::now();
+    b.tick(now + Duration::from_secs(1));
+    c.tick(now + Duration::from_secs(1));
+    assert_eq!(text(&b, "o"), "k");
+    assert_eq!(text(&c, "o"), "none");
+}
+
+/// Only a page that has added a `storage` listener polls the origin file; the first such listener
+/// starts it.
+#[test]
+fn a_page_with_no_storage_listener_does_not_poll() {
+    let dir = TmpDir::new("storage-quiet");
+    meow_js::set_storage_dir(Some(dir.path().to_path_buf()));
+    let base = "https://a.test/";
+    let before = meow_js::storage_polls();
+    let mut quiet = meow_shell::build_page(
+        "<p id=o>quiet</p><script>localStorage.setItem('q','1')</script>",
+        base,
+        None,
+    );
+    let now = Instant::now();
+    quiet.tick(now + Duration::from_secs(1));
+    assert_eq!(
+        meow_js::storage_polls(),
+        before,
+        "a page without a storage listener polled"
+    );
+    let mut listening = meow_shell::build_page(
+        "<p id=o>listening</p><script>window.addEventListener('storage', function () {})</script>",
+        base,
+        None,
+    );
+    listening.tick(now + Duration::from_secs(2));
+    assert!(
+        meow_js::storage_polls() > before,
+        "a page with a storage listener did not poll"
+    );
+}
+
+/// A store file that cannot be read is ignored by a poll: no event fires and nothing is cleared.
+#[test]
+fn a_poll_of_an_unreadable_file_is_ignored() {
+    let dir = TmpDir::new("storage-unreadable");
+    meow_js::set_storage_dir(Some(dir.path().to_path_buf()));
+    let base = "https://a.test/";
+    let mut b = meow_shell::build_page(
+        r#"<p id="o">none</p><script>
+          window.addEventListener("storage", function (e) {
+            document.getElementById("o").textContent = e.key + ":" + e.newValue;
+          });
+        </script>"#,
+        base,
+        None,
+    );
+    let _a = meow_shell::build_page("<script>localStorage.setItem('k','1')</script>", base, None);
+    let now = Instant::now();
+    b.tick(now + Duration::from_secs(1));
+    assert_eq!(text(&b, "o"), "k:1");
+    let path = origin_file(dir.path());
+    std::fs::write(&path, "https://a.test\nnot a store").expect("write");
+    b.tick(now + Duration::from_secs(2));
+    assert_eq!(
+        text(&b, "o"),
+        "k:1",
+        "a file that is not JSON fired an event"
+    );
+    std::fs::remove_file(&path).expect("remove");
+    b.tick(now + Duration::from_secs(3));
+    assert_eq!(text(&b, "o"), "k:1", "a missing file fired an event");
 }

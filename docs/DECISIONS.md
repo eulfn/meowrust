@@ -2422,3 +2422,28 @@ Verify: `crates/meow-shell/tests/depth_scan.rs::`
 `<span>`, `<label>`, `<sup>` and `<kbd>` wrappers repeated 5,000 times (all below `TOO_DEEP`); the
 existing upper-bound, linearity and table tests, and the `depth.rs` unit tests, stay green.
 `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.
+## D337: `storage` events tell a tab about another tab's `localStorage` writes
+
+Why: two live tabs of one origin kept each other's keys on disk by merging writes, but no `storage`
+event was ever fired and a tab's map was only reloaded when it wrote, so a page syncing logout or
+state across tabs never heard another tab's change.
+
+How: the first `window.addEventListener('storage', …)` calls a new `watchStorage` native, which
+binds the origin's store (reading its file into the `Storage` snapshot) and marks it watching. In
+`Js::tick`, after flushing this tab's dirty write, a watching clean store re-reads the origin file
+once, diffs it against the last-seen snapshot, merges the changed keys into the map and returns
+them; each lands on the window as a non-bubbling `StorageEvent` (`type` `storage`, key, oldValue,
+newValue, url, `storageArea: localStorage`) through `__meow.storageChanged`. A successful flush sets
+the snapshot to the map it wrote, so a tab's own writes never fire on it; a file that cannot be read
+is ignored and the snapshot and map are left alone. One pass over bounded entries per tick; a new
+`#[doc(hidden)] storage_polls` test seam counts the reads; no cap, timeout or script budget changes.
+
+Verify: `crates/meow-shell/tests/storage_tabs.rs` was RED first (`storage_polls` missing) and GREEN
+after: another tab's `setItem` fires `storage` with key/`null`/`1`, `bubbles` false, the URL and
+`localStorage` area, and `getItem` sees the value; a tab's own write or clear fires nothing while a
+later write by another tab still does; a second origin gets none; a page without a listener never
+polls; an unreadable file is ignored; one removal and one addition fire one event each; a dirty
+write merged with another tab's change still reports that change, and a key this tab wrote and
+another tab then changed reports the tab's value as the old one; the existing interleaving test
+stays green. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`.
+Date: 2026-12-17.
