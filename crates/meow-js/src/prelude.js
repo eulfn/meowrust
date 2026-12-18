@@ -187,22 +187,39 @@
   };
 
   // --- listeners (shared by elements, document, window) ---
+  // The third argument is a boolean (capture) or an options object. The same function added for
+  // capture and for bubble is two listeners, so removing one leaves the other.
+  const captureOf = (o) => (typeof o === "boolean" ? o : !!(o && typeof o === "object" && o.capture));
   const ET = {
     addEventListener(t, f, o) {
       if (typeof f !== "function" && !(f && typeof f.handleEvent === "function")) return;
+      const opts = o && typeof o === "object" ? o : {};
+      const signal = opts.signal;
+      if (signal && signal.aborted) return;
+      const capture = captureOf(o);
       t = String(t);
       const a = ((this._l ??= {})[t] ??= []);
-      if (a.some((x) => x.f === f)) return;
-      a.push({ f, once: !!(o && typeof o === "object" && o.once) });
+      if (a.some((x) => x.f === f && x.capture === capture)) return;
+      a.push({ f, once: !!opts.once, capture, passive: !!opts.passive });
+      // An aborted signal takes the listener off; `once` so the signal does not keep a closure per
+      // listener it already removed.
+      if (signal && typeof signal.addEventListener === "function") {
+        signal.addEventListener("abort", () => ET.removeEventListener.call(this, t, f, capture), { once: true });
+      }
     },
-    removeEventListener(t, f) {
+    removeEventListener(t, f, o) {
+      const capture = captureOf(o);
       const a = this._l && this._l[String(t)];
-      const i = a ? a.findIndex((x) => x.f === f) : -1;
-      if (i >= 0) a.splice(i, 1);
+      const i = a ? a.findIndex((x) => x.f === f && x.capture === capture) : -1;
+      if (i < 0) return;
+      // A dispatch already under way holds its own copy of the list: the flag keeps it from calling
+      // a listener removed by an earlier one.
+      a[i].removed = true;
+      a.splice(i, 1);
     },
     dispatchEvent(ev) {
       ev.target = ev.target || this;
-      walk(ev, ev.bubbles ? pathOf(this) : [this]);
+      walk(ev, propagationPath(this), ev.bubbles);
       return !ev.defaultPrevented;
     },
   };
@@ -225,8 +242,11 @@
         configurable: false,
       });
       this._stop = this._imm = false;
+      this.eventPhase = 0;
     }
-    preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
+    preventDefault() { if (this.cancelable && !this._passive) this.defaultPrevented = true; }
+    // The nodes the event visits, target first, while it is being dispatched; empty before and after.
+    composedPath() { return this._path ? this._path.slice() : []; }
     stopPropagation() { this._stop = true; }
     stopImmediatePropagation() { this._stop = this._imm = true; }
     // For `document.createEvent("Event")`; a browser's createEvent returns an uninitialized event.
@@ -235,6 +255,11 @@
       this.bubbles = !!bubbles;
       this.cancelable = cancelable === undefined ? false : !!cancelable;
     }
+  }
+  // The `eventPhase` values, on the interface and on every event.
+  for (const [k, v] of [["NONE", 0], ["CAPTURING_PHASE", 1], ["AT_TARGET", 2], ["BUBBLING_PHASE", 3]]) {
+    Object.defineProperty(Ev, k, { value: v, enumerable: true });
+    Object.defineProperty(Ev.prototype, k, { value: v, enumerable: true });
   }
   // An inline `onclick="..."` becomes a function once per (element, source). It is inline script: a
   // policy without 'unsafe-inline' (and a handler can carry no nonce) refuses it, so nothing compiles.
@@ -249,35 +274,59 @@
     el._ah[type] = { src, fn };
     return fn;
   };
-  const invoke = (t, ev) => {
+  // Runs `t`'s listeners for one phase: 1 capture listeners only, 3 the bubbling ones (the `onX`
+  // handler is one of them), 2 at the target all of them, capture listeners first.
+  const invoke = (t, ev, phase) => {
     ev.currentTarget = t;
+    ev.eventPhase = phase;
     const calls = [];
-    // `hasOwnProperty` so the read-watch proxy does not report a missing `onX` handler (D78).
-    let h = Object.prototype.hasOwnProperty.call(t, "on" + ev.type) ? t["on" + ev.type] : undefined;
-    // `window.onerror` is not this event's handler: `handleError` calls it with its own arguments.
-    if (t === g && ev.type === "error") h = undefined;
-    if (typeof h !== "function" && t instanceof Element) h = attrHandler(t, ev.type);
-    if (typeof h === "function") calls.push({ f: h, prop: true });
     const a = t._l && t._l[ev.type];
-    if (a) calls.push(...a);
+    if (a && phase !== 3) for (const c of a) if (c.capture) calls.push(c);
+    if (phase !== 1) {
+      // `hasOwnProperty` so the read-watch proxy does not report a missing `onX` handler (D78).
+      let h = Object.prototype.hasOwnProperty.call(t, "on" + ev.type) ? t["on" + ev.type] : undefined;
+      // `window.onerror` is not this event's handler: `handleError` calls it with its own arguments.
+      if (t === g && ev.type === "error") h = undefined;
+      if (typeof h !== "function" && t instanceof Element) h = attrHandler(t, ev.type);
+      if (typeof h === "function") calls.push({ f: h, prop: true });
+      if (a) for (const c of a) if (!c.capture) calls.push(c);
+    }
     for (const c of calls) {
       if (ev._imm) break;
+      if (c.removed) continue;
       n.budget();
       try {
-        if (c.once) ET.removeEventListener.call(t, ev.type, c.f);
+        if (c.once) ET.removeEventListener.call(t, ev.type, c.f, c.capture);
+        ev._passive = !!c.passive;
         const r = typeof c.f === "function" ? c.f.call(t, ev) : c.f.handleEvent(ev);
+        ev._passive = false;
         if (c.prop && r === false) ev.preventDefault();
       } catch (e) {
+        ev._passive = false;
         reportError(ev.type + " handler", errText(e), undefined, undefined, e);
       }
     }
   };
-  const walk = (ev, path) => {
-    for (const t of path) {
-      if (ev._stop) break;
-      invoke(t, ev);
-    }
+  // Dispatches along `path` (target first, then its ancestors outward): the capture phase from the
+  // outermost entry down to the target's parent, the target, then — when `bubbles` — the bubbling
+  // phase back out. A caller that names an explicit list of targets (`[document, window]` for a page
+  // lifecycle event) keeps the default, so each of them still hears the event.
+  const walk = (ev, path, bubbles = true) => {
+    ev._path = path;
+    for (let i = path.length - 1; i >= 1 && !ev._stop; i -= 1) invoke(path[i], ev, 1);
+    if (path.length && !ev._stop) invoke(path[0], ev, 2);
+    if (bubbles) for (let i = 1; i < path.length && !ev._stop; i += 1) invoke(path[i], ev, 3);
+    ev._path = null;
+    ev.eventPhase = 0;
     ev.currentTarget = null;
+  };
+  // Where an event dispatched at `t` travels: a node's ancestors, then the window once the walk
+  // reaches the document; the window and any other target only themselves.
+  const propagationPath = (t) => {
+    if (t === g || !(t instanceof Node || t === document)) return [t];
+    const p = pathOf(t);
+    if (p[p.length - 1] === document) p.push(g);
+    return p;
   };
   const pathOf = (t) => {
     const p = [];
@@ -2094,7 +2143,7 @@
     get name() { return this._n; }
     get state() { return "denied"; }
     addEventListener(t, f, o) { ET.addEventListener.call(this, t, f, o); }
-    removeEventListener(t, f) { ET.removeEventListener.call(this, t, f); }
+    removeEventListener(t, f, o) { ET.removeEventListener.call(this, t, f, o); }
   }
   g.PermissionStatus = PermissionStatus;
   const permissions = {
@@ -2468,8 +2517,8 @@
       // a page that calls this on a dropped list must not grow the walk.
       if (String(type) === "change" && this._l && this._l.change && this._l.change.length) hear(this);
     }
-    removeEventListener(type, fn) {
-      ET.removeEventListener.call(this, type, fn);
+    removeEventListener(type, fn, opts) {
+      ET.removeEventListener.call(this, type, fn, opts);
       if (String(type) === "change") forget(this);
     }
     addListener(fn) { this.addEventListener("change", fn); }
@@ -3017,12 +3066,16 @@
   // interval runs once per tick. Returns how many ran.
   const MAX = 100;
 
+  // The shell hands a bubbling event its target's ancestor chain and a non-bubbling one only its
+  // target; the capture phase still visits a non-bubbling event's ancestors (a focus delegate
+  // listens with capture on the form), so those come from the tree here.
   const run = (type, init, chain, bubbles) => {
     const target = wrap(chain[0]);
     const ev = new Ev(type, Object.assign({ bubbles, target }, init));
-    const path = chain.map(wrap);
+    let path = chain.map(wrap);
     if (bubbles) path.push(document, g);
-    walk(ev, path);
+    else if (path.length === 1) path = propagationPath(target);
+    walk(ev, path, bubbles);
     return ev;
   };
   // --- observers ------------------------------------------------------------
@@ -3568,7 +3621,7 @@
       });
     }
     addEventListener(t, f, o) { ET.addEventListener.call(this, t, f, o); }
-    removeEventListener(t, f) { ET.removeEventListener.call(this, t, f); }
+    removeEventListener(t, f, o) { ET.removeEventListener.call(this, t, f, o); }
     dispatchEvent(ev) { return ET.dispatchEvent.call(this, ev); }
     start() {
       if (this._started || this._closed) return;

@@ -2682,3 +2682,31 @@ subclass dispatch), `the_document_window_and_character_data_interfaces_exist` an
 `an_element_is_wrapped_in_its_tags_interface` (`instanceof` per tag, `new Image()`, a prototype
 member reaching only its tag, a custom element keeping its class, the constructors refused).
 Date: 2026-12-18.
+## D348: event dispatch runs the capture, target and bubble phases
+
+Why: every listener was a bubble listener. `addEventListener(type, f, true)` ran after the target's
+own listeners instead of before, so a framework that delegates from the root with capture
+listeners (React attaches both kinds at its container) saw events in the wrong order, and a
+capture listener on a form never heard a `focus` from one of its fields, because `focus` does not
+bubble and the walk stopped at the target. `eventPhase` was never set, `composedPath()` did not
+exist, the same function added for capture and for bubble was one listener, `passive` and
+`signal` were ignored, and a listener removed by an earlier one in the same dispatch still ran.
+
+How: `walk(ev, path, bubbles)` in the prelude runs the capture listeners from the outermost entry
+down to the target's parent, then the target's listeners (capture first), then, when the event
+bubbles, the bubbling listeners back out; `stopPropagation` stops between nodes and
+`stopImmediatePropagation` between listeners, as before. `dispatchEvent` builds the path from the
+target's ancestors and adds the window once the walk reaches the document; a shell event that does
+not bubble arrives with its target alone, so its ancestors come from the tree for the capture
+phase. A listener's identity is (type, function, capture); `passive` makes `preventDefault` a no-op
+for that call; an aborted `signal` removes the listener (and an already aborted one adds nothing);
+a removed listener is flagged so a dispatch under way skips it. `eventPhase` and the four phase
+constants are on `Event` and every event, and `composedPath()` returns the path during dispatch and
+`[]` after. Callers that hand `walk` an explicit list of targets (the lifecycle events at
+`[document, window]`) keep the old behaviour: each entry still hears the event.
+
+Verify: `crates/meow-js/tests/event_phases.rs` fails before and passes after: the nine-step capture,
+target and bubble order through window, document and three elements; capture on a non-bubbling
+event's ancestor; capture as part of a listener's identity; `stopPropagation` in a capture
+listener keeping the event from the target; `passive`, `signal` and removal during dispatch. The
+other meow-js and meow-shell event tests stay green. Date: 2026-12-18.
