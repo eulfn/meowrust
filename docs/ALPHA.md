@@ -101,7 +101,8 @@ Ordered by how often an ordinary website runs into it. Each names the file or is
 3. **The loading state is logic-only.** Navigation fetches on a worker and Esc stops it
    (`crates/meow-shell/tests/loading.rs`), but there is no drawn progress or cancel button.
 4. **The address bar is not a field.** Ctrl+L and the window title, with one completion and no dropdown
-   (KNOWN_ISSUES.md); Ctrl+V pastes one line at the end, but no caret and no click-to-focus.
+   (KNOWN_ISSUES.md); the caret moves and edits by character and word (Ctrl+V pastes at it),
+   but there is no click-to-focus and no Shift selection.
 5. **No tab strip**, no drawn controls of any kind: the window shows the page and the title bar, nothing else.
 6. **A wheel scroll is whatever blitz-shell does**; no headless test sends a real wheel or key event.
 7. **Forms** drop PUT/DELETE and send no file for a file input (KNOWN_ISSUES.md).

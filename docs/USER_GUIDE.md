@@ -87,12 +87,19 @@ from (`[1*] Hacker News  [2] Rust` — the star is the tab you are looking at).
 | Enter | Load what is in the address (or the match shown beside it — see "Finishing an address") |
 | ↓ | Accept the match shown in the title, so that Enter loads it |
 | Esc | Stop typing and go back to the page |
-| Backspace or Delete | Delete the last character |
+| Backspace | Delete the character before the cursor |
+| Delete | Delete the character after the cursor |
+| Ctrl+Backspace | Delete the word before the cursor |
+| ← / → | Move the cursor one character |
+| Ctrl+← / Ctrl+→ | Move the cursor one word (the parts between `/`, `.`, `-` and the like) |
+| Home / End | Move the cursor to the start or the end |
 | Ctrl+A | Select the whole address |
 | Ctrl+V or Shift+Insert | Paste the first non-blank line of the clipboard |
 | printable keys | Type |
 
-There is no mouse focus and no cursor movement inside the address: typing and pasting add at the end.
+Typing and pasting go in at the cursor. The title shows the cursor as `_` at the end of the address and as
+`│` anywhere else. The same keys work in the find prompt (Ctrl+F). There is no mouse focus: the address lives in the
+window title, which a click cannot reach.
 
 ### On a page
 
