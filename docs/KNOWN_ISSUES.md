@@ -91,7 +91,8 @@
   there is its string form;
   `XMLHttpRequest` is asynchronous and text-only (D125), no `IndexedDB`, no
   modules; classic scripts honour `async` and `defer` (D185), and every parsed script still runs — after
-  the first paint now (F019), and `readyState` reads `complete` from the start (F019 step 5, open). The DOM
+  the first paint now (F019), and `readyState` follows the page: `loading` while its scripts run,
+  `interactive` before `DOMContentLoaded`, `complete` before `load` (D326). The DOM
   matches `prelude.js` today: the document has
   `getElementById`, `querySelector`/`querySelectorAll`, `getElementsByTagName`/`getElementsByClassName`,
   `getElementsByName`, `createElement`, `createTextNode`, `body`/`head`/`documentElement`, `title`,
@@ -154,7 +155,7 @@
   Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`,
   `beforeunload`, `unload`, `message`; `CustomEvent` carries `detail`, and `window.postMessage(data, targetOrigin)` delivers a `MessageEvent`
   (`data`, the page's own `origin`, the window as `source`) on a zero-delay timer, dropping a foreign `targetOrigin`
-  silently. There is no capture phase (`capture` is treated as bubble), no `mousemove`/`mouseover`/`resize`/`wheel`, no touch,
+  silently. There is no capture phase (`capture` is treated as bubble), no `mousemove`/`mouseover`/`wheel` (`resize` fires at the window, at most once a tick, when the viewport's CSS size changed: D359), no touch,
   `change` for a text field on blur and for the checkbox or radio an activation actually flips, `submit` is synthesized from a click on a submit button or Enter in a text
   field (the form the field names with `form=`, else its nearest `<form>` ancestor; a form with no submit button and more than one text-like
   field refuses the implicit submission, as a browser's does). `scroll` fires once

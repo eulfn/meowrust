@@ -86,6 +86,10 @@ pub struct PageDoc {
     /// The main document's node-budget bookkeeping, held until the scripts have run, so the adjust that
     /// gives back what the tree did not use happens where the scripts do.
     budget: Option<MainBudget>,
+    /// The viewport's size in CSS pixels as the page last heard it: `resize` fires when it differs.
+    /// `None` until the first tick, which only records it, so a page hears no resize for the size it
+    /// was built with.
+    css_size: Option<(f64, f64)>,
 }
 
 impl PageDoc {
@@ -103,6 +107,7 @@ impl PageDoc {
             scripts_due: false,
             nav_queue: None,
             budget: None,
+            css_size: None,
         }
     }
 
@@ -357,6 +362,14 @@ impl PageDoc {
             // `scrollY`/`pageYOffset` read the offset as of the start of this call into JS.
             let Some(js) = &page.js else { return false };
             js.set_scroll_y(page.inner().viewport_scroll().y);
+            // A window resize or a zoom since the last tick is one `resize`, however many steps it
+            // took: the page lays out once for the size it now has, before this tick's timers.
+            let size = css_size(&page.inner());
+            let resized = page.css_size.is_some_and(|seen| seen != size);
+            page.css_size = Some(size);
+            if resized {
+                js.enter(&mut page.html, |_| js.resized());
+            }
             let (settled, ran) = js.enter(&mut page.html, |_| (js.poll_fetches(), js.tick(now)));
             // A script's `form.submit()` is played here on the event loop, as a click would be: the
             // data set and the navigation are built here, not while the engine held the document.
@@ -364,7 +377,7 @@ impl PageDoc {
             // A script's `window.scrollTo`/`scrollBy` moves the viewport here, clamped, so the `scroll`
             // event fires from the shell and a no-op move fires nothing.
             page.drain_scrolls();
-            settled > 0 || ran > 0
+            resized || settled > 0 || ran > 0
         })
     }
 
@@ -733,6 +746,16 @@ fn mouse(e: &BlitzPointerEvent) -> Init {
         ("altKey", Val::Bool(e.mods.alt())),
         ("metaKey", Val::Bool(e.mods.meta())),
     ]
+}
+
+/// The viewport's size in CSS pixels: what `innerWidth`/`innerHeight` answer.
+fn css_size(doc: &BaseDocument) -> (f64, f64) {
+    let viewport = doc.viewport();
+    let scale = viewport.scale_f64();
+    (
+        f64::from(viewport.window_size.0) / scale,
+        f64::from(viewport.window_size.1) / scale,
+    )
 }
 
 /// The DOM event name and init data for the Blitz events pages listen to (no `mousemove`: one JS call per
