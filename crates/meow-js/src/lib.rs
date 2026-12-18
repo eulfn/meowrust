@@ -1867,7 +1867,19 @@ impl Js {
         chain: &[NodeId],
         init: &[(&str, Val)],
     ) -> Outcome {
+        // The user's own press is the one moment a page may open a tab (`window.open`), and only
+        // once per press: the mark lives for this dispatch and the first open takes it.
+        let activates = matches!(
+            ty,
+            "click" | "dblclick" | "mousedown" | "mouseup" | "keydown" | "keyup" | "submit"
+        );
+        if activates {
+            USER_ACTIVATION.with(|flag| flag.set(true));
+        }
         let outcome = self.fire(ty, bubbles, chain, init);
+        if activates {
+            USER_ACTIVATION.with(|flag| flag.set(false));
+        }
         self.run_added();
         outcome
     }
@@ -4227,6 +4239,22 @@ fn install<'js>(
         d.navigation_provider.clone().navigate_to(opts);
         Ok(())
     });
+    // `window.open` to a new tab: only inside the user's own press, which the first open uses up, so a
+    // page cannot open tabs on load, from a timer, or several from one click. `false` when refused.
+    native!("openTab", |c, d, href: String| {
+        let Ok(url) = d.url().join(&href) else {
+            return throw(&c, "invalid url");
+        };
+        if !USER_ACTIVATION.with(Cell::take) {
+            return Ok(false);
+        }
+        let opts = NavigationOptions::new(url, None, d.id());
+        SCRIPT_NAVIGATION.with(|flag| flag.set(true));
+        SCRIPT_REPLACE.with(|flag| flag.set(false));
+        SCRIPT_NEW_TAB.with(|flag| flag.set(true));
+        d.navigation_provider.clone().navigate_to(opts);
+        Ok(true)
+    });
     // `location.hash = …` is a same-document fragment move by definition (the HTML setter never
     // loads), so the request is marked as one: the shell scrolls the page it has instead of guessing
     // from the URL, which a reload can share. A copy of `navigate` with `replace = false`, plus that mark.
@@ -5009,6 +5037,15 @@ thread_local! {
 }
 
 thread_local! {
+    /// Set with [`SCRIPT_NAVIGATION`] when the request is a `window.open` to a new tab. Taken by the
+    /// same provider call as the other marks, so it cannot be inherited by the next navigation.
+    static SCRIPT_NEW_TAB: Cell<bool> = const { Cell::new(false) };
+    /// Whether the user's own click or key press is being dispatched to the page right now, and no
+    /// `window.open` has used it yet.
+    static USER_ACTIVATION: Cell<bool> = const { Cell::new(false) };
+}
+
+thread_local! {
     /// The `<script>` whose code is running, for `document.currentScript` (D78); `None` in an inline
     /// handler or a timer, which is what a browser reports.
     static CURRENT_SCRIPT: Cell<Option<NodeId>> = const { Cell::new(None) };
@@ -5033,6 +5070,13 @@ pub fn take_script_replace() -> bool {
 /// navigation was not a fragment assignment.
 pub fn take_script_fragment() -> bool {
     SCRIPT_FRAGMENT.with(Cell::take)
+}
+
+/// Takes the "this navigation is a `window.open` to a new tab" mark: `true` once, for the same
+/// request [`take_script_navigation`] answers for. `false` after that, or when the last navigation
+/// was not a script's new-tab open.
+pub fn take_script_new_tab() -> bool {
+    SCRIPT_NEW_TAB.with(Cell::take)
 }
 
 /// Marks the next navigation on this thread as the page's own (S11). The shell calls it before it

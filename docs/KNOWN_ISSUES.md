@@ -174,7 +174,9 @@
   `pushState`/`replaceState` entries in the page with no navigation (a cross-origin URL is a `SecurityError`), and
   `back`/`forward`/`go` fire `popstate` within them but never leave the document; only `location` and a
   relative `fetch` or `sendBeacon` input see a pushed URL (`document.URL` and links keep the loaded address) and `go(0)` does nothing
-  (`meow-js/tests/history_api.rs`); there is no `window.open`. A same-origin `<base href>` installs as
+  (`meow-js/tests/history_api.rs`); `window.open` opens a background tab only
+  while the user's own click or key press is being handled, one per press, and answers `null` (no handle to
+  the new page, no `about:blank` popup to write into); `_self`/`_top`/`_parent` navigate in place (D362). A same-origin `<base href>` installs as
   blitz's document URL, which is what `document.baseURI` reads; `document.URL` and `location` keep the
   loaded address. A cross-origin (CDN) base is ignored — blitz keeps one URL for the page and its base,
   and that URL is the origin storage, cookies, `window.name` and `fetch` hang off, so taking it would hand

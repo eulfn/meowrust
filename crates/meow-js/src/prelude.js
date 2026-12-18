@@ -3519,6 +3519,21 @@
     }
   }
   g.MessageEvent = MessageEvent;
+  // `window.open`: `_self`, `_top` and `_parent` navigate this page; any other target is a new
+  // background tab, which the user's own click or key press must be under way for (one per press).
+  // No handle to the opened page comes back, so the answer is `null`, as for a blocked popup; an
+  // empty URL (an `about:blank` popup a script would then write into) opens nothing.
+  g.open = (url, target) => {
+    const href = url === undefined || url === null ? "" : String(url);
+    if (href === "") return null;
+    const t = target === undefined || target === null ? "_blank" : String(target).toLowerCase();
+    if (t === "_self" || t === "_top" || t === "_parent") {
+      n.navigate(href, false);
+      return g;
+    }
+    n.openTab(href);
+    return null;
+  };
   // The second argument says which window is meant: `*` any, `/` (the default, and a missing argument)
   // this caller's own origin, and anything else its origin — the spec reduces a targetOrigin to that, so
   // a path or a trailing slash is not a reason to drop a message, and an options object's
