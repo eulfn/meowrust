@@ -2682,3 +2682,29 @@ subclass dispatch), `the_document_window_and_character_data_interfaces_exist` an
 `an_element_is_wrapped_in_its_tags_interface` (`instanceof` per tag, `new Image()`, a prototype
 member reaching only its tag, a custom element keeping its class, the constructors refused).
 Date: 2026-12-18.
+
+## D350: find selects the match it moves to, and Enter steps from that match
+
+Why: Ctrl+F scrolled to a match without marking it, so on a page with several matches in view a person
+could not tell which one the count meant (docs/ALPHA.md "Missing for daily use", item 8). Stepping by
+scroll alone also meant two matches on one line, or on a page too short to scroll, never cycled: every
+Enter landed on the same match, and a match on the page's first line was skipped by the first Enter.
+
+How: `find::select_match` makes the match the document's text selection, which blitz-dom already
+paints and Ctrl+C already copies, so no new drawing code is needed. A selection counts bytes into the
+inline root's layout text (white space collapsed, inline boxes as one character), while a match counts
+into its text node, so the match is mapped: the root's text nodes, in layout order and without nested
+inline roots, are found in turn in the layout text, and the match's start and end follow its node's
+collapsed text. When the layout text does not hold the node's text (a script changed the tree since the
+last layout, or a `text-transform` changed its length), nothing is selected rather than wrong text. The
+walk uses the document's own lookups, so a freed id ends it instead of panicking. `find::find_after`
+is the step the window plays: after a match it takes the next in document order and wraps, and the
+first Enter of a search takes the first match at or below the viewport top. The shell keeps the needle
+and index of the last step and uses it only while the prompt still shows that search's status, so an
+edit or a new Ctrl+F starts over. `find_step` keeps its scroll-only choice for the existing suites. A
+miss clears the selection; Esc leaves the last match selected.
+
+Verify: `crates/meow-shell/tests/find_highlight.rs` (the match is selected with the page's case, three
+matches on one line cycle 1, 2, 3, 1, collapsed white space and a second paragraph, a non-ASCII match,
+a miss clears the selection) failed before and passes; `find_step`, `find_scroll`, `find_case`,
+`find_cap`, `selection` and the find unit tests stay green. Date: 2026-12-18.

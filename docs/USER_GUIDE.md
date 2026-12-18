@@ -132,11 +132,12 @@ There is no zoom with the mouse wheel; scrolling with the wheel is the window li
 ### Searching in a page (Ctrl+F)
 
 Ctrl+F turns the title into `Find: [_]  (Enter finds, Esc leaves)`. Type the text and press Enter: the page
-scrolls to the next match at or below the top of the window, wrapping to the first one, and the title shows
-`find: <text> (<n>/<total>)`. Press Enter again for the next match. Esc leaves.
+scrolls to the first match at or below the top of the window, selects it, and the title shows
+`find: <text> (<n>/<total>)`. Press Enter again for the next match, in page order, wrapping to the first one.
+Esc leaves, and the last match stays selected, so Ctrl+C copies it.
 
-The search ignores case and skips text in scripts, styles and the page head. Matches are not highlighted —
-the page only scrolls.
+The search ignores case and skips text in scripts, styles and the page head. A match cannot run across two
+pieces of differently styled text (`Hello <b>world</b>` does not contain `Hello world`).
 
 ### Tabs
 
@@ -262,7 +263,7 @@ Real gaps, roughly in the order you will meet them:
 - **Nothing is kept on disk but history, bookmarks, the session and `localStorage`**: cookies and the page
   cache last for the run, so closing the browser logs you out and the next start downloads every page again.
 - **Forms**: PUT and DELETE forms are dropped and a file input sends no file.
-- **No printing**, no find highlight (find only scrolls), no download manager or progress display.
+- **No printing**, no download manager or progress display.
 
 ## Reporting a bug
 

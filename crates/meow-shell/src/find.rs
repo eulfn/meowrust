@@ -165,11 +165,44 @@ pub struct FindStep {
     /// Blitz negates that argument, so this is the current scroll minus the target; zero when there
     /// is no match to scroll to.
     pub scroll_delta: f64,
+    /// The match the step moved to, for [`select_match`] to highlight; `None` when nothing matched.
+    pub found: Option<TextMatch>,
 }
 
 /// The find step from `from_scroll` (the document's current `viewport_scroll().y`). An empty needle
 /// has no step at all; a needle with no match has a step with no index and a `0/0` status.
 pub fn find_step(doc: &BaseDocument, needle: &str, from_scroll: f64) -> Option<FindStep> {
+    step_by(doc, needle, from_scroll, |ys| next_index(ys, from_scroll))
+}
+
+/// The step Enter plays in the window. After a match (`current`, zero-based) it is the next match in
+/// document order, wrapping to the first; the first Enter of a search takes the first match at or
+/// below the viewport top. Stepping by index is what lets matches on one line, or on a page too short
+/// to scroll, cycle: by scroll alone every Enter there lands on the same one, and the first match of a
+/// page that starts at its top was skipped.
+pub fn find_after(
+    doc: &BaseDocument,
+    needle: &str,
+    from_scroll: f64,
+    current: Option<usize>,
+) -> Option<FindStep> {
+    step_by(doc, needle, from_scroll, |ys| match current {
+        Some(i) if !ys.is_empty() => Some((i + 1) % ys.len()),
+        _ => ys
+            .iter()
+            .position(|&y| y >= from_scroll - 1.0)
+            .or_else(|| next_index(ys, from_scroll)),
+    })
+}
+
+/// A step to the match `pick` chooses from the targets (the scroll that puts each match 24 px below
+/// the viewport top).
+fn step_by(
+    doc: &BaseDocument,
+    needle: &str,
+    from_scroll: f64,
+    pick: impl FnOnce(&[f64]) -> Option<usize>,
+) -> Option<FindStep> {
     if needle.is_empty() {
         return None;
     }
@@ -182,11 +215,12 @@ pub fn find_step(doc: &BaseDocument, needle: &str, from_scroll: f64) -> Option<F
         .map(|m| (match_y(doc, m) - 24.0).max(0.0))
         .collect::<Vec<_>>();
     let total_label = count_label(matches.len());
-    let Some(i) = next_index(&ys, from_scroll) else {
+    let Some(i) = pick(&ys) else {
         return Some(FindStep {
             index: None,
             total_label,
             scroll_delta: 0.0,
+            found: None,
         });
     };
     Some(FindStep {
@@ -195,7 +229,141 @@ pub fn find_step(doc: &BaseDocument, needle: &str, from_scroll: f64) -> Option<F
         // Blitz negates the argument to `scroll_viewport_by`, so scrolling down to `ys[i]` is a
         // negative argument.
         scroll_delta: from_scroll - ys[i],
+        found: Some(matches[i]),
     })
+}
+
+/// Highlight `found` (a match of `needle`) as the page's text selection, which blitz-dom paints and
+/// Ctrl+C copies; `None` clears the selection. Answers whether a match is now selected.
+///
+/// A selection counts bytes into the inline root's layout text, which is the text nodes' text with
+/// white space collapsed, so the match is mapped there: the root's text nodes are laid against that
+/// text in order, and the match's offsets follow its node's collapsed text. When the layout text does
+/// not hold the node's text (a script changed the tree since the last layout, or a `text-transform`
+/// changed its length) nothing is selected rather than the wrong text.
+pub fn select_match(doc: &mut BaseDocument, found: Option<&TextMatch>, needle: &str) -> bool {
+    match found.and_then(|found| layout_range(doc, found, needle)) {
+        Some((root, start, end)) => {
+            doc.set_text_selection(root, start, root, end);
+            true
+        }
+        None => {
+            doc.clear_text_selection();
+            false
+        }
+    }
+}
+
+/// The inline root of `found` and the match's byte range in that root's layout text.
+fn layout_range(
+    doc: &BaseDocument,
+    found: &TextMatch,
+    needle: &str,
+) -> Option<(NodeId, usize, usize)> {
+    let content = &doc.get_node(found.node)?.text_data()?.content;
+    let end = match_end(content, found.offset, needle)?;
+    let root = inline_root(doc, found.node)?;
+    let layout = &doc
+        .get_node(root)?
+        .element_data()?
+        .inline_layout_data
+        .as_ref()?
+        .text;
+    let mut cursor = 0;
+    for id in root_texts(doc, root) {
+        let Some(text) = doc.get_node(id).and_then(|node| node.text_data()) else {
+            continue;
+        };
+        let (collapsed, map) = collapse(&text.content);
+        let trimmed = collapsed.trim_matches(' ');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lead = collapsed.len() - collapsed.trim_start_matches(' ').len();
+        let at = cursor + layout.get(cursor..)?.find(trimmed)?;
+        cursor = at + trimmed.len();
+        if id == found.node {
+            let place = |source: usize| (at + map[source]).checked_sub(lead);
+            let (start, end) = (place(found.offset)?, place(end)?.min(cursor));
+            let usable =
+                start < end && layout.is_char_boundary(start) && layout.is_char_boundary(end);
+            return usable.then_some((root, start, end));
+        }
+    }
+    None
+}
+
+/// The byte just after the match of `needle` that starts at `offset` in `content`: as many source
+/// characters as fold to the needle's folded length.
+fn match_end(content: &str, offset: usize, needle: &str) -> Option<usize> {
+    let want = fold_lower(needle).len();
+    let mut folded = 0;
+    for (i, ch) in content.get(offset..)?.char_indices() {
+        folded += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if folded >= want {
+            return Some(offset + i + ch.len_utf8());
+        }
+    }
+    None
+}
+
+/// The inline root a node is laid out in, walking layout parents through the document's own lookup
+/// (a freed id ends the walk instead of panicking).
+fn inline_root(doc: &BaseDocument, mut id: NodeId) -> Option<NodeId> {
+    loop {
+        let node = doc.get_node(id)?;
+        if node.flags.is_inline_root() {
+            return Some(id);
+        }
+        id = node.layout_parent.get()?;
+    }
+}
+
+/// The text nodes laid out in `root`'s own text, in order: its layout subtree without the inline
+/// roots nested in it (an inline-block's text is that block's, a single box character here).
+fn root_texts(doc: &BaseDocument, root: NodeId) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        let Some(node) = doc.get_node(id) else {
+            continue;
+        };
+        if id != root && node.flags.is_inline_root() {
+            continue;
+        }
+        if node.text_data().is_some() {
+            out.push(id);
+            continue;
+        }
+        // An inline root keeps its inline content in `children` (its layout list is empty); an
+        // anonymous block has no DOM children and holds the content it wraps in its layout list.
+        let laid = node.layout_children.borrow();
+        let kids = laid.as_deref().filter(|kids| !kids.is_empty());
+        stack.extend(kids.unwrap_or(&node.children).iter().rev());
+    }
+    out
+}
+
+/// `s` with each run of white space as one space, and for every byte offset of `s` (and its end) the
+/// offset it lands at in the collapsed text, as CSS's default `white-space` lays it out.
+fn collapse(s: &str) -> (String, Vec<usize>) {
+    let mut out = String::with_capacity(s.len());
+    let mut map = vec![0; s.len() + 1];
+    let mut space = false;
+    for (i, ch) in s.char_indices() {
+        map[i..i + ch.len_utf8()].fill(out.len());
+        if matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0c') {
+            if !space {
+                out.push(' ');
+            }
+            space = true;
+        } else {
+            out.push(ch);
+            space = false;
+        }
+    }
+    map[s.len()] = out.len();
+    (out, map)
 }
 
 #[cfg(test)]
