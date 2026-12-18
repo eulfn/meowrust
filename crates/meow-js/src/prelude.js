@@ -44,6 +44,38 @@
         })
       : target;
 
+  // `DOMRect` (Geometry Interfaces): what `getBoundingClientRect` returns. `top`/`left` are the
+  // smaller edge and `right`/`bottom` the larger, so a negative width still reads the right way round.
+  class DOMRectReadOnly {
+    constructor(x = 0, y = 0, width = 0, height = 0) {
+      this._x = +x; this._y = +y; this._w = +width; this._h = +height;
+    }
+    static fromRect(r = {}) { return new this(r.x, r.y, r.width, r.height); }
+    get x() { return this._x; }
+    get y() { return this._y; }
+    get width() { return this._w; }
+    get height() { return this._h; }
+    get top() { return Math.min(this._y, this._y + this._h); }
+    get bottom() { return Math.max(this._y, this._y + this._h); }
+    get left() { return Math.min(this._x, this._x + this._w); }
+    get right() { return Math.max(this._x, this._x + this._w); }
+    toJSON() {
+      return { x: this.x, y: this.y, width: this.width, height: this.height,
+        top: this.top, right: this.right, bottom: this.bottom, left: this.left };
+    }
+  }
+  class DOMRect extends DOMRectReadOnly {
+    get x() { return this._x; }
+    set x(v) { this._x = +v; }
+    get y() { return this._y; }
+    set y(v) { this._y = +v; }
+    get width() { return this._w; }
+    set width(v) { this._w = +v; }
+    get height() { return this._h; }
+    set height(v) { this._h = +v; }
+  }
+  const domRect = (x, y, w, h) => new DOMRect(x, y, w, h);
+
   // The tag interfaces an element is wrapped in (filled where the classes are made, below).
   // bounded: constant
   const TAG_INTERFACES = new Map();
@@ -806,10 +838,33 @@
     }
     get innerText() { return this.textContent; }
     set innerText(v) { this.textContent = v; }
-    // A page's script runs before the document has been laid out, so the box is zero here — a layout
-    // query would read the same (F011 failure 5).
-    get offsetWidth() { return 0; }
-    get offsetHeight() { return 0; }
+    // Geometry (CSSOM View) reads the box the last layout gave the element: zero before the first
+    // frame (a page's first script run), outside the document and inside a `display: none` subtree.
+    getBoundingClientRect() {
+      const b = n.geometry(this._id);
+      return b.length ? domRect(b[0], b[1], b[2], b[3]) : domRect(0, 0, 0, 0);
+    }
+    getClientRects() {
+      const b = n.geometry(this._id);
+      return b.length ? [domRect(b[0], b[1], b[2], b[3])] : [];
+    }
+    get offsetLeft() { return n.geometry(this._id)[4] ?? 0; }
+    get offsetTop() { return n.geometry(this._id)[5] ?? 0; }
+    get offsetWidth() { return n.geometry(this._id)[6] ?? 0; }
+    get offsetHeight() { return n.geometry(this._id)[7] ?? 0; }
+    // The root element's client size is the viewport's, which is how a page measures the window.
+    get clientWidth() {
+      return this === document.documentElement ? g.innerWidth : n.geometry(this._id)[8] ?? 0;
+    }
+    get clientHeight() {
+      return this === document.documentElement ? g.innerHeight : n.geometry(this._id)[9] ?? 0;
+    }
+    get scrollWidth() { return n.geometry(this._id)[10] ?? 0; }
+    get scrollHeight() { return n.geometry(this._id)[11] ?? 0; }
+    get offsetParent() {
+      const p = n.geometry(this._id)[12];
+      return p === undefined || p < 0 ? null : wrap(p);
+    }
     canPlayType() { return ""; }
     get firstElementChild() { return this.children[0] ?? null; }
     get nextElementSibling() {
@@ -1935,6 +1990,8 @@
     configurable: true,
   });
   g.Event = Ev;
+  g.DOMRect = DOMRect;
+  g.DOMRectReadOnly = DOMRectReadOnly;
   g.NodeFilter = NodeFilter;
   g.TreeWalker = TreeWalker;
   // The synthetic-event constructors a page builds to dispatch at a control (alpha item 7's script

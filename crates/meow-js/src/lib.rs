@@ -2700,6 +2700,94 @@ fn element(ctx: &Ctx<'_>, d: &BaseDocument, id: f64) -> rquickjs::Result<NodeId>
     }
 }
 
+/// The geometry list the `geometry` native returns, or `None` when the element has no box.
+fn geometry(d: &BaseDocument, id: NodeId) -> Option<Vec<f64>> {
+    // No style pass has run yet, so there is no layout to read.
+    d.root_element().primary_styles()?;
+    let node = d.get_node(id)?;
+    if !node.flags.is_in_document() {
+        return None;
+    }
+    // A box exists only when this element and every element above it is styled and displayed.
+    let mut up = Some(node);
+    while let Some(n) = up.filter(|n| n.is_element()) {
+        if n.display_style().is_none_or(|s| s.is_none()) {
+            return None;
+        }
+        up = n.parent.and_then(|p| d.get_node(p));
+    }
+    // The border-box origin in document coordinates: the box's own location, then up through the
+    // containing blocks (each of which subtracts its own scroll offset).
+    let origin = |n: &blitz_dom::Node| {
+        let l = n.final_layout().location;
+        match n.containing_block() {
+            Some(cb) => n.with(cb).absolute_position(l.x, l.y),
+            None => blitz_dom::util::Point { x: l.x, y: l.y },
+        }
+    };
+    let (x, y, w, h) = match node.inline_fragment_boxes() {
+        // A non-atomic inline has no box of its own: the union of its line fragments, which sit
+        // relative to the inline root's border box.
+        Some(frags) => {
+            let root = node.inline_root_ancestor()?;
+            let at = origin(root);
+            let mut r: Option<(f32, f32, f32, f32)> = None;
+            for f in frags {
+                r = Some(match r {
+                    None => (f.left, f.top, f.right, f.bottom),
+                    Some((l, t, rr, b)) => (
+                        l.min(f.left),
+                        t.min(f.top),
+                        rr.max(f.right),
+                        b.max(f.bottom),
+                    ),
+                });
+            }
+            let (l, t, rr, b) = r.unwrap_or_default();
+            (at.x + l, at.y + t, rr - l, b - t)
+        }
+        None => {
+            let at = origin(node);
+            let size = node.final_layout().size;
+            (at.x, at.y, size.width, size.height)
+        }
+    };
+    let scroll = d.viewport_scroll();
+    let offset = node.offset_top_left();
+    // CSSOM View falls back to `body` when no positioned ancestor qualifies, except for the root,
+    // `body` itself and a fixed box; blitz-dom walks containing blocks, which skips `body` for an
+    // absolutely placed box.
+    let parent = node.offset_parent().map(|p| p.id).or_else(|| {
+        let body = d
+            .get_node(d.root_element().id)?
+            .children
+            .iter()
+            .copied()
+            .find(|&k| {
+                d.get_node(k)
+                    .is_some_and(|k| k.data.is_element_with_tag_name(&LocalName::from("body")))
+            })?;
+        let fixed = d.resolved_style_value(id, "position") == "fixed";
+        (id != body && id != d.root_element().id && !fixed).then_some(body)
+    });
+    let parent = parent.map_or(-1.0, fid);
+    Some(vec![
+        f64::from(x) - scroll.x,
+        f64::from(y) - scroll.y,
+        f64::from(w),
+        f64::from(h),
+        f64::from(offset.x),
+        f64::from(offset.y),
+        f64::from(w),
+        f64::from(h),
+        f64::from(node.client_width()),
+        f64::from(node.client_height()),
+        f64::from(node.scroll_width()),
+        f64::from(node.scroll_height()),
+        parent,
+    ])
+}
+
 /// Any live node (element, text or comment), or a JS exception.
 fn node(ctx: &Ctx<'_>, d: &BaseDocument, id: f64) -> rquickjs::Result<NodeId> {
     match d.get_node(unfid(id)) {
@@ -3484,6 +3572,16 @@ fn install<'js>(
             return Ok::<_, Error>(String::new());
         }
         Ok::<_, Error>(d.resolved_style_value(id, &prop))
+    });
+    // Element geometry from the last layout: `[left, top, width, height]` of the border box in the
+    // viewport, then `offsetLeft`, `offsetTop`, `offsetWidth`, `offsetHeight`, `clientWidth`,
+    // `clientHeight`, `scrollWidth`, `scrollHeight` and the offset parent's handle (-1 for none).
+    // Empty for an element with no box: before the first frame, outside the document, or inside a
+    // `display: none` subtree. A script that changes the tree reads the box of the last frame, as
+    // `computedStyle` reads the last style pass.
+    native!("geometry", |c, d, id: f64| {
+        let id = element(&c, d, id)?;
+        Ok::<_, Error>(geometry(d, id).unwrap_or_default())
     });
     native!("attrNames", |c, d, id: f64| {
         let id = element(&c, d, id)?;

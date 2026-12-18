@@ -2682,3 +2682,39 @@ subclass dispatch), `the_document_window_and_character_data_interfaces_exist` an
 `an_element_is_wrapped_in_its_tags_interface` (`instanceof` per tag, `new Image()`, a prototype
 member reaching only its tag, a custom element keeping its class, the constructors refused).
 Date: 2026-12-18.
+
+## D364: element geometry reads the last layout
+
+Why: `getBoundingClientRect` and `getClientRects` did not exist, so a page that measured an element
+threw a `TypeError` and lost the rest of its run; `offsetWidth`/`offsetHeight` answered 0 forever,
+and `offsetLeft`, `offsetTop`, `offsetParent`, `clientWidth`, `clientHeight`, `scrollWidth` and
+`scrollHeight` were undefined. Sliders, sticky headers, lazy loaders and menus that place
+themselves all read these.
+
+How: a new native `geometry(node id)` beside `computedStyle` returns one list from the last layout:
+the border box in the viewport (the box's own location, then `absolute_position` up through the
+containing blocks, minus the viewport scroll), blitz-dom's `offset_top_left`, `client_width`/
+`client_height` and `scroll_width`/`scroll_height`, and the offset parent's handle. A non-atomic
+inline unions its line fragments from `inline_fragment_boxes`, placed from its inline root. When no
+positioned ancestor qualifies, the offset parent falls back to `body` (CSSOM View's rule; blitz-dom
+walks containing blocks, which skips `body` for an absolutely placed box), except for the root,
+`body` itself and a fixed box. The list is empty, and every value reads 0 with a `null` offset
+parent, before the first style pass (the same check `computedStyle` makes), for a node outside the
+document, and when the element or an ancestor is unstyled or `display: none`. The prelude adds
+`DOMRect`/`DOMRectReadOnly` (exported on the window), `getBoundingClientRect`, `getClientRects` (one
+rect per element rather than one per line), and the getters; the root element's client size is the
+viewport's (`innerWidth`/`innerHeight`), which is how a page measures the window. There is no
+forced layout before a read: after a DOM change a script reads the previous frame's box, the same
+lag `getComputedStyle` has. No cap, budget or trust rule moved: the native refuses a stale handle
+as `getAttr` does, reads only, and the script deadline still bounds a loop of reads.
+
+Verify: `crates/meow-shell/tests/element_geometry.rs` was RED first (the page's script threw on
+`getBoundingClientRect`, so `#out` stayed empty) and GREEN after, eight tests:
+`a_laid_out_box_reports_its_border_box`, `offset_and_client_sizes_follow_the_box_model`,
+`a_block_in_the_flow_sits_below_its_margin`, `a_detached_element_has_no_box`,
+`before_the_first_frame_the_box_is_zero`, `a_positioned_parent_is_the_offset_parent`,
+`an_inline_element_reports_its_line_fragments` and
+`the_root_client_size_is_the_viewport_and_a_hidden_element_has_no_box`.
+`crates/meow-js/tests/compat_interfaces.rs` still reads `offsetWidth` as 0 on a page with no style
+pass.
+Date: 2026-12-18.
