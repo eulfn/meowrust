@@ -2,9 +2,10 @@
 
 `- <issue> | <severity> | found by (role/task) | <status>`
 
-- File inputs are inert: blitz-dom's `file-input` feature is off (D162), so `<input type=file>` opens no
-  picker and never exposes a local path in its value; a POST that includes one sends no file part.
-  | minor | audit-file-input-crash | open (by design)
+- File inputs cannot choose a file: blitz-dom's `file-input` feature is off (D162), so `<input type=file>` opens no
+  picker and never exposes a local path in its value. Since D355 a submit still sends the field as a browser
+  does with nothing chosen: a multipart part with `filename=""` and an empty body, or `name=` in the other
+  encodings. | minor | audit-file-input-crash | open (by design)
 - Decoded images now share a per-document pixel budget (D163): 128 Mpx / 512 MiB RGBA, charged from
   the declared header size. An image whose header gives no size keeps the old path, bounded by the
   body cap and the decoder's own limits. | minor | audit-image-budget | recorded
@@ -69,8 +70,8 @@
 - **M5 (tabs, forms): form submits need http(s), and a few form rules are missing.** A form is sent only when its action
   resolves to http or https (GET with the query the shell builds, POST through `meow_net::post` with the jar, D44); a form
   on a `file://` page with a `file:` action GETs that file with its query (Blitz drops it, the shell queues it: `queue_file_form`,
-  `tests/file_forms.rs`) and a POST to `file:` is refused with a page, PUT/DELETE are logged and dropped, and a POST that includes a file input sends
-  no file part (multipart carries text fields only). The data set itself is the shell's (D70), so `<select>`, `<textarea>`,
+  `tests/file_forms.rs`) and a POST to `file:` is refused with a page, PUT/DELETE are logged and dropped, and a file input sends the empty file a
+  browser sends with nothing chosen (D355), since no file can be chosen yet. The data set itself is the shell's (D70), so `<select>`, `<textarea>`,
   hidden inputs, a control that names the form with `form=`,
   the clicked submit control — a `<button>`'s value is its `value` attribute or empty, and only an `<input type=submit>`
   falls back to `Submit` — and a clicked `<input type=image>`'s coordinates are sent, and a click on a `<label>` submits

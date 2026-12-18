@@ -2681,4 +2681,26 @@ Verify: three tests in `crates/meow-js/tests/interfaces.rs` were RED first and G
 subclass dispatch), `the_document_window_and_character_data_interfaces_exist` and
 `an_element_is_wrapped_in_its_tags_interface` (`instanceof` per tag, `new Image()`, a prototype
 member reaching only its tag, a custom element keeping its class, the constructors refused).
+
+## D355: a file input sends the empty file a browser sends, and a file entry is a real part
+
+Why: `form_data` skipped `<input type=file>` and `encode_form` dropped every non-text entry, so a
+form with an optional upload field (a profile form with an avatar) reached the server without the
+field. Many servers reject that body outright: the field is expected even when empty, and every
+browser sends it.
+
+How: a named, enabled file input now contributes `EntryValue::EmptyFile`, HTML's "no selected
+files" entry, since no file can be chosen yet (the picker stays off, D162). In multipart that is a
+part with `filename=""`, `Content-Type: application/octet-stream` and an empty body; a
+`File(path)` entry is a part with the path's last component as `filename` and the file's bytes,
+never the directory. The urlencoded, `text/plain` and GET encodings carry a file entry as its file
+name, empty for `EmptyFile` (HTML "converting an entry list to a name-value pairs list"). The
+multipart body is now built as bytes, so a binary file is sent unchanged. The filename goes through
+the same quote and line-break escaping as a part's name.
+
+Verify: `crates/meow-shell/tests/file_fields.rs` is RED on the old code (all three tests): a
+multipart page form sends the empty file part in tree order, urlencoded and `text/plain` send
+`avatar=` and skip a disabled or unnamed file input, and a `File` entry sends its name and its
+non-UTF-8 bytes. `post_forms.rs::encode_form_makes_urlencoded_and_multipart_bodies` now checks
+that the empty file part is present instead of absent (approved change of that test).
 Date: 2026-12-18.
