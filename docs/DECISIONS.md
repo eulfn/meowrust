@@ -2707,3 +2707,28 @@ renderer forwards the size, draws the page first and the bar after it only while
 has not been looked at on a real screen: this machine has no GPU, so the look of the bar and the
 50 ms repaint are unchecked by eye.
 Date: 2026-12-18.
+
+## D358: a drawn tab strip over the top of the page, with click-to-switch
+
+Why: tabs existed (D24) but only the window title and a stderr line showed them, so a user could
+not see the other tabs or pick one with the mouse. ALPHA listed "no tab strip".
+
+How: the strip is painted by the renderer wrapper of D357, whose `Shell::sync_loading_bar` is now
+`Shell::sync_chrome`: each turn it copies `Tabs::labels` and the active index into
+`ChromeRenderer::tabs` and asks for a repaint when they change. `chrome::paint_frame` paints, with
+two tabs or more, a 22 CSS px grey band across the top, one slot per tab sharing the width evenly
+and never wider than 220 CSS px, the active slot white and the others light grey, and each title
+shaped with parley in the page's own font collection (generic sans-serif, 12 px), clipped to its
+slot; the loading bar then sits just under the strip. With one tab nothing is drawn, so a single
+window looks as before. A left press whose position is inside the strip is the shell's
+(`strip_press`, `chrome::tab_at`): on another tab's slot it switches as Ctrl+Tab does, and the press
+and its release never reach the page. The strip covers the page's top 22 px instead of moving the
+page down: shrinking the document's viewport and shifting every pointer event is the larger change,
+and it cannot be checked on this machine.
+
+Verify: `crates/meow-shell/tests/tab_strip.rs`: one tab draws nothing and takes no click; slots run
+left to right without overlap, capped in width and inside a narrow window; a click in each slot
+names that tab, below the strip or past the last slot none; the strip paints its band, both slots in
+different colours, glyphs for both titles and one clip per title; the loading bar sits under it. The
+D357 tests stay green. Not looked at on a real screen: this machine has no GPU.
+Date: 2026-12-18.

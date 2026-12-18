@@ -78,7 +78,7 @@
   in the HTML standard and Blink/Gecko). A control inside a disabled `<fieldset>`
   (outside its first legend) is not sent, and POST bodies (urlencoded and multipart) normalise line breaks to CRLF. blitz-dom tracks no `<select>` selectedness, so the `selected` attribute is what the shell
   reads.
-  Tabs: no visible tab strip (title only), background tabs load on a worker like any navigation (D94), and a closed tab's document
+  Tabs: with two or more, a drawn strip over the top 22 px of the page shows them and a click switches (D358); it covers that strip of the page rather than moving it down, and has no close buttons or drag. Background tabs load on a worker like any navigation (D94), and a closed tab's document
   is simply dropped. The Ctrl/middle-click and tab swap paths run only in a real window and are not covered headless.
   | minor | M5 lane A |
   open

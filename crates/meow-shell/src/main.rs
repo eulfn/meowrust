@@ -16,7 +16,7 @@ use anyrender_vello::{VelloWindowRenderer, wgpu};
 use blitz_dom::Document;
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
 use blitz_traits::shell::ColorScheme;
-use meow_shell::chrome::ChromeRenderer;
+use meow_shell::chrome::{ChromeRenderer, TabStrip, strip_height, tab_at};
 use meow_shell::crash;
 use meow_shell::exit::{EXIT_WAIT, quiet_before_exit};
 use meow_shell::find::find_step;
@@ -56,7 +56,7 @@ const STACK: usize = 256 << 20;
 /// title before the tab's own title returns.
 const TITLE_HOLD: Duration = Duration::from_secs(3);
 
-/// The window's renderer: the GPU one, with the shell's loading bar painted over the page.
+/// The window's renderer: the GPU one, with the shell's tab strip and loading bar painted over the page.
 type WindowRend = ChromeRenderer<VelloWindowRenderer>;
 
 /// How often the loading bar is repainted while it moves; it eases, so this is smooth enough.
@@ -928,7 +928,7 @@ impl Shell {
         format!("tab limit ({}) reached", meow_shell::session::MAX_OPEN_TABS)
     }
 
-    /// Print the tab list to stderr; without a tab strip this is how a user sees the other tabs.
+    /// Print the tab list to stderr, for a terminal user and the tests; the drawn strip shows the same.
     fn report_tabs(&self) {
         eprintln!("tabs: {}", self.tabs.list());
     }
@@ -1116,21 +1116,42 @@ impl Shell {
         }
     }
 
-    /// Show the loading bar while the active tab's navigation is in flight, and keep it moving: a
-    /// repaint every [`BAR_FRAME`], merged with whatever the loop already waits for. A background
-    /// tab's load draws no bar, as it leaves the title alone.
-    fn sync_loading_bar(&mut self, event_loop: &dyn ActiveEventLoop) {
+    /// Where a press at (`x`, `y`) device pixels lands on the drawn tab strip: `None` when the strip is
+    /// not under it (or not shown), `Some` with the tab whose slot holds it otherwise.
+    fn strip_press(&self, window_id: WindowId, x: f64, y: f64) -> Option<Option<usize>> {
+        let renderer = &self.inner.windows.get(&window_id)?.renderer;
+        let scale = renderer.state.scale;
+        if y < 0.0 || y >= strip_height(&renderer.tabs, scale) {
+            return None;
+        }
+        Some(tab_at(&renderer.tabs, scale, renderer.width(), x, y))
+    }
+
+    /// Keep the drawn tab strip on the window's tabs, and show the loading bar while the active tab's
+    /// navigation is in flight, kept moving by a repaint every [`BAR_FRAME`], merged with whatever the
+    /// loop already waits for. A background tab's load draws no bar, as it leaves the title alone.
+    fn sync_chrome(&mut self, event_loop: &dyn ActiveEventLoop) {
         let since = self
             .pending
             .as_ref()
             .filter(|pending| pending.new_tab.is_none())
             .map(|pending| pending.started);
+        let strip = TabStrip {
+            labels: self.tabs.labels(),
+            active: self.tabs.active(),
+        };
         let Some(view) = self.inner.windows.values_mut().next() else {
             return;
         };
         let scale = view.window.scale_factor();
+        // The strip follows every tab change and title; a change is one more repaint.
+        let strip_changed =
+            view.renderer.tabs.labels != strip.labels || view.renderer.tabs.active != strip.active;
+        if strip_changed {
+            view.renderer.tabs = strip;
+        }
         let state = &mut view.renderer.state;
-        let changed = state.loading_since != since || state.scale != scale;
+        let changed = strip_changed || state.loading_since != since || state.scale != scale;
         state.loading_since = since;
         state.scale = scale;
         let Some(_) = since else {
@@ -2081,6 +2102,25 @@ impl ApplicationHandler for Shell {
         event: WindowEvent,
     ) {
         let redraw = matches!(&event, WindowEvent::RedrawRequested);
+        // A left press on the drawn tab strip is the strip's: it switches to the tab under it, and
+        // neither the press nor its release reaches the page the strip covers.
+        if let WindowEvent::PointerButton {
+            state: ElementState::Pressed,
+            button: ButtonSource::Mouse(MouseButton::Left),
+            position,
+            ..
+        } = &event
+            && let Some(hit) = self.strip_press(window_id, position.x, position.y)
+        {
+            if let Some(i) = hit
+                && i != self.tabs.active()
+            {
+                self.switch_tab(window_id, i);
+                self.refresh_title(window_id);
+            }
+            self.swallow_release = true;
+            return;
+        }
         match &event {
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::KeyboardInput { event: key, .. } => {
@@ -2288,7 +2328,7 @@ impl ApplicationHandler for Shell {
             }
         }
 
-        self.sync_loading_bar(event_loop);
+        self.sync_chrome(event_loop);
 
         // A static document queues exactly one redraw (`View::resume`) and an animating one
         // re-arms itself, so neither reliably produces N. Ask for the next frame ourselves.
