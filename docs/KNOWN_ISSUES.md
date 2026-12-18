@@ -106,7 +106,9 @@
   `previousElementSibling`, `nodeType`/`nodeName`/`tagName`, `textContent`/`innerText`/`innerHTML`, `cloneNode`
   (a deep clone copies the children in document order, and a cloned `<script>` never runs), and
   `data`/`nodeValue` on text nodes; an element has `id`, `className`, `classList`, `style` (property reads and
-  writes, `setProperty`, `removeProperty`, `getPropertyValue`, `cssText`), `dataset`, `getAttribute`/
+  writes, `setProperty`, `removeProperty`, `getPropertyValue`, `cssText`; a write through `style` is not
+  copied into the `style` attribute, so `getAttribute('style')` and `outerHTML` miss it, and a later write to
+  that attribute replaces it, as the reads then show: D361), `dataset`, `getAttribute`/
   `setAttribute`/`hasAttribute`/`removeAttribute`/`getAttributeNames`/`hasAttributes`,
   `getElementsByTagName`/`getElementsByClassName` (the element's descendants, in tree order, never the
   element itself), `appendChild`/`insertBefore`/
