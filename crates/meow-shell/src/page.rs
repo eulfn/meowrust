@@ -736,13 +736,18 @@ fn mouse(e: &BlitzPointerEvent) -> Init {
 }
 
 /// The DOM event name and init data for the Blitz events pages listen to (no `mousemove`: one JS call per
-/// pointer move is not worth it yet).
+/// pointer move is not worth it yet). The hover events are different: Blitz fires them only when the
+/// element under the pointer changes, so they cost a call per element crossed, not per move.
 fn describe(data: &DomEventData) -> Option<(&'static str, Init)> {
     Some(match data {
         DomEventData::Click(e) => ("click", mouse(e)),
         DomEventData::DoubleClick(e) => ("dblclick", mouse(e)),
         DomEventData::MouseDown(e) => ("mousedown", mouse(e)),
         DomEventData::MouseUp(e) => ("mouseup", mouse(e)),
+        DomEventData::MouseOver(e) => ("mouseover", mouse(e)),
+        DomEventData::MouseOut(e) => ("mouseout", mouse(e)),
+        DomEventData::MouseEnter(e) => ("mouseenter", mouse(e)),
+        DomEventData::MouseLeave(e) => ("mouseleave", mouse(e)),
         DomEventData::KeyDown(e) | DomEventData::KeyUp(e) => {
             let ty = if matches!(data, DomEventData::KeyDown(_)) {
                 "keydown"

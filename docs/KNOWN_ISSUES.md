@@ -154,7 +154,8 @@
   Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`,
   `beforeunload`, `unload`, `message`; `CustomEvent` carries `detail`, and `window.postMessage(data, targetOrigin)` delivers a `MessageEvent`
   (`data`, the page's own `origin`, the window as `source`) on a zero-delay timer, dropping a foreign `targetOrigin`
-  silently. There is no capture phase (`capture` is treated as bubble), no `mousemove`/`mouseover`/`resize`/`wheel`, no touch,
+  silently. There is no capture phase (`capture` is treated as bubble), no `mousemove`/`resize`/`wheel` (`mouseover`/`mouseout`/`mouseenter`/`mouseleave` fire as
+  the pointer crosses elements, with no `relatedTarget`: D360), no touch,
   `change` for a text field on blur and for the checkbox or radio an activation actually flips, `submit` is synthesized from a click on a submit button or Enter in a text
   field (the form the field names with `form=`, else its nearest `<form>` ancestor; a form with no submit button and more than one text-like
   field refuses the implicit submission, as a browser's does). `scroll` fires once
