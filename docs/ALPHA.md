@@ -94,9 +94,10 @@ is logic-tested only.
 
 Ordered by how often an ordinary website runs into it. Each names the file or issue that records it.
 
-1. **Heavy pages are slow to first paint.** Every script is fetched (six at a time) and run before the first
-   frame, under the 5 s page budget (`docs/findings/014-load-speed.md`): `bbc.com/news` still takes several
-   seconds, and its largest bundles end at the budget.
+1. **Heavy pages are slow to finish.** The window paints the markup first (F019) and fetches the scripts six at
+   a time off its thread, so it keeps taking keys meanwhile (`crates/meow-shell/tests/script_prefetch.rs`), but
+   the scripts still run in one go under the 5 s page budget (`docs/findings/014-load-speed.md`):
+   `bbc.com/news` still takes several seconds to settle, and its largest bundles end at the budget.
 2. **One `innerHTML` (or `setText`) call can run for minutes** past the JS budget (KNOWN_ISSUES.md, J2).
 3. **The loading state is logic-only.** Navigation fetches on a worker and Esc stops it
    (`crates/meow-shell/tests/loading.rs`), but there is no drawn progress or cancel button.

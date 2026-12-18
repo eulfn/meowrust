@@ -219,6 +219,26 @@ impl PageDoc {
         self.scripts_due
     }
 
+    /// Start fetching the external scripts this page still owes, off the calling thread, and return at
+    /// once: `wake` runs when the last fetch has ended, so a window can stay responsive meanwhile and
+    /// run the scripts on its next turn. A page with nothing due, no engine or no external script, or
+    /// one already fetching, is left as it is.
+    pub fn prefetch_scripts(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        if !self.scripts_due {
+            return;
+        }
+        if let Some(js) = self.js.as_mut() {
+            js.prefetch_scripts(&self.html, wake);
+        }
+    }
+
+    /// Whether [`PageDoc::run_scripts`] can run now without waiting on the network: nothing is due,
+    /// or every fetch [`PageDoc::prefetch_scripts`] started has ended (a page that never started one
+    /// fetches in the run itself, as before, and answers `true`).
+    pub fn scripts_ready(&self) -> bool {
+        !self.scripts_due || self.js.as_ref().is_none_or(Js::scripts_fetched)
+    }
+
     /// Play the clicks the page's scripts asked for (`HTMLElement.prototype.click`), in order. The
     /// engine holds the document while a script runs, so `click()` only queues; here each request
     /// becomes the pointer pair a user's click sends, through [`Document::handle_ui_event`]: the

@@ -2708,3 +2708,23 @@ started before the bodies land waits and fetches once; a page with no external s
 wait for) failed before and passes; `script_fetch` and `prepared` stay green, and the rest of meow-js
 passes but for the timing-dependent `events.rs` interval test, which fails the same on staging here.
 Date: 2026-12-18.
+
+## D352: the window waits for a page's script bytes off its thread
+
+Why: a page painted before its scripts (F019), but the turn that ran them still fetched every
+external script on the window thread, so the window froze, keys and all, for as long as the slowest
+script took to arrive, up to the page budget.
+
+How: `PageDoc::prefetch_scripts` starts the engine's prefetch (D351) for a page whose scripts are
+due, with a wake that posts to the event loop, and returns at once; `PageDoc::scripts_ready` is true
+when nothing is due or every fetch it started has ended. `run_due_scripts` starts the prefetch for
+the window's page and for each parked tab, and runs a page's scripts only once it is ready; the wake
+brings the loop back to run them. A page with no external script is ready at once, and the run then
+takes the prefetched bodies with no second request. Run order, caps and budgets are unchanged.
+
+Verify: `crates/meow-shell/tests/script_prefetch.rs` (a page holding a 400 ms script returns from the
+prefetch in under 250 ms, is not ready until the script lands, wakes once, and the run then labels
+it with the script's title in under 300 ms and one request; an inline-only page is ready at once and
+stays ready once run) failed before and passes; the rest of meow-shell passes but for the loopback
+and GPU tests that fail the same on staging here.
+Date: 2026-12-18.

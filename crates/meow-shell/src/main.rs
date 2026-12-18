@@ -971,6 +971,15 @@ impl Shell {
             if let Some(page) = any.downcast_mut::<PageDoc>()
                 && page.scripts_due()
             {
+                // The scripts' bytes arrive off this thread; until they have, the window keeps
+                // painting and taking keys, and the fetch's end wakes the loop to run them here.
+                let proxy = self.proxy.clone();
+                page.prefetch_scripts(move || proxy.wake_up());
+            }
+            if let Some(page) = any.downcast_mut::<PageDoc>()
+                && page.scripts_due()
+                && page.scripts_ready()
+            {
                 active_label = Some(meow_shell::run_scripts_and_label(
                     page,
                     &self.links,
@@ -991,12 +1000,18 @@ impl Shell {
         // frame. They run here all the same — the tab must be scripted before the user switches to
         // it, and the budget its engine was made with is already counting down.
         let links = self.links.clone();
+        let proxy = self.proxy.clone();
         self.tabs.for_each_parked(|nav, label, doc| {
             let any = &mut **doc as &mut dyn std::any::Any;
             let Some(page) = any.downcast_mut::<PageDoc>() else {
                 return;
             };
             if !page.scripts_due() {
+                return;
+            }
+            let proxy = proxy.clone();
+            page.prefetch_scripts(move || proxy.wake_up());
+            if !page.scripts_ready() {
                 return;
             }
             let fallback = nav.current().map(ToString::to_string).unwrap_or_default();
