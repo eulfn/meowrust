@@ -2681,4 +2681,30 @@ Verify: three tests in `crates/meow-js/tests/interfaces.rs` were RED first and G
 subclass dispatch), `the_document_window_and_character_data_interfaces_exist` and
 `an_element_is_wrapped_in_its_tags_interface` (`instanceof` per tag, `new Image()`, a prototype
 member reaching only its tag, a custom element keeping its class, the constructors refused).
+
+## D356: `element.style` answers `in`, lists its property names and indexes its declarations
+
+Why: issue 8 (YouTube) loads the web-animations polyfill. It decides prefixed names with
+`"transform" in document.documentElement.style`, and wraps an animated element's style in an object
+whose accessors are built from `for (p in document.documentElement.style)`. The style proxy had no
+`has`, `ownKeys` or descriptor trap, so `in` was false for every property and `for…in` listed the
+proxy target's own `id` and `cur`. After an animation, the wrapper forwarded only those two names, and
+a page's `el.style.display = "none"` set a plain field on the wrapper, never reaching the element.
+`length`, `[i]` and `item(i)` read as property names and returned `""`.
+
+How: the proxy keeps a fixed set of standard property names (camelCase, shorthands and longhands, no
+vendor prefixes) and the declaration's own members. `has` answers for both and for an index below
+`length`; `ownKeys` lists the indices of the current declarations and the property names, and
+`getOwnPropertyDescriptor` reports them as enumerable data, so `for…in` and `Object.keys` see them and
+not the target's fields. `length`, `[i]` and `item(i)` read the declarations in order (`item` past the
+end is `""`, an index past the end is `undefined`); `parentRule` is `null`; `cssFloat` maps to `float`.
+Ceiling: `getPropertyPriority` always answers `""` (the stored value keeps any `!important` text), and
+a property outside the list still reads and writes, but `in` is false for it.
+
+Verify: `crates/meow-js/tests/style_declaration.rs` is RED on the old prelude (all four tests): `in`
+answers, `for…in` lists the names without `id`/`cur`, the declarations are indexed, and a wrapper
+built from the listing (the polyfill's pattern) forwards a later `display = "none"` so the element
+lays out with no height. Run against web-animations-js 2.3.2 (the published package YouTube's copy is
+built from; YouTube itself is not reachable from the build machine), an animated element's style keeps
+taking the page's writes afterwards.
 Date: 2026-12-18.
