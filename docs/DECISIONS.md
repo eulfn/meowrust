@@ -2681,4 +2681,29 @@ Verify: three tests in `crates/meow-js/tests/interfaces.rs` were RED first and G
 subclass dispatch), `the_document_window_and_character_data_interfaces_exist` and
 `an_element_is_wrapped_in_its_tags_interface` (`instanceof` per tag, `new Image()`, a prototype
 member reaching only its tag, a custom element keeping its class, the constructors refused).
+
+## D357: a loading bar painted over the top of the page
+
+Why: a navigation runs on a worker (D94) and only the window title said a page was loading, which a
+title bar hidden by the desktop or a full-screen window does not show. ALPHA listed the loading
+state as logic-only.
+
+How: blitz-shell gives the document the whole window surface, so the shell owns no strip of its
+own. `meow_shell::chrome::ChromeRenderer` wraps `VelloWindowRenderer`, forwards every renderer call,
+and in `render` paints the page and then `paint_chrome` in the same scene: while
+`ChromeState::loading_since` is set, a 3 CSS px blue rectangle from the left edge, scaled by the
+window's scale factor, whose width is `bar_fraction` of the window (a tenth at once, easing toward
+95%, never full). `Shell::sync_loading_bar` runs each `about_to_wait`: it sets the state from the
+pending load (the active tab's only; a background tab's load draws nothing, as it leaves the title
+alone), asks for a redraw when the state changes, and while loading asks for one every 50 ms,
+merged into the loop's wait deadline, so an idle window still sleeps. The Ctrl+Shift+S screenshot
+paints the document alone and never shows the bar. kurbo and peniko are pinned at the versions
+anyrender already uses (Cargo.lock adds no package).
+
+Verify: `crates/meow-shell/tests/chrome.rs`: nothing is drawn when idle; a loading state fills one
+rectangle from (0, 0), `BAR_HEIGHT` times the scale tall and `bar_fraction` of the width; the
+fraction is above zero, never shrinks and stays below one; and `ChromeRenderer` around a recording
+renderer forwards the size, draws the page first and the bar after it only while loading. The bar
+has not been looked at on a real screen: this machine has no GPU, so the look of the bar and the
+50 ms repaint are unchecked by eye.
 Date: 2026-12-18.

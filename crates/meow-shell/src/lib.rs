@@ -4,6 +4,7 @@ use std::cell::{Cell, OnceCell};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 
+pub mod chrome;
 pub mod crash;
 pub mod depth;
 pub mod exit;

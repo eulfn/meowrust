@@ -54,7 +54,7 @@
   `MAX_ENTRY_BYTES`, 8 KiB); `UrlEntry::paste` is tested window-free, the clipboard read itself needs a window. The key paths are unit-tested
   but a real key press into the window is untested headless. It completes from history and bookmarks (D84) with one
   best match, shown in the title; there is no list to cycle through (no widget to draw it in), no frecency beyond
-  recency, and the completion is never spliced into the text. While a page loads the title says so and Esc stops it, but there is no drawn progress or cancel control.
+  recency, and the completion is never spliced into the text. While a page loads the title says so, a thin bar grows along the top of the window (D357), and Esc stops it; there is no cancel control to click.
   | minor | M3 A2 | open
 - **Links and forms: `target=_blank` — and any form target that names a window — opens a background tab.** Blitz ignores `target`, so a press on a
   `target=_blank` link (or Enter on it) sends the page's synthetic click first: its listeners run, and the

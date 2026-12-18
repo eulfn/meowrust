@@ -60,6 +60,12 @@ parley = { version = "=0.14.0", default-features = false, features = ["std"] }
 blitz-paint = "=0.3.0-beta.7"
 anyrender = "0.16.0"
 anyrender_vello = "0.17.0"
+# The shell's loading bar is drawn through anyrender's `PaintScene`, whose shapes and colours are
+# kurbo's and peniko's types; anyrender names them in its signatures but re-exports neither. Not new
+# packages: anyrender 0.16.0 already depends on both, and these pins are the versions Cargo.lock has.
+# Apache-2.0 OR MIT.
+kurbo = "=0.13.1"
+peniko = "=0.6.1"
 # Must match blitz-shell's exact pin, so the `ApplicationHandler` wrapper sees the same winit.
 winit = "=0.31.0-beta.5"
 # D108: test only — `meow-shell`'s text-editing tests name `Modifiers`, which blitz-traits does not re-export. The
