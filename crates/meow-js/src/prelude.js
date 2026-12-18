@@ -44,6 +44,9 @@
         })
       : target;
 
+  // The tag interfaces an element is wrapped in (filled where the classes are made, below).
+  // bounded: constant
+  const TAG_INTERFACES = new Map();
   const wrap = (id) => {
     if (id == null) return null;
     let e = cache.get(id);
@@ -55,7 +58,7 @@
         const tag = n.tag(id);
         e = tag === "link" ? new HTMLLinkElement(id, NODE_TOKEN)
           : tag === "script" ? new HTMLScriptElement(id, NODE_TOKEN)
-          : new HTMLElement(id, NODE_TOKEN);
+          : new (TAG_INTERFACES.get(tag) ?? HTMLElement)(id, NODE_TOKEN);
         def = ce.get(tag);
         if (def) Object.setPrototypeOf(e, def.prototype);
       }
@@ -282,14 +285,23 @@
     return p;
   };
 
+  // `EventTarget` is the root of every node's chain, as in a browser: a page that patches
+  // `EventTarget.prototype.addEventListener` (an instrumentation or zone library does) reaches every
+  // node's listeners, and `new EventTarget()` is the standalone emitter libraries subclass. Its members
+  // are the shared `ET` table; an emitter has no parent, so its dispatch reaches itself alone.
+  class EventTarget {
+    constructor() { this._l = {}; }
+  }
+  Object.assign(EventTarget.prototype, ET);
+
   const NODE_TOKEN = {};
-  class Node {
+  class Node extends EventTarget {
     constructor(id, token) {
       // Only `wrap` holds this token: a page's `new Element(5)` must not build a second wrapper for a
       // node the cache already owns (identity, listeners and shadow state would fork).
       if (token !== NODE_TOKEN) throw new TypeError("Illegal constructor");
+      super();
       this._id = id;
-      this._l = {};
     }
     // The document every node here belongs to. It is a plain object, not a Node wrapper, so there is
     // no document node to walk up to and both elements and text nodes answer with it directly.
@@ -467,29 +479,26 @@
       }
     }
   }
-  Object.assign(Node.prototype, ET);
-  class Text extends Node {
+  // `CharacterData`: what a text node and a comment share — their text is `data` (and `nodeValue`),
+  // read and written through the same natives `textContent` uses, and neither has children.
+  class CharacterData extends Node {
+    get data() { return this.textContent; }
+    set data(v) { this.textContent = v; }
+    get nodeValue() { return this.textContent; }
+    set nodeValue(v) { this.textContent = v; }
+  }
+  class Text extends CharacterData {
     constructor(id, token) { super(id, token); }
     get nodeType() { return 3; }
     get nodeName() { return "#text"; }
     // `outerHTML`: a text node's own markup is its escaped text, through the serializer an element's
     // markup goes through.
     get outerHTML() { return n.getOuterHtml(this._id); }
-    get data() { return this.textContent; }
-    set data(v) { this.textContent = v; }
-    get nodeValue() { return this.textContent; }
-    set nodeValue(v) { this.textContent = v; }
   }
-  // A comment node: its text is `data`, read and written through the same natives a text node's
-  // `textContent` uses, and it has no children of its own.
-  class Comment extends Node {
+  class Comment extends CharacterData {
     constructor(id, token) { super(id, token); }
     get nodeType() { return 8; }
     get nodeName() { return "#comment"; }
-    get data() { return this.textContent; }
-    set data(v) { this.textContent = v; }
-    get nodeValue() { return this.textContent; }
-    set nodeValue(v) { this.textContent = v; }
   }
   // P2-15: reads parse the `style` attribute the native setters write. The state lives on the proxy
   // target, and these helpers are made once: a closure per element cost seconds in an 8000-node page.
@@ -1381,13 +1390,65 @@
     }
     set src(v) { n.setAttr(this._id, "src", String(v)); }
   }
+  // An element is wrapped in its tag's own interface where it has one here, so `instanceof
+  // HTMLInputElement` and `HTMLAnchorElement.prototype` work (GitHub issue 8: a polyfill bundle reads
+  // `.prototype` of interfaces this tree never had). Each is an empty subclass — every member still
+  // lives on `HTMLElement` — so the chain is all that changes. `div` and the tags not listed stay plain
+  // `HTMLElement`s (a test pins a `div`'s prototype), and the tag alone decides, so an SVG `<a>` is an
+  // `HTMLAnchorElement` too (KNOWN_ISSUES). The constructors stay illegal: `HTMLElement`'s tokenless
+  // branch throws outside a custom element's upgrade.
+  class HTMLMediaElement extends HTMLElement {}
+  const tagInterface = (name, tags, base = HTMLElement) => {
+    const C = { [name]: class extends base {} }[name];
+    for (const t of tags) TAG_INTERFACES.set(t, C);
+    g[name] = C;
+  };
+  g.HTMLMediaElement = HTMLMediaElement;
+  // bounded: constant
+  for (const [name, tags] of [
+    ["HTMLAnchorElement", ["a"]], ["HTMLAreaElement", ["area"]], ["HTMLBRElement", ["br"]],
+    ["HTMLBodyElement", ["body"]], ["HTMLButtonElement", ["button"]], ["HTMLCanvasElement", ["canvas"]],
+    ["HTMLDialogElement", ["dialog"]], ["HTMLEmbedElement", ["embed"]], ["HTMLFieldSetElement", ["fieldset"]],
+    ["HTMLFormElement", ["form"]], ["HTMLHRElement", ["hr"]], ["HTMLHeadElement", ["head"]],
+    ["HTMLHeadingElement", ["h1", "h2", "h3", "h4", "h5", "h6"]], ["HTMLHtmlElement", ["html"]],
+    ["HTMLIFrameElement", ["iframe"]], ["HTMLImageElement", ["img"]], ["HTMLInputElement", ["input"]],
+    ["HTMLLIElement", ["li"]], ["HTMLLabelElement", ["label"]], ["HTMLLegendElement", ["legend"]],
+    ["HTMLMetaElement", ["meta"]], ["HTMLOListElement", ["ol"]], ["HTMLObjectElement", ["object"]],
+    ["HTMLOptGroupElement", ["optgroup"]], ["HTMLOptionElement", ["option"]],
+    ["HTMLParagraphElement", ["p"]], ["HTMLPictureElement", ["picture"]], ["HTMLPreElement", ["pre"]],
+    ["HTMLProgressElement", ["progress"]], ["HTMLSelectElement", ["select"]],
+    ["HTMLSlotElement", ["slot"]], ["HTMLSourceElement", ["source"]], ["HTMLSpanElement", ["span"]],
+    ["HTMLStyleElement", ["style"]], ["HTMLTableCellElement", ["td", "th"]],
+    ["HTMLTableElement", ["table"]], ["HTMLTableRowElement", ["tr"]],
+    ["HTMLTableSectionElement", ["thead", "tbody", "tfoot"]], ["HTMLTemplateElement", ["template"]],
+    ["HTMLTextAreaElement", ["textarea"]], ["HTMLTitleElement", ["title"]], ["HTMLUListElement", ["ul"]],
+  ]) tagInterface(name, tags);
+  tagInterface("HTMLAudioElement", ["audio"], HTMLMediaElement);
+  tagInterface("HTMLVideoElement", ["video"], HTMLMediaElement);
+  // `Document`, `HTMLDocument` and `Window` exist for `instanceof` and `.prototype` reads, and build
+  // nothing. The document here is a plain object, not a `Node` wrapper, so `Document.prototype` sits
+  // on `EventTarget` rather than `Node`, and the document's members are its own: a page that patches
+  // `Document.prototype.x` does not reach `document.x` (KNOWN_ISSUES). The global's prototype becomes
+  // `Window.prototype` where the document is made.
+  class Document extends EventTarget {
+    constructor() { throw new TypeError("Illegal constructor"); }
+  }
+  class HTMLDocument extends Document {}
+  class Window extends EventTarget {
+    constructor() { throw new TypeError("Illegal constructor"); }
+  }
   // The interface constructors a site feature-detects — `Element` is the first line mozilla.org's
   // bundle touches — are the very classes every wrapper's prototype chain is built on, so the globals
-  // add no capability and change no behaviour. `Document` and `CharacterData` have no class here (the
-  // document is a plain object), so only the chain's own three are exported.
+  // add no capability and change no behaviour.
+  g.EventTarget = EventTarget;
   g.Node = Node;
+  g.CharacterData = CharacterData;
   g.Element = Element;
   g.Text = Text;
+  g.Comment = Comment;
+  g.Document = Document;
+  g.HTMLDocument = HTMLDocument;
+  g.Window = Window;
   g.HTMLElement = HTMLElement;
   g.HTMLLinkElement = HTMLLinkElement;
   g.HTMLScriptElement = HTMLScriptElement;
@@ -1555,6 +1616,8 @@
     set location(v) { g.location = v; },
   }, "Document");
   Object.assign(document, ET);
+  Object.setPrototypeOf(document, HTMLDocument.prototype);
+  Object.setPrototypeOf(g, Window.prototype);
   const fmt = (a) => a.map((x) => { try { return String(x); } catch (_) { return "?"; } }).join(" ");
   g.document = document;
   g.window = g;
