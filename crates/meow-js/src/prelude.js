@@ -2626,6 +2626,21 @@
       this.url = opt.url === undefined ? "" : String(opt.url);
       this.redirected = Boolean(opt.redirected);
       this._body = body == null ? "" : String(body);
+      // The bytes a network body arrived as, when its text does not hold them exactly; `null` when the
+      // text encoded back to UTF-8 is those bytes, which is every page-built body too.
+      this._bytes = null;
+    }
+    // The body's bytes, used up once like `text()`: the raw bytes when they were kept, else the text
+    // as UTF-8. A fresh copy each time, so a clone's reader cannot change what another sees.
+    _takeBytes() {
+      const raw = this._bytes;
+      const t = this._body;
+      this._body = null;
+      return raw ? new Uint8Array(raw.slice(0)) : new TextEncoder().encode(t);
+    }
+    arrayBuffer() {
+      if (this._body === null) return Promise.reject(new TypeError("body already used"));
+      return Promise.resolve(this._takeBytes().buffer);
     }
     text() {
       if (this._body === null) return Promise.reject(new TypeError("body already used"));
@@ -2660,7 +2675,7 @@
       const type = header.split(";")[0].trim().toLowerCase();
       let blob;
       try {
-        blob = new Blob([body], { type: type });
+        blob = new Blob([this._bytes ? this._bytes : body], { type: type });
       } catch (e) {
         return Promise.reject(e);
       }
@@ -2674,18 +2689,21 @@
     get bodyUsed() { return this._body === null; }
     clone() {
       if (this._body === null) throw new TypeError("body already used");
-      return new Response(this._body, {
+      const copy = new Response(this._body, {
         status: this.status,
         headers: this.headers,
         url: this.url,
         redirected: this.redirected,
       });
+      copy._bytes = this._bytes;
+      return copy;
     }
   }
   // A Response from the fetch thread's answer: the network fields are not part of the spec
   // constructor's `init` shape the page uses, so they are filled on a normal Response.
-  const responseFromNetwork = (status, headers, body, url, redirected) => {
+  const responseFromNetwork = (status, headers, body, url, redirected, bytes) => {
     const r = new Response(body, {});
+    r._bytes = bytes instanceof ArrayBuffer ? bytes : null;
     r.status = status;
     r.ok = status >= 200 && status < 300;
     r.headers = headers;
@@ -2794,6 +2812,19 @@
     418: "I'm a teapot", 429: "Too Many Requests", 500: "Internal Server Error", 501: "Not Implemented",
     502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout",
   };
+  // An XHR's body in the shape its `responseType` asks for, as `[responseText, response]`:
+  // `arraybuffer` and `blob` read the bytes, `json` parses the text (`null` when it does not parse), and
+  // `""`/`text` (or a type this engine does not have, such as `document`) is the text in both.
+  const xhrBody = (r, type) => {
+    if (type === "arraybuffer") return r.arrayBuffer().then((b) => ["", b]);
+    if (type === "blob") return r.blob().then((b) => ["", b]);
+    return r.text().then((t) => {
+      if (type !== "json") return [t, t];
+      let parsed = null;
+      try { parsed = JSON.parse(t); } catch (_) { parsed = null; }
+      return ["", parsed];
+    });
+  };
   class XMLHttpRequest {
     constructor() {
       this.readyState = 0;
@@ -2880,14 +2911,15 @@
       }
       this._fire("loadstart");
       g.fetch(this._u, init).then(
-        (r) => r.text().then((t) => {
+        (r) => xhrBody(r, this.responseType).then(([t, response]) => {
           if (gen !== this._gen) return;
           this._r = r;
           this.status = r.status;
           this.statusText = STATUS_TEXT[r.status] || "";
           this._state(2);
           this._state(3);
-          this.responseText = this.response = t;
+          this.responseText = t;
+          this.response = response;
           this._state(4);
           this._fire("load");
           this._fire("loadend");
@@ -3220,7 +3252,7 @@
         if (!p) return;
         FETCHES.delete(init.id);
         if (init.error != null) p.reject(new TypeError(String(init.error)));
-        else p.resolve(responseFromNetwork(init.status, new Headers(init.headers), init.body == null ? "" : String(init.body), String(init.url), !!init.redirected));
+        else p.resolve(responseFromNetwork(init.status, new Headers(init.headers), init.body == null ? "" : String(init.body), String(init.url), !!init.redirected, init.bytes));
       },
       // Another tab's `localStorage` write: one non-bubbling `storage` event on the window per
       // changed key, with this document's URL and its `localStorage` as the event's area.
