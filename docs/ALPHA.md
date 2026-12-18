@@ -103,7 +103,8 @@ Ordered by how often an ordinary website runs into it. Each names the file or is
 4. **The address bar is not a field.** Ctrl+L and the window title, with one completion and no dropdown
    (KNOWN_ISSUES.md); Ctrl+V pastes one line at the end, but no caret and no click-to-focus.
 5. **No tab strip**, no drawn controls of any kind: the window shows the page and the title bar, nothing else.
-6. **A wheel scroll is whatever blitz-shell does**; no headless test sends a real wheel or key event.
+6. **A wheel scroll is blitz-shell's**: the page hears it as a `scroll` (`crates/meow-shell/tests/wheel_scroll.rs`),
+   but no headless test sends a real wheel or key event through winit.
 7. **Forms** drop PUT/DELETE and send no file for a file input (KNOWN_ISSUES.md).
 8. **Find in page is logic-tested only** (`crates/meow-shell/tests/find_cap.rs`): no highlight.
 9. **The conformance suite needs a gitignored clone** (`ref/wpt`); without it the gate fails (D119) unless
