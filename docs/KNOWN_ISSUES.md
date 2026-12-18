@@ -151,7 +151,10 @@
   character the selection covers, inside one native call the script deadline cannot interrupt, so one
   `toString()` or Ctrl+C over a big page with many inline boxes pays it; `rangeCount`/`isCollapsed` no
   longer reach that path.
-  Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`,
+  Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `pointerdown`/`pointerup`
+  (a `PointerEvent` for the one mouse pointer, fired before `mousedown`/`mouseup`; cancelling `pointerdown`
+  holds back the press's `mousedown` and `mouseup` but not its `click`; no `pointermove`, `pointerover`,
+  pointer capture or touch pointers), `DOMContentLoaded`, `load`,
   `beforeunload`, `unload`, `message`; `CustomEvent` carries `detail`, and `window.postMessage(data, targetOrigin)` delivers a `MessageEvent`
   (`data`, the page's own `origin`, the window as `source`) on a zero-delay timer, dropping a foreign `targetOrigin`
   silently. There is no capture phase (`capture` is treated as bubble), no `mousemove`/`mouseover`/`resize`/`wheel`, no touch,

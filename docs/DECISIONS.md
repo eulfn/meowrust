@@ -2682,3 +2682,30 @@ subclass dispatch), `the_document_window_and_character_data_interfaces_exist` an
 `an_element_is_wrapped_in_its_tags_interface` (`instanceof` per tag, `new Image()`, a prototype
 member reaching only its tag, a custom element keeping its class, the constructors refused).
 Date: 2026-12-18.
+
+## D365: a press fires `pointerdown` and `pointerup` before the mouse events
+
+Why: a page heard a press only as `mousedown`, `mouseup` and `click`. Menu, button and drag
+libraries listen for `pointerdown` instead (a dropdown that opens on `pointerdown` never opened),
+and `PointerEvent` was undefined, so a page that built one or tested `instanceof` against it threw.
+
+How: the shell's event handler dispatches a `pointerdown` before the page's `mousedown`, and a
+`pointerup` before its `mouseup`, at the same chain with the mouse's own fields plus the one mouse
+pointer (`pointerId` 1, `pointerType` `"mouse"`, `isPrimary`, half pressure while down). When the
+page cancels the `pointerdown`, the press's `mousedown` and `mouseup` are held back, as Pointer
+Events requires; a thread-local flag set by the `pointerdown` and taken by the `pointerup` carries
+that across the press. Only the page's compatibility events are skipped: Blitz's own handling of
+the press, and the `click` it builds, go on. The prelude adds a constructible `PointerEvent`
+(extending `MouseEvent`, exported on the window), and native events are now built as their
+interface: pointer events as `PointerEvent`, presses and clicks as `MouseEvent`, the rest as
+`Event`, with the same members as before. No `pointermove` (one call per pointer move, the same
+reason `mousemove` is left out), pointer capture or touch pointers. No cap, budget or trust rule
+moved: each press is two more dispatches through the existing path and its script deadline.
+
+Verify: `crates/meow-shell/tests/pointer_events.rs` was RED first (no pointer events in the log,
+`PointerEvent` undefined) and GREEN after: `a_press_fires_pointer_events_before_the_mouse_events`,
+`a_pointer_event_is_a_mouse_pointer_that_bubbles`,
+`a_cancelled_pointerdown_holds_back_the_mouse_events_but_not_the_click`,
+`the_next_press_fires_the_mouse_events_again` and `a_page_can_build_a_pointer_event`.
+`crates/meow-shell/tests/js_events.rs` stays green.
+Date: 2026-12-18.
