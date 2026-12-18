@@ -97,7 +97,8 @@ Ordered by how often an ordinary website runs into it. Each names the file or is
 1. **Heavy pages are slow to first paint.** Every script is fetched (six at a time) and run before the first
    frame, under the 5 s page budget (`docs/findings/014-load-speed.md`): `bbc.com/news` still takes several
    seconds, and its largest bundles end at the budget.
-2. **One `innerHTML` (or `setText`) call can run for minutes** past the JS budget (KNOWN_ISSUES.md, J2).
+2. **One `innerHTML` (or `setText`) call cannot be interrupted** by the JS budget (KNOWN_ISSUES.md, J2); the parse
+   is linear now (`crates/meow-shell/tests/inner_html_scale.rs`), so the largest call the node budget admits is under a second.
 3. **The loading state is logic-only.** Navigation fetches on a worker and Esc stops it
    (`crates/meow-shell/tests/loading.rs`), but there is no drawn progress or cancel button.
 4. **The address bar is not a field.** Ctrl+L and the window title, with one completion and no dropdown
