@@ -2651,3 +2651,34 @@ then submits a GET form to `/a` with `form-action 'self'`; the conditional reque
 page is refused instead of served. The existing `csp` form-action and revalidation tests stay
 green; `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`.
 Date: 2026-12-17.
+## D346: the DOM interface objects a bundle reads `.prototype` of exist
+
+Why: GitHub issue 8 lists YouTube's polyfill bundle dying on `cannot read property 'prototype' of
+undefined`, and the prelude exported only `Node`, `Element`, `Text`, `HTMLElement` and two tag
+interfaces. `EventTarget`, `Document`, `Window`, `CharacterData`, `Comment` and the per-tag
+interfaces (`HTMLInputElement`, `HTMLAnchorElement`, …) were undefined, so a script that patches one
+or tests `instanceof` against one threw and lost the rest of its run. `new EventTarget()`, the
+emitter libraries subclass, threw the same way.
+
+How: `EventTarget` is a class whose prototype carries the shared listener table, and `Node` extends
+it, so `EventTarget.prototype.addEventListener` is the one every node calls; a standalone emitter has
+no parent and dispatches to itself alone. `CharacterData` sits between `Node` and `Text`/`Comment`
+and holds `data`/`nodeValue`. `wrap` picks an element's class from a constant tag table of empty
+`HTMLElement` subclasses (audio and video under `HTMLMediaElement`), so every member still lives on
+`HTMLElement` and only the chain changes; a custom element still gets its own class over it. The
+document gets `HTMLDocument.prototype` (on `Document`, on `EventTarget`, not `Node`: the document is
+a plain object with no node id, and `Node`'s getters would call the natives without one) and the
+global gets `Window.prototype`. Every new constructor throws `TypeError`, as `HTMLElement`'s
+tokenless path already did, so no page can forge a node handle. Nothing reaches a native that did not
+before, and no cap, budget or trust rule moved. `div` stays a plain `HTMLElement` because
+`tests/interfaces.rs` pins its prototype. This was not run against YouTube itself (the host was not
+reachable from the machine it was written on), so whether issue 8's polyfill lines get further is
+not proven.
+
+Verify: three tests in `crates/meow-js/tests/interfaces.rs` were RED first and GREEN after:
+`event_target_is_the_root_of_the_chain_and_a_standalone_emitter` (a patched
+`EventTarget.prototype.addEventListener` sees an element's listener, `new EventTarget()` and a
+subclass dispatch), `the_document_window_and_character_data_interfaces_exist` and
+`an_element_is_wrapped_in_its_tags_interface` (`instanceof` per tag, `new Image()`, a prototype
+member reaching only its tag, a custom element keeping its class, the constructors refused).
+Date: 2026-12-18.

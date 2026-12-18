@@ -130,8 +130,15 @@
   `removeAllRanges` clears it; no `anchorNode`/`focusNode`/`getRangeAt`) and
   `customElements` (the class's constructor runs once per element; `connectedCallback` when the
   element is connected, `attributeChangedCallback` for the names `observedAttributes` lists, and
-  `disconnectedCallback` when an upgraded element leaves the document), and the `HTMLElement`/
-  `HTMLLinkElement`/`HTMLScriptElement` interfaces exist for `instanceof`. `DOMParser` parses `text/html`
+  `disconnectedCallback` when an upgraded element leaves the document), and the interface objects
+  exist for `instanceof` and `.prototype` reads (D346): `EventTarget` (the root of every node's chain,
+  and a standalone emitter), `CharacterData`, `Comment`, `Document`/`HTMLDocument`, `Window`, and a
+  per-tag `HTMLElement` subclass for about forty tags (`HTMLInputElement`, `HTMLAnchorElement`, …).
+  The document is still a plain object, not a `Node`: `Document.prototype` sits on `EventTarget`, and
+  the document's members are its own, so a page that patches `Document.prototype.x` does not reach
+  `document.x`. The tag alone picks the class, so an SVG `<a>` is an `HTMLAnchorElement` and there is
+  no `SVGElement`; a `div` stays a plain `HTMLElement` because `tests/interfaces.rs` pins its
+  prototype. `DOMParser` parses `text/html`
   into a fragment-backed object whose `documentElement` is its body (no `head`, `createElement` or
   `importNode`), and one parse is held to the same 16 KiB `innerHTML` cap, so a whole fetched page
   cannot be parsed through it. `document.write`/`writeln` insert markup after the running script
