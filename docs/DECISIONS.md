@@ -2682,3 +2682,29 @@ subclass dispatch), `the_document_window_and_character_data_interfaces_exist` an
 `an_element_is_wrapped_in_its_tags_interface` (`instanceof` per tag, `new Image()`, a prototype
 member reaching only its tag, a custom element keeping its class, the constructors refused).
 Date: 2026-12-18.
+## D347: `document.createEvent` builds the interface its name picks, with the legacy `init*` calls
+
+Why: `createEvent` returned a plain `Event` whatever it was asked for. YouTube's spf.js (GitHub
+issue 8, "spf.js:10: Error: not a function") fires its navigation events with
+`document.createEvent("CustomEvent")` followed by `initCustomEvent(...)`; the plain event had no
+such member, so the call threw and the script stopped. Older click simulators do the same with
+`createEvent("MouseEvents")` and `initMouseEvent`.
+
+How: the prelude maps the lowercased name through the DOM's legacy table to the interface it
+already has (`Event`, `CustomEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `MessageEvent`,
+`StorageEvent`) and a new `UIEvent` (`view`, `detail`, now the parent of the mouse, keyboard and
+focus events), and builds it uninitialized: empty type, not bubbling, not cancelable. A name outside
+the table throws a `NotSupportedError` `DOMException`, as browsers do, so a touch-support probe
+that calls `createEvent("TouchEvent")` reads the throw as "no touch". `CustomEvent` gains
+`initCustomEvent(type, bubbles, cancelable, detail)`, `UIEvent` `initUIEvent`, and `MouseEvent`
+the positional `initMouseEvent`. `initKeyboardEvent` is left out: its argument list differs
+between engines. An `init*` call during a dispatch still re-initializes the event (the spec
+ignores it); no page found depends on that. Not checked against YouTube itself: the host is
+unreachable from the machine this was built on; the spf.js line was read from the published
+spf 2.4.0 build.
+
+Verify: `crates/meow-js/tests/create_event.rs` fails before and passes after: a
+`createEvent("CustomEvent")` event inits, bubbles and reaches a listener with its `detail`; each
+table name gives its interface and `TouchEvent` throws `NotSupportedError`; `initMouseEvent` and
+`initUIEvent` set every argument. `compat_interfaces.rs`'s `createEvent('Event')` check stays
+green. Date: 2026-12-18.

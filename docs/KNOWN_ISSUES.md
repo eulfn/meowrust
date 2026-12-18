@@ -152,7 +152,11 @@
   `toString()` or Ctrl+C over a big page with many inline boxes pays it; `rangeCount`/`isCollapsed` no
   longer reach that path.
   Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`,
-  `beforeunload`, `unload`, `message`; `CustomEvent` carries `detail`, and `window.postMessage(data, targetOrigin)` delivers a `MessageEvent`
+  `beforeunload`, `unload`, `message`; `CustomEvent` carries `detail`, `document.createEvent` builds the interface its
+  name picks from the DOM's legacy table (`Event`/`Events`/`HTMLEvents`, `UIEvent(s)`, `MouseEvent(s)`, `KeyboardEvent`,
+  `FocusEvent`, `CustomEvent`, `MessageEvent`, `StorageEvent`; any other name throws `NotSupportedError`) with
+  `initCustomEvent`, `initUIEvent` and `initMouseEvent` (D347; no `initKeyboardEvent`, and an `init*` call during a
+  dispatch is not ignored as the spec asks), and `window.postMessage(data, targetOrigin)` delivers a `MessageEvent`
   (`data`, the page's own `origin`, the window as `source`) on a zero-delay timer, dropping a foreign `targetOrigin`
   silently. There is no capture phase (`capture` is treated as bubble), no `mousemove`/`mouseover`/`resize`/`wheel`, no touch,
   `change` for a text field on blur and for the checkbox or radio an activation actually flips, `submit` is synthesized from a click on a submit button or Enter in a text
