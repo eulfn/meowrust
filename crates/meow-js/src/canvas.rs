@@ -475,6 +475,49 @@ impl Canvases {
         c.dirty = true;
     }
 
+    /// `fillText` (`stroke` false) or `strokeText`: glyph outlines laid out with their baseline start at
+    /// 0, 0, placed at `x, y` (already moved for alignment and baseline) and squeezed by `squeeze`
+    /// across, under the transform in `opts`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn text(
+        &mut self,
+        id: usize,
+        stroke: bool,
+        glyphs: &Path,
+        x: f32,
+        y: f32,
+        squeeze: f32,
+        style: &[f64],
+        opts: &[f64],
+    ) {
+        let Some(c) = self.map.get_mut(&id) else {
+            return;
+        };
+        let Some(pixmap) = c.pixmap.as_mut() else {
+            return;
+        };
+        let opts = Opts(opts);
+        let place = Transform::from_row(squeeze, 0.0, 0.0, 1.0, x, y);
+        // The style's gradient is in the page's coordinates, not the text's own.
+        let Some(back) = place.invert() else { return };
+        let Some(paint) = paint(style, opts.alpha(), opts.blend(), back) else {
+            return;
+        };
+        let transform = opts.transform().pre_concat(place);
+        if stroke {
+            pixmap.stroke_path(glyphs, &paint, &opts.stroke(), transform, c.clip.as_ref());
+        } else {
+            pixmap.fill_path(
+                glyphs,
+                &paint,
+                FillRule::Winding,
+                transform,
+                c.clip.as_ref(),
+            );
+        }
+        c.dirty = true;
+    }
+
     /// The canvas as a PNG file (an empty bitmap for a canvas with none).
     pub(crate) fn png(&self, id: usize) -> Vec<u8> {
         let (w, h) = self.map.get(&id).map_or((0, 0), |c| (c.width, c.height));

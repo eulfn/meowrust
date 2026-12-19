@@ -6380,9 +6380,38 @@
     }
   }
   class TextMetrics {}
+  // The CSS `font` shorthand as a canvas reads it: [families, size px, weight, italic, how the context
+  // reports it back], or null when it does not parse (the context then keeps its font). Relative sizes
+  // count from the 10px canvas default.
+  const FONT_SIZE_UNITS = { px: 1, pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, em: 10, rem: 16, "%": 0.1 };
+  const FONT_KEYWORD_SIZES = { "xx-small": 9, "x-small": 10, small: 13, medium: 16, large: 18, "x-large": 24, "xx-large": 32, "xxx-large": 48 };
+  const parseFont = (text) => {
+    const src = String(text).trim();
+    const m = /^((?:(?:normal|italic|oblique|small-caps|bold|bolder|lighter|[1-9]00|ultra-condensed|extra-condensed|condensed|semi-condensed|semi-expanded|expanded|extra-expanded|ultra-expanded)\s+)*)(\d*\.?\d+(?:px|pt|pc|in|cm|mm|q|em|rem|%)|xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large)(?:\s*\/\s*\S+)?\s+(.+)$/i.exec(src);
+    if (!m) return null;
+    const words = m[1].trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const size = m[2].toLowerCase();
+    const unit = /[a-z%]+$/.exec(size);
+    const px = unit && FONT_SIZE_UNITS[unit[0]] !== undefined ? parseFloat(size) * FONT_SIZE_UNITS[unit[0]] : FONT_KEYWORD_SIZES[size];
+    if (!(px >= 0)) return null;
+    let weight = 400;
+    let italic = 0;
+    for (const w of words) {
+      if (w === "bold" || w === "bolder") weight = 700;
+      else if (w === "lighter") weight = 300;
+      else if (/^[1-9]00$/.test(w)) weight = Number(w);
+      else if (w === "italic" || w === "oblique") italic = 1;
+    }
+    const families = m[3].trim();
+    if (!families || /[;{}]/.test(families)) return null;
+    const shown = [italic ? "italic" : "", weight === 700 ? "bold" : weight !== 400 ? String(weight) : "", px + "px", families]
+      .filter(Boolean).join(" ");
+    return [families, px, weight, italic, shown];
+  };
   const canvasDefaults = () => ({
     fillStyle: [0, 0, 0, 1], strokeStyle: [0, 0, 0, 1], lineWidth: 1, lineCap: "butt", lineJoin: "miter",
     miterLimit: 10, globalAlpha: 1, globalCompositeOperation: "source-over", font: "10px sans-serif",
+    fontParts: ["sans-serif", 10, 400, 0],
     textAlign: "start", textBaseline: "alphabetic", direction: "inherit", shadowBlur: 0,
     shadowColor: "rgba(0, 0, 0, 0)", shadowOffsetX: 0, shadowOffsetY: 0, lineDash: [], lineDashOffset: 0,
     imageSmoothingEnabled: true, imageSmoothingQuality: "low", filter: "none", letterSpacing: "0px",
@@ -6571,26 +6600,41 @@
       if (!fin(dx, dy)) return;
       n.canvasWrite(this.canvas._id, dx, dy, img.width, img.height, packedBytes(new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength)));
     }
-    // Text: measured from the font size, roughly (no text is drawn yet).
+    // Text: laid out with the page's own fonts by the same engine as the page's text (the natives),
+    // measured from that layout, and drawn as glyph outlines.
     measureText(text) {
       this._sync();
-      const size = parseFloat((/(\d*\.?\d+)px/.exec(this._s.font) || [0, 10])[1]);
+      const f = this._s.fontParts;
+      const [width, ascent, descent, inkAscent, inkDescent] = n.canvasMeasure(String(text), f[0], f.slice(1, 4));
       const m = new TextMetrics();
-      m.width = String(text).length * size * 0.55;
-      m.actualBoundingBoxLeft = 0;
-      m.actualBoundingBoxRight = m.width;
-      m.actualBoundingBoxAscent = m.fontBoundingBoxAscent = size * 0.8;
-      m.actualBoundingBoxDescent = m.fontBoundingBoxDescent = size * 0.2;
-      m.emHeightAscent = size * 0.8;
-      m.emHeightDescent = size * 0.2;
+      const align = this._s.textAlign;
+      const left = align === "right" || align === "end" ? width : align === "center" ? width / 2 : 0;
+      m.width = width;
+      m.actualBoundingBoxLeft = left;
+      m.actualBoundingBoxRight = width - left;
+      m.actualBoundingBoxAscent = inkAscent;
+      m.actualBoundingBoxDescent = inkDescent;
+      m.fontBoundingBoxAscent = m.emHeightAscent = ascent;
+      m.fontBoundingBoxDescent = m.emHeightDescent = descent;
       m.alphabeticBaseline = 0;
-      m.hangingBaseline = size * 0.8;
-      m.ideographicBaseline = -size * 0.2;
+      m.hangingBaseline = ascent * 0.8;
+      m.ideographicBaseline = -descent;
       return m;
     }
-    // shortcut: text is not drawn yet (no font rasteriser behind the canvas); the call is accepted.
-    fillText() { this._sync(); }
-    strokeText() { this._sync(); }
+    _text(text, x, y, maxWidth, stroke) {
+      this._sync();
+      [x, y] = [x, y].map(Number);
+      const max = maxWidth === undefined ? -1 : Number(maxWidth);
+      if (!fin(x, y) || Number.isNaN(max) || (maxWidth !== undefined && max <= 0)) return;
+      const s = this._s;
+      const align = { start: 0, left: 0, end: 1, right: 1, center: 2 }[s.textAlign];
+      const base = { alphabetic: 0, top: 1, hanging: 2, middle: 3, ideographic: 4, bottom: 4 }[s.textBaseline];
+      const f = s.fontParts;
+      n.canvasText(this.canvas._id, String(text), f[0], [...f.slice(1, 4), x, y, align, base, max, stroke ? 1 : 0],
+        styleList(stroke ? s.strokeStyle : s.fillStyle), this._opts());
+    }
+    fillText(text, x, y, maxWidth) { this._text(text, x, y, maxWidth, false); }
+    strokeText(text, x, y, maxWidth) { this._text(text, x, y, maxWidth, true); }
     drawFocusIfNeeded() {}
   }
   const styleProp = (name) => ({
@@ -6626,7 +6670,7 @@
     textBaseline: (v) => ["top", "hanging", "middle", "alphabetic", "ideographic", "bottom"].includes(v),
     direction: (v) => ["ltr", "rtl", "inherit"].includes(v),
     imageSmoothingQuality: (v) => ["low", "medium", "high"].includes(v),
-    font: (v) => typeof v === "string" && v !== "",
+    font: (v) => parseFont(v) !== null,
     shadowColor: (v) => parseColor(v) !== null,
     filter: (v) => typeof v === "string",
     letterSpacing: (v) => typeof v === "string",
@@ -6641,7 +6685,12 @@
         this._sync();
         const num = typeof canvasDefaults()[name] === "number";
         const value = name === "imageSmoothingEnabled" ? !!v : num ? Number(v) : String(v);
-        if (ok(value)) this._s[name] = value;
+        if (!ok(value)) return;
+        this._s[name] = value;
+        if (name === "font") {
+          this._s.fontParts = parseFont(value);
+          this._s.font = this._s.fontParts[4];
+        }
       },
       configurable: true,
       enumerable: true,

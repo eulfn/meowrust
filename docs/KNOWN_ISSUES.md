@@ -395,12 +395,17 @@
 - **`<canvas>` 2D drawing is partial (D376)**: shapes, paths (with Path2D and SVG path data), arcs,
   transforms, clips, solid colours, linear and radial gradients, `globalAlpha`, composite modes, line
   styles and dashes, `drawImage` from a canvas or a loaded `<img>`, `getImageData`/`putImageData` and
-  PNG `toDataURL`/`toBlob` work. Text is not drawn (`fillText`/`strokeText` do nothing) and
-  `measureText` is an estimate from the font size; patterns (`createPattern` answers null), conic
+  PNG `toDataURL`/`toBlob` work, and so does text (D377, below). Patterns (`createPattern` answers null), conic
   gradients, shadows and `filter` are not drawn; `isPointInPath`/`isPointInStroke` always answer false.
   A stroke whose transform changed after its points were added is drawn with the stroke-time
   transform for the whole path. One canvas holds at most 8,388,608 pixels and a page's canvases 64 MiB
   together (at most 256 canvases); past that a canvas draws nothing. WebGL and `OffscreenCanvas` are
   not implemented (`getContext("webgl")` answers null). The whole bitmap is copied to the element after
   each call into JS that drew on it, so a large canvas animated every frame is slow.
+- **Canvas text (D377)**: `fillText`, `strokeText` and `measureText` use the page's own fonts through the
+  same text engine as the page, one line, left to right only (`direction` is not read, so `start`
+  and `end` act as `left` and `right`); `letterSpacing`, `wordSpacing`, `fontKerning`, `font-stretch`
+  and small caps in `font` are accepted and not applied; `em` and `%` sizes count from 10px, not the
+  canvas element's own font size. The `hanging` baseline is placed at 80% of the ascent. Text past
+  4096 characters is cut, and a font size past 2048px is drawn at 2048px.
 

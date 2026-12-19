@@ -23,6 +23,7 @@ use rquickjs::{
 mod socket;
 mod modules;
 mod canvas;
+mod canvas_text;
 /// The temp-dir guard the tests use: one file in `tests/common`, compiled here too so the unit tests
 /// drop their directories the way the integration tests do.
 #[cfg(test)]
@@ -3527,6 +3528,17 @@ pub fn unfid(handle: f64) -> NodeId {
     })
 }
 
+/// A canvas `font` as the prelude parsed it: families, then [size px, weight, italic].
+fn text_font<'a>(families: &'a str, font: &[f64]) -> canvas_text::TextFont<'a> {
+    let at = |i: usize, v: f64| font.get(i).copied().filter(|x| x.is_finite()).unwrap_or(v) as f32;
+    canvas_text::TextFont {
+        families,
+        px: at(0, 10.0),
+        weight: at(1, 400.0),
+        italic: at(2, 0.0) != 0.0,
+    }
+}
+
 /// What [`install`] hands back to [`Js::new`]: the counter that moves when a native changed the
 /// document (P2-8), the queue of scripts the page added (M6), and this engine's inline-handler gate.
 type Installed = (Rc<Cell<u64>>, Rc<RefCell<Added>>, Rc<Cell<bool>>);
@@ -5139,6 +5151,88 @@ fn install<'js>(
                         .borrow_mut()
                         .image(unfid(id).as_u64() as usize, &pixmap, &rect, &opts);
                 }
+                Ok::<_, Error>(())
+            }
+        );
+    }
+    // Canvas text: `families` and `font`'s [size px, weight, italic] are the context's `font` as the
+    // prelude parsed it; for drawing, `font` goes on with x, y, align (0 start/left, 1 end/right,
+    // 2 center), baseline (0 alphabetic, 1 top, 2 hanging, 3 middle, 4 ideographic/bottom), the
+    // maximum width (negative: none) and 1 to stroke.
+    native!(
+        "canvasMeasure",
+        |_c, d, text: String, families: String, font: Vec<f64>| {
+            let shaped = canvas_text::shape(
+                &d.font_context(),
+                &text,
+                &text_font(&families, &font),
+                false,
+            );
+            Ok::<_, Error>(vec![
+                f64::from(shaped.width),
+                f64::from(shaped.ascent),
+                f64::from(shaped.descent),
+                f64::from(shaped.ink_ascent),
+                f64::from(shaped.ink_descent),
+            ])
+        }
+    );
+    {
+        let canvases = canvases.clone();
+        native!(
+            "canvasText",
+            |_c,
+             d,
+             id: f64,
+             text: String,
+             families: String,
+             font: Vec<f64>,
+             style: Vec<f64>,
+             opts: Vec<f64>| {
+                // `font` carries the place after the font's own four numbers, then whether to stroke.
+                let place: Vec<f64> = font.iter().skip(3).copied().collect();
+                let stroke = font.get(8).is_some_and(|v| *v != 0.0);
+                let shaped = canvas_text::shape(
+                    &d.font_context(),
+                    &text,
+                    &text_font(&families, &font),
+                    true,
+                );
+                let Some(glyphs) = shaped.path else {
+                    return Ok::<_, Error>(());
+                };
+                let at = |i: usize, v: f64| {
+                    place.get(i).copied().filter(|x| x.is_finite()).unwrap_or(v) as f32
+                };
+                let max = at(4, -1.0);
+                let squeeze = if max >= 0.0 && shaped.width > max && shaped.width > 0.0 {
+                    max / shaped.width
+                } else {
+                    1.0
+                };
+                let width = shaped.width * squeeze;
+                let dx = match at(2, 0.0) as u32 {
+                    1 => -width,
+                    2 => -width / 2.0,
+                    _ => 0.0,
+                };
+                let dy = match at(3, 0.0) as u32 {
+                    1 => shaped.ascent,
+                    2 => shaped.ascent * 0.8,
+                    3 => (shaped.ascent - shaped.descent) / 2.0,
+                    4 => -shaped.descent,
+                    _ => 0.0,
+                };
+                canvases.borrow_mut().text(
+                    unfid(id).as_u64() as usize,
+                    stroke,
+                    &glyphs,
+                    at(0, 0.0) + dx,
+                    at(1, 0.0) + dy,
+                    squeeze,
+                    &style,
+                    &opts,
+                );
                 Ok::<_, Error>(())
             }
         );
