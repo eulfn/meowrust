@@ -3936,3 +3936,18 @@ loopback before and is refused after. A live rebinding name was not tried. Date:
 The review's last item, shadow cost, needed no change: every canvas native asks the deadline before
 it runs, so a loop of shadowed draws ends at the script budget
 (`a_loop_of_shadowed_draws_ends_at_the_script_budget`).
+
+## D407: a magic number behind whitespace does not sniff as an image
+
+Why: the review of a queued fix. `payload_head`'s raw branch skips a `data:` URL's leading
+whitespace so a long run of it cannot push an SVG out of the sniff's fixed window, but it skipped it
+for the binary signatures too: `data:, BM…` and `data:,%20%89PNG…` sniffed as images although their
+decoded bytes start with a space, which no image decoder takes.
+
+How: after skipping leading whitespace the raw branch puts one space in front of the window. A
+binary signature must stand at byte 0, so it no longer matches; the text shapes (`<svg`, `<?xml`,
+`<!--`) are matched after `trim_ascii_start` and still do.
+
+Verify: both URLs added to `the_sniff_matches_the_decoder_through_padding` (`meow-net` provider), which
+compares the sniff with the decoder's bytes: `data:, BM6%00%00%00%00` failed before and both pass
+after, with every earlier URL in the list unchanged. Date: 2026-12-19.
