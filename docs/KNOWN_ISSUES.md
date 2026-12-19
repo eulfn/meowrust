@@ -94,7 +94,7 @@
   there is its string form;
   `XMLHttpRequest` is asynchronous (D125); its `responseType` takes `arraybuffer`, `blob` and
   `json` besides text, and `document` reads as text; a fetched body's bytes reach `arrayBuffer()`/`blob()`
-  as sent, though `Blob` keeps its 1 MiB cap (D363), no `IndexedDB`; modules (D372) load only
+  as sent, though `Blob` keeps its 1 MiB cap (D363); `indexedDB` is covered below (D375, D378); modules (D372) load only
   from the page's own origin (a cross-origin one needs CORS, which is not checked) and bare specifiers
   fail (no import maps), a static import the prefetch scan misses and every `import()` are fetched on
   the page's thread when QuickJS asks, `import.meta` carries no `url`, and a script element's `async`

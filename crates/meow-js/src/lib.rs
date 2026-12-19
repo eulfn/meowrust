@@ -20,11 +20,11 @@ use rquickjs::{
     ArrayBuffer, CatchResultExt, Coerced, Context, Ctx, Error, Function, Object, Runtime,
 };
 
-mod socket;
-mod modules;
 mod canvas;
 mod canvas_text;
 mod idb_disk;
+mod modules;
+mod socket;
 /// The temp-dir guard the tests use: one file in `tests/common`, compiled here too so the unit tests
 /// drop their directories the way the integration tests do.
 #[cfg(test)]
@@ -5701,7 +5701,9 @@ fn fetch_keys(
     planned
         .iter()
         .filter_map(|(id, _, source, _)| match source {
-            ScriptSource::External { src, integrity, .. } if !refused_module(doc, base, *id, src) => {
+            ScriptSource::External { src, integrity, .. }
+                if !refused_module(doc, base, *id, src) =>
+            {
                 Some((src.clone(), integrity.clone()))
             }
             _ => None,

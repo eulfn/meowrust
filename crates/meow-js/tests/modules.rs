@@ -188,3 +188,16 @@ fn a_module_the_page_adds_runs_as_a_module() {
     );
     assert_eq!(got, "inline added:7", "{errors:?}");
 }
+
+#[test]
+fn a_module_script_from_another_origin_is_refused_before_any_fetch() {
+    let base = serve(&[("/own.js", "L('own ran');")]);
+    let (got, errors) = run(
+        r#"<script type="module" src="http://other.test/m.js"></script>
+           <script type="module" src="/own.js"></script>"#,
+        &format!("{base}/page.html"),
+    );
+    assert_eq!(got, "own ran", "{errors:?}");
+    let all = errors.join("\n");
+    assert!(all.contains("cross-origin modules are not loaded"), "{all}");
+}

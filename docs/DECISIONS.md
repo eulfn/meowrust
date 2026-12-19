@@ -2682,102 +2682,6 @@ subclass dispatch), `the_document_window_and_character_data_interfaces_exist` an
 `an_element_is_wrapped_in_its_tags_interface` (`instanceof` per tag, `new Image()`, a prototype
 member reaching only its tag, a custom element keeping its class, the constructors refused).
 
-## D351: a page's external scripts can be fetched off its thread before they run
-
-Why: since D327 the window paints a page before its scripts run, but the run itself still fetched
-every external script on the window thread (`collect`, six at a time). On `bbc.com/news` that is
-several seconds after the first frame in which the window takes no key, no scroll and no Esc
-(docs/ALPHA.md "Missing for daily use", item 1). The fetch has to be able to start, and finish, without
-the page's thread waiting on it before the shell can run the scripts only once their bytes are here.
-
-How: the fetch phase of `collect` is now `ScriptFetch`: the same workers (at most six at once), the
-same limits (`MAX_EXTERNAL_SCRIPTS`, `MAX_EXTERNAL_BYTES`, the batch deadline read on the page's
-thread), the same fill-in naming the limit that stopped a script, and the same landing order for
-`async` scripts, but on detached threads with a shared slot table instead of a scope. `collect` starts
-one and waits for it, so `run_scripts` without a prefetch behaves as before. `Js::prefetch_scripts`
-starts one and keeps it in the engine, returning at once; its `wake` callback fires when the last
-worker ends, and `Js::scripts_fetched` says so. `run_scripts` uses the prefetched bodies when the
-page's planned `(src, integrity)` list is still the same, waiting for any still in flight, and
-otherwise drops the prefetch and fetches as before. Dropping a fetch (the page went first) stops its
-workers taking new scripts; a fetch in flight ends on its own timeout, as before. No cap, deadline or
-policy changes, and nothing in the shell calls the prefetch yet.
-
-Verify: `crates/meow-js/tests/prefetch.rs` (a prefetch of three scripts held 400 ms returns in under
-250 ms, wakes once, runs nothing, and the run then takes under 300 ms with no second request; a run
-started before the bodies land waits and fetches once; a page with no external script has nothing to
-wait for) failed before and passes; `script_fetch` and `prepared` stay green, and the rest of meow-js
-passes but for the timing-dependent `events.rs` interval test, which fails the same on staging here.
-## D355: a file input sends the empty file a browser sends, and a file entry is a real part
-
-Why: `form_data` skipped `<input type=file>` and `encode_form` dropped every non-text entry, so a
-form with an optional upload field (a profile form with an avatar) reached the server without the
-field. Many servers reject that body outright: the field is expected even when empty, and every
-browser sends it.
-
-How: a named, enabled file input now contributes `EntryValue::EmptyFile`, HTML's "no selected
-files" entry, since no file can be chosen yet (the picker stays off, D162). In multipart that is a
-part with `filename=""`, `Content-Type: application/octet-stream` and an empty body; a
-`File(path)` entry is a part with the path's last component as `filename` and the file's bytes,
-never the directory. The urlencoded, `text/plain` and GET encodings carry a file entry as its file
-name, empty for `EmptyFile` (HTML "converting an entry list to a name-value pairs list"). The
-multipart body is now built as bytes, so a binary file is sent unchanged. The filename goes through
-the same quote and line-break escaping as a part's name.
-
-Verify: `crates/meow-shell/tests/file_fields.rs` is RED on the old code (all three tests): a
-multipart page form sends the empty file part in tree order, urlencoded and `text/plain` send
-`avatar=` and skip a disabled or unnamed file input, and a `File` entry sends its name and its
-non-UTF-8 bytes. `post_forms.rs::encode_form_makes_urlencoded_and_multipart_bodies` now checks
-that the empty file part is present instead of absent (approved change of that test).
-## D356: `element.style` answers `in`, lists its property names and indexes its declarations
-
-Why: issue 8 (YouTube) loads the web-animations polyfill. It decides prefixed names with
-`"transform" in document.documentElement.style`, and wraps an animated element's style in an object
-whose accessors are built from `for (p in document.documentElement.style)`. The style proxy had no
-`has`, `ownKeys` or descriptor trap, so `in` was false for every property and `for…in` listed the
-proxy target's own `id` and `cur`. After an animation, the wrapper forwarded only those two names, and
-a page's `el.style.display = "none"` set a plain field on the wrapper, never reaching the element.
-`length`, `[i]` and `item(i)` read as property names and returned `""`.
-
-How: the proxy keeps a fixed set of standard property names (camelCase, shorthands and longhands, no
-vendor prefixes) and the declaration's own members. `has` answers for both and for an index below
-`length`; `ownKeys` lists the indices of the current declarations and the property names, and
-`getOwnPropertyDescriptor` reports them as enumerable data, so `for…in` and `Object.keys` see them and
-not the target's fields. `length`, `[i]` and `item(i)` read the declarations in order (`item` past the
-end is `""`, an index past the end is `undefined`); `parentRule` is `null`; `cssFloat` maps to `float`.
-Ceiling: `getPropertyPriority` always answers `""` (the stored value keeps any `!important` text), and
-a property outside the list still reads and writes, but `in` is false for it.
-
-Verify: `crates/meow-js/tests/style_declaration.rs` is RED on the old prelude (all four tests): `in`
-answers, `for…in` lists the names without `id`/`cur`, the declarations are indexed, and a wrapper
-built from the listing (the polyfill's pattern) forwards a later `display = "none"` so the element
-lays out with no height. Run against web-animations-js 2.3.2 (the published package YouTube's copy is
-built from; YouTube itself is not reachable from the build machine), an animated element's style keeps
-taking the page's writes afterwards.
-## D357: a loading bar painted over the top of the page
-
-Why: a navigation runs on a worker (D94) and only the window title said a page was loading, which a
-title bar hidden by the desktop or a full-screen window does not show. ALPHA listed the loading
-state as logic-only.
-
-How: blitz-shell gives the document the whole window surface, so the shell owns no strip of its
-own. `meow_shell::chrome::ChromeRenderer` wraps `VelloWindowRenderer`, forwards every renderer call,
-and in `render` paints the page and then `paint_chrome` in the same scene: while
-`ChromeState::loading_since` is set, a 3 CSS px blue rectangle from the left edge, scaled by the
-window's scale factor, whose width is `bar_fraction` of the window (a tenth at once, easing toward
-95%, never full). `Shell::sync_loading_bar` runs each `about_to_wait`: it sets the state from the
-pending load (the active tab's only; a background tab's load draws nothing, as it leaves the title
-alone), asks for a redraw when the state changes, and while loading asks for one every 50 ms,
-merged into the loop's wait deadline, so an idle window still sleeps. The Ctrl+Shift+S screenshot
-paints the document alone and never shows the bar. kurbo and peniko are pinned at the versions
-anyrender already uses (Cargo.lock adds no package).
-
-Verify: `crates/meow-shell/tests/chrome.rs`: nothing is drawn when idle; a loading state fills one
-rectangle from (0, 0), `BAR_HEIGHT` times the scale tall and `bar_fraction` of the width; the
-fraction is above zero, never shrinks and stays below one; and `ChromeRenderer` around a recording
-renderer forwards the size, draws the page first and the bar after it only while loading. The bar
-has not been looked at on a real screen: this machine has no GPU, so the look of the bar and the
-50 ms repaint are unchecked by eye.
-Date: 2026-12-18.
 ## D347: `document.createEvent` builds the interface its name picks, with the legacy `init*` calls
 
 Why: `createEvent` returned a plain `Event` whatever it was asked for. YouTube's spf.js (GitHub
@@ -2804,6 +2708,7 @@ Verify: `crates/meow-js/tests/create_event.rs` fails before and passes after: a
 table name gives its interface and `TouchEvent` throws `NotSupportedError`; `initMouseEvent` and
 `initUIEvent` set every argument. `compat_interfaces.rs`'s `createEvent('Event')` check stays
 green. Date: 2026-12-18.
+
 ## D348: event dispatch runs the capture, target and bubble phases
 
 Why: every listener was a bubble listener. `addEventListener(type, f, true)` ran after the target's
@@ -2883,6 +2788,32 @@ matches on one line cycle 1, 2, 3, 1, collapsed white space and a second paragra
 a miss clears the selection) failed before and passes; `find_step`, `find_scroll`, `find_case`,
 `find_cap`, `selection` and the find unit tests stay green. Date: 2026-12-18.
 
+## D351: a page's external scripts can be fetched off its thread before they run
+
+Why: since D327 the window paints a page before its scripts run, but the run itself still fetched
+every external script on the window thread (`collect`, six at a time). On `bbc.com/news` that is
+several seconds after the first frame in which the window takes no key, no scroll and no Esc
+(docs/ALPHA.md "Missing for daily use", item 1). The fetch has to be able to start, and finish, without
+the page's thread waiting on it before the shell can run the scripts only once their bytes are here.
+
+How: the fetch phase of `collect` is now `ScriptFetch`: the same workers (at most six at once), the
+same limits (`MAX_EXTERNAL_SCRIPTS`, `MAX_EXTERNAL_BYTES`, the batch deadline read on the page's
+thread), the same fill-in naming the limit that stopped a script, and the same landing order for
+`async` scripts, but on detached threads with a shared slot table instead of a scope. `collect` starts
+one and waits for it, so `run_scripts` without a prefetch behaves as before. `Js::prefetch_scripts`
+starts one and keeps it in the engine, returning at once; its `wake` callback fires when the last
+worker ends, and `Js::scripts_fetched` says so. `run_scripts` uses the prefetched bodies when the
+page's planned `(src, integrity)` list is still the same, waiting for any still in flight, and
+otherwise drops the prefetch and fetches as before. Dropping a fetch (the page went first) stops its
+workers taking new scripts; a fetch in flight ends on its own timeout, as before. No cap, deadline or
+policy changes, and nothing in the shell calls the prefetch yet.
+
+Verify: `crates/meow-js/tests/prefetch.rs` (a prefetch of three scripts held 400 ms returns in under
+250 ms, wakes once, runs nothing, and the run then takes under 300 ms with no second request; a run
+started before the bodies land waits and fetches once; a page with no external script has nothing to
+wait for) failed before and passes; `script_fetch` and `prepared` stay green, and the rest of meow-js
+passes but for the timing-dependent `events.rs` interval test, which fails the same on staging here.
+
 ## D352: the window waits for a page's script bytes off its thread
 
 Why: a page painted before its scripts (F019), but the turn that ran them still fetched every
@@ -2942,6 +2873,80 @@ the same on staging here.
 Date: 2026-12-18.
 
 
+## D355: a file input sends the empty file a browser sends, and a file entry is a real part
+
+Why: `form_data` skipped `<input type=file>` and `encode_form` dropped every non-text entry, so a
+form with an optional upload field (a profile form with an avatar) reached the server without the
+field. Many servers reject that body outright: the field is expected even when empty, and every
+browser sends it.
+
+How: a named, enabled file input now contributes `EntryValue::EmptyFile`, HTML's "no selected
+files" entry, since no file can be chosen yet (the picker stays off, D162). In multipart that is a
+part with `filename=""`, `Content-Type: application/octet-stream` and an empty body; a
+`File(path)` entry is a part with the path's last component as `filename` and the file's bytes,
+never the directory. The urlencoded, `text/plain` and GET encodings carry a file entry as its file
+name, empty for `EmptyFile` (HTML "converting an entry list to a name-value pairs list"). The
+multipart body is now built as bytes, so a binary file is sent unchanged. The filename goes through
+the same quote and line-break escaping as a part's name.
+
+Verify: `crates/meow-shell/tests/file_fields.rs` is RED on the old code (all three tests): a
+multipart page form sends the empty file part in tree order, urlencoded and `text/plain` send
+`avatar=` and skip a disabled or unnamed file input, and a `File` entry sends its name and its
+non-UTF-8 bytes. `post_forms.rs::encode_form_makes_urlencoded_and_multipart_bodies` now checks
+that the empty file part is present instead of absent (approved change of that test).
+
+## D356: `element.style` answers `in`, lists its property names and indexes its declarations
+
+Why: issue 8 (YouTube) loads the web-animations polyfill. It decides prefixed names with
+`"transform" in document.documentElement.style`, and wraps an animated element's style in an object
+whose accessors are built from `for (p in document.documentElement.style)`. The style proxy had no
+`has`, `ownKeys` or descriptor trap, so `in` was false for every property and `for…in` listed the
+proxy target's own `id` and `cur`. After an animation, the wrapper forwarded only those two names, and
+a page's `el.style.display = "none"` set a plain field on the wrapper, never reaching the element.
+`length`, `[i]` and `item(i)` read as property names and returned `""`.
+
+How: the proxy keeps a fixed set of standard property names (camelCase, shorthands and longhands, no
+vendor prefixes) and the declaration's own members. `has` answers for both and for an index below
+`length`; `ownKeys` lists the indices of the current declarations and the property names, and
+`getOwnPropertyDescriptor` reports them as enumerable data, so `for…in` and `Object.keys` see them and
+not the target's fields. `length`, `[i]` and `item(i)` read the declarations in order (`item` past the
+end is `""`, an index past the end is `undefined`); `parentRule` is `null`; `cssFloat` maps to `float`.
+Ceiling: `getPropertyPriority` always answers `""` (the stored value keeps any `!important` text), and
+a property outside the list still reads and writes, but `in` is false for it.
+
+Verify: `crates/meow-js/tests/style_declaration.rs` is RED on the old prelude (all four tests): `in`
+answers, `for…in` lists the names without `id`/`cur`, the declarations are indexed, and a wrapper
+built from the listing (the polyfill's pattern) forwards a later `display = "none"` so the element
+lays out with no height. Run against web-animations-js 2.3.2 (the published package YouTube's copy is
+built from; YouTube itself is not reachable from the build machine), an animated element's style keeps
+taking the page's writes afterwards.
+
+## D357: a loading bar painted over the top of the page
+
+Why: a navigation runs on a worker (D94) and only the window title said a page was loading, which a
+title bar hidden by the desktop or a full-screen window does not show. ALPHA listed the loading
+state as logic-only.
+
+How: blitz-shell gives the document the whole window surface, so the shell owns no strip of its
+own. `meow_shell::chrome::ChromeRenderer` wraps `VelloWindowRenderer`, forwards every renderer call,
+and in `render` paints the page and then `paint_chrome` in the same scene: while
+`ChromeState::loading_since` is set, a 3 CSS px blue rectangle from the left edge, scaled by the
+window's scale factor, whose width is `bar_fraction` of the window (a tenth at once, easing toward
+95%, never full). `Shell::sync_loading_bar` runs each `about_to_wait`: it sets the state from the
+pending load (the active tab's only; a background tab's load draws nothing, as it leaves the title
+alone), asks for a redraw when the state changes, and while loading asks for one every 50 ms,
+merged into the loop's wait deadline, so an idle window still sleeps. The Ctrl+Shift+S screenshot
+paints the document alone and never shows the bar. kurbo and peniko are pinned at the versions
+anyrender already uses (Cargo.lock adds no package).
+
+Verify: `crates/meow-shell/tests/chrome.rs`: nothing is drawn when idle; a loading state fills one
+rectangle from (0, 0), `BAR_HEIGHT` times the scale tall and `bar_fraction` of the width; the
+fraction is above zero, never shrinks and stays below one; and `ChromeRenderer` around a recording
+renderer forwards the size, draws the page first and the bar after it only while loading. The bar
+has not been looked at on a real screen: this machine has no GPU, so the look of the bar and the
+50 ms repaint are unchecked by eye.
+Date: 2026-12-18.
+
 ## D358: a drawn tab strip over the top of the page, with click-to-switch
 
 Why: tabs existed (D24) but only the window title and a stderr line showed them, so a user could
@@ -2965,6 +2970,7 @@ left to right without overlap, capped in width and inside a narrow window; a cli
 names that tab, below the strip or past the last slot none; the strip paints its band, both slots in
 different colours, glyphs for both titles and one clip per title; the loading bar sits under it. The
 D357 tests stay green. Not looked at on a real screen: this machine has no GPU.
+
 ## D359: `resize` fires at the window when the viewport's CSS size changes
 
 Why: `innerWidth`/`innerHeight` already read the live viewport, but nothing told a page it had changed,
@@ -2987,6 +2993,7 @@ fires one `resize` at the window with the new `innerWidth`/`innerHeight`, not bu
 cancelable, and a tick with no change fires nothing; two changes between ticks are one event, and a
 return to the first size is a change; a zoom to 2 fires with half the size; `window.onresize` is
 called.
+
 ## D360: the hover events reach page listeners
 
 Why: Blitz already works out which element is under the pointer and fires `mouseover`,
@@ -3005,6 +3012,7 @@ another: `mouseover` reaches the element and bubbles to the document with a nume
 `mouseenter` does not bubble, moving across fires `mouseout` before `mouseover`, and a second move
 inside the same element fires nothing. All four failed before the change. `scripts/gate.sh`
 prints `GATE ok`.
+
 ## D361: `el.style` reads follow a write to the `style` attribute
 
 Why: the style object parses the `style` attribute on its first read and keeps that copy, adding
@@ -3024,6 +3032,7 @@ trust rule changes.
 Verify: `crates/meow-js/tests/style_attribute_reads.rs` reads `style.color`, then writes,
 removes or toggles the attribute and reads again, and writes a property after an attribute write
 and reads both back. All four failed before the change. `scripts/gate.sh` prints `GATE ok`.
+
 ## D362: `window.open` opens a background tab, only from the user's press
 
 Why: `window.open` was missing, so a page's "open in new window" button, a share popup or a
@@ -3044,6 +3053,7 @@ Verify: `crates/meow-shell/tests/window_open.rs`: a click listener's open queues
 for the resolved URL and gets `null`; an open at load and one from a timer the click set queue
 nothing; three opens in one click queue one tab; `_self` navigates in place. All five failed before
 the change. `scripts/gate.sh` prints `GATE ok`.
+
 ## D363: a fetched body's bytes reach the page
 
 Why: the fetch thread decoded every response to text before the page saw it, and `Response` had no
@@ -3472,6 +3482,7 @@ font kept) and GREEN after: ink only where the text is, measuring that follows t
 font, right and centre alignment with the top baseline, and a stroke, a `maxWidth` squeeze and a bad
 `font` ignored. `canvas.rs` still passes. meow-js and meow-shell match staging's results. Date:
 2026-12-19.
+
 ## D378: IndexedDB saved per site, like localStorage
 
 Why: IndexedDB lived only as long as its page (D375), so a site's cache, drafts and signed-in app
@@ -3496,6 +3507,7 @@ Verify: `crates/meow-js/tests/indexeddb_disk.rs` (4 tests): the survive and quot
 (`none`; the 17 MiB write committed) and GREEN after; the other-site and delete tests passed before
 (nothing was saved at all) and pin that a site never reads another's file and a deleted database stays
 deleted. `indexeddb.rs` still passes. meow-js and meow-shell match staging's results. Date: 2026-12-19.
+
 ## D379: fetch and XHR inside workers, under the page's rules
 
 Why: workers (D374) had no network access, and the most common reason a page starts a worker is to
@@ -3554,3 +3566,23 @@ a hard offset shadow beside its shape, a blurred shadow fading out past the edge
 shadow casting nothing. The other canvas and canvas text tests still pass. meow-js and meow-shell
 match staging's results. Date: 2026-12-19.
 
+## D382: One branch for the open work (D347 to D381)
+
+Why: thirty-five pull requests were open against staging at once, and nearly every pair of them
+touched the same lines of `docs/ALPHA.md`, `docs/KNOWN_ISSUES.md`, `docs/USER_GUIDE.md`,
+`crates/meow-js/src/lib.rs` or the prelude, so merging them one by one meant a conflict at almost
+every step. Fen chose to merge them all into one branch and review that.
+
+How: each branch was merged in its PR order onto staging. Where two branches added beside each
+other (a field, a native, a prelude class, a known issue) both were kept; where two rewrote one
+sentence of a document, the new sentence says what both branches made true. Two places needed more
+than that: the cross-origin module refusal (D372) moved into a shared `refused_module` check that the
+script prefetch (D351, D352) also uses, so a module from another origin is neither prefetched nor run;
+and the stale "no `IndexedDB`" notes now point at D375 and D378. DECISIONS keeps every entry, in order.
+
+Verify: the workspace builds, clippy and rustfmt are clean, and the gate's docs, seam, tmpdir,
+bounded and decref checks pass. meow-js (one failing test), meow-shell (the same 21), meow-net (the
+same 28, all needing network this machine lacks) and meow-cli with meow-corpus (all pass) match
+staging's results test for test. A new test in `crates/meow-js/tests/modules.rs` pins the moved
+refusal: a module script from another origin fails with its reason and the page's own module still runs.
+Date: 2026-12-19.
