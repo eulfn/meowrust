@@ -3024,4 +3024,24 @@ trust rule changes.
 Verify: `crates/meow-js/tests/style_attribute_reads.rs` reads `style.color`, then writes,
 removes or toggles the attribute and reads again, and writes a property after an attribute write
 and reads both back. All four failed before the change. `scripts/gate.sh` prints `GATE ok`.
+## D362: `window.open` opens a background tab, only from the user's press
+
+Why: `window.open` was missing, so a page's "open in new window" button, a share popup or a
+sign-in helper threw a TypeError and stopped its script. A `target=_blank` link already opens a
+background tab, so the same path serves a script's open. Left unchecked, an open on load or from a
+timer is how pages flood tabs, so it is held to the user's own press, as browsers' popup blockers do.
+
+How: `Js::dispatch` marks a user activation while it delivers a click, double click, mouse press or
+release, key press or release, or the submit they cause; the new `openTab` native takes that mark
+(so one press opens one tab) and requests the navigation with the script mark and a new-tab mark,
+which `LinkNav` turns into `NavRequest::new_tab`. Script navigations still cannot save downloads.
+The prelude's `window.open` sends `_self`, `_top` and `_parent` to the ordinary navigation, any
+other target to `openTab`, opens nothing for an empty URL, and answers `null` for a new tab, since
+no handle to the other page exists. No cap, timeout or trust rule changes; the URL cap on requests
+still applies.
+
+Verify: `crates/meow-shell/tests/window_open.rs`: a click listener's open queues one new-tab request
+for the resolved URL and gets `null`; an open at load and one from a timer the click set queue
+nothing; three opens in one click queue one tab; `_self` navigates in place. All five failed before
+the change. `scripts/gate.sh` prints `GATE ok`.
 Date: 2026-12-18.

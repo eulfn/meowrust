@@ -844,6 +844,8 @@ impl NavigationProvider for LinkNav {
         // `location.hash = …` is a same-document fragment move that never loads.
         let replace = meow_js::take_script_replace();
         let fragment = meow_js::take_script_fragment();
+        // A `window.open` the user's press allowed: the page's own request for a background tab.
+        let script_new_tab = meow_js::take_script_new_tab();
         // Blitz's GET query and POST entry list miss selects and submit inputs (D70). The form
         // snapshot from the click replaces both; a navigation from a script has none, so its
         // entries from Blitz stand. Always take it: a link must not inherit an earlier form.
@@ -857,6 +859,7 @@ impl NavigationProvider for LinkNav {
         let form = options.content_type.is_some();
         let form_new_tab = take_form_new_tab() && form && !scripted;
         let new_tab = form_new_tab
+            || (scripted && script_new_tab)
             || (options.content_type.is_none() && !scripted && blank_click_is_active());
         // F4: over the cap the request is dropped here, before it is queued or the loop is woken — after the
         // two marks are taken, so neither leaks into the next navigation.
