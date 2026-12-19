@@ -802,3 +802,79 @@ fn the_type_and_language_attributes_decide_which_scripts_are_classic() {
     assert!(js.is_some(), "the allowed scripts did not start an engine");
     assert_eq!(log(&doc), "empty;language;spaced;none;");
 }
+
+/// A server that records every request path and answers each with a script appending its own path's
+/// last segment to `#log`.
+fn serve_recording() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    let paths = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&paths);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut buf = [0u8; 4096];
+            let read = stream.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..read]).into_owned();
+            let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+            seen.lock().unwrap().push(path);
+            let body = "document.getElementById('log').textContent += 'x;';";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).ok();
+        }
+    });
+    (base, paths)
+}
+
+/// The broken-CDN shape `/https://static.example/x.js`: an absolute URL behind a root path. The
+/// sub-resource loader already repairs it for stylesheets, fonts and images; a script, parsed or
+/// added by the page, gets the same repair, so it is fetched from the server it names and never
+/// from the page's own host.
+#[test]
+fn a_script_src_with_an_absolute_url_behind_a_root_path_is_fetched_from_that_url() {
+    let (a, a_paths) = serve_recording();
+    let (b, b_paths) = serve_recording();
+    let (doc, errors) = run_added(
+        &format!(
+            "<p id=log></p><script src=\"/{b}/x.js\"></script><script>\
+            var s = document.createElement('script');\
+            s.src = '/{b}/x.js?v=2';\
+            document.head.appendChild(s);</script>"
+        ),
+        &format!("{a}/page.html"),
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(log(&doc), "x;x;");
+    let b_paths = b_paths.lock().unwrap().clone();
+    assert_eq!(b_paths, ["/x.js", "/x.js?v=2"], "server B's requests");
+    let a_paths = a_paths.lock().unwrap().clone();
+    assert!(
+        !a_paths.iter().any(|p| p.starts_with("/http")),
+        "the page's own host was asked for the inner URL: {a_paths:?}"
+    );
+}
+
+/// The repair is only for that shape: a protocol-relative src, a plain root path and a relative one
+/// keep their usual meaning.
+#[test]
+fn ordinary_script_srcs_are_not_repaired() {
+    let (a, a_paths) = serve_recording();
+    let (b, b_paths) = serve_recording();
+    let b_host = b.trim_start_matches("http:");
+    let (doc, errors) = run_added(
+        &format!(
+            "<p id=log></p><script src=\"{b_host}/p.js\"></script>\
+            <script src=\"/plain/path.js\"></script><script src=\"rel.js\"></script>"
+        ),
+        &format!("{a}/dir/page.html"),
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(log(&doc), "x;x;x;");
+    assert_eq!(b_paths.lock().unwrap().clone(), ["/p.js"]);
+    let mut a_paths = a_paths.lock().unwrap().clone();
+    a_paths.sort();
+    assert_eq!(a_paths, ["/dir/rel.js", "/plain/path.js"]);
+}

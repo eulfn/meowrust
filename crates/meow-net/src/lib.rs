@@ -28,6 +28,7 @@ use ureq::unversioned::transport::{
 
 pub use encoding::decode;
 pub use hsts::{hsts_known, hsts_seed};
+pub use provider::repair_root_absolute;
 mod inflight;
 mod provider;
 mod site;
@@ -817,9 +818,76 @@ pub fn agent_with_resolver(
         // ureq's default one.
         ().chain(ConnectProxyConnector::default())
             .chain(TcpConnector::default())
-            .chain(PinnedTlsConnector),
+            .chain(PinnedTlsConnector)
+            .chain(MarkLocal),
         resolver,
     )
+}
+
+/// The last link of every agent's connector chain: it notes whether the connection it is handed went
+/// to an address on this machine or the local network. ureq resolves a name before it looks in its
+/// pool, so a public page's request is judged on the name's address now; a connection already pooled
+/// for that name may have been opened to a local address by a load nobody judged (a URL the user
+/// typed, after the name was rebound). [`Marked::is_open`] answers "closed" for such a connection
+/// while the thread makes a request for a public page ([`PublicOnly`]), so the pool passes it over
+/// and the request opens a new connection, which the resolver judges.
+#[derive(Debug)]
+struct MarkLocal;
+
+impl<In: Transport> Connector<In> for MarkLocal {
+    type Out = Marked<In>;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails,
+        chained: Option<In>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        let Some(inner) = chained else {
+            return Ok(None);
+        };
+        // Through the environment's proxy the connection is to the proxy, which is the user's own
+        // and resolves the target itself.
+        let proxied = details
+            .config
+            .proxy()
+            .is_some_and(|proxy| !proxy.is_no_proxy(details.uri));
+        let local = !proxied && details.addrs.iter().any(|a| site::local_address(a.ip()));
+        Ok(Some(Marked { inner, local }))
+    }
+}
+
+/// A connection, with whether [`MarkLocal`] saw it opened to a local address.
+#[derive(Debug)]
+struct Marked<T> {
+    inner: T,
+    local: bool,
+}
+
+impl<T: Transport> Transport for Marked<T> {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        self.inner.buffers()
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        self.inner.transmit_output(amount, timeout)
+    }
+
+    fn maybe_await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        self.inner.maybe_await_input(timeout)
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        self.inner.await_input(timeout)
+    }
+
+    fn is_open(&mut self) -> bool {
+        let refused = self.local && PUBLIC_ONLY.with(std::cell::Cell::get);
+        !refused && self.inner.is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        self.inner.is_tls()
+    }
 }
 
 /// TLS as ureq's own rustls connector does it, with one difference: a chain is also accepted when its
@@ -1126,7 +1194,8 @@ mod test_names {
         static NAMES: RefCell<Vec<(String, IpAddr)>> = const { RefCell::new(Vec::new()) };
     }
 
-    /// From now on, on this thread, `host` resolves to `ip`.
+    /// From now on, on this thread, `host` resolves to `ip` (the latest answer for a name wins, as a
+    /// rebound name's does).
     pub(crate) fn answer(host: &str, ip: IpAddr) {
         NAMES.with(|names| names.borrow_mut().push((host.to_ascii_lowercase(), ip)));
     }
@@ -1140,6 +1209,7 @@ mod test_names {
             names
                 .borrow()
                 .iter()
+                .rev()
                 .find(|(name, _)| *name == host)
                 .map(|(_, ip)| *ip)
         })?;
@@ -3878,11 +3948,15 @@ fn send_start(
         return Err(refused(url, why));
     }
     // `form-action` is judged before the cache is asked too, as mixed content is: a stored copy
-    // must not serve a GET form for a URL the submitting page's policy refuses.
+    // must not serve a GET form for a URL the submitting page's policy refuses. The variant is the
+    // one the shell reads as a form refusal (like the hop loop's), so the page on screen stays.
     if let Some((policy, doc)) = route.form_policy
         && !policy.allows_form_action(doc, url)
     {
-        return Err(refused(url, "refused by the page's form-action".into()));
+        return Err(NetError::Refused {
+            url: url.to_owned(),
+            reason: "refused by the page's form-action".to_owned(),
+        });
     }
     // The origin a `fetch()` must stay on, if it is one: the *document's*, not the request's, so a
     // request that leaves it is refused here — before the cache is asked and before anything is sent —
@@ -5010,6 +5084,44 @@ mod tests {
         (port, hits)
     }
 
+    /// A loopback server that keeps each connection open and answers every request on it with an
+    /// empty 200, counting connections, so a test can tell a
+    /// reused connection from a new one.
+    fn counting_server_keeping_alive() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let seen = hits.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                seen.fetch_add(1, Ordering::SeqCst);
+                thread::spawn(move || {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 2048];
+                    loop {
+                        while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            match stream.read(&mut chunk) {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                            }
+                        }
+                        let end = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                        buf.drain(..end);
+                        if stream
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (port, hits)
+    }
+
     /// DNS rebinding on a page's own host: the page came from a public address, its name now answers
     /// 127.0.0.1, and its same-site request (a script, an image, its own `fetch()`) must not reach
     /// this machine. The connection is judged at connect time, by the address actually dialled.
@@ -5046,6 +5158,43 @@ mod tests {
         if ureq::Proxy::try_from_env().is_none() {
             assert_eq!(fetch(&script).unwrap(), b"ok");
         }
+    }
+
+    /// DNS rebinding through the connection pool: a load nobody judges (a URL the user typed) leaves
+    /// a connection to 127.0.0.1 for the name in the shared agent's pool. ureq resolves the name again
+    /// before it looks in the pool, so a name that answers a public address by then passes the lookup,
+    /// and the page's own-host request must still not ride the pooled connection to this machine.
+    #[test]
+    fn a_public_pages_request_does_not_reuse_a_pooled_connection_to_a_local_address() {
+        use std::sync::atomic::Ordering;
+        if ureq::Proxy::try_from_env().is_some() {
+            // Behind a proxy both requests go to the proxy, which resolves the name itself.
+            return;
+        }
+        let (port, hits) = counting_server_keeping_alive();
+        test_names::answer("pooled.example", "127.0.0.1".parse().unwrap());
+        let page = format!("http://pooled.example:{port}/");
+        assert_eq!(
+            fetch(&page).unwrap(),
+            b"ok",
+            "the typed load reaches the server"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        // The name answers a public address again for the page's own lookup, so only the address the
+        // pooled connection already has can tell where the request would go. (255.255.255.255 is not
+        // a local address to the check, and a connection to it fails at once, so the test does not
+        // wait out a connect timeout once the pooled connection is turned down.)
+        test_names::answer("pooled.example", "255.255.255.255".parse().unwrap());
+        let got = fetch_for(&page, &format!("http://pooled.example:{port}/secret"));
+        assert!(
+            got.is_err(),
+            "the page's request reused the pooled connection: {got:?}"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "a second connection reached the server"
+        );
     }
 
     /// A public page's cross-site sub-resource (an image or a script from another site) is a
