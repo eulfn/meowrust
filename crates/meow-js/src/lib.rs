@@ -3192,6 +3192,14 @@ pub fn unfid(handle: f64) -> NodeId {
 /// document (P2-8), the queue of scripts the page added (M6), and this engine's inline-handler gate.
 type Installed = (Rc<Cell<u64>>, Rc<RefCell<Added>>, Rc<Cell<bool>>);
 
+/// Whether a style pass has run on the document: its root element has styles. A document whose root
+/// a script took out (into a fragment) has none, and answers no, never a panic (`root_element`
+/// unwraps).
+fn styled(d: &BaseDocument) -> bool {
+    d.try_root_element()
+        .is_some_and(|root| root.primary_styles().is_some())
+}
+
 // The natives are installed once per engine and need every piece of that engine's state; a struct for
 // them would be ceremony around one call.
 #[allow(clippy::too_many_arguments)]
@@ -3527,7 +3535,7 @@ fn install<'js>(
         // No style pass has run yet (the shell starts the page's scripts in `build_page` without one),
         // so the stylist is unflushed and every node would resolve to CSS initial values
         // (`display: inline` for a div). Answer "" and let the prelude apply the initial value.
-        if d.root_element().primary_styles().is_none() {
+        if !styled(d) {
             return Ok::<_, Error>(String::new());
         }
         Ok::<_, Error>(d.resolved_style_value(id, &prop))

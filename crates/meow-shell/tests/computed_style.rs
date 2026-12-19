@@ -88,3 +88,31 @@ fn a_detached_node_has_no_resolved_style() {
         "a detached node reads a color it was never given: {got:?}"
     );
 }
+
+/// A page can take its own `<html>` out of the document (into a fragment); the document then has no
+/// root element, and `getComputedStyle` must still answer with the initial fallback instead of
+/// panicking the window thread, as `root_element()` (an unwrap) did.
+#[test]
+fn a_document_without_a_root_element_still_answers_computed_style() {
+    let mut page = meow_shell::build_page(
+        r#"<div id=d>d</div><script>
+          var d = document.getElementById('d');
+          var root = document.documentElement;
+          document.createDocumentFragment().appendChild(root);
+          // The page's own nodes are out of the document now, so the answer leaves as an error line,
+          // from a timer (where the style pass of a frame has run, as in a window).
+          setTimeout(function () {
+            throw new Error('got ' + document.documentElement + ':' + getComputedStyle(d).display);
+          }, 0);
+        </script>"#,
+        "http://127.0.0.1/",
+        None,
+    );
+    page.resolve_at_time_origin();
+    page.tick(std::time::Instant::now() + std::time::Duration::from_millis(10));
+    let errors = page.take_js_errors();
+    assert!(
+        errors.iter().any(|e| e.contains("got null:block")),
+        "{errors:?}"
+    );
+}
