@@ -71,6 +71,10 @@ anyrender_vello = "0.17.0"
 # Apache-2.0 OR MIT.
 kurbo = "=0.13.1"
 peniko = "=0.6.1"
+# D376: `<canvas>` 2D drawing. Both are already in the lock (tiny-skia through sctk-adwaita with these same
+# features, png through `image`), so no new package comes in.
+tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", "simd"] }
+png = "=0.18.1"
 # Must match blitz-shell's exact pin, so the `ApplicationHandler` wrapper sees the same winit.
 winit = "=0.31.0-beta.5"
 # D108: test only — `meow-shell`'s text-editing tests name `Modifiers`, which blitz-traits does not re-export. The
