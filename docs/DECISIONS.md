@@ -4259,6 +4259,7 @@ Verify: in `crates/meow-js/tests/fetch.rs`, `a_requests_fields_are_read_only`,
 `fetch_keeps_a_requests_mode_and_init_overrides_it` and
 `fetch_keeps_a_requests_redirect_and_init_overrides_it` failed before the change (fields changed,
 the cross-origin request was attempted, the redirected response resolved) and pass. Date: 2026-12-19.
+
 ## D418: a page is public by where its host answered, and a public host stays public
 
 Why: the review of `e412df7` (D401). `site::public_document` decided by the host's spelling alone,
@@ -4294,6 +4295,7 @@ name is judged by spelling, and failed with `Local` allowed to replace `Public` 
 design): the rebound page's own-host request connected. `a_public_mark_stays_and_the_reach_map_keeps_its_cap`
 (`site.rs`) holds both rules and the cap on a small map. The own-host test and the edited pool test
 passed 10 runs in a row. Date: 2026-12-19.
+
 ## D416: small follow-ups from the reviews of D405, D402 and the storage poll
 
 Why: review notes that each needed a few lines. A throttled `localStorage` write waited for the
