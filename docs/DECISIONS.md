@@ -2736,3 +2736,27 @@ target and bubble order through window, document and three elements; capture on 
 event's ancestor; capture as part of a listener's identity; `stopPropagation` in a capture
 listener keeping the event from the target; `passive`, `signal` and removal during dispatch. The
 other meow-js and meow-shell event tests stay green. Date: 2026-12-18.
+
+## D349: the address bar and find prompt edit at a caret
+
+Why: the title-bar entry could only type and delete at its end, so fixing one letter in the middle of
+a long URL meant deleting back to it and typing the rest again (docs/ALPHA.md "Missing for daily use",
+item 4). Every other text field a user meets moves a caret with the arrows, Home and End.
+
+How: `UrlEntry` keeps a `caret` byte offset, read through `UrlEntry::at`, which clamps it to the text
+and to a character boundary, so a stored value can never split a character. Typing and paste insert at
+it (still capped at `MAX_ENTRY_BYTES`, the cut now taken from the inserted text), Backspace deletes
+before it and Delete after it, Ctrl+Backspace deletes the word before it. While editing, Left/Right,
+Ctrl+Left/Right (a word is a run of alphanumerics, so `/ . : - ? & =` separate words), Home and End
+are `Action::Move(Caret)`; outside editing they stay the page's, as before. A move from an all-selected
+entry collapses it to its start (Left, Ctrl+Left, Home) or end. `UrlEntry::shown` is the one place the
+title text comes from: `[text]` while selected, `text_` with the caret at the end (the format the
+existing tests pin), `│` at the caret otherwise; the find prompt now uses it too. Delete used to act as
+Backspace; it now deletes forward. No click-to-focus and no Shift selection: the entry lives in the
+window title, and a drawn field belongs to the browser-chrome work.
+
+Verify: `crates/meow-shell/tests/address_caret.rs` (key mapping in and out of editing, insertion in the
+middle with the title, Backspace/Delete at both ends, word steps across a URL, selection collapse and a
+two-byte character as one step) failed before and passes; `address_paste`, `address_suggest`,
+`address_accept`, `navigation`, `text_editing` and `help_page` stay green, and the help page lists the
+new keys. Date: 2026-12-18.

@@ -1324,11 +1324,7 @@ impl Shell {
             return status.clone();
         }
         let hint = "(Enter finds, Esc leaves)";
-        if query.selected {
-            format!("Find: [{}]  {hint}", query.text)
-        } else {
-            format!("Find: {}_  {hint}", query.text)
-        }
+        format!("Find: {}  {hint}", query.shown())
     }
 
     /// Enter in find mode: the first match at or below the viewport top, wrapping to the first.
@@ -1673,6 +1669,30 @@ impl Shell {
             }
             Action::Backspace => {
                 self.entry.edit(&self.store, UrlEntry::backspace);
+                None
+            }
+            Action::DeleteForward => {
+                self.entry.edit(&self.store, UrlEntry::delete_forward);
+                None
+            }
+            Action::DeleteWord => {
+                self.entry.edit(&self.store, UrlEntry::delete_word);
+                None
+            }
+            Action::Move(to) => {
+                // A caret move changes no text, so a find status line stays valid; a move that ends
+                // an address's selection makes its completion worth asking for again.
+                match &mut self.entry {
+                    Entry::Address(entry) => {
+                        let was = entry.selected;
+                        entry.move_caret(to);
+                        if was {
+                            entry.refresh(&self.store);
+                        }
+                    }
+                    Entry::Find { query, .. } => query.move_caret(to),
+                    Entry::None => {}
+                }
                 None
             }
             Action::SelectAll => {
