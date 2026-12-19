@@ -3936,3 +3936,18 @@ loopback before and is refused after. A live rebinding name was not tried. Date:
 The review's last item, shadow cost, needed no change: every canvas native asks the deadline before
 it runs, so a loop of shadowed draws ends at the script budget
 (`a_loop_of_shadowed_draws_ends_at_the_script_budget`).
+
+## D410: a wrapper takes its name from the built-in class
+
+Why: the review of a queued fix. `wrap` read `e.constructor.name` after a custom element's prototype
+went in, so a page class with `static get name()` ran page code in the middle of wrapping. A getter
+that looked up its own node (`getElementById`) found no cached wrapper yet, wrapped the node again,
+read the name again, and recursed until the JS stack ran out.
+
+How: the name is read from the built-in class before the prototype swap. The wrapper is still cached
+before the custom element's constructor runs, so a constructor that reaches its own node gets this
+wrapper, as before.
+
+Verify: `a_class_whose_name_getter_reaches_its_own_node_is_wrapped_once`
+(`crates/meow-js/tests/wrappers.rs`) failed with "Maximum call stack size exceeded" before and passes
+after; `custom_elements.rs`, `dom_members.rs` and `node_handles.rs` stay green. Date: 2026-12-19.
