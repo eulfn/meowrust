@@ -2682,3 +2682,40 @@ subclass dispatch), `the_document_window_and_character_data_interfaces_exist` an
 `an_element_is_wrapped_in_its_tags_interface` (`instanceof` per tag, `new Image()`, a prototype
 member reaching only its tag, a custom element keeping its class, the constructors refused).
 Date: 2026-12-18.
+
+## D372: JavaScript modules from the page's own origin
+
+Why: `<script type="module">` was skipped as a data block, so a site built since about 2020 —
+Vite, Next and most bundlers now ship modules, with a `nomodule` fallback at most — loaded and
+then did nothing, and a page's `import()` threw. Fen chose modules as the next piece, as the
+biggest step toward ordinary sites working.
+
+How: rquickjs's `loader` feature (it adds `relative-path`, already in the lock file at that
+version) gives QuickJS a resolver and a loader for each page. The resolver takes an absolute URL as
+written and resolves a `/`, `./` or `../` path against the importing module (against the page for
+an `import()` in a classic script); a bare specifier fails, since there are no import maps; and a
+module from another origin is refused (a `file:` page reads its own files), because a cross-origin
+module needs CORS and this build checks none, the same rule `fetch()` keeps. A module script is
+planned with the others: deferred unless `async`, so it runs after the parser's scripts in document
+order with the `defer` ones; a cross-origin `src` module is refused before anything is fetched; and
+a classic script with `nomodule` no longer runs. Before the scripts run, the static imports of the
+page's modules are found by a light scan (not a parse: a string in a comment may be fetched ahead,
+and a miss is fetched later) and fetched ahead a level at a time, six at once, under the script
+batch deadline. The loader takes a source fetched ahead, or fetches one when QuickJS asks; that
+fetch's time moves the running script's deadline on and is left out of the page's budget, since it
+is the network's, not the page's. A page loads at most 512 modules and 32 MiB of them. A module runs
+through `Module::evaluate` under its URL (an inline one under the page's URL with its own fragment),
+so each is strict, has its own scope and is linked once, and a top-level `await` settles with the
+jobs it queued before the next script; its error is reported to the page unmuted, as its source is
+the page's own origin. A module script the page inserts runs as a module the same way, and a script
+element's `type`, `noModule`, `defer` and `async` now reflect their attributes so a loader can set
+them. No cap, budget or trust rule moved beyond the module caps named here.
+
+Verify: `crates/meow-js/tests/modules.rs` was RED first (no module ran) and GREEN after:
+`a_module_runs_after_the_parser_scripts_in_document_order`,
+`imports_load_relative_to_the_importing_module`, `a_module_is_strict_and_keeps_its_own_scope`,
+`a_nomodule_script_does_not_run`, `top_level_await_and_dynamic_import`,
+`a_failed_or_cross_origin_import_stops_that_module_only` and
+`a_module_the_page_adds_runs_as_a_module`; two unit tests in `crates/meow-js/src/modules.rs` cover the
+import scan and specifier resolution.
+Date: 2026-12-19.

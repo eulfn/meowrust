@@ -257,7 +257,7 @@ Real gaps, roughly in the order you will meet them:
   click a tab; the address is typed in the title (no mouse, no cursor movement).
 - **Not every page looks right.** Layout, fonts and CSS come from Blitz and are younger than the browsers
   you are used to.
-- **JavaScript is a subset**: no modules, no `window.open`, no capture-phase listeners, no mouse-move or
+- **JavaScript is a subset**: modules load only from the page's own site, no `window.open`, no capture-phase listeners, no mouse-move or
   resize events, and `fetch`/`XMLHttpRequest` reach only the page's own site.
 - **Nothing is kept on disk but history, bookmarks, the session and `localStorage`**: cookies and the page
   cache last for the run, so closing the browser logs you out and the next start downloads every page again.

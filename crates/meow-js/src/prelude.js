@@ -1389,6 +1389,16 @@
       return s == null || s === "" ? n.getHref() : n.resolve(s);
     }
     set src(v) { n.setAttr(this._id, "src", String(v)); }
+    // A loader picks a script's kind and timing through these before it inserts the element
+    // (`s.type = "module"`), so each reflects its attribute.
+    get type() { return n.getAttr(this._id, "type") ?? ""; }
+    set type(v) { n.setAttr(this._id, "type", String(v)); }
+    get noModule() { return n.getAttr(this._id, "nomodule") != null; }
+    set noModule(v) { if (v) n.setAttr(this._id, "nomodule", ""); else n.delAttr(this._id, "nomodule"); }
+    get defer() { return n.getAttr(this._id, "defer") != null; }
+    set defer(v) { if (v) n.setAttr(this._id, "defer", ""); else n.delAttr(this._id, "defer"); }
+    get async() { return n.getAttr(this._id, "async") != null; }
+    set async(v) { if (v) n.setAttr(this._id, "async", ""); else n.delAttr(this._id, "async"); }
   }
   // An element is wrapped in its tag's own interface where it has one here, so `instanceof
   // HTMLInputElement` and `HTMLAnchorElement.prototype` work (GitHub issue 8: a polyfill bundle reads

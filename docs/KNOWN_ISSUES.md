@@ -89,8 +89,11 @@
   fetch) sends it as multipart with one binary part per Blob (the File's name else `blob`, its type
   else `application/octet-stream`), while `sendBeacon` still sends the URL-encoded pairs and a Blob
   there is its string form;
-  `XMLHttpRequest` is asynchronous and text-only (D125), no `IndexedDB`, no
-  modules; classic scripts honour `async` and `defer` (D185), and every parsed script still runs — after
+  `XMLHttpRequest` is asynchronous and text-only (D125), no `IndexedDB`; modules (D372) load only
+  from the page's own origin (a cross-origin one needs CORS, which is not checked) and bare specifiers
+  fail (no import maps), a static import the prefetch scan misses and every `import()` are fetched on
+  the page's thread when QuickJS asks, `import.meta` carries no `url`, and a script element's `async`
+  reads its attribute (a created script's is not `true` by default); classic scripts honour `async` and `defer` (D185), and every parsed script still runs — after
   the first paint now (F019), and `readyState` reads `complete` from the start (F019 step 5, open). The DOM
   matches `prelude.js` today: the document has
   `getElementById`, `querySelector`/`querySelectorAll`, `getElementsByTagName`/`getElementsByClassName`,

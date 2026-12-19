@@ -29,7 +29,9 @@ base64 = "=0.23.1"
 # S3: Mozilla's public suffix list, compiled into the crate, for the cookie Domain check.
 psl = "=2.1.276"
 # D25: the JavaScript engine (D13).
-rquickjs = "=0.15.0"
+# D372: `loader` for JavaScript modules (QuickJS's resolver and loader hooks). Not a new package:
+# it adds `relative-path`, which the lock file already holds at the version it asks for.
+rquickjs = { version = "=0.15.0", features = ["loader"] }
 # D122: decoders are chosen per crate; meow-shell names all four formats explicitly. The exact
 # versions below are the decoders `image` resolves for jpeg / gif / webp (finding 015).
 image = { version = "=0.25.10", default-features = false }
