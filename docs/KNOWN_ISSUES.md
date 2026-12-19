@@ -66,7 +66,7 @@
   the target on the queued submit, and the result's history starts in the new tab while this tab keeps its document.
   A form target that is not `_self` or `_top` does the same, because this browser has no named windows to reuse;
   `_self`, `_top` and an empty target submit in place. Keyboard scrolling
-  yields only to a focused text field; wheel scrolling is blitz-shell's. A link click now goes through the same
+  yields only to a focused text field; wheel scrolling is blitz-shell's, and the page hears it as a `scroll` (D354). A link click now goes through the same
   worker-backed navigation as the address bar (D94), so it no longer blocks the window. | minor | M4 | open
 - **M5 (tabs, forms): form submits need http(s), and a few form rules are missing.** A form is sent only when its action
   resolves to http or https (GET with the query the shell builds, POST through `meow_net::post` with the jar, D44); a form
@@ -167,7 +167,7 @@
   field (the form the field names with `form=`, else its nearest `<form>` ancestor; a form with no submit button and more than one text-like
   field refuses the implicit submission, as a browser's does). `scroll` fires once
   per viewport move through the shell's own scroll (a key, Home/End, a restored offset), at the document and window with
-  `scrollY`; the wheel path is blitz-shell's and fires none. Timers: a
+  `scrollY`, and once per wheel step or animated frame that moved the viewport (D354); a wheel's own `wheel` event is not dispatched. Timers: a
   repeating timer is clamped to >= 4 ms and runs once per tick; a tick runs at most 100 callbacks; `requestAnimationFrame`
   is a 16 ms timer, not vsync. Only the active tab's timers run (a background tab's pause), and a hidden tab
   earns no idle refill of its JS budget at all (FR4/D129): whatever is still delivered to it — a settling

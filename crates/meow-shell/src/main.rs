@@ -2182,6 +2182,15 @@ impl ApplicationHandler for Shell {
                 page.scroll_to(offset);
                 view.request_redraw();
             }
+            // A fling blitz-dom animated in this frame moved the viewport without the shell: the page
+            // hears it as a `scroll`, and what its listener changes is the next frame.
+            if let Some(view) = self.inner.windows.get_mut(&window_id)
+                && let Some(page) =
+                    (&mut *view.doc as &mut dyn std::any::Any).downcast_mut::<PageDoc>()
+                && page.report_scroll()
+            {
+                view.request_redraw();
+            }
             let rendered = self.clock.frames.fetch_add(1, Ordering::Relaxed) + 1;
             if rendered == 1 {
                 // Time to first paint: the count went 0 -> 1 above, after the inner `window_event`

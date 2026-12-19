@@ -86,6 +86,9 @@ pub struct PageDoc {
     /// The main document's node-budget bookkeeping, held until the scripts have run, so the adjust that
     /// gives back what the tree did not use happens where the scripts do.
     budget: Option<MainBudget>,
+    /// The viewport offset the page's last `scroll` event reported, so a move made outside the
+    /// shell's own scroll (a wheel, which blitz-dom applies, or a fling it animates) is reported once.
+    scroll_reported: f64,
 }
 
 impl PageDoc {
@@ -103,6 +106,7 @@ impl PageDoc {
             scripts_due: false,
             nav_queue: None,
             budget: None,
+            scroll_reported: 0.0,
         }
     }
 
@@ -513,6 +517,24 @@ impl PageDoc {
         if y == before {
             return false;
         }
+        self.fire_scroll(y);
+        true
+    }
+
+    /// Report a viewport move the shell's own scroll did not make: a wheel, which blitz-dom applies
+    /// as it handles the event, or a fling it animates between frames. One `scroll` event when the
+    /// offset differs from the one last reported; false and no event when it does not.
+    pub fn report_scroll(&mut self) -> bool {
+        let y = self.inner().viewport_scroll().y;
+        if y == self.scroll_reported {
+            return false;
+        }
+        self.fire_scroll(y);
+        true
+    }
+
+    fn fire_scroll(&mut self, y: f64) {
+        self.scroll_reported = y;
         self.with_js(|page| {
             if let Some(js) = &page.js {
                 // The natives write through the shared document, which `enter` swaps in; outside it they
@@ -520,7 +542,6 @@ impl PageDoc {
                 js.enter(&mut page.html, |_| js.scrolled(y));
             }
         });
-        true
     }
 
     /// Scroll the viewport by `step`; false when the offset did not move (already at the top or the
@@ -639,6 +660,17 @@ impl Document for PageDoc {
             None => clear_form_snapshot(),
         }
         let enter = matches!(&event.data, UiEventData::KeyDown(_));
+        if matches!(&event.data, UiEventData::Wheel(_)) {
+            // blitz-dom scrolls for a wheel as it handles it; the page hears the move as a `scroll`.
+            if self.js.is_some() {
+                self.drive(|d| d.handle_ui_event(event));
+            } else {
+                let mut doc = self.inner_mut();
+                EventDriver::new(&mut *doc, ClickGuard { looping: false }).handle_ui_event(event);
+            }
+            self.report_scroll();
+            return;
+        }
         if self.js.is_some() {
             self.drive(|d| d.handle_ui_event(event));
         } else {

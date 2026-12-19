@@ -2850,5 +2850,24 @@ Verify: `crates/meow-shell/tests/inner_html_scale.rs` (8x the siblings took 50x 
 now under 20x, about 8x; a reconstructing `<p><b><i><u>` fragment stays in proportion; the moved
 children keep their order, parent and ids) failed before and passes. In a debug build 8 000 siblings
 now parse in 60 ms, and 8 000 reconstructing paragraphs (112 000 nodes) in 0.4 s, down from 1.6 s.
+
+## D354: a wheel scroll fires the page's `scroll` event
+
+Why: the shell fired `scroll` for its own scrolls (keys, Home/End, a script's `scrollTo`, a restored
+offset), but a wheel is handled by blitz-dom inside blitz-shell, so a page scrolled by the wheel never
+heard it: a lazy loader or sticky header that listens for `scroll` did nothing for a wheel.
+
+How: `PageDoc` keeps the offset its last `scroll` event reported. A wheel event goes straight to the
+event driver (it can submit nothing) and is followed by `PageDoc::report_scroll`, which fires one
+`scroll` at the document and window when the viewport now differs from that offset. The window also
+calls it after each redraw, for a fling blitz-dom animates between frames, and asks for another frame
+when it fired. The shell's own scrolls record the offset they report, so nothing is reported twice.
+A wheel's own `wheel` event is still not dispatched to the page.
+
+Verify: `crates/meow-shell/tests/wheel_scroll.rs` (a wheel down fires one `scroll` with the new
+`scrollY`, and a second step a second; a wheel up at the top fires nothing; a key scroll after a wheel
+is its own event and is not reported again; a viewport move the shell did not make is reported once)
+failed before and passes; the rest of meow-shell passes but for the loopback and GPU tests that fail
+the same on staging here.
 Date: 2026-12-18.
 
