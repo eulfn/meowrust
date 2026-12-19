@@ -3392,3 +3392,31 @@ and a missing script each firing `error`, a cross-origin URL throwing `SecurityE
 stopping a busy loop well inside the 2 s budget and `close()` ending a worker from inside, and the
 eighth worker as the last one allowed. meow-js and meow-shell match staging's results. Date: 2026-12-19.
 
+## D375: IndexedDB, in memory for the document's run
+
+Why: `indexedDB` was undefined, so any page that keeps a cache, a draft or its app state there
+(YouTube's player and most offline-capable apps among them, and every idb-keyval style wrapper)
+threw at its first `indexedDB.open` and stopped that path.
+
+How: a block at the end of the prelude. Databases live in a map for the document's life; nothing goes
+to disk, which keeps the disk caps and the per-site storage rules out of this change. Keys follow the
+spec's order (numbers, dates, strings, binary, arrays) and are copied on the way in; values are copied
+with the prelude's own `structuredClone` at the call, so a later change to the caller's object does not
+reach the store. A store's records are a sorted array searched by binary search, and an index's
+entries are built from the records on each read, so a write or an abort never has to keep an index in
+step. Each transaction runs its requests one at a time, each as a microtask after the last one's events,
+so a request a promise continuation makes joins the same transaction; it commits from a timer once its
+queue is empty (after every microtask), and an abort puts back the record arrays (and for an upgrade,
+the version and schema) it began with. `open` runs `upgradeneeded` in a versionchange transaction and
+`success` after it commits; an older version is a `VersionError`. Stores support key paths (dotted
+and compound), the key generator, `put`/`add`/`get`/`getKey`/`getAll`/`getAllKeys`/`count`/`delete`/
+`clear`, indexes (unique and multi-entry) and cursors in all four directions with `continue`,
+`advance`, `continuePrimaryKey`, `update` and `delete`.
+
+Verify: `crates/meow-js/tests/indexeddb.rs` (6 tests) was RED first (`indexedDB is not defined`) and
+GREEN after: an upgrade then a put read back as a copy, key paths with generated keys, indexes,
+a reverse cursor, a key range count and a unique-index `ConstraintError`, an abort that restores what
+it changed, requests chained through `await` staying in one transaction, reopening at a higher and a
+lower version then deleting, and the key order with a bad key refused. meow-js and meow-shell match
+staging's results. Date: 2026-12-19.
+

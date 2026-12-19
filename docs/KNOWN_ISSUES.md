@@ -384,4 +384,12 @@
   `type: "module"` throws `NotSupportedError`; `SharedWorker`, service workers, `blob:` and `data:`
   worker URLs are not implemented. A worker error reaches the page as an `error` event with the
   message only (line 0).
+- **`indexedDB` is kept in memory, per document (D375)**: databases live only as long as the page that
+  opened them; a reload, a navigation or closing the tab loses them, and two tabs of one site do not
+  share them. They count against the page's 64 MiB script heap and nothing else caps them.
+  Transactions are not isolated from one another (two readwrite transactions on one store interleave
+  their requests), a request made after its transaction committed throws `TransactionInactiveError`
+  but one made late in a promise chain is still accepted, a version change does not wait for other
+  connections to close (no `blocked`), and an index is rebuilt from the records on each read, so a
+  large store's index reads are slow. A success handler that throws does not abort its transaction.
 

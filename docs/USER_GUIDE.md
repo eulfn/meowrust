@@ -211,7 +211,8 @@ chosen by the page, so a hostile page must not be able to make Enter take you so
   the first paint, and scripts a script adds run too. It has a DOM subset, events, timers,
   `requestAnimationFrame`, `fetch` and `XMLHttpRequest` (another site only when it allows the page, by CORS, and never with your
   cookies), `history.pushState`,
-  `localStorage` and `sessionStorage` (per site, capped), `URL`, `matchMedia`, `getComputedStyle` (partial),
+  `localStorage` and `sessionStorage` (per site, capped), `indexedDB` (in memory, lost when the page
+  goes), `URL`, `matchMedia`, `getComputedStyle` (partial),
   `MutationObserver`, `IntersectionObserver`, `navigator` and background scripts (`Worker`, with no
   network access of their own yet). A script is cut off after 2 seconds, a page's
   scripts after 5 seconds in total, and a page's script memory is capped at 64 MiB.
