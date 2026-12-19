@@ -212,7 +212,8 @@ chosen by the page, so a hostile page must not be able to make Enter take you so
   `requestAnimationFrame`, `fetch` and `XMLHttpRequest` (another site only when it allows the page, by CORS, and never with your
   cookies), `history.pushState`,
   `localStorage` and `sessionStorage` (per site, capped), `URL`, `matchMedia`, `getComputedStyle` (partial),
-  `MutationObserver`, `IntersectionObserver` and `navigator`. A script is cut off after 2 seconds, a page's
+  `MutationObserver`, `IntersectionObserver`, `navigator` and background scripts (`Worker`, with no
+  network access of their own yet). A script is cut off after 2 seconds, a page's
   scripts after 5 seconds in total, and a page's script memory is capped at 64 MiB.
 - **Forms** work on `http` and `https` pages, with GET and POST (also `multipart/form-data`). On a local
   `file://` page a GET form works and a POST form shows a page saying why it was not sent. After a form has

@@ -3616,6 +3616,18 @@
       },
       // Another tab's `localStorage` write: one non-bubbling `storage` event on the window per
       // changed key, with this document's URL and its `localStorage` as the event's area.
+      // A dedicated worker's message or uncaught error, from `Js::poll_fetches`.
+      workerEvent(init) {
+        const w = WORKERS.get(init.id);
+        if (!w) return;
+        if (init.type === "message") {
+          w.dispatchEvent(new MessageEvent("message", { data: JSON.parse(init.data).v, cancelable: false, ports: [] }));
+        } else {
+          w.dispatchEvent(new Ev("error", { message: String(init.data), filename: w._url, lineno: 0, colno: 0 }));
+        }
+      },
+      // The worker thread is gone (it closed itself, or failed to load): its id is free.
+      workerGone(id) { WORKERS.delete(id); },
       storageChanged(init) {
         for (let i = 0; i < init.keys.length; i += 1) {
           g.dispatchEvent(new StorageEvent("storage", {
@@ -4179,6 +4191,41 @@
     }
   }
   g.MessageChannel = MessageChannel;
+
+  // Dedicated workers (D374): the script runs on a thread of its own with no DOM, and a message is
+  // copied as JSON text, so only what JSON keeps survives. The URL must be the page's own origin, as
+  // a browser requires. `type: "module"` and `SharedWorker` are not implemented.
+  // An entry leaves on terminate or when the worker's thread ends.
+  // bounded: the native's MAX_WORKERS (8), refused past.
+  const WORKERS = new Map();
+  let workerSeq = 0;
+  class Worker extends EventTarget {
+    constructor(url, options) {
+      super();
+      if (options && options.type === "module") {
+        throw new DOMException("module workers are not supported yet", "NotSupportedError");
+      }
+      const target = resolveFetchUrl(url);
+      const id = ++workerSeq;
+      const refused = n.workerStart(id, target);
+      if (refused != null) throw new DOMException(String(refused[1]), String(refused[0]));
+      this._id = id;
+      this._url = target;
+      this.onmessage = this.onerror = null;
+      WORKERS.set(id, this);
+    }
+    postMessage(data) {
+      if (!WORKERS.has(this._id)) return;
+      const json = JSON.stringify({ v: data });
+      const refused = n.workerPost(this._id, json);
+      if (refused != null) throw new DOMException(String(refused[1]), String(refused[0]));
+    }
+    terminate() {
+      WORKERS.delete(this._id);
+      n.workerTerminate(this._id);
+    }
+  }
+  g.Worker = Worker;
 
   // Alpha item 8: the legacy dialog calls a page still makes in a submit handler or before a
   // destructive action. This shell draws no dialogs — there is no user here to ask — so each answers

@@ -3367,3 +3367,28 @@ sent, a refused preflight sending no POST, XHR in both directions, a public page
 beacon still refused, and a redirect to a third origin needing `*`. `site.rs` gained two unit tests.
 meow-js, meow-shell, meow-net, meow-cli and meow-corpus match staging's results. Date: 2026-12-19.
 
+## D374: Dedicated workers on their own thread and runtime
+
+Why: `new Worker(...)` threw `ReferenceError`, so a page that moves parsing, search indexing or a
+codec into a background script stopped at that line, and libraries that feature-test `Worker` chose
+paths this browser could not run.
+
+How: `workerStart` checks that the script is the page's own origin (a `SecurityError` otherwise, as
+a browser throws) and allowed by the page's policy as a script a script adds, then starts a thread
+(`meow-js/src/worker.rs`) with a QuickJS runtime of its own: a 32 MiB heap, a 2 s budget per task
+and an interrupt that the page's `terminate()` (or the page going away) trips at once, so a busy
+loop is stopped, not waited out. The thread fetches the script as the page's own same-origin request
+and requires a JavaScript content type. Messages cross both ways as JSON text over bounded queues
+(64 waiting, 1 MiB each); the page's queue full throws `QuotaExceededError`, the worker's blocks the
+worker. `Js::poll_fetches` hands the page each message as a `MessageEvent` and each uncaught worker
+error as an `error` event, and a worker whose thread ended leaves the list, so `has_pending_fetches`
+keeps the loop awake only while a worker lives. At most 8 run at once. The worker's global is a small
+prelude: `postMessage`, message listeners, `close`, same-origin `importScripts`, timers (at most 1000),
+`console`, `location` and `navigator`; a listener or timer that throws is reported and the rest run.
+
+Verify: `crates/meow-js/tests/workers.rs` (6 tests) was RED first (`ReferenceError`) and GREEN after: a
+message round trip with no DOM in the worker, timers plus listeners plus `importScripts`, a throwing
+and a missing script each firing `error`, a cross-origin URL throwing `SecurityError`, `terminate()`
+stopping a busy loop well inside the 2 s budget and `close()` ending a worker from inside, and the
+eighth worker as the last one allowed. meow-js and meow-shell match staging's results. Date: 2026-12-19.
+

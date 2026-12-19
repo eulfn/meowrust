@@ -27,6 +27,7 @@ mod modules;
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 mod test_common;
+mod worker;
 
 /// Heap ceiling for one document's runtime; a script past it gets an "out of memory" exception.
 pub const MEMORY_LIMIT: usize = 64 << 20;
@@ -1316,6 +1317,9 @@ pub enum ScrollRequest {
 
 type PendingScroll = Rc<RefCell<Option<ScrollRequest>>>;
 
+/// The page's running dedicated workers, oldest first.
+type Workers = Rc<RefCell<Vec<worker::WorkerHandle>>>;
+
 /// One document's JavaScript engine.
 pub struct Js {
     // Field order matters: the context drops before the runtime.
@@ -1333,6 +1337,8 @@ pub struct Js {
     /// Time spent fetching a module the loader asked for, which [`Js::charge`] leaves out of the
     /// page's budget.
     excluded: Rc<Cell<Duration>>,
+    /// The page's running dedicated workers; dropping one stops its thread.
+    workers: Workers,
     t0: Instant,
     /// Time spent inside JS so far (S6). The page budget is this, not time since load: an idle page
     /// must keep working when the user clicks 5 s after it loaded.
@@ -1654,6 +1660,7 @@ impl Js {
                 excluded: excluded.clone(),
             },
         );
+        let workers: Workers = Rc::default();
         let t0 = Instant::now();
         let page_deadline = Rc::new(Cell::new(t0 + PAGE_BUDGET));
         let handles = Handles::default();
@@ -1676,6 +1683,7 @@ impl Js {
                     errors.clone(),
                     fetches.clone(),
                     sockets.clone(),
+                    workers.clone(),
                     t0,
                     page_deadline.clone(),
                     persistent,
@@ -1707,6 +1715,7 @@ impl Js {
             sockets,
             modules,
             excluded,
+            workers,
             t0,
             spent: Cell::new(Duration::ZERO),
             last: Cell::new(t0),
@@ -2168,7 +2177,7 @@ impl Js {
             });
             arrived
         };
-        let settled = done.len() + scripts.len();
+        let settled = done.len() + scripts.len() + self.poll_workers();
         for (id, label, source) in scripts {
             self.run_added_script(id, &label, source, true);
         }
@@ -2245,6 +2254,54 @@ impl Js {
         !self.fetches.borrow().is_empty()
             || !self.script_fetches.borrow().is_empty()
             || !self.sockets.borrow().is_empty()
+            || !self.workers.borrow().is_empty()
+    }
+
+    /// Hand the page what its workers sent since the last poll, in order: a `message` or an `error` on
+    /// the `Worker` object. A worker whose thread has ended leaves the list. Returns how many events.
+    fn poll_workers(&self) -> usize {
+        let (events, gone) = {
+            let mut workers = self.workers.borrow_mut();
+            let mut events = Vec::new();
+            let mut gone = Vec::new();
+            workers.retain(|w| {
+                loop {
+                    match w.rx.try_recv() {
+                        Ok(event) => events.push((w.id, event)),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break true,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            gone.push(w.id);
+                            break false;
+                        }
+                    }
+                }
+            });
+            (events, gone)
+        };
+        let count = events.len();
+        for (id, event) in events {
+            let _: Option<()> = self.host("workerEvent", |ctx| {
+                let init = Object::new(ctx.clone())?;
+                init.set("id", id)?;
+                match event {
+                    worker::FromWorker::Message(json) => {
+                        init.set("type", "message")?;
+                        init.set("data", json)?;
+                    }
+                    worker::FromWorker::Error(why) => {
+                        init.set("type", "error")?;
+                        init.set("data", why)?;
+                    }
+                }
+                Ok(init.into_value())
+            });
+        }
+        for id in gone {
+            let _: Option<()> = self.host("workerGone", |ctx| {
+                Ok(rquickjs::Value::new_number(ctx.clone(), id))
+            });
+        }
+        count
     }
 
     /// Run the scripts the page added since the last pass (M6, [`Added`]): the inline ones now, in the order
@@ -3464,6 +3521,7 @@ fn install<'js>(
     errors: Rc<RefCell<Vec<String>>>,
     fetches: Rc<RefCell<Vec<InFlight>>>,
     sockets: Sockets,
+    workers: Workers,
     t0: Instant,
     page_deadline: Rc<Cell<Instant>>,
     persistent: bool,
@@ -4893,6 +4951,70 @@ fn install<'js>(
                         s.buffered.load(std::sync::atomic::Ordering::Relaxed) as f64
                     }),
             )
+        });
+    }
+    // Dedicated workers: the script must be the page's own origin and allowed by its policy;
+    // each worker is a thread and a runtime, at most `worker::MAX_WORKERS` at once. A refusal comes
+    // back as the [name, message] of the `DOMException` the prelude throws.
+    {
+        let workers = workers.clone();
+        let policy = policy.clone();
+        native!("workerStart", |_c, d, id: f64, url: String| {
+            let refuse = |name: &str, why: &str| Ok(Some(vec![name.to_owned(), why.to_owned()]));
+            let base = d.url().clone();
+            let Ok(target) = base.join(&url) else {
+                return refuse("SyntaxError", "invalid worker url");
+            };
+            if !same_origin(&base, &target) {
+                return refuse(
+                    "SecurityError",
+                    "a worker's script must be the page's own origin",
+                );
+            }
+            if !policy
+                .borrow()
+                .allows_added_external(base.as_str(), target.as_str(), None)
+            {
+                return refuse("SecurityError", "blocked by Content-Security-Policy");
+            }
+            if workers.borrow().len() >= worker::MAX_WORKERS {
+                return refuse(
+                    "QuotaExceededError",
+                    &format!("too many workers (limit {})", worker::MAX_WORKERS),
+                );
+            }
+            match worker::spawn(id, base.to_string(), target.to_string()) {
+                Ok(handle) => {
+                    workers.borrow_mut().push(handle);
+                    Ok::<_, Error>(None)
+                }
+                Err(why) => refuse("OperationError", &why),
+            }
+        });
+    }
+    {
+        let workers = workers.clone();
+        native!("workerPost", |_c, _d, id: f64, json: String| {
+            if json.len() > worker::MAX_WORKER_MESSAGE {
+                return Ok(Some(vec![
+                    "DataCloneError".to_owned(),
+                    "the message is over the 1 MiB limit".to_owned(),
+                ]));
+            }
+            let workers = workers.borrow();
+            let Some(w) = workers.iter().find(|w| w.id == id) else {
+                return Ok::<_, Error>(None);
+            };
+            Ok(w.post(json)
+                .err()
+                .map(|why| vec!["QuotaExceededError".to_owned(), why]))
+        });
+    }
+    {
+        let workers = workers.clone();
+        native!("workerTerminate", |_c, _d, id: f64| {
+            workers.borrow_mut().retain(|w| w.id != id);
+            Ok::<_, Error>(())
         });
     }
     // `fetch()` (M6): the request runs on its own thread, so a page waiting on the network never holds
