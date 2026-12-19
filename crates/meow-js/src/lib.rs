@@ -2284,6 +2284,7 @@ impl Js {
             for _ in 0..socket::EVENTS_PER_POLL {
                 match s.events.try_recv() {
                     Ok(event) => {
+                        s.taken(&event);
                         let closed = matches!(event, socket::SocketEvent::Closed(..));
                         events.push((s.id, event));
                         if closed {
@@ -5032,11 +5033,11 @@ fn install<'js>(
                             socket::MAX_SOCKETS
                         )));
                     }
-                    let Some(sock) =
-                        socket::open(id, base.to_string(), target.to_string(), protocols)
-                    else {
-                        return Ok(Some("could not start the socket".to_owned()));
-                    };
+                    let sock =
+                        match socket::open(id, base.to_string(), target.to_string(), protocols) {
+                            Ok(sock) => sock,
+                            Err(why) => return Ok(Some(why)),
+                        };
                     sockets.borrow_mut().push(sock);
                     Ok::<Option<String>, Error>(None)
                 },
@@ -5082,7 +5083,7 @@ fn install<'js>(
                         .buffered
                         .fetch_add(len, std::sync::atomic::Ordering::Relaxed)
                         + len;
-                    let _ = sock.out.send(message);
+                    sock.send(message);
                     Ok::<f64, Error>(total as f64)
                 },
             )?,
@@ -5092,7 +5093,7 @@ fn install<'js>(
         let sockets = sockets.clone();
         native!("wsClose", |_c, _d, id: f64, code: f64, reason: String| {
             if let Some(sock) = sockets.borrow().iter().find(|s| s.id == id) {
-                let _ = sock.out.send(socket::Outgoing::Close(code as u16, reason));
+                sock.send(socket::Outgoing::Close(code as u16, reason));
             }
             Ok::<_, Error>(())
         });

@@ -317,3 +317,80 @@ fn sends_past_the_buffer_cap_fail_the_socket_instead_of_queueing() {
     assert_eq!(&sent[2..], ["true", "2"], "{got}");
     assert_eq!(&parts[1..], ["error", "close:1006:false"], "{got}");
 }
+
+/// A send the server never takes fails the socket: once the kernel's buffers are full, the socket
+/// thread's write times out, and that ends the connection with `error` and an unclean close, as a
+/// broken connection does. A thread that ignored the failure kept the frame in the library's
+/// own unbounded write buffer, the counted queue let the page send again, and the bytes grew
+/// outside every cap for as long as the server stayed deaf.
+#[test]
+fn a_send_the_server_never_takes_fails_the_socket() {
+    let base = serve_deaf();
+    let (mut doc, js) = page(
+        &format!(
+            r#"<p id=o></p><script>{LOG}
+            var ws = new WebSocket('{base}/');
+            ws.onopen = () => {{
+              var chunk = 'x'.repeat(1 << 20);
+              for (var i = 0; i < 15; i++) ws.send(chunk);
+              L('sent');
+            }};
+            ws.onerror = () => L('error');
+            ws.onclose = (e) => L('close:' + e.code + ':' + e.wasClean);
+            </script>"#
+        ),
+        "http://127.0.0.1/page.html",
+    );
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let got = loop {
+        js.enter(&mut doc, |_| {
+            js.poll_fetches();
+            js.tick(Instant::now());
+        });
+        let got = text(&doc, "o");
+        if got.contains("close:") {
+            break got;
+        }
+        assert!(Instant::now() < deadline, "a deaf server never failed the socket: {got}");
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(got, "sent|error|close:1006:false");
+}
+
+/// What the event loop holds of a socket's incoming messages is bounded in bytes, not only in
+/// count: a page that does not poll (a background tab does not tick) leaves the server's 1 MiB
+/// messages waiting, and past a few MiB the socket thread stops reading, so the server is held
+/// back by TCP instead of 64 MiB a socket piling up in the engine.
+#[test]
+fn unread_messages_stop_the_socket_reading_after_a_few_mib() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("ws://{}", listener.local_addr().unwrap());
+    let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = sent.clone();
+    thread::spawn(move || {
+        let Ok((stream, _)) = listener.accept() else { return };
+        let Ok(mut ws) = tungstenite::accept(stream) else { return };
+        let chunk = vec![7u8; 1 << 20];
+        while ws.send(Message::Binary(chunk.clone().into())).is_ok() {
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    let (mut doc, js) = page(
+        &format!(
+            r#"<p id=o></p><script>{LOG}
+            var ws = new WebSocket('{base}/');
+            ws.onopen = () => L('open');
+            </script>"#
+        ),
+        "http://127.0.0.1/page.html",
+    );
+    settle_until(&mut doc, &js, "open");
+    // The page stops polling, as a background tab does; the server keeps sending.
+    thread::sleep(Duration::from_secs(3));
+    let n = sent.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        n < 40,
+        "the server could push {n} MiB at a page that read none of it"
+    );
+    drop(js);
+}

@@ -3752,3 +3752,28 @@ after (at most 16 KiB a throw, the ten errors still cut and marked). The unit te
 whole line then cutting, for lines at and around the cap with an escape, a multi-byte character, a
 bidi override or two escapes on each side of the cut. The throwing-interval test passes unchanged,
 in about 1.4 s. Date: 2026-12-19.
+
+## D390: socket threads are counted while they live, and a socket's memory is bounded both ways
+
+Why: the review of PR #34 and of D388's send cap found three ways a page still grew memory or
+threads outside every cap. A write the server never took timed out, the error was dropped, and the
+frame stayed in tungstenite's write buffer (unbounded by default), while the counted queue let the
+page send again. A socket the page failed or dropped left its list at once but its thread drained the
+whole queue first, a blocked write at a time, so a page could fail and reopen sockets (or reload
+itself) and hold hundreds of threads and their queued data. And only the active tab ticks, so a
+background tab's sockets each kept up to 64 incoming messages of 1 MiB.
+
+How: a failed write fails the socket (error, then close 1006). The page's sends go through a shared
+queue; dropping the `Socket` marks it gone and empties the queue at once, and the thread ends at its
+next turn. Every socket thread holds a slot of a browser-wide count, `MAX_LIVE_SOCKETS` (64, four
+pages' worth), from before it starts until it ends, so a thread still waiting on the network after
+its page let go of it is counted; past the count a new socket is refused like any other. A thread
+stops reading while the page has not taken `MAX_INBOX` (4 MiB) of what it handed over, so the server
+waits on TCP instead.
+
+Verify: in `crates/meow-js/tests/websocket.rs`, `a_send_the_server_never_takes_fails_the_socket` was
+RED first (never closed) and `unread_messages_stop_the_socket_reading_after_a_few_mib` was RED first
+(the server pushed 74 MiB at a page that read none of it); `crates/meow-js/tests/websocket_threads.rs`
+`socket_threads_of_pages_that_went_away_still_count` was RED first (a fifth page opened all 16 sockets
+while 64 threads of gone pages waited on handshakes). All three GREEN after; the six existing socket
+tests unchanged. Date: 2026-12-19.
