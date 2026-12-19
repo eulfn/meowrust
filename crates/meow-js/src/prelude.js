@@ -3501,6 +3501,39 @@
     },
   };
 
+  // `crypto.subtle`: `digest` hashes with SHA-1/256/384/512 through one native; every other method
+  // is here so a page's feature test finds it, and rejects with `NotSupportedError`. Like a
+  // browser's, it exists only in a secure context.
+  const subtleBytes = (data) => {
+    if (data instanceof ArrayBuffer) return new Uint8Array(data);
+    if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    throw new TypeError("crypto.subtle: the data is not a BufferSource");
+  };
+  const subtle = {
+    digest(algorithm, data) {
+      try {
+        const name = String(typeof algorithm === "object" && algorithm !== null ? algorithm.name : algorithm)
+          .toUpperCase();
+        if (!["SHA-1", "SHA-256", "SHA-384", "SHA-512"].includes(name)) {
+          return Promise.reject(new DOMException("Unrecognized algorithm name", "NotSupportedError"));
+        }
+        const out = n.digest(name, Array.from(subtleBytes(data)));
+        return Promise.resolve(new Uint8Array(out).buffer);
+      } catch (e) {
+        return Promise.reject(e);
+      }
+    },
+  };
+  for (const m of ["encrypt", "decrypt", "sign", "verify", "generateKey", "deriveKey", "deriveBits",
+    "importKey", "exportKey", "wrapKey", "unwrapKey"]) {
+    subtle[m] = () => Promise.reject(new DOMException("crypto.subtle." + m + " is not supported", "NotSupportedError"));
+  }
+  Object.defineProperty(g.crypto, "subtle", {
+    get: () => (g.isSecureContext ? subtle : undefined),
+    enumerable: true,
+    configurable: true,
+  });
+
   // Alpha item 8: CustomEvent and window.postMessage.
   class CustomEvent extends Ev {
     constructor(type, init = {}) {

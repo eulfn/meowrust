@@ -2682,3 +2682,26 @@ subclass dispatch), `the_document_window_and_character_data_interfaces_exist` an
 `an_element_is_wrapped_in_its_tags_interface` (`instanceof` per tag, `new Image()`, a prototype
 member reaching only its tag, a custom element keeping its class, the constructors refused).
 Date: 2026-12-18.
+
+## D370: `crypto.subtle.digest`, and the rest of `subtle` as rejecting stubs
+
+Why: `crypto.subtle` was undefined. A single-page app's sign-in hashes its PKCE code verifier with
+`crypto.subtle.digest("SHA-256", …)` before it sends the user to the identity provider, and cache
+keys and content checks hash the same way, so those flows threw a `TypeError` at the first step.
+
+How: a native `digest(algorithm, bytes)` beside `random` hashes with the SHA family the TLS stack
+already carries (`aws-lc-rs`: SHA-1, SHA-256, SHA-384, SHA-512), so no dependency is added. The
+prelude's `crypto.subtle.digest` takes the algorithm as a string or `{name}` in any case, takes an
+`ArrayBuffer`, a typed array or a `DataView` (just the bytes it views), and resolves to an
+`ArrayBuffer`; an unknown algorithm rejects with `NotSupportedError` and data that is not a buffer
+with `TypeError`, as a browser's do. The other `subtle` methods exist, so a page's feature test
+finds them, and reject with `NotSupportedError`. `crypto.subtle` is an accessor that answers
+`undefined` outside a secure context (`window.isSecureContext`), which is where a browser hides it.
+No cap, budget or trust rule moved: the bytes cross as one array under the page's memory limit,
+and the hash runs inside the script's deadline.
+
+Verify: `crates/meow-shell/tests/subtle_digest.rs` was RED first (`subtle` undefined) and GREEN
+after: `digest_hashes_bytes_with_the_sha_family` (the published test vectors for "abc" and the
+empty string, and a `DataView` over part of a buffer),
+`an_unknown_algorithm_or_a_bad_input_rejects` and `subtle_exists_only_in_a_secure_context`.
+Date: 2026-12-19.
