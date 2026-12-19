@@ -101,7 +101,7 @@
   matches `prelude.js` today: the document has
   `getElementById`, `querySelector`/`querySelectorAll`, `getElementsByTagName`/`getElementsByClassName`,
   `getElementsByName`, `createElement`, `createTextNode`, `body`/`head`/`documentElement`, `title`,
-  `scripts`/`currentScript`, `links`/`anchors`/`images`, `readyState`, `hidden`, `fonts`, `hasFocus`,
+  `scripts`/`currentScript`, `links`/`anchors`/`images`, `readyState`, `hidden`/`visibilityState` (the tab on screen or not), `fonts`, `hasFocus`,
   `characterSet`/`contentType` (the response's encoding label, uppercased, and MIME type),
   `activeElement` (the focused element, else the body), `baseURI` (the document's `<base href>`
   resolved, or its own address),
@@ -171,7 +171,9 @@
   (a `PointerEvent` for the one mouse pointer, fired before `mousedown`/`mouseup`; cancelling `pointerdown`
   holds back the press's `mousedown` and `mouseup` but not its `click`; no `pointermove`, `pointerover`,
   pointer capture or touch pointers), `DOMContentLoaded`, `load`,
-  `beforeunload`, `unload`, `message`; `CustomEvent` carries `detail`, `document.createEvent` builds the interface its
+  `beforeunload`, `pagehide`, `unload`, `pageshow` (after `load`; `persisted` is always false, there
+  is no back-forward cache), `visibilitychange` (a tab switch, and once when a visible page unloads), `message`;
+  `CustomEvent` carries `detail`, `document.createEvent` builds the interface its
   name picks from the DOM's legacy table (`Event`/`Events`/`HTMLEvents`, `UIEvent(s)`, `MouseEvent(s)`, `KeyboardEvent`,
   `FocusEvent`, `CustomEvent`, `MessageEvent`, `StorageEvent`; any other name throws `NotSupportedError`) with
   `initCustomEvent`, `initUIEvent` and `initMouseEvent` (D347; no `initKeyboardEvent`, and an `init*` call during a

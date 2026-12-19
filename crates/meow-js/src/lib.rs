@@ -1807,6 +1807,21 @@ impl Js {
         self.last.set(now);
     }
 
+    /// Whether the shell last called this page's tab visible ([`Js::set_visible`]).
+    pub fn is_visible(&self) -> bool {
+        self.visible.get()
+    }
+
+    /// The page's tab went on or off screen: `document.hidden` follows [`Js::is_visible`], and the
+    /// page's `visibilitychange` listeners run once, at the document and the window. A page that has
+    /// started to unload hears nothing more.
+    pub fn visibility_changed(&self) {
+        let visible = self.visible.get();
+        let _: Option<()> = self.host("visibilityChanged", |ctx| {
+            Ok(rquickjs::Value::new_bool(ctx.clone(), visible))
+        });
+    }
+
     /// The viewport offset a script's `scrollY`/`pageYOffset` read until the next one: the shell writes
     /// it at the start of a call into JS and before a scroll event is dispatched, so a listener woken by
     /// a move sees the new offset.

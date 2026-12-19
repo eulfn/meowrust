@@ -352,13 +352,21 @@ impl PageDoc {
     }
 
     /// D129: tell this page's engine whether it is the active tab, so a background tab's idle
-    /// refill drops to a tenth of the visible rate. No engine (or a refused page) ignores it. This
-    /// build dispatches no `visibilitychange`, so no page script runs here — nothing for
-    /// [`PageDoc::with_js`] to check after.
+    /// refill drops to a tenth of the visible rate. No engine (or a refused page) ignores it. A
+    /// change runs the page's `visibilitychange` listeners, so it goes through
+    /// [`PageDoc::with_js`] like every other entry point; telling a page what it already is runs
+    /// nothing.
     pub fn set_visible(&mut self, visible: bool) {
-        if let Some(js) = &self.js {
-            js.set_visible(visible);
+        let Some(js) = &self.js else { return };
+        let changed = js.is_visible() != visible;
+        js.set_visible(visible);
+        if !changed {
+            return;
         }
+        self.with_js(|page| {
+            let Some(js) = &page.js else { return };
+            js.enter(&mut page.html, |_| js.visibility_changed());
+        });
     }
 
     /// The work every path that ran page JavaScript owes the shell before its next style pass: play
