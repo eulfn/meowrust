@@ -209,7 +209,8 @@ chosen by the page, so a hostile page must not be able to make Enter take you so
   everything else is parsed as HTML.
 - **JavaScript** is an embedded QuickJS engine: inline and external scripts run in document order before
   the first paint, and scripts a script adds run too. It has a DOM subset, events, timers,
-  `requestAnimationFrame`, `fetch` and `XMLHttpRequest` (the page's own site only), `history.pushState`,
+  `requestAnimationFrame`, `fetch` and `XMLHttpRequest` (another site only when it allows the page, by CORS, and never with your
+  cookies), `history.pushState`,
   `localStorage` and `sessionStorage` (per site, capped), `URL`, `matchMedia`, `getComputedStyle` (partial),
   `MutationObserver`, `IntersectionObserver` and `navigator`. A script is cut off after 2 seconds, a page's
   scripts after 5 seconds in total, and a page's script memory is capped at 64 MiB.
@@ -268,7 +269,8 @@ Real gaps, roughly in the order you will meet them:
   you are used to.
 - **JavaScript is a subset**: modules load only from the page's own site, `window.open` only opens a background
   tab when you click, no mouse-move events (hover events such as `mouseover` and the window's `resize` do fire),
-  and `fetch`/`XMLHttpRequest` reach only the page's own site.
+  and `fetch`/`XMLHttpRequest` reach another site only when it allows the page (CORS), without cookies, and a
+  public page cannot reach your own machine or local network.
 - **Nothing is kept on disk but history, bookmarks, the session and `localStorage`**: cookies and the page
   cache last for the run, so closing the browser logs you out and the next start downloads every page again.
 - **Forms**: PUT and DELETE forms are dropped and a file input sends no file.

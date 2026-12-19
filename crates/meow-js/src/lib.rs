@@ -1494,9 +1494,8 @@ const DEFAULT_FETCH_CONTENT_TYPE: &str = "text/plain;charset=UTF-8";
 /// Most `fetch()` calls a page may have in flight at once (F4): each is a thread that can hold a 32 MiB body.
 const MAX_PENDING_FETCHES: usize = 16;
 
-/// The rule `fetch()` enforces on its target for now: the same scheme, host and port as the page. A
-/// `file://` page's origin is opaque, so it can fetch nothing (CORS and cross-origin requests are not
-/// implemented).
+/// Whether `fetch()`'s target is the page's own origin: the same scheme, host and port. Anything else
+/// goes through CORS. A `file://` page's origin is opaque, so it is never the same origin.
 fn same_origin(doc: &url::Url, target: &url::Url) -> bool {
     let http = |u: &url::Url| matches!(u.scheme(), "http" | "https");
     http(doc) && http(target) && doc.origin() == target.origin()
@@ -4924,8 +4923,20 @@ fn install<'js>(
                     let Ok(target) = base.join(&url) else {
                         return Ok(Some("invalid url".to_owned()));
                     };
-                    if !same_origin(&base, &target) {
-                        return Ok(Some("cross-origin fetch not supported yet".to_owned()));
+                    // Another origin goes through CORS, on http(s) only. A beacon stays
+                    // same-origin: nobody reads its answer, so there is no CORS check to make.
+                    let cross_origin = !same_origin(&base, &target);
+                    if cross_origin {
+                        let http = |u: &url::Url| matches!(u.scheme(), "http" | "https");
+                        if !http(&base) || !http(&target) {
+                            return Ok(Some(
+                                "only an http(s) page can fetch an http(s) URL of another origin"
+                                    .to_owned(),
+                            ));
+                        }
+                        if ignore_response {
+                            return Ok(Some("a beacon may not go to another origin".to_owned()));
+                        }
                     }
                     let method = method.to_ascii_uppercase();
                     if !matches!(method.as_str(), "GET" | "POST") {
@@ -4985,7 +4996,12 @@ fn install<'js>(
                                     headers: &headers,
                                     body,
                                 };
-                                let done = match meow_net::fetch_page(&doc_url, request) {
+                                let answer = if cross_origin {
+                                    meow_net::fetch_cors(&doc_url, request)
+                                } else {
+                                    meow_net::fetch_page(&doc_url, request)
+                                };
+                                let done = match answer {
                                     Ok(response) => {
                                         // A beacon's response is nobody's to read: skip the decode
                                         // rather than build a body that is dropped at the poller.
@@ -5015,7 +5031,15 @@ fn install<'js>(
                                         redirected: false,
                                         body: None,
                                         bytes: None,
-                                        error: Some(err.to_string()),
+                                        // Another origin's failure reaches the page as Fetch's bare
+                                        // "Failed to fetch", so a page cannot tell a refused port from a
+                                        // CORS refusal and scan with it; the reason goes to the log.
+                                        error: Some(if cross_origin {
+                                            to_stderr(&format!("cross-origin fetch: {err}"));
+                                            "Failed to fetch".to_owned()
+                                        } else {
+                                            err.to_string()
+                                        }),
                                     },
                                 };
                                 tx.send(done).ok();

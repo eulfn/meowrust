@@ -572,6 +572,10 @@ enum Jar<'a> {
     ForDocument(&'a str),
     /// No document at all: a fresh, cookie-less agent for every hop.
     Isolated,
+    /// A page's cross-origin request (CORS): a fresh, cookie-less agent for every hop, with
+    /// mixed content judged against the document and a public page kept off this machine and the
+    /// local network on every hop.
+    Credentialless(&'a str),
 }
 
 /// The per-request rules every redirect hop re-checks (D73): the jar it may use, and — for a page's
@@ -704,6 +708,23 @@ impl<'a> Route<'a> {
         Route {
             jar: Jar::ForDocument(doc),
             same_origin: true,
+            initiator: None,
+            referrer: Some(doc),
+            referrer_policy: ReferrerPolicy::default(),
+            navigation: false,
+            image_policy: None,
+            style_policy: None,
+            form_policy: None,
+        }
+    }
+
+    /// A page's cross-origin `fetch()`: no cookies on any hop, mixed content and the local
+    /// network judged on every hop, and the page as the referrer. Redirects may leave the origin; the
+    /// CORS check is made on the response the chain lands on.
+    fn for_cors(doc: &'a str) -> Route<'a> {
+        Route {
+            jar: Jar::Credentialless(doc),
+            same_origin: false,
             initiator: None,
             referrer: Some(doc),
             referrer_policy: ReferrerPolicy::default(),
@@ -3686,6 +3707,7 @@ fn send_start(
                 Jar::TopLevel => site::partition_of(url),
                 Jar::ForDocument(doc) => site::partition_of(doc),
                 Jar::Isolated => site::NO_DOCUMENT_PARTITION.to_owned(),
+                Jar::Credentialless(doc) => site::partition_of(doc),
             },
             url: url.to_owned(),
             first_party,
@@ -3697,7 +3719,9 @@ fn send_start(
     // an http page would otherwise be served to an https document without ever reaching the check in the
     // hop loop below.
     let mixed = |target: &str| match route.jar {
-        Jar::ForDocument(doc) => mixed_content_refusal(Some(doc), target),
+        Jar::ForDocument(doc) | Jar::Credentialless(doc) => {
+            mixed_content_refusal(Some(doc), target)
+        }
         _ => None,
     };
     if let Some(why) = mixed(url) {
@@ -3818,6 +3842,17 @@ fn send_start(
             // A fresh, cookie-less agent for this hop; the certificate exception the user granted is
             // the connector's business, so it still applies (D170).
             Jar::Isolated => (build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT), None),
+            // A cross-origin request carries no cookies on any hop, and every hop is judged as the
+            // first was: mixed content, and a public page reaching this machine or the local network.
+            Jar::Credentialless(doc) => {
+                if let Some(why) = mixed_content_refusal(Some(doc), &current) {
+                    return Err(refused(&current, why));
+                }
+                if let Some(why) = site::private_network_refusal(doc, &current) {
+                    return Err(refused(&current, why));
+                }
+                (build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT), None)
+            }
         };
         // A form POST is a top-level navigation, so a cross-site hop's response may still set cookies
         // for its site (RFC 6265bis 4.1.2.7) even though the hop itself carried none (D60). The hop's
@@ -4051,7 +4086,9 @@ fn send_start(
 /// re-serves (`send_once`'s and `document_start`'s) all ask this.
 fn cached_copy_refusal(hit: &cache::Hit, route: Route<'_>) -> Option<NetError> {
     let mixed = match route.jar {
-        Jar::ForDocument(doc) => mixed_content_refusal(Some(doc), &hit.final_url),
+        Jar::ForDocument(doc) | Jar::Credentialless(doc) => {
+            mixed_content_refusal(Some(doc), &hit.final_url)
+        }
         _ => None,
     };
     if let Some(why) = mixed {
@@ -4367,6 +4404,228 @@ pub fn fetch_page(doc_url: &str, request: PageRequest<'_>) -> Result<PageRespons
         final_url: raw.final_url,
         redirected: raw.redirects > 0,
     })
+}
+
+/// The response headers a cross-origin page may always read (Fetch's CORS-safelisted response header
+/// names); any other needs the server's `Access-Control-Expose-Headers`.
+const CORS_SAFE_RESPONSE_HEADERS: [&str; 7] = [
+    "cache-control",
+    "content-language",
+    "content-length",
+    "content-type",
+    "expires",
+    "last-modified",
+    "pragma",
+];
+
+/// Whether a request header may go cross-origin without a preflight (Fetch's CORS-safelisted request
+/// headers): `accept`, `accept-language` and `content-language` with any value a page may send, and a
+/// `content-type` that is a form, multipart or plain-text type.
+fn cors_safelisted(name: &str, value: &str) -> bool {
+    match name.to_ascii_lowercase().as_str() {
+        "accept" | "accept-language" | "content-language" => value.len() <= 128,
+        "content-type" => {
+            let essence = value
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            matches!(
+                essence.as_str(),
+                "application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain"
+            )
+        }
+        _ => false,
+    }
+}
+
+/// Whether a response's `Access-Control-Allow-Origin` lets the page at `origin` read it: `*`, or that
+/// origin exactly. No credentials are ever sent cross-origin here, so `*` is enough.
+fn cors_allows(headers: &[(String, String)], origin: &str) -> bool {
+    headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("access-control-allow-origin"))
+        .is_some_and(|(_, value)| {
+            let value = value.trim();
+            value == "*" || value == origin
+        })
+}
+
+/// The comma-separated tokens of every `name` header, trimmed.
+fn header_tokens(headers: &[(String, String)], name: &str) -> Vec<String> {
+    headers
+        .iter()
+        .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+        .flat_map(|(_, v)| {
+            v.split(',')
+                .map(|t| t.trim().to_owned())
+                .collect::<Vec<_>>()
+        })
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// A page's request to another origin (CORS). It carries the page's `Origin` and no cookies on
+/// any hop; one that is not a simple request is preflighted with `OPTIONS` first, and goes only when
+/// the server allows its method and headers; the response is handed back only when its
+/// `Access-Control-Allow-Origin` allows the page, and then with only the headers a cross-origin page
+/// may read. A public page may not reach this machine or the local network, by the host or by what it
+/// resolves to. The method is `GET` or `POST`, as for [`fetch_page`].
+pub fn fetch_cors(doc_url: &str, request: PageRequest<'_>) -> Result<PageResponse, NetError> {
+    let url = request.url;
+    let origin = site::origin(doc_url).unwrap_or_else(|| "null".to_owned());
+    if let Some(why) = mixed_content_refusal(Some(doc_url), url) {
+        return Err(refused(url, why));
+    }
+    if let Some(why) = site::private_network_refusal(doc_url, url) {
+        return Err(refused(url, why));
+    }
+    let shape = match (request.method, request.body) {
+        ("GET", None) => Shape::get(),
+        ("POST", Some((content_type, body))) => Shape::post(content_type, body),
+        ("POST", None) => Shape::post("", &[]),
+        ("GET", Some(_)) => return Err(refused(url, "a GET fetch cannot carry a body".into())),
+        (other, _) => {
+            return Err(refused(
+                url,
+                format!("fetch method {other} is not supported yet"),
+            ));
+        }
+    };
+    // What would need a preflight: a request header outside the safelist, and a POST body's own type.
+    let mut unsafe_names: Vec<String> = request
+        .headers
+        .iter()
+        .filter(|(name, value)| !cors_safelisted(name, value))
+        .map(|(name, _)| name.to_ascii_lowercase())
+        .collect();
+    if let Some((content_type, _)) = request.body
+        && !content_type.is_empty()
+        && !cors_safelisted("content-type", content_type)
+    {
+        unsafe_names.push("content-type".to_owned());
+    }
+    unsafe_names.sort();
+    unsafe_names.dedup();
+    if !unsafe_names.is_empty() {
+        cors_preflight(doc_url, &origin, url, request.method, &unsafe_names)?;
+    }
+    let named_accept = request
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("accept"));
+    let accept = named_accept.map_or(Accept::Any.value(), |(_, value)| *value);
+    let mut headers: Vec<(&str, &str)> = request
+        .headers
+        .iter()
+        .copied()
+        .filter(|(name, _)| !name.eq_ignore_ascii_case("accept"))
+        .collect();
+    headers.push(("origin", origin.as_str()));
+    let raw = send(
+        agent(),
+        url,
+        MAX_BODY_BYTES,
+        shape.headers(&headers),
+        None,
+        accept,
+        Route::for_cors(doc_url),
+    )?;
+    // A redirect to yet another origin taints the request's origin to `null` (Fetch), so the answer
+    // there must allow `*` or `null`.
+    let tainted = raw.redirects > 0 && site::origin(&raw.final_url) != site::origin(url);
+    let allowed_as = if tainted { "null" } else { origin.as_str() };
+    if !cors_allows(&raw.headers, allowed_as) {
+        return Err(refused(
+            url,
+            "the response does not allow this page's origin (CORS)".to_owned(),
+        ));
+    }
+    let exposed: Vec<String> = header_tokens(&raw.headers, "access-control-expose-headers")
+        .into_iter()
+        .map(|t| t.to_ascii_lowercase())
+        .collect();
+    let any = exposed.iter().any(|t| t == "*");
+    let headers = raw
+        .headers
+        .into_iter()
+        .filter(|(name, _)| {
+            let name = name.to_ascii_lowercase();
+            name != "set-cookie"
+                && name != "set-cookie2"
+                && (any
+                    || CORS_SAFE_RESPONSE_HEADERS.contains(&name.as_str())
+                    || exposed.contains(&name))
+        })
+        .collect();
+    Ok(PageResponse {
+        status: raw.status,
+        headers,
+        body: raw.body.bytes,
+        charset: raw.body.charset,
+        final_url: raw.final_url,
+        redirected: raw.redirects > 0,
+    })
+}
+
+/// The `OPTIONS` preflight of a cross-origin request: no cookies, no redirects (a preflight that
+/// redirects fails, as Fetch says), and it passes only when the response is a 2xx whose
+/// `Access-Control-Allow-Origin` allows the page, whose `Access-Control-Allow-Methods` names the method
+/// (a `GET` or `POST` needs no mention), and whose `Access-Control-Allow-Headers` names every header
+/// in `names` (or `*`).
+fn cors_preflight(
+    doc_url: &str,
+    origin: &str,
+    url: &str,
+    method: &str,
+    names: &[String],
+) -> Result<(), NetError> {
+    let upgraded = hsts::upgrade(url);
+    let target = upgraded.as_deref().unwrap_or(url);
+    if let Some(why) = mixed_content_refusal(Some(doc_url), target) {
+        return Err(refused(url, why));
+    }
+    let agent = build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT);
+    let mut builder = agent
+        .options(target)
+        .header("origin", origin)
+        .header("access-control-request-method", method)
+        .header("referer", doc_url);
+    if !names.is_empty() {
+        builder = builder.header("access-control-request-headers", names.join(","));
+    }
+    let response = builder
+        .call()
+        .map_err(|e| refused(url, format!("CORS preflight failed: {e}")))?;
+    let status = response.status().as_u16();
+    let headers: Vec<(String, String)> = response
+        .headers()
+        .iter()
+        .filter_map(|(n, v)| Some((n.as_str().to_owned(), v.to_str().ok()?.to_owned())))
+        .collect();
+    let refuse = |why: &str| Err(refused(url, format!("CORS preflight refused: {why}")));
+    if !(200..300).contains(&status) {
+        return refuse(&format!("status {status}"));
+    }
+    if !cors_allows(&headers, origin) {
+        return refuse("the origin is not allowed");
+    }
+    let methods = header_tokens(&headers, "access-control-allow-methods");
+    if !matches!(method, "GET" | "POST" | "HEAD")
+        && !methods.iter().any(|m| m == "*" || m == method)
+    {
+        return refuse(&format!("the method {method} is not allowed"));
+    }
+    let allowed: Vec<String> = header_tokens(&headers, "access-control-allow-headers")
+        .into_iter()
+        .map(|t| t.to_ascii_lowercase())
+        .collect();
+    let wildcard = allowed.iter().any(|t| t == "*");
+    if let Some(missing) = names.iter().find(|n| !wildcard && !allowed.contains(n)) {
+        return refuse(&format!("the header {missing} is not allowed"));
+    }
+    Ok(())
 }
 
 /// One request's shape: the method with its body, and any request headers of its own (`fetch()` is the

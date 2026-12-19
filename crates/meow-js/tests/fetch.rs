@@ -686,10 +686,7 @@ fn a_cross_origin_fetch_rejects_with_a_type_error() {
 
     settle(&mut doc, &js);
 
-    assert_eq!(
-        text(&doc, "o"),
-        "TypeError: cross-origin fetch not supported yet"
-    );
+    assert_eq!(text(&doc, "o"), "TypeError: Failed to fetch");
     assert!(seen.try_recv().is_err(), "nothing was sent");
 }
 

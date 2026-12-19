@@ -3338,3 +3338,32 @@ Verify: `crates/meow-js/tests/modules.rs` was RED first (no module ran) and GREE
 `a_module_the_page_adds_runs_as_a_module`; two unit tests in `crates/meow-js/src/modules.rs` cover the
 import scan and specifier resolution.
 Date: 2026-12-19.
+
+## D373: Cross-origin fetch and XHR, checked by CORS
+
+Why: `fetch()` and XHR refused every other origin, so a page that reads an API on another host (a
+CDN, a public JSON service, a sign-in provider's metadata) got `cross-origin fetch not supported yet`
+and lost whatever depended on it. Fen chose to allow other origins, checked by CORS.
+
+How: `fetchStart` sends a cross-origin http(s) request to `meow_net::fetch_cors` instead of refusing it.
+That call carries the page's `Origin` and no cookies on any hop (a new `Jar::Credentialless` route, a
+fresh agent per hop), refuses mixed content, and keeps a public page off this machine and the local
+network on every hop, by the host as written or by any address it resolves to
+(`site::private_network_refusal`). A request with a header outside the CORS safelist, or a body type
+other than form, multipart or plain text, is preflighted with `OPTIONS` (no redirects, a 2xx, the
+origin allowed, the method and every header named or `*`), and nothing else is sent when that fails.
+The answer is handed back only when `Access-Control-Allow-Origin` is `*` or the page's origin (`*` or
+`null` after a redirect to a third origin, which taints the origin), and then with only the safelisted
+headers and those `Access-Control-Expose-Headers` names; `Set-Cookie` never. Any cross-origin failure
+reaches the page as Fetch's bare `Failed to fetch`, so a page cannot tell a closed port from a refusal
+and scan with it; the reason goes to stderr. XHR is built on fetch and gets all of this. A beacon stays
+same-origin, since nobody reads its answer. `fetch.rs`'s cross-origin test pinned the old refusal
+message; it now expects `Failed to fetch` and still checks that nothing was sent to the closed port.
+
+Verify: `crates/meow-js/tests/cors.rs` (9 tests) was RED first (7 failed on the old refusal, the beacon
+test passed) and GREEN after: a simple GET read with `Origin` and no `Cookie`, safelisted and exposed
+headers only, a missing allow-origin rejected after the request went, a JSON POST preflighted and then
+sent, a refused preflight sending no POST, XHR in both directions, a public page kept off loopback, a
+beacon still refused, and a redirect to a third origin needing `*`. `site.rs` gained two unit tests.
+meow-js, meow-shell, meow-net, meow-cli and meow-corpus match staging's results. Date: 2026-12-19.
+
