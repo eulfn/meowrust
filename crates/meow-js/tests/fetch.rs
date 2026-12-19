@@ -943,3 +943,97 @@ fn a_response_form_data_rejects_an_already_used_body() {
 
     assert_eq!(text(&doc, "o"), "a=1|TypeError|true");
 }
+
+/// `fetch(new Request(...))`: the Request carries the URL (resolved against the page), the method,
+/// the headers and the body, and the request on the wire is the one it describes.
+#[test]
+fn fetch_sends_the_request_a_request_object_describes() {
+    let (base, seen) = serve(|_| ok_json("{}"));
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          var r = new Request("save", { method: "post", headers: { "X-Kind": "cat" }, body: "name=meow" });
+          document.getElementById("o").textContent = r.method + " " + (r.url === location.href.replace("page.html", "save")) + " " + r.headers.get("x-kind");
+          fetch(r).then(function (res) { document.getElementById("o").textContent += " " + res.status; },
+                        function (e) { document.getElementById("o").textContent += " ERR " + e; });
+        </script>"#,
+        &format!("{base}/dir/page.html"),
+    );
+    settle(&mut doc, &js);
+    assert_eq!(text(&doc, "o"), "POST true cat 200");
+    let request = seen.recv().unwrap();
+    assert!(request.starts_with("POST /dir/save "), "{request}");
+    assert!(
+        request.to_ascii_lowercase().contains("x-kind: cat"),
+        "{request}"
+    );
+    assert!(request.ends_with("name=meow"), "{request}");
+}
+
+/// A Request made from another one copies it, and the second argument overrides what it names.
+#[test]
+fn a_request_made_from_another_copies_it_with_the_overrides() {
+    let (base, seen) = serve(|_| ok_json("{}"));
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          var a = new Request("/a", { method: "PUT", headers: { "X-One": "1" }, body: "first" });
+          var b = new Request(a, { method: "POST", body: "second" });
+          var c = new Request(new URL("/c", location.href));
+          document.getElementById("o").textContent = [b.url === a.url, b.method, b.headers.get("x-one"), c.method, c.url.endsWith("/c")].join(" ");
+          fetch(b, { headers: { "X-Two": "2" } }).then(function (res) { document.getElementById("o").textContent += " " + res.status; });
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+    settle(&mut doc, &js);
+    assert_eq!(text(&doc, "o"), "true POST 1 GET true 200");
+    let request = seen.recv().unwrap();
+    assert!(request.starts_with("POST /a "), "{request}");
+    let lower = request.to_ascii_lowercase();
+    assert!(
+        lower.contains("x-two: 2"),
+        "fetch's own init overrides the headers: {request}"
+    );
+    assert!(!lower.contains("x-one"), "{request}");
+    assert!(request.ends_with("second"), "{request}");
+}
+
+/// A GET or HEAD Request with a body is a TypeError, as in a browser.
+#[test]
+fn a_get_or_head_request_with_a_body_is_a_type_error() {
+    let (doc, _js) = page(
+        r#"<p id="o"></p><script>
+          var out = [];
+          ["GET", "HEAD"].forEach(function (m) {
+            try { new Request("/x", { method: m, body: "no" }); out.push(m + " made"); }
+            catch (e) { out.push(m + " " + (e instanceof TypeError)); }
+          });
+          try { new Request("/x", { method: "POST", body: "yes" }); out.push("POST made"); }
+          catch (e) { out.push("POST threw"); }
+          document.getElementById("o").textContent = out.join(",");
+        </script>"#,
+        "http://127.0.0.1:1/page.html",
+    );
+    assert_eq!(text(&doc, "o"), "GET true,HEAD true,POST made");
+}
+
+/// `clone()` copies a Request whose body is unread, and throws once the body has been used.
+#[test]
+fn a_request_clones_until_its_body_is_used() {
+    let (mut doc, js) = page(
+        r#"<p id="o"></p><script>
+          var r = new Request("/x", { method: "POST", body: "hello", headers: { "X-A": "1" } });
+          var c = r.clone();
+          var out = [c.method, c.headers.get("x-a"), c.url === r.url, r.bodyUsed];
+          r.text().then(function (t) {
+            out.push(t, r.bodyUsed);
+            try { r.clone(); out.push("cloned"); } catch (e) { out.push(e instanceof TypeError); }
+            return c.text();
+          }).then(function (t) {
+            out.push(t);
+            document.getElementById("o").textContent = out.join(",");
+          });
+        </script>"#,
+        "http://127.0.0.1:1/page.html",
+    );
+    settle(&mut doc, &js);
+    assert_eq!(text(&doc, "o"), "POST,1,true,false,hello,true,true,hello");
+}

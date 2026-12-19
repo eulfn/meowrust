@@ -3116,7 +3116,65 @@
     try { return new URL(raw).href; } catch (_) {}
     try { return new URL(raw, g.location.href).href; } catch (_) { return raw; }
   }
+  // --- Request: what `fetch()` is asked to send, as an object a page can build, copy and hand over.
+  // `fetch(request, init)` reads its URL, method, headers, body and signal, and `init` overrides any
+  // of them, as the Fetch standard's own constructor does. The body is held as given (a string or a
+  // FormData), not as a stream: `body` returns it and the readers below use it up once.
+  class Request {
+    constructor(input, init) {
+      const o = init ?? {};
+      const from = input instanceof Request ? input : null;
+      if (from && from.bodyUsed) throw new TypeError("Request: the body was already used");
+      this.url = from ? from.url : resolveFetchUrl(input);
+      this.method = String(o.method != null ? o.method : from ? from.method : "GET").toUpperCase();
+      this.headers = new Headers(o.headers != null ? o.headers : from ? from.headers : undefined);
+      const body = o.body !== undefined ? o.body : from ? from._body : null;
+      if (body != null && (this.method === "GET" || this.method === "HEAD")) {
+        throw new TypeError("Request: a " + this.method + " request cannot have a body");
+      }
+      this._body = body == null ? null : body;
+      this._used = false;
+      this.signal = o.signal !== undefined ? o.signal : from ? from.signal : null;
+      this.credentials = String(o.credentials ?? (from ? from.credentials : "same-origin"));
+      this.mode = String(o.mode ?? (from ? from.mode : "cors"));
+      this.redirect = String(o.redirect ?? (from ? from.redirect : "follow"));
+    }
+    get body() { return this._body; }
+    get bodyUsed() { return this._used; }
+    // The body's text, used up once; a FormData body reads as its urlencoded pairs.
+    _take() {
+      if (this._used) return Promise.reject(new TypeError("body already used"));
+      if (this._body != null) this._used = true;
+      const b = this._body;
+      if (b == null) return Promise.resolve("");
+      if (b instanceof FormData) {
+        const pairs = new URLSearchParams();
+        b.forEach((v, k) => pairs.append(k, String(v)));
+        return Promise.resolve(pairs.toString());
+      }
+      return Promise.resolve(String(b));
+    }
+    text() { return this._take(); }
+    json() { return this._take().then((t) => JSON.parse(t)); }
+    arrayBuffer() { return this._take().then((t) => new TextEncoder().encode(t).buffer); }
+    clone() {
+      if (this._used) throw new TypeError("Request: the body was already used");
+      return new Request(this);
+    }
+  }
+  g.Request = Request;
   g.fetch = (input, init) => {
+    // A Request passed in is what to send, and `init` overrides what it names. Its body is used up.
+    if (input instanceof Request) {
+      const req = input;
+      if (req.bodyUsed) return Promise.reject(new TypeError("body already used"));
+      init = Object.assign(
+        { method: req.method, headers: req.headers, body: req._body, signal: req.signal },
+        init || {},
+      );
+      if (req._body != null) req._used = true;
+      input = req.url;
+    }
     const o = init || {};
     // `init.signal` (the AbortSignal block at the end): an aborted one sends nothing; an abort while in flight
     // rejects at once, and the result the native request still brings back is dropped by `fetchDone`.

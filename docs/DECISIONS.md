@@ -3936,3 +3936,22 @@ loopback before and is refused after. A live rebinding name was not tried. Date:
 The review's last item, shadow cost, needed no change: every canvas native asks the deadline before
 it runs, so a loop of shadowed draws ends at the script budget
 (`a_loop_of_shadowed_draws_ends_at_the_script_budget`).
+
+## D406: a Request object, and fetch() takes one
+
+Why: the review of a queued fix. There was no `Request` global, so `fetch(new Request(url))` threw,
+and a page that built a Request to pass around (most fetch wrappers do) requested `[object Object]`
+or never ran.
+
+How: `class Request` in the prelude, next to `Headers` and `Response`. It takes a string, a URL or a
+Request, and an init. `url` is resolved against `location.href` as `fetch()` resolves its own;
+`method` is uppercased; `headers` is a `Headers`; it keeps `body`, `signal`, `credentials`, `mode`
+and `redirect`. A GET or HEAD with a body is a `TypeError`. Its body is held as given, not as a
+stream: `text()`, `json()` and `arrayBuffer()` use it up once, and `clone()` throws after that.
+`fetch(request, init)` sends what the Request describes, with `init` overriding what it names, and
+uses the Request's body up.
+
+Verify: four tests in `crates/meow-js/tests/fetch.rs`, all failing before and passing after: a POST
+with a header and a body built as a Request reaches the loopback server as described; a Request
+made from another copies it with the overrides (and `fetch`'s own init overrides its headers); the
+GET and HEAD body errors; and `clone()` before and after the body is read. Date: 2026-12-19.
