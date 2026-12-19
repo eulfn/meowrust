@@ -3263,4 +3263,42 @@ Verify: `crates/meow-shell/tests/subtle_digest.rs` was RED first (`subtle` undef
 after: `digest_hashes_bytes_with_the_sha_family` (the published test vectors for "abc" and the
 empty string, and a `DataView` over part of a buffer),
 `an_unknown_algorithm_or_a_bad_input_rejects` and `subtle_exists_only_in_a_secure_context`.
+
+## D371: `WebSocket`, on a thread per socket over this workspace's own TLS
+
+Why: `WebSocket` was undefined, so chat, live scores, collaborative editors and dashboards that
+update over a socket threw a `ReferenceError` or never connected. Fen chose to add it with a new
+library for the protocol.
+
+How: `tungstenite` 0.30.0 does the opening handshake and the framing, with only its `handshake`
+feature: the TCP connection, the environment's HTTP `CONNECT` proxy (the one ureq honours) and the
+TLS are `meow-net`'s, so a `wss:` socket is verified by the same rustls configuration, trust anchors
+and accepted-certificate exceptions as the page's requests. It adds ten packages to the lock file
+(`tungstenite`, the `sha1` chain and `data-encoding`), all MIT or Apache-2.0. `meow-net` refuses,
+before any byte leaves, a scheme other than `ws`/`wss`, a `ws:` socket from an `https` page, and a
+socket from a public page to this machine or the local network — by the host as written and by
+every address it resolves to, so a name pointed at 127.0.0.1 is refused too — and upgrades `ws:` to
+`wss:` for a host on the HSTS list. The handshake sends `Origin`, the user agent and the page's
+subprotocols, and no cookies, so a socket cannot carry the user's session to a site the page does
+not belong to. Messages and frames over 1 MiB close the socket with 1009. In `meow-js` each socket
+runs on a thread of its own: the page's sends go to it over a channel, and its events come back
+over one that holds 64, so a page that stops reading makes the thread wait rather than buffer.
+`poll_fetches` hands those events to the page (64 a socket a poll) and `has_pending_fetches` stays
+true while a socket is open, so the event loop keeps polling. The `wsOpen` native also checks the
+page's `connect-src` (a socket's scheme mapped onto http(s)) and a cap of 16 sockets a page. The
+prelude's `WebSocket` throws `SyntaxError` for a bad URL, scheme, fragment or subprotocol list and
+`SecurityError` for mixed content, as a browser does; `send` before `open` is `InvalidStateError`,
+and `close` checks its code and reason. A failure tells the page only that the connection failed,
+never why, so a page cannot probe which hosts and ports answer. When the engine goes away, each
+socket's thread sees its channel close, sends a 1001 close and ends.
+
+Verify: `crates/meow-js/tests/websocket.rs` was RED first (`WebSocket` undefined) and GREEN after,
+against a loopback server built on the same library:
+`a_socket_opens_exchanges_text_and_binary_and_closes` (subprotocol, `Origin`, text, `ArrayBuffer`
+messages both ways, a server close with code and reason),
+`a_blob_is_the_default_binary_type`, `bad_urls_and_calls_throw_as_a_browser_does`,
+`a_refused_connection_fires_error_then_an_unclean_close` and
+`a_public_page_cannot_open_a_socket_to_this_machine`; and two unit tests in
+`crates/meow-net/src/ws.rs` for the address and target rules. meow-net's 28 failing tests fail the
+same way on staging in the environment this was written in.
 Date: 2026-12-19.

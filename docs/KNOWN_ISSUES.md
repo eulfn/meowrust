@@ -291,6 +291,13 @@
   a secure context only, as in a browser; `encrypt`, `decrypt`, `sign`, `verify`, `importKey`,
   `exportKey`, `generateKey` and the rest reject with `NotSupportedError`, so a page that signs a
   token or decrypts a payload in the page cannot. | minor | D370 | open
+- **`WebSocket` sends no cookies and offers no extensions.** A page's socket (D371) carries `Origin` and
+  the page's subprotocols but no cookies, so a server that signs a socket in by cookie refuses it; no
+  `permessage-deflate`; a page cannot send a message over 1 MiB, and one that large from the server
+  closes the socket with 1009; at most 16 sockets a page; only an HTTP `CONNECT` proxy from the environment is used (no
+  SOCKS); a background tab's socket events wait until the tab is active again, and the event loop
+  polls every 5 ms while a socket is open. A public page cannot open a socket to this machine or the
+  local network, which a page that drives a local app over a socket would need. | minor | D371 | open
 - **Blitz's `is_focussable` reads `disabled` through `attr_parsed::<bool>`**, which the bare attribute the parser writes
   for `<input disabled>` does not satisfy (D61). The Tab order no longer trusts it: `interact::focusables` drops any node
   carrying the `disabled` attribute before it asks, so a disabled field or button is skipped in both directions, and

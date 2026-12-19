@@ -16,3 +16,4 @@ base64.workspace = true
 
 [dev-dependencies]
 blitz-html.workspace = true
+tungstenite.workspace = true
