@@ -2712,3 +2712,27 @@ the element's image, and a canvas past the cap staying usable. `compat_interface
 (`typeof getContext("2d")` was "object" for null and stays "object"). meow-js, meow-shell, meow-cli
 and meow-corpus match staging's results. Date: 2026-12-19.
 
+## D377: Canvas text through the page's own fonts and text engine
+
+Why: canvas drawing (D376) left `fillText`/`strokeText` as no-ops and `measureText` as a guess, so
+chart labels, game scores and every canvas UI with words drew none, and code that sizes boxes from
+`measureText` placed them wrongly. Fen chose to keep building on the open canvas PR.
+
+How: the prelude parses the context's `font` shorthand (style and weight words, a size in any CSS
+unit or keyword, an optional line height, and the family list) and keeps the old font when the new one
+does not parse, as the spec says. `meow-js/src/canvas_text.rs` lays the string out with parley using
+the document's own font context (a new vendored blitz-dom accessor, `font_context`), so the page's
+system and `@font-face` fonts and their fallback apply exactly as to the page's text; each positioned
+glyph's outline is read with skrifa into one tiny-skia path, flipped to y-down, with the baseline
+start at the origin. The canvas fills or strokes that path placed at the text's position, moved for
+`textAlign` and `textBaseline` and squeezed across for `maxWidth`, under the current transform, with the
+style's gradient kept in the page's coordinates. `measureText` answers the layout's width, the fonts'
+ascent and descent, and the glyph outlines' real vertical extent. skrifa 0.50 with `std` was already
+built for blitz-dom and parley 0.14 for meow-shell, so the lock gains only two names on meow-js.
+
+Verify: `crates/meow-js/tests/canvas_text.rs` (4 tests) was RED first (no ink, the estimate, the bad
+font kept) and GREEN after: ink only where the text is, measuring that follows the string and the
+font, right and centre alignment with the top baseline, and a stroke, a `maxWidth` squeeze and a bad
+`font` ignored. `canvas.rs` still passes. meow-js and meow-shell match staging's results. Date:
+2026-12-19.
+

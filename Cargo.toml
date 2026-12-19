@@ -64,6 +64,8 @@ anyrender_vello = "0.17.0"
 # features, png through `image`), so no new package comes in.
 tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", "simd"] }
 png = "=0.18.1"
+# D377: canvas text outlines; blitz-dom already builds skrifa 0.50 with only `std`, so nothing new comes in.
+skrifa = { version = "=0.50.0", default-features = false, features = ["std"] }
 # Must match blitz-shell's exact pin, so the `ApplicationHandler` wrapper sees the same winit.
 winit = "=0.31.0-beta.5"
 # D108: test only — `meow-shell`'s text-editing tests name `Modifiers`, which blitz-traits does not re-export. The

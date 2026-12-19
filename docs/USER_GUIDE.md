@@ -203,8 +203,8 @@ chosen by the page, so a hostile page must not be able to make Enter take you so
   the first paint, and scripts a script adds run too. It has a DOM subset, events, timers,
   `requestAnimationFrame`, `fetch` and `XMLHttpRequest` (the page's own site only), `history.pushState`,
   `localStorage` and `sessionStorage` (per site, capped), `URL`, `matchMedia`, `getComputedStyle` (partial),
-  `MutationObserver`, `IntersectionObserver`, `navigator` and `<canvas>` 2D drawing (shapes, images and
-  gradients; no text yet). A script is cut off after 2 seconds, a page's
+  `MutationObserver`, `IntersectionObserver`, `navigator` and `<canvas>` 2D drawing (shapes, images,
+  gradients and text). A script is cut off after 2 seconds, a page's
   scripts after 5 seconds in total, and a page's script memory is capped at 64 MiB.
 - **Forms** work on `http` and `https` pages, with GET and POST (also `multipart/form-data`). On a local
   `file://` page a GET form works and a POST form shows a page saying why it was not sent. After a form has
