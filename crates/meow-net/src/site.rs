@@ -93,6 +93,73 @@ pub fn same_site(doc_url: Option<&str>, url: &str) -> bool {
     }
 }
 
+/// Whether `ip` is this machine or the local network: loopback, private, link-local, carrier-grade
+/// NAT, unspecified, or an IPv4-mapped IPv6 address of one of those.
+pub(crate) fn local_address(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || (o[0] == 100 && (64..128).contains(&o[1]))
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return local_address(IpAddr::V4(v4));
+            }
+            let first = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Whether a host, as written in a URL, is this machine or the local network on its face.
+pub(crate) fn local_host(host: &str) -> bool {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return local_address(ip);
+    }
+    let lower = bare.to_ascii_lowercase();
+    lower == "localhost" || lower.ends_with(".localhost")
+}
+
+/// Whether the document at `doc_url` is a public page: an http(s) page whose host is not this machine
+/// or the local network. A `file:` page, or one with no host, is the user's own and is not public.
+pub(crate) fn public_document(doc_url: &str) -> bool {
+    let Ok(url) = Url::parse(doc_url) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|h| !local_host(h))
+}
+
+/// Why a request from the page at `doc_url` to `url` may not leave, when it is a public page reaching
+/// this machine or the local network: by the host as written, or by any address it resolves to (so a
+/// name pointed at 127.0.0.1 is refused too). `None` when it may.
+pub(crate) fn private_network_refusal(doc_url: &str, url: &str) -> Option<String> {
+    use std::net::ToSocketAddrs;
+    if !public_document(doc_url) {
+        return None;
+    }
+    let target = Url::parse(url).ok()?;
+    let host = target.host_str()?;
+    let why = || Some("a public page may not reach this machine or the local network".to_owned());
+    if local_host(host) {
+        return why();
+    }
+    let port = target.port_or_known_default().unwrap_or(80);
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let local = (bare, port)
+        .to_socket_addrs()
+        .is_ok_and(|mut addrs| addrs.any(|a| local_address(a.ip())));
+    if local { why() } else { None }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,5 +279,32 @@ mod tests {
         // A real site is unchanged; a port is not part of it.
         assert_eq!(partition_of("https://a.example.com/x"), "example.com");
         assert_eq!(partition_of("http://127.0.0.1:8080/x"), "127.0.0.1");
+    }
+
+    #[test]
+    fn local_hosts_and_addresses_are_this_machine_or_the_local_network() {
+        for host in [
+            "127.0.0.1",
+            "localhost",
+            "a.localhost",
+            "10.0.0.2",
+            "192.168.1.1",
+            "[::1]",
+            "169.254.0.1",
+            "100.64.0.1",
+        ] {
+            assert!(local_host(host), "{host}");
+        }
+        for host in ["8.8.8.8", "example.com", "[2001:db8::1]"] {
+            assert!(!local_host(host), "{host}");
+        }
+    }
+
+    #[test]
+    fn only_a_public_page_is_kept_off_the_local_network() {
+        assert!(private_network_refusal("http://example.com/", "http://127.0.0.1:1/").is_some());
+        assert!(private_network_refusal("http://example.com/", "http://localhost/").is_some());
+        assert!(private_network_refusal("http://127.0.0.1:2/", "http://127.0.0.1:1/").is_none());
+        assert!(private_network_refusal("file:///tmp/a.html", "http://127.0.0.1:1/").is_none());
     }
 }

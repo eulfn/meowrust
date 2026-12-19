@@ -303,3 +303,14 @@
   `img-src 'none'` can still display `data:;base64,…` bytes. The bytes are the page's own and nothing
   leaves the machine, so this is a conformance gap rather than an egress one; judging every `data:` URL
   needs a request kind from Blitz. | minor | 02-later-fef3314-254cba8 review | open, needs a request kind
+- **Cross-origin `fetch()` and XHR (CORS, D373)**: another origin answers the page only when its
+  `Access-Control-Allow-Origin` is `*` or the page's origin, and a request that is not a simple one is
+  preflighted with `OPTIONS` first. No credentials ever go cross-origin: no cookies on any hop,
+  `credentials: "include"` and `withCredentials` are ignored, and a `Set-Cookie` in the answer is
+  dropped. Only `GET` and `POST`, as for same-origin fetch; `mode` (`no-cors`, `same-origin`) is not
+  read, so a `no-cors` request is checked like any other and cannot give an opaque response; `Response.type`
+  does not exist. The CORS check is made on the answer the redirect chain lands on, not on each hop.
+  A cross-origin failure reaches the page as `Failed to fetch`; the reason goes to stderr. A public page
+  cannot reach loopback, private, link-local or carrier-grade NAT addresses, by the host or by what it
+  resolves to, but the name is resolved again to connect, so a DNS answer that changes between the two
+  is not caught. `sendBeacon` and module scripts stay same-origin.
