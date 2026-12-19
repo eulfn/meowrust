@@ -3936,3 +3936,18 @@ loopback before and is refused after. A live rebinding name was not tried. Date:
 The review's last item, shadow cost, needed no change: every canvas native asks the deadline before
 it runs, so a loop of shadowed draws ends at the script budget
 (`a_loop_of_shadowed_draws_ends_at_the_script_budget`).
+
+## D403: a test proves a poll takes at most a batch of a worker's messages
+
+Why: the review of 9c0fe06. D398 bounded `poll_workers` to `socket::EVENTS_PER_POLL` messages per
+worker and poll, but no test failed with the bound taken out: a real worker's queue holds as many
+messages as one batch, so only a worker refilling it during the drain shows the difference, and that
+is a race no test can win every time.
+
+How: a `#[doc(hidden)]` seam, `Js::queue_worker_messages`, adds a worker with no thread whose outbox
+already holds the messages, as a worker that outran the page leaves it. The page has no `Worker`
+object for it, so the messages go nowhere. No runtime path calls it.
+
+Verify: `one_poll_takes_at_most_a_batch_of_a_workers_waiting_messages`
+(`crates/meow-js/tests/workers.rs`) sees 64, 64, 64 and 8 messages over four polls of 200 waiting;
+with the bound replaced by an unbounded loop it saw 200, 0, 0, 0 and failed. Date: 2026-12-19.

@@ -366,3 +366,19 @@ fn a_flooding_worker_is_drained_a_batch_per_poll() {
     );
     assert_eq!(until(&mut doc, &js, "all"), "all");
 }
+
+/// One poll takes at most a batch of a worker's queued messages, however many are waiting, so a
+/// worker that posts faster than the page polls cannot hold the page's thread in one drain. The
+/// queue is filled before the first poll (no worker thread races it), so the batch is counted.
+#[test]
+fn one_poll_takes_at_most_a_batch_of_a_workers_waiting_messages() {
+    let (mut doc, js) = page(
+        "<p id=o></p><script>1</script>",
+        "http://127.0.0.1:1/page.html",
+    );
+    js.queue_worker_messages(200);
+    let polls: Vec<usize> = (0..4)
+        .map(|_| js.enter(&mut doc, |_| js.poll_fetches()))
+        .collect();
+    assert_eq!(polls, [64, 64, 64, 8], "messages taken per poll");
+}
