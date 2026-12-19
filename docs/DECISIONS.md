@@ -2708,3 +2708,21 @@ and a missing script each firing `error`, a cross-origin URL throwing `SecurityE
 stopping a busy loop well inside the 2 s budget and `close()` ending a worker from inside, and the
 eighth worker as the last one allowed. meow-js and meow-shell match staging's results. Date: 2026-12-19.
 
+## D379: fetch and XHR inside workers, under the page's rules
+
+Why: workers (D374) had no network access, and the most common reason a page starts a worker is to
+fetch and parse data off the main thread, so such code stopped at its first `fetch`. Fen chose to keep
+building on the open workers PR.
+
+How: the worker gets a `fetchStart` native that applies the page's rules (the worker's own origin,
+which a worker shares with its page; `GET` or `POST`; the same header validation and forbidden-header
+filter, through the crate's `header_pairs`) and runs `meow_net::fetch_page` on a thread of its own, at
+most 16 at once. The worker's loop waits at most 5 ms while a fetch is out and hands each arrived
+answer to the worker prelude's `fetchDone`, which settles the promise with a `Response` (status,
+headers, url, `text`/`json`). A small `Headers` and an `XMLHttpRequest` built on that `fetch` complete it.
+
+Verify: two tests in `crates/meow-js/tests/workers.rs` were RED first (no answer reached the page) and
+GREEN after: a worker's GET with JSON, a POST with a header and body echoed back, and a refused
+cross-origin fetch as a `TypeError`; and a worker's XHR. The six earlier worker tests still pass.
+meow-js and meow-shell match staging's results. Date: 2026-12-19.
+
