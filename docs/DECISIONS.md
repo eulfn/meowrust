@@ -3936,3 +3936,21 @@ loopback before and is refused after. A live rebinding name was not tried. Date:
 The review's last item, shadow cost, needed no change: every canvas native asks the deadline before
 it runs, so a loop of shadowed draws ends at the script budget
 (`a_loop_of_shadowed_draws_ends_at_the_script_budget`).
+
+## D408: a script src with an absolute URL behind a root path is fetched from that URL
+
+Why: the review of a queued fix. A src like `/https://static.example/x.js` (a broken CDN rewrite)
+was joined onto the page's own host, so the page asked itself for `/https://static.example/x.js`.
+meow-net already repairs that shape for stylesheets, fonts and images. Checked on staging 9c0fe06
+before the change: the new test's server B saw no request at all.
+
+How: meow-js joins every script src through `script_url`, which applies meow-net's own rule
+(`repair_root_absolute`, now public): a root path whose first segment is an absolute http(s) URL
+becomes that URL, and the outer query moves onto it when the inner URL has none. The parser's
+scripts, added scripts, the policy checks and the fetch itself all use it, so a script is judged at
+the URL it is fetched from. `//host/x.js`, plain root paths and relative srcs join as before.
+
+Verify: `a_script_src_with_an_absolute_url_behind_a_root_path_is_fetched_from_that_url`
+(`crates/meow-js/tests/script_fetch.rs`, two servers: B sees `/x.js` for the parsed script and
+`/x.js?v=2` for one made with `createElement`, A sees no path starting with `/http`) failed before
+and passes after; `ordinary_script_srcs_are_not_repaired` passes both ways. Date: 2026-12-19.
