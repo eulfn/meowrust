@@ -2681,6 +2681,32 @@ Verify: three tests in `crates/meow-js/tests/interfaces.rs` were RED first and G
 subclass dispatch), `the_document_window_and_character_data_interfaces_exist` and
 `an_element_is_wrapped_in_its_tags_interface` (`instanceof` per tag, `new Image()`, a prototype
 member reaching only its tag, a custom element keeping its class, the constructors refused).
+
+## D351: a page's external scripts can be fetched off its thread before they run
+
+Why: since D327 the window paints a page before its scripts run, but the run itself still fetched
+every external script on the window thread (`collect`, six at a time). On `bbc.com/news` that is
+several seconds after the first frame in which the window takes no key, no scroll and no Esc
+(docs/ALPHA.md "Missing for daily use", item 1). The fetch has to be able to start, and finish, without
+the page's thread waiting on it before the shell can run the scripts only once their bytes are here.
+
+How: the fetch phase of `collect` is now `ScriptFetch`: the same workers (at most six at once), the
+same limits (`MAX_EXTERNAL_SCRIPTS`, `MAX_EXTERNAL_BYTES`, the batch deadline read on the page's
+thread), the same fill-in naming the limit that stopped a script, and the same landing order for
+`async` scripts, but on detached threads with a shared slot table instead of a scope. `collect` starts
+one and waits for it, so `run_scripts` without a prefetch behaves as before. `Js::prefetch_scripts`
+starts one and keeps it in the engine, returning at once; its `wake` callback fires when the last
+worker ends, and `Js::scripts_fetched` says so. `run_scripts` uses the prefetched bodies when the
+page's planned `(src, integrity)` list is still the same, waiting for any still in flight, and
+otherwise drops the prefetch and fetches as before. Dropping a fetch (the page went first) stops its
+workers taking new scripts; a fetch in flight ends on its own timeout, as before. No cap, deadline or
+policy changes, and nothing in the shell calls the prefetch yet.
+
+Verify: `crates/meow-js/tests/prefetch.rs` (a prefetch of three scripts held 400 ms returns in under
+250 ms, wakes once, runs nothing, and the run then takes under 300 ms with no second request; a run
+started before the bodies land waits and fetches once; a page with no external script has nothing to
+wait for) failed before and passes; `script_fetch` and `prepared` stay green, and the rest of meow-js
+passes but for the timing-dependent `events.rs` interval test, which fails the same on staging here.
 Date: 2026-12-18.
 ## D347: `document.createEvent` builds the interface its name picks, with the legacy `init*` calls
 

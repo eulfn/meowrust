@@ -9,8 +9,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1350,6 +1350,9 @@ pub struct Js {
     added: Rc<RefCell<Added>>,
     /// Added scripts whose `src` is being fetched; [`Js::poll_fetches`] runs each when it arrives.
     script_fetches: RefCell<Vec<AddedFetch>>,
+    /// The document's external scripts, fetching off this thread since [`Js::prefetch_scripts`];
+    /// [`Js::run_scripts`] takes their bodies from here.
+    prefetch: Option<ScriptFetch>,
     /// `localStorage`'s map, file and dirty bit: written once a second from [`Js::tick`] and once on drop.
     storage: Rc<RefCell<Storage>>,
     /// The document's `Content-Security-Policy` (S13), as `meow-net` read it: a script this refuses
@@ -1672,6 +1675,7 @@ impl Js {
             handles,
             added,
             script_fetches: RefCell::default(),
+            prefetch: None,
             storage,
             policy,
             inline_handlers,
@@ -4696,116 +4700,254 @@ fn plan_scripts(
     planned
 }
 
+/// The `(src, integrity)` of each external script a plan fetches, in plan order: what a prefetch is
+/// matched against before its bodies are used.
+fn fetch_keys(planned: &[(NodeId, String, ScriptSource, Timing)]) -> Vec<(String, Option<String>)> {
+    planned
+        .iter()
+        .filter_map(|(_, _, source, _)| match source {
+            ScriptSource::External { src, integrity, .. } => Some((src.clone(), integrity.clone())),
+            ScriptSource::Inline(_) => None,
+        })
+        .collect()
+}
+
+/// The document's external scripts fetching on threads of their own (F014, F019): at most
+/// `SCRIPT_THREADS` at a time, and bounded in total — at most [`MAX_EXTERNAL_SCRIPTS`] fetches and
+/// [`MAX_EXTERNAL_BYTES`] of bodies, and one deadline for the whole set. A worker takes no new
+/// script once either is reached, or once the fetch is dropped; what is left over fails with the
+/// reason named, like a failed fetch. [`collect`] waits for one it starts itself; a prefetch keeps one
+/// in the engine so the page's thread is free while the bytes arrive.
+struct ScriptFetch {
+    keys: Vec<(String, Option<String>)>,
+    base: Option<url::Url>,
+    shared: Arc<FetchShared>,
+}
+
+/// What the workers of a [`ScriptFetch`] fill in.
+#[derive(Default)]
+struct FetchSlots {
+    /// One per external script, `None` until a worker fetched it.
+    results: Vec<Option<Result<(String, usize), String>>>,
+    /// Indices into `results`, in the order their fetches landed (`async` scripts run in it).
+    landed: Vec<usize>,
+    /// Workers still running.
+    workers: usize,
+}
+
+struct FetchShared {
+    slots: Mutex<FetchSlots>,
+    ended: Condvar,
+    cursor: AtomicUsize,
+    bytes: AtomicUsize,
+    stop: AtomicBool,
+    started: Instant,
+    deadline: Duration,
+}
+
+/// How many external scripts are fetched at once. A burst limit, not a thread limit: one connection
+/// per script makes the host throttle the whole set (bbc's CDN stalled a 50-way burst past 40 s in one
+/// run of six).
+const SCRIPT_THREADS: usize = 6;
+
+impl ScriptFetch {
+    /// Start fetching `keys` against `base`; `wake` is called once the last worker has ended.
+    fn start(
+        keys: Vec<(String, Option<String>)>,
+        base: Option<url::Url>,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Self {
+        let workers = SCRIPT_THREADS.min(keys.len());
+        let shared = Arc::new(FetchShared {
+            slots: Mutex::new(FetchSlots {
+                results: vec![None; keys.len()],
+                landed: Vec::new(),
+                workers,
+            }),
+            ended: Condvar::new(),
+            cursor: AtomicUsize::new(0),
+            bytes: AtomicUsize::new(0),
+            stop: AtomicBool::new(false),
+            started: Instant::now(),
+            // Read here, on the page's own thread: the workers cannot see a thread-local seam.
+            deadline: batch_deadline(),
+        });
+        let list = Arc::new(keys.clone());
+        for _ in 0..workers {
+            let (job, list, base, ping) = (
+                Arc::clone(&shared),
+                Arc::clone(&list),
+                base.clone(),
+                wake.clone(),
+            );
+            let worker = move || {
+                job.work(&list, base.as_ref());
+                job.end_worker(ping.as_ref());
+            };
+            // No thread to be had: one fewer worker, and `wait` fetches what is left itself.
+            if thread::Builder::new()
+                .name("meow-js".into())
+                .spawn(worker)
+                .is_err()
+            {
+                shared.end_worker(wake.as_ref());
+            }
+        }
+        Self { keys, base, shared }
+    }
+
+    /// Has every worker ended? Then [`ScriptFetch::wait`] does not wait on the network (unless no
+    /// worker could be started at all, when it fetches on the calling thread as before).
+    fn ended(&self) -> bool {
+        self.shared
+            .slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .workers
+            == 0
+    }
+
+    /// Wait for the workers, then fill in every script none of them took: the cap, the body budget or
+    /// the deadline that stopped it, else a fetch on this thread. Answers the bodies, one per key, and
+    /// the keys' indices in the order their fetches landed.
+    fn wait(self) -> (Vec<Result<String, String>>, Vec<usize>) {
+        let shared = &self.shared;
+        let mut slots = shared.slots.lock().unwrap_or_else(|e| e.into_inner());
+        while slots.workers > 0 {
+            slots = shared.ended.wait(slots).unwrap_or_else(|e| e.into_inner());
+        }
+        let FetchSlots {
+            results, landed, ..
+        } = std::mem::take(&mut *slots);
+        drop(slots);
+        let bodies = results
+            .into_iter()
+            .zip(&self.keys)
+            .enumerate()
+            .map(|(at, (result, (src, integrity)))| {
+                let result = match result {
+                    Some(result) => result,
+                    None => match shared.refusal(at) {
+                        Some(why) => Err(why),
+                        None => {
+                            let result = fetch(self.base.as_ref(), src, integrity.as_deref());
+                            if let Ok((_, size)) = &result {
+                                shared.bytes.fetch_add(*size, Ordering::Relaxed);
+                            }
+                            result
+                        }
+                    },
+                };
+                result.map(|(text, _)| text)
+            })
+            .collect();
+        (bodies, landed)
+    }
+}
+
+impl FetchShared {
+    /// Why the external script at `at` may not be fetched now, if a limit says so.
+    fn refusal(&self, at: usize) -> Option<String> {
+        if at >= MAX_EXTERNAL_SCRIPTS {
+            Some(format!(
+                "too many external scripts (over {MAX_EXTERNAL_SCRIPTS})"
+            ))
+        } else if self.bytes.load(Ordering::Relaxed) >= MAX_EXTERNAL_BYTES {
+            Some(format!(
+                "script bodies over {} MiB",
+                MAX_EXTERNAL_BYTES >> 20
+            ))
+        } else if self.started.elapsed() >= self.deadline {
+            Some(format!(
+                "script batch past its {:?} deadline",
+                self.deadline
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// A worker has ended (or never started): the last one wakes whoever waits for the set.
+    fn end_worker(&self, wake: Option<&Arc<dyn Fn() + Send + Sync>>) {
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        slots.workers -= 1;
+        let last = slots.workers == 0;
+        drop(slots);
+        if last {
+            self.ended.notify_all();
+            if let Some(wake) = wake {
+                wake();
+            }
+        }
+    }
+
+    /// One worker: take the next script and fetch it until the list, a limit or a stop ends it.
+    fn work(&self, list: &[(String, Option<String>)], base: Option<&url::Url>) {
+        loop {
+            let at = self.cursor.fetch_add(1, Ordering::Relaxed);
+            let Some((src, integrity)) = list.get(at) else {
+                break;
+            };
+            if self.stop.load(Ordering::Relaxed) || self.refusal(at).is_some() {
+                break;
+            }
+            let result = fetch(base, src, integrity.as_deref());
+            if let Ok((_, size)) = &result {
+                self.bytes.fetch_add(*size, Ordering::Relaxed);
+            }
+            let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            slots.results[at] = Some(result);
+            slots.landed.push(at);
+        }
+    }
+}
+
+impl Drop for ScriptFetch {
+    /// A page that goes before its scripts were fetched takes no more of them: the fetches in flight
+    /// end on their own timeouts, and no worker starts another.
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 fn collect(
     doc: &BaseDocument,
     base: Option<&url::Url>,
     policy: Option<&meow_net::ScriptPolicy>,
+    prefetched: Option<ScriptFetch>,
 ) -> Vec<Script> {
-    let started = Instant::now();
-    // Read once, here, on the page's own thread: the workers below cannot see a thread-local seam.
-    let deadline = batch_deadline();
     let planned = plan_scripts(doc, base, policy);
 
-    // Every external script is fetched concurrently, at most `SCRIPT_THREADS` at a time, and the
-    // results are put back in document order below: execution order is the document's (which is what a
-    // classic script's order rule is about), but a page with 50 script tags — `bbc.com/news` is one,
-    // 3.0 MB — otherwise spends its whole load in 50 serial round-trips before the first frame
-    // (F014). The cap is a burst limit, not a thread limit: one connection per script makes the
-    // host throttle the whole set (bbc's CDN stalled a 50-way burst past 40 s in one run of six).
-    //
-    // The batch is also bounded in total, because this runs on the window thread before the page
-    // exists: at most MAX_EXTERNAL_SCRIPTS fetches and MAX_EXTERNAL_BYTES of bodies (D175), and one
-    // deadline for the whole set. A worker takes no new script once either is reached, and what is
-    // left over fails with the budget named, like a failed fetch.
-    const SCRIPT_THREADS: usize = 6;
+    // Every external script is fetched concurrently and the results are put back in document order
+    // below: execution order is the document's (which is what a classic script's order rule is
+    // about), but a page with 50 script tags — `bbc.com/news` is one, 3.0 MB — otherwise spends its
+    // whole load in 50 serial round-trips (F014). A prefetch of the same list is used as it stands;
+    // one for another list (the tree changed since) is dropped, which stops its workers.
+    let keys = fetch_keys(&planned);
     let mut fetched: Vec<Option<Result<String, String>>> = planned.iter().map(|_| None).collect();
-    // (place in `planned`, place among the external scripts, src, integrity). The two places differ
-    // whenever the page has inline scripts, and only the second is what the count cap counts (review:
-    // the "too many external scripts" message used to name scripts the body budget or the deadline
-    // stopped, because it compared this place in all scripts against an external-script cap).
-    let mut external: Vec<(usize, usize, &str, Option<&str>)> = Vec::new();
-    for (index, (_, _, source, _)) in planned.iter().enumerate() {
-        if let ScriptSource::External { src, integrity, .. } = source {
-            external.push((index, external.len(), src.as_str(), integrity.as_deref()));
+    // Each external script's place in `planned`, by its place among the external scripts.
+    let places: Vec<usize> = planned
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, _, source, _))| matches!(source, ScriptSource::External { .. }))
+        .map(|(index, _)| index)
+        .collect();
+    let mut completed = Vec::new();
+    if !keys.is_empty() {
+        let job = match prefetched {
+            Some(job) if job.keys == keys && job.base.as_ref() == base => job,
+            _ => ScriptFetch::start(keys, base.cloned(), None),
+        };
+        let (bodies, landed) = job.wait();
+        for (at, body) in bodies.into_iter().enumerate() {
+            fetched[places[at]] = Some(body);
         }
-    }
-    let completed = Mutex::new(Vec::<usize>::new());
-    if !external.is_empty() {
-        let cursor = AtomicUsize::new(0);
-        let bytes = AtomicUsize::new(0);
-        let slots = Mutex::new(&mut fetched);
-        thread::scope(|scope| {
-            for _ in 0..SCRIPT_THREADS.min(external.len()) {
-                let worker = || loop {
-                    let at = cursor.fetch_add(1, Ordering::Relaxed);
-                    let Some(&(index, _, src, integrity)) = external.get(at) else {
-                        break;
-                    };
-                    // No new fetch past the page budget or the batch deadline: the fill-in below
-                    // names why a script was not fetched.
-                    if at >= MAX_EXTERNAL_SCRIPTS
-                        || bytes.load(Ordering::Relaxed) >= MAX_EXTERNAL_BYTES
-                        || started.elapsed() >= deadline
-                    {
-                        break;
-                    }
-                    let result = fetch(base, src, integrity);
-                    if let Ok((_, size)) = &result {
-                        bytes.fetch_add(*size, Ordering::Relaxed);
-                    }
-                    let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
-                    slots[index] = Some(result.map(|(text, _)| text));
-                    drop(slots);
-                    completed
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(index);
-                };
-                // No thread to be had: the loop below finishes whatever is left, one at a time.
-                if thread::Builder::new()
-                    .name("meow-js".into())
-                    .spawn_scoped(scope, worker)
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
-        for &(index, at, src, integrity) in &external {
-            if fetched[index].is_some() {
-                continue;
-            }
-            let why = if at >= MAX_EXTERNAL_SCRIPTS {
-                Some(format!(
-                    "too many external scripts (over {MAX_EXTERNAL_SCRIPTS})"
-                ))
-            } else if bytes.load(Ordering::Relaxed) >= MAX_EXTERNAL_BYTES {
-                Some(format!(
-                    "script bodies over {} MiB",
-                    MAX_EXTERNAL_BYTES >> 20
-                ))
-            } else if started.elapsed() >= deadline {
-                Some(format!("script batch past its {deadline:?} deadline"))
-            } else {
-                None
-            };
-            fetched[index] = Some(match why {
-                Some(why) => Err(why),
-                None => {
-                    let result = fetch(base, src, integrity);
-                    if let Ok((_, size)) = &result {
-                        bytes.fetch_add(*size, Ordering::Relaxed);
-                    }
-                    result.map(|(text, _)| text)
-                }
-            });
-        }
+        completed = landed.into_iter().map(|at| places[at]).collect();
     }
     // Execution order: the parser's own scripts first and in document order; then `async` scripts in
     // the order their fetches landed (they hold nothing up, so document order is not theirs); then
     // `defer` scripts in document order, after every parser script. `async` and `defer` on an inline
     // script were never read, so those scripts are in the first group like any other inline one.
-    let completed = completed.into_inner().unwrap_or_else(|e| e.into_inner());
     let mut order: Vec<usize> = Vec::with_capacity(planned.len());
     let mut taken = vec![false; planned.len()];
     for (index, (_, _, _, timing)) in planned.iter().enumerate() {
@@ -5178,6 +5320,37 @@ pub fn start_with_policy_and_name(
 }
 
 impl Js {
+    /// Start fetching `doc`'s external scripts on threads of their own and return at once, so the
+    /// page's thread stays free while the bytes arrive; `wake` is called once every fetch has ended.
+    /// [`Js::run_scripts`] then runs the bodies fetched here (waiting for any still in flight) rather
+    /// than fetching again, as long as the page's scripts are still the ones planned now. The same
+    /// limits apply as to a fetch the run starts itself. A page with no external script starts
+    /// nothing and never calls `wake`; a second call while one is running does nothing.
+    pub fn prefetch_scripts(
+        &mut self,
+        doc: &BaseDocument,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) {
+        if self.prefetch.is_some() {
+            return;
+        }
+        let planned = plan_scripts(doc, self.base.as_ref(), Some(&*self.policy.borrow()));
+        let keys = fetch_keys(&planned);
+        if !keys.is_empty() {
+            self.prefetch = Some(ScriptFetch::start(
+                keys,
+                self.base.clone(),
+                Some(Arc::new(wake)),
+            ));
+        }
+    }
+
+    /// Would [`Js::run_scripts`] start without waiting on the network: no prefetch is running? True
+    /// before any prefetch, and for a page with no external script.
+    pub fn scripts_fetched(&self) -> bool {
+        self.prefetch.as_ref().is_none_or(ScriptFetch::ended)
+    }
+
     /// Run every classic `<script>` of `doc` in document order, then fire `DOMContentLoaded` and
     /// `load`. The page's script and page budgets were started by [`prepare`], so each script gets
     /// what is left of them. Errors are returned (one line each) and are the caller's to log.
@@ -5187,7 +5360,12 @@ impl Js {
         // one call for a document: `PageDoc::run_scripts` takes `scripts_due` once, and a second call
         // on a live engine would move the state back after `load`.
         self.ready.set(ReadyState::Loading);
-        let scripts = collect(doc, self.base.as_ref(), Some(&*self.policy.borrow()));
+        let scripts = collect(
+            doc,
+            self.base.as_ref(),
+            Some(&*self.policy.borrow()),
+            self.prefetch.take(),
+        );
         let mut errors = vec![];
         self.enter(doc, |_| {
             for s in scripts {
