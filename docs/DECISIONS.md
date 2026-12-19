@@ -4294,3 +4294,26 @@ name is judged by spelling, and failed with `Local` allowed to replace `Public` 
 design): the rebound page's own-host request connected. `a_public_mark_stays_and_the_reach_map_keeps_its_cap`
 (`site.rs`) holds both rules and the cap on a small map. The own-host test and the edited pool test
 passed 10 runs in a row. Date: 2026-12-19.
+
+## D420: any lookup that finds a host outside marks it public; only a top-level load marks it local
+
+Why: D418 recorded a host only on a top-level load's lookup. A top-level load can get a page with no
+lookup at all: from the HTTP cache (a top-level load and a same-site sub-resource share a partition,
+so `evil.example` loading `http://h2.evil.example/app.html` from its public address stores what a
+later `window.open` of that URL reads back) or from a pooled connection. After rebinding the name to
+127.0.0.1 and one `window.open` that resolves it (recorded `Local`), the cached attacker page ran as a
+document whose host was local, so its own-host `fetch("/")` was never judged: worse than before D418,
+when the name's spelling kept it public. The review of the D418 merge found it.
+
+What: `PublicResolver::resolve` records every lookup not made through a proxy
+(`site::record_resolved(host, addrs, top_level)`). An answer with any public address marks the host
+`Public` whatever made the lookup; `Local` is still written only for a top-level load's lookup, and
+never over `Public`. Every way an attacker's bytes can sit under a host URL (cache, pool, redirect
+hop) starts with this process resolving that host to a public address, so the host stays judged.
+Behind a proxy nothing is recorded and the host is judged by its spelling, the safe side.
+
+Proof: `a_host_a_sub_resource_saw_public_stays_judged_after_a_local_top_level_load` (meow-net
+`lib.rs`) failed before (the page's `/secret` reached the local server) and passes;
+`only_a_top_level_lookup_marks_a_host_local` (`site.rs`) holds the two rules on the process map.
+The D401, D411 and D418 tests are unchanged and pass. KNOWN_ISSUES now names the session-long, 4096-host
+record and what filling it does. Date: 2026-12-20.

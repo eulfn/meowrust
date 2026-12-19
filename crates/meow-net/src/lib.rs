@@ -1264,13 +1264,15 @@ impl ureq::unversioned::resolver::Resolver for PublicResolver {
         let addrs = self.dns.resolve(uri, config, timeout)?;
         let judged = self.always || PUBLIC_ONLY.with(std::cell::Cell::get);
         let proxy = config.proxy().is_some_and(|proxy| proxy.uri() == uri);
-        // A top-level load tells where its host answered, which decides whether that host's pages
-        // are public. Behind a proxy the proxy resolves the name and nothing is learned.
-        if !proxy
-            && TOP_LEVEL.with(std::cell::Cell::get)
-            && let Some(host) = uri.host()
-        {
-            site::record_top_level(host, addrs.iter().map(|a| a.ip()));
+        // Where a host answered decides whether its pages are public: any lookup that found it
+        // outside marks it public, and only a top-level load's may mark it local. Behind a proxy the
+        // proxy resolves the name and nothing is learned.
+        if !proxy && let Some(host) = uri.host() {
+            site::record_resolved(
+                host,
+                addrs.iter().map(|a| a.ip()),
+                TOP_LEVEL.with(std::cell::Cell::get),
+            );
         }
         if judged && !proxy && addrs.iter().any(|a| site::local_address(a.ip())) {
             return Err(ureq::Error::Io(std::io::Error::other(
@@ -5258,6 +5260,46 @@ mod tests {
     /// A name first loaded at a public address stays a public page's name for good: rebinding it to
     /// 127.0.0.1 and opening it again at the top level (a page can `window.open` its own name) does
     /// not make the first page's own-host requests local, so they are still judged and refused.
+    /// A host a page's sub-resource request found at a public address is a public page's host for
+    /// good, as one a top-level load found there is: the attacker's bytes can sit under that host in
+    /// the HTTP cache (or a pooled connection) and come back as a top-level document with no lookup,
+    /// so a later top-level load that resolves local must not make that document's own-host
+    /// requests unjudged.
+    #[test]
+    fn a_host_a_sub_resource_saw_public_stays_judged_after_a_local_top_level_load() {
+        use std::sync::atomic::Ordering;
+        if ureq::Proxy::try_from_env().is_some() {
+            return;
+        }
+        let (port, hits) = counting_server();
+        // The sub-resource lookup at a public address; its connect fails at once.
+        test_names::answer("rebind3.example", "255.255.255.255".parse().unwrap());
+        let _ = fetch_for(
+            &format!("http://evil3.example:{port}/"),
+            &format!("http://rebind3.example:{port}/app.html"),
+        );
+        test_names::answer("rebind3.example", "127.0.0.1".parse().unwrap());
+        assert_eq!(
+            fetch(&format!("http://rebind3.example:{port}/")).unwrap(),
+            b"ok",
+            "the rebound top-level load failed"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let got = fetch_for(
+            &format!("http://rebind3.example:{port}/"),
+            &format!("http://rebind3.example:{port}/secret"),
+        );
+        assert!(
+            got.is_err(),
+            "a host a sub-resource saw public reached this machine for its page: {got:?}"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "the page's own-host request connected"
+        );
+    }
+
     #[test]
     fn a_host_first_seen_public_stays_judged_after_a_local_top_level_load() {
         use std::sync::atomic::Ordering;

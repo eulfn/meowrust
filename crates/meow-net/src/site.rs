@@ -141,25 +141,34 @@ enum Reach {
 /// a `Local` one's place. A `Public` entry is never pushed out.
 const MAX_REACH_HOSTS: usize = 4096;
 
-/// Each host a top-level load resolved, by where it answered. A name is judged by its address,
-/// not its spelling: `nas.local` or `intranet.corp.example` answering a LAN address is a local page,
-/// whose requests to its own host must load. `Public` is for good: a host first loaded at a public
-/// address stays a public page's host even after it is rebound to 127.0.0.1 and opened again, so a
-/// page cannot `window.open` its own rebound name to free its first tab's own-host requests.
-// bounded: MAX_REACH_HOSTS entries, enforced in `record_top_level`.
+/// Each host this process resolved, by where it answered. A name is judged by its address, not its
+/// spelling: `nas.local` or `intranet.corp.example` answering a LAN address is a local page, whose
+/// requests to its own host must load. `Public` comes from any lookup that answered outside, and is
+/// for good: a host once found at a public address stays a public page's host even after it is
+/// rebound to 127.0.0.1 and opened again. Every way an attacker's bytes can sit under a host (the
+/// HTTP cache, a pooled connection, a redirect hop) starts with a lookup at a public address, so a
+/// page can neither `window.open` its own rebound name nor bring back a cached copy to free its
+/// own-host requests. `Local` comes only from a top-level load, and only for a host never found
+/// outside.
+// bounded: MAX_REACH_HOSTS entries, enforced in `record_resolved`.
 static REACH: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Reach>>> =
     std::sync::LazyLock::new(Default::default);
 
-/// Record where a top-level load of `host` resolved: `Public` when any address it answered is outside
-/// this machine and the local network, `Local` when all are inside it. A `Public` host keeps its mark.
-pub(crate) fn record_top_level(host: &str, addrs: impl IntoIterator<Item = std::net::IpAddr>) {
+/// Record where a lookup of `host` resolved: `Public` when any address it answered is outside this
+/// machine and the local network, whatever made the lookup; `Local` when all are inside it, only for
+/// a top-level load's lookup. A `Public` host keeps its mark.
+pub(crate) fn record_resolved(
+    host: &str,
+    addrs: impl IntoIterator<Item = std::net::IpAddr>,
+    top_level: bool,
+) {
     let mut any = false;
     let mut public = false;
     for ip in addrs {
         any = true;
         public |= !local_address(ip);
     }
-    if !any {
+    if !any || !(public || top_level) {
         return;
     }
     let host = host.trim_end_matches('.').to_ascii_lowercase();
@@ -169,7 +178,7 @@ pub(crate) fn record_top_level(host: &str, addrs: impl IntoIterator<Item = std::
     mark_reach(&mut reach, host, public, MAX_REACH_HOSTS);
 }
 
-/// [`record_top_level`]'s rule on a map of its own, so a test can hold the cap without filling the
+/// [`record_resolved`]'s rule on a map of its own, so a test can hold the cap without filling the
 /// process-wide one.
 fn mark_reach(
     reach: &mut std::collections::HashMap<String, Reach>,
@@ -257,6 +266,26 @@ pub(crate) fn private_network_refusal(doc_url: &str, url: &str) -> Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sub-resource's lookup marks a host public when it answered outside, and never marks one
+    /// local: only a top-level load may say a host's pages are local.
+    #[test]
+    fn only_a_top_level_lookup_marks_a_host_local() {
+        let local: std::net::IpAddr = "192.168.1.9".parse().unwrap();
+        let public: std::net::IpAddr = "93.184.216.34".parse().unwrap();
+        record_resolved("sub-local.reach.test", [local], false);
+        assert!(
+            !loaded_local("sub-local.reach.test"),
+            "a sub-resource marked a host local"
+        );
+        record_resolved("top-local.reach.test", [local], true);
+        assert!(loaded_local("top-local.reach.test"));
+        record_resolved("top-local.reach.test", [public], false);
+        assert!(
+            !loaded_local("top-local.reach.test"),
+            "a public sub-resource lookup did not win"
+        );
+    }
 
     /// A `Public` mark is never changed back or pushed out; at the cap a new `Local` host is
     /// not kept (so it is judged), and a new `Public` host takes a `Local` one's place.
