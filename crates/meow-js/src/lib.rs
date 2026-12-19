@@ -110,6 +110,15 @@ pub const RANDOM_MAX: usize = 65536;
 /// place, so the two can never drift).
 pub const STORAGE_QUOTA: usize = 5 << 20;
 
+/// The shortest gap between two polls of the origin file for another tab's `localStorage` writes: a
+/// page's event loop can wake hundreds of times a second, and a poll reads and parses the file.
+pub const STORAGE_POLL_GAP: Duration = Duration::from_millis(500);
+
+/// How long a store file must have stood unchanged before it was read for its size and modification
+/// time to vouch for it: past this, any later write moves the time even on a file system that
+/// keeps it to the second (or two).
+const STORAGE_SETTLED: Duration = Duration::from_secs(3);
+
 /// `localStorage` quota, total across every origin: 10 MiB on disk. A page can name many origins
 /// (`a1.`, `a2.` …), so without a total cap script navigation can fill the disk (S13). Past it
 /// `setItem` throws a `QuotaExceededError` and stores nothing, and [`storeSave`] refuses to grow a
@@ -313,6 +322,12 @@ struct Storage {
     /// The last write was a clear, which removed every key at once; the poll skips those removals
     /// until the file has been read back, then forgets them.
     clear_owned: bool,
+    /// When the last poll looked at the file: the next waits [`STORAGE_POLL_GAP`].
+    last_poll: Option<Instant>,
+    /// The file's size and modification time when a poll last read it, kept only when the file had
+    /// already stood unchanged for [`STORAGE_SETTLED`]: a later poll that finds both unchanged skips
+    /// the read.
+    settled: Option<(u64, std::time::SystemTime)>,
 }
 
 impl Storage {
@@ -652,13 +667,30 @@ impl Storage {
     /// skipped even when a flush in the same tick carried the file's other changes; a file that
     /// cannot be read is ignored, leaving the map and snapshot alone. Both sides are one pass over
     /// the file's bounded entries.
-    fn poll(&mut self) -> Vec<(String, Option<String>, Option<String>)> {
+    fn poll(&mut self, now: Instant) -> Vec<(String, Option<String>, Option<String>)> {
         if !self.watching || self.dirty {
             return Vec::new();
         }
         let Some(path) = self.path.clone() else {
             return Vec::new();
         };
+        if self
+            .last_poll
+            .is_some_and(|last| now.saturating_duration_since(last) < STORAGE_POLL_GAP)
+        {
+            return Vec::new();
+        }
+        self.last_poll = Some(now);
+        let stamp = std::fs::metadata(&path)
+            .ok()
+            .and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
+        if stamp.is_some() && stamp == self.settled {
+            return Vec::new();
+        }
+        // The stamp vouches for the file only once it had stood still long enough that a later write
+        // must move its time; a fresher file is read again next time.
+        self.settled = stamp
+            .filter(|(_, modified)| modified.elapsed().is_ok_and(|age| age >= STORAGE_SETTLED));
         storage_polled();
         let Some(file) = read_storage(&path, &self.origin)
             .as_deref()
@@ -1726,6 +1758,20 @@ impl Js {
         self.scrolls.borrow_mut().take()
     }
 
+    /// When a page listening for `storage` events next polls the origin file for another tab's
+    /// writes ([`STORAGE_POLL_GAP`] after the last poll, or now before the first): the loop must wake
+    /// for it even when no timer is due. `None` for a page that is not listening, has no store file, or
+    /// holds a write not yet flushed: the poll cannot run until the flush lands, so a deadline then
+    /// would be in the past and wake the loop over and over.
+    pub fn next_storage_poll(&self) -> Option<Instant> {
+        let storage = self.storage.borrow();
+        (storage.watching && storage.path.is_some() && !storage.dirty).then(|| {
+            storage
+                .last_poll
+                .map_or_else(Instant::now, |last| last + STORAGE_POLL_GAP)
+        })
+    }
+
     /// Whether a `scrollTo`/`scrollBy` is waiting for the shell: the loop must wake for it even when
     /// no timer is due.
     pub fn has_pending_scroll(&self) -> bool {
@@ -1926,13 +1972,14 @@ impl Js {
         // After the callbacks: a timer's `setItem` is part of this tick, and the file is written at most
         // once a second. A failed write keeps the map dirty and the next tick retries it; a batched
         // write the merge dropped for the quota is reported once. Only a clean store that asked for a
-        // `storage` listener polls the origin file, once per tick.
+        // `storage` listener polls the origin file, at most once each `STORAGE_POLL_GAP`, and reads it
+        // only when its size or modification time may have moved.
         let (result, dropped, events) = {
             let mut storage = self.storage.borrow_mut();
             let result = storage.flush(false, now);
             let dropped = storage.take_dropped();
             let events = if result.is_ok() {
-                storage.poll()
+                storage.poll(now)
             } else {
                 Vec::new()
             };

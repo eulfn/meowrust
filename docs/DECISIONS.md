@@ -2682,3 +2682,32 @@ subclass dispatch), `the_document_window_and_character_data_interfaces_exist` an
 `an_element_is_wrapped_in_its_tags_interface` (`instanceof` per tag, `new Image()`, a prototype
 member reaching only its tag, a custom element keeping its class, the constructors refused).
 Date: 2026-12-18.
+
+## D387: a `storage` listener polls at most twice a second, and only a file that may have changed
+
+Why: the review of 42d2998, the merge that brought cross-tab `storage` events (D340), rejected it:
+a page with a `storage` listener read and parsed the whole origin file on every clean tick, and a
+page busy with timers or animation frames ticks hundreds of times a second, so one listener could
+read a store of up to 5 MiB that often. The fix was started but never committed, and the rejection
+holds `main` back. Fen asked for it to be fixed.
+
+How: `Storage::poll` now takes the tick's time and looks at the file at most once each
+`STORAGE_POLL_GAP` (500 ms). Before reading, it compares the file's size and modification time with
+those of its last read, and skips the read when both are unchanged and the file had already stood
+still for `STORAGE_SETTLED` (3 s) when it was read, so a write on a file system that keeps times to the
+second still moves the time and is not missed; a fresher file is read again each poll. A listening
+page with no timer of its own now asks the event loop to wake for its next poll
+(`Js::next_storage_poll`, part of `PageDoc::next_timer`), so another tab's write reaches an idle
+page within half a second instead of at the user's next key or click. A store holding a write not
+yet flushed asks for no wake-up: its poll cannot run until the flush lands, and a deadline then is in
+the past, so the loop would wake, tick, skip the poll and get the same deadline back, spinning the
+window thread until the flush (for ever when the flush keeps failing; review of PR #50). Everything else in D340 is
+unchanged: the diff, the events, a tab's own writes never firing on it.
+
+Verify: in `crates/meow-shell/tests/storage_tabs.rs`, `a_busy_listening_page_polls_at_most_twice_a_second`
+was RED first (100 ticks within 400 ms read the file 100 times) and GREEN after (one read, the change
+still delivered, the next read after the gap); `an_unchanged_file_is_not_read_again` was RED first
+(four more ticks a second apart read a settled, unchanged file four more times) and GREEN after, and
+another tab's write is still read and delivered; `an_idle_listening_page_asks_to_wake_for_its_next_poll`
+was RED without the wake (no deadline at all) and GREEN with it. `a_dirty_listening_store_does_not_ask_to_wake_at_once`
+was RED on the PR (a deadline of now while dirty) and GREEN with the dirty check. The ten existing storage tests pass unchanged. Date: 2026-12-19.

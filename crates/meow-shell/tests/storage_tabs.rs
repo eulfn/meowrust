@@ -333,3 +333,141 @@ fn a_poll_of_an_unreadable_file_is_ignored() {
     b.tick(now + Duration::from_secs(3));
     assert_eq!(text(&b, "o"), "k:1", "a missing file fired an event");
 }
+
+/// A listening page polls the origin file at most once each `STORAGE_POLL_GAP` (500 ms), however
+/// often its event loop wakes: a page busy with timers or animation frames ticks hundreds of times
+/// a second, and each poll used to read and parse the whole file.
+#[test]
+fn a_busy_listening_page_polls_at_most_twice_a_second() {
+    let dir = TmpDir::new("storage-busy");
+    meow_js::set_storage_dir(Some(dir.path().to_path_buf()));
+    let base = "https://a.test/";
+    let mut b = meow_shell::build_page(
+        r#"<p id="o">none</p><script>
+          window.addEventListener("storage", function (e) {
+            document.getElementById("o").textContent = e.key + ":" + e.newValue;
+          });
+        </script>"#,
+        base,
+        None,
+    );
+    let _a = meow_shell::build_page("<script>localStorage.setItem('k','1')</script>", base, None);
+    let now = Instant::now() + Duration::from_secs(1);
+    let before = meow_js::storage_polls();
+    for i in 0..100 {
+        b.tick(now + Duration::from_millis(i * 4));
+    }
+    let polls = meow_js::storage_polls() - before;
+    assert_eq!(
+        polls, 1,
+        "100 ticks within 400 ms read the file {polls} times"
+    );
+    assert_eq!(text(&b, "o"), "k:1", "the change was not delivered");
+    b.tick(now + Duration::from_millis(600));
+    assert_eq!(
+        meow_js::storage_polls() - before,
+        2,
+        "the next poll did not come after the gap"
+    );
+}
+
+/// A poll reads the file only when it may have changed: once the file's size and modification
+/// time are known and the file was already settled when it was last read, an unchanged file is not
+/// read again, and another tab's write, which moves them, is.
+#[test]
+fn an_unchanged_file_is_not_read_again() {
+    let dir = TmpDir::new("storage-stamp");
+    meow_js::set_storage_dir(Some(dir.path().to_path_buf()));
+    let base = "https://a.test/";
+    let mut b = meow_shell::build_page(
+        r#"<p id="o">none</p><script>
+          window.addEventListener("storage", function (e) {
+            document.getElementById("o").textContent = e.key + ":" + e.newValue;
+          });
+        </script>"#,
+        base,
+        None,
+    );
+    let _a = meow_shell::build_page("<script>localStorage.setItem('k','1')</script>", base, None);
+    let path = origin_file(dir.path());
+    // As if the other tab had written it a while ago: a settled file.
+    let old = std::time::SystemTime::now() - Duration::from_secs(60);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .expect("open")
+        .set_modified(old)
+        .expect("set mtime");
+    let now = Instant::now();
+    b.tick(now + Duration::from_secs(1));
+    assert_eq!(text(&b, "o"), "k:1");
+    let after_first = meow_js::storage_polls();
+    for s in 2..6 {
+        b.tick(now + Duration::from_secs(s));
+    }
+    assert_eq!(
+        meow_js::storage_polls(),
+        after_first,
+        "an unchanged, settled file was read again"
+    );
+    let _c = meow_shell::build_page(
+        "<script>localStorage.setItem('k2','22')</script>",
+        base,
+        None,
+    );
+    b.tick(now + Duration::from_secs(7));
+    assert_eq!(text(&b, "o"), "k2:22", "another tab's write was missed");
+}
+
+/// A listening page with nothing else to do still wakes for its poll: without a timer, nothing
+/// else would tick it, and another tab's write would wait for the user's next key or click.
+#[test]
+fn an_idle_listening_page_asks_to_wake_for_its_next_poll() {
+    let dir = TmpDir::new("storage-idle");
+    meow_js::set_storage_dir(Some(dir.path().to_path_buf()));
+    let base = "https://a.test/";
+    let quiet = meow_shell::build_page("<p>quiet</p>", base, None);
+    assert_eq!(
+        quiet.next_timer(),
+        None,
+        "a page with no listener wakes for nothing"
+    );
+    let mut b = meow_shell::build_page(
+        "<p>idle</p><script>window.addEventListener('storage', function () {})</script>",
+        base,
+        None,
+    );
+    let start = Instant::now();
+    b.tick(start);
+    let wake = b.next_timer().expect("a listening page asks to wake");
+    assert!(
+        wake <= start + meow_js::STORAGE_POLL_GAP,
+        "the wake came later than the poll gap"
+    );
+}
+
+/// A listening page whose store is dirty (a second write inside the flush second) cannot poll until
+/// the flush lands, so it must not ask the event loop to wake for a poll: a deadline in the past
+/// would wake the loop at once, tick, skip the poll, and hand back the same past deadline, spinning
+/// the window thread until the next flush (or forever, when the flush keeps failing).
+#[test]
+fn a_dirty_listening_store_does_not_ask_to_wake_at_once() {
+    let dir = TmpDir::new("storage-dirty-wake");
+    meow_js::set_storage_dir(Some(dir.path().to_path_buf()));
+    let mut b = meow_shell::build_page(
+        r#"<script>
+          window.addEventListener("storage", function () {});
+          localStorage.setItem("k", "1");
+          localStorage.setItem("k", "2");
+        </script>"#,
+        "https://a.test/",
+        None,
+    );
+    // Under a second after the first write: the flush is throttled and the store stays dirty.
+    b.tick(Instant::now());
+    let due = b.next_timer();
+    assert!(
+        due.is_none_or(|due| due > Instant::now()),
+        "a dirty store asked to wake at once ({due:?}), which spins the event loop"
+    );
+}
