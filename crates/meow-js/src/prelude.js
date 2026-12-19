@@ -1929,6 +1929,24 @@
   g.onerror = null;
   // F011 failure 4 (D77): a bundle feature-detects `self` on its first line; it is the global object.
   g.self = g;
+  // This build has no frames: every window is a top-level one, so its parent and top are itself, it
+  // sits in no frame element, holds no child frames, and nothing opened it. Each is [Replaceable], as
+  // `innerWidth` is: a script that assigns one (`window.opener = null` is common) replaces it
+  // instead of throwing.
+  const replaceable = (name, value) => ({
+    get: () => value(),
+    set: (v) => expando(g, name, v),
+    enumerable: true,
+    configurable: true,
+  });
+  Object.defineProperties(g, {
+    parent: replaceable("parent", () => g),
+    top: replaceable("top", () => g),
+    opener: replaceable("opener", () => null),
+    frameElement: replaceable("frameElement", () => null),
+    closed: replaceable("closed", () => false),
+    length: replaceable("length", () => 0),
+  });
   // A responsive script measures its viewport: `innerWidth`/`innerHeight` in CSS pixels, and
   // `devicePixelRatio` the scale they were divided by. Each read asks the document's own viewport, so a
   // resize is seen and nothing is cached. Each is [Replaceable]: a strict-mode write replaces the

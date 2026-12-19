@@ -3936,3 +3936,18 @@ loopback before and is refused after. A live rebinding name was not tried. Date:
 The review's last item, shadow cost, needed no change: every canvas native asks the deadline before
 it runs, so a loop of shadowed draws ends at the script budget
 (`a_loop_of_shadowed_draws_ends_at_the_script_budget`).
+
+## D409: a window is its own parent and top, and nothing opened it
+
+Why: the review of a queued fix. `window.parent`, `top`, `opener`, `frameElement`, `closed` and
+`length` did not exist, so the frame-busting check older pages run (`if (top !== self)`) and code
+that reads `window.opener` saw `undefined`.
+
+How: the prelude defines them next to `self`. This build has no frames, so every window is a
+top-level one: `parent` and `top` are the window, `opener` and `frameElement` are null, `closed` is
+false and `length` is 0. Each is [Replaceable], as `innerWidth` is, so a strict-mode page that
+assigns one (`window.opener = null` is common) replaces it instead of throwing.
+
+Verify: `crates/meow-js/tests/window_identity.rs`: the identity and frame-busting tests failed before
+and pass after; the strict assignment test passes both ways and guards the [Replaceable] setters.
+Date: 2026-12-19.
