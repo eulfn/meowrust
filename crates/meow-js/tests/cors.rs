@@ -255,7 +255,7 @@ fn xhr_reads_another_origin_that_allows_it() {
     let origin = page_origin();
     let (api, _seen) = api(origin.clone());
     let html = format!(
-        r#"<p id="o">waiting</p><script>
+        r#"<p id="o">waiting</p><p id="c">waiting</p><script>
           var x = new XMLHttpRequest();
           x.open("GET", "{api}/open");
           x.onload = function () {{ document.getElementById("o").textContent = x.status + " " + x.responseText; }};
@@ -263,15 +263,14 @@ fn xhr_reads_another_origin_that_allows_it() {
           x.send();
           var y = new XMLHttpRequest();
           y.open("GET", "{api}/closed");
-          y.onerror = function () {{ document.getElementById("o").textContent += " closed-error"; }};
+          y.onerror = function () {{ document.getElementById("c").textContent = "closed-error"; }};
           y.send();
         </script>"#
     );
     let (mut doc, js) = page(&html, &format!("{origin}/page.html"));
     settle(&mut doc, &js);
-    let got = text(&doc, "o");
-    assert!(got.contains("200 open"), "{got}");
-    assert!(got.contains("closed-error"), "{got}");
+    assert_eq!(text(&doc, "o"), "200 open");
+    assert_eq!(text(&doc, "c"), "closed-error");
 }
 
 #[test]

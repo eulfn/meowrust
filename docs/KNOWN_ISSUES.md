@@ -176,8 +176,10 @@
   longer reach that path.
   Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `pointerdown`/`pointerup`
   (a `PointerEvent` for the one mouse pointer, fired before `mousedown`/`mouseup`; cancelling `pointerdown`
-  holds back the press's `mousedown` and `mouseup` but not its `click`; no `pointermove`, `pointerover`,
-  pointer capture or touch pointers), `DOMContentLoaded`, `load`,
+  holds back the press's `mousedown` and `mouseup` but not its `click`; no `pointerover`,
+  pointer capture or touch pointers), `pointermove` then `mousemove` for a pointer move (D383: at most
+  one pair each 16 ms, a move in between is dropped rather than delivered late, and a cancelled
+  `pointerdown` holds back `mousemove` until its `pointerup`), `DOMContentLoaded`, `load`,
   `beforeunload`, `pagehide`, `unload`, `pageshow` (after `load`; `persisted` is always false, there
   is no back-forward cache), `visibilitychange` (a tab switch, and once when a visible page unloads), `message`;
   `CustomEvent` carries `detail`, `document.createEvent` builds the interface its
@@ -188,7 +190,7 @@
   (`data`, the page's own `origin`, the window as `source`) on a zero-delay timer, dropping a foreign `targetOrigin`
   silently. Dispatch runs the capture, target and bubble phases (D348): `eventPhase`, `composedPath()`, `capture`
   (boolean or option, part of a listener's identity), `passive` and `signal` work, and an element's path ends at the window;
-  there is no shadow DOM, so `composed` changes nothing. There is no `mousemove`/`wheel` (`resize` fires at the window,
+  there is no shadow DOM, so `composed` changes nothing. There is no `wheel` event (`resize` fires at the window,
   at most once a tick, when the viewport's CSS size changed: D359; `mouseover`/`mouseout`/`mouseenter`/`mouseleave` fire as
   the pointer crosses elements, with no `relatedTarget`: D360), no touch,
   `change` for a text field on blur and for the checkbox or radio an activation actually flips, `submit` is synthesized from a click on a submit button or Enter in a text

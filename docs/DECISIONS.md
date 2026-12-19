@@ -3586,3 +3586,33 @@ same 28, all needing network this machine lacks) and meow-cli with meow-corpus (
 staging's results test for test. A new test in `crates/meow-js/tests/modules.rs` pins the moved
 refusal: a module script from another origin fails with its reason and the page's own module still runs.
 Date: 2026-12-19.
+
+## D383: Pointer moves reach the page as `pointermove` and `mousemove`
+
+Why: a page heard nothing while the pointer moved, only when it crossed into another element
+(D360). Drag handles, sliders, colour pickers, drawing apps, carousels you can swipe with the mouse
+and effects that follow the pointer all listen for `mousemove` or `pointermove`, so none of them
+moved. D360 left moves out because a pointer can report a thousand of them a second, each a call into
+the page's script. Fen asked to keep building after the combined branch (D382).
+
+How: Blitz already dispatches each pointer move as `PointerMove` and then its compatibility
+`MouseMove`; the shell's event handler now passes both to the page, `pointermove` as a `PointerEvent`
+for the one mouse pointer (id 1, primary, `buttons` and a pressure of 0.5 while a button is held) and
+`mousemove` as a `MouseEvent`. The page hears at most one move each 16 ms on the window's clock (one a
+frame at 60 Hz), the rate browsers coalesce moves to: a move closer than that to the last one heard
+is dropped, `pointermove` and `mousemove` alike, and the next move, `mouseup` or `click` carries the
+newer position. A clock that went backwards (a new window clock) restarts the count. As Pointer Events
+asks, a cancelled `pointerdown` holds back `mousemove` until the press's `pointerup`. The hover and
+move events (`mouseover` to `mouseleave`, `mousemove`) are now built as `MouseEvent` objects rather
+than plain events with the same fields.
+
+Verify: `crates/meow-shell/tests/mouse_move.rs` (4 tests) was RED first (no move reached the page)
+and GREEN after: a move's `pointermove`, `mousemove` and its bubble to the document, in that order;
+four moves 0, 5, 10 and 20 ms apart heard as two; a page with no move listener taking 200 moves without
+an error; and `mousemove` held back after a cancelled `pointerdown` (that test fails with the hold-back
+removed). `mouse_over.rs` and `pointer_events.rs` still pass. One existing test was changed, with a
+reason: `xhr_reads_another_origin_that_allows_it` in `crates/meow-js/tests/cors.rs` (D373) wrote both
+requests' outcomes into one element, so when the refused request's error landed before the allowed
+one's `load`, the `load` overwrote it and the test failed under a loaded machine; each outcome now has
+its own element and the same two outcomes are asserted. meow-js and meow-shell match staging.
+Date: 2026-12-19.

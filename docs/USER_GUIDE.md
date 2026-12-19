@@ -270,8 +270,8 @@ Real gaps, roughly in the order you will meet them:
 - **Not every page looks right.** Layout, fonts and CSS come from Blitz and are younger than the browsers
   you are used to.
 - **JavaScript is a subset**: modules load only from the page's own site, `window.open` only opens a background
-  tab when you click, no mouse-move events (hover events such as `mouseover` and the window's `resize` do fire),
-  and `fetch`/`XMLHttpRequest` reach another site only when it allows the page (CORS), without cookies, and a
+  tab when you click, mouse movement reaches the page at most about 60 times a second, and
+  `fetch`/`XMLHttpRequest` reach another site only when it allows the page (CORS), without cookies, and a
   public page cannot reach your own machine or local network.
 - **Nothing is kept on disk but history, bookmarks, the session and `localStorage`**: cookies and the page
   cache last for the run, so closing the browser logs you out and the next start downloads every page again.

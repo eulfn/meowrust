@@ -3397,7 +3397,8 @@
   // The interface a native event is built as: a pointer event is a `PointerEvent`, a press or click
   // a `MouseEvent`, and anything else a plain `Event`.
   // bounded: constant
-  const MOUSE_TYPES = new Set(["click", "dblclick", "mousedown", "mouseup"]);
+  const MOUSE_TYPES = new Set(["click", "dblclick", "mousedown", "mouseup", "mousemove", "mouseover", "mouseout",
+    "mouseenter", "mouseleave"]);
   // The shell hands a bubbling event its target's ancestor chain and a non-bubbling one only its
   // target; the capture phase still visits a non-bubbling event's ancestors (a focus delegate
   // listens with capture on the form), so those come from the tree here.

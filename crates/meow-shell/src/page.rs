@@ -16,6 +16,7 @@ use blitz_traits::events::{
     BlitzPointerEvent, DomEvent, DomEventData, EventState, MouseEventButton, UiEvent, UiEventData,
 };
 use blitz_traits::node_id::NodeId;
+use blitz_traits::time::Timestamp;
 use meow_js::{Js, ScrollRequest, Val};
 
 use crate::MainBudget;
@@ -97,7 +98,15 @@ pub struct PageDoc {
     /// `None` until the first tick, which only records it, so a page hears no resize for the size it
     /// was built with.
     css_size: Option<(f64, f64)>,
+    /// The window-clock time of the last pointer move the page heard, and whether the move being
+    /// handled now goes to the page: moves closer than [`MOVE_GAP`] are dropped, as a browser
+    /// coalesces them to its frames, and a move's `mousemove` follows its `pointermove`.
+    moves: Cell<(Option<Timestamp>, bool)>,
 }
+
+/// The shortest gap between two pointer moves the page hears: one a frame at 60 Hz. A pointer
+/// can report a thousand moves a second, and each is a call into the page's script.
+const MOVE_GAP: Duration = Duration::from_millis(16);
 
 impl PageDoc {
     pub fn new(html: HtmlDocument, js: Option<Js>) -> Self {
@@ -116,6 +125,7 @@ impl PageDoc {
             budget: None,
             scroll_reported: 0.0,
             css_size: None,
+            moves: Cell::new((None, false)),
         }
     }
 
@@ -626,9 +636,10 @@ impl PageDoc {
             // A listener reads `scrollY` as of the moment it starts, like any other script.
             js.set_scroll_y(page.inner().viewport_scroll().y);
             let policy = page.policy.clone();
+            let moves = &page.moves;
             js.enter(&mut page.html, |shared| {
                 let mut doc = shared.clone();
-                let mut driver = EventDriver::new(&mut doc, JsHandler { js, policy });
+                let mut driver = EventDriver::new(&mut doc, JsHandler { js, policy, moves });
                 f(&mut driver);
             });
         });
@@ -768,6 +779,8 @@ struct JsHandler<'a> {
     /// The policy this page was built with (S13): a click or Enter whose submit the policy refuses
     /// sends nothing, so its default action is prevented before Blitz queues the request.
     policy: Option<meow_net::ScriptPolicy>,
+    /// The page's pointer-move clock ([`PageDoc`]'s `moves`).
+    moves: &'a Cell<(Option<Timestamp>, bool)>,
 }
 
 /// Holds back the one default action [`recursive_label`] names, on a page with no script: Blitz still
@@ -840,15 +853,32 @@ fn pointer(data: &DomEventData) -> Option<(&'static str, Init)> {
     Some((ty, init))
 }
 
-/// The DOM event name and init data for the Blitz events pages listen to (no `mousemove`: one JS call per
-/// pointer move is not worth it yet). The hover events are different: Blitz fires them only when the
-/// element under the pointer changes, so they cost a call per element crossed, not per move.
+/// The `pointermove` init for a move of the one mouse pointer: pressed at half pressure while a
+/// button is held, as for `pointerdown`.
+fn pointer_move(e: &BlitzPointerEvent) -> Init {
+    let mut init = mouse(e);
+    let held = e.buttons.bits();
+    init.extend([
+        ("buttons", Val::Num(f64::from(held))),
+        ("pointerId", Val::Num(1.0)),
+        ("pointerType", Val::Str("mouse".to_owned())),
+        ("isPrimary", Val::Bool(true)),
+        ("pressure", Val::Num(if held != 0 { 0.5 } else { 0.0 })),
+    ]);
+    init
+}
+
+/// The DOM event name and init data for the Blitz events pages listen to. A pointer move is a
+/// `pointermove` and then its `mousemove`, both thinned out by [`JsHandler`] to one each
+/// [`MOVE_GAP`]; the hover events come only when the element under the pointer changes.
 fn describe(data: &DomEventData) -> Option<(&'static str, Init)> {
     Some(match data {
         DomEventData::Click(e) => ("click", mouse(e)),
         DomEventData::DoubleClick(e) => ("dblclick", mouse(e)),
         DomEventData::MouseDown(e) => ("mousedown", mouse(e)),
         DomEventData::MouseUp(e) => ("mouseup", mouse(e)),
+        DomEventData::PointerMove(e) => ("pointermove", pointer_move(e)),
+        DomEventData::MouseMove(e) => ("mousemove", mouse(e)),
         DomEventData::MouseOver(e) => ("mouseover", mouse(e)),
         DomEventData::MouseOut(e) => ("mouseout", mouse(e)),
         DomEventData::MouseEnter(e) => ("mouseenter", mouse(e)),
@@ -1044,6 +1074,21 @@ impl EventHandler for JsHandler<'_> {
         let Some((ty, init)) = describe(&event.data) else {
             return;
         };
+        match ty {
+            "pointermove" => {
+                let (last, _) = self.moves.get();
+                let now = event.timestamp;
+                let due = last.is_none_or(|last| now < last || now - last >= MOVE_GAP);
+                self.moves.set((if due { Some(now) } else { last }, due));
+                if !due {
+                    return;
+                }
+            }
+            // A cancelled `pointerdown` holds back its press's mouse events until the `pointerup`,
+            // moves included.
+            "mousemove" if !self.moves.get().1 || MOUSE_HELD_BACK.with(Cell::get) => return,
+            _ => {}
+        }
         if ty == "click" {
             // No record survives a click whose default action never runs.
             BEFORE_TOGGLE.with(|slot| slot.set(None));
