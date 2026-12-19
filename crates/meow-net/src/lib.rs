@@ -1264,6 +1264,14 @@ impl ureq::unversioned::resolver::Resolver for PublicResolver {
         let addrs = self.dns.resolve(uri, config, timeout)?;
         let judged = self.always || PUBLIC_ONLY.with(std::cell::Cell::get);
         let proxy = config.proxy().is_some_and(|proxy| proxy.uri() == uri);
+        // A top-level load tells where its host answered, which decides whether that host's pages
+        // are public (D418). Behind a proxy the proxy resolves the name and nothing is learned.
+        if !proxy
+            && TOP_LEVEL.with(std::cell::Cell::get)
+            && let Some(host) = uri.host()
+        {
+            site::record_top_level(host, addrs.iter().map(|a| a.ip()));
+        }
         if judged && !proxy && addrs.iter().any(|a| site::local_address(a.ip())) {
             return Err(ureq::Error::Io(std::io::Error::other(
                 "a public page may not reach this machine or the local network",
@@ -1277,6 +1285,28 @@ thread_local! {
     /// Set while this thread makes a request for a public page ([`PublicOnly`]). ureq's blocking
     /// client resolves on the thread that makes the request, so the resolver sees the flag.
     static PUBLIC_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
+    /// Set while this thread makes one hop of a top-level load ([`TopLevel`]), so the resolver
+    /// records where the host answered (D418).
+    static TOP_LEVEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, the hop this thread makes is a top-level load's: the resolver records its host's
+/// addresses. Dropping it puts back what was there.
+struct TopLevel(bool);
+
+impl TopLevel {
+    fn enter(top_level: bool) -> TopLevel {
+        TopLevel(TOP_LEVEL.with(|flag| flag.replace(top_level)))
+    }
+}
+
+impl Drop for TopLevel {
+    fn drop(&mut self) {
+        TOP_LEVEL.with(|flag| flag.set(self.0));
+    }
 }
 
 /// While it lives, every connection this thread opens through an agent of this crate is held to a
@@ -4143,6 +4173,7 @@ fn send_start(
             Jar::ForDocument(doc) | Jar::Credentialless(doc) => site::public_document(doc),
             Jar::TopLevel | Jar::Isolated => false,
         });
+        let _top_level = TopLevel::enter(matches!(route.jar, Jar::TopLevel));
         let resp = request(
             &hop,
             &current,
@@ -5172,8 +5203,14 @@ mod tests {
             return;
         }
         let (port, hits) = counting_server_keeping_alive();
-        test_names::answer("pooled.example", "127.0.0.1".parse().unwrap());
         let page = format!("http://pooled.example:{port}/");
+        // The page is a public one: its name was first loaded at a public address (D418), as an
+        // attacker's page is before it rebinds its name. A name only ever seen on this machine is a
+        // LAN page, whose own-host requests may ride its pooled connection. (255.255.255.255 is
+        // public to the check, and a connection to it fails at once.)
+        test_names::answer("pooled.example", "255.255.255.255".parse().unwrap());
+        let _ = fetch(&page);
+        test_names::answer("pooled.example", "127.0.0.1".parse().unwrap());
         assert_eq!(
             fetch(&page).unwrap(),
             b"ok",
@@ -5194,6 +5231,60 @@ mod tests {
             hits.load(Ordering::SeqCst),
             1,
             "a second connection reached the server"
+        );
+    }
+
+    /// A site on the local network opened by its name (`nas.example` answering 127.0.0.1, as
+    /// `nas.local` or `intranet.corp.example` answer a LAN address) is a local page, not a public one:
+    /// its requests to its own host load, so its scripts, styles and images are not refused.
+    #[test]
+    fn a_lan_site_opened_by_name_keeps_its_own_sub_resources() {
+        if ureq::Proxy::try_from_env().is_some() {
+            // Behind a proxy the proxy resolves the name; this test holds the address the page used.
+            return;
+        }
+        let (port, _hits) = counting_server();
+        test_names::answer("nas.example", "127.0.0.1".parse().unwrap());
+        let page = format!("http://nas.example:{port}/");
+        assert_eq!(fetch(&page).unwrap(), b"ok", "the top-level load failed");
+        let got = fetch_for(&page, &format!("http://nas.example:{port}/app.js"));
+        assert_eq!(
+            got.as_deref().ok(),
+            Some(&b"ok"[..]),
+            "a LAN page's own script was refused: {got:?}"
+        );
+    }
+
+    /// A name first loaded at a public address stays a public page's name for good: rebinding it to
+    /// 127.0.0.1 and opening it again at the top level (a page can `window.open` its own name) does
+    /// not make the first page's own-host requests local, so they are still judged and refused.
+    #[test]
+    fn a_host_first_seen_public_stays_judged_after_a_local_top_level_load() {
+        use std::sync::atomic::Ordering;
+        if ureq::Proxy::try_from_env().is_some() {
+            return;
+        }
+        let (port, hits) = counting_server();
+        let page = format!("http://rebind2.example:{port}/");
+        // 255.255.255.255 is a public address to the check, and a connection to it fails at once.
+        test_names::answer("rebind2.example", "255.255.255.255".parse().unwrap());
+        let _ = fetch(&page);
+        test_names::answer("rebind2.example", "127.0.0.1".parse().unwrap());
+        assert_eq!(
+            fetch(&page).unwrap(),
+            b"ok",
+            "the rebound top-level load failed"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let got = fetch_for(&page, &format!("http://rebind2.example:{port}/secret"));
+        assert!(
+            got.is_err(),
+            "a name first seen public reached this machine for its page: {got:?}"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "the page's own-host request connected"
         );
     }
 

@@ -129,13 +129,107 @@ pub(crate) fn local_host(host: &str) -> bool {
     lower == "localhost" || lower.ends_with(".localhost")
 }
 
+/// Where a top-level load found a host: on this machine or the local network, or outside it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Reach {
+    Local,
+    Public,
+}
+
+/// How many hosts [`REACH`] remembers. Past it a new `Local` entry is not kept, so a LAN site loaded
+/// after the map filled is judged as a public page is (the safe side), and a new `Public` entry takes
+/// a `Local` one's place. A `Public` entry is never pushed out.
+const MAX_REACH_HOSTS: usize = 4096;
+
+/// Each host a top-level load resolved, by where it answered (D418). A name is judged by its address,
+/// not its spelling: `nas.local` or `intranet.corp.example` answering a LAN address is a local page,
+/// whose requests to its own host must load. `Public` is for good: a host first loaded at a public
+/// address stays a public page's host even after it is rebound to 127.0.0.1 and opened again, so a
+/// page cannot `window.open` its own rebound name to free its first tab's own-host requests.
+// bounded: MAX_REACH_HOSTS entries, enforced in `record_top_level`.
+static REACH: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Reach>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Record where a top-level load of `host` resolved: `Public` when any address it answered is outside
+/// this machine and the local network, `Local` when all are inside it. A `Public` host keeps its mark.
+pub(crate) fn record_top_level(host: &str, addrs: impl IntoIterator<Item = std::net::IpAddr>) {
+    let mut any = false;
+    let mut public = false;
+    for ip in addrs {
+        any = true;
+        public |= !local_address(ip);
+    }
+    if !any {
+        return;
+    }
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let mut reach = REACH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    mark_reach(&mut reach, host, public, MAX_REACH_HOSTS);
+}
+
+/// [`record_top_level`]'s rule on a map of its own, so a test can hold the cap without filling the
+/// process-wide one.
+fn mark_reach(
+    reach: &mut std::collections::HashMap<String, Reach>,
+    host: String,
+    public: bool,
+    cap: usize,
+) {
+    match (public, reach.get(&host).copied()) {
+        (_, Some(Reach::Public)) | (false, Some(Reach::Local)) => {}
+        (true, Some(Reach::Local)) => {
+            reach.insert(host, Reach::Public);
+        }
+        (false, None) => {
+            if reach.len() < cap {
+                reach.insert(host, Reach::Local);
+            }
+        }
+        (true, None) => {
+            if reach.len() >= cap {
+                let local = reach
+                    .iter()
+                    .find(|(_, r)| **r == Reach::Local)
+                    .map(|(h, _)| h.clone());
+                match local {
+                    Some(evicted) => {
+                        reach.remove(&evicted);
+                    }
+                    // Every entry is Public: an absent host is judged anyway, so the new one is
+                    // treated just as a Public entry would be.
+                    None => return,
+                }
+            }
+            reach.insert(host, Reach::Public);
+        }
+    }
+}
+
+/// Whether a top-level load found `host` on this machine or the local network, and none ever found
+/// it outside.
+fn loaded_local(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    REACH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&host)
+        .is_some_and(|r| *r == Reach::Local)
+}
+
 /// Whether the document at `doc_url` is a public page: an http(s) page whose host is not this machine
-/// or the local network. A `file:` page, or one with no host, is the user's own and is not public.
+/// or the local network, by its spelling or by where its top-level load found it. A `file:` page, or
+/// one with no host, is the user's own and is not public. The one copy of the rule: sockets
+/// (`ws.rs`) and every other request ask it here.
 pub(crate) fn public_document(doc_url: &str) -> bool {
     let Ok(url) = Url::parse(doc_url) else {
         return false;
     };
-    matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|h| !local_host(h))
+    matches!(url.scheme(), "http" | "https")
+        && url
+            .host_str()
+            .is_some_and(|h| !local_host(h) && !loaded_local(h))
 }
 
 /// Why a request from the page at `doc_url` to `url` may not leave, when it is a public page reaching
@@ -163,6 +257,48 @@ pub(crate) fn private_network_refusal(doc_url: &str, url: &str) -> Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D418: a `Public` mark is never changed back or pushed out; at the cap a new `Local` host is
+    /// not kept (so it is judged), and a new `Public` host takes a `Local` one's place.
+    #[test]
+    fn a_public_mark_stays_and_the_reach_map_keeps_its_cap() {
+        let mut reach = std::collections::HashMap::new();
+        mark_reach(&mut reach, "a.test".into(), true, 3);
+        mark_reach(&mut reach, "a.test".into(), false, 3);
+        assert_eq!(
+            reach.get("a.test"),
+            Some(&Reach::Public),
+            "a Public mark went back"
+        );
+        mark_reach(&mut reach, "b.test".into(), false, 3);
+        mark_reach(&mut reach, "b.test".into(), true, 3);
+        assert_eq!(
+            reach.get("b.test"),
+            Some(&Reach::Public),
+            "a public load did not win"
+        );
+        mark_reach(&mut reach, "c.test".into(), false, 3);
+        mark_reach(&mut reach, "d.test".into(), false, 3);
+        assert_eq!(reach.len(), 3);
+        assert!(
+            !reach.contains_key("d.test"),
+            "a Local host was kept past the cap"
+        );
+        mark_reach(&mut reach, "e.test".into(), true, 3);
+        assert_eq!(reach.len(), 3);
+        assert_eq!(reach.get("e.test"), Some(&Reach::Public));
+        assert!(
+            !reach.contains_key("c.test"),
+            "the new Public host did not take the Local's place"
+        );
+        mark_reach(&mut reach, "f.test".into(), true, 3);
+        assert_eq!(reach.len(), 3, "a Public entry was pushed out");
+        assert!(
+            ["a.test", "b.test", "e.test"]
+                .iter()
+                .all(|h| reach.get(*h) == Some(&Reach::Public))
+        );
+    }
 
     #[test]
     fn only_the_scheme_mix_is_mixed_content() {
