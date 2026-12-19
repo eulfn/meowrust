@@ -236,6 +236,20 @@
       this.cancelable = cancelable === undefined ? false : !!cancelable;
     }
   }
+  // `createEvent`'s table: a function, because the classes it names are declared further down.
+  const eventInterface = (name) => {
+    switch (name) {
+      case "event": case "events": case "htmlevents": case "svgevents": return Ev;
+      case "uievent": case "uievents": return UIEvent;
+      case "mouseevent": case "mouseevents": return MouseEvent;
+      case "keyboardevent": return KeyboardEvent;
+      case "focusevent": return FocusEvent;
+      case "customevent": return CustomEvent;
+      case "messageevent": return MessageEvent;
+      case "storageevent": return StorageEvent;
+      default: return null;
+    }
+  };
   // An inline `onclick="..."` becomes a function once per (element, source). It is inline script: a
   // policy without 'unsafe-inline' (and a handler can carry no nonce) refuses it, so nothing compiles.
   const attrHandler = (el, type) => {
@@ -1608,7 +1622,18 @@
     get images() { return document.querySelectorAll("img"); },
     // A single-window shell is the focused window; a headless run has nothing else to focus.
     hasFocus() { return true; },
-    createEvent(_type) { return new Ev(""); },
+    // The interface the argument names, from the DOM's legacy table (any letter case), built
+    // uninitialized for an `init*Event` call. A name outside the table throws, as in a browser: a
+    // script probing `createEvent("TouchEvent")` for touch support reads the throw as "no".
+    createEvent(name) {
+      const C = eventInterface(String(name).toLowerCase());
+      if (!C) {
+        throw new DOMException(`The provided event type ("${name}") is invalid`, "NotSupportedError");
+      }
+      const ev = new C("");
+      ev.cancelable = false;
+      return ev;
+    },
     // A second document is out of scope: the member exists so a page's `cloneNode` call answers
     // null instead of throwing (KNOWN_ISSUES).
     cloneNode() { return null; },
@@ -1940,7 +1965,19 @@
   // The synthetic-event constructors a page builds to dispatch at a control (alpha item 7's script
   // side): each is an `Ev`, so `dispatchEvent` takes it, and carries the init members and defaults
   // the spec defines. The base copies every init member, as `Event` already does.
-  class MouseEvent extends Ev {
+  class UIEvent extends Ev {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.view = init.view ?? null;
+      this.detail = init.detail ?? 0;
+    }
+    initUIEvent(type, bubbles, cancelable, view, detail) {
+      this.initEvent(type, bubbles, cancelable);
+      this.view = view ?? null;
+      this.detail = detail | 0;
+    }
+  }
+  class MouseEvent extends UIEvent {
     constructor(type, init = {}) {
       super(type, init);
       this.detail = init.detail ?? 0;
@@ -1954,9 +1991,25 @@
       this.metaKey = !!init.metaKey;
       this.button = init.button ?? 0;
       this.buttons = init.buttons ?? 0;
+      this.relatedTarget = init.relatedTarget ?? null;
+    }
+    // The legacy positional form old click simulators call on a `createEvent("MouseEvents")` result.
+    initMouseEvent(type, bubbles, cancelable, view, detail, screenX, screenY, clientX, clientY,
+      ctrlKey, altKey, shiftKey, metaKey, button, relatedTarget) {
+      this.initUIEvent(type, bubbles, cancelable, view, detail);
+      this.screenX = screenX | 0;
+      this.screenY = screenY | 0;
+      this.clientX = clientX | 0;
+      this.clientY = clientY | 0;
+      this.ctrlKey = !!ctrlKey;
+      this.altKey = !!altKey;
+      this.shiftKey = !!shiftKey;
+      this.metaKey = !!metaKey;
+      this.button = button | 0;
+      this.relatedTarget = relatedTarget ?? null;
     }
   }
-  class KeyboardEvent extends Ev {
+  class KeyboardEvent extends UIEvent {
     constructor(type, init = {}) {
       super(type, init);
       this.key = init.key == null ? "" : String(init.key);
@@ -1972,7 +2025,7 @@
       this.charCode = init.charCode ?? 0;
     }
   }
-  class FocusEvent extends Ev {
+  class FocusEvent extends UIEvent {
     constructor(type, init = {}) {
       super(type, init);
       this.relatedTarget = init.relatedTarget ?? null;
@@ -1988,6 +2041,7 @@
       this.storageArea = init.storageArea ?? null;
     }
   }
+  g.UIEvent = UIEvent;
   g.MouseEvent = MouseEvent;
   g.KeyboardEvent = KeyboardEvent;
   g.FocusEvent = FocusEvent;
@@ -3506,6 +3560,11 @@
     constructor(type, init = {}) {
       super(type, init);
       if (init.detail === undefined) this.detail = null;
+    }
+    // What spf.js (GitHub issue 8) calls on a `createEvent("CustomEvent")` result.
+    initCustomEvent(type, bubbles, cancelable, detail) {
+      this.initEvent(type, bubbles, cancelable);
+      this.detail = detail === undefined ? null : detail;
     }
   }
   g.CustomEvent = CustomEvent;
