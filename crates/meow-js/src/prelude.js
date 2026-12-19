@@ -3480,6 +3480,11 @@
         const ev = new Ev("scroll", { cancelable: false, bubbles: false, target: document, scrollX: 0, scrollY: y });
         walk(ev, [document, g]);
       },
+      // The viewport's CSS size changed (the window, or the tab's zoom): one `resize` at the window,
+      // which a browser fires there alone, not bubbling and not cancelable.
+      resized() {
+        walk(new Ev("resize", { cancelable: false, bubbles: false, target: g }), [g]);
+      },
       tick(now) {
         let ran = 0;
         const began = n.now();

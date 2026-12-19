@@ -2965,4 +2965,26 @@ left to right without overlap, capped in width and inside a narrow window; a cli
 names that tab, below the strip or past the last slot none; the strip paints its band, both slots in
 different colours, glyphs for both titles and one clip per title; the loading bar sits under it. The
 D357 tests stay green. Not looked at on a real screen: this machine has no GPU.
+## D359: `resize` fires at the window when the viewport's CSS size changes
+
+Why: `innerWidth`/`innerHeight` already read the live viewport, but nothing told a page it had changed,
+so a page that lays itself out from a `resize` listener (carousels, sticky headers, chart widgets, a
+menu that collapses below a width) kept the layout of the size it was opened at. KNOWN_ISSUES listed
+"no `resize`".
+
+How: `PageDoc` keeps the viewport's size in CSS pixels (`window_size` over `scale_f64`, the same
+numbers `innerWidth`/`innerHeight` answer) as the page last heard it. Each `PageDoc::tick`, before the
+page's timers run, compares it with the current viewport; when it differs, `Js::resized` dispatches one
+`resize` event at the window (not bubbling, not cancelable; listeners and `window.onresize`). The first
+tick only records the size, so a page hears no resize for the size it was built with, and a drag or a
+zoom that changed the size several times between ticks is one event, the way browsers fold resizes into
+a frame. A zoom changes the CSS size and so fires it; a scale-factor change that leaves the CSS size
+alone does not. Only the active tab ticks, so a background tab hears the change when it is shown. The
+event costs one host call under the ordinary page budget; no new loop, cap or trust rule.
+
+Verify: `crates/meow-shell/tests/resize_event.rs`: the build size fires nothing; a new window size
+fires one `resize` at the window with the new `innerWidth`/`innerHeight`, not bubbling and not
+cancelable, and a tick with no change fires nothing; two changes between ticks are one event, and a
+return to the first size is a change; a zoom to 2 fires with half the size; `window.onresize` is
+called.
 Date: 2026-12-18.

@@ -1922,6 +1922,14 @@ impl Js {
         });
     }
 
+    /// The viewport's CSS size changed (a window resize or a zoom): one `resize` event at the window.
+    /// Folding several changes into one event is the shell's business.
+    pub fn resized(&self) {
+        let _: Option<()> = self.host("resized", |ctx| {
+            Ok(rquickjs::Value::new_undefined(ctx.clone()))
+        });
+    }
+
     /// Run the timers due at `now`, at most [`MAX_TIMERS_PER_TICK`] callbacks, and give the page the
     /// `MediaQueryList` `change`s a scheme flip owes it; returns how many callbacks ran.
     pub fn tick(&self, now: Instant) -> usize {
