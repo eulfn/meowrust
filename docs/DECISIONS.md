@@ -3606,3 +3606,26 @@ Verify: `sends_past_the_buffer_cap_fail_the_socket_instead_of_queueing` in
 queued, `bufferedAmount` past 16 MiB, the socket still open) and GREEN after (the sends stop short of
 40, `bufferedAmount` never passes 16 MiB, the socket is closing, then `error` and `close` 1006). The
 other WebSocket tests still pass. Date: 2026-12-19.
+## D389: a huge log line is cut before it is escaped
+
+Why: `a_throwing_interval_cannot_keep_unbounded_error_strings` in `crates/meow-js/tests/events.rs`
+failed on a slower machine, 3 runs in 10 on staging and every run on the combined branch there. Its
+interval throws a 1 MiB string on each of 200 ticks, and each throw took about 40 ms in a debug
+build: the error went to stderr and into the kept errors, and both paths escaped the whole megabyte
+([`sanitize`]) before cutting it to 4 KiB. 200 throws spent the page's 5 s of script time, so a tick
+was interrupted, and whether that interrupt landed among the 64 kept errors depended on the
+machine's speed. The cost was the engine's, not the test's: any page that throws large values paid it.
+
+How: `log_text` escapes only the head that can show. Escaping never shortens text, so the first
+4 KiB of the escaped line come from at most that many bytes of the original; one byte more is kept,
+so a longer line still comes out cut and marked exactly as before. `write_line` and `push_error`
+both go through it. A 1 MiB throw now costs about 4 ms, and the test runs in about 1.4 s instead of
+8.5 s.
+
+Verify: `a_huge_error_is_cut_before_it_is_escaped` in `crates/meow-js/tests/events.rs` was RED first
+(ten throws escaped 20,972,020 bytes, through a new `#[doc(hidden)] sanitized_bytes` seam) and GREEN
+after (at most 16 KiB a throw, the ten errors still cut and marked). The unit test
+`log_text_matches_escaping_the_whole_line_then_cutting` checks the new path against escaping the
+whole line then cutting, for lines at and around the cap with an escape, a multi-byte character, a
+bidi override or two escapes on each side of the cut. The throwing-interval test passes unchanged,
+in about 1.4 s. Date: 2026-12-19.

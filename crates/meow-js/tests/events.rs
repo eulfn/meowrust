@@ -668,3 +668,31 @@ fn a_scripts_click_asks_the_shell_and_a_barred_control_does_not() {
         "the link and the enabled button ask for a click, the disabled one and the file input do not"
     );
 }
+
+/// A huge thrown value is cut before it is escaped for the log: a page that throws a 1 MiB string
+/// from an interval used to pay for escaping all of it twice (stderr and the kept error) on every
+/// throw, about 40 ms each in a debug build, which ran it into the page budget on a slow machine.
+#[test]
+fn a_huge_error_is_cut_before_it_is_escaped() {
+    let (mut doc, js) =
+        start("<script>setInterval(function () { throw 'x'.repeat(1 << 20); }, 0);</script>");
+    let before = meow_js::sanitized_bytes();
+    for _ in 0..10 {
+        tick(&mut doc, &js, 1);
+    }
+    let scanned = meow_js::sanitized_bytes() - before;
+    assert!(
+        scanned <= 10 * 4 * meow_js::MAX_LOG_BYTES,
+        "ten throws escaped {scanned} bytes"
+    );
+    let errs = js.take_errors();
+    assert_eq!(errs.len(), 10, "{errs:?}");
+    for e in &errs {
+        assert!(
+            e.len() <= meow_js::MAX_LOG_BYTES,
+            "an error kept {} bytes",
+            e.len()
+        );
+        assert!(e.ends_with("...(cut)"), "{e:?}");
+    }
+}
