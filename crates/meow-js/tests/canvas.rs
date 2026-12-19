@@ -359,3 +359,32 @@ fn image_data_at_far_off_coordinates_reads_and_writes_nothing() {
     "#);
     assert_eq!(got, "8:0,0,0,0");
 }
+
+/// A shadowed draw blurs the whole canvas in Rust, where the script interrupt cannot stop it; each
+/// call asks the deadline first, so a loop of them ends at the script's budget, not at its own count.
+#[test]
+fn a_loop_of_shadowed_draws_ends_at_the_script_budget() {
+    let url = "http://127.0.0.1:1/page.html";
+    let mut doc = HtmlDocument::from_html(
+        r#"<canvas id="c" width="1024" height="1024"></canvas><script>
+          var ctx = document.getElementById("c").getContext("2d");
+          ctx.shadowColor = "black";
+          ctx.shadowBlur = 50;
+          for (var i = 0; i < 100000; i++) ctx.fillRect(0, 0, 10, 10);
+        </script>"#,
+        DocumentConfig {
+            base_url: Some(url.to_owned()),
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let started = std::time::Instant::now();
+    let (_js, errors) = start(&mut doc, Some(url));
+    let took = started.elapsed();
+    assert!(!errors.is_empty(), "the loop ran to its end in {took:?}");
+    assert!(
+        took < std::time::Duration::from_secs(10),
+        "shadowed draws held the thread {took:?}"
+    );
+}
