@@ -141,7 +141,7 @@ enum Reach {
 /// a `Local` one's place. A `Public` entry is never pushed out.
 const MAX_REACH_HOSTS: usize = 4096;
 
-/// Each host a top-level load resolved, by where it answered (D418). A name is judged by its address,
+/// Each host a top-level load resolved, by where it answered. A name is judged by its address,
 /// not its spelling: `nas.local` or `intranet.corp.example` answering a LAN address is a local page,
 /// whose requests to its own host must load. `Public` is for good: a host first loaded at a public
 /// address stays a public page's host even after it is rebound to 127.0.0.1 and opened again, so a
@@ -258,7 +258,7 @@ pub(crate) fn private_network_refusal(doc_url: &str, url: &str) -> Option<String
 mod tests {
     use super::*;
 
-    /// D418: a `Public` mark is never changed back or pushed out; at the cap a new `Local` host is
+    /// A `Public` mark is never changed back or pushed out; at the cap a new `Local` host is
     /// not kept (so it is judged), and a new `Public` host takes a `Local` one's place.
     #[test]
     fn a_public_mark_stays_and_the_reach_map_keeps_its_cap() {

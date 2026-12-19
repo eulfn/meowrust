@@ -1265,7 +1265,7 @@ impl ureq::unversioned::resolver::Resolver for PublicResolver {
         let judged = self.always || PUBLIC_ONLY.with(std::cell::Cell::get);
         let proxy = config.proxy().is_some_and(|proxy| proxy.uri() == uri);
         // A top-level load tells where its host answered, which decides whether that host's pages
-        // are public (D418). Behind a proxy the proxy resolves the name and nothing is learned.
+        // are public. Behind a proxy the proxy resolves the name and nothing is learned.
         if !proxy
             && TOP_LEVEL.with(std::cell::Cell::get)
             && let Some(host) = uri.host()
@@ -1289,7 +1289,7 @@ thread_local! {
 
 thread_local! {
     /// Set while this thread makes one hop of a top-level load ([`TopLevel`]), so the resolver
-    /// records where the host answered (D418).
+    /// records where the host answered.
     static TOP_LEVEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -5204,7 +5204,7 @@ mod tests {
         }
         let (port, hits) = counting_server_keeping_alive();
         let page = format!("http://pooled.example:{port}/");
-        // The page is a public one: its name was first loaded at a public address (D418), as an
+        // The page is a public one: its name was first loaded at a public address, as an
         // attacker's page is before it rebinds its name. A name only ever seen on this machine is a
         // LAN page, whose own-host requests may ride its pooled connection. (255.255.255.255 is
         // public to the check, and a connection to it fails at once.)
