@@ -944,6 +944,41 @@ fn a_response_form_data_rejects_an_already_used_body() {
     assert_eq!(text(&doc, "o"), "a=1|TypeError|true");
 }
 
+/// A fetch refused for the in-flight cap is refused before its body is touched: a page that fills
+/// the cap and then posts binary bodies in a loop has none of them unpacked.
+#[test]
+fn a_fetch_refused_for_the_cap_unpacks_no_body() {
+    let (base, _seen) = serve(|_| ok_json("{}"));
+    let before = meow_js::unpacked_fetch_bodies();
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          var refused = 0;
+          for (var i = 0; i < 16; i++) fetch("/x");
+          for (var i = 0; i < 10; i++) {
+            var form = new FormData();
+            form.append("f", new Blob([new Uint8Array([0, 200, 255])]), "b.bin");
+            fetch("/post", { method: "POST", body: form })
+              .catch(function (e) { if (String(e).indexOf("too many fetches") >= 0) refused++; });
+          }
+          Promise.resolve().then(function () {}).then(function () {
+            document.getElementById("o").textContent = String(refused);
+          });
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+    assert_eq!(
+        text(&doc, "o"),
+        "10",
+        "the ten posts past the cap were refused"
+    );
+    assert_eq!(
+        meow_js::unpacked_fetch_bodies() - before,
+        0,
+        "a refused fetch unpacked its body"
+    );
+    settle(&mut doc, &js);
+}
+
 /// `fetch(new Request(...))`: the Request carries the URL (resolved against the page), the method,
 /// the headers and the body, and the request on the wire is the one it describes.
 #[test]

@@ -4031,6 +4031,32 @@ Verify: `a_fragment_scroll_on_a_page_without_a_root_element_does_not_panic`
 (`crates/meow-shell/tests/js_events.rs`) panicked at the unwrap before and passes after; it also
 key-scrolls, scrolls to the top and resolves a frame on the rootless page. `blitz-dom`'s own 114
 tests pass. Date: 2026-12-19.
+## D413: an interrupted FileReader read is over, and a Blob's bytes are its own
+
+Why: reviewer notes from 2026-12-17 to 19. A FileReader conversion runs in a timer under the script
+budget, whose interrupt no `try`/`catch` sees: when it was cut off, `readyState` stayed 1 for good and
+every later read threw `InvalidStateError`. A Blob kept its bytes in the page-writable `_bytes`, so a
+page could replace them after the constructor's 1 MiB check and every reader trusted the new array.
+And `fetchStart` unpacked a binary body before checking the in-flight cap.
+
+How:
+- A reader notes when its conversion starts and ends. A read that started and never ended was cut
+  off; the next read ends it (`readyState` 2, an `AbortError`) and starts. `readAsDataURL` builds its
+  base64 in Rust (`bytesBase64`, the bytes handed over packed one to a character), which removes
+  the slow JS loop that made a 1 MiB read the expensive part of a tick.
+- A Blob's bytes live in a `WeakMap` in the prelude's closure. Every reader in the prelude (the
+  FileReader, `text`, `arrayBuffer`, `slice`, multipart bodies, WebSocket sends, `structuredClone`,
+  IndexedDB) goes through it.
+- `fetchStart` checks `MAX_PENDING_FETCHES` right after the script budget, before the URL, the
+  headers and the body, so a refused fetch unpacks nothing.
+
+Verify, all failing before the change and passing after (except the third, which guards the new
+encoder): `a_reader_whose_read_was_interrupted_takes_the_next_read` (a page Blob subclass whose
+`type` getter never returns) and `a_blobs_bytes_cannot_be_replaced_by_the_page` in
+`crates/meow-js/tests/binary.rs`; `a_large_blob_reads_as_the_same_data_url_btoa_gives`; in
+`tests/fetch.rs`, `a_fetch_refused_for_the_cap_unpacks_no_body`, through a `#[doc(hidden)]` count of
+unpacked bodies (10 unpacked before, 0 after); and the unit test
+`base64_encode_matches_the_rfc_4648_vectors`. Date: 2026-12-19.
 ## D404: the throwing-interval test holds the error log's limits, not the machine's speed
 
 Why: `a_throwing_interval_cannot_keep_unbounded_error_strings` failed 3 of 10 runs on staging on

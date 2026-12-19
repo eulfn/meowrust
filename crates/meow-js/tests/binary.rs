@@ -302,3 +302,87 @@ fn a_response_blob_over_the_cap_rejects_instead_of_throwing() {
     settle(&mut doc, &js);
     assert_eq!(text(&doc, "o"), "rejected:RangeError");
 }
+
+/// A read the script budget cuts off (an interrupt no `catch` sees) does not leave the reader stuck
+/// in the middle of a read: the page's next read starts and finishes. The interrupt is a page class
+/// whose `type` getter never returns, read while the data URL is built.
+#[test]
+fn a_reader_whose_read_was_interrupted_takes_the_next_read() {
+    meow_js::with_page_budget(Duration::from_secs(600), || {
+        meow_js::with_script_budget(Duration::from_millis(200), || {
+            let (mut doc, js) = page(
+                r#"<p id="o">waiting</p><script>
+                  class Endless extends Blob { get type() { for (;;) {} } }
+                  var r = new FileReader();
+                  r.readAsDataURL(new Endless(["x"]));
+                  setTimeout(function () {
+                    try {
+                      r.onload = function () { document.getElementById("o").textContent = "read " + r.result; };
+                      r.readAsText(new Blob(["second"]));
+                    } catch (e) {
+                      document.getElementById("o").textContent = "stuck: " + e.name;
+                    }
+                  }, 1);
+                </script>"#,
+            );
+            // Each tick is taken at the time it runs: the interrupted conversion spends its whole
+            // budget, and the timers after it are only due once that time has passed.
+            for _ in 0..6 {
+                js.enter(&mut doc, |_| {
+                    js.tick(Instant::now() + Duration::from_millis(2));
+                });
+            }
+            assert_eq!(text(&doc, "o"), "read second");
+        })
+    });
+}
+
+/// A Blob's bytes are its own: a page that writes over what used to be the page-visible `_bytes`
+/// changes nothing a reader, `size` or `text()` sees, so the per-Blob byte cap stays true.
+#[test]
+fn a_blobs_bytes_cannot_be_replaced_by_the_page() {
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          var b = new Blob(["abc"]);
+          b._bytes = new Uint8Array(4 << 20);
+          var out = [b.size];
+          b.text().then(function (t) {
+            out.push(t);
+            var r = new FileReader();
+            r.onload = function () { out.push(r.result); document.getElementById("o").textContent = out.join(","); };
+            r.readAsDataURL(b);
+          });
+        </script>"#,
+    );
+    settle(&mut doc, &js);
+    settle(&mut doc, &js);
+    assert_eq!(
+        text(&doc, "o"),
+        "3,abc,data:application/octet-stream;base64,YWJj"
+    );
+}
+
+/// `readAsDataURL` encodes in one native pass: a 1 MiB Blob, with every byte value, comes back as
+/// the base64 `btoa` gives for the same bytes.
+#[test]
+fn a_large_blob_reads_as_the_same_data_url_btoa_gives() {
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          var bytes = new Uint8Array(1 << 20);
+          for (var i = 0; i < bytes.length; i++) bytes[i] = (i * 7) & 255;
+          var r = new FileReader();
+          r.onload = function () {
+            var bin = "";
+            for (var i = 0; i < 300; i++) bin += String.fromCharCode(bytes[i]);
+            var head = "data:application/octet-stream;base64," + btoa(bin);
+            document.getElementById("o").textContent = [
+              r.result.length, r.result.slice(0, head.length) === head.slice(0, head.length),
+            ].join(",");
+          };
+          r.readAsDataURL(new Blob([bytes]));
+        </script>"#,
+    );
+    settle(&mut doc, &js);
+    let want = "data:application/octet-stream;base64,".len() + (1usize << 20).div_ceil(3) * 4;
+    assert_eq!(text(&doc, "o"), format!("{want},true"));
+}

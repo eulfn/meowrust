@@ -2602,7 +2602,7 @@
         chunks.push(pack("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" +
           multipartName(name) + "\"; filename=\"" + multipartName(filename) +
           "\"\r\nContent-Type: " + (blobType(value.type) || "application/octet-stream") + "\r\n\r\n"));
-        chunks.push(packedBytes(value._bytes));
+        chunks.push(packedBytes(blobOf(value)));
         chunks.push("\r\n");
       } else {
         chunks.push(pack("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" +
@@ -4166,7 +4166,7 @@
       else if (data instanceof ArrayBuffer) sent = n.wsSend(this._id, null, Array.from(new Uint8Array(data)));
       else if (ArrayBuffer.isView(data)) {
         sent = n.wsSend(this._id, null, Array.from(new Uint8Array(data.buffer, data.byteOffset, data.byteLength)));
-      } else if (data instanceof Blob) sent = n.wsSend(this._id, null, Array.from(data._bytes));
+      } else if (data instanceof Blob) sent = n.wsSend(this._id, null, Array.from(blobOf(data)));
       else sent = n.wsSend(this._id, String(data), null);
       // The engine's send buffer was full: the socket is failed and gone, and the page hears an error
       // and an unclean close on a later turn, as for a connection that broke.
@@ -4504,7 +4504,7 @@
   // charged to the document's text budget: they are JS heap, bounded by the runtime's heap limit, and
   // the budget only counts up, so charging would spend it for every later text write.
   const blobPartBytes = (part) => {
-    if (part instanceof Blob) return part._bytes;
+    if (part instanceof Blob) return blobOf(part);
     if (typeof part === "string") {
       // UTF-8 is never shorter than the JS string: a part already over the cap in characters cannot
       // come back under it, so refuse before the encode spends the script's 2 s budget on bytes that
@@ -4518,6 +4518,10 @@
     }
     throw new TypeError("a Blob part is not a string, an ArrayBuffer or a view");
   };
+  // A Blob's bytes, kept where the page cannot reach them: a page-writable `_bytes` let a page swap
+  // in any array it liked after the constructor's 1 MiB check, and every reader trusted it.
+  const BLOB_BYTES = new WeakMap();
+  const blobOf = (blob) => BLOB_BYTES.get(blob);
   const blobBytes = (parts) => {
     const pieces = [];
     let total = 0;
@@ -4554,20 +4558,20 @@
   };
   class Blob {
     constructor(parts, options) {
-      this._bytes = blobBytes(parts);
+      BLOB_BYTES.set(this, blobBytes(parts));
       this._type = blobType(options && options.type);
     }
-    get size() { return this._bytes.length; }
+    get size() { return blobOf(this).length; }
     get type() { return this._type; }
-    text() { return Promise.resolve(new TextDecoder().decode(this._bytes)); }
-    arrayBuffer() { return Promise.resolve(this._bytes.slice().buffer); }
+    text() { return Promise.resolve(new TextDecoder().decode(blobOf(this))); }
+    arrayBuffer() { return Promise.resolve(blobOf(this).slice().buffer); }
     slice(start, end, type) {
-      const size = this._bytes.length;
+      const size = blobOf(this).length;
       let from = blobIndex(start);
       let to = end === undefined ? size : blobIndex(end);
       from = from < 0 ? Math.max(size + from, 0) : Math.min(from, size);
       to = to < 0 ? Math.max(size + to, 0) : Math.min(to, size);
-      return new Blob([this._bytes.subarray(from, Math.max(to, from))], { type: type });
+      return new Blob([blobOf(this).subarray(from, Math.max(to, from))], { type: type });
     }
   }
   class File extends Blob {
@@ -4595,39 +4599,46 @@
       try { on.call(this, { type: type, target: this }); } catch (e) { n.err("FileReader " + type + " handler", errText(e)); }
     }
     _read(blob, convert) {
+      // The conversion runs in a timer, under the script budget, whose interrupt no `catch` sees: a
+      // conversion that started and never ended was cut off, and its read is over. Without this the
+      // reader stayed mid-read for good and every later read threw.
+      if (this.readyState === 1 && this._converting) {
+        this._converting = false;
+        this.readyState = 2;
+        this.error = new DOMException("the read was interrupted", "AbortError");
+      }
       if (this.readyState === 1) throw new DOMException("a read is already in progress", "InvalidStateError");
       if (!(blob instanceof Blob)) throw new TypeError("FileReader needs a Blob");
       this.result = null;
       this.error = null;
       this.readyState = 1;
       addTimer(() => {
+        this._converting = true;
+        let result;
         try {
-          this.result = convert(blob);
+          result = convert(blob);
         } catch (e) {
+          this._converting = false;
           this.readyState = 2;
           this.error = e;
           this._fire("error");
           return;
         }
+        this._converting = false;
+        this.result = result;
         this.readyState = 2;
         this._fire("load");
       }, 0, false, []);
     }
-    readAsText(blob) { this._read(blob, (b) => new TextDecoder().decode(b._bytes)); }
-    readAsArrayBuffer(blob) { this._read(blob, (b) => b._bytes.slice().buffer); }
+    readAsText(blob) { this._read(blob, (b) => new TextDecoder().decode(blobOf(b))); }
+    readAsArrayBuffer(blob) { this._read(blob, (b) => blobOf(b).slice().buffer); }
     readAsDataURL(blob) {
       this._read(blob, (b) => {
-        // A chunk is a multiple of 3 bytes so its base64 carries no padding to join across, and
-        // bounded so the bytes are never spread into one `String.fromCharCode` call.
-        const chunk = 3 * 4096;
-        const bytes = b._bytes;
-        const parts = [];
-        for (let at = 0; at < bytes.length; at += chunk) {
-          const piece = bytes.subarray(at, Math.min(at + chunk, bytes.length));
-          parts.push(btoa(String.fromCharCode.apply(null, piece)));
-        }
+        // One native pass over the bytes: the base64 is built in Rust, not by chunks of
+        // `String.fromCharCode` and `btoa`, which made a 1 MiB read the slow part of a tick.
+        const encoded = n.bytesBase64(packedBytes(blobOf(b)));
         const type = b.type === "" ? "application/octet-stream" : b.type;
-        return "data:" + type + ";base64," + parts.join("");
+        return "data:" + type + ";base64," + encoded;
       });
     }
   }
@@ -4663,9 +4674,9 @@
         seen.set(v, out);
         for (const x of v) out.add(clone(x));
       } else if (v instanceof File) {
-        out = new File([v._bytes], v.name, { type: v.type, lastModified: v.lastModified });
+        out = new File([blobOf(v)], v.name, { type: v.type, lastModified: v.lastModified });
       } else if (v instanceof Blob) {
-        out = new Blob([v._bytes], { type: v.type });
+        out = new Blob([blobOf(v)], { type: v.type });
       } else if (v instanceof Error) {
         out = new Error(v.message);
         out.name = v.name;
@@ -6081,8 +6092,8 @@
     }
     if (v instanceof Map) return { $: "m", i, e: [...v].map(([k, x]) => [idbEncode(k, seen), idbEncode(x, seen)]) };
     if (v instanceof Set) return { $: "s", i, e: [...v].map((x) => idbEncode(x, seen)) };
-    if (v instanceof File) return { $: "f", i, n: v.name, t: v.type, l: v.lastModified, b: bytesB64(v._bytes) };
-    if (v instanceof Blob) return { $: "bl", i, t: v.type, b: bytesB64(v._bytes) };
+    if (v instanceof File) return { $: "f", i, n: v.name, t: v.type, l: v.lastModified, b: bytesB64(blobOf(v)) };
+    if (v instanceof Blob) return { $: "bl", i, t: v.type, b: bytesB64(blobOf(v)) };
     if (Array.isArray(v)) return { $: "a", i, e: v.map((x) => idbEncode(x, seen)) };
     const p = {};
     for (const k of Object.keys(v)) p[k] = idbEncode(v[k], seen);
