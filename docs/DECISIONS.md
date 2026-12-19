@@ -2987,4 +2987,22 @@ fires one `resize` at the window with the new `innerWidth`/`innerHeight`, not bu
 cancelable, and a tick with no change fires nothing; two changes between ticks are one event, and a
 return to the first size is a change; a zoom to 2 fires with half the size; `window.onresize` is
 called.
+## D360: the hover events reach page listeners
+
+Why: Blitz already works out which element is under the pointer and fires `mouseover`,
+`mouseout`, `mouseenter` and `mouseleave` when that changes, but the shell's JS handler dropped
+them, so a page's hover menu or tooltip never opened. `mousemove` stays out: it fires on every
+pointer move, while these fire once per element crossed.
+
+How: `describe` in `crates/meow-shell/src/page.rs` maps the four Blitz events to their DOM names
+with the same mouse init as `click` (coordinates, button, modifier keys). Blitz decides which
+elements get each event and whether it bubbles (`mouseenter`/`mouseleave` do not), and the
+prelude's `run` already honours that flag. `relatedTarget` is not set. No cap, timeout or trust
+rule changes.
+
+Verify: `crates/meow-shell/tests/mouse_over.rs` moves a synthetic pointer onto one element, then
+another: `mouseover` reaches the element and bubbles to the document with a numeric `clientX`,
+`mouseenter` does not bubble, moving across fires `mouseout` before `mouseover`, and a second move
+inside the same element fires nothing. All four failed before the change. `scripts/gate.sh`
+prints `GATE ok`.
 Date: 2026-12-18.

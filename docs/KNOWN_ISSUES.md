@@ -165,8 +165,9 @@
   (`data`, the page's own `origin`, the window as `source`) on a zero-delay timer, dropping a foreign `targetOrigin`
   silently. Dispatch runs the capture, target and bubble phases (D348): `eventPhase`, `composedPath()`, `capture`
   (boolean or option, part of a listener's identity), `passive` and `signal` work, and an element's path ends at the window;
-  there is no shadow DOM, so `composed` changes nothing. There is no `mousemove`/`mouseover`/`wheel` (`resize` fires at the window,
-  at most once a tick, when the viewport's CSS size changed: D359), no touch,
+  there is no shadow DOM, so `composed` changes nothing. There is no `mousemove`/`wheel` (`resize` fires at the window,
+  at most once a tick, when the viewport's CSS size changed: D359; `mouseover`/`mouseout`/`mouseenter`/`mouseleave` fire as
+  the pointer crosses elements, with no `relatedTarget`: D360), no touch,
   `change` for a text field on blur and for the checkbox or radio an activation actually flips, `submit` is synthesized from a click on a submit button or Enter in a text
   field (the form the field names with `form=`, else its nearest `<form>` ancestor; a form with no submit button and more than one text-like
   field refuses the implicit submission, as a browser's does). `scroll` fires once
