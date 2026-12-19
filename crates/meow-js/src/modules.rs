@@ -108,7 +108,8 @@ pub(crate) fn refusal(page: Option<&url::Url>, url: &url::Url) -> Option<String>
             if in_folder(page, url) {
                 return None;
             }
-            return Some(format!("{url} is outside the page's folder"));
+            // The reason first: QuickJS cuts a resolve error at 256 bytes, after the specifier and the page.
+            return Some(format!("outside the page's folder: {url}"));
         }
         Some(page) => super::same_origin(page, url),
         None => false,
