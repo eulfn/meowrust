@@ -46,6 +46,10 @@ thread_local! {
     /// queues for that flip then fires `change` only when the state read back moved, so a radio
     /// click on the radio already checked (or the group's other radios) stays silent.
     static BEFORE_TOGGLE: Cell<Option<(NodeId, bool)>> = const { Cell::new(None) };
+    /// Set when the page cancelled the press's `pointerdown`: the press's `mousedown` and `mouseup`
+    /// are then held back, as Pointer Events requires, and the `pointerup` clears it. The click
+    /// still fires.
+    static MOUSE_HELD_BACK: Cell<bool> = const { Cell::new(false) };
 }
 
 pub struct PageDoc {
@@ -810,6 +814,24 @@ fn css_size(doc: &BaseDocument) -> (f64, f64) {
     )
 }
 
+/// The `pointerdown`/`pointerup` that goes before a press's `mousedown`/`mouseup`: the mouse's
+/// own fields plus the one mouse pointer (id 1, primary), pressed at half pressure.
+fn pointer(data: &DomEventData) -> Option<(&'static str, Init)> {
+    let (ty, e, pressure) = match data {
+        DomEventData::MouseDown(e) => ("pointerdown", e, 0.5),
+        DomEventData::MouseUp(e) => ("pointerup", e, 0.0),
+        _ => return None,
+    };
+    let mut init = mouse(e);
+    init.extend([
+        ("pointerId", Val::Num(1.0)),
+        ("pointerType", Val::Str("mouse".to_owned())),
+        ("isPrimary", Val::Bool(true)),
+        ("pressure", Val::Num(pressure)),
+    ]);
+    Some((ty, init))
+}
+
 /// The DOM event name and init data for the Blitz events pages listen to (no `mousemove`: one JS call per
 /// pointer move is not worth it yet). The hover events are different: Blitz fires them only when the
 /// element under the pointer changes, so they cost a call per element crossed, not per move.
@@ -1024,6 +1046,20 @@ impl EventHandler for JsHandler<'_> {
             && BEFORE_TOGGLE.with(Cell::take).is_some_and(|(id, before)| {
                 chain[0] == id && checked(&doc.inner(), id).is_some_and(|after| after != before)
             });
+        if let Some((pty, pinit)) = pointer(&event.data) {
+            let cancelled = self.js.dispatch(pty, true, chain, &pinit).prevented;
+            let held_back = if pty == "pointerdown" {
+                MOUSE_HELD_BACK.with(|h| h.set(cancelled));
+                cancelled
+            } else {
+                MOUSE_HELD_BACK.with(Cell::take)
+            };
+            // Only the page's compatibility mouse event is skipped; Blitz's own handling of the
+            // press (focus, the click it builds from down and up) goes on.
+            if held_back {
+                return;
+            }
+        }
         let out = self.js.dispatch(ty, event.bubbles, chain, &init);
         if toggled {
             // Blitz has no `change`: the control it just toggled gets one after the `input` it

@@ -2214,6 +2214,25 @@
       this.relatedTarget = relatedTarget ?? null;
     }
   }
+  // `PointerEvent` (Pointer Events): a `MouseEvent` with the pointer's id, kind and contact. The
+  // shell's own presses are the one mouse pointer, id 1 and primary.
+  class PointerEvent extends MouseEvent {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.pointerId = init.pointerId ?? 0;
+      this.pointerType = init.pointerType == null ? "" : String(init.pointerType);
+      this.isPrimary = !!init.isPrimary;
+      this.width = init.width ?? 1;
+      this.height = init.height ?? 1;
+      this.pressure = init.pressure ?? 0;
+      this.tangentialPressure = init.tangentialPressure ?? 0;
+      this.tiltX = init.tiltX ?? 0;
+      this.tiltY = init.tiltY ?? 0;
+      this.twist = init.twist ?? 0;
+    }
+    getCoalescedEvents() { return [this]; }
+    getPredictedEvents() { return []; }
+  }
   class KeyboardEvent extends UIEvent {
     constructor(type, init = {}) {
       super(type, init);
@@ -2248,6 +2267,7 @@
   }
   g.UIEvent = UIEvent;
   g.MouseEvent = MouseEvent;
+  g.PointerEvent = PointerEvent;
   g.KeyboardEvent = KeyboardEvent;
   g.FocusEvent = FocusEvent;
   g.StorageEvent = StorageEvent;
@@ -3308,12 +3328,17 @@
   // interval runs once per tick. Returns how many ran.
   const MAX = 100;
 
+  // The interface a native event is built as: a pointer event is a `PointerEvent`, a press or click
+  // a `MouseEvent`, and anything else a plain `Event`.
+  // bounded: constant
+  const MOUSE_TYPES = new Set(["click", "dblclick", "mousedown", "mouseup"]);
   // The shell hands a bubbling event its target's ancestor chain and a non-bubbling one only its
   // target; the capture phase still visits a non-bubbling event's ancestors (a focus delegate
   // listens with capture on the form), so those come from the tree here.
   const run = (type, init, chain, bubbles) => {
     const target = wrap(chain[0]);
-    const ev = new Ev(type, Object.assign({ bubbles, target }, init));
+    const Kind = type.startsWith("pointer") ? PointerEvent : MOUSE_TYPES.has(type) ? MouseEvent : Ev;
+    const ev = new Kind(type, Object.assign({ bubbles, target }, init));
     let path = chain.map(wrap);
     if (bubbles) path.push(document, g);
     else if (path.length === 1) path = propagationPath(target);
