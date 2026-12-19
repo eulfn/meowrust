@@ -303,3 +303,14 @@
   `img-src 'none'` can still display `data:;base64,…` bytes. The bytes are the page's own and nothing
   leaves the machine, so this is a conformance gap rather than an egress one; judging every `data:` URL
   needs a request kind from Blitz. | minor | 02-later-fef3314-254cba8 review | open, needs a request kind
+- **Dedicated workers (D374)**: `new Worker(url)` runs a same-origin, JavaScript-typed script on its own
+  thread with its own 32 MiB heap and no DOM; each task (the script, one message, one timer) is cut off
+  after 2 s. A page runs at most 8 workers at once. Messages cross as JSON text, so a `Map`, `Date`,
+  `Blob`, typed array or cycle does not survive (a cycle throws), and the transfer list is ignored. The
+  worker's global has `postMessage`, `onmessage`/message listeners, `close`, `importScripts` (same
+  origin only, fetched synchronously), timers, `queueMicrotask`, `console`, `location.href` and
+  `navigator`; it has no `fetch`, XHR, `WebSocket`, `atob`, `TextEncoder`, `crypto` or `self.onerror`.
+  `type: "module"` throws `NotSupportedError`; `SharedWorker`, service workers, `blob:` and `data:`
+  worker URLs are not implemented. A worker error reaches the page as an `error` event with the
+  message only (line 0).
+
