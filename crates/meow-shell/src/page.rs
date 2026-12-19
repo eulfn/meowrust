@@ -525,9 +525,9 @@ impl PageDoc {
         self.scrolled(before)
     }
 
-    /// When the event loop should next wake: the next timer, or a [`FETCH_POLL`] from now while a
-    /// `fetch()` is in flight (the request runs on its own thread and cannot wake the loop itself yet).
-    /// The earlier of the two wins.
+    /// When the event loop should next wake: the next timer, a [`FETCH_POLL`] from now while a
+    /// `fetch()` is in flight (the request runs on its own thread and cannot wake the loop itself yet),
+    /// queued work for the next tick, or a `storage` listener's next poll. The earliest wins.
     pub fn next_timer(&self) -> Option<Instant> {
         let js = self.js.as_ref()?;
         let fetch = js
@@ -540,7 +540,9 @@ impl PageDoc {
         let submit = js.has_pending_form_submits().then(Instant::now);
         // A queued `scrollTo`/`scrollBy` too: it is applied on the next tick.
         let scroll = js.has_pending_scroll().then(Instant::now);
-        [js.next_due(), fetch, click, submit, scroll]
+        // A page listening for `storage` events polls for other tabs' writes on its own schedule.
+        let storage = js.next_storage_poll();
+        [js.next_due(), fetch, click, submit, scroll, storage]
             .into_iter()
             .flatten()
             .min()

@@ -193,7 +193,8 @@
   `sessionStorage` (that document alone,
   never on disk); two live tabs of one origin keep each other's keys, since each write merges per key, and only a key
   both tabs write is last-writer-wins; a page that adds a `storage` listener hears another tab's writes — the engine
-  polls the origin file once each clean tick and dispatches one non-bubbling `storage` event per changed key on the
+  polls the origin file at most twice a second, reading it only when its size or modification time may have moved (D387,
+  so another tab's write can take up to half a second to arrive), and dispatches one non-bubbling `storage` event per changed key on the
   window, while a tab's own writes never fire on it; a document with an opaque origin (`about:`,
   `blob:`, or one built with no address of its own) keeps a store of its own in memory — never shared with
   another document and never written — and a file that does not parse is treated as empty. Since D118 a `file://` page
