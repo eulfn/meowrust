@@ -92,7 +92,9 @@
   fetch) sends it as multipart with one binary part per Blob (the File's name else `blob`, its type
   else `application/octet-stream`), while `sendBeacon` still sends the URL-encoded pairs and a Blob
   there is its string form;
-  `XMLHttpRequest` is asynchronous and text-only (D125), no `IndexedDB`, no
+  `XMLHttpRequest` is asynchronous (D125); its `responseType` takes `arraybuffer`, `blob` and
+  `json` besides text, and `document` reads as text; a fetched body's bytes reach `arrayBuffer()`/`blob()`
+  as sent, though `Blob` keeps its 1 MiB cap (D363), no `IndexedDB`, no
   modules; classic scripts honour `async` and `defer` (D185), and every parsed script still runs — after
   the first paint now (F019), and `readyState` follows the page: `loading` while its scripts run,
   `interactive` before `DOMContentLoaded`, `complete` before `load` (D326). The DOM

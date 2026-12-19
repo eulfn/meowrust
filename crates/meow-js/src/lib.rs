@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 
 use blitz_dom::{BaseDocument, DocumentConfig, LocalName, NodeData, NodeId, QualName, ns};
 use blitz_traits::navigation::NavigationOptions;
-use rquickjs::{CatchResultExt, Coerced, Context, Ctx, Error, Function, Object, Runtime};
+use rquickjs::{
+    ArrayBuffer, CatchResultExt, Coerced, Context, Ctx, Error, Function, Object, Runtime,
+};
 
 /// The temp-dir guard the tests use: one file in `tests/common`, compiled here too so the unit tests
 /// drop their directories the way the integration tests do.
@@ -1456,8 +1458,21 @@ struct Fetched {
     headers: Vec<(String, String)>,
     final_url: String,
     redirected: bool,
+    /// The body decoded to text, as `text()` reads it.
     body: Option<String>,
+    /// The bytes the server sent, kept only when the text above does not hold them exactly (not
+    /// UTF-8, a BOM, or bytes UTF-8 rejects): `arrayBuffer()` reads these, and otherwise encodes the
+    /// text back to the same bytes, so a text body is not held twice.
+    bytes: Option<Vec<u8>>,
     error: Option<String>,
+}
+
+/// A response body as the page holds it: the text `text()` reads, and the raw bytes only when the
+/// text does not hold them exactly, since then encoding the text back to UTF-8 gives them anyway.
+fn body_parts(bytes: Vec<u8>, charset: Option<&str>) -> (String, Option<Vec<u8>>) {
+    let (text, _) = meow_net::decode(&bytes, charset);
+    let exact = text.as_bytes() == bytes.as_slice();
+    (text, (!exact).then_some(bytes))
 }
 
 /// What a `fetch()` POST body is declared as when the page named no content type (the Fetch
@@ -2078,7 +2093,12 @@ impl Js {
                 init.set("redirected", result.redirected)?;
                 match (&result.error, &result.body) {
                     (Some(error), _) => init.set("error", error.as_str())?,
-                    (None, Some(body)) => init.set("body", body.as_str())?,
+                    (None, Some(body)) => {
+                        init.set("body", body.as_str())?;
+                        if let Some(bytes) = &result.bytes {
+                            init.set("bytes", ArrayBuffer::new_copy(ctx.clone(), bytes)?)?;
+                        }
+                    }
                     (None, None) => {}
                 }
                 Ok(init.into_value())
@@ -4517,32 +4537,35 @@ fn install<'js>(
                                     body,
                                 };
                                 let done = match meow_net::fetch_page(&doc_url, request) {
-                                    Ok(response) => Fetched {
-                                        status: response.status,
-                                        headers: response.headers,
-                                        final_url: response.final_url,
-                                        redirected: response.redirected,
+                                    Ok(response) => {
                                         // A beacon's response is nobody's to read: skip the decode
-                                        // rather than build a body text that is dropped at the poller.
-                                        body: if ignore_response {
-                                            None
+                                        // rather than build a body that is dropped at the poller.
+                                        let (body, bytes) = if ignore_response {
+                                            (None, None)
                                         } else {
-                                            Some(
-                                                meow_net::decode(
-                                                    &response.body,
-                                                    response.charset.as_deref(),
-                                                )
-                                                .0,
-                                            )
-                                        },
-                                        error: None,
-                                    },
+                                            let (text, bytes) = body_parts(
+                                                response.body,
+                                                response.charset.as_deref(),
+                                            );
+                                            (Some(text), bytes)
+                                        };
+                                        Fetched {
+                                            status: response.status,
+                                            headers: response.headers,
+                                            final_url: response.final_url,
+                                            redirected: response.redirected,
+                                            body,
+                                            bytes,
+                                            error: None,
+                                        }
+                                    }
                                     Err(err) => Fetched {
                                         status: 0,
                                         headers: Vec::new(),
                                         final_url: String::new(),
                                         redirected: false,
                                         body: None,
+                                        bytes: None,
                                         error: Some(err.to_string()),
                                     },
                                 };

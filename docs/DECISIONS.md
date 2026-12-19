@@ -3044,4 +3044,26 @@ Verify: `crates/meow-shell/tests/window_open.rs`: a click listener's open queues
 for the resolved URL and gets `null`; an open at load and one from a timer the click set queue
 nothing; three opens in one click queue one tab; `_self` navigates in place. All five failed before
 the change. `scripts/gate.sh` prints `GATE ok`.
+## D363: a fetched body's bytes reach the page
+
+Why: the fetch thread decoded every response to text before the page saw it, and `Response` had no
+`arrayBuffer()`, so a page that loads a font, an image or any binary file through `fetch` threw a
+TypeError, and `response.blob()` held replacement characters where the bytes were not text. An
+`XMLHttpRequest` ignored `responseType`, so `json`, `arraybuffer` and `blob` requests got a string.
+
+How: the fetch thread still decodes the body (the `Content-Type` charset, else a BOM or a `<meta>`,
+else UTF-8, as for a page), and now also keeps the raw bytes when that text does not hold them
+exactly — not UTF-8, a BOM, or bytes UTF-8 rejects. The poller hands those bytes over as an
+`ArrayBuffer` beside the text. `Response.arrayBuffer()` returns a copy of them, or the text encoded as
+UTF-8 when none were kept, since that is the same bytes; `blob()` builds from the bytes the same way,
+and `clone()` carries them. A text body is therefore never held twice; a binary one is held as its
+bytes and its decoded text. The XHR reads `arraybuffer` and `blob` through those methods and parses
+`json` (`null` when it does not parse). No cap, timeout or trust rule changes: the 32 MiB body limit
+and `Blob`'s 1 MiB cap stand.
+
+Verify: `crates/meow-js/tests/binary_responses.rs`: `arrayBuffer()` returns six bytes that are not
+UTF-8 exactly; `text()` on a Latin-1 body still reads `café`; a clone reads bytes while the original
+reads text; XHR `arraybuffer`, `json` and `blob` answer in their shapes. The four tests of new
+behaviour failed before the change (the Latin-1 one guards the text path); the `fetch` and `xhr`
+tests stay green. `scripts/gate.sh` prints `GATE ok`.
 Date: 2026-12-18.
