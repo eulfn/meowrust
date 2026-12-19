@@ -4001,6 +4001,7 @@ object for it, so the messages go nowhere. No runtime path calls it.
 Verify: `one_poll_takes_at_most_a_batch_of_a_workers_waiting_messages`
 (`crates/meow-js/tests/workers.rs`) sees 64, 64, 64 and 8 messages over four polls of 200 waiting;
 with the bound replaced by an unbounded loop it saw 200, 0, 0, 0 and failed. Date: 2026-12-19.
+
 ## D404: the throwing-interval test holds the error log's limits, not the machine's speed
 
 Why: `a_throwing_interval_cannot_keep_unbounded_error_strings` failed 3 of 10 runs on staging on
@@ -4016,6 +4017,7 @@ checks (at most 64 errors kept, each at most 4096 bytes and cut) are unchanged.
 
 Changed test: the one above, for the reason given. Verify: 10 green runs in a row, each about 2.5 s.
 Date: 2026-12-19.
+
 ## D405: only a form-action refusal keeps the page on screen
 
 Why: the review of a queued fix. `nav.rs` turned every `LoadError::Refused` of a GET form that had
@@ -4034,6 +4036,7 @@ passes; in `tests/csp.rs`, `a_policied_get_forms_redirect_loop_names_the_redirec
 action redirecting to itself lands a failed page naming too many redirects) and
 `a_get_form_its_form_action_refuses_still_sends_nothing` (failed before the meow-net change: it
 landed a failed page) pass, and the existing GET and POST redirect tests stay green. Date: 2026-12-19.
+
 ## D406: a Request object, and fetch() takes one
 
 Why: the review of a queued fix. There was no `Request` global, so `fetch(new Request(url))` threw,
@@ -4052,6 +4055,7 @@ Verify: four tests in `crates/meow-js/tests/fetch.rs`, all failing before and pa
 with a header and a body built as a Request reaches the loopback server as described; a Request
 made from another copies it with the overrides (and `fetch`'s own init overrides its headers); the
 GET and HEAD body errors; and `clone()` before and after the body is read. Date: 2026-12-19.
+
 ## D407: a magic number behind whitespace does not sniff as an image
 
 Why: the review of a queued fix. `payload_head`'s raw branch skips a `data:` URL's leading
@@ -4066,6 +4070,7 @@ binary signature must stand at byte 0, so it no longer matches; the text shapes 
 Verify: both URLs added to `the_sniff_matches_the_decoder_through_padding` (`meow-net` provider), which
 compares the sniff with the decoder's bytes: `data:, BM6%00%00%00%00` failed before and both pass
 after, with every earlier URL in the list unchanged. Date: 2026-12-19.
+
 ## D408: a script src with an absolute URL behind a root path is fetched from that URL
 
 Why: the review of a queued fix. A src like `/https://static.example/x.js` (a broken CDN rewrite)
@@ -4083,6 +4088,7 @@ Verify: `a_script_src_with_an_absolute_url_behind_a_root_path_is_fetched_from_th
 (`crates/meow-js/tests/script_fetch.rs`, two servers: B sees `/x.js` for the parsed script and
 `/x.js?v=2` for one made with `createElement`, A sees no path starting with `/http`) failed before
 and passes after; `ordinary_script_srcs_are_not_repaired` passes both ways. Date: 2026-12-19.
+
 ## D409: a window is its own parent and top, and nothing opened it
 
 Why: the review of a queued fix. `window.parent`, `top`, `opener`, `frameElement`, `closed` and
@@ -4097,6 +4103,7 @@ assigns one (`window.opener = null` is common) replaces it instead of throwing.
 Verify: `crates/meow-js/tests/window_identity.rs`: the identity and frame-busting tests failed before
 and pass after; the strict assignment test passes both ways and guards the [Replaceable] setters.
 Date: 2026-12-19.
+
 ## D410: a wrapper takes its name from the built-in class
 
 Why: the review of a queued fix. `wrap` read `e.constructor.name` after a custom element's prototype
@@ -4111,6 +4118,7 @@ wrapper, as before.
 Verify: `a_class_whose_name_getter_reaches_its_own_node_is_wrapped_once`
 (`crates/meow-js/tests/wrappers.rs`) failed with "Maximum call stack size exceeded" before and passes
 after; `custom_elements.rs`, `dom_members.rs` and `node_handles.rs` stay green. Date: 2026-12-19.
+
 ## D411: a pooled connection to a local address carries no public page's request
 
 Why: the review of D401. ureq resolves a name before it looks in its pool, so D401's resolver judges
