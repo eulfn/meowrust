@@ -3936,3 +3936,33 @@ loopback before and is refused after. A live rebinding name was not tried. Date:
 The review's last item, shadow cost, needed no change: every canvas native asks the deadline before
 it runs, so a loop of shadowed draws ends at the script budget
 (`a_loop_of_shadowed_draws_ends_at_the_script_budget`).
+
+## D401: every request a public page makes is judged on the address it connects to
+
+Why: D400 covered a public page's cross-origin requests and preflights only. Its own-site requests
+(a script, an image, its `fetch()`, a worker's fetch, a form POST) and its cross-site sub-resources
+went through the shared agent or a fresh plain one, so a page whose name later answered 127.0.0.1 or
+a local-network address (DNS rebinding) could still reach this machine, and a public page's `<img>`
+could name `http://127.0.0.1:port/` outright.
+
+How: every agent this crate builds resolves through `PublicResolver`. A cross-origin agent refuses a
+local address always, as before; every other agent refuses one only while its thread is making a
+request for a public document, which the redirect loop marks around each hop (`PublicOnly`). ureq's
+blocking client resolves on the thread that makes the request, so the mark is seen by the resolver
+of exactly that hop. The shared agent stays the one agent with the cookie jar, and a `localhost` the
+user types, a `file:` page or a page on this machine still connect as before. The environment's HTTP
+proxy is let through as in D400. WebSocket already dialled through the same check (`connect_tcp`).
+
+Not covered: a GET form is a top-level navigation, like a link, and stays unjudged; a connection
+the shared agent already holds open to a name is reused without a new lookup, so only a new
+connection is judged.
+
+Changed test: `a_third_party_resource_is_cached_per_top_level_site` used `http://a.test` and
+`http://b.test` as the two sites, public pages loading from 127.0.0.1, which this refuses. It now
+uses 127.0.0.2 and 127.0.0.3, two local sites, and still checks one copy per top-level site.
+
+Verify: `a_public_pages_own_host_request_connects_to_no_local_address` (a name that answers
+127.0.0.1 through a test-only resolver hook) and
+`a_public_pages_cross_site_sub_resource_connects_to_no_local_address` connected before and are
+refused after, run with no proxy in the environment; `a_local_page_still_reaches_local_addresses`
+passes both ways. A live rebinding name was not tried. Date: 2026-12-19.

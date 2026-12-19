@@ -771,14 +771,14 @@ pub fn fetch_for(doc_url: &str, url: &str) -> Result<Vec<u8>, NetError> {
 /// The one place an agent is configured, so the test-only [`fetch_with_timeout`] agent cannot drift
 /// from the shared one in anything but its timeouts.
 fn build_agent(connect: Duration, total: Duration) -> ureq::Agent {
-    agent_with_resolver(connect, total, DnsResolver::default())
+    agent_with_resolver(connect, total, PublicResolver::when_asked())
 }
 
 /// The agent for a cross-origin request of the page at `doc_url`: a public page's connects only to
 /// addresses outside this machine and the local network ([`PublicResolver`]).
 fn cross_origin_agent(doc_url: &str) -> ureq::Agent {
     if site::public_document(doc_url) {
-        agent_with_resolver(CONNECT_TIMEOUT, TOTAL_TIMEOUT, PublicResolver::default())
+        agent_with_resolver(CONNECT_TIMEOUT, TOTAL_TIMEOUT, PublicResolver::always())
     } else {
         build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT)
     }
@@ -1098,6 +1098,10 @@ impl ureq::unversioned::resolver::Resolver for DnsResolver {
         config: &ureq::config::Config,
         timeout: ureq::unversioned::transport::NextTimeout,
     ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        #[cfg(test)]
+        if let Some(addrs) = test_names::resolve(self, uri) {
+            return Ok(addrs);
+        }
         self.0
             .resolve(uri, config, timeout)
             .map_err(|err| match err {
@@ -1107,12 +1111,78 @@ impl ureq::unversioned::resolver::Resolver for DnsResolver {
     }
 }
 
+/// Names a unit test answers with an address of its own choosing, so a host that is public by its
+/// name can resolve to this machine the way a rebound name does. Per thread, because ureq resolves on
+/// the thread that makes the request, and test builds only.
+#[cfg(test)]
+mod test_names {
+    use std::cell::RefCell;
+    use std::net::{IpAddr, SocketAddr};
+
+    use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
+
+    thread_local! {
+        // bounded: a test names one or two hosts.
+        static NAMES: RefCell<Vec<(String, IpAddr)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// From now on, on this thread, `host` resolves to `ip`.
+    pub(crate) fn answer(host: &str, ip: IpAddr) {
+        NAMES.with(|names| names.borrow_mut().push((host.to_ascii_lowercase(), ip)));
+    }
+
+    pub(super) fn resolve(
+        resolver: &impl Resolver,
+        uri: &ureq::http::Uri,
+    ) -> Option<ResolvedSocketAddrs> {
+        let host = uri.host()?.to_ascii_lowercase();
+        let ip = NAMES.with(|names| {
+            names
+                .borrow()
+                .iter()
+                .find(|(name, _)| *name == host)
+                .map(|(_, ip)| *ip)
+        })?;
+        let port = uri
+            .port_u16()
+            .unwrap_or(if uri.scheme_str() == Some("https") {
+                443
+            } else {
+                80
+            });
+        let mut addrs = resolver.empty();
+        addrs.push(SocketAddr::new(ip, port));
+        Some(addrs)
+    }
+}
+
 /// [`DnsResolver`] that refuses a name resolving to this machine or the local network. The addresses
 /// it returns are the ones connected to, so a name that answered a public address to
 /// [`site::private_network_refusal`] and a local one now (DNS rebinding) reaches nothing. The
 /// environment's HTTP proxy, resolved through here too, is the user's own and is let through.
+///
+/// A cross-origin agent refuses `always`. Every other agent refuses only while the request it makes
+/// was made for a public page ([`PublicOnly`]): the shared agent keeps the cookie jar a page's own
+/// requests need, so it cannot be swapped for another, and the same agent serves the user's typed
+/// `localhost`, which must still connect.
 #[derive(Debug, Default)]
-struct PublicResolver(DnsResolver);
+struct PublicResolver {
+    dns: DnsResolver,
+    always: bool,
+}
+
+impl PublicResolver {
+    fn always() -> PublicResolver {
+        PublicResolver {
+            dns: DnsResolver::default(),
+            always: true,
+        }
+    }
+
+    fn when_asked() -> PublicResolver {
+        PublicResolver::default()
+    }
+}
 
 impl ureq::unversioned::resolver::Resolver for PublicResolver {
     fn resolve(
@@ -1121,14 +1191,39 @@ impl ureq::unversioned::resolver::Resolver for PublicResolver {
         config: &ureq::config::Config,
         timeout: ureq::unversioned::transport::NextTimeout,
     ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
-        let addrs = self.0.resolve(uri, config, timeout)?;
+        let addrs = self.dns.resolve(uri, config, timeout)?;
+        let judged = self.always || PUBLIC_ONLY.with(std::cell::Cell::get);
         let proxy = config.proxy().is_some_and(|proxy| proxy.uri() == uri);
-        if !proxy && addrs.iter().any(|a| site::local_address(a.ip())) {
+        if judged && !proxy && addrs.iter().any(|a| site::local_address(a.ip())) {
             return Err(ureq::Error::Io(std::io::Error::other(
                 "a public page may not reach this machine or the local network",
             )));
         }
         Ok(addrs)
+    }
+}
+
+thread_local! {
+    /// Set while this thread makes a request for a public page ([`PublicOnly`]). ureq's blocking
+    /// client resolves on the thread that makes the request, so the resolver sees the flag.
+    static PUBLIC_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, every connection this thread opens through an agent of this crate is held to a
+/// public page's limit: no address on this machine or the local network. Held around one hop of a
+/// request made for a public document, so the page's own-host requests are judged by the address
+/// dialled, as its cross-origin ones are. Dropping it puts back what was there.
+struct PublicOnly(bool);
+
+impl PublicOnly {
+    fn enter(public: bool) -> PublicOnly {
+        PublicOnly(PUBLIC_ONLY.with(|flag| flag.replace(public || flag.get())))
+    }
+}
+
+impl Drop for PublicOnly {
+    fn drop(&mut self) {
+        PUBLIC_ONLY.with(|flag| flag.set(self.0));
     }
 }
 
@@ -3968,6 +4063,12 @@ fn send_start(
         // nothing on an https-to-http downgrade, the default a modern browser sends. A redirect
         // chain keeps the page it started from, because the initiator never changes.
         let referer = referer_for(route.referrer, &current, route.referrer_policy);
+        // A public page's request connects to no address on this machine or the local network, on
+        // its own site as across sites: the name it was loaded from may answer a local address now.
+        let _public = PublicOnly::enter(match route.jar {
+            Jar::ForDocument(doc) | Jar::Credentialless(doc) => site::public_document(doc),
+            Jar::TopLevel | Jar::Isolated => false,
+        });
         let resp = request(
             &hop,
             &current,
@@ -4888,6 +4989,98 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+
+    /// A loopback server that answers every request with an empty 200 and counts the connections it
+    /// took, so a test can say a request never reached it.
+    fn counting_server() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let seen = hits.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                seen.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            }
+        });
+        (port, hits)
+    }
+
+    /// DNS rebinding on a page's own host: the page came from a public address, its name now answers
+    /// 127.0.0.1, and its same-site request (a script, an image, its own `fetch()`) must not reach
+    /// this machine. The connection is judged at connect time, by the address actually dialled.
+    #[test]
+    fn a_public_pages_own_host_request_connects_to_no_local_address() {
+        use std::sync::atomic::Ordering;
+        let (port, hits) = counting_server();
+        test_names::answer("rebind.example", "127.0.0.1".parse().unwrap());
+        let doc = format!("http://rebind.example:{port}/");
+        let script = format!("http://rebind.example:{port}/x.js");
+        // Behind an HTTP proxy the proxy resolves the name, and it is the user's own: what this test
+        // holds there is only that nothing reached the server. Without one it is the address check.
+        let got = fetch_for(&doc, &script);
+        assert!(
+            got.is_err(),
+            "a public page's own-host request reached this machine: {got:?}"
+        );
+        let page = fetch_page(
+            &doc,
+            PageRequest {
+                url: &script,
+                method: "GET",
+                headers: &[],
+                body: None,
+            },
+        );
+        assert!(
+            !page.as_ref().is_ok_and(|r| r.status == 200),
+            "a public page's fetch() reached this machine: {page:?}"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "it connected");
+        // The same name, typed by the user, is a top-level load and is not judged as a page's request:
+        // the limit lasts only for the page's request, not for the thread.
+        if ureq::Proxy::try_from_env().is_none() {
+            assert_eq!(fetch(&script).unwrap(), b"ok");
+        }
+    }
+
+    /// A public page's cross-site sub-resource (an image or a script from another site) is a
+    /// document request too, so it cannot name this machine by address either.
+    #[test]
+    fn a_public_pages_cross_site_sub_resource_connects_to_no_local_address() {
+        use std::sync::atomic::Ordering;
+        let (port, hits) = counting_server();
+        let got = fetch_for(
+            "http://example.com/",
+            &format!("http://127.0.0.1:{port}/a.png"),
+        );
+        assert!(got.is_err(), "{got:?}");
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "it connected");
+    }
+
+    /// A page on this machine keeps reaching this machine, by name and by address.
+    #[test]
+    fn a_local_page_still_reaches_local_addresses() {
+        let (port, _) = counting_server();
+        let doc = format!("http://localhost:{port}/");
+        assert_eq!(
+            fetch_for(&doc, &format!("http://127.0.0.1:{port}/a")).unwrap(),
+            b"ok"
+        );
+        assert_eq!(
+            fetch_for(&doc, &format!("http://localhost:{port}/b")).unwrap(),
+            b"ok"
+        );
+        let file = "file:///tmp/page.html";
+        assert_eq!(
+            fetch_for(file, &format!("http://127.0.0.1:{port}/c")).unwrap(),
+            b"ok"
+        );
+    }
 
     /// The fetch policy: ten seconds to connect, thirty end to end, and a total that cannot be
     /// shorter than the connect (T13: nothing asserted the defaults before).
