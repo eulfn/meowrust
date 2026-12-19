@@ -3082,10 +3082,20 @@ fn element(ctx: &Ctx<'_>, d: &BaseDocument, id: f64) -> rquickjs::Result<NodeId>
     }
 }
 
+/// Whether a style pass has run on the document: its root element has styles. A document whose root
+/// a script took out (into a fragment) has none, and answers no, never a panic (`root_element`
+/// unwraps).
+fn styled(d: &BaseDocument) -> bool {
+    d.try_root_element()
+        .is_some_and(|root| root.primary_styles().is_some())
+}
+
 /// The geometry list the `geometry` native returns, or `None` when the element has no box.
 fn geometry(d: &BaseDocument, id: NodeId) -> Option<Vec<f64>> {
     // No style pass has run yet, so there is no layout to read.
-    d.root_element().primary_styles()?;
+    if !styled(d) {
+        return None;
+    }
     let node = d.get_node(id)?;
     if !node.flags.is_in_document() {
         return None;
@@ -3139,9 +3149,10 @@ fn geometry(d: &BaseDocument, id: NodeId) -> Option<Vec<f64>> {
     // CSSOM View falls back to `body` when no positioned ancestor qualifies, except for the root,
     // `body` itself and a fixed box; blitz-dom walks containing blocks, which skips `body` for an
     // absolutely placed box.
+    let root = d.try_root_element()?.id;
     let parent = node.offset_parent().map(|p| p.id).or_else(|| {
         let body = d
-            .get_node(d.root_element().id)?
+            .get_node(root)?
             .children
             .iter()
             .copied()
@@ -3150,7 +3161,7 @@ fn geometry(d: &BaseDocument, id: NodeId) -> Option<Vec<f64>> {
                     .is_some_and(|k| k.data.is_element_with_tag_name(&LocalName::from("body")))
             })?;
         let fixed = d.resolved_style_value(id, "position") == "fixed";
-        (id != body && id != d.root_element().id && !fixed).then_some(body)
+        (id != body && id != root && !fixed).then_some(body)
     });
     let parent = parent.map_or(-1.0, fid);
     Some(vec![
@@ -3986,7 +3997,7 @@ fn install<'js>(
         // No style pass has run yet (the shell starts the page's scripts in `build_page` without one),
         // so the stylist is unflushed and every node would resolve to CSS initial values
         // (`display: inline` for a div). Answer "" and let the prelude apply the initial value.
-        if d.root_element().primary_styles().is_none() {
+        if !styled(d) {
             return Ok::<_, Error>(String::new());
         }
         Ok::<_, Error>(d.resolved_style_value(id, &prop))
@@ -4005,7 +4016,7 @@ fn install<'js>(
     // hit test of the last layout at viewport coordinates, topmost first. Nothing before the first
     // style pass, when there is no layout to hit, and nothing for a point outside the viewport.
     native!("pointHit", |_c, d, x: f64, y: f64, all: bool| {
-        if d.root_element().primary_styles().is_none() || !x.is_finite() || !y.is_finite() {
+        if !styled(d) || !x.is_finite() || !y.is_finite() {
             return Ok::<_, Error>(Vec::new());
         }
         let (x, y) = (x as f32, y as f32);
@@ -4022,7 +4033,7 @@ fn install<'js>(
         let id = element(&c, d, id)?;
         let node = d.get_node(id).filter(|n| n.flags.is_in_document());
         Ok::<_, Error>(match node {
-            Some(n) if d.root_element().primary_styles().is_some() => {
+            Some(n) if styled(d) => {
                 let o = *n.scroll_offset();
                 vec![o.x, o.y]
             }
@@ -4035,7 +4046,7 @@ fn install<'js>(
     native!("scrollElement", |c, d, id: f64, x: f64, y: f64| {
         let id = element(&c, d, id)?;
         let live = d.get_node(id).is_some_and(|n| n.flags.is_in_document());
-        if live && d.root_element().primary_styles().is_some() && x.is_finite() && y.is_finite() {
+        if live && styled(d) && x.is_finite() && y.is_finite() {
             let x = x.clamp(0.0, MAX_SCROLL_OFFSET);
             let y = y.clamp(0.0, MAX_SCROLL_OFFSET);
             d.scroll_to(id, x, y, blitz_dom::ScrollBehavior::Instant);
