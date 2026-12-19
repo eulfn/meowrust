@@ -190,9 +190,11 @@
   (`data`, the page's own `origin`, the window as `source`) on a zero-delay timer, dropping a foreign `targetOrigin`
   silently. Dispatch runs the capture, target and bubble phases (D348): `eventPhase`, `composedPath()`, `capture`
   (boolean or option, part of a listener's identity), `passive` and `signal` work, and an element's path ends at the window;
-  there is no shadow DOM, so `composed` changes nothing. There is no `wheel` event (`resize` fires at the window,
-  at most once a tick, when the viewport's CSS size changed: D359; `mouseover`/`mouseout`/`mouseenter`/`mouseleave` fire as
-  the pointer crosses elements, with no `relatedTarget`: D360), no touch,
+  there is no shadow DOM, so `composed` changes nothing. A wheel turn fires `wheel` (a `WheelEvent` in pixels at the
+  element under the pointer, before the page scrolls; cancelling it keeps the page still; listeners are not passive by
+  default, so a page that never cancels still runs before each scroll: D384), `resize` fires at the window
+  at most once a tick when the viewport's CSS size changed (D359), and `mouseover`/`mouseout`/`mouseenter`/`mouseleave`
+  fire as the pointer crosses elements, with no `relatedTarget` (D360). There is no touch,
   `change` for a text field on blur and for the checkbox or radio an activation actually flips, `submit` is synthesized from a click on a submit button or Enter in a text
   field (the form the field names with `form=`, else its nearest `<form>` ancestor; a form with no submit button and more than one text-like
   field refuses the implicit submission, as a browser's does). `scroll` fires once

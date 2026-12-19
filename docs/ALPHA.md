@@ -110,8 +110,9 @@ Ordered by how often an ordinary website runs into it. Each names the file or is
 5. **The tab strip is plain.** With two or more tabs, their titles are drawn in a strip over the top of the
    page and a click switches (D358); there are no close or new-tab buttons, no drag, and the strip covers
    the top 22 px of the page instead of moving it down. Its look on a real screen has not been checked.
-6. **A wheel scroll is blitz-shell's**: the page hears it as a `scroll` (`crates/meow-shell/tests/wheel_scroll.rs`),
-   but no headless test sends a real wheel or key event through winit.
+6. **A wheel scroll is blitz-shell's**: the page hears it as a `wheel` it can cancel and then a `scroll`
+   (`crates/meow-shell/tests/wheel_event.rs`, `crates/meow-shell/tests/wheel_scroll.rs`), but no headless
+   test sends a real wheel or key event through winit.
 7. **Forms** drop PUT/DELETE, and a file input has no picker, so it always sends an empty file (KNOWN_ISSUES.md).
 8. **Find in page is logic-tested only** (`crates/meow-shell/tests/find_highlight.rs`): each match is selected,
    but the painted highlight and a real Ctrl+F key press into a window are untested headless.

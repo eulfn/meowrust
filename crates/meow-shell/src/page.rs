@@ -13,7 +13,8 @@ use blitz_dom::{
 };
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{
-    BlitzPointerEvent, DomEvent, DomEventData, EventState, MouseEventButton, UiEvent, UiEventData,
+    BlitzPointerEvent, BlitzWheelEvent, DomEvent, DomEventData, EventState, MouseEventButton,
+    UiEvent, UiEventData,
 };
 use blitz_traits::node_id::NodeId;
 use blitz_traits::time::Timestamp;
@@ -868,6 +869,32 @@ fn pointer_move(e: &BlitzPointerEvent) -> Init {
     init
 }
 
+/// How far one line of a line-counting wheel moves the page: the same 20 px blitz-dom scrolls by,
+/// so a page's `deltaY` is the distance the turn would scroll.
+const WHEEL_LINE_PX: f64 = 20.0;
+
+/// The `wheel` init for a turn, in pixels (`deltaMode` 0, as Chromium reports). A wheel turned
+/// toward the user (winit's negative `y`) scrolls down, which the DOM counts as a positive `deltaY`.
+fn wheel(e: &BlitzWheelEvent) -> Init {
+    let (x, y) = e.delta.to_pixels(WHEEL_LINE_PX);
+    vec![
+        ("clientX", Val::Num(f64::from(e.coords.client_x))),
+        ("clientY", Val::Num(f64::from(e.coords.client_y))),
+        ("pageX", Val::Num(f64::from(e.coords.page_x))),
+        ("pageY", Val::Num(f64::from(e.coords.page_y))),
+        ("button", Val::Num(0.0)),
+        ("buttons", Val::Num(f64::from(e.buttons.bits()))),
+        ("shiftKey", Val::Bool(e.mods.shift())),
+        ("ctrlKey", Val::Bool(e.mods.ctrl())),
+        ("altKey", Val::Bool(e.mods.alt())),
+        ("metaKey", Val::Bool(e.mods.meta())),
+        ("deltaX", Val::Num(-x)),
+        ("deltaY", Val::Num(-y)),
+        ("deltaZ", Val::Num(0.0)),
+        ("deltaMode", Val::Num(0.0)),
+    ]
+}
+
 /// The DOM event name and init data for the Blitz events pages listen to. A pointer move is a
 /// `pointermove` and then its `mousemove`, both thinned out by [`JsHandler`] to one each
 /// [`MOVE_GAP`]; the hover events come only when the element under the pointer changes.
@@ -878,6 +905,7 @@ fn describe(data: &DomEventData) -> Option<(&'static str, Init)> {
         DomEventData::MouseDown(e) => ("mousedown", mouse(e)),
         DomEventData::MouseUp(e) => ("mouseup", mouse(e)),
         DomEventData::PointerMove(e) => ("pointermove", pointer_move(e)),
+        DomEventData::Wheel(e) => ("wheel", wheel(e)),
         DomEventData::MouseMove(e) => ("mousemove", mouse(e)),
         DomEventData::MouseOver(e) => ("mouseover", mouse(e)),
         DomEventData::MouseOut(e) => ("mouseout", mouse(e)),

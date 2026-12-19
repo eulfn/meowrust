@@ -3616,3 +3616,26 @@ requests' outcomes into one element, so when the refused request's error landed 
 one's `load`, the `load` overwrote it and the test failed under a loaded machine; each outcome now has
 its own element and the same two outcomes are asserted. meow-js and meow-shell match staging.
 Date: 2026-12-19.
+
+## D384: A wheel turn reaches the page as a `wheel` event it can cancel
+
+Why: the page heard a wheel only as the `scroll` it caused (D354), after the fact. Maps zoom on the
+wheel, carousels and full-page scrollers move one slide per turn, and editors and canvases take the
+wheel for themselves; all of them listen for `wheel` and most cancel it so the page stays still. None
+of that worked. Fen asked to keep building.
+
+How: blitz-dom already dispatches a `Wheel` event at the element under the pointer, through the shell's
+handler, before its default action scrolls; the handler now passes it to the page as `wheel`, and a
+cancelled one is reported as prevented, so blitz-dom only tracks the gesture and scrolls nothing. The
+prelude builds it as a `WheelEvent` (a `MouseEvent` with `deltaX`, `deltaY`, `deltaZ`, `deltaMode` and
+the `DOM_DELTA_*` constants, also constructible by a script). Deltas are in pixels (`deltaMode` 0, as
+Chromium reports), a line counted as the 20 px blitz-dom scrolls by, with the DOM's sign: a turn
+toward the user, which scrolls down, has a positive `deltaY`. Listeners are not made passive by
+default on the window, document and body as Chromium does, so a listener that cancels works wherever
+it is added.
+
+Verify: `crates/meow-shell/tests/wheel_event.rs` (4 tests) was RED first (no `wheel` reached the page)
+and GREEN after: a turn down is a `WheelEvent` and `MouseEvent` with a positive `deltaY` at the
+element under the pointer, bubbling to the window, and the page still scrolls; a cancelled turn
+leaves the page at the top; a pixel delta keeps its pixels; and a script can build a `WheelEvent`.
+`wheel_scroll.rs` still passes. Date: 2026-12-19.

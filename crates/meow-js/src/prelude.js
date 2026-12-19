@@ -2299,6 +2299,21 @@
     getCoalescedEvents() { return [this]; }
     getPredictedEvents() { return []; }
   }
+  // `WheelEvent` (UI Events): a `MouseEvent` with the turn's deltas. The shell's own wheel events
+  // count in pixels (`DOM_DELTA_PIXEL`), as Chromium's do.
+  class WheelEvent extends MouseEvent {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.deltaX = Number(init.deltaX ?? 0);
+      this.deltaY = Number(init.deltaY ?? 0);
+      this.deltaZ = Number(init.deltaZ ?? 0);
+      this.deltaMode = init.deltaMode ?? 0;
+    }
+  }
+  for (const [k, v] of [["DOM_DELTA_PIXEL", 0], ["DOM_DELTA_LINE", 1], ["DOM_DELTA_PAGE", 2]]) {
+    Object.defineProperty(WheelEvent, k, { value: v, enumerable: true });
+    Object.defineProperty(WheelEvent.prototype, k, { value: v, enumerable: true });
+  }
   class KeyboardEvent extends UIEvent {
     constructor(type, init = {}) {
       super(type, init);
@@ -2334,6 +2349,7 @@
   g.UIEvent = UIEvent;
   g.MouseEvent = MouseEvent;
   g.PointerEvent = PointerEvent;
+  g.WheelEvent = WheelEvent;
   g.KeyboardEvent = KeyboardEvent;
   g.FocusEvent = FocusEvent;
   g.StorageEvent = StorageEvent;
@@ -3394,8 +3410,8 @@
   // interval runs once per tick. Returns how many ran.
   const MAX = 100;
 
-  // The interface a native event is built as: a pointer event is a `PointerEvent`, a press or click
-  // a `MouseEvent`, and anything else a plain `Event`.
+  // The interface a native event is built as: a pointer event is a `PointerEvent`, a wheel turn a
+  // `WheelEvent`, a press, click, hover or move a `MouseEvent`, and anything else a plain `Event`.
   // bounded: constant
   const MOUSE_TYPES = new Set(["click", "dblclick", "mousedown", "mouseup", "mousemove", "mouseover", "mouseout",
     "mouseenter", "mouseleave"]);
@@ -3406,7 +3422,8 @@
     walk(new Ev("visibilitychange", { cancelable: false, bubbles: true, target: document }), [document, g]);
   const run = (type, init, chain, bubbles) => {
     const target = wrap(chain[0]);
-    const Kind = type.startsWith("pointer") ? PointerEvent : MOUSE_TYPES.has(type) ? MouseEvent : Ev;
+    const Kind = type.startsWith("pointer") ? PointerEvent : type === "wheel" ? WheelEvent
+      : MOUSE_TYPES.has(type) ? MouseEvent : Ev;
     const ev = new Kind(type, Object.assign({ bubbles, target }, init));
     let path = chain.map(wrap);
     if (bubbles) path.push(document, g);
