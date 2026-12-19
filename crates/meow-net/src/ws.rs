@@ -8,7 +8,7 @@
 //! A `ws:` socket to a host on the HSTS list goes out as `wss:`. No cookies are sent.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -87,49 +87,9 @@ pub struct WsSocket {
     pub protocol: String,
 }
 
-/// Whether `ip` is this machine or the local network: loopback, private, link-local, carrier-grade
-/// NAT, unspecified, or an IPv4-mapped IPv6 address of one of those.
-fn local_address(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let o = v4.octets();
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || (o[0] == 100 && (64..128).contains(&o[1]))
-        }
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return local_address(IpAddr::V4(v4));
-            }
-            let first = v6.segments()[0];
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || (first & 0xfe00) == 0xfc00
-                || (first & 0xffc0) == 0xfe80
-        }
-    }
-}
-
-/// Whether a host name, as written in a URL, is this machine or the local network on its face.
-fn local_host(host: &str) -> bool {
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(ip) = bare.parse::<IpAddr>() {
-        return local_address(ip);
-    }
-    let lower = bare.to_ascii_lowercase();
-    lower == "localhost" || lower.ends_with(".localhost")
-}
-
-/// Whether the document at `doc_url` is a public page: an http(s) page whose host is not this machine
-/// or the local network. A `file:` page, or one with no host, is the user's own and is not public.
-fn public_document(doc_url: &str) -> bool {
-    let Ok(url) = Url::parse(doc_url) else {
-        return false;
-    };
-    matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|h| !local_host(h))
-}
+// The one rule for what is a public page and what is local, shared with every other request
+// (`site`), so a socket and a fetch cannot judge one page two ways.
+use crate::site::{local_address, local_host, public_document};
 
 /// The URL a socket to `url` (already absolute) opens for the document at `doc_url`, after the HSTS
 /// upgrade, or why it is refused.
