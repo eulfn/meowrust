@@ -371,3 +371,50 @@ fn a_connected_callback_inserting_a_child_calls_it_once() {
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(text(&doc, "out"), "p,c");
 }
+
+/// A `connectedCallback` that takes a later element of the same inserted subtree out of the document:
+/// that element was collected for the walk, but it is detached by its turn, so it hears only its
+/// `disconnectedCallback`, never a `connectedCallback` while it is out of the document.
+#[test]
+fn an_element_removed_by_an_earlier_reaction_hears_no_connected_callback() {
+    let (doc, errs) = run(r#"<i id=out></i>
+        <script>
+          var log = [];
+          class XR extends HTMLElement {
+            connectedCallback() {
+              log.push('up:' + this.id + ':' + this.isConnected);
+              var next = document.getElementById('r2');
+              if (this.id === 'r1' && next) next.parentNode.removeChild(next);
+            }
+            disconnectedCallback() { log.push('down:' + this.id); }
+          }
+          customElements.define('x-r', XR);
+          var box = document.createElement('div');
+          box.innerHTML = '<x-r id=r1></x-r><x-r id=r2></x-r>';
+          document.body.appendChild(box);
+          document.getElementById('out').textContent = log.join(',');
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "out"), "up:r1:true,down:r2");
+}
+
+/// The subtree walk reads the document, not the page-replaceable `childNodes`: a container whose
+/// `childNodes` the page hid still connects the custom element inside it.
+#[test]
+fn a_hidden_child_nodes_getter_does_not_hide_a_custom_element_from_the_walk() {
+    let (doc, errs) = run(r#"<i id=out></i>
+        <script>
+          var log = [];
+          class XH extends HTMLElement {
+            connectedCallback() { log.push('up:' + this.id); }
+          }
+          customElements.define('x-h', XH);
+          var box = document.createElement('div');
+          box.innerHTML = '<span><x-h id=h1></x-h></span>';
+          Object.defineProperty(box, 'childNodes', { get: function () { return []; } });
+          document.body.appendChild(box);
+          document.getElementById('out').textContent = log.join(',');
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "out"), "up:h1");
+}

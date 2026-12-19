@@ -4218,3 +4218,21 @@ Verify: `a_public_pages_request_does_not_reuse_a_pooled_connection_to_a_local_ad
 the name answers a public address and the page fetches its own host) reached the server over the
 pooled connection on D401's code and is refused after, with the server seeing one connection only.
 Date: 2026-12-19.
+
+## D415: a custom element hears the callback that matches where it is
+
+Why: the review of the custom element subtree walk. The walk collects every upgraded element of an
+inserted or removed subtree before any callback runs, so a `connectedCallback` that took a later
+collected element out of the document left that element hearing `disconnectedCallback` and then a
+`connectedCallback` while detached. The walk also read `childNodes`, which a page can replace on any
+node, so a container with a hidden `childNodes` hid the custom elements inside it.
+
+How: `ceTree` walks node ids with the native `kind` and `kids`, wrapping only elements, and before each
+callback checks that `isConnected` matches it: true for `connectedCallback`, false for
+`disconnectedCallback`. An element moved by an earlier reaction is skipped; the move's own wrapper
+already gave it the callback for where it went.
+
+Verify: `an_element_removed_by_an_earlier_reaction_hears_no_connected_callback` logged
+`up:r1:true,down:r2,up:r2:false` on staging and logs `up:r1:true,down:r2`;
+`a_hidden_child_nodes_getter_does_not_hide_a_custom_element_from_the_walk` logged nothing on staging
+and logs `up:h1` (`crates/meow-js/tests/custom_elements.rs`). Date: 2026-12-19.

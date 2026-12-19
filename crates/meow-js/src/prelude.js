@@ -2752,14 +2752,21 @@
   // only the subtree a script just inserted or removed is walked, never the document.
   const ceTree = (node, name) => {
     const hit = [];
-    const stack = [node];
+    // Node ids and the document's own children, not `childNodes` or `nodeType`, which a page can
+    // replace on any node.
+    const stack = [idOf(node)];
     while (stack.length) {
-      const w = stack.pop();
+      const id = stack.pop();
+      if (n.kind(id) !== 1) continue;
+      const w = wrap(id);
       if (ceClass.has(w)) hit.push(w);
-      const kids = w.childNodes;
+      const kids = n.kids(id);
       for (let i = kids.length - 1; i >= 0; i -= 1) stack.push(kids[i]);
     }
-    for (const w of hit) ceCall(w, name, []);
+    // An earlier reaction may have moved a collected element: one taken out of the document hears no
+    // connectedCallback, and one put back hears no disconnectedCallback.
+    const connecting = name === "connectedCallback";
+    for (const w of hit) if (w.isConnected === connecting) ceCall(w, name, []);
   };
 
   // A minimal `customElements` in the JS prelude: defining a name makes every element with that tag,
