@@ -1601,11 +1601,13 @@ fn header_pairs(flat: &[String]) -> Result<Vec<(String, String)>, String> {
     Ok(pairs)
 }
 
-/// `fetchStart`'s flags argument, the prelude's `FETCH_BINARY_BODY` and `FETCH_IGNORE_RESPONSE`: bit
-/// 1 says the body is packed one byte per JS code unit (`unpack_binary_body`), bit 2 says the
-/// response is nobody's to read (a beacon, whose result the poller drops).
+/// `fetchStart`'s flags argument, the prelude's `FETCH_BINARY_BODY`, `FETCH_IGNORE_RESPONSE` and
+/// `FETCH_OMIT_CREDENTIALS`: bit 1 says the body is packed one byte per JS code unit
+/// (`unpack_binary_body`), bit 2 says the response is nobody's to read (a beacon, whose result the
+/// poller drops), bit 4 says the request carries no cookies and keeps none (`credentials: "omit"`).
 const FETCH_BINARY_BODY: u32 = 1;
 const FETCH_IGNORE_RESPONSE: u32 = 2;
+const FETCH_OMIT_CREDENTIALS: u32 = 4;
 
 /// A binary `fetch()` body — the prelude's multipart body when a `FormData` holds a `Blob` or `File`
 /// (`multipartBody` in prelude.js) — is packed one byte per JS code unit, because the native takes
@@ -5562,6 +5564,7 @@ fn install<'js>(
                       flags: u32| {
                     let binary_body = flags & FETCH_BINARY_BODY != 0;
                     let ignore_response = flags & FETCH_IGNORE_RESPONSE != 0;
+                    let omit_credentials = flags & FETCH_OMIT_CREDENTIALS != 0;
                     if Instant::now() > deadline.get() {
                         return throw(&c, "script budget exceeded");
                     }
@@ -5643,8 +5646,12 @@ fn install<'js>(
                                     headers: &headers,
                                     body,
                                 };
+                                // A cross-origin request carries no cookies whatever it asks;
+                                // `omit` keeps a same-origin one cookie-less too.
                                 let answer = if cross_origin {
                                     meow_net::fetch_cors(&doc_url, request)
+                                } else if omit_credentials {
+                                    meow_net::fetch_page_without_credentials(&doc_url, request)
                                 } else {
                                     meow_net::fetch_page(&doc_url, request)
                                 };

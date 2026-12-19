@@ -2503,10 +2503,12 @@
     return bytes;
   };
   // `fetchStart`'s last argument: bit 1 says the body is packed one byte per code unit (a `Blob` or
-  // `File` part), bit 2 says the response is nobody's to read (a beacon). The native's
-  // `FETCH_BINARY_BODY` and `FETCH_IGNORE_RESPONSE` are the same two bits.
+  // `File` part), bit 2 says the response is nobody's to read (a beacon), bit 4 says the request
+  // carries no cookies and keeps none (`credentials: "omit"`). The native's `FETCH_BINARY_BODY`,
+  // `FETCH_IGNORE_RESPONSE` and `FETCH_OMIT_CREDENTIALS` are the same three bits.
   const FETCH_BINARY_BODY = 1;
   const FETCH_IGNORE_RESPONSE = 2;
+  const FETCH_OMIT_CREDENTIALS = 4;
   g.navigator = {
     userAgent,
     appName: "Netscape",
@@ -3165,6 +3167,11 @@
   // `credentials`, `mode` and `redirect` are read-only getters, as in a browser, and `fetch` reads
   // what the constructor stored, not what a page later wrote.
   const REQUEST_FIELDS = new WeakMap(); // bounded: one entry per live Request, dropped with it.
+  // The boundary a Request's FormData body was given, handed from `fetch(request)` to the multipart
+  // encoder under a key no page can name, so the body sent is the one the Request reads as.
+  const REQUEST_BOUNDARY = Symbol("request boundary");
+  // A packed body (one code unit per byte) as its bytes.
+  const unpackBytes = (packed) => Uint8Array.from(packed, (c) => c.charCodeAt(0));
   class Request {
     constructor(input, init) {
       const o = init ?? {};
@@ -3176,10 +3183,21 @@
       if (body != null && (method === "GET" || method === "HEAD")) {
         throw new TypeError("Request: a " + method + " request cannot have a body");
       }
+      const headers = new Headers(o.headers != null ? o.headers : was ? was.headers : undefined);
+      // A FormData body is multipart under a boundary of its own, which the content type names
+      // unless the page set one, as a browser's Request does.
+      let boundary = null;
+      if (body instanceof FormData) {
+        boundary = o.body === undefined && was && was.boundary ? was.boundary : multipartBoundary();
+        if (!headers.has("content-type")) {
+          headers.set("content-type", "multipart/form-data; boundary=" + boundary);
+        }
+      }
       REQUEST_FIELDS.set(this, {
         url: was ? was.url : resolveFetchUrl(input),
         method,
-        headers: new Headers(o.headers != null ? o.headers : was ? was.headers : undefined),
+        headers,
+        boundary,
         signal: o.signal !== undefined ? o.signal : was ? was.signal : null,
         credentials: String(o.credentials ?? (was ? was.credentials : "same-origin")),
         mode: String(o.mode ?? (was ? was.mode : "cors")),
@@ -3197,22 +3215,26 @@
     get redirect() { return REQUEST_FIELDS.get(this).redirect; }
     get body() { return this._body; }
     get bodyUsed() { return this._used; }
-    // The body's text, used up once; a FormData body reads as its urlencoded pairs.
+    // The body, used up once: `{ text }`, or `{ packed }` for a multipart body with a Blob part. A
+    // FormData body is the multipart `fetch(request)` sends, under the Request's own boundary.
     _take() {
       if (this._used) return Promise.reject(new TypeError("body already used"));
       if (this._body != null) this._used = true;
       const b = this._body;
-      if (b == null) return Promise.resolve("");
+      if (b == null) return Promise.resolve({ text: "" });
       if (b instanceof FormData) {
-        const pairs = new URLSearchParams();
-        b.forEach((v, k) => pairs.append(k, String(v)));
-        return Promise.resolve(pairs.toString());
+        const [body, binary] = multipartBody(b, REQUEST_FIELDS.get(this).boundary);
+        return Promise.resolve(binary ? { packed: body } : { text: body });
       }
-      return Promise.resolve(String(b));
+      return Promise.resolve({ text: String(b) });
     }
-    text() { return this._take(); }
-    json() { return this._take().then((t) => JSON.parse(t)); }
-    arrayBuffer() { return this._take().then((t) => new TextEncoder().encode(t).buffer); }
+    text() {
+      return this._take().then((r) => (r.packed != null ? new TextDecoder().decode(unpackBytes(r.packed)) : r.text));
+    }
+    json() { return this.text().then((t) => JSON.parse(t)); }
+    arrayBuffer() {
+      return this._take().then((r) => (r.packed != null ? unpackBytes(r.packed) : new TextEncoder().encode(r.text)).buffer);
+    }
     clone() {
       if (this._used) throw new TypeError("Request: the body was already used");
       return new Request(this);
@@ -3229,6 +3251,7 @@
         {
           method: f.method, headers: f.headers, body: req._body, signal: f.signal,
           credentials: f.credentials, mode: f.mode, redirect: f.redirect,
+          [REQUEST_BOUNDARY]: f.boundary,
         },
         init || {},
       );
@@ -3238,9 +3261,11 @@
     const o = init || {};
     // `mode: "same-origin"` refuses another origin before anything is sent. `redirect: "error"`
     // rejects a response that was redirected; the hop itself was already followed by the network
-    // layer, which has no mode for stopping at one. `credentials` is carried but not yet acted on.
+    // layer, which has no mode for stopping at one. `credentials: "omit"` sends no cookies and keeps
+    // none; `include` and `same-origin` act as today (a cross-origin request never carries cookies).
     const mode = o.mode == null ? "cors" : String(o.mode);
     const redirectMode = o.redirect == null ? "follow" : String(o.redirect);
+    const omitCredentials = o.credentials != null && String(o.credentials) === "omit";
     // `init.signal` (the AbortSignal block at the end): an aborted one sends nothing; an abort while in flight
     // rejects at once, and the result the native request still brings back is dropped by `fetchDone`.
     const signal = o.signal || null;
@@ -3254,7 +3279,7 @@
     if (o.body instanceof FormData) {
       // A FormData body is the multipart a form submission sends, not its string form and not the
       // urlencoded pairs; the page's own content type still wins over the one this adds.
-      const boundary = multipartBoundary();
+      const boundary = o[REQUEST_BOUNDARY] || multipartBoundary();
       const multipart = multipartBody(o.body, boundary);
       body = multipart[0];
       binaryBody = multipart[1];
@@ -3281,7 +3306,8 @@
         return;
       }
       let refused;
-      try { refused = n.fetchStart(id, target, method, pairs, body, binaryBody ? FETCH_BINARY_BODY : 0); }
+      try { refused = n.fetchStart(id, target, method, pairs, body,
+        (binaryBody ? FETCH_BINARY_BODY : 0) | (omitCredentials ? FETCH_OMIT_CREDENTIALS : 0)); }
       catch (e) { reject(e); return; }
       if (refused != null) { reject(new TypeError(String(refused))); return; }
       FETCHES.set(id, { resolve, reject, redirectError: redirectMode === "error" });

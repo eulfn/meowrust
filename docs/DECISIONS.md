@@ -4327,3 +4327,25 @@ read the outside file through the old load path and passes;
 `a_data_pages_own_meta_form_action_judges_its_get_forms_hops` (`tests/csp.rs`) passes on both, as a
 cover for the window's path. The edited `inner_html_walks_a_deeply_nested_comment`
 (`meow-js/tests/comments.rs`) passed 10 runs in a row. Date: 2026-12-19.
+
+## D419: fetch honours credentials "omit", and a Request's FormData body reads as what fetch sends
+
+Why: the review of D417. `credentials` was carried through `fetch()` but not acted on, so
+`new Request(url, { credentials: "omit" })` still sent the site's cookies. A Request with a FormData
+body read as urlencoded pairs from `text()` and `arrayBuffer()`, while `fetch()` sent it as multipart.
+
+How: the prelude sets a third `fetchStart` flag bit, `FETCH_OMIT_CREDENTIALS`, when the request's
+`credentials` (from `init`, or from the Request with `init` overriding) is `omit`. The fetch thread
+then calls meow-net's new `fetch_page_without_credentials`, which is `fetch_page` with the
+cookie-less `Jar::Credentialless` route: a fresh agent on every hop, so no cookie is sent and none the
+response sets is kept, with mixed content and the local network still judged on every hop.
+`include` and `same-origin` act as before, and a cross-origin request never carries cookies. A
+Request with a FormData body gets a boundary of its own and, unless the page set one, the
+`multipart/form-data` content type naming it; `text()` and `arrayBuffer()` read the multipart under
+that boundary, and `fetch(request)` encodes with the same boundary through a key no page can name.
+
+Verify: in `crates/meow-js/tests/fetch.rs`, `credentials_omit_sends_no_cookie_and_keeps_none` (the
+loopback server sees no `Cookie` header for `omit`, on `fetch()` and on a Request, sees it again when
+`init` overrides, and the cookie an `omit` response set is never sent) and
+`a_requests_form_data_body_reads_as_the_multipart_fetch_sends` failed before the change and pass.
+Date: 2026-12-19.
