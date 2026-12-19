@@ -303,3 +303,12 @@
   `img-src 'none'` can still display `data:;base64,…` bytes. The bytes are the page's own and nothing
   leaves the machine, so this is a conformance gap rather than an egress one; judging every `data:` URL
   needs a request kind from Blitz. | minor | 02-later-fef3314-254cba8 review | open, needs a request kind
+- **`indexedDB` is kept in memory, per document (D375)**: databases live only as long as the page that
+  opened them; a reload, a navigation or closing the tab loses them, and two tabs of one site do not
+  share them. They count against the page's 64 MiB script heap and nothing else caps them.
+  Transactions are not isolated from one another (two readwrite transactions on one store interleave
+  their requests), a request made after its transaction committed throws `TransactionInactiveError`
+  but one made late in a promise chain is still accepted, a version change does not wait for other
+  connections to close (no `blocked`), and an index is rebuilt from the records on each read, so a
+  large store's index reads are slow. A success handler that throws does not abort its transaction.
+
