@@ -287,6 +287,10 @@
   `Locale`, scientific notation (it formats as standard) or unit names. A named time zone other than
   UTC or `Etc/GMT±N` keeps the local clock's offset, so a page that asks for `America/New_York` on a
   machine set to UTC gets UTC times. | minor | D366 | open
+- **`crypto.subtle` only hashes.** `digest` with SHA-1, SHA-256, SHA-384 and SHA-512 works (D370), in
+  a secure context only, as in a browser; `encrypt`, `decrypt`, `sign`, `verify`, `importKey`,
+  `exportKey`, `generateKey` and the rest reject with `NotSupportedError`, so a page that signs a
+  token or decrypts a payload in the page cannot. | minor | D370 | open
 - **Blitz's `is_focussable` reads `disabled` through `attr_parsed::<bool>`**, which the bare attribute the parser writes
   for `<input disabled>` does not satisfy (D61). The Tab order no longer trusts it: `interact::focusables` drops any node
   carrying the `disabled` attribute before it asks, so a disabled field or button is skipped in both directions, and

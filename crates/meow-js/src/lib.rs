@@ -4565,6 +4565,26 @@ fn install<'js>(
             .map_err(|e| rquickjs::Exception::throw_message(&c, &format!("random: {e}")))?;
         Ok::<_, Error>(buf)
     });
+    // `crypto.subtle.digest`: the SHA family the TLS stack already carries, over the bytes the page
+    // handed in. The prelude names the algorithm in its canonical spelling and rejects any other
+    // before it gets here; the hash runs under the interrupt budget like any native.
+    native!("digest", |c, _d, algorithm: String, data: Vec<u8>| {
+        use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, SHA256, SHA384, SHA512, digest};
+        let algorithm = match algorithm.as_str() {
+            "SHA-1" => &SHA1_FOR_LEGACY_USE_ONLY,
+            "SHA-256" => &SHA256,
+            "SHA-384" => &SHA384,
+            "SHA-512" => &SHA512,
+            _ => {
+                return Err(rquickjs::Exception::throw_dom(
+                    &c,
+                    "NotSupportedError",
+                    "Unrecognized algorithm name",
+                ));
+            }
+        };
+        Ok::<_, Error>(digest(algorithm, &data).as_ref().to_vec())
+    });
     n.set("storageQuota", STORAGE_QUOTA as f64)?;
     n.set(
         "now",
