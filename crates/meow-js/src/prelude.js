@@ -3142,25 +3142,40 @@
   // `fetch(request, init)` reads its URL, method, headers, body and signal, and `init` overrides any
   // of them, as the Fetch standard's own constructor does. The body is held as given (a string or a
   // FormData), not as a stream: `body` returns it and the readers below use it up once.
+  // A Request's fields live here, not on the object: `url`, `method`, `headers`, `signal`,
+  // `credentials`, `mode` and `redirect` are read-only getters, as in a browser, and `fetch` reads
+  // what the constructor stored, not what a page later wrote.
+  const REQUEST_FIELDS = new WeakMap(); // bounded: one entry per live Request, dropped with it.
   class Request {
     constructor(input, init) {
       const o = init ?? {};
       const from = input instanceof Request ? input : null;
       if (from && from.bodyUsed) throw new TypeError("Request: the body was already used");
-      this.url = from ? from.url : resolveFetchUrl(input);
-      this.method = String(o.method != null ? o.method : from ? from.method : "GET").toUpperCase();
-      this.headers = new Headers(o.headers != null ? o.headers : from ? from.headers : undefined);
+      const was = from ? REQUEST_FIELDS.get(from) : null;
+      const method = String(o.method != null ? o.method : was ? was.method : "GET").toUpperCase();
       const body = o.body !== undefined ? o.body : from ? from._body : null;
-      if (body != null && (this.method === "GET" || this.method === "HEAD")) {
-        throw new TypeError("Request: a " + this.method + " request cannot have a body");
+      if (body != null && (method === "GET" || method === "HEAD")) {
+        throw new TypeError("Request: a " + method + " request cannot have a body");
       }
+      REQUEST_FIELDS.set(this, {
+        url: was ? was.url : resolveFetchUrl(input),
+        method,
+        headers: new Headers(o.headers != null ? o.headers : was ? was.headers : undefined),
+        signal: o.signal !== undefined ? o.signal : was ? was.signal : null,
+        credentials: String(o.credentials ?? (was ? was.credentials : "same-origin")),
+        mode: String(o.mode ?? (was ? was.mode : "cors")),
+        redirect: String(o.redirect ?? (was ? was.redirect : "follow")),
+      });
       this._body = body == null ? null : body;
       this._used = false;
-      this.signal = o.signal !== undefined ? o.signal : from ? from.signal : null;
-      this.credentials = String(o.credentials ?? (from ? from.credentials : "same-origin"));
-      this.mode = String(o.mode ?? (from ? from.mode : "cors"));
-      this.redirect = String(o.redirect ?? (from ? from.redirect : "follow"));
     }
+    get url() { return REQUEST_FIELDS.get(this).url; }
+    get method() { return REQUEST_FIELDS.get(this).method; }
+    get headers() { return REQUEST_FIELDS.get(this).headers; }
+    get signal() { return REQUEST_FIELDS.get(this).signal; }
+    get credentials() { return REQUEST_FIELDS.get(this).credentials; }
+    get mode() { return REQUEST_FIELDS.get(this).mode; }
+    get redirect() { return REQUEST_FIELDS.get(this).redirect; }
     get body() { return this._body; }
     get bodyUsed() { return this._used; }
     // The body's text, used up once; a FormData body reads as its urlencoded pairs.
@@ -3190,14 +3205,23 @@
     if (input instanceof Request) {
       const req = input;
       if (req.bodyUsed) return Promise.reject(new TypeError("body already used"));
+      const f = REQUEST_FIELDS.get(req);
       init = Object.assign(
-        { method: req.method, headers: req.headers, body: req._body, signal: req.signal },
+        {
+          method: f.method, headers: f.headers, body: req._body, signal: f.signal,
+          credentials: f.credentials, mode: f.mode, redirect: f.redirect,
+        },
         init || {},
       );
       if (req._body != null) req._used = true;
-      input = req.url;
+      input = f.url;
     }
     const o = init || {};
+    // `mode: "same-origin"` refuses another origin before anything is sent. `redirect: "error"`
+    // rejects a response that was redirected; the hop itself was already followed by the network
+    // layer, which has no mode for stopping at one. `credentials` is carried but not yet acted on.
+    const mode = o.mode == null ? "cors" : String(o.mode);
+    const redirectMode = o.redirect == null ? "follow" : String(o.redirect);
     // `init.signal` (the AbortSignal block at the end): an aborted one sends nothing; an abort while in flight
     // rejects at once, and the result the native request still brings back is dropped by `fetchDone`.
     const signal = o.signal || null;
@@ -3230,11 +3254,18 @@
         reject(new TypeError("blocked by Content-Security-Policy"));
         return;
       }
+      let targetOrigin = null;
+      try { targetOrigin = new URL(target).origin; } catch (_) {}
+      // An opaque origin ("null") is the same as no other origin, not as itself.
+      if (mode === "same-origin" && (targetOrigin === null || targetOrigin === "null" || targetOrigin !== g.location.origin)) {
+        reject(new TypeError("fetch refused: the request's mode is same-origin"));
+        return;
+      }
       let refused;
       try { refused = n.fetchStart(id, target, method, pairs, body, binaryBody ? FETCH_BINARY_BODY : 0); }
       catch (e) { reject(e); return; }
       if (refused != null) { reject(new TypeError(String(refused))); return; }
-      FETCHES.set(id, { resolve, reject });
+      FETCHES.set(id, { resolve, reject, redirectError: redirectMode === "error" });
       if (signal && typeof signal.addEventListener === "function") {
         signal.addEventListener("abort", () => { if (FETCHES.delete(id)) reject(signal.reason); }, { once: true });
       }
@@ -3711,7 +3742,9 @@
         if (!p) return;
         FETCHES.delete(init.id);
         if (init.error != null) p.reject(new TypeError(String(init.error)));
-        else p.resolve(responseFromNetwork(init.status, new Headers(init.headers), init.body == null ? "" : String(init.body), String(init.url), !!init.redirected, init.bytes));
+        else if (p.redirectError && init.redirected) {
+          p.reject(new TypeError("fetch refused: the response was redirected and the request's redirect is error"));
+        } else p.resolve(responseFromNetwork(init.status, new Headers(init.headers), init.body == null ? "" : String(init.body), String(init.url), !!init.redirected, init.bytes));
       },
       // Another tab's `localStorage` write: one non-bubbling `storage` event on the window per
       // changed key, with this document's URL and its `localStorage` as the event's area.

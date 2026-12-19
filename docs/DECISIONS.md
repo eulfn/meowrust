@@ -4144,3 +4144,22 @@ Verify: `a_public_pages_request_does_not_reuse_a_pooled_connection_to_a_local_ad
 the name answers a public address and the page fetches its own host) reached the server over the
 pooled connection on D401's code and is refused after, with the server seeing one connection only.
 Date: 2026-12-19.
+## D417: fetch keeps a Request's mode and redirect, and a Request's fields are read-only
+
+Why: the review of D406. `fetch(request)` passed on the Request's URL, method, headers, body and
+signal but dropped its `credentials`, `mode` and `redirect`, and a page could overwrite `url`,
+`method`, `headers` and `signal` on a Request after building it, which a browser does not allow.
+
+How: a Request's fields are stored in a module `WeakMap` and read through getters, so assignment
+changes nothing (and throws in strict code); `fetch` reads the stored fields, not the getters. It
+passes all seven on, with `init` overriding any of them. Two of them now do something: a
+`same-origin` mode refuses another origin (or an opaque one) before anything is sent, and an `error`
+redirect rejects a response that arrived redirected. The network layer follows redirects itself and
+has no way to stop at the first hop, so the redirected request was still made; `manual` and
+`credentials` are carried but not acted on yet (`credentials: "omit"` would need the native request
+to skip the jar).
+
+Verify: in `crates/meow-js/tests/fetch.rs`, `a_requests_fields_are_read_only`,
+`fetch_keeps_a_requests_mode_and_init_overrides_it` and
+`fetch_keeps_a_requests_redirect_and_init_overrides_it` failed before the change (fields changed,
+the cross-origin request was attempted, the redirected response resolved) and pass. Date: 2026-12-19.
