@@ -1084,6 +1084,38 @@
         : arg === false;
       n.scrollIntoView(this._id, end);
     }
+    // An element's own scroll offset, from the last layout. The document element stands for the
+    // viewport, as the page's scrolling element, so its offset is the window's.
+    get scrollTop() {
+      return this === document.documentElement ? g.scrollY : n.scrollPos(this._id)[1];
+    }
+    set scrollTop(v) {
+      if (this === document.documentElement) g.scrollTo(0, v);
+      else n.scrollElement(this._id, this.scrollLeft, Number(v));
+    }
+    get scrollLeft() { return this === document.documentElement ? 0 : n.scrollPos(this._id)[0]; }
+    set scrollLeft(v) {
+      if (this !== document.documentElement) n.scrollElement(this._id, Number(v), this.scrollTop);
+    }
+    // `scrollTo(x, y)` or `scrollTo({left, top})`; a member left out keeps its offset. `behavior`
+    // is accepted and scrolls at once.
+    scrollTo(x, y) {
+      let left = this.scrollLeft, top = this.scrollTop;
+      if (typeof x === "object" && x !== null) {
+        if (x.left !== undefined) left = Number(x.left);
+        if (x.top !== undefined) top = Number(x.top);
+      } else {
+        left = Number(x);
+        top = Number(y);
+      }
+      if (this === document.documentElement) g.scrollTo(left, top);
+      else n.scrollElement(this._id, left, top);
+    }
+    scroll(x, y) { this.scrollTo(x, y); }
+    scrollBy(x, y) {
+      const o = typeof x === "object" && x !== null ? x : { left: x, top: y };
+      this.scrollTo({ left: this.scrollLeft + (Number(o.left) || 0), top: this.scrollTop + (Number(o.top) || 0) });
+    }
     // A template's real `.content` is a DocumentFragment; the element stands in, so the fragment's
     // child APIs (querySelector, appendChild) still work (F011 failure 5).
     get content() { return this; }
@@ -1792,6 +1824,10 @@
     get compatMode() { return "CSS1Compat"; },
     // This build scrolls the document element, so that is the page's scrolling element.
     get scrollingElement() { return document.documentElement; },
+    // The topmost element at a viewport point, and every element there topmost first, from the
+    // last layout: null and empty before the first frame and outside the viewport.
+    elementFromPoint(x, y) { return wrap(n.pointHit(Number(x), Number(y), false)[0] ?? null); },
+    elementsFromPoint(x, y) { return n.pointHit(Number(x), Number(y), true).map(wrap); },
     get cookie() { return ""; },
     set cookie(_v) {},
     // The page whose link led here; empty for a typed address, a bookmark, a history move or a

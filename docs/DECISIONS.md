@@ -3159,4 +3159,32 @@ GREEN after: `numbers_are_grouped_and_rounded`, `currency_percent_and_compact_st
 `sorting_ignores_case_first_and_reads_numbers_when_asked`, `relative_time_and_lists` and
 `locales_resolve_to_us_english`. The rest of meow-js, meow-shell, meow-cli and meow-corpus are
 unchanged.
+
+## D367: `elementFromPoint` and an element's own scroll offset
+
+Why: `document.elementFromPoint` and `elementsFromPoint` did not exist, so a script that found what
+sat under a point (drag and drop, tooltips, "is this element covered?") threw a `TypeError`; an
+element's `scrollTop`/`scrollLeft` were undefined and `scrollTo`/`scrollBy` missing, so a chat
+window that scrolled itself to the newest message, or a carousel that read its offset, did nothing
+or threw.
+
+How: three natives beside `computedStyle`. `pointHit(x, y, all)` asks blitz-dom's
+`element_from_point`/`elements_from_point`, its hit test of the last layout at viewport
+coordinates, topmost first. `scrollPos(id)` reads the element's `scroll_offset`, and
+`scrollElement(id, x, y)` calls blitz-dom's programmatic `scroll_to` with an instant scroll, which
+clamps to the box's scroll range, so a box with nothing to scroll stays at zero. Each answers
+nothing (null, an empty list, zero, no move) before the first style pass, for a non-finite
+coordinate and for an element outside the document; a coordinate is held to the ±1e9 the
+window's own scroll already uses. The prelude adds `document.elementFromPoint`,
+`elementsFromPoint`, and the element's `scrollTop`/`scrollLeft` getters and setters, `scrollTo`
+(both forms, a member left out keeps its offset), `scroll` and `scrollBy`; the document element is
+the page's scrolling element, so its offset reads and moves the window's. No `scroll` event fires
+for an element's scroll. No cap, budget or trust rule moved: the natives refuse a stale handle as
+`getAttr` does, the move changes no node in the tree, and the script deadline bounds a loop.
+
+Verify: `crates/meow-shell/tests/element_from_point.rs` was RED first (the page's script threw, so
+`#out` stayed empty) and GREEN after: `element_from_point_finds_the_topmost_element`,
+`elements_from_point_lists_topmost_first_down_to_the_root`, `an_element_scrolls_within_its_range`,
+`an_element_with_nothing_to_scroll_stays_at_zero` and
+`before_the_first_frame_there_is_nothing_to_hit_or_scroll`.
 Date: 2026-12-19.

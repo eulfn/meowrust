@@ -3627,6 +3627,47 @@ fn install<'js>(
         let id = element(&c, d, id)?;
         Ok::<_, Error>(geometry(d, id).unwrap_or_default())
     });
+    // `document.elementFromPoint` (`all` false) and `elementsFromPoint` (`all` true): blitz-dom's
+    // hit test of the last layout at viewport coordinates, topmost first. Nothing before the first
+    // style pass, when there is no layout to hit, and nothing for a point outside the viewport.
+    native!("pointHit", |_c, d, x: f64, y: f64, all: bool| {
+        if d.root_element().primary_styles().is_none() || !x.is_finite() || !y.is_finite() {
+            return Ok::<_, Error>(Vec::new());
+        }
+        let (x, y) = (x as f32, y as f32);
+        let ids = if all {
+            d.elements_from_point(x, y)
+        } else {
+            d.element_from_point(x, y).into_iter().collect()
+        };
+        Ok::<_, Error>(ids.into_iter().map(fid).collect::<Vec<_>>())
+    });
+    // An element's own scroll offset as `[left, top]`, from the last layout: zero before the first
+    // style pass and for an element outside the document.
+    native!("scrollPos", |c, d, id: f64| {
+        let id = element(&c, d, id)?;
+        let node = d.get_node(id).filter(|n| n.flags.is_in_document());
+        Ok::<_, Error>(match node {
+            Some(n) if d.root_element().primary_styles().is_some() => {
+                let o = *n.scroll_offset();
+                vec![o.x, o.y]
+            }
+            _ => vec![0.0, 0.0],
+        })
+    });
+    // Scroll an element's own box to `(x, y)` at once, clamped by blitz-dom to what it can scroll; a
+    // box with nothing to scroll stays at zero. Nothing happens before the first style pass, for a
+    // non-finite coordinate, or for an element outside the document.
+    native!("scrollElement", |c, d, id: f64, x: f64, y: f64| {
+        let id = element(&c, d, id)?;
+        let live = d.get_node(id).is_some_and(|n| n.flags.is_in_document());
+        if live && d.root_element().primary_styles().is_some() && x.is_finite() && y.is_finite() {
+            let x = x.clamp(0.0, MAX_SCROLL_OFFSET);
+            let y = y.clamp(0.0, MAX_SCROLL_OFFSET);
+            d.scroll_to(id, x, y, blitz_dom::ScrollBehavior::Instant);
+        }
+        Ok::<_, Error>(())
+    });
     native!("attrNames", |c, d, id: f64| {
         let id = element(&c, d, id)?;
         Ok::<_, Error>(
