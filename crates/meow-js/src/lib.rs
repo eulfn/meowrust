@@ -2578,15 +2578,14 @@ impl Js {
             let page = d.url().clone();
             d.get_node(id).filter(|node| is_module(node)).map(|_| {
                 if external {
-                    page.join(label)
-                        .ok()
-                        .filter(|url| modules::allowed(self.base.as_ref().or(Some(&page)), url))
-                        .map(|url| url.to_string())
-                        .ok_or_else(|| {
-                            format!(
-                                "{label} is another origin, and cross-origin modules are not loaded"
-                            )
-                        })
+                    let base = self.base.as_ref().or(Some(&page));
+                    match page.join(label) {
+                        Ok(url) => match modules::refusal(base, &url) {
+                            None => Ok(url.to_string()),
+                            Some(why) => Err(why),
+                        },
+                        Err(e) => Err(format!("cannot resolve '{label}': {e}")),
+                    }
                 } else {
                     let mut name = page;
                     name.set_fragment(Some(&format!("added-module-{}", fid(id))));
