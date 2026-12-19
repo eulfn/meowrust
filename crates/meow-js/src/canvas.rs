@@ -548,16 +548,10 @@ impl Canvases {
         };
         let pixels = pixmap.pixels();
         let (pw, ph) = (i64::from(pixmap.width()), i64::from(pixmap.height()));
-        for row in 0..i64::from(h) {
+        for row in inside(y, h, ph) {
             let sy = y + row;
-            if sy < 0 || sy >= ph {
-                continue;
-            }
-            for col in 0..i64::from(w) {
+            for col in inside(x, w, pw) {
                 let sx = x + col;
-                if sx < 0 || sx >= pw {
-                    continue;
-                }
                 let p = pixels[(sy * pw + sx) as usize].demultiply();
                 let at = ((row * i64::from(w) + col) * 4) as usize;
                 out[at..at + 4].copy_from_slice(&[p.red(), p.green(), p.blue(), p.alpha()]);
@@ -577,16 +571,10 @@ impl Canvases {
         };
         let (pw, ph) = (i64::from(pixmap.width()), i64::from(pixmap.height()));
         let bytes = pixmap.data_mut();
-        for row in 0..i64::from(h) {
+        for row in inside(y, h, ph) {
             let dy = y + row;
-            if dy < 0 || dy >= ph {
-                continue;
-            }
-            for col in 0..i64::from(w) {
+            for col in inside(x, w, pw) {
                 let dx = x + col;
-                if dx < 0 || dx >= pw {
-                    continue;
-                }
                 let at = ((row * i64::from(w) + col) * 4) as usize;
                 let Some(src) = data.get(at..at + 4) else {
                     return;
@@ -850,4 +838,14 @@ pub(crate) fn hit(kind: u32, list: &[f64], x: f64, y: f64, opts: &[f64]) -> bool
     let at = Transform::from_translate(0.5 - x as f32, 0.5 - y as f32);
     mask.fill_path(&shape, rule, false, at);
     mask.data()[0] > 0
+}
+
+/// The offsets into a run of `len` pixels placed at `at` that land inside `0..size`: the work of a
+/// read or write is the part on the bitmap, whatever size and place the page claims, and `at + i`
+/// cannot overflow for an offset `i` in the range.
+fn inside(at: i64, len: u32, size: i64) -> std::ops::Range<i64> {
+    let len = i64::from(len);
+    let start = at.saturating_neg().clamp(0, len);
+    let end = size.saturating_sub(at).clamp(start, len);
+    start..end
 }

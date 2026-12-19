@@ -5276,6 +5276,11 @@ fn install<'js>(
                 let Some(bytes) = unpack_binary_body(&packed) else {
                     return throw(&c, "image data is not byte-packed");
                 };
+                // ImageData's width and height are plain properties a page can rewrite.
+                let pixels = u64::from(w) * u64::from(h);
+                if pixels > canvas::MAX_CANVAS_PIXELS || pixels * 4 != bytes.len() as u64 {
+                    return throw_range(&c, "the image data does not match its size");
+                }
                 canvases.borrow_mut().write(
                     unfid(id).as_u64() as usize,
                     x as i64,

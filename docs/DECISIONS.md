@@ -3850,3 +3850,37 @@ the wait is bounded as the run was before D352.
 Verify: that test failed on hermes/window-script-prefetch, hermes/combined and the stack's tip, and
 passes after (10 runs of 10); the rest of `window_path.rs` and `script_prefetch.rs` pass. Date:
 2026-12-19.
+
+## D395: module fetch threads are counted browser-wide, and a spent budget starts none
+
+Why: the review of 83469c1. Since the loader fetches a missed import on a thread of its own and
+waits only within the script's budget (a module load waits only within the page's budgets), an
+`import()` asked for once the budget was spent still started a thread that waited for nothing: a page
+importing in a loop from a server that never answers left up to 512 threads per load, each alive up
+to the network timeout, and a page that reloads itself added more each time.
+
+How: the loader returns an error without starting a thread when the script's budget is spent, and
+every module fetch thread (the loader's and the prefetch's) holds a slot of a browser-wide count of
+16 while it lives. With no slot the loader fails the import and the prefetch starts no more threads
+(what it does not bring falls to the loader).
+
+Verify: `crates/meow-js/tests/module_threads.rs` (three loads of a page importing 40 modules from a
+server that never answers leave at most 16 module threads) failed first with 127 and passes after;
+`modules.rs` and `budgets.rs` pass unchanged. Date: 2026-12-19.
+
+## D396: putImageData checks the image data's size, and image reads and writes touch only the bitmap
+
+Why: the review of 83469c1. `ImageData`'s width and height are plain properties a page can rewrite,
+and `putImageData` passed them to a native that looped over the claimed width × height in Rust,
+which the script interrupt cannot stop (about 4.3e9 × 4.3e9 iterations from a forged size). Far-off
+coordinates (1e300) saturated to `i64::MAX` and overflowed `x + col`, a panic in a debug build.
+
+How: the `canvasWrite` native throws a `RangeError` unless width × height is under the canvas pixel
+cap and matches the data's length; `Canvases::read` and `write` loop only over the part of the
+rectangle that lies on the bitmap (`inside`), so their cost is bounded by the canvas and the sums
+cannot overflow.
+
+Verify: in `crates/meow-js/tests/canvas.rs`, `put_image_data_with_a_forged_size_is_refused_at_once`
+(ran past the script budget, about 40 s) and
+`image_data_at_far_off_coordinates_reads_and_writes_nothing` (panicked: attempt to add with
+overflow) failed first and pass after; the rest of `canvas.rs` passes. Date: 2026-12-19.
