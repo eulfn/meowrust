@@ -1696,7 +1696,8 @@ impl Js {
         let errors: Rc<RefCell<Vec<String>>> = Rc::default();
         let fetches: Rc<RefCell<Vec<InFlight>>> = Rc::default();
         let sockets: Sockets = Rc::default();
-        let modules = modules::for_page(loaded.clone());
+        let policy: Rc<RefCell<meow_net::ScriptPolicy>> = Rc::default();
+        let modules = modules::for_page(loaded.clone(), policy.clone());
         rt.set_loader(
             modules::PageResolver {
                 state: modules.clone(),
@@ -1719,7 +1720,6 @@ impl Js {
         let forms: PendingForms = Rc::default();
         let scrolls: PendingScroll = Rc::default();
         let scroll_y: Rc<Cell<f64>> = Rc::default();
-        let policy: Rc<RefCell<meow_net::ScriptPolicy>> = Rc::default();
         let ready = Rc::new(Cell::new(ReadyState::Complete));
         let base = loaded.clone();
         let (tree_changes, added, inline_handlers) = ctx
@@ -2025,10 +2025,15 @@ impl Js {
     ) -> Outcome {
         // The user's own press is the one moment a page may open a tab (`window.open`), and only
         // once per press: the mark lives for this dispatch and the first open takes it.
-        let activates = matches!(
-            ty,
-            "click" | "dblclick" | "mousedown" | "mouseup" | "keydown" | "keyup" | "submit"
-        );
+        // A held key's repeated keydowns are not new presses.
+        let repeat = init
+            .iter()
+            .any(|(name, v)| *name == "repeat" && matches!(v, Val::Bool(true)));
+        let activates = !repeat
+            && matches!(
+                ty,
+                "click" | "dblclick" | "mousedown" | "mouseup" | "keydown" | "keyup" | "submit"
+            );
         if activates {
             USER_ACTIVATION.with(|flag| flag.set(true));
         }
@@ -2351,17 +2356,20 @@ impl Js {
             let mut workers = self.workers.borrow_mut();
             let mut events = Vec::new();
             let mut gone = Vec::new();
+            // A bounded batch per worker and poll, as for sockets: a worker refills its queue while
+            // this drains it, so draining until empty need not end.
             workers.retain(|w| {
-                loop {
+                for _ in 0..socket::EVENTS_PER_POLL {
                     match w.rx.try_recv() {
                         Ok(event) => events.push((w.id, event)),
-                        Err(std::sync::mpsc::TryRecvError::Empty) => break true,
+                        Err(std::sync::mpsc::TryRecvError::Empty) => return true,
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                             gone.push(w.id);
-                            break false;
+                            return false;
                         }
                     }
                 }
+                true
             });
             (events, gone)
         };
@@ -5159,7 +5167,8 @@ fn install<'js>(
                     &format!("too many workers (limit {})", worker::MAX_WORKERS),
                 );
             }
-            match worker::spawn(id, base.to_string(), target.to_string()) {
+            let page_policy = policy.borrow().clone();
+            match worker::spawn(id, base.to_string(), target.to_string(), page_policy) {
                 Ok(handle) => {
                     workers.borrow_mut().push(handle);
                     Ok::<_, Error>(None)

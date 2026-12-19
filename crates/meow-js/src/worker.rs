@@ -53,6 +53,8 @@ type PendingFetch = (f64, Receiver<WorkerFetched>);
 /// only, `GET` or `POST`, the page's header checks. Answers the refusal, or the channel the answer
 /// comes on.
 fn start_fetch(
+    doc_url: &str,
+    policy: &meow_net::ScriptPolicy,
     script_url: &str,
     url: &str,
     method: &str,
@@ -63,6 +65,9 @@ fn start_fetch(
     let target = base.join(url).map_err(|_| "invalid url".to_owned())?;
     if !crate::same_origin(&base, &target) {
         return Err("a worker can fetch only its own origin".to_owned());
+    }
+    if !policy.allows_connect(doc_url, target.as_str()) {
+        return Err("refused by the page's Content-Security-Policy (connect-src)".to_owned());
     }
     let method = method.to_ascii_uppercase();
     if !matches!(method.as_str(), "GET" | "POST") {
@@ -165,7 +170,12 @@ impl Drop for WorkerHandle {
 
 /// Starts the worker at `script_url` for the page at `doc_url`: the script is fetched on the new thread,
 /// as the page's own request, and run there.
-pub(crate) fn spawn(id: f64, doc_url: String, script_url: String) -> Result<WorkerHandle, String> {
+pub(crate) fn spawn(
+    id: f64,
+    doc_url: String,
+    script_url: String,
+    policy: meow_net::ScriptPolicy,
+) -> Result<WorkerHandle, String> {
     let live = crate::LiveSlot::take(&LIVE_WORKERS, MAX_LIVE_WORKERS).ok_or_else(|| {
         format!("too many workers running in this browser (limit {MAX_LIVE_WORKERS})")
     })?;
@@ -177,7 +187,7 @@ pub(crate) fn spawn(id: f64, doc_url: String, script_url: String) -> Result<Work
         .name("meow-worker".into())
         .spawn(move || {
             let _live = live;
-            run(&doc_url, &script_url, &inbox, &outbox, &flag);
+            run(&doc_url, &script_url, &policy, &inbox, &outbox, &flag);
         })
         .map_err(|e| format!("cannot start the worker thread: {e}"))?;
     Ok(WorkerHandle { id, tx, rx, stop })
@@ -230,6 +240,7 @@ fn thrown(ctx: &Ctx<'_>, e: rquickjs::CaughtError<'_>) -> String {
 fn run(
     doc_url: &str,
     script_url: &str,
+    policy: &meow_net::ScriptPolicy,
     inbox: &Receiver<String>,
     outbox: &SyncSender<FromWorker>,
     stop: &Arc<AtomicBool>,
@@ -325,6 +336,7 @@ fn run(
         n.set("userAgent", meow_net::USER_AGENT)?;
         n.set("maxTimers", MAX_WORKER_TIMERS as f64)?;
         let (pending, base) = (fetches.clone(), script_url.to_owned());
+        let (page, policy) = (doc_url.to_owned(), policy.clone());
         n.set(
             "fetchStart",
             Function::new(
@@ -339,7 +351,7 @@ fn run(
                             "too many fetches in flight (limit {MAX_WORKER_FETCHES})"
                         ));
                     }
-                    match start_fetch(&base, &url, &method, &headers, body) {
+                    match start_fetch(&page, &policy, &base, &url, &method, &headers, body) {
                         Ok(rx) => {
                             pending.borrow_mut().push((id, rx));
                             None

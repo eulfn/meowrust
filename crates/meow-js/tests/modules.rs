@@ -259,3 +259,86 @@ fn a_static_import_from_a_server_that_never_answers_does_not_hold_the_page() {
         "the import that never arrived was not reported"
     );
 }
+
+/// [`run`] under a `Content-Security-Policy`; the page's own helper script carries the nonce `R`.
+fn run_with_policy(html: &str, url: &str, policy: &str) -> String {
+    let html = format!(
+        "<p id=o></p><script nonce=R>function L(s) {{ var o = document.getElementById('o'); o.textContent += (o.textContent ? ',' : '') + s; }}</script>{html}"
+    );
+    let mut doc: BaseDocument = HtmlDocument::from_html(
+        &html,
+        DocumentConfig {
+            base_url: Some(url.to_owned()),
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let policy = meow_net::ScriptPolicy::parse(policy);
+    let _ = meow_js::start_with_policy(&mut doc, Some(url), Some(&policy));
+    let n = doc.get_element_by_id("o").unwrap();
+    let mut parts: Vec<String> = doc
+        .get_node(n)
+        .unwrap()
+        .text_content()
+        .split(',')
+        .map(str::to_owned)
+        .collect();
+    parts.sort_unstable();
+    parts.join(",")
+}
+
+/// An import is a script fetch: a same-origin path the page's `script-src` leaves out is not
+/// loaded, while a nonce or `'strict-dynamic'` on the policy admits what the page's admitted
+/// module imports (CSP3: the module graph inherits the root's nonce).
+#[test]
+fn imports_are_held_to_the_pages_script_src() {
+    let base = serve(&[
+        ("/ok/a.js", "export const v = 'a';"),
+        ("/no/b.js", "export const v = 'b';"),
+    ]);
+    let page = format!("{base}/page.html");
+    let imports = r#"<script type="module" nonce="R">
+        import('/ok/a.js').then(m => L(m.v), () => L('a refused'));
+        import('/no/b.js').then(m => L(m.v), () => L('b refused'));
+    </script>"#;
+    assert_eq!(
+        run_with_policy(
+            imports,
+            &page,
+            &format!("script-src 'unsafe-inline' {base}/ok/")
+        ),
+        "a,b refused"
+    );
+    assert_eq!(
+        run_with_policy(imports, &page, "script-src 'nonce-R'"),
+        "a,b"
+    );
+    assert_eq!(
+        run_with_policy(imports, &page, "script-src 'nonce-R' 'strict-dynamic'"),
+        "a,b"
+    );
+}
+
+/// A `file:` page imports modules from its own folder and below, not from anywhere on the disk.
+#[test]
+fn a_file_page_imports_only_from_its_own_folder() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("meow-module-folder-{}", std::process::id()));
+    let inner = dir.join("site");
+    std::fs::create_dir_all(inner.join("lib")).unwrap();
+    std::fs::write(inner.join("lib/in.js"), "export const v = 'in';").unwrap();
+    std::fs::write(dir.join("out.js"), "export const v = 'out';").unwrap();
+    let page = url::Url::from_file_path(inner.join("page.html")).unwrap();
+    let (got, _) = run(
+        r#"<script type="module">
+            import('./lib/in.js').then(m => L(m.v), () => L('in refused'));
+            import('../out.js').then(m => L(m.v), () => L('out refused'));
+        </script>"#,
+        page.as_str(),
+    );
+    std::fs::remove_dir_all(&dir).ok();
+    let mut parts: Vec<&str> = got.split(',').collect();
+    parts.sort_unstable();
+    assert_eq!(parts, ["in", "out refused"]);
+}

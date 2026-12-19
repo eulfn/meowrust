@@ -108,3 +108,33 @@ fn an_open_from_a_timer_after_the_click_opens_nothing() {
     assert!(links.take().is_empty(), "a timer opened a tab");
     assert_eq!(text(&doc, "out"), "null;");
 }
+
+/// A held key repeats `keydown`, but only the first press is the user's: the repeats open nothing,
+/// so holding a key in a page that opens a tab on keydown opens one tab, not one per repeat.
+#[test]
+fn a_held_key_opens_one_tab_not_one_per_repeat() {
+    use blitz_traits::events::{BlitzKeyEvent, KeyState};
+    let (mut doc, links) = page(
+        "let n = 0; document.addEventListener('keydown', () => { window.open('k' + (n++) + '.html'); });",
+    );
+    let key = |repeat| BlitzKeyEvent {
+        key: "a".parse().unwrap(),
+        code: "KeyA".parse().unwrap(),
+        modifiers: Default::default(),
+        location: Default::default(),
+        is_auto_repeating: repeat,
+        is_composing: false,
+        state: KeyState::Pressed,
+        text: Some("a".into()),
+    };
+    // Each press is delivered as the shell does, one at a time: the window takes the tab request
+    // before the next event.
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::KeyDown(key(false))));
+    let mut opened = links.take().len();
+    assert_eq!(opened, 1, "a press did not open its tab");
+    for _ in 0..5 {
+        doc.handle_ui_event(UiEvent::untimed(UiEventData::KeyDown(key(true))));
+        opened += links.take().len();
+    }
+    assert_eq!(opened, 1, "a held key opened {opened} tabs");
+}

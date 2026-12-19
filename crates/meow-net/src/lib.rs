@@ -774,6 +774,16 @@ fn build_agent(connect: Duration, total: Duration) -> ureq::Agent {
     agent_with_resolver(connect, total, DnsResolver::default())
 }
 
+/// The agent for a cross-origin request of the page at `doc_url`: a public page's connects only to
+/// addresses outside this machine and the local network ([`PublicResolver`]).
+fn cross_origin_agent(doc_url: &str) -> ureq::Agent {
+    if site::public_document(doc_url) {
+        agent_with_resolver(CONNECT_TIMEOUT, TOTAL_TIMEOUT, PublicResolver::default())
+    } else {
+        build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT)
+    }
+}
+
 /// `build_agent` with a resolver of the caller's choosing: the same connector chain, TLS
 /// configuration and timeouts, so a test can drive it with an address list no real DNS returns (a
 /// dead IPv6 address ahead of a listener on loopback). Test-only, like [`fetch_with_timeout`].
@@ -1094,6 +1104,31 @@ impl ureq::unversioned::resolver::Resolver for DnsResolver {
                 ureq::Error::Io(_) => ureq::Error::HostNotFound,
                 other => other,
             })
+    }
+}
+
+/// [`DnsResolver`] that refuses a name resolving to this machine or the local network. The addresses
+/// it returns are the ones connected to, so a name that answered a public address to
+/// [`site::private_network_refusal`] and a local one now (DNS rebinding) reaches nothing. The
+/// environment's HTTP proxy, resolved through here too, is the user's own and is let through.
+#[derive(Debug, Default)]
+struct PublicResolver(DnsResolver);
+
+impl ureq::unversioned::resolver::Resolver for PublicResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let addrs = self.0.resolve(uri, config, timeout)?;
+        let proxy = config.proxy().is_some_and(|proxy| proxy.uri() == uri);
+        if !proxy && addrs.iter().any(|a| site::local_address(a.ip())) {
+            return Err(ureq::Error::Io(std::io::Error::other(
+                "a public page may not reach this machine or the local network",
+            )));
+        }
+        Ok(addrs)
     }
 }
 
@@ -2217,6 +2252,16 @@ impl ScriptPolicy {
             .all(|policy| policy.allows_added_external(document, url, nonce))
     }
 
+    /// Whether a module the page's admitted module scripts import (statically or with `import()`) may
+    /// be fetched from `url`, under every policy. CSP3: the module graph inherits its root's nonce,
+    /// so a policy with a nonce (or `'strict-dynamic'`) admits it whatever its URL, as it admitted
+    /// the root; otherwise its URL must match the script sources.
+    pub fn allows_module_import(&self, document: &str, url: &str) -> bool {
+        self.policies
+            .iter()
+            .all(|policy| policy.allows_module_import(document, url))
+    }
+
     /// Whether a form may be submitted to `action` by the document at `document`, under every policy.
     /// `form-action` has no `default-src` fallback, so a policy that names only `default-src` allows
     /// every action. Both URLs are strings, read the way the request path reads them.
@@ -2491,6 +2536,16 @@ impl Policy {
             return true;
         }
         self.allows_external(document, url, nonce)
+    }
+
+    /// [`ScriptPolicy::allows_module_import`] under this policy.
+    fn allows_module_import(&self, document: &str, url: &str) -> bool {
+        let inherits = self.sources.as_ref().is_some_and(|sources| {
+            sources
+                .iter()
+                .any(|s| matches!(s, Source::Nonce(_) | Source::StrictDynamic))
+        });
+        inherits || self.allows_external(document, url, None)
     }
 
     fn strict_dynamic(&self) -> bool {
@@ -3851,7 +3906,7 @@ fn send_start(
                 if let Some(why) = site::private_network_refusal(doc, &current) {
                     return Err(refused(&current, why));
                 }
-                (build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT), None)
+                (cross_origin_agent(doc), None)
             }
         };
         // A form POST is a top-level navigation, so a cross-site hop's response may still set cookies
@@ -4586,7 +4641,7 @@ fn cors_preflight(
     if let Some(why) = mixed_content_refusal(Some(doc_url), target) {
         return Err(refused(url, why));
     }
-    let agent = build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT);
+    let agent = cross_origin_agent(doc_url);
     let mut builder = agent
         .options(target)
         .header("origin", origin)
@@ -4796,6 +4851,36 @@ fn is_url(target: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
+
+    /// The address a public page's cross-origin request connects to is the one that is judged: a
+    /// name that passed the check and then resolves to this machine (DNS rebinding) reaches nothing.
+    #[test]
+    fn a_public_pages_cross_origin_agent_connects_to_no_local_address() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen = hits.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                seen.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+        let got = super::cross_origin_agent("http://example.com/")
+            .get(&url)
+            .call();
+        assert!(got.is_err(), "a public page's request reached this machine");
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "it connected");
+        // A page on this machine may still reach it.
+        let got = super::cross_origin_agent("http://localhost/")
+            .get(&url)
+            .call();
+        assert!(got.is_ok(), "{got:?}");
+    }
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};

@@ -3884,3 +3884,55 @@ Verify: in `crates/meow-js/tests/canvas.rs`, `put_image_data_with_a_forged_size_
 (ran past the script budget, about 40 s) and
 `image_data_at_far_off_coordinates_reads_and_writes_nothing` (panicked: attempt to add with
 overflow) failed first and pass after; the rest of `canvas.rs` passes. Date: 2026-12-19.
+
+## D397: imports are held to the page's script sources, and a file: page's imports to its folder
+
+Why: the review of 83469c1. A module import asked only about the origin, so a same-origin path the
+page's `script-src` leaves out still loaded; and a `file:` page could `import()` any file on the disk.
+
+How: every import (prefetched or not) asks `ScriptPolicy::allows_module_import`: a policy with a
+nonce or `'strict-dynamic'` admits the graph of a root it admitted (CSP3, the graph inherits the
+nonce), any other is matched by URL. A `file:` page imports only from its own folder and below; a
+page that imports `../shared.js` from disk is now refused. Classic `<script src>` is unchanged.
+
+Verify: `imports_are_held_to_the_pages_script_src` and `a_file_page_imports_only_from_its_own_folder`
+(`crates/meow-js/tests/modules.rs`) failed first and pass after. Date: 2026-12-19.
+
+## D398: a worker is held to the page's connect-src, and drained a batch per poll
+
+Why: the review of 83469c1. A worker's `fetch()`/XHR never asked the page's `connect-src`, and the
+page drained each worker's channel until it was empty, which a worker posting as fast as it can
+refills.
+
+How: the worker takes the page's policy when it starts and `start_fetch` asks `allows_connect`;
+`poll_workers` takes at most `EVENTS_PER_POLL` (64) events a worker a poll, as sockets do.
+
+Verify: `a_worker_fetch_is_held_to_the_pages_connect_src` failed first;
+`a_flooding_worker_is_drained_a_batch_per_poll` only proves every message still arrives (it passed
+before too: the unbounded drain is a race with the worker, not shown by a test). Date: 2026-12-19.
+
+## D399: a held key's repeats are not user activations
+
+Why: the review of 83469c1. Each auto-repeated `keydown` let `window.open` open another tab.
+
+How: `Js::dispatch` gives no activation to an event whose `repeat` is true.
+
+Verify: `a_held_key_opens_one_tab_not_one_per_repeat` (`crates/meow-shell/tests/window_open.rs`)
+opened 6 tabs before and opens 1 after. Date: 2026-12-19.
+
+## D400: a public page's cross-origin connection is judged on the address it uses
+
+Why: the review of 83469c1. `private_network_refusal` resolved the name, then ureq resolved it
+again for the connection: a name that answered a public address first and a local one second (DNS
+rebinding) reached this machine.
+
+How: a public page's cross-origin hops and preflights use an agent whose resolver refuses local
+addresses; what it returns is what gets connected to. The environment's HTTP proxy is let through
+(with a proxy, the proxy resolves the target, and nothing here can judge that address).
+
+Verify: `a_public_pages_cross_origin_agent_connects_to_no_local_address` (`meow-net`) connected to
+loopback before and is refused after. A live rebinding name was not tried. Date: 2026-12-19.
+
+The review's last item, shadow cost, needed no change: every canvas native asks the deadline before
+it runs, so a loop of shadowed draws ends at the script budget
+(`a_loop_of_shadowed_draws_ends_at_the_script_budget`).
