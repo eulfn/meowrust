@@ -32,6 +32,9 @@ parley.workspace = true
 blitz-paint.workspace = true
 anyrender.workspace = true
 anyrender_vello.workspace = true
+# The loading bar: the rectangle and colour it fills (chrome.rs).
+kurbo.workspace = true
+peniko.workspace = true
 winit.workspace = true
 # Named in code only through the unified `image` crate; this feature set is what makes the four
 # photograph formats decode in blitz-dom's `ImageReader` (D19, D122). An explicit list also keeps

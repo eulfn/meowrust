@@ -44,6 +44,42 @@
         })
       : target;
 
+  // `DOMRect` (Geometry Interfaces): what `getBoundingClientRect` returns. `top`/`left` are the
+  // smaller edge and `right`/`bottom` the larger, so a negative width still reads the right way round.
+  class DOMRectReadOnly {
+    constructor(x = 0, y = 0, width = 0, height = 0) {
+      this._x = +x; this._y = +y; this._w = +width; this._h = +height;
+    }
+    static fromRect(r = {}) { return new this(r.x, r.y, r.width, r.height); }
+    get x() { return this._x; }
+    get y() { return this._y; }
+    get width() { return this._w; }
+    get height() { return this._h; }
+    get top() { return Math.min(this._y, this._y + this._h); }
+    get bottom() { return Math.max(this._y, this._y + this._h); }
+    get left() { return Math.min(this._x, this._x + this._w); }
+    get right() { return Math.max(this._x, this._x + this._w); }
+    toJSON() {
+      return { x: this.x, y: this.y, width: this.width, height: this.height,
+        top: this.top, right: this.right, bottom: this.bottom, left: this.left };
+    }
+  }
+  class DOMRect extends DOMRectReadOnly {
+    get x() { return this._x; }
+    set x(v) { this._x = +v; }
+    get y() { return this._y; }
+    set y(v) { this._y = +v; }
+    get width() { return this._w; }
+    set width(v) { this._w = +v; }
+    get height() { return this._h; }
+    set height(v) { this._h = +v; }
+  }
+  const domRect = (x, y, w, h) => new DOMRect(x, y, w, h);
+
+  // Whether the page's tab is the one on screen, as the shell last said, and whether the page has
+  // started to unload; `document.hidden` reads both.
+  let pageVisible = true;
+  let leaving = false;
   // The tag interfaces an element is wrapped in (filled where the classes are made, below).
   // bounded: constant
   const TAG_INTERFACES = new Map();
@@ -187,22 +223,39 @@
   };
 
   // --- listeners (shared by elements, document, window) ---
+  // The third argument is a boolean (capture) or an options object. The same function added for
+  // capture and for bubble is two listeners, so removing one leaves the other.
+  const captureOf = (o) => (typeof o === "boolean" ? o : !!(o && typeof o === "object" && o.capture));
   const ET = {
     addEventListener(t, f, o) {
       if (typeof f !== "function" && !(f && typeof f.handleEvent === "function")) return;
+      const opts = o && typeof o === "object" ? o : {};
+      const signal = opts.signal;
+      if (signal && signal.aborted) return;
+      const capture = captureOf(o);
       t = String(t);
       const a = ((this._l ??= {})[t] ??= []);
-      if (a.some((x) => x.f === f)) return;
-      a.push({ f, once: !!(o && typeof o === "object" && o.once) });
+      if (a.some((x) => x.f === f && x.capture === capture)) return;
+      a.push({ f, once: !!opts.once, capture, passive: !!opts.passive });
+      // An aborted signal takes the listener off; `once` so the signal does not keep a closure per
+      // listener it already removed.
+      if (signal && typeof signal.addEventListener === "function") {
+        signal.addEventListener("abort", () => ET.removeEventListener.call(this, t, f, capture), { once: true });
+      }
     },
-    removeEventListener(t, f) {
+    removeEventListener(t, f, o) {
+      const capture = captureOf(o);
       const a = this._l && this._l[String(t)];
-      const i = a ? a.findIndex((x) => x.f === f) : -1;
-      if (i >= 0) a.splice(i, 1);
+      const i = a ? a.findIndex((x) => x.f === f && x.capture === capture) : -1;
+      if (i < 0) return;
+      // A dispatch already under way holds its own copy of the list: the flag keeps it from calling
+      // a listener removed by an earlier one.
+      a[i].removed = true;
+      a.splice(i, 1);
     },
     dispatchEvent(ev) {
       ev.target = ev.target || this;
-      walk(ev, ev.bubbles ? pathOf(this) : [this]);
+      walk(ev, propagationPath(this), ev.bubbles);
       return !ev.defaultPrevented;
     },
   };
@@ -225,8 +278,11 @@
         configurable: false,
       });
       this._stop = this._imm = false;
+      this.eventPhase = 0;
     }
-    preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
+    preventDefault() { if (this.cancelable && !this._passive) this.defaultPrevented = true; }
+    // The nodes the event visits, target first, while it is being dispatched; empty before and after.
+    composedPath() { return this._path ? this._path.slice() : []; }
     stopPropagation() { this._stop = true; }
     stopImmediatePropagation() { this._stop = this._imm = true; }
     // For `document.createEvent("Event")`; a browser's createEvent returns an uninitialized event.
@@ -235,6 +291,25 @@
       this.bubbles = !!bubbles;
       this.cancelable = cancelable === undefined ? false : !!cancelable;
     }
+  }
+  // `createEvent`'s table: a function, because the classes it names are declared further down.
+  const eventInterface = (name) => {
+    switch (name) {
+      case "event": case "events": case "htmlevents": case "svgevents": return Ev;
+      case "uievent": case "uievents": return UIEvent;
+      case "mouseevent": case "mouseevents": return MouseEvent;
+      case "keyboardevent": return KeyboardEvent;
+      case "focusevent": return FocusEvent;
+      case "customevent": return CustomEvent;
+      case "messageevent": return MessageEvent;
+      case "storageevent": return StorageEvent;
+      default: return null;
+    }
+  };
+  // The `eventPhase` values, on the interface and on every event.
+  for (const [k, v] of [["NONE", 0], ["CAPTURING_PHASE", 1], ["AT_TARGET", 2], ["BUBBLING_PHASE", 3]]) {
+    Object.defineProperty(Ev, k, { value: v, enumerable: true });
+    Object.defineProperty(Ev.prototype, k, { value: v, enumerable: true });
   }
   // An inline `onclick="..."` becomes a function once per (element, source). It is inline script: a
   // policy without 'unsafe-inline' (and a handler can carry no nonce) refuses it, so nothing compiles.
@@ -249,35 +324,59 @@
     el._ah[type] = { src, fn };
     return fn;
   };
-  const invoke = (t, ev) => {
+  // Runs `t`'s listeners for one phase: 1 capture listeners only, 3 the bubbling ones (the `onX`
+  // handler is one of them), 2 at the target all of them, capture listeners first.
+  const invoke = (t, ev, phase) => {
     ev.currentTarget = t;
+    ev.eventPhase = phase;
     const calls = [];
-    // `hasOwnProperty` so the read-watch proxy does not report a missing `onX` handler (D78).
-    let h = Object.prototype.hasOwnProperty.call(t, "on" + ev.type) ? t["on" + ev.type] : undefined;
-    // `window.onerror` is not this event's handler: `handleError` calls it with its own arguments.
-    if (t === g && ev.type === "error") h = undefined;
-    if (typeof h !== "function" && t instanceof Element) h = attrHandler(t, ev.type);
-    if (typeof h === "function") calls.push({ f: h, prop: true });
     const a = t._l && t._l[ev.type];
-    if (a) calls.push(...a);
+    if (a && phase !== 3) for (const c of a) if (c.capture) calls.push(c);
+    if (phase !== 1) {
+      // `hasOwnProperty` so the read-watch proxy does not report a missing `onX` handler (D78).
+      let h = Object.prototype.hasOwnProperty.call(t, "on" + ev.type) ? t["on" + ev.type] : undefined;
+      // `window.onerror` is not this event's handler: `handleError` calls it with its own arguments.
+      if (t === g && ev.type === "error") h = undefined;
+      if (typeof h !== "function" && t instanceof Element) h = attrHandler(t, ev.type);
+      if (typeof h === "function") calls.push({ f: h, prop: true });
+      if (a) for (const c of a) if (!c.capture) calls.push(c);
+    }
     for (const c of calls) {
       if (ev._imm) break;
+      if (c.removed) continue;
       n.budget();
       try {
-        if (c.once) ET.removeEventListener.call(t, ev.type, c.f);
+        if (c.once) ET.removeEventListener.call(t, ev.type, c.f, c.capture);
+        ev._passive = !!c.passive;
         const r = typeof c.f === "function" ? c.f.call(t, ev) : c.f.handleEvent(ev);
+        ev._passive = false;
         if (c.prop && r === false) ev.preventDefault();
       } catch (e) {
+        ev._passive = false;
         reportError(ev.type + " handler", errText(e), undefined, undefined, e);
       }
     }
   };
-  const walk = (ev, path) => {
-    for (const t of path) {
-      if (ev._stop) break;
-      invoke(t, ev);
-    }
+  // Dispatches along `path` (target first, then its ancestors outward): the capture phase from the
+  // outermost entry down to the target's parent, the target, then — when `bubbles` — the bubbling
+  // phase back out. A caller that names an explicit list of targets (`[document, window]` for a page
+  // lifecycle event) keeps the default, so each of them still hears the event.
+  const walk = (ev, path, bubbles = true) => {
+    ev._path = path;
+    for (let i = path.length - 1; i >= 1 && !ev._stop; i -= 1) invoke(path[i], ev, 1);
+    if (path.length && !ev._stop) invoke(path[0], ev, 2);
+    if (bubbles) for (let i = 1; i < path.length && !ev._stop; i += 1) invoke(path[i], ev, 3);
+    ev._path = null;
+    ev.eventPhase = 0;
     ev.currentTarget = null;
+  };
+  // Where an event dispatched at `t` travels: a node's ancestors, then the window once the walk
+  // reaches the document; the window and any other target only themselves.
+  const propagationPath = (t) => {
+    if (t === g || !(t instanceof Node || t === document)) return [t];
+    const p = pathOf(t);
+    if (p[p.length - 1] === document) p.push(g);
+    return p;
   };
   const pathOf = (t) => {
     const p = [];
@@ -494,6 +593,18 @@
     // `outerHTML`: a text node's own markup is its escaped text, through the serializer an element's
     // markup goes through.
     get outerHTML() { return n.getOuterHtml(this._id); }
+    // `splitText`: the text from `offset` on moves to a new text node right after this one.
+    splitText(offset) {
+      const data = this.data;
+      if (!(offset >= 0 && offset <= data.length)) {
+        throw new DOMException("The offset is larger than the text's length.", "IndexSizeError");
+      }
+      const rest = document.createTextNode(data.slice(offset));
+      this.data = data.slice(0, offset);
+      const parent = this.parentNode;
+      if (parent) parent.insertBefore(rest, this.nextSibling);
+      return rest;
+    }
   }
   class Comment extends CharacterData {
     constructor(id, token) { super(id, token); }
@@ -512,10 +623,86 @@
   };
   const styleLive = (t) => (t.cur ??= styleDecls(t.id));
   const stylePut = (t, k, v) => { n.setStyle(t.id, k, v); styleLive(t).set(k, v); };
+  // The CSS properties a declaration answers `in` for and lists in `for…in`, camelCase as a browser's
+  // CSSStyleDeclaration lists them (shorthands and longhands, no vendor prefixes, so a prefix probe
+  // such as `"webkitTransform" in style` takes the standard path). Code that builds a wrapper from
+  // this listing (the web-animations polyfill) forwards exactly these names to the element.
+  // bounded: a fixed literal, never appended to.
+  const styleProps = new Set([
+    "accentColor", "alignContent", "alignItems", "alignSelf", "all", "animation", "animationDelay",
+    "animationDirection", "animationDuration", "animationFillMode", "animationIterationCount",
+    "animationName", "animationPlayState", "animationTimingFunction", "appearance", "aspectRatio",
+    "backdropFilter", "backfaceVisibility", "background", "backgroundAttachment",
+    "backgroundBlendMode", "backgroundClip", "backgroundColor", "backgroundImage", "backgroundOrigin",
+    "backgroundPosition", "backgroundPositionX", "backgroundPositionY", "backgroundRepeat",
+    "backgroundSize", "blockSize", "border", "borderBlock", "borderBlockColor", "borderBlockEnd",
+    "borderBlockStart", "borderBlockStyle", "borderBlockWidth", "borderBottom", "borderBottomColor",
+    "borderBottomLeftRadius", "borderBottomRightRadius", "borderBottomStyle", "borderBottomWidth",
+    "borderCollapse", "borderColor", "borderImage", "borderImageOutset", "borderImageRepeat",
+    "borderImageSlice", "borderImageSource", "borderImageWidth", "borderInline", "borderInlineColor",
+    "borderInlineEnd", "borderInlineStart", "borderInlineStyle", "borderInlineWidth", "borderLeft",
+    "borderLeftColor", "borderLeftStyle", "borderLeftWidth", "borderRadius", "borderRight",
+    "borderRightColor", "borderRightStyle", "borderRightWidth", "borderSpacing", "borderStyle",
+    "borderTop", "borderTopColor", "borderTopLeftRadius", "borderTopRightRadius", "borderTopStyle",
+    "borderTopWidth", "borderWidth", "bottom", "boxShadow", "boxSizing", "breakAfter", "breakBefore",
+    "breakInside", "captionSide", "caretColor", "clear", "clip", "clipPath", "color", "columnCount",
+    "columnFill", "columnGap", "columnRule", "columnRuleColor", "columnRuleStyle", "columnRuleWidth",
+    "columnSpan", "columnWidth", "columns", "contain", "content", "counterIncrement", "counterReset",
+    "cssFloat", "cursor", "direction", "display", "emptyCells", "fill", "fillOpacity", "filter",
+    "flex", "flexBasis", "flexDirection", "flexFlow", "flexGrow", "flexShrink", "flexWrap", "float",
+    "font", "fontFamily", "fontFeatureSettings", "fontKerning", "fontSize", "fontStretch", "fontStyle",
+    "fontVariant", "fontWeight", "gap", "grid", "gridArea", "gridAutoColumns", "gridAutoFlow",
+    "gridAutoRows", "gridColumn", "gridColumnEnd", "gridColumnGap", "gridColumnStart", "gridGap",
+    "gridRow", "gridRowEnd", "gridRowGap", "gridRowStart", "gridTemplate", "gridTemplateAreas",
+    "gridTemplateColumns", "gridTemplateRows", "height", "hyphens", "imageRendering", "inlineSize",
+    "inset", "insetBlock", "insetInline", "isolation", "justifyContent", "justifyItems", "justifySelf",
+    "left", "letterSpacing", "lineHeight", "listStyle", "listStyleImage", "listStylePosition",
+    "listStyleType", "margin", "marginBlock", "marginBlockEnd", "marginBlockStart", "marginBottom",
+    "marginInline", "marginInlineEnd", "marginInlineStart", "marginLeft", "marginRight", "marginTop",
+    "mask", "maskImage", "maxBlockSize", "maxHeight", "maxInlineSize", "maxWidth", "minBlockSize",
+    "minHeight", "minInlineSize", "minWidth", "mixBlendMode", "objectFit", "objectPosition", "offset",
+    "opacity", "order", "orphans", "outline", "outlineColor", "outlineOffset", "outlineStyle",
+    "outlineWidth", "overflow", "overflowAnchor", "overflowWrap", "overflowX", "overflowY",
+    "overscrollBehavior", "padding", "paddingBlock", "paddingBlockEnd", "paddingBlockStart",
+    "paddingBottom", "paddingInline", "paddingInlineEnd", "paddingInlineStart", "paddingLeft",
+    "paddingRight", "paddingTop", "pageBreakAfter", "pageBreakBefore", "pageBreakInside",
+    "perspective", "perspectiveOrigin", "placeContent", "placeItems", "placeSelf", "pointerEvents",
+    "position", "quotes", "resize", "right", "rotate", "rowGap", "scale", "scrollBehavior",
+    "scrollMargin", "scrollPadding", "scrollSnapAlign", "scrollSnapType", "shapeOutside", "stroke",
+    "strokeDasharray", "strokeDashoffset", "strokeLinecap", "strokeLinejoin", "strokeOpacity",
+    "strokeWidth", "tabSize", "tableLayout", "textAlign", "textAlignLast", "textDecoration",
+    "textDecorationColor", "textDecorationLine", "textDecorationStyle", "textIndent", "textOverflow",
+    "textRendering", "textShadow", "textTransform", "textUnderlineOffset", "top", "touchAction",
+    "transform", "transformOrigin", "transformStyle", "transition", "transitionDelay",
+    "transitionDuration", "transitionProperty", "transitionTimingFunction", "translate", "unicodeBidi",
+    "userSelect", "verticalAlign", "visibility", "whiteSpace", "widows", "width", "willChange",
+    "wordBreak", "wordSpacing", "wordWrap", "writingMode", "zIndex", "zoom",
+  ]);
+  // The members of a declaration itself, which `in` also answers for.
+  // bounded: a fixed literal, never appended to.
+  const styleMembers = new Set([
+    "cssText", "length", "parentRule", "getPropertyValue", "getPropertyPriority", "setProperty",
+    "removeProperty", "item",
+  ]);
+  const styleIndex = /^(0|[1-9][0-9]*)$/;
+  // The nth declaration's property name, in the order the declarations stand; "" past the end.
+  const styleItem = (t, i) => [...styleLive(t).keys()][Number(i)] ?? "";
+  // A write to the `style` attribute replaces the element's declarations (Blitz parses the new value
+  // afresh), so the remembered copy goes with it and the next read parses the attribute again.
+  const styleForget = (el, key) => {
+    if (el._styleState && key.toLowerCase() === "style") el._styleState.cur = null;
+  };
   const styleHandler = {
     get(t, p) {
       if (typeof p !== "string") return undefined;
       if (p === "cssText") return [...styleLive(t)].map(([k, v]) => k + ": " + v).join("; ");
+      if (p === "length") return styleLive(t).size;
+      if (p === "item") return (i) => styleItem(t, i);
+      if (p === "parentRule") return null;
+      // No declaration here carries a priority the reads keep: `!important` is not split off.
+      if (p === "getPropertyPriority") return () => "";
+      if (styleIndex.test(p)) return Number(p) < styleLive(t).size ? styleItem(t, p) : undefined;
+      if (p === "cssFloat") return styleLive(t).get("float") ?? "";
       if (p === "setProperty") return (k, v) => stylePut(t, String(k).toLowerCase(), String(v));
       if (p === "removeProperty") {
         return (k) => {
@@ -541,8 +728,26 @@
           if (i <= 0) continue;
           stylePut(t, d.slice(0, i).trim().toLowerCase(), d.slice(i + 1).trim());
         }
-      } else stylePut(t, kebab(String(p)), String(v));
+      } else if (p === "cssFloat") stylePut(t, "float", String(v));
+      else stylePut(t, kebab(String(p)), String(v));
       return true;
+    },
+    has(t, p) {
+      if (typeof p !== "string") return false;
+      return styleProps.has(p) || styleMembers.has(p) ||
+        (styleIndex.test(p) && Number(p) < styleLive(t).size);
+    },
+    // `for…in` and `Object.keys` see the declarations' indices and the property names, never the
+    // proxy target's own `id` and `cur`.
+    ownKeys(t) {
+      const keys = [];
+      for (let i = 0; i < styleLive(t).size; i += 1) keys.push(String(i));
+      for (const name of styleProps) keys.push(name);
+      return keys;
+    },
+    getOwnPropertyDescriptor(t, p) {
+      if (typeof p !== "string" || !this.has(t, p) || styleMembers.has(p)) return undefined;
+      return { value: this.get(t, p), writable: true, enumerable: true, configurable: true };
     },
   };
   // The input types whose value mode is "default": the `value` attribute is the value and the markup
@@ -601,7 +806,9 @@
       };
     }
     get style() {
-      const style = new Proxy({ id: this._id, cur: null }, styleHandler);
+      const state = { id: this._id, cur: null };
+      const style = new Proxy(state, styleHandler);
+      Object.defineProperty(this, "_styleState", { value: state, configurable: true });
       Object.defineProperty(this, "style", { value: style, configurable: true });
       return style;
     }
@@ -661,6 +868,7 @@
     removeAttribute(name) {
       const key = String(name);
       n.delAttr(this._id, key);
+      styleForget(this, key);
       // A removed value attribute is an empty markup default, not the last value a reset would restore.
       if (key.toLowerCase() === "value" && this._defaultValue !== undefined) this._defaultValue = "";
     }
@@ -704,6 +912,7 @@
       const key = String(name);
       const text = String(v);
       n.setAttr(this._id, key, text);
+      styleForget(this, key);
       // The value attribute is the markup default `reset()` restores: once a script has saved one, a
       // direct attribute write is the new default, as `defaultValue` reads the attribute in a browser.
       if (key.toLowerCase() === "value" && this._defaultValue !== undefined) this._defaultValue = text;
@@ -715,6 +924,7 @@
       const on = force === undefined ? !has : !!force;
       if (on && !has) n.setAttr(this._id, key, "");
       else if (!on && has) n.delAttr(this._id, key);
+      styleForget(this, key);
       return on;
     }
     appendChild(c) {
@@ -806,10 +1016,33 @@
     }
     get innerText() { return this.textContent; }
     set innerText(v) { this.textContent = v; }
-    // A page's script runs before the document has been laid out, so the box is zero here — a layout
-    // query would read the same (F011 failure 5).
-    get offsetWidth() { return 0; }
-    get offsetHeight() { return 0; }
+    // Geometry (CSSOM View) reads the box the last layout gave the element: zero before the first
+    // frame (a page's first script run), outside the document and inside a `display: none` subtree.
+    getBoundingClientRect() {
+      const b = n.geometry(this._id);
+      return b.length ? domRect(b[0], b[1], b[2], b[3]) : domRect(0, 0, 0, 0);
+    }
+    getClientRects() {
+      const b = n.geometry(this._id);
+      return b.length ? [domRect(b[0], b[1], b[2], b[3])] : [];
+    }
+    get offsetLeft() { return n.geometry(this._id)[4] ?? 0; }
+    get offsetTop() { return n.geometry(this._id)[5] ?? 0; }
+    get offsetWidth() { return n.geometry(this._id)[6] ?? 0; }
+    get offsetHeight() { return n.geometry(this._id)[7] ?? 0; }
+    // The root element's client size is the viewport's, which is how a page measures the window.
+    get clientWidth() {
+      return this === document.documentElement ? g.innerWidth : n.geometry(this._id)[8] ?? 0;
+    }
+    get clientHeight() {
+      return this === document.documentElement ? g.innerHeight : n.geometry(this._id)[9] ?? 0;
+    }
+    get scrollWidth() { return n.geometry(this._id)[10] ?? 0; }
+    get scrollHeight() { return n.geometry(this._id)[11] ?? 0; }
+    get offsetParent() {
+      const p = n.geometry(this._id)[12];
+      return p === undefined || p < 0 ? null : wrap(p);
+    }
     canPlayType() { return ""; }
     get firstElementChild() { return this.children[0] ?? null; }
     get nextElementSibling() {
@@ -856,8 +1089,9 @@
       return map;
     }
     get dataset() { return datasetOf(this); }
-    // No canvas backend here; a browser without one answers null and the caller must cope.
-    getContext() { return null; }
+    // `<canvas>` answers its 2D context (the canvas block at the end); every other element and kind
+    // answers null, as a browser does for a context it cannot give.
+    getContext(type) { return canvasContext(this, type); }
     // `scrollIntoView` (KNOWN_ISSUES): the element's top goes to the viewport top, `false` or
     // `{block: "end"}` puts its bottom at the bottom, and `behavior` is accepted (it scrolls at
     // once). A node with no box does nothing; the shell's native reads the layout it already has.
@@ -866,6 +1100,38 @@
         ? String(arg.block) === "end"
         : arg === false;
       n.scrollIntoView(this._id, end);
+    }
+    // An element's own scroll offset, from the last layout. The document element stands for the
+    // viewport, as the page's scrolling element, so its offset is the window's.
+    get scrollTop() {
+      return this === document.documentElement ? g.scrollY : n.scrollPos(this._id)[1];
+    }
+    set scrollTop(v) {
+      if (this === document.documentElement) g.scrollTo(0, v);
+      else n.scrollElement(this._id, this.scrollLeft, Number(v));
+    }
+    get scrollLeft() { return this === document.documentElement ? 0 : n.scrollPos(this._id)[0]; }
+    set scrollLeft(v) {
+      if (this !== document.documentElement) n.scrollElement(this._id, Number(v), this.scrollTop);
+    }
+    // `scrollTo(x, y)` or `scrollTo({left, top})`; a member left out keeps its offset. `behavior`
+    // is accepted and scrolls at once.
+    scrollTo(x, y) {
+      let left = this.scrollLeft, top = this.scrollTop;
+      if (typeof x === "object" && x !== null) {
+        if (x.left !== undefined) left = Number(x.left);
+        if (x.top !== undefined) top = Number(x.top);
+      } else {
+        left = Number(x);
+        top = Number(y);
+      }
+      if (this === document.documentElement) g.scrollTo(left, top);
+      else n.scrollElement(this._id, left, top);
+    }
+    scroll(x, y) { this.scrollTo(x, y); }
+    scrollBy(x, y) {
+      const o = typeof x === "object" && x !== null ? x : { left: x, top: y };
+      this.scrollTo({ left: this.scrollLeft + (Number(o.left) || 0), top: this.scrollTop + (Number(o.top) || 0) });
     }
     // A template's real `.content` is a DocumentFragment; the element stands in, so the fragment's
     // child APIs (querySelector, appendChild) still work (F011 failure 5).
@@ -1389,6 +1655,16 @@
       return s == null || s === "" ? n.getHref() : n.resolve(s);
     }
     set src(v) { n.setAttr(this._id, "src", String(v)); }
+    // A loader picks a script's kind and timing through these before it inserts the element
+    // (`s.type = "module"`), so each reflects its attribute.
+    get type() { return n.getAttr(this._id, "type") ?? ""; }
+    set type(v) { n.setAttr(this._id, "type", String(v)); }
+    get noModule() { return n.getAttr(this._id, "nomodule") != null; }
+    set noModule(v) { if (v) n.setAttr(this._id, "nomodule", ""); else n.delAttr(this._id, "nomodule"); }
+    get defer() { return n.getAttr(this._id, "defer") != null; }
+    set defer(v) { if (v) n.setAttr(this._id, "defer", ""); else n.delAttr(this._id, "defer"); }
+    get async() { return n.getAttr(this._id, "async") != null; }
+    set async(v) { if (v) n.setAttr(this._id, "async", ""); else n.delAttr(this._id, "async"); }
   }
   // An element is wrapped in its tag's own interface where it has one here, so `instanceof
   // HTMLInputElement` and `HTMLAnchorElement.prototype` work (GitHub issue 8: a polyfill bundle reads
@@ -1563,7 +1839,10 @@
     // branches on "loading" takes the browser's path. An engine with no page lifecycle answers
     // "complete", as this getter always used to.
     get readyState() { return n.readyState(); },
-    get hidden() { return false; },
+    // The tab's visibility: hidden while the tab is in the background, and from the moment the page
+    // starts to unload.
+    get hidden() { return leaving || !pageVisible; },
+    get visibilityState() { return leaving || !pageVisible ? "hidden" : "visible"; },
     // KNOWN_ISSUES' location entry assumed `document.URL`: the loaded address, which a URL a
     // `pushState` left behind does not change (`location.href` is that one). `documentURI` is the
     // same string; `baseURI` is the document's `<base href>` once the shell installed a same-origin
@@ -1575,6 +1854,10 @@
     get compatMode() { return "CSS1Compat"; },
     // This build scrolls the document element, so that is the page's scrolling element.
     get scrollingElement() { return document.documentElement; },
+    // The topmost element at a viewport point, and every element there topmost first, from the
+    // last layout: null and empty before the first frame and outside the viewport.
+    elementFromPoint(x, y) { return wrap(n.pointHit(Number(x), Number(y), false)[0] ?? null); },
+    elementsFromPoint(x, y) { return n.pointHit(Number(x), Number(y), true).map(wrap); },
     get cookie() { return ""; },
     set cookie(_v) {},
     // The page whose link led here; empty for a typed address, a bookmark, a history move or a
@@ -1608,7 +1891,18 @@
     get images() { return document.querySelectorAll("img"); },
     // A single-window shell is the focused window; a headless run has nothing else to focus.
     hasFocus() { return true; },
-    createEvent(_type) { return new Ev(""); },
+    // The interface the argument names, from the DOM's legacy table (any letter case), built
+    // uninitialized for an `init*Event` call. A name outside the table throws, as in a browser: a
+    // script probing `createEvent("TouchEvent")` for touch support reads the throw as "no".
+    createEvent(name) {
+      const C = eventInterface(String(name).toLowerCase());
+      if (!C) {
+        throw new DOMException(`The provided event type ("${name}") is invalid`, "NotSupportedError");
+      }
+      const ev = new C("");
+      ev.cancelable = false;
+      return ev;
+    },
     // A second document is out of scope: the member exists so a page's `cloneNode` call answers
     // null instead of throwing (KNOWN_ISSUES).
     cloneNode() { return null; },
@@ -1935,12 +2229,26 @@
     configurable: true,
   });
   g.Event = Ev;
+  g.DOMRect = DOMRect;
+  g.DOMRectReadOnly = DOMRectReadOnly;
   g.NodeFilter = NodeFilter;
   g.TreeWalker = TreeWalker;
   // The synthetic-event constructors a page builds to dispatch at a control (alpha item 7's script
   // side): each is an `Ev`, so `dispatchEvent` takes it, and carries the init members and defaults
   // the spec defines. The base copies every init member, as `Event` already does.
-  class MouseEvent extends Ev {
+  class UIEvent extends Ev {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.view = init.view ?? null;
+      this.detail = init.detail ?? 0;
+    }
+    initUIEvent(type, bubbles, cancelable, view, detail) {
+      this.initEvent(type, bubbles, cancelable);
+      this.view = view ?? null;
+      this.detail = detail | 0;
+    }
+  }
+  class MouseEvent extends UIEvent {
     constructor(type, init = {}) {
       super(type, init);
       this.detail = init.detail ?? 0;
@@ -1954,9 +2262,59 @@
       this.metaKey = !!init.metaKey;
       this.button = init.button ?? 0;
       this.buttons = init.buttons ?? 0;
+      this.relatedTarget = init.relatedTarget ?? null;
+    }
+    // The legacy positional form old click simulators call on a `createEvent("MouseEvents")` result.
+    initMouseEvent(type, bubbles, cancelable, view, detail, screenX, screenY, clientX, clientY,
+      ctrlKey, altKey, shiftKey, metaKey, button, relatedTarget) {
+      this.initUIEvent(type, bubbles, cancelable, view, detail);
+      this.screenX = screenX | 0;
+      this.screenY = screenY | 0;
+      this.clientX = clientX | 0;
+      this.clientY = clientY | 0;
+      this.ctrlKey = !!ctrlKey;
+      this.altKey = !!altKey;
+      this.shiftKey = !!shiftKey;
+      this.metaKey = !!metaKey;
+      this.button = button | 0;
+      this.relatedTarget = relatedTarget ?? null;
     }
   }
-  class KeyboardEvent extends Ev {
+  // `PointerEvent` (Pointer Events): a `MouseEvent` with the pointer's id, kind and contact. The
+  // shell's own presses are the one mouse pointer, id 1 and primary.
+  class PointerEvent extends MouseEvent {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.pointerId = init.pointerId ?? 0;
+      this.pointerType = init.pointerType == null ? "" : String(init.pointerType);
+      this.isPrimary = !!init.isPrimary;
+      this.width = init.width ?? 1;
+      this.height = init.height ?? 1;
+      this.pressure = init.pressure ?? 0;
+      this.tangentialPressure = init.tangentialPressure ?? 0;
+      this.tiltX = init.tiltX ?? 0;
+      this.tiltY = init.tiltY ?? 0;
+      this.twist = init.twist ?? 0;
+    }
+    getCoalescedEvents() { return [this]; }
+    getPredictedEvents() { return []; }
+  }
+  // `WheelEvent` (UI Events): a `MouseEvent` with the turn's deltas. The shell's own wheel events
+  // count in pixels (`DOM_DELTA_PIXEL`), as Chromium's do.
+  class WheelEvent extends MouseEvent {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.deltaX = Number(init.deltaX ?? 0);
+      this.deltaY = Number(init.deltaY ?? 0);
+      this.deltaZ = Number(init.deltaZ ?? 0);
+      this.deltaMode = init.deltaMode ?? 0;
+    }
+  }
+  for (const [k, v] of [["DOM_DELTA_PIXEL", 0], ["DOM_DELTA_LINE", 1], ["DOM_DELTA_PAGE", 2]]) {
+    Object.defineProperty(WheelEvent, k, { value: v, enumerable: true });
+    Object.defineProperty(WheelEvent.prototype, k, { value: v, enumerable: true });
+  }
+  class KeyboardEvent extends UIEvent {
     constructor(type, init = {}) {
       super(type, init);
       this.key = init.key == null ? "" : String(init.key);
@@ -1972,7 +2330,7 @@
       this.charCode = init.charCode ?? 0;
     }
   }
-  class FocusEvent extends Ev {
+  class FocusEvent extends UIEvent {
     constructor(type, init = {}) {
       super(type, init);
       this.relatedTarget = init.relatedTarget ?? null;
@@ -1988,7 +2346,10 @@
       this.storageArea = init.storageArea ?? null;
     }
   }
+  g.UIEvent = UIEvent;
   g.MouseEvent = MouseEvent;
+  g.PointerEvent = PointerEvent;
+  g.WheelEvent = WheelEvent;
   g.KeyboardEvent = KeyboardEvent;
   g.FocusEvent = FocusEvent;
   g.StorageEvent = StorageEvent;
@@ -2094,7 +2455,7 @@
     get name() { return this._n; }
     get state() { return "denied"; }
     addEventListener(t, f, o) { ET.addEventListener.call(this, t, f, o); }
-    removeEventListener(t, f) { ET.removeEventListener.call(this, t, f); }
+    removeEventListener(t, f, o) { ET.removeEventListener.call(this, t, f, o); }
   }
   g.PermissionStatus = PermissionStatus;
   const permissions = {
@@ -2468,8 +2829,8 @@
       // a page that calls this on a dropped list must not grow the walk.
       if (String(type) === "change" && this._l && this._l.change && this._l.change.length) hear(this);
     }
-    removeEventListener(type, fn) {
-      ET.removeEventListener.call(this, type, fn);
+    removeEventListener(type, fn, opts) {
+      ET.removeEventListener.call(this, type, fn, opts);
       if (String(type) === "change") forget(this);
     }
     addListener(fn) { this.addEventListener("change", fn); }
@@ -2626,6 +2987,21 @@
       this.url = opt.url === undefined ? "" : String(opt.url);
       this.redirected = Boolean(opt.redirected);
       this._body = body == null ? "" : String(body);
+      // The bytes a network body arrived as, when its text does not hold them exactly; `null` when the
+      // text encoded back to UTF-8 is those bytes, which is every page-built body too.
+      this._bytes = null;
+    }
+    // The body's bytes, used up once like `text()`: the raw bytes when they were kept, else the text
+    // as UTF-8. A fresh copy each time, so a clone's reader cannot change what another sees.
+    _takeBytes() {
+      const raw = this._bytes;
+      const t = this._body;
+      this._body = null;
+      return raw ? new Uint8Array(raw.slice(0)) : new TextEncoder().encode(t);
+    }
+    arrayBuffer() {
+      if (this._body === null) return Promise.reject(new TypeError("body already used"));
+      return Promise.resolve(this._takeBytes().buffer);
     }
     text() {
       if (this._body === null) return Promise.reject(new TypeError("body already used"));
@@ -2660,7 +3036,7 @@
       const type = header.split(";")[0].trim().toLowerCase();
       let blob;
       try {
-        blob = new Blob([body], { type: type });
+        blob = new Blob([this._bytes ? this._bytes : body], { type: type });
       } catch (e) {
         return Promise.reject(e);
       }
@@ -2674,18 +3050,21 @@
     get bodyUsed() { return this._body === null; }
     clone() {
       if (this._body === null) throw new TypeError("body already used");
-      return new Response(this._body, {
+      const copy = new Response(this._body, {
         status: this.status,
         headers: this.headers,
         url: this.url,
         redirected: this.redirected,
       });
+      copy._bytes = this._bytes;
+      return copy;
     }
   }
   // A Response from the fetch thread's answer: the network fields are not part of the spec
   // constructor's `init` shape the page uses, so they are filled on a normal Response.
-  const responseFromNetwork = (status, headers, body, url, redirected) => {
+  const responseFromNetwork = (status, headers, body, url, redirected, bytes) => {
     const r = new Response(body, {});
+    r._bytes = bytes instanceof ArrayBuffer ? bytes : null;
     r.status = status;
     r.ok = status >= 200 && status < 300;
     r.headers = headers;
@@ -2794,6 +3173,19 @@
     418: "I'm a teapot", 429: "Too Many Requests", 500: "Internal Server Error", 501: "Not Implemented",
     502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout",
   };
+  // An XHR's body in the shape its `responseType` asks for, as `[responseText, response]`:
+  // `arraybuffer` and `blob` read the bytes, `json` parses the text (`null` when it does not parse), and
+  // `""`/`text` (or a type this engine does not have, such as `document`) is the text in both.
+  const xhrBody = (r, type) => {
+    if (type === "arraybuffer") return r.arrayBuffer().then((b) => ["", b]);
+    if (type === "blob") return r.blob().then((b) => ["", b]);
+    return r.text().then((t) => {
+      if (type !== "json") return [t, t];
+      let parsed = null;
+      try { parsed = JSON.parse(t); } catch (_) { parsed = null; }
+      return ["", parsed];
+    });
+  };
   class XMLHttpRequest {
     constructor() {
       this.readyState = 0;
@@ -2880,14 +3272,15 @@
       }
       this._fire("loadstart");
       g.fetch(this._u, init).then(
-        (r) => r.text().then((t) => {
+        (r) => xhrBody(r, this.responseType).then(([t, response]) => {
           if (gen !== this._gen) return;
           this._r = r;
           this.status = r.status;
           this.statusText = STATUS_TEXT[r.status] || "";
           this._state(2);
           this._state(3);
-          this.responseText = this.response = t;
+          this.responseText = t;
+          this.response = response;
           this._state(4);
           this._fire("load");
           this._fire("loadend");
@@ -3017,12 +3410,25 @@
   // interval runs once per tick. Returns how many ran.
   const MAX = 100;
 
+  // The interface a native event is built as: a pointer event is a `PointerEvent`, a wheel turn a
+  // `WheelEvent`, a press, click, hover or move a `MouseEvent`, and anything else a plain `Event`.
+  // bounded: constant
+  const MOUSE_TYPES = new Set(["click", "dblclick", "mousedown", "mouseup", "mousemove", "mouseover", "mouseout",
+    "mouseenter", "mouseleave"]);
+  // The shell hands a bubbling event its target's ancestor chain and a non-bubbling one only its
+  // target; the capture phase still visits a non-bubbling event's ancestors (a focus delegate
+  // listens with capture on the form), so those come from the tree here.
+  const visibilityEvent = () =>
+    walk(new Ev("visibilitychange", { cancelable: false, bubbles: true, target: document }), [document, g]);
   const run = (type, init, chain, bubbles) => {
     const target = wrap(chain[0]);
-    const ev = new Ev(type, Object.assign({ bubbles, target }, init));
-    const path = chain.map(wrap);
+    const Kind = type.startsWith("pointer") ? PointerEvent : type === "wheel" ? WheelEvent
+      : MOUSE_TYPES.has(type) ? MouseEvent : Ev;
+    const ev = new Kind(type, Object.assign({ bubbles, target }, init));
+    let path = chain.map(wrap);
     if (bubbles) path.push(document, g);
-    walk(ev, path);
+    else if (path.length === 1) path = propagationPath(target);
+    walk(ev, path, bubbles);
     return ev;
   };
   // --- observers ------------------------------------------------------------
@@ -3215,15 +3621,32 @@
           null,
         );
       },
+      // A socket thread's event, through `Js::poll_sockets`: the socket with this id hears it.
+      wsEvent(e) {
+        const ws = sockets.get(e.id);
+        if (ws) ws._event(e);
+      },
       fetchDone(init) {
         const p = FETCHES.get(init.id);
         if (!p) return;
         FETCHES.delete(init.id);
         if (init.error != null) p.reject(new TypeError(String(init.error)));
-        else p.resolve(responseFromNetwork(init.status, new Headers(init.headers), init.body == null ? "" : String(init.body), String(init.url), !!init.redirected));
+        else p.resolve(responseFromNetwork(init.status, new Headers(init.headers), init.body == null ? "" : String(init.body), String(init.url), !!init.redirected, init.bytes));
       },
       // Another tab's `localStorage` write: one non-bubbling `storage` event on the window per
       // changed key, with this document's URL and its `localStorage` as the event's area.
+      // A dedicated worker's message or uncaught error, from `Js::poll_fetches`.
+      workerEvent(init) {
+        const w = WORKERS.get(init.id);
+        if (!w) return;
+        if (init.type === "message") {
+          w.dispatchEvent(new MessageEvent("message", { data: JSON.parse(init.data).v, cancelable: false, ports: [] }));
+        } else {
+          w.dispatchEvent(new Ev("error", { message: String(init.data), filename: w._url, lineno: 0, colno: 0 }));
+        }
+      },
+      // The worker thread is gone (it closed itself, or failed to load): its id is free.
+      workerGone(id) { WORKERS.delete(id); },
       storageChanged(init) {
         for (let i = 0; i < init.keys.length; i += 1) {
           g.dispatchEvent(new StorageEvent("storage", {
@@ -3275,7 +3698,24 @@
             }
           } catch (_) { /* budget spent: no onload runs */ }
         }
+        // Leaving the page: `pagehide` at the window, then the page turns hidden — a `visibilitychange`
+        // if it was on screen — before its `unload` listeners run.
+        if (type === "unload") {
+          walk(new Ev("pagehide", { cancelable: false, bubbles: false, target: document, persisted: false }), [g]);
+          const wasVisible = !leaving && pageVisible;
+          leaving = true;
+          if (wasVisible) visibilityEvent();
+        }
         walk(ev, type === "load" ? [g] : [document, g]);
+        if (type === "load") {
+          walk(new Ev("pageshow", { cancelable: false, bubbles: false, target: document, persisted: false }), [g]);
+        }
+      },
+      // The shell switched tabs: this page's tab went on or off screen.
+      visibilityChanged(visible) {
+        const was = !leaving && pageVisible;
+        pageVisible = !!visible;
+        if (!leaving && was !== pageVisible) visibilityEvent();
       },
       // The viewport moved through the shell's own scroll (a key, `scroll_to`): one event at the
       // document and the window, with the new offset, and no ancestor walk — a browser fires the
@@ -3283,6 +3723,11 @@
       scrolled(y) {
         const ev = new Ev("scroll", { cancelable: false, bubbles: false, target: document, scrollX: 0, scrollY: y });
         walk(ev, [document, g]);
+      },
+      // The viewport's CSS size changed (the window, or the tab's zoom): one `resize` at the window,
+      // which a browser fires there alone, not bubbling and not cancelable.
+      resized() {
+        walk(new Ev("resize", { cancelable: false, bubbles: false, target: g }), [g]);
       },
       tick(now) {
         let ran = 0;
@@ -3501,11 +3946,49 @@
     },
   };
 
+  // `crypto.subtle`: `digest` hashes with SHA-1/256/384/512 through one native; every other method
+  // is here so a page's feature test finds it, and rejects with `NotSupportedError`. Like a
+  // browser's, it exists only in a secure context.
+  const subtleBytes = (data) => {
+    if (data instanceof ArrayBuffer) return new Uint8Array(data);
+    if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    throw new TypeError("crypto.subtle: the data is not a BufferSource");
+  };
+  const subtle = {
+    digest(algorithm, data) {
+      try {
+        const name = String(typeof algorithm === "object" && algorithm !== null ? algorithm.name : algorithm)
+          .toUpperCase();
+        if (!["SHA-1", "SHA-256", "SHA-384", "SHA-512"].includes(name)) {
+          return Promise.reject(new DOMException("Unrecognized algorithm name", "NotSupportedError"));
+        }
+        const out = n.digest(name, Array.from(subtleBytes(data)));
+        return Promise.resolve(new Uint8Array(out).buffer);
+      } catch (e) {
+        return Promise.reject(e);
+      }
+    },
+  };
+  for (const m of ["encrypt", "decrypt", "sign", "verify", "generateKey", "deriveKey", "deriveBits",
+    "importKey", "exportKey", "wrapKey", "unwrapKey"]) {
+    subtle[m] = () => Promise.reject(new DOMException("crypto.subtle." + m + " is not supported", "NotSupportedError"));
+  }
+  Object.defineProperty(g.crypto, "subtle", {
+    get: () => (g.isSecureContext ? subtle : undefined),
+    enumerable: true,
+    configurable: true,
+  });
+
   // Alpha item 8: CustomEvent and window.postMessage.
   class CustomEvent extends Ev {
     constructor(type, init = {}) {
       super(type, init);
       if (init.detail === undefined) this.detail = null;
+    }
+    // What spf.js (GitHub issue 8) calls on a `createEvent("CustomEvent")` result.
+    initCustomEvent(type, bubbles, cancelable, detail) {
+      this.initEvent(type, bubbles, cancelable);
+      this.detail = detail === undefined ? null : detail;
     }
   }
   g.CustomEvent = CustomEvent;
@@ -3519,6 +4002,131 @@
     }
   }
   g.MessageEvent = MessageEvent;
+  // `window.open`: `_self`, `_top` and `_parent` navigate this page; any other target is a new
+  // background tab, which the user's own click or key press must be under way for (one per press).
+  // No handle to the opened page comes back, so the answer is `null`, as for a blocked popup; an
+  // empty URL (an `about:blank` popup a script would then write into) opens nothing.
+  g.open = (url, target) => {
+    const href = url === undefined || url === null ? "" : String(url);
+    if (href === "") return null;
+    const t = target === undefined || target === null ? "_blank" : String(target).toLowerCase();
+    if (t === "_self" || t === "_top" || t === "_parent") {
+      n.navigate(href, false);
+      return g;
+    }
+    n.openTab(href);
+    return null;
+  };
+  // --- WebSocket ---------------------------------------------------------------
+  // The socket runs on a thread of its own (the engine's `wsOpen`); its events arrive through
+  // `__meow.wsEvent` from the event loop's poller. A failure tells the page only that the connection
+  // failed, as a browser's does.
+  class CloseEvent extends Ev {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.code = init.code ?? 0;
+      this.reason = init.reason == null ? "" : String(init.reason);
+      this.wasClean = !!init.wasClean;
+    }
+  }
+  g.CloseEvent = CloseEvent;
+  // bounded: a socket leaves when its close arrives; the engine caps open sockets at sixteen.
+  const sockets = new Map();
+  let nextSocket = 1;
+  const TOKEN_CHARS = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+  class WebSocket extends EventTarget {
+    constructor(url, protocols) {
+      super();
+      let u;
+      try { u = new URL(String(url), n.getHref()); } catch (_) {
+        throw new DOMException("The URL '" + url + "' is invalid.", "SyntaxError");
+      }
+      if (u.protocol === "http:") u.protocol = "ws:";
+      else if (u.protocol === "https:") u.protocol = "wss:";
+      if (u.protocol !== "ws:" && u.protocol !== "wss:") {
+        throw new DOMException("The URL's scheme must be either 'ws' or 'wss'.", "SyntaxError");
+      }
+      if (u.hash) throw new DOMException("The URL contains a fragment identifier.", "SyntaxError");
+      const list = protocols === undefined ? [] : typeof protocols === "string" ? [protocols] : Array.from(protocols, String);
+      if (new Set(list).size !== list.length || list.some((p) => !TOKEN_CHARS.test(p))) {
+        throw new DOMException("The subprotocol list is invalid.", "SyntaxError");
+      }
+      const page = new URL(n.getHref());
+      if (page.protocol === "https:" && u.protocol === "ws:") {
+        throw new DOMException("An insecure WebSocket connection may not be initiated from a page loaded over HTTPS.", "SecurityError");
+      }
+      this._url = u.href;
+      this._state = 0;
+      this._protocol = "";
+      this._binaryType = "blob";
+      this._id = nextSocket++;
+      sockets.set(this._id, this);
+      const refused = n.wsOpen(this._id, this._url, list);
+      if (refused != null) {
+        // Refused before anything left: the page hears the failure on a later turn, as for a
+        // connection that failed.
+        setTimeout(() => {
+          this._event({ kind: "error" });
+          this._event({ kind: "close", code: 1006, reason: "", clean: false });
+        }, 0);
+      }
+    }
+    get url() { return this._url; }
+    get readyState() { return this._state; }
+    get protocol() { return this._protocol; }
+    get extensions() { return ""; }
+    get bufferedAmount() { return this._state === 1 ? n.wsBuffered(this._id) : 0; }
+    get binaryType() { return this._binaryType; }
+    set binaryType(v) { if (v === "blob" || v === "arraybuffer") this._binaryType = v; }
+    send(data) {
+      if (this._state === 0) throw new DOMException("Still in CONNECTING state.", "InvalidStateError");
+      if (this._state !== 1) return;
+      if (typeof data === "string") { n.wsSend(this._id, data, null); return; }
+      let bytes;
+      if (data instanceof ArrayBuffer) bytes = new Uint8Array(data);
+      else if (ArrayBuffer.isView(data)) bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      else if (data instanceof Blob) bytes = data._bytes;
+      else { n.wsSend(this._id, String(data), null); return; }
+      n.wsSend(this._id, null, Array.from(bytes));
+    }
+    close(code, reason) {
+      if (code !== undefined && code !== 1000 && !(code >= 3000 && code <= 4999)) {
+        throw new DOMException("The close code must be either 1000, or between 3000 and 4999.", "InvalidAccessError");
+      }
+      const why = reason === undefined ? "" : String(reason);
+      if (new TextEncoder().encode(why).length > 123) {
+        throw new DOMException("The close reason must not be greater than 123 UTF-8 bytes.", "SyntaxError");
+      }
+      if (this._state >= 2) return;
+      this._state = 2;
+      n.wsClose(this._id, code ?? 1000, why);
+    }
+    _event(e) {
+      if (e.kind === "open") {
+        if (this._state === 0) this._state = 1;
+        this._protocol = e.protocol || "";
+        this.dispatchEvent(new Ev("open", { cancelable: false, target: this }));
+      } else if (e.kind === "message") {
+        if (this._state !== 1) return;
+        const data = e.bytes !== undefined
+          ? (this._binaryType === "arraybuffer" ? e.bytes : new Blob([new Uint8Array(e.bytes)]))
+          : e.data;
+        const u = new URL(this._url);
+        const origin = u.protocol + "//" + u.host;
+        this.dispatchEvent(new MessageEvent("message", { cancelable: false, target: this, data, origin }));
+      } else if (e.kind === "error") {
+        this._state = 3;
+        this.dispatchEvent(new Ev("error", { cancelable: false, target: this }));
+      } else if (e.kind === "close") {
+        this._state = 3;
+        sockets.delete(this._id);
+        this.dispatchEvent(new CloseEvent("close", { cancelable: false, target: this, code: e.code, reason: e.reason, wasClean: e.clean }));
+      }
+    }
+  }
+  Object.assign(WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+  Object.assign(WebSocket.prototype, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+  g.WebSocket = WebSocket;
   // The second argument says which window is meant: `*` any, `/` (the default, and a missing argument)
   // this caller's own origin, and anything else its origin — the spec reduces a targetOrigin to that, so
   // a path or a trailing slash is not a reason to drop a message, and an options object's
@@ -3568,7 +4176,7 @@
       });
     }
     addEventListener(t, f, o) { ET.addEventListener.call(this, t, f, o); }
-    removeEventListener(t, f) { ET.removeEventListener.call(this, t, f); }
+    removeEventListener(t, f, o) { ET.removeEventListener.call(this, t, f, o); }
     dispatchEvent(ev) { return ET.dispatchEvent.call(this, ev); }
     start() {
       if (this._started || this._closed) return;
@@ -3602,6 +4210,41 @@
     }
   }
   g.MessageChannel = MessageChannel;
+
+  // Dedicated workers (D374): the script runs on a thread of its own with no DOM, and a message is
+  // copied as JSON text, so only what JSON keeps survives. The URL must be the page's own origin, as
+  // a browser requires. `type: "module"` and `SharedWorker` are not implemented.
+  // An entry leaves on terminate or when the worker's thread ends.
+  // bounded: the native's MAX_WORKERS (8), refused past.
+  const WORKERS = new Map();
+  let workerSeq = 0;
+  class Worker extends EventTarget {
+    constructor(url, options) {
+      super();
+      if (options && options.type === "module") {
+        throw new DOMException("module workers are not supported yet", "NotSupportedError");
+      }
+      const target = resolveFetchUrl(url);
+      const id = ++workerSeq;
+      const refused = n.workerStart(id, target);
+      if (refused != null) throw new DOMException(String(refused[1]), String(refused[0]));
+      this._id = id;
+      this._url = target;
+      this.onmessage = this.onerror = null;
+      WORKERS.set(id, this);
+    }
+    postMessage(data) {
+      if (!WORKERS.has(this._id)) return;
+      const json = JSON.stringify({ v: data });
+      const refused = n.workerPost(this._id, json);
+      if (refused != null) throw new DOMException(String(refused[1]), String(refused[0]));
+    }
+    terminate() {
+      WORKERS.delete(this._id);
+      n.workerTerminate(this._id);
+    }
+  }
+  g.Worker = Worker;
 
   // Alpha item 8: the legacy dialog calls a page still makes in a submit handler or before a
   // destructive action. This shell draws no dialogs — there is no user here to ask — so each answers
@@ -4007,4 +4650,2283 @@
     [Symbol.iterator]() { return this.entries(); }
   }
   g.FormData = FormData;
+
+  // --- Intl ------------------------------------------------------------------
+  // QuickJS has no `Intl`, and pages format prices, dates and counts with it. This one formats in US
+  // English whatever locale is asked for (`resolvedOptions().locale` is "en-US"), so a page gets a
+  // readable answer rather than a `ReferenceError` that ends its script. Every table here is a
+  // constant; nothing grows with what a page asks.
+  {
+    const range = (v, lo, hi, def, name) => {
+      if (v === undefined) return def;
+      const x = Math.floor(Number(v));
+      if (!(x >= lo && x <= hi)) throw new RangeError(name + " value is out of range.");
+      return x;
+    };
+    const pick = (v, allowed, def, name) => {
+      if (v === undefined) return def;
+      const s = String(v);
+      if (!allowed.includes(s)) throw new RangeError("Value " + s + " out of range for " + name);
+      return s;
+    };
+    const canonical = (tag) => {
+      const t = String(tag);
+      if (!/^[A-Za-z]{2,8}([-_][A-Za-z0-9]{1,8})*$/.test(t)) {
+        throw new RangeError("Incorrect locale information provided");
+      }
+      return t.split(/[-_]/).map((p, i) => {
+        if (i === 0) return p.toLowerCase();
+        if (p.length === 4 && /^[A-Za-z]+$/.test(p)) return p[0].toUpperCase() + p.slice(1).toLowerCase();
+        if (p.length === 2 || /^\d{3}$/.test(p)) return p.toUpperCase();
+        return p.toLowerCase();
+      }).join("-");
+    };
+    const localeList = (locales) => {
+      if (locales === undefined) return [];
+      const list = typeof locales === "string" ? [locales] : Array.from(locales);
+      const out = [];
+      for (const l of list) {
+        const c = canonical(l);
+        if (!out.includes(c)) out.push(c);
+      }
+      return out;
+    };
+    const supportedLocalesOf = (locales) => localeList(locales).filter((l) => l.split("-")[0] === "en");
+    // A constructor that also answers a call without `new`, as the Intl constructors do.
+    const ctor = (init) => {
+      function C(locales, options) {
+        if (!new.target) return new C(locales, options);
+        localeList(locales);
+        init(this, options === undefined ? {} : Object(options));
+      }
+      C.supportedLocalesOf = supportedLocalesOf;
+      return C;
+    };
+    // A method a page may detach (`arr.sort(collator.compare)`): a getter that hands out one bound copy.
+    const bound = (C, name, fn) => {
+      Object.defineProperty(C.prototype, name, {
+        get() {
+          if (!this._bound) Object.defineProperty(this, "_bound", { value: {} });
+          return this._bound[name] ??= fn.bind(this);
+        },
+        configurable: true,
+      });
+    };
+
+    // --- numbers ---
+    // bounded: constant
+    const SYMBOLS = { USD: "$", EUR: "€", GBP: "£", JPY: "¥", INR: "₹", CNY: "CN¥", KRW: "₩",
+      CAD: "CA$", AUD: "A$", MXN: "MX$", BRL: "R$", HKD: "HK$", NZD: "NZ$", ILS: "₪", VND: "₫",
+      TWD: "NT$", PHP: "₱" };
+    // bounded: constant
+    const ZERO_DIGIT_CURRENCIES = ["JPY", "KRW", "VND", "CLP", "ISK", "UGX"];
+    const group = (int) => int.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    // The digits of |x| rounded as `o` asks, as [integer, fraction] strings.
+    const digits = (a, o) => {
+      let s;
+      if (o.maxSig !== undefined) {
+        s = Number(a.toPrecision(o.maxSig)).toString();
+        if (/e/.test(s)) s = a >= 1 ? BigInt(Math.round(a)).toString() : a.toFixed(20);
+      } else if (a >= 1e21) {
+        s = BigInt(Math.round(a)).toString();
+      } else {
+        s = a.toFixed(o.maxFD);
+      }
+      let [int, frac = ""] = s.split(".");
+      if (o.maxSig === undefined) {
+        while (frac.length > o.minFD && frac.endsWith("0")) frac = frac.slice(0, -1);
+      } else {
+        frac = frac.replace(/0+$/, "");
+      }
+      while (int.length < o.minInt) int = "0" + int;
+      return [int, frac];
+    };
+    // bounded: constant
+    const COMPACT = [[1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "K"]];
+    const numberParts = (x, o) => {
+      x = Number(x);
+      const parts = [];
+      const neg = x < 0 || Object.is(x, -0);
+      const zeroSign = x === 0 && (o.signDisplay === "negative" || o.signDisplay === "exceptZero");
+      if (neg && o.signDisplay !== "never" && !zeroSign) parts.push({ type: "minusSign", value: "-" });
+      else if (!neg && o.signDisplay === "always" || (o.signDisplay === "exceptZero" && x > 0)) {
+        parts.push({ type: "plusSign", value: "+" });
+      }
+      if (o.style === "currency") parts.push({ type: "currency", value: o.symbol });
+      if (Number.isNaN(x)) {
+        parts.push({ type: "nan", value: "NaN" });
+      } else if (!Number.isFinite(x)) {
+        parts.push({ type: "infinity", value: "∞" });
+      } else {
+        let a = Math.abs(x);
+        if (o.style === "percent") a *= 100;
+        let suffix = "";
+        let d = o;
+        if (o.notation === "compact") {
+          for (const [div, sym] of COMPACT) {
+            if (a >= div) { a /= div; suffix = sym; break; }
+          }
+          d = a < 100 ? Object.assign({}, o, { maxSig: 2 }) : Object.assign({}, o, { maxFD: 0, minFD: 0 });
+        }
+        const [int, frac] = digits(a, d);
+        const ints = o.useGrouping ? group(int).split(",") : [int];
+        ints.forEach((g, i) => {
+          if (i) parts.push({ type: "group", value: "," });
+          parts.push({ type: "integer", value: g });
+        });
+        if (frac) {
+          parts.push({ type: "decimal", value: "." });
+          parts.push({ type: "fraction", value: frac });
+        }
+        if (suffix) parts.push({ type: "compact", value: suffix });
+      }
+      if (o.style === "percent") parts.push({ type: "percentSign", value: "%" });
+      return parts;
+    };
+    const NumberFormat = ctor((self, op) => {
+      const style = pick(op.style, ["decimal", "percent", "currency", "unit"], "decimal", "style");
+      let currency, symbol;
+      if (style === "currency") {
+        if (op.currency === undefined) throw new TypeError("Currency code is required with currency style.");
+        currency = String(op.currency).toUpperCase();
+        const display = pick(op.currencyDisplay, ["symbol", "narrowSymbol", "code", "name"], "symbol",
+          "currencyDisplay");
+        symbol = display === "code" || display === "name" || !SYMBOLS[currency]
+          ? currency + "\u00a0" : SYMBOLS[currency];
+      }
+      const cur = style === "currency" ? (ZERO_DIGIT_CURRENCIES.includes(currency) ? 0 : 2) : null;
+      const defMin = cur ?? 0;
+      const defMax = cur ?? (style === "percent" ? 0 : 3);
+      let minFD = range(op.minimumFractionDigits, 0, 100, undefined, "minimumFractionDigits");
+      let maxFD = range(op.maximumFractionDigits, 0, 100, undefined, "maximumFractionDigits");
+      if (minFD === undefined) minFD = Math.min(defMin, maxFD ?? defMin);
+      if (maxFD === undefined) maxFD = Math.max(defMax, minFD);
+      if (minFD > maxFD) throw new RangeError("maximumFractionDigits value is out of range.");
+      Object.defineProperty(self, "_o", {
+        value: {
+          style, currency, symbol, minFD, maxFD,
+          minInt: range(op.minimumIntegerDigits, 1, 21, 1, "minimumIntegerDigits"),
+          maxSig: range(op.maximumSignificantDigits, 1, 21, undefined, "maximumSignificantDigits"),
+          useGrouping: op.useGrouping === undefined ? true : op.useGrouping !== false && op.useGrouping !== "false",
+          notation: pick(op.notation, ["standard", "scientific", "engineering", "compact"], "standard", "notation"),
+          signDisplay: pick(op.signDisplay, ["auto", "never", "always", "exceptZero", "negative"], "auto",
+            "signDisplay"),
+          unit: op.unit === undefined ? undefined : String(op.unit),
+        },
+      });
+    });
+    const numberText = (nf, x) => {
+      const t = numberParts(typeof x === "bigint" ? Number(x) : x, nf._o).map((p) => p.value).join("");
+      return nf._o.style === "unit" && nf._o.unit ? t + " " + nf._o.unit : t;
+    };
+    bound(NumberFormat, "format", function (x) { return numberText(this, x); });
+    NumberFormat.prototype.formatToParts = function (x) { return numberParts(x, this._o); };
+    NumberFormat.prototype.resolvedOptions = function () {
+      const o = this._o;
+      const r = { locale: "en-US", numberingSystem: "latn", style: o.style };
+      if (o.currency) r.currency = o.currency;
+      if (o.unit) r.unit = o.unit;
+      Object.assign(r, {
+        minimumIntegerDigits: o.minInt, minimumFractionDigits: o.minFD, maximumFractionDigits: o.maxFD,
+        useGrouping: o.useGrouping ? "auto" : false, notation: o.notation, signDisplay: o.signDisplay,
+      });
+      if (o.maxSig !== undefined) r.maximumSignificantDigits = o.maxSig;
+      return r;
+    };
+
+    // --- dates ---
+    // bounded: constant
+    const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August",
+      "September", "October", "November", "December"];
+    // bounded: constant
+    const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    // The zone as [name, minutes east of UTC]; a name this build cannot convert to keeps the local
+    // clock's offset.
+    const localOffset = () => -new Date().getTimezoneOffset();
+    const zone = (tz) => {
+      if (tz === undefined) {
+        const off = localOffset();
+        if (off === 0) return ["UTC", 0];
+        return [off % 60 ? "UTC" : "Etc/GMT" + (off > 0 ? "-" : "+") + Math.abs(off / 60), off];
+      }
+      const s = String(tz);
+      if (/^(utc|gmt|etc\/utc|etc\/gmt|etc\/uct|uct|zulu|etc\/zulu)$/i.test(s)) return ["UTC", 0];
+      const m = /^etc\/gmt([+-])(\d{1,2})$/i.exec(s);
+      if (m) return ["Etc/GMT" + m[1] + Number(m[2]), (m[1] === "+" ? -60 : 60) * Number(m[2])];
+      if (!/^[A-Za-z_]+(\/[A-Za-z0-9_+-]+)*$/.test(s)) throw new RangeError("Invalid time zone specified: " + s);
+      return [s, null];
+    };
+    const STYLES = ["full", "long", "medium", "short"];
+    const DateTimeFormat = ctor((self, op) => {
+      const o = {};
+      for (const k of ["weekday", "era", "year", "month", "day", "hour", "minute", "second", "timeZoneName"]) {
+        if (op[k] !== undefined) o[k] = String(op[k]);
+      }
+      o.dateStyle = pick(op.dateStyle, STYLES, undefined, "dateStyle");
+      o.timeStyle = pick(op.timeStyle, STYLES, undefined, "timeStyle");
+      const cycle = op.hourCycle === undefined ? undefined : String(op.hourCycle);
+      o.hour12 = op.hour12 !== undefined ? !!op.hour12 : cycle ? cycle === "h12" || cycle === "h11" : true;
+      [o.timeZone, o.offset] = zone(op.timeZone);
+      const fill = op._defaults ?? "date";
+      const anyDate = o.weekday || o.year || o.month || o.day;
+      const anyTime = o.hour || o.minute || o.second;
+      if (!anyDate && !anyTime && !o.dateStyle && !o.timeStyle) {
+        if (fill === "date" || fill === "all") Object.assign(o, { year: "numeric", month: "numeric", day: "numeric" });
+        if (fill === "time" || fill === "all") Object.assign(o, { hour: "numeric", minute: "2-digit", second: "2-digit" });
+      }
+      Object.defineProperty(self, "_o", { value: o });
+    });
+    const toDate = (d) => {
+      const t = d === undefined ? Date.now() : d instanceof Date ? d.getTime() : Number(d);
+      if (!Number.isFinite(t)) throw new RangeError("Invalid time value");
+      return t;
+    };
+    const two = (v) => String(v).padStart(2, "0");
+    const dateParts = (o, t) => {
+      const off = o.offset ?? -new Date(t).getTimezoneOffset();
+      const z = new Date(t + off * 60000);
+      const f = { y: z.getUTCFullYear(), mo: z.getUTCMonth(), d: z.getUTCDate(), wd: z.getUTCDay(),
+        h: z.getUTCHours(), mi: z.getUTCMinutes(), s: z.getUTCSeconds() };
+      let wd = o.weekday, y = o.year, mo = o.month, d = o.day, h = o.hour, mi = o.minute, s = o.second;
+      let tzn = o.timeZoneName;
+      if (o.dateStyle) {
+        if (o.dateStyle === "full") [wd, y, mo, d] = ["long", "numeric", "long", "numeric"];
+        else if (o.dateStyle === "long") [y, mo, d] = ["numeric", "long", "numeric"];
+        else if (o.dateStyle === "medium") [y, mo, d] = ["numeric", "short", "numeric"];
+        else [y, mo, d] = ["2-digit", "numeric", "numeric"];
+      }
+      if (o.timeStyle) {
+        [h, mi] = ["numeric", "2-digit"];
+        if (o.timeStyle !== "short") s = "2-digit";
+        if (o.timeStyle === "full") tzn = "long";
+        else if (o.timeStyle === "long") tzn = "short";
+      }
+      const out = [];
+      const lit = (v) => out.push({ type: "literal", value: v });
+      const put = (type, value) => out.push({ type, value: String(value) });
+      const year = () => (y === "2-digit" ? two(f.y % 100) : f.y);
+      const wdName = () => (wd === "long" ? DAYS[f.wd] : wd === "narrow" ? DAYS[f.wd][0] : DAYS[f.wd].slice(0, 3));
+      // The date half: numeric months as M/D/Y, named months as "Month D, Y".
+      if (wd) {
+        put("weekday", wdName());
+        if (y || mo || d) lit(", ");
+      }
+      if (mo && (mo === "numeric" || mo === "2-digit")) {
+        const bits = [];
+        bits.push(["month", mo === "2-digit" ? two(f.mo + 1) : f.mo + 1]);
+        if (d) bits.push(["day", d === "2-digit" ? two(f.d) : f.d]);
+        if (y) bits.push(["year", year()]);
+        bits.forEach(([k, v], i) => { if (i) lit("/"); put(k, v); });
+      } else if (mo) {
+        put("month", mo === "long" ? MONTHS[f.mo] : mo === "narrow" ? MONTHS[f.mo][0] : MONTHS[f.mo].slice(0, 3));
+        if (d) { lit(" "); put("day", d === "2-digit" ? two(f.d) : f.d); }
+        if (y) { lit(d ? ", " : " "); put("year", year()); }
+      } else {
+        if (d) put("day", d === "2-digit" ? two(f.d) : f.d);
+        if (y) { if (d) lit("/"); put("year", year()); }
+      }
+      if (h || mi || s) {
+        if (out.length) lit(o.dateStyle === "full" || o.dateStyle === "long" ? " at " : ", ");
+        const twelve = o.hour12;
+        if (h) {
+          const hv = twelve ? (f.h % 12 || 12) : f.h;
+          put("hour", h === "2-digit" || (!twelve && (mi || s)) ? two(hv) : hv);
+        }
+        if (mi) { if (h) lit(":"); put("minute", h ? two(f.mi) : f.mi); }
+        if (s) { if (h || mi) lit(":"); put("second", h || mi ? two(f.s) : f.s); }
+        if (h && twelve) { lit(" "); put("dayPeriod", f.h < 12 ? "AM" : "PM"); }
+      }
+      if (tzn) {
+        if (out.length) lit(" ");
+        const offMin = off;
+        const name = o.timeZone === "UTC" && offMin === 0
+          ? (tzn === "long" ? "Coordinated Universal Time" : "UTC")
+          : "GMT" + (offMin ? (offMin > 0 ? "+" : "-") + Math.floor(Math.abs(offMin) / 60)
+            + (Math.abs(offMin) % 60 ? ":" + two(Math.abs(offMin) % 60) : "") : "");
+        put("timeZoneName", name);
+      }
+      return out;
+    };
+    bound(DateTimeFormat, "format", function (d) {
+      return dateParts(this._o, toDate(d)).map((p) => p.value).join("");
+    });
+    DateTimeFormat.prototype.formatToParts = function (d) { return dateParts(this._o, toDate(d)); };
+    DateTimeFormat.prototype.formatRange = function (a, b) { return this.format(a) + " – " + this.format(b); };
+    DateTimeFormat.prototype.resolvedOptions = function () {
+      const o = this._o;
+      const r = { locale: "en-US", calendar: "gregory", numberingSystem: "latn", timeZone: o.timeZone };
+      for (const k of ["hour12", "weekday", "era", "year", "month", "day", "hour", "minute", "second",
+        "timeZoneName", "dateStyle", "timeStyle"]) {
+        if (o[k] !== undefined && (k !== "hour12" || o.hour || o.timeStyle)) r[k] = o[k];
+      }
+      if (r.hour12 !== undefined) r.hourCycle = r.hour12 ? "h12" : "h23";
+      return r;
+    };
+
+    // --- plurals ---
+    const PluralRules = ctor((self, op) => {
+      Object.defineProperty(self, "_type", { value: pick(op.type, ["cardinal", "ordinal"], "cardinal", "type") });
+    });
+    PluralRules.prototype.select = function (x) {
+      const n = Math.abs(Number(x));
+      if (this._type === "ordinal") {
+        const t = n % 10, h = n % 100;
+        if (t === 1 && h !== 11) return "one";
+        if (t === 2 && h !== 12) return "two";
+        if (t === 3 && h !== 13) return "few";
+        return "other";
+      }
+      return n === 1 ? "one" : "other";
+    };
+    PluralRules.prototype.selectRange = function () { return "other"; };
+    PluralRules.prototype.resolvedOptions = function () {
+      return { locale: "en-US", type: this._type, pluralCategories:
+        this._type === "ordinal" ? ["few", "one", "two", "other"] : ["one", "other"] };
+    };
+
+    // --- sorting ---
+    // Primary: letters without accents or case; then accents; then lowercase before uppercase.
+    const stripMarks = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const chunks = (s) => s.match(/\d+|\D+/g) ?? [];
+    const plain = (a, b, numeric) => {
+      if (!numeric) return a < b ? -1 : a > b ? 1 : 0;
+      const x = chunks(a), y = chunks(b);
+      for (let i = 0; i < Math.min(x.length, y.length); i++) {
+        if (x[i] === y[i]) continue;
+        const dx = /^\d/.test(x[i]), dy = /^\d/.test(y[i]);
+        if (dx && dy) {
+          const c = Number(x[i]) - Number(y[i]);
+          if (c) return c < 0 ? -1 : 1;
+          continue;
+        }
+        return x[i] < y[i] ? -1 : 1;
+      }
+      return x.length === y.length ? 0 : x.length < y.length ? -1 : 1;
+    };
+    const collate = (o, a, b) => {
+      a = String(a); b = String(b);
+      if (a === b) return 0;
+      const base = plain(stripMarks(a).toLowerCase(), stripMarks(b).toLowerCase(), o.numeric);
+      if (base || o.sensitivity === "base") return base;
+      if (o.sensitivity !== "case") {
+        const accent = plain(a.normalize("NFD").toLowerCase(), b.normalize("NFD").toLowerCase(), o.numeric);
+        if (accent || o.sensitivity === "accent") return accent;
+      }
+      for (let i = 0; i < Math.min(a.length, b.length); i++) {
+        if (a[i] !== b[i] && a[i].toLowerCase() === b[i].toLowerCase()) {
+          const lower = a[i] === a[i].toLowerCase();
+          return (o.caseFirst === "upper") === lower ? 1 : -1;
+        }
+      }
+      return a < b ? -1 : 1;
+    };
+    const Collator = ctor((self, op) => {
+      Object.defineProperty(self, "_o", {
+        value: {
+          numeric: !!op.numeric,
+          sensitivity: pick(op.sensitivity, ["base", "accent", "case", "variant"], "variant", "sensitivity"),
+          caseFirst: pick(op.caseFirst, ["upper", "lower", "false"], "false", "caseFirst"),
+          usage: pick(op.usage, ["sort", "search"], "sort", "usage"),
+        },
+      });
+    });
+    bound(Collator, "compare", function (a, b) { return collate(this._o, a, b); });
+    Collator.prototype.resolvedOptions = function () {
+      return Object.assign({ locale: "en-US", ignorePunctuation: false, collation: "default" }, this._o);
+    };
+
+    // --- relative time and lists ---
+    // bounded: constant
+    const UNITS = ["second", "minute", "hour", "day", "week", "month", "quarter", "year"];
+    // bounded: constant
+    const SHORT_UNITS = { second: "sec.", minute: "min.", hour: "hr.", day: "day", week: "wk.",
+      month: "mo.", quarter: "qtr.", year: "yr." };
+    // bounded: constant
+    const AUTO = { day: ["yesterday", "today", "tomorrow"], second: [null, "now", null] };
+    const RelativeTimeFormat = ctor((self, op) => {
+      Object.defineProperty(self, "_o", {
+        value: {
+          numeric: pick(op.numeric, ["always", "auto"], "always", "numeric"),
+          style: pick(op.style, ["long", "short", "narrow"], "long", "style"),
+        },
+      });
+    });
+    const relParts = (o, v, unit) => {
+      let u = String(unit);
+      if (u.endsWith("s")) u = u.slice(0, -1);
+      if (!UNITS.includes(u)) throw new RangeError("Invalid unit argument for format() '" + unit + "'");
+      v = Number(v);
+      if (!Number.isFinite(v)) throw new RangeError("Invalid value");
+      if (o.numeric === "auto" && (v === -1 || v === 0 || v === 1)) {
+        const word = AUTO[u]?.[v + 1] ?? (u === "hour" || u === "minute" ? (v === 0 ? "this " + u : null)
+          : ["last ", "this ", "next "][v + 1] + u);
+        if (word) return [{ type: "literal", value: word }];
+      }
+      const a = Math.abs(v);
+      const num = new NumberFormat().format(a);
+      let name = o.style === "long" ? u : SHORT_UNITS[u];
+      if (a !== 1) name = o.style === "long" || name === "day" ? name + "s" : name === "qtr." ? "qtrs." : name;
+      const past = v < 0 || Object.is(v, -0);
+      const parts = [{ type: "integer", value: num, unit: u }];
+      if (past) return [...parts, { type: "literal", value: " " + name + " ago" }];
+      return [{ type: "literal", value: "in " }, ...parts, { type: "literal", value: " " + name }];
+    };
+    RelativeTimeFormat.prototype.format = function (v, unit) {
+      return relParts(this._o, v, unit).map((p) => p.value).join("");
+    };
+    RelativeTimeFormat.prototype.formatToParts = function (v, unit) { return relParts(this._o, v, unit); };
+    RelativeTimeFormat.prototype.resolvedOptions = function () {
+      return Object.assign({ locale: "en-US", numberingSystem: "latn" }, this._o);
+    };
+    const ListFormat = ctor((self, op) => {
+      Object.defineProperty(self, "_o", {
+        value: {
+          type: pick(op.type, ["conjunction", "disjunction", "unit"], "conjunction", "type"),
+          style: pick(op.style, ["long", "short", "narrow"], "long", "style"),
+        },
+      });
+    });
+    const listParts = (o, list) => {
+      const items = Array.from(list, String);
+      const word = o.type === "disjunction" ? "or" : o.type === "unit" || o.style === "narrow" ? ""
+        : o.style === "short" ? "&" : "and";
+      const out = [];
+      items.forEach((v, i) => {
+        if (i) {
+          const last = i === items.length - 1;
+          const sep = !last || !word ? ", " : items.length === 2 ? " " + word + " " : ", " + word + " ";
+          out.push({ type: "literal", value: sep });
+        }
+        out.push({ type: "element", value: v });
+      });
+      return out;
+    };
+    ListFormat.prototype.format = function (list) { return listParts(this._o, list).map((p) => p.value).join(""); };
+    ListFormat.prototype.formatToParts = function (list) { return listParts(this._o, list); };
+    ListFormat.prototype.resolvedOptions = function () { return Object.assign({ locale: "en-US" }, this._o); };
+
+    const Intl = {
+      getCanonicalLocales: (l) => localeList(l),
+      supportedValuesOf: () => [],
+      NumberFormat, DateTimeFormat, PluralRules, Collator, RelativeTimeFormat, ListFormat,
+    };
+    Object.defineProperty(Intl, Symbol.toStringTag, { value: "Intl" });
+    Object.defineProperty(g, "Intl", { value: Intl, writable: true, configurable: true });
+
+    // The built-in locale methods answer through the same formatters.
+    const method = (proto, name, fn) =>
+      Object.defineProperty(proto, name, { value: fn, writable: true, configurable: true });
+    method(Number.prototype, "toLocaleString", function (l, o) { return new NumberFormat(l, o).format(Number(this)); });
+    method(BigInt.prototype, "toLocaleString", function (l, o) {
+      const s = this.toString();
+      return s.startsWith("-") ? "-" + group(s.slice(1)) : group(s);
+    });
+    const dateMethod = (name, fill) => method(Date.prototype, name, function (l, o) {
+      if (Number.isNaN(this.getTime())) return "Invalid Date";
+      return new DateTimeFormat(l, Object.assign({}, o, { _defaults: fill })).format(this);
+    });
+    dateMethod("toLocaleString", "all");
+    dateMethod("toLocaleDateString", "date");
+    dateMethod("toLocaleTimeString", "time");
+    const plainCollator = new Collator();
+    method(String.prototype, "localeCompare", function (that, l, o) {
+      return (l === undefined && o === undefined ? plainCollator : new Collator(l, o)).compare(String(this), that);
+    });
+  }
+  // --- Range -----------------------------------------------------------------
+  // `document.createRange()` and `new Range()`: a pair of boundary points over the tree. The
+  // contents operations handle what editors and highlighters do — text within one node, whole
+  // nodes, and text cut at either end of a span — but a partly selected element in the middle of a
+  // span is copied or removed whole rather than split. `createContextualFragment` parses markup the
+  // way `innerHTML` does, so its scripts do not run.
+  {
+    const lengthOf = (node) => (node.nodeType === 3 || node.nodeType === 8 ? node.data.length : node.childNodes.length);
+    const indexOf = (node) => (node.parentNode ? node.parentNode.childNodes.indexOf(node) : 0);
+    // -1 when (a, ao) comes before (b, bo), 0 when they are the same point, 1 when it comes after.
+    const cmp = (a, ao, b, bo) => {
+      if (a === b) return Math.sign(ao - bo);
+      const pos = a.compareDocumentPosition(b);
+      if (pos & 1) return -1;
+      if (pos & 4) {
+        if (pos & 16) {
+          let child = b;
+          while (child.parentNode !== a) child = child.parentNode;
+          return indexOf(child) < ao ? 1 : -1;
+        }
+        return -1;
+      }
+      return -cmp(b, bo, a, ao);
+    };
+    const check = (node, offset) => {
+      if (!(node instanceof Node)) throw new TypeError("Range: the boundary is not a Node");
+      if (node.nodeType === 10) throw new DOMException("The node is a doctype.", "InvalidNodeTypeError");
+      const o = Number(offset);
+      if (!(o >= 0 && o <= lengthOf(node))) {
+        throw new DOMException("The offset " + offset + " is larger than the node's length.", "IndexSizeError");
+      }
+      return Math.floor(o);
+    };
+    const isText = (node) => node.nodeType === 3 || node.nodeType === 8;
+    // Every node in `root`'s subtree, in tree order.
+    const descendants = (root) => {
+      const out = [];
+      const stack = [...root.childNodes].reverse();
+      while (stack.length) {
+        const k = stack.pop();
+        out.push(k);
+        for (let i = k.childNodes.length - 1; i >= 0; i--) stack.push(k.childNodes[i]);
+      }
+      return out;
+    };
+    class Range {
+      constructor() {
+        const root = document.documentElement;
+        this._sc = root; this._so = 0; this._ec = root; this._eo = 0;
+      }
+      get startContainer() { return this._sc; }
+      get startOffset() { return this._so; }
+      get endContainer() { return this._ec; }
+      get endOffset() { return this._eo; }
+      get collapsed() { return this._sc === this._ec && this._so === this._eo; }
+      get commonAncestorContainer() {
+        const up = new Set();
+        for (let e = this._sc; e instanceof Node; e = e.parentNode) up.add(e);
+        for (let e = this._ec; e instanceof Node; e = e.parentNode) if (up.has(e)) return e;
+        return this._sc;
+      }
+      setStart(node, offset) {
+        const o = check(node, offset);
+        this._sc = node; this._so = o;
+        if (cmp(node, o, this._ec, this._eo) > 0) { this._ec = node; this._eo = o; }
+      }
+      setEnd(node, offset) {
+        const o = check(node, offset);
+        this._ec = node; this._eo = o;
+        if (cmp(node, o, this._sc, this._so) < 0) { this._sc = node; this._so = o; }
+      }
+      setStartBefore(node) { this.setStart(node.parentNode, indexOf(node)); }
+      setStartAfter(node) { this.setStart(node.parentNode, indexOf(node) + 1); }
+      setEndBefore(node) { this.setEnd(node.parentNode, indexOf(node)); }
+      setEndAfter(node) { this.setEnd(node.parentNode, indexOf(node) + 1); }
+      selectNode(node) {
+        const parent = node.parentNode;
+        if (!parent) throw new DOMException("The node has no parent.", "InvalidNodeTypeError");
+        const i = indexOf(node);
+        this.setStart(parent, i);
+        this.setEnd(parent, i + 1);
+      }
+      selectNodeContents(node) {
+        check(node, 0);
+        this._sc = node; this._so = 0; this._ec = node; this._eo = lengthOf(node);
+      }
+      collapse(toStart = false) {
+        if (toStart) { this._ec = this._sc; this._eo = this._so; }
+        else { this._sc = this._ec; this._so = this._eo; }
+      }
+      cloneRange() {
+        const r = new Range();
+        r._sc = this._sc; r._so = this._so; r._ec = this._ec; r._eo = this._eo;
+        return r;
+      }
+      detach() {}
+      compareBoundaryPoints(how, other) {
+        const [a, ao] = how === 0 || how === 3 ? [this._sc, this._so] : [this._ec, this._eo];
+        const [b, bo] = how === 0 || how === 1 ? [other._sc, other._so] : [other._ec, other._eo];
+        return cmp(a, ao, b, bo);
+      }
+      comparePoint(node, offset) {
+        const o = check(node, offset);
+        if (cmp(node, o, this._sc, this._so) < 0) return -1;
+        if (cmp(node, o, this._ec, this._eo) > 0) return 1;
+        return 0;
+      }
+      isPointInRange(node, offset) {
+        try { return this.comparePoint(node, offset) === 0; } catch (_) { return false; }
+      }
+      intersectsNode(node) {
+        const parent = node.parentNode;
+        if (!parent) return true;
+        const i = indexOf(node);
+        return cmp(parent, i, this._ec, this._eo) < 0 && cmp(parent, i + 1, this._sc, this._so) > 0;
+      }
+      // The nodes wholly inside the range whose parent is not, in tree order.
+      _contained() {
+        const all = descendants(this.commonAncestorContainer);
+        const inside = new Set();
+        const top = [];
+        for (const k of all) {
+          const parent = k.parentNode;
+          const i = indexOf(k);
+          if (cmp(parent, i, this._sc, this._so) >= 0 && cmp(parent, i + 1, this._ec, this._eo) <= 0) {
+            inside.add(k);
+            if (!inside.has(parent)) top.push(k);
+          }
+        }
+        return top;
+      }
+      toString() {
+        if (this._sc === this._ec && isText(this._sc)) return this._sc.data.slice(this._so, this._eo);
+        let s = "";
+        if (isText(this._sc)) s += this._sc.data.slice(this._so);
+        for (const k of descendants(this.commonAncestorContainer)) {
+          if (k.nodeType !== 3 || k === this._sc || k === this._ec) continue;
+          if (cmp(k, 0, this._sc, this._so) >= 0 && cmp(k, k.data.length, this._ec, this._eo) <= 0) s += k.data;
+        }
+        if (isText(this._ec)) s += this._ec.data.slice(0, this._eo);
+        return s;
+      }
+      cloneContents() {
+        const f = document.createDocumentFragment();
+        if (this._sc === this._ec && isText(this._sc)) {
+          f.appendChild(document.createTextNode(this._sc.data.slice(this._so, this._eo)));
+          return f;
+        }
+        if (isText(this._sc)) f.appendChild(document.createTextNode(this._sc.data.slice(this._so)));
+        for (const k of this._contained()) f.appendChild(k.cloneNode(true));
+        if (isText(this._ec)) f.appendChild(document.createTextNode(this._ec.data.slice(0, this._eo)));
+        return f;
+      }
+      deleteContents() {
+        const [sc, so, ec, eo] = [this._sc, this._so, this._ec, this._eo];
+        if (sc === ec && isText(sc)) {
+          sc.data = sc.data.slice(0, so) + sc.data.slice(eo);
+          this.collapse(true);
+          return;
+        }
+        const doomed = this._contained();
+        // The range collapses to its old start, which stays in the tree: only nodes wholly inside
+        // the range go, and the start container is never one of them.
+        for (const k of doomed) if (k.parentNode) k.parentNode.removeChild(k);
+        if (isText(sc)) sc.data = sc.data.slice(0, so);
+        if (isText(ec)) ec.data = ec.data.slice(eo);
+        this._sc = sc; this._so = Math.min(so, lengthOf(sc));
+        this.collapse(true);
+      }
+      extractContents() {
+        const f = this.cloneContents();
+        this.deleteContents();
+        return f;
+      }
+      insertNode(node) {
+        let parent, ref;
+        if (isText(this._sc)) {
+          parent = this._sc.parentNode;
+          ref = this._so === 0 ? this._sc : this._so >= this._sc.data.length ? this._sc.nextSibling
+            : this._sc.splitText(this._so);
+        } else {
+          parent = this._sc;
+          ref = parent.childNodes[this._so] ?? null;
+        }
+        if (!parent) throw new DOMException("The range has no parent to insert into.", "HierarchyRequestError");
+        const wasCollapsed = this.collapsed;
+        parent.insertBefore(node, ref);
+        if (wasCollapsed) {
+          this._ec = parent;
+          this._eo = ref ? indexOf(ref) : parent.childNodes.length;
+        }
+      }
+      surroundContents(wrapper) {
+        const contents = this.extractContents();
+        while (wrapper.firstChild) wrapper.removeChild(wrapper.firstChild);
+        wrapper.appendChild(contents);
+        this.insertNode(wrapper);
+        this.selectNode(wrapper);
+      }
+      createContextualFragment(markup) {
+        const holder = document.createElement("div");
+        holder.innerHTML = String(markup);
+        const f = document.createDocumentFragment();
+        while (holder.firstChild) f.appendChild(holder.firstChild);
+        return f;
+      }
+      // No layout box is read for a range: a zero rect and no rects.
+      getBoundingClientRect() {
+        return { x: 0, y: 0, width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0, toJSON() { return {}; } };
+      }
+      getClientRects() { return []; }
+    }
+    Object.assign(Range, { START_TO_START: 0, START_TO_END: 1, END_TO_END: 2, END_TO_START: 3 });
+    g.Range = Range;
+    document.createRange = () => new Range();
+  }
+  // --- indexedDB (D375): kept in this document's memory for its run, never on disk. Requests run one
+  // at a time in their transaction, each as a microtask after the last one's events, so a request a
+  // promise continuation makes still joins its transaction; a transaction commits from a timer once
+  // its queue is empty, after every microtask has had its turn, and an abort puts back the records
+  // (and for an upgrade, the schema) it started with. Transactions are not isolated from each other.
+  const idbClone = g.structuredClone;
+  const idbErr = (name, message) => new DOMException(message, name);
+  const keyType = (k) => {
+    if (typeof k === "number") return Number.isNaN(k) ? 0 : 1;
+    if (k instanceof Date) return Number.isNaN(k.getTime()) ? 0 : 2;
+    if (typeof k === "string") return 3;
+    if (k instanceof ArrayBuffer || ArrayBuffer.isView(k)) return 4;
+    if (Array.isArray(k)) return 5;
+    return 0;
+  };
+  const validKey = (k, depth) => {
+    const t = keyType(k);
+    if (t !== 5) return t !== 0;
+    return depth < 32 && k.every((x) => validKey(x, depth + 1));
+  };
+  const keyBytes = (k) => (k instanceof ArrayBuffer ? new Uint8Array(k) : new Uint8Array(k.buffer, k.byteOffset, k.byteLength));
+  const copyKey = (k) => {
+    const t = keyType(k);
+    if (t === 2) return new Date(k.getTime());
+    if (t === 4) return keyBytes(k).slice().buffer;
+    if (t === 5) return k.map(copyKey);
+    return k;
+  };
+  const keyOf = (k) => {
+    if (!validKey(k, 0)) throw idbErr("DataError", "the value is not a valid key");
+    return copyKey(k);
+  };
+  // The spec's order: numbers, then dates, strings, binary and arrays, each in its own order.
+  const idbCmp = (a, b) => {
+    const ta = keyType(a);
+    const tb = keyType(b);
+    if (ta !== tb) return ta < tb ? -1 : 1;
+    if (ta === 2) return idbCmp(a.getTime(), b.getTime());
+    if (ta === 4) {
+      const x = keyBytes(a);
+      const y = keyBytes(b);
+      for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+      return x.length === y.length ? 0 : x.length < y.length ? -1 : 1;
+    }
+    if (ta === 5) {
+      for (let i = 0; i < Math.min(a.length, b.length); i++) {
+        const c = idbCmp(a[i], b[i]);
+        if (c) return c;
+      }
+      return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
+    }
+    return a < b ? -1 : a > b ? 1 : 0;
+  };
+  class IDBKeyRange {
+    constructor(lower, upper, lowerOpen, upperOpen) {
+      this.lower = lower;
+      this.upper = upper;
+      this.lowerOpen = !!lowerOpen;
+      this.upperOpen = !!upperOpen;
+    }
+    includes(key) {
+      const k = keyOf(key);
+      if (this.lower !== undefined) {
+        const c = idbCmp(k, this.lower);
+        if (c < 0 || (c === 0 && this.lowerOpen)) return false;
+      }
+      if (this.upper !== undefined) {
+        const c = idbCmp(k, this.upper);
+        if (c > 0 || (c === 0 && this.upperOpen)) return false;
+      }
+      return true;
+    }
+    static only(v) { const k = keyOf(v); return new IDBKeyRange(k, k, false, false); }
+    static lowerBound(v, open) { return new IDBKeyRange(keyOf(v), undefined, open, true); }
+    static upperBound(v, open) { return new IDBKeyRange(undefined, keyOf(v), true, open); }
+    static bound(l, u, lo, uo) {
+      const a = keyOf(l);
+      const b = keyOf(u);
+      const c = idbCmp(a, b);
+      if (c > 0 || (c === 0 && (lo || uo))) throw idbErr("DataError", "the lower bound is above the upper");
+      return new IDBKeyRange(a, b, lo, uo);
+    }
+  }
+  const toRange = (q, required) => {
+    if (q instanceof IDBKeyRange) return q;
+    if (q === undefined || q === null) {
+      if (required) throw idbErr("DataError", "a key or key range is required");
+      return null;
+    }
+    return IDBKeyRange.only(q);
+  };
+  const inRange = (range, k) => !range || range.includes(k);
+  // A key path's value in `v`: a dotted string ("" is the value itself), or an array of paths whose
+  // values make an array key; undefined where any part is missing.
+  const extract = (v, path) => {
+    if (Array.isArray(path)) {
+      const out = path.map((p) => extract(v, p));
+      return out.some((x) => x === undefined) ? undefined : out;
+    }
+    if (path === "") return v;
+    let cur = v;
+    for (const part of path.split(".")) {
+      if (cur === null || typeof cur !== "object" || !(part in cur)) return undefined;
+      cur = cur[part];
+    }
+    return cur;
+  };
+  const inject = (v, path, key) => {
+    const parts = path.split(".");
+    let cur = v;
+    for (const part of parts.slice(0, -1)) {
+      if (cur[part] === undefined) cur[part] = {};
+      cur = cur[part];
+    }
+    cur[parts[parts.length - 1]] = key;
+  };
+  const checkPath = (path) => {
+    const ok = (p) => typeof p === "string" && (p === "" || p.split(".").every((s) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(s)));
+    if (path === null || path === undefined) return null;
+    if (Array.isArray(path)) {
+      if (!path.length || !path.every(ok)) throw idbErr("SyntaxError", "not a valid key path");
+      return path.slice();
+    }
+    const p = String(path);
+    if (!ok(p)) throw idbErr("SyntaxError", "not a valid key path");
+    return p;
+  };
+  // The position of key `k` in a store's sorted records: where it is, or where it would go.
+  const locate = (records, k) => {
+    let lo = 0;
+    let hi = records.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      const c = idbCmp(records[mid].k, k);
+      if (c === 0) return { i: mid, found: true };
+      if (c < 0) lo = mid + 1; else hi = mid;
+    }
+    return { i: lo, found: false };
+  };
+  // An index's keys for one value: none when the path is missing or not a key, one per distinct valid
+  // element for a multi-entry index over an array.
+  const indexKeys = (idx, v) => {
+    const raw = extract(v, idx.keyPath);
+    if (raw === undefined) return [];
+    if (idx.multiEntry && Array.isArray(raw)) {
+      const keys = [];
+      for (const x of raw) if (validKey(x, 0) && !keys.some((y) => idbCmp(x, y) === 0)) keys.push(copyKey(x));
+      return keys;
+    }
+    return validKey(raw, 0) ? [copyKey(raw)] : [];
+  };
+  // An index's entries, sorted by its key and then the record's key; built from the records on each
+  // call, so nothing has to be kept in step with a write or rolled back with an abort.
+  const indexEntries = (store, idx) => {
+    const out = [];
+    for (const r of store.records) for (const k of indexKeys(idx, r.v)) out.push({ k, pk: r.k, v: r.v });
+    out.sort((a, b) => idbCmp(a.k, b.k) || idbCmp(a.pk, b.pk));
+    return out;
+  };
+  const strList = (names) => {
+    const a = Array.from(names).sort();
+    Object.defineProperty(a, "contains", { value: (x) => a.includes(String(x)) });
+    Object.defineProperty(a, "item", { value: (i) => (a[i] === undefined ? null : a[i]) });
+    return a;
+  };
+  const idbFire = (target, type, init, path) => {
+    const ev = init instanceof Ev ? init : new Ev(type, Object.assign({ cancelable: false }, init));
+    ev.target = target;
+    walk(ev, path || [target]);
+    return ev;
+  };
+  class IDBVersionChangeEvent extends Ev {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.oldVersion = init.oldVersion === undefined ? 0 : init.oldVersion;
+      this.newVersion = init.newVersion === undefined ? null : init.newVersion;
+    }
+  }
+  class IDBRequest extends EventTarget {
+    constructor(source, tx) {
+      super();
+      this.source = source;
+      this.transaction = tx;
+      this.readyState = "pending";
+      this.result = undefined;
+      this.error = null;
+      this.onsuccess = this.onerror = null;
+    }
+  }
+  class IDBOpenDBRequest extends IDBRequest {
+    constructor() {
+      super(null, null);
+      this.onupgradeneeded = this.onblocked = null;
+    }
+  }
+  // A store's records, and for an upgrade its whole schema, as they were: record objects are never
+  // changed in place (a write puts a new one), so a copy of each array is enough.
+  const copySchema = (stores) => {
+    const out = new Map();
+    for (const [name, s] of stores) out.set(name, Object.assign({}, s, { records: s.records.slice(), indexes: new Map(s.indexes) }));
+    return out;
+  };
+  class IDBTransaction extends EventTarget {
+    constructor(db, names, mode) {
+      super();
+      this.db = db;
+      this.mode = mode;
+      this.error = null;
+      this.oncomplete = this.onerror = this.onabort = null;
+      this._names = names;
+      this._queue = [];
+      this._done = false;
+      this._stepping = false;
+      this._settling = false;
+      const rec = db._rec;
+      if (mode === "versionchange") {
+        this._schema = { version: rec.version, stores: copySchema(rec.stores) };
+      } else if (mode === "readwrite") {
+        this._snap = new Map(names.map((name) => {
+          const s = rec.stores.get(name);
+          return [name, { records: s.records.slice(), current: s.current }];
+        }));
+      }
+      db._txs.add(this);
+      this._kick();
+    }
+    get objectStoreNames() {
+      return strList(this.mode === "versionchange" ? this.db._rec.stores.keys() : this._names);
+    }
+    get durability() { return "default"; }
+    objectStore(name) {
+      if (this._done) throw idbErr("InvalidStateError", "the transaction has finished");
+      name = String(name);
+      const inScope = this.mode === "versionchange" ? this.db._rec.stores.has(name) : this._names.includes(name);
+      if (!inScope) throw idbErr("NotFoundError", "no object store named " + name + " in this transaction");
+      return new IDBObjectStore(this, name);
+    }
+    abort() {
+      if (this._done) throw idbErr("InvalidStateError", "the transaction has finished");
+      this._abort(null);
+    }
+    commit() {
+      if (this._done) throw idbErr("InvalidStateError", "the transaction has finished");
+    }
+    _request(source, op) {
+      if (this._done) throw idbErr("TransactionInactiveError", "the transaction has finished");
+      const req = new IDBRequest(source, this);
+      this._queue.push({ req, op });
+      this._kick();
+      return req;
+    }
+    _again(req, op) {
+      req.readyState = "pending";
+      this._queue.push({ req, op });
+      this._kick();
+    }
+    _kick() {
+      if (this._stepping || this._done) return;
+      this._stepping = true;
+      Promise.resolve().then(() => this._step());
+    }
+    _step() {
+      this._stepping = false;
+      if (this._done) return;
+      const next = this._queue.shift();
+      if (!next) {
+        if (!this._settling) {
+          this._settling = true;
+          addTimer(() => this._settle(), 0, false, []);
+        }
+        return;
+      }
+      const { req, op } = next;
+      let result;
+      try {
+        result = op();
+      } catch (e) {
+        req.readyState = "done";
+        req.result = undefined;
+        req.error = e instanceof DOMException ? e : idbErr("UnknownError", String(e));
+        const ev = idbFire(req, "error", new Ev("error", { bubbles: true, cancelable: true }), [req, this, this.db]);
+        if (!ev.defaultPrevented && !this._done) this._abort(req.error);
+        this._kick();
+        return;
+      }
+      req.readyState = "done";
+      req.result = result;
+      req.error = null;
+      idbFire(req, "success");
+      this._kick();
+    }
+    _settle() {
+      this._settling = false;
+      if (this._done) return;
+      if (this._queue.length) { this._kick(); return; }
+      if (this.mode !== "readonly") {
+        const refused = idbSave();
+        if (refused != null) { this._abort(idbErr("QuotaExceededError", String(refused))); return; }
+      }
+      this._done = true;
+      this.db._txs.delete(this);
+      idbFire(this, "complete");
+      if (this._finished) this._finished(true);
+    }
+    _abort(error) {
+      if (this._done) return;
+      this._done = true;
+      this.db._txs.delete(this);
+      const rec = this.db._rec;
+      if (this._schema) {
+        rec.version = this._schema.version;
+        rec.stores = this._schema.stores;
+      } else if (this._snap) {
+        for (const [name, s] of this._snap) {
+          const store = rec.stores.get(name);
+          if (store) { store.records = s.records; store.current = s.current; }
+        }
+      }
+      // Another transaction's commit may have saved this one's changes meanwhile: save the set
+      // as it now is (it only shrinks back, so the quotas cannot refuse it).
+      if (this.mode !== "readonly") idbSave();
+      this.error = error;
+      for (const { req } of this._queue.splice(0)) {
+        req.readyState = "done";
+        req.error = idbErr("AbortError", "the transaction was aborted");
+        idbFire(req, "error", new Ev("error", { bubbles: false, cancelable: true }));
+      }
+      idbFire(this, "abort", new Ev("abort", { bubbles: true, cancelable: false }), [this, this.db]);
+      if (this._finished) this._finished(false);
+    }
+  }
+  // What a cursor or a read walks: a store's records, or an index's entries, as { k, pk, v }.
+  const storeEntries = (s) => s.records.map((r) => ({ k: r.k, pk: r.k, v: r.v }));
+  class IDBCursor {
+    constructor(source, req, range, direction, withValue) {
+      this.source = source;
+      this.request = req;
+      this.direction = direction;
+      this.key = undefined;
+      this.primaryKey = undefined;
+      this._range = range;
+      this._withValue = withValue;
+    }
+    // Moves to the next entry in the cursor's direction past where it is (at or past `target` when
+    // given); answers whether there is one.
+    _move(target) {
+      const entries = this.source._entries().filter((e) => inRange(this._range, e.k));
+      const forward = this.direction === "next" || this.direction === "nextunique";
+      const unique = this.direction.endsWith("unique");
+      const started = this.key !== undefined;
+      let pick = null;
+      if (forward) {
+        pick = entries.find((e) => {
+          if (target !== undefined && idbCmp(e.k, target) < 0) return false;
+          if (!started) return true;
+          const c = idbCmp(e.k, this.key);
+          return unique ? c > 0 : c > 0 || (c === 0 && idbCmp(e.pk, this.primaryKey) > 0);
+        }) || null;
+      } else {
+        for (let i = entries.length - 1; i >= 0; i--) {
+          const e = entries[i];
+          if (target !== undefined && idbCmp(e.k, target) > 0) continue;
+          if (started) {
+            const c = idbCmp(e.k, this.key);
+            if (unique ? c >= 0 : c > 0 || (c === 0 && idbCmp(e.pk, this.primaryKey) >= 0)) continue;
+          }
+          pick = e;
+          if (unique) {
+            // The first (lowest record key) entry of that index key, as `prevunique` gives.
+            while (i > 0 && idbCmp(entries[i - 1].k, e.k) === 0) pick = entries[--i];
+          }
+          break;
+        }
+      }
+      if (!pick) {
+        this.key = this.primaryKey = undefined;
+        this.value = undefined;
+        return null;
+      }
+      this.key = copyKey(pick.k);
+      this.primaryKey = copyKey(pick.pk);
+      if (this._withValue) this.value = idbClone(pick.v);
+      return this;
+    }
+    _tx() { return this.source._txn; }
+    continue(key) {
+      const target = key === undefined ? undefined : keyOf(key);
+      if (this.request.readyState === "pending") throw idbErr("InvalidStateError", "the cursor is already moving");
+      this._tx()._again(this.request, () => this._move(target));
+    }
+    advance(count) {
+      count = Math.floor(Number(count));
+      if (!(count > 0)) throw new TypeError("advance needs a count above 0");
+      this._tx()._again(this.request, () => {
+        let at = this;
+        for (let i = 0; i < count && at; i++) at = this._move(undefined);
+        return at;
+      });
+    }
+    continuePrimaryKey(key, primaryKey) {
+      const k = keyOf(key);
+      const pk = keyOf(primaryKey);
+      this._tx()._again(this.request, () => {
+        let at = this._move(k);
+        while (at && idbCmp(at.key, k) === 0 && idbCmp(at.primaryKey, pk) < 0) at = this._move(undefined);
+        return at;
+      });
+    }
+    _store() { return this.source instanceof IDBIndex ? this.source.objectStore : this.source; }
+    update(value) {
+      const store = this._store();
+      const s = store._data();
+      return store._write(value, s.keyPath === null ? this.primaryKey : undefined, false, this.primaryKey);
+    }
+    delete() { return this._store().delete(this.primaryKey); }
+  }
+  class IDBCursorWithValue extends IDBCursor {}
+  const openCursor = (source, query, direction, withValue) => {
+    const range = toRange(query, false);
+    direction = direction === undefined ? "next" : String(direction);
+    if (!["next", "nextunique", "prev", "prevunique"].includes(direction)) throw new TypeError("bad cursor direction");
+    const tx = source._txn;
+    let cursor = null;
+    const req = tx._request(source, () => cursor._move(undefined));
+    cursor = withValue ? new IDBCursorWithValue(source, req, range, direction, true) : new IDBCursor(source, req, range, direction, false);
+    return req;
+  };
+  // The reads a store and an index share, over `_entries()`.
+  const reads = {
+    get(q) { const r = toRange(q, true); return this._txn._request(this, () => { const e = this._entries().find((x) => inRange(r, x.k)); return e ? idbClone(e.v) : undefined; }); },
+    getKey(q) { const r = toRange(q, true); return this._txn._request(this, () => { const e = this._entries().find((x) => inRange(r, x.k)); return e ? copyKey(e.pk) : undefined; }); },
+    getAll(q, count) { const r = toRange(q, false); return this._txn._request(this, () => this._entries().filter((x) => inRange(r, x.k)).slice(0, count > 0 ? count : undefined).map((x) => idbClone(x.v))); },
+    getAllKeys(q, count) { const r = toRange(q, false); return this._txn._request(this, () => this._entries().filter((x) => inRange(r, x.k)).slice(0, count > 0 ? count : undefined).map((x) => copyKey(x.pk))); },
+    count(q) { const r = toRange(q, false); return this._txn._request(this, () => this._entries().filter((x) => inRange(r, x.k)).length); },
+    openCursor(q, direction) { return openCursor(this, q, direction, true); },
+    openKeyCursor(q, direction) { return openCursor(this, q, direction, false); },
+  };
+  class IDBObjectStore {
+    constructor(tx, name) {
+      this.transaction = tx;
+      this._txn = tx;
+      this._name = name;
+    }
+    _data() {
+      const s = this._txn.db._rec.stores.get(this._name);
+      if (!s) throw idbErr("InvalidStateError", "the object store was deleted");
+      return s;
+    }
+    _entries() { return storeEntries(this._data()); }
+    get name() { return this._name; }
+    get keyPath() { const p = this._data().keyPath; return Array.isArray(p) ? p.slice() : p; }
+    get autoIncrement() { return this._data().autoIncrement; }
+    get indexNames() { return strList(this._data().indexes.keys()); }
+    _writable() {
+      if (this._txn.mode === "readonly") throw idbErr("ReadOnlyError", "the transaction is read-only");
+    }
+    // A put or add: the value is copied now, its key taken from the key path, the argument or the key
+    // generator, and the write runs in its turn in the transaction.
+    _write(value, key, noOverwrite, mustBe) {
+      this._writable();
+      const s = this._data();
+      const v = idbClone(value);
+      let k;
+      if (s.keyPath !== null) {
+        if (key !== undefined) throw idbErr("DataError", "a store with a key path takes no key argument");
+        const found = extract(v, s.keyPath);
+        if (found !== undefined) k = keyOf(found);
+        else if (!s.autoIncrement) throw idbErr("DataError", "the value has no key at the store's key path");
+      } else if (key !== undefined) {
+        k = keyOf(key);
+      } else if (!s.autoIncrement) {
+        throw idbErr("DataError", "a store with no key path or generator needs a key");
+      }
+      if (mustBe !== undefined && (k === undefined || idbCmp(k, mustBe) !== 0)) {
+        throw idbErr("DataError", "a cursor update cannot change the record's key");
+      }
+      return this._txn._request(this, () => {
+        const store = this._data();
+        let key2 = k;
+        if (key2 === undefined) {
+          if (store.current > 9007199254740992) throw idbErr("ConstraintError", "the key generator is spent");
+          key2 = store.current++;
+          if (store.keyPath !== null) inject(v, store.keyPath, key2);
+        } else if (store.autoIncrement && typeof key2 === "number" && key2 >= store.current) {
+          store.current = Math.floor(key2) + 1;
+        }
+        const at = locate(store.records, key2);
+        if (at.found && noOverwrite) throw idbErr("ConstraintError", "a record with this key already exists");
+        for (const idx of store.indexes.values()) {
+          if (!idx.unique) continue;
+          for (const ik of indexKeys(idx, v)) {
+            const clash = store.records.some((r) => idbCmp(r.k, key2) !== 0 && indexKeys(idx, r.v).some((x) => idbCmp(x, ik) === 0));
+            if (clash) throw idbErr("ConstraintError", "the unique index " + idx.name + " already holds this key");
+          }
+        }
+        const record = { k: copyKey(key2), v };
+        if (at.found) store.records[at.i] = record; else store.records.splice(at.i, 0, record);
+        return copyKey(key2);
+      });
+    }
+    put(value, key) { return this._write(value, key, false, undefined); }
+    add(value, key) { return this._write(value, key, true, undefined); }
+    delete(q) {
+      this._writable();
+      const r = toRange(q, true);
+      return this._txn._request(this, () => {
+        const store = this._data();
+        store.records = store.records.filter((x) => !inRange(r, x.k));
+        return undefined;
+      });
+    }
+    clear() {
+      this._writable();
+      return this._txn._request(this, () => { this._data().records = []; return undefined; });
+    }
+    index(name) {
+      const idx = this._data().indexes.get(String(name));
+      if (!idx) throw idbErr("NotFoundError", "no index named " + name);
+      return new IDBIndex(this, idx.name);
+    }
+    _upgrading() {
+      if (this._txn.mode !== "versionchange" || this._txn._done) {
+        throw idbErr("InvalidStateError", "indexes change only in an upgrade");
+      }
+    }
+    createIndex(name, keyPath, options) {
+      this._upgrading();
+      name = String(name);
+      const s = this._data();
+      if (s.indexes.has(name)) throw idbErr("ConstraintError", "an index named " + name + " exists");
+      const path = checkPath(keyPath);
+      if (path === null) throw idbErr("SyntaxError", "an index needs a key path");
+      const o = options || {};
+      if (o.multiEntry && Array.isArray(path)) throw idbErr("InvalidAccessError", "a multi-entry index takes one key path");
+      s.indexes.set(name, { name, keyPath: path, unique: !!o.unique, multiEntry: !!o.multiEntry });
+      return new IDBIndex(this, name);
+    }
+    deleteIndex(name) {
+      this._upgrading();
+      if (!this._data().indexes.delete(String(name))) throw idbErr("NotFoundError", "no index named " + name);
+    }
+  }
+  Object.assign(IDBObjectStore.prototype, reads);
+  class IDBIndex {
+    constructor(store, name) {
+      this.objectStore = store;
+      this._txn = store._txn;
+      this._name = name;
+    }
+    _def() {
+      const idx = this.objectStore._data().indexes.get(this._name);
+      if (!idx) throw idbErr("InvalidStateError", "the index was deleted");
+      return idx;
+    }
+    _entries() { return indexEntries(this.objectStore._data(), this._def()); }
+    get name() { return this._name; }
+    get keyPath() { const p = this._def().keyPath; return Array.isArray(p) ? p.slice() : p; }
+    get unique() { return this._def().unique; }
+    get multiEntry() { return this._def().multiEntry; }
+  }
+  Object.assign(IDBIndex.prototype, reads);
+  class IDBDatabase extends EventTarget {
+    constructor(rec) {
+      super();
+      this._rec = rec;
+      this._txs = new Set();
+      this._closed = false;
+      this._upgrade = null;
+      this.onversionchange = this.onclose = this.onabort = this.onerror = null;
+    }
+    get name() { return this._rec.name; }
+    get version() { return this._rec.version; }
+    get objectStoreNames() { return strList(this._rec.stores.keys()); }
+    createObjectStore(name, options) {
+      const up = this._upgrade;
+      if (!up || up._done) throw idbErr("InvalidStateError", "stores change only in an upgrade");
+      name = String(name);
+      if (this._rec.stores.has(name)) throw idbErr("ConstraintError", "an object store named " + name + " exists");
+      const o = options || {};
+      const keyPath = checkPath(o.keyPath);
+      const autoIncrement = !!o.autoIncrement;
+      if (autoIncrement && (keyPath === "" || Array.isArray(keyPath))) {
+        throw idbErr("InvalidAccessError", "a key generator needs a single, non-empty key path");
+      }
+      this._rec.stores.set(name, { name, keyPath, autoIncrement, current: 1, records: [], indexes: new Map() });
+      return new IDBObjectStore(up, name);
+    }
+    deleteObjectStore(name) {
+      const up = this._upgrade;
+      if (!up || up._done) throw idbErr("InvalidStateError", "stores change only in an upgrade");
+      if (!this._rec.stores.delete(String(name))) throw idbErr("NotFoundError", "no object store named " + name);
+    }
+    transaction(names, mode, _options) {
+      if (this._closed) throw idbErr("InvalidStateError", "the database connection is closed");
+      if (this._upgrade && !this._upgrade._done) throw idbErr("InvalidStateError", "an upgrade is running");
+      const list = [...new Set(typeof names === "string" ? [names] : Array.from(names, String))];
+      if (!list.length) throw idbErr("InvalidAccessError", "a transaction needs at least one store");
+      for (const name of list) if (!this._rec.stores.has(name)) throw idbErr("NotFoundError", "no object store named " + name);
+      mode = mode === undefined ? "readonly" : String(mode);
+      if (mode !== "readonly" && mode !== "readwrite") throw new TypeError("a transaction is readonly or readwrite");
+      return new IDBTransaction(this, list, mode);
+    }
+    close() {
+      this._closed = true;
+      this._rec.conns.delete(this);
+    }
+  }
+  // Every database this document opened, by name.
+  // bounded: the page's JS heap (MEMORY_LIMIT) holds them; nothing outlives the document.
+  const IDB_DATABASES = new Map();
+  // --- indexedDB on disk (D378): the site's databases are read from its file once, at the first use of
+  // `indexedDB` in this document, and the whole set is handed to the native after each committed
+  // write; a save the native refuses (the site's or the total quota) aborts that transaction with a
+  // `QuotaExceededError`. Values keep their kinds through a tagged JSON form: dates, regular
+  // expressions, binary data, maps, sets, blobs and files, `undefined`, NaN, the infinities and -0,
+  // and objects reached twice (cycles included).
+  const TYPED_ARRAYS = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array,
+    Float32Array, Float64Array, BigInt64Array, BigUint64Array, DataView };
+  const bytesB64 = (bytes) => btoa(packedBytes(bytes));
+  const b64Bytes = (s) => {
+    const bin = atob(s);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  };
+  const idbEncode = (v, seen) => {
+    if (v === undefined) return { $: "u" };
+    if (typeof v === "number") return Number.isFinite(v) && !Object.is(v, -0) ? v : { $: "n", v: Object.is(v, -0) ? "-0" : String(v) };
+    if (v === null || typeof v === "string" || typeof v === "boolean") return v;
+    if (typeof v === "bigint") return { $: "bi", v: String(v) };
+    if (typeof v !== "object") return { $: "u" };
+    if (seen.has(v)) return { $: "ref", i: seen.get(v) };
+    const i = seen.size;
+    seen.set(v, i);
+    if (v instanceof Date) return { $: "d", i, v: v.getTime() };
+    if (v instanceof RegExp) return { $: "re", i, s: v.source, f: v.flags };
+    if (v instanceof ArrayBuffer) return { $: "ab", i, b: bytesB64(new Uint8Array(v)) };
+    if (ArrayBuffer.isView(v)) {
+      const name = Object.keys(TYPED_ARRAYS).find((k) => v instanceof TYPED_ARRAYS[k]) || "Uint8Array";
+      return { $: "ta", i, t: name, b: bytesB64(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)) };
+    }
+    if (v instanceof Map) return { $: "m", i, e: [...v].map(([k, x]) => [idbEncode(k, seen), idbEncode(x, seen)]) };
+    if (v instanceof Set) return { $: "s", i, e: [...v].map((x) => idbEncode(x, seen)) };
+    if (v instanceof File) return { $: "f", i, n: v.name, t: v.type, l: v.lastModified, b: bytesB64(v._bytes) };
+    if (v instanceof Blob) return { $: "bl", i, t: v.type, b: bytesB64(v._bytes) };
+    if (Array.isArray(v)) return { $: "a", i, e: v.map((x) => idbEncode(x, seen)) };
+    const p = {};
+    for (const k of Object.keys(v)) p[k] = idbEncode(v[k], seen);
+    return { $: "o", i, p };
+  };
+  const idbDecode = (e, refs) => {
+    if (e === null || typeof e !== "object") return e;
+    const keep = (x) => { refs[e.i] = x; return x; };
+    switch (e.$) {
+      case "u": return undefined;
+      case "n": return Number(e.v);
+      case "bi": return BigInt(e.v);
+      case "ref": return refs[e.i];
+      case "d": return keep(new Date(e.v));
+      case "re": return keep(new RegExp(e.s, e.f));
+      case "ab": return keep(b64Bytes(e.b).buffer);
+      case "ta": {
+        const C = TYPED_ARRAYS[e.t] || Uint8Array;
+        return keep(new C(b64Bytes(e.b).buffer));
+      }
+      case "m": {
+        const m = keep(new Map());
+        for (const [k, x] of e.e) m.set(idbDecode(k, refs), idbDecode(x, refs));
+        return m;
+      }
+      case "s": {
+        const s = keep(new Set());
+        for (const x of e.e) s.add(idbDecode(x, refs));
+        return s;
+      }
+      case "f": return keep(new File([b64Bytes(e.b)], e.n, { type: e.t, lastModified: e.l }));
+      case "bl": return keep(new Blob([b64Bytes(e.b)], { type: e.t }));
+      case "a": {
+        const a = keep([]);
+        for (const x of e.e) a.push(idbDecode(x, refs));
+        return a;
+      }
+      case "o": {
+        const o = keep({});
+        for (const k of Object.keys(e.p)) o[k] = idbDecode(e.p[k], refs);
+        return o;
+      }
+      default: return undefined;
+    }
+  };
+  let idbLoaded = false;
+  const idbLoad = () => {
+    if (idbLoaded) return;
+    idbLoaded = true;
+    const text = n.idbLoad();
+    if (!text) return;
+    let saved;
+    try { saved = JSON.parse(text); } catch (_) { return; }
+    for (const d of saved.dbs || []) {
+      const stores = new Map();
+      for (const s of d.stores) {
+        stores.set(s.name, {
+          name: s.name, keyPath: s.keyPath, autoIncrement: s.autoIncrement, current: s.current,
+          indexes: new Map(s.indexes.map((x) => [x.name, x])),
+          records: s.records.map(([k, v]) => ({ k: idbDecode(k, []), v: idbDecode(v, []) })),
+        });
+      }
+      IDB_DATABASES.set(d.name, { name: d.name, version: d.version, stores, conns: new Set() });
+    }
+  };
+  // The whole set as the file's text ("" for none); answers the native's refusal, or null.
+  const idbSave = () => {
+    const dbs = [...IDB_DATABASES.values()].map((r) => ({
+      name: r.name,
+      version: r.version,
+      stores: [...r.stores.values()].map((s) => ({
+        name: s.name, keyPath: s.keyPath, autoIncrement: s.autoIncrement, current: s.current,
+        indexes: [...s.indexes.values()],
+        records: s.records.map((x) => [idbEncode(x.k, new Map()), idbEncode(x.v, new Map())]),
+      })),
+    }));
+    return n.idbSave(dbs.length ? JSON.stringify({ v: 1, dbs }) : "");
+  };
+  // Tells the other open connections of `rec` that its version is changing; one that does not close
+  // is not waited for (no `blocked`).
+  const versionChange = (rec, oldVersion, newVersion, except) => {
+    for (const db of [...rec.conns]) {
+      if (db === except || db._closed) continue;
+      idbFire(db, "versionchange", new IDBVersionChangeEvent("versionchange", { oldVersion, newVersion }));
+    }
+  };
+  class IDBFactory {
+    open(name, version) {
+      name = String(name);
+      if (version !== undefined) {
+        version = Number(version);
+        if (!Number.isInteger(version) || version < 1) throw new TypeError("a version is a whole number from 1");
+      }
+      const req = new IDBOpenDBRequest();
+      addTimer(() => {
+        idbLoad();
+        let rec = IDB_DATABASES.get(name);
+        const fresh = !rec;
+        if (rec && version !== undefined && version < rec.version) {
+          req.readyState = "done";
+          req.error = idbErr("VersionError", "the database is at version " + rec.version);
+          idbFire(req, "error", new Ev("error", { bubbles: true, cancelable: true }));
+          return;
+        }
+        if (!rec) {
+          rec = { name, version: 0, stores: new Map(), conns: new Set() };
+          IDB_DATABASES.set(name, rec);
+        }
+        const want = version === undefined ? Math.max(rec.version, 1) : version;
+        const db = new IDBDatabase(rec);
+        rec.conns.add(db);
+        if (want === rec.version) {
+          req.readyState = "done";
+          req.result = db;
+          idbFire(req, "success");
+          return;
+        }
+        const oldVersion = rec.version;
+        versionChange(rec, oldVersion, want, db);
+        const tx = new IDBTransaction(db, [], "versionchange");
+        rec.version = want;
+        db._upgrade = tx;
+        req.transaction = tx;
+        req.readyState = "done";
+        req.result = db;
+        tx._finished = (ok) => {
+          db._upgrade = null;
+          req.transaction = null;
+          if (ok) { idbFire(req, "success"); return; }
+          db.close();
+          if (fresh) IDB_DATABASES.delete(name);
+          req.result = undefined;
+          req.error = idbErr("AbortError", "the upgrade was aborted");
+          idbFire(req, "error", new Ev("error", { bubbles: true, cancelable: true }));
+        };
+        idbFire(req, "upgradeneeded", new IDBVersionChangeEvent("upgradeneeded", { oldVersion, newVersion: want }));
+      }, 0, false, []);
+      return req;
+    }
+    deleteDatabase(name) {
+      name = String(name);
+      const req = new IDBOpenDBRequest();
+      addTimer(() => {
+        idbLoad();
+        const rec = IDB_DATABASES.get(name);
+        const oldVersion = rec ? rec.version : 0;
+        if (rec) {
+          versionChange(rec, oldVersion, null, null);
+          for (const db of rec.conns) db._closed = true;
+          IDB_DATABASES.delete(name);
+          idbSave();
+        }
+        req.readyState = "done";
+        idbFire(req, "success", new IDBVersionChangeEvent("success", { oldVersion, newVersion: null }));
+      }, 0, false, []);
+      return req;
+    }
+    databases() {
+      idbLoad();
+      return Promise.resolve([...IDB_DATABASES.values()].map((r) => ({ name: r.name, version: r.version })));
+    }
+    cmp(a, b) { return idbCmp(keyOf(a), keyOf(b)); }
+  }
+  g.indexedDB = new IDBFactory();
+  Object.assign(g, {
+    IDBFactory, IDBDatabase, IDBTransaction, IDBObjectStore, IDBIndex, IDBCursor, IDBCursorWithValue,
+    IDBKeyRange, IDBRequest, IDBOpenDBRequest, IDBVersionChangeEvent,
+  });
+  // --- <canvas> 2D drawing (D376): the context keeps its state here and builds paths in device
+  // coordinates (each point through the transform of its time, as the spec says); the natives draw into
+  // the canvas's bitmap, which the engine puts on the element as its image after each call into JS.
+  // Text is measured roughly and not drawn; patterns, shadows and filters are not drawn either.
+  const NAMED_COLORS = Object.create(null);
+  ("aliceblue:f0f8ff antiquewhite:faebd7 aqua:00ffff aquamarine:7fffd4 azure:f0ffff beige:f5f5dc bisque:ffe4c4 " +
+   "black:000000 blanchedalmond:ffebcd blue:0000ff blueviolet:8a2be2 brown:a52a2a burlywood:deb887 cadetblue:5f9ea0 " +
+   "chartreuse:7fff00 chocolate:d2691e coral:ff7f50 cornflowerblue:6495ed cornsilk:fff8dc crimson:dc143c cyan:00ffff " +
+   "darkblue:00008b darkcyan:008b8b darkgoldenrod:b8860b darkgray:a9a9a9 darkgreen:006400 darkgrey:a9a9a9 " +
+   "darkkhaki:bdb76b darkmagenta:8b008b darkolivegreen:556b2f darkorange:ff8c00 darkorchid:9932cc darkred:8b0000 " +
+   "darksalmon:e9967a darkseagreen:8fbc8f darkslateblue:483d8b darkslategray:2f4f4f darkslategrey:2f4f4f " +
+   "darkturquoise:00ced1 darkviolet:9400d3 deeppink:ff1493 deepskyblue:00bfff dimgray:696969 dimgrey:696969 " +
+   "dodgerblue:1e90ff firebrick:b22222 floralwhite:fffaf0 forestgreen:228b22 fuchsia:ff00ff gainsboro:dcdcdc " +
+   "ghostwhite:f8f8ff gold:ffd700 goldenrod:daa520 gray:808080 green:008000 greenyellow:adff2f grey:808080 " +
+   "honeydew:f0fff0 hotpink:ff69b4 indianred:cd5c5c indigo:4b0082 ivory:fffff0 khaki:f0e68c lavender:e6e6fa " +
+   "lavenderblush:fff0f5 lawngreen:7cfc00 lemonchiffon:fffacd lightblue:add8e6 lightcoral:f08080 lightcyan:e0ffff " +
+   "lightgoldenrodyellow:fafad2 lightgray:d3d3d3 lightgreen:90ee90 lightgrey:d3d3d3 lightpink:ffb6c1 " +
+   "lightsalmon:ffa07a lightseagreen:20b2aa lightskyblue:87cefa lightslategray:778899 lightslategrey:778899 " +
+   "lightsteelblue:b0c4de lightyellow:ffffe0 lime:00ff00 limegreen:32cd32 linen:faf0e6 magenta:ff00ff maroon:800000 " +
+   "mediumaquamarine:66cdaa mediumblue:0000cd mediumorchid:ba55d3 mediumpurple:9370db mediumseagreen:3cb371 " +
+   "mediumslateblue:7b68ee mediumspringgreen:00fa9a mediumturquoise:48d1cc mediumvioletred:c71585 " +
+   "midnightblue:191970 mintcream:f5fffa mistyrose:ffe4e1 moccasin:ffe4b5 navajowhite:ffdead navy:000080 " +
+   "oldlace:fdf5e6 olive:808000 olivedrab:6b8e23 orange:ffa500 orangered:ff4500 orchid:da70d6 palegoldenrod:eee8aa " +
+   "palegreen:98fb98 paleturquoise:afeeee palevioletred:db7093 papayawhip:ffefd5 peachpuff:ffdab9 peru:cd853f " +
+   "pink:ffc0cb plum:dda0dd powderblue:b0e0e6 purple:800080 rebeccapurple:663399 red:ff0000 rosybrown:bc8f8f " +
+   "royalblue:4169e1 saddlebrown:8b4513 salmon:fa8072 sandybrown:f4a460 seagreen:2e8b57 seashell:fff5ee " +
+   "sienna:a0522d silver:c0c0c0 skyblue:87ceeb slateblue:6a5acd slategray:708090 slategrey:708090 snow:fffafa " +
+   "springgreen:00ff7f steelblue:4682b4 tan:d2b48c teal:008080 thistle:d8bfd8 tomato:ff6347 turquoise:40e0d0 " +
+   "violet:ee82ee wheat:f5deb3 white:ffffff whitesmoke:f5f5f5 yellow:ffff00 yellowgreen:9acd32")
+    .split(" ").forEach((e) => { const [k, v] = e.split(":"); NAMED_COLORS[k] = v; });
+  // A CSS colour as [r, g, b, a] (0–255, 0–1), or null when it does not parse.
+  const parseColor = (text) => {
+    const s = String(text).trim().toLowerCase();
+    if (s === "transparent") return [0, 0, 0, 0];
+    const hex = s[0] === "#" ? s.slice(1) : NAMED_COLORS[s];
+    if (hex !== undefined) {
+      if (!/^[0-9a-f]+$/.test(hex)) return null;
+      const h = hex.length <= 4 ? hex.split("").map((c) => c + c).join("") : hex;
+      if (h.length !== 6 && h.length !== 8) return null;
+      const n2 = (i) => parseInt(h.slice(i, i + 2), 16);
+      return [n2(0), n2(2), n2(4), h.length === 8 ? n2(6) / 255 : 1];
+    }
+    const m = /^(rgba?|hsla?)\(([^)]*)\)$/.exec(s);
+    if (!m) return null;
+    const parts = m[2].split(/\s*[,/]\s*|\s+/).filter((x) => x !== "");
+    if (parts.length < 3 || parts.length > 4) return null;
+    const num = (p, scale) => (p.endsWith("%") ? (parseFloat(p) / 100) * scale : parseFloat(p));
+    const alpha = parts.length === 4 ? Math.min(1, Math.max(0, num(parts[3], 1))) : 1;
+    if (m[1].startsWith("rgb")) {
+      const c = parts.slice(0, 3).map((p) => Math.round(Math.min(255, Math.max(0, num(p, 255)))));
+      return c.some((x) => Number.isNaN(x)) || Number.isNaN(alpha) ? null : [c[0], c[1], c[2], alpha];
+    }
+    const hue = (((parseFloat(parts[0]) % 360) + 360) % 360) / 360;
+    const sat = Math.min(1, Math.max(0, parseFloat(parts[1]) / 100));
+    const lig = Math.min(1, Math.max(0, parseFloat(parts[2]) / 100));
+    if ([hue, sat, lig, alpha].some((x) => Number.isNaN(x))) return null;
+    const q = lig < 0.5 ? lig * (1 + sat) : lig + sat - lig * sat;
+    const p2 = 2 * lig - q;
+    const ch = (t) => {
+      t = (t + 1) % 1;
+      const v = t < 1 / 6 ? p2 + (q - p2) * 6 * t : t < 1 / 2 ? q : t < 2 / 3 ? p2 + (q - p2) * (2 / 3 - t) * 6 : p2;
+      return Math.round(v * 255);
+    };
+    return [ch(hue + 1 / 3), ch(hue), ch(hue - 1 / 3), alpha];
+  };
+  // How a context reports a colour back: `#rrggbb` when opaque, `rgba(...)` otherwise.
+  const serializeColor = (c) => {
+    if (c[3] >= 1) return "#" + c.slice(0, 3).map((v) => v.toString(16).padStart(2, "0")).join("");
+    return "rgba(" + c[0] + ", " + c[1] + ", " + c[2] + ", " + String(Math.round(c[3] * 1000) / 1000) + ")";
+  };
+  class CanvasGradient {
+    constructor(kind, coords) {
+      this._kind = kind;
+      this._coords = coords;
+      this._stops = [];
+    }
+    addColorStop(offset, color) {
+      offset = Number(offset);
+      if (!(offset >= 0 && offset <= 1)) throw new DOMException("the offset is outside 0 to 1", "IndexSizeError");
+      const c = parseColor(color);
+      if (!c) throw new DOMException("the colour does not parse", "SyntaxError");
+      if (this._stops.length < 256) this._stops.push([offset, c]);
+    }
+  }
+  // A pattern tiles another canvas's or a loaded `<img>`'s pixels; the bitmap is read when it is used.
+  const REPETITIONS = ["repeat", "repeat-x", "repeat-y", "no-repeat"]; // bounded: a fixed list nothing appends to.
+  class CanvasPattern {
+    constructor(kind, source, repetition, token) {
+      if (token !== NODE_TOKEN) throw new TypeError("Illegal constructor");
+      this._kind = kind;
+      this._source = source;
+      this._rep = repetition;
+      this._m = [1, 0, 0, 1, 0, 0];
+    }
+    setTransform(m) {
+      if (m === undefined) { this._m = [1, 0, 0, 1, 0, 0]; return; }
+      const t = [m.a ?? 1, m.b ?? 0, m.c ?? 0, m.d ?? 1, m.e ?? 0, m.f ?? 0].map(Number);
+      if (fin(...t)) this._m = t;
+    }
+  }
+  // A style as the native's list: a colour, or a gradient with its stops sorted by offset.
+  const styleList = (style) => {
+    if (style instanceof CanvasGradient) {
+      const stops = style._stops.slice().sort((a, b) => a[0] - b[0]);
+      if (!stops.length) return [0, 0, 0, 0, 0];
+      return [style._kind, ...style._coords, stops.length, ...stops.flatMap(([o, c]) => [o, ...c])];
+    }
+    if (style instanceof CanvasPattern) return [3, style._kind, style._source, style._rep, ...style._m];
+    return [0, ...style];
+  };
+  // bounded: a fixed list nothing appends to.
+  const COMPOSITE = ["source-over", "source-in", "source-out", "source-atop", "destination-over", "destination-in",
+    "destination-out", "destination-atop", "lighter", "copy", "xor", "multiply", "screen", "overlay", "darken",
+    "lighten", "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion", "hue",
+    "saturation", "color", "luminosity"];
+  const CAPS = ["butt", "round", "square"]; // bounded: a fixed list nothing appends to.
+  const JOINS = ["miter", "round", "bevel"]; // bounded: a fixed list nothing appends to.
+  const fin = (...v) => v.every((x) => Number.isFinite(x));
+  // A path: segments as the native's list (0 move, 1 line, 2 quad, 3 cubic, 4 close), each point
+  // through `xf` when it is added. A Path2D's `xf` is the identity; a context's is its transform.
+  class PathData {
+    constructor(xf) {
+      this._xf = xf;
+      this._seg = [];
+      this._open = false;
+      this._start = null;
+      this._last = null;
+    }
+    _pt(x, y) { return this._xf(x, y); }
+    moveTo(x, y) {
+      x = +x; y = +y;
+      if (!fin(x, y)) return;
+      this._seg.push(0, ...this._pt(x, y));
+      this._open = true;
+      this._start = this._last = [x, y];
+    }
+    _ensure(x, y) { if (!this._open) this.moveTo(x, y); }
+    lineTo(x, y) {
+      x = +x; y = +y;
+      if (!fin(x, y)) return;
+      if (!this._open) { this.moveTo(x, y); return; }
+      this._seg.push(1, ...this._pt(x, y));
+      this._last = [x, y];
+    }
+    quadraticCurveTo(cx, cy, x, y) {
+      [cx, cy, x, y] = [cx, cy, x, y].map(Number);
+      if (!fin(cx, cy, x, y)) return;
+      this._ensure(cx, cy);
+      this._seg.push(2, ...this._pt(cx, cy), ...this._pt(x, y));
+      this._last = [x, y];
+    }
+    bezierCurveTo(c1x, c1y, c2x, c2y, x, y) {
+      [c1x, c1y, c2x, c2y, x, y] = [c1x, c1y, c2x, c2y, x, y].map(Number);
+      if (!fin(c1x, c1y, c2x, c2y, x, y)) return;
+      this._ensure(c1x, c1y);
+      this._seg.push(3, ...this._pt(c1x, c1y), ...this._pt(c2x, c2y), ...this._pt(x, y));
+      this._last = [x, y];
+    }
+    closePath() {
+      if (!this._open) return;
+      this._seg.push(4);
+      this._last = this._start;
+    }
+    rect(x, y, w, h) {
+      [x, y, w, h] = [x, y, w, h].map(Number);
+      if (!fin(x, y, w, h)) return;
+      this.moveTo(x, y);
+      this.lineTo(x + w, y);
+      this.lineTo(x + w, y + h);
+      this.lineTo(x, y + h);
+      this.closePath();
+    }
+    roundRect(x, y, w, h, radii) {
+      [x, y, w, h] = [x, y, w, h].map(Number);
+      if (!fin(x, y, w, h)) return;
+      const list = radii === undefined ? [0] : Array.isArray(radii) ? radii : [radii];
+      const r = list.map((v) => Math.max(0, Number(typeof v === "object" && v ? v.x : v) || 0));
+      const [tl, tr, br, bl] = r.length === 1 ? [r[0], r[0], r[0], r[0]] : r.length === 2 ? [r[0], r[1], r[0], r[1]]
+        : r.length === 3 ? [r[0], r[1], r[2], r[1]] : r;
+      const k = Math.min(1, Math.abs(w) / Math.max(tl + tr, bl + br, 1e-9), Math.abs(h) / Math.max(tl + bl, tr + br, 1e-9));
+      const [a, b, c, d] = [tl * k, tr * k, br * k, bl * k];
+      this.moveTo(x + a, y);
+      this.lineTo(x + w - b, y);
+      if (b) this.arcTo(x + w, y, x + w, y + b, b);
+      this.lineTo(x + w, y + h - c);
+      if (c) this.arcTo(x + w, y + h, x + w - c, y + h, c);
+      this.lineTo(x + d, y + h);
+      if (d) this.arcTo(x, y + h, x, y + h - d, d);
+      this.lineTo(x, y + a);
+      if (a) this.arcTo(x, y, x + a, y, a);
+      this.closePath();
+    }
+    // An ellipse's arc from `a0` to `a1`, as cubic curves of at most a quarter turn each.
+    ellipse(cx, cy, rx, ry, rot, a0, a1, ccw) {
+      [cx, cy, rx, ry, rot, a0, a1] = [cx, cy, rx, ry, rot, a0, a1].map(Number);
+      if (!fin(cx, cy, rx, ry, rot, a0, a1)) return;
+      if (rx < 0 || ry < 0) throw new DOMException("a radius is negative", "IndexSizeError");
+      const tau = Math.PI * 2;
+      let sweep = a1 - a0;
+      if (!ccw && sweep >= tau) sweep = tau;
+      else if (ccw && sweep <= -tau) sweep = -tau;
+      else {
+        sweep = ((sweep % tau) + tau) % tau;
+        if (ccw && sweep !== 0) sweep -= tau;
+        if (!ccw && sweep === 0 && a1 !== a0) sweep = tau;
+      }
+      const cos = Math.cos(rot);
+      const sin = Math.sin(rot);
+      const at = (t) => {
+        const x = rx * Math.cos(t);
+        const y = ry * Math.sin(t);
+        return [cx + x * cos - y * sin, cy + x * sin + y * cos];
+      };
+      const start = at(a0);
+      if (this._open) this.lineTo(start[0], start[1]); else this.moveTo(start[0], start[1]);
+      const n = Math.max(1, Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-9));
+      const step = sweep / n;
+      const kappa = (4 / 3) * Math.tan(step / 4);
+      for (let i = 0; i < n; i++) {
+        const t0 = a0 + i * step;
+        const t1 = t0 + step;
+        const d = (t) => {
+          const x = -rx * Math.sin(t);
+          const y = ry * Math.cos(t);
+          return [x * cos - y * sin, x * sin + y * cos];
+        };
+        const p0 = at(t0);
+        const p1 = at(t1);
+        const d0 = d(t0);
+        const d1 = d(t1);
+        this.bezierCurveTo(p0[0] + kappa * d0[0], p0[1] + kappa * d0[1], p1[0] - kappa * d1[0], p1[1] - kappa * d1[1], p1[0], p1[1]);
+      }
+    }
+    arc(x, y, r, a0, a1, ccw) {
+      if (Number(r) < 0) throw new DOMException("the radius is negative", "IndexSizeError");
+      this.ellipse(x, y, r, r, 0, a0, a1, !!ccw);
+    }
+    arcTo(x1, y1, x2, y2, r) {
+      [x1, y1, x2, y2, r] = [x1, y1, x2, y2, r].map(Number);
+      if (!fin(x1, y1, x2, y2, r)) return;
+      if (r < 0) throw new DOMException("the radius is negative", "IndexSizeError");
+      this._ensure(x1, y1);
+      const [x0, y0] = this._last;
+      const v1 = [x0 - x1, y0 - y1];
+      const v2 = [x2 - x1, y2 - y1];
+      const l1 = Math.hypot(v1[0], v1[1]);
+      const l2 = Math.hypot(v2[0], v2[1]);
+      const cross = v1[0] * v2[1] - v1[1] * v2[0];
+      if (r === 0 || l1 === 0 || l2 === 0 || Math.abs(cross) < 1e-9) { this.lineTo(x1, y1); return; }
+      const angle = Math.acos(Math.max(-1, Math.min(1, (v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2))));
+      const dist = r / Math.tan(angle / 2);
+      const t1 = [x1 + (v1[0] / l1) * dist, y1 + (v1[1] / l1) * dist];
+      const t2 = [x1 + (v2[0] / l2) * dist, y1 + (v2[1] / l2) * dist];
+      const bis = [v1[0] / l1 + v2[0] / l2, v1[1] / l1 + v2[1] / l2];
+      const bl = Math.hypot(bis[0], bis[1]);
+      const cd = r / Math.sin(angle / 2);
+      const c = [x1 + (bis[0] / bl) * cd, y1 + (bis[1] / bl) * cd];
+      const s = Math.atan2(t1[1] - c[1], t1[0] - c[0]);
+      const e = Math.atan2(t2[1] - c[1], t2[0] - c[0]);
+      this.lineTo(t1[0], t1[1]);
+      this.ellipse(c[0], c[1], r, r, 0, s, e, cross > 0);
+    }
+  }
+  // SVG path data for `new Path2D(d)`: M L H V C S Q T A Z, absolute and relative.
+  const svgPath = (p, d) => {
+    const tokens = String(d).match(/[a-zA-Z]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g) || [];
+    let i = 0;
+    let cmd = "";
+    let cx = 0, cy = 0, sx = 0, sy = 0, qx = null, qy = null, kx = null, ky = null;
+    const num = () => Number(tokens[i++]);
+    while (i < tokens.length) {
+      if (/[a-zA-Z]/.test(tokens[i])) cmd = tokens[i++];
+      const rel = cmd === cmd.toLowerCase();
+      const ox = rel ? cx : 0, oy = rel ? cy : 0;
+      const C = cmd.toUpperCase();
+      if (C === "Z") { p.closePath(); cx = sx; cy = sy; kx = qx = null; continue; }
+      if (i >= tokens.length || /[a-zA-Z]/.test(tokens[i])) { i++; continue; }
+      if (C === "M") { cx = ox + num(); cy = oy + num(); sx = cx; sy = cy; p.moveTo(cx, cy); cmd = rel ? "l" : "L"; kx = qx = null; }
+      else if (C === "L") { cx = ox + num(); cy = oy + num(); p.lineTo(cx, cy); kx = qx = null; }
+      else if (C === "H") { cx = ox + num(); p.lineTo(cx, cy); kx = qx = null; }
+      else if (C === "V") { cy = oy + num(); p.lineTo(cx, cy); kx = qx = null; }
+      else if (C === "C" || C === "S") {
+        let x1, y1;
+        if (C === "C") { x1 = ox + num(); y1 = oy + num(); }
+        else { x1 = kx === null ? cx : 2 * cx - kx; y1 = ky === null ? cy : 2 * cy - ky; }
+        const x2 = ox + num(), y2 = oy + num();
+        cx = ox + num(); cy = oy + num();
+        p.bezierCurveTo(x1, y1, x2, y2, cx, cy);
+        kx = x2; ky = y2; qx = null;
+      } else if (C === "Q" || C === "T") {
+        let x1, y1;
+        if (C === "Q") { x1 = ox + num(); y1 = oy + num(); }
+        else { x1 = qx === null ? cx : 2 * cx - qx; y1 = qy === null ? cy : 2 * cy - qy; }
+        cx = ox + num(); cy = oy + num();
+        p.quadraticCurveTo(x1, y1, cx, cy);
+        qx = x1; qy = y1; kx = null;
+      } else if (C === "A") {
+        let rx = Math.abs(num()), ry = Math.abs(num());
+        const phi = (num() * Math.PI) / 180, large = num() !== 0, sweep = num() !== 0;
+        const x = ox + num(), y = oy + num();
+        if (rx === 0 || ry === 0) { p.lineTo(x, y); }
+        else {
+          // The SVG arc's endpoint form turned into its centre form (SVG 2, appendix B.2.4).
+          const cos = Math.cos(phi), sin = Math.sin(phi);
+          const dx = (cx - x) / 2, dy = (cy - y) / 2;
+          const x1 = cos * dx + sin * dy, y1 = -sin * dx + cos * dy;
+          const lambda = (x1 * x1) / (rx * rx) + (y1 * y1) / (ry * ry);
+          if (lambda > 1) { rx *= Math.sqrt(lambda); ry *= Math.sqrt(lambda); }
+          const num2 = rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1;
+          const den = rx * rx * y1 * y1 + ry * ry * x1 * x1;
+          const k = (large === sweep ? -1 : 1) * Math.sqrt(Math.max(0, num2 / den));
+          const cxp = (k * rx * y1) / ry, cyp = (-k * ry * x1) / rx;
+          const ccx = cos * cxp - sin * cyp + (cx + x) / 2, ccy = sin * cxp + cos * cyp + (cy + y) / 2;
+          const ang = (ux, uy, vx, vy) => Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+          const t0 = ang(1, 0, (x1 - cxp) / rx, (y1 - cyp) / ry);
+          let dt = ang((x1 - cxp) / rx, (y1 - cyp) / ry, (-x1 - cxp) / rx, (-y1 - cyp) / ry);
+          if (!sweep && dt > 0) dt -= 2 * Math.PI;
+          if (sweep && dt < 0) dt += 2 * Math.PI;
+          p.ellipse(ccx, ccy, rx, ry, phi, t0, t0 + dt, !sweep);
+        }
+        cx = x; cy = y; kx = qx = null;
+      } else { i++; }
+    }
+  };
+  class Path2D {
+    constructor(src) {
+      this._p = new PathData((x, y) => [x, y]);
+      if (src instanceof Path2D) {
+        this._p._seg = src._p._seg.slice();
+        this._p._open = src._p._open;
+        this._p._start = src._p._start;
+        this._p._last = src._p._last;
+      } else if (typeof src === "string") {
+        svgPath(this._p, src);
+      }
+    }
+    addPath(other, m) {
+      if (!(other instanceof Path2D)) throw new TypeError("addPath needs a Path2D");
+      const t = m ? [m.a ?? 1, m.b ?? 0, m.c ?? 0, m.d ?? 1, m.e ?? 0, m.f ?? 0] : [1, 0, 0, 1, 0, 0];
+      this._p._seg.push(...mapSegments(other._p._seg, (x, y) => [t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]]));
+    }
+  }
+  for (const name of ["moveTo", "lineTo", "quadraticCurveTo", "bezierCurveTo", "closePath", "rect", "roundRect", "arc", "arcTo", "ellipse"]) {
+    Path2D.prototype[name] = function (...a) { this._p[name](...a); };
+  }
+  // A segment list with every point mapped through `f`.
+  const mapSegments = (seg, f) => {
+    const out = [];
+    const arity = [2, 2, 4, 6, 0];
+    for (let i = 0; i < seg.length;) {
+      const op = seg[i];
+      out.push(op);
+      for (let k = 0; k < arity[op]; k += 2) out.push(...f(seg[i + 1 + k], seg[i + 2 + k]));
+      i += 1 + arity[op];
+    }
+    return out;
+  };
+  class ImageData {
+    constructor(a, b, c) {
+      if (a instanceof Uint8ClampedArray) {
+        const w = Number(b) >>> 0;
+        if (!w || a.length % 4 || (a.length / 4) % w) throw new DOMException("the data does not fit the width", "IndexSizeError");
+        const h = c === undefined ? a.length / 4 / w : Number(c) >>> 0;
+        if (h * w * 4 !== a.length) throw new DOMException("the data does not fit the size", "IndexSizeError");
+        this.width = w; this.height = h; this.data = a;
+      } else {
+        const w = Number(a) >>> 0;
+        const h = Number(b) >>> 0;
+        if (!w || !h) throw new DOMException("an image data needs a size", "IndexSizeError");
+        if (w * h > 8 * 1024 * 1024) throw new RangeError("the image data is over the canvas size cap");
+        this.width = w; this.height = h; this.data = new Uint8ClampedArray(w * h * 4);
+      }
+      this.colorSpace = "srgb";
+    }
+  }
+  class TextMetrics {}
+  // The CSS `font` shorthand as a canvas reads it: [families, size px, weight, italic, how the context
+  // reports it back], or null when it does not parse (the context then keeps its font). Relative sizes
+  // count from the 10px canvas default.
+  const FONT_SIZE_UNITS = { px: 1, pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, em: 10, rem: 16, "%": 0.1 };
+  const FONT_KEYWORD_SIZES = { "xx-small": 9, "x-small": 10, small: 13, medium: 16, large: 18, "x-large": 24, "xx-large": 32, "xxx-large": 48 };
+  const parseFont = (text) => {
+    const src = String(text).trim();
+    const m = /^((?:(?:normal|italic|oblique|small-caps|bold|bolder|lighter|[1-9]00|ultra-condensed|extra-condensed|condensed|semi-condensed|semi-expanded|expanded|extra-expanded|ultra-expanded)\s+)*)(\d*\.?\d+(?:px|pt|pc|in|cm|mm|q|em|rem|%)|xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large)(?:\s*\/\s*\S+)?\s+(.+)$/i.exec(src);
+    if (!m) return null;
+    const words = m[1].trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const size = m[2].toLowerCase();
+    const unit = /[a-z%]+$/.exec(size);
+    const px = unit && FONT_SIZE_UNITS[unit[0]] !== undefined ? parseFloat(size) * FONT_SIZE_UNITS[unit[0]] : FONT_KEYWORD_SIZES[size];
+    if (!(px >= 0)) return null;
+    let weight = 400;
+    let italic = 0;
+    for (const w of words) {
+      if (w === "bold" || w === "bolder") weight = 700;
+      else if (w === "lighter") weight = 300;
+      else if (/^[1-9]00$/.test(w)) weight = Number(w);
+      else if (w === "italic" || w === "oblique") italic = 1;
+    }
+    const families = m[3].trim();
+    if (!families || /[;{}]/.test(families)) return null;
+    const shown = [italic ? "italic" : "", weight === 700 ? "bold" : weight !== 400 ? String(weight) : "", px + "px", families]
+      .filter(Boolean).join(" ");
+    return [families, px, weight, italic, shown];
+  };
+  const canvasDefaults = () => ({
+    fillStyle: [0, 0, 0, 1], strokeStyle: [0, 0, 0, 1], lineWidth: 1, lineCap: "butt", lineJoin: "miter",
+    miterLimit: 10, globalAlpha: 1, globalCompositeOperation: "source-over", font: "10px sans-serif",
+    fontParts: ["sans-serif", 10, 400, 0],
+    textAlign: "start", textBaseline: "alphabetic", direction: "inherit", shadowBlur: 0,
+    shadowColor: "rgba(0, 0, 0, 0)", shadowOffsetX: 0, shadowOffsetY: 0, lineDash: [], lineDashOffset: 0,
+    imageSmoothingEnabled: true, imageSmoothingQuality: "low", filter: "none", letterSpacing: "0px",
+    wordSpacing: "0px", fontKerning: "auto", m: [1, 0, 0, 1, 0, 0],
+  });
+  const canvasSize = (el, attr, fallback) => {
+    const v = el.getAttribute(attr);
+    if (v === null || !/^\s*\d+/.test(v)) return fallback;
+    const n2 = parseInt(v, 10);
+    return n2 >= 0 && n2 <= 0x7fffffff ? n2 : fallback;
+  };
+  class CanvasRenderingContext2D {
+    constructor(canvas, token) {
+      if (token !== NODE_TOKEN) throw new TypeError("Illegal constructor");
+      this.canvas = canvas;
+      this._w = -1;
+      this._h = -1;
+      this._sync();
+    }
+    // The bitmap follows the element's width and height: a change (by property or attribute) gives a
+    // fresh, transparent bitmap and the default state, as the spec says.
+    _sync() {
+      const w = canvasSize(this.canvas, "width", 300);
+      const h = canvasSize(this.canvas, "height", 150);
+      if (w === this._w && h === this._h) return;
+      this._w = w;
+      this._h = h;
+      this._s = canvasDefaults();
+      this._stack = [];
+      this._path = new PathData((x, y) => this._xf(x, y));
+      this._sentShadow = "0,0,0,0,0,0,0";
+      n.canvasInit(this.canvas._id, w, h);
+    }
+    _xf(x, y) {
+      const m = this._s.m;
+      return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+    }
+    _opts(alpha) {
+      const s = this._s;
+      return [alpha === undefined ? s.globalAlpha : alpha, COMPOSITE.indexOf(s.globalCompositeOperation), 0,
+        s.lineWidth, CAPS.indexOf(s.lineCap), JOINS.indexOf(s.lineJoin), s.miterLimit, s.lineDashOffset,
+        ...s.m, ...(s.lineDash.length % 2 ? s.lineDash.concat(s.lineDash) : s.lineDash)];
+    }
+    // Tells the native the shadow the next drawing casts, when it changed since the last one sent.
+    _shadow() {
+      const s = this._s;
+      const c = parseColor(s.shadowColor) || [0, 0, 0, 0];
+      const list = [...c, s.shadowBlur, s.shadowOffsetX, s.shadowOffsetY];
+      const key = list.join(",");
+      if (key === this._sentShadow) return;
+      this._sentShadow = key;
+      n.canvasShadow(this.canvas._id, list);
+    }
+    _draw(kind, seg, style, rule) {
+      this._sync();
+      if (kind !== 2) this._shadow();
+      const opts = this._opts();
+      opts[2] = rule === "evenodd" ? 1 : 0;
+      n.canvasPath(this.canvas._id, kind, seg, style === null ? [] : styleList(style), opts);
+    }
+    // `fill()`, `fill(rule)`, `fill(path)` and `fill(path, rule)`: a Path2D's points go through the
+    // transform now.
+    _target(a, b) {
+      if (a instanceof Path2D) return [mapSegments(a._p._seg, (x, y) => this._xf(x, y)), b];
+      return [this._path._seg, a];
+    }
+    // State: save/restore keep the clip in the native, everything else here.
+    save() {
+      this._sync();
+      if (this._stack.length >= 1024) return;
+      this._stack.push(Object.assign({}, this._s, { m: this._s.m.slice(), lineDash: this._s.lineDash.slice() }));
+      n.canvasState(this.canvas._id, 0);
+    }
+    restore() {
+      this._sync();
+      if (!this._stack.length) return;
+      this._s = this._stack.pop();
+      n.canvasState(this.canvas._id, 1);
+    }
+    reset() {
+      this._w = -1;
+      this._sync();
+    }
+    isContextLost() { return false; }
+    getContextAttributes() { return { alpha: true, colorSpace: "srgb", desynchronized: false, willReadFrequently: false }; }
+    // Transforms.
+    setTransform(a, b, c, d, e, f) {
+      this._sync();
+      if (typeof a === "object" && a !== null) ({ a = 1, b = 0, c = 0, d = 1, e = 0, f = 0 } = a);
+      else if (a === undefined) [a, b, c, d, e, f] = [1, 0, 0, 1, 0, 0];
+      const m = [a, b, c, d, e, f].map(Number);
+      if (fin(...m)) this._s.m = m;
+    }
+    resetTransform() { this.setTransform(1, 0, 0, 1, 0, 0); }
+    transform(a, b, c, d, e, f) {
+      this._sync();
+      const t = [a, b, c, d, e, f].map(Number);
+      if (!fin(...t)) return;
+      const m = this._s.m;
+      this._s.m = [m[0] * t[0] + m[2] * t[1], m[1] * t[0] + m[3] * t[1], m[0] * t[2] + m[2] * t[3],
+        m[1] * t[2] + m[3] * t[3], m[0] * t[4] + m[2] * t[5] + m[4], m[1] * t[4] + m[3] * t[5] + m[5]];
+    }
+    translate(x, y) { this.transform(1, 0, 0, 1, x, y); }
+    scale(x, y) { this.transform(x, 0, 0, y, 0, 0); }
+    rotate(a) { const c = Math.cos(a), s = Math.sin(a); this.transform(c, s, -s, c, 0, 0); }
+    getTransform() {
+      this._sync();
+      const [a, b, c, d, e, f] = this._s.m;
+      const M = g.DOMMatrix;
+      return typeof M === "function" ? new M([a, b, c, d, e, f]) : { a, b, c, d, e, f, is2D: true };
+    }
+    // Rectangles.
+    fillRect(x, y, w, h) {
+      const p = new PathData((px, py) => this._xf(px, py));
+      p.rect(x, y, w, h);
+      this._draw(0, p._seg, this._s.fillStyle, "nonzero");
+    }
+    strokeRect(x, y, w, h) {
+      const p = new PathData((px, py) => this._xf(px, py));
+      p.rect(x, y, w, h);
+      this._draw(1, p._seg, this._s.strokeStyle, "nonzero");
+    }
+    clearRect(x, y, w, h) {
+      this._sync();
+      const p = new PathData((px, py) => this._xf(px, py));
+      p.rect(x, y, w, h);
+      const opts = this._opts(1);
+      opts[1] = 100;
+      n.canvasPath(this.canvas._id, 0, p._seg, [0, 0, 0, 0, 1], opts);
+    }
+    // Paths.
+    beginPath() { this._sync(); this._path = new PathData((x, y) => this._xf(x, y)); }
+    fill(a, b) { const [seg, rule] = this._target(a, b); this._draw(0, seg, this._s.fillStyle, rule); }
+    stroke(path) { const [seg] = this._target(path); this._draw(1, seg, this._s.strokeStyle, "nonzero"); }
+    clip(a, b) { const [seg, rule] = this._target(a, b); this._draw(2, seg, null, rule); }
+    // Hit testing: the point is in the canvas's own coordinates (not through the transform), as the
+    // spec says; a Path2D goes through the transform first, like a fill of it.
+    isPointInPath(a, b, c, d) {
+      this._sync();
+      const path = a instanceof Path2D;
+      const [x, y, rule] = path ? [b, c, d] : [a, b, c];
+      const [seg] = this._target(path ? a : undefined);
+      const opts = this._opts();
+      opts[2] = rule === "evenodd" ? 1 : 0;
+      return n.canvasHit(0, seg, Number(x), Number(y), opts);
+    }
+    isPointInStroke(a, b, c) {
+      this._sync();
+      const path = a instanceof Path2D;
+      const [x, y] = path ? [b, c] : [a, b];
+      const [seg] = this._target(path ? a : undefined);
+      return n.canvasHit(1, seg, Number(x), Number(y), this._opts());
+    }
+    setLineDash(list) {
+      const d = Array.from(list, Number);
+      if (d.some((x) => !Number.isFinite(x) || x < 0)) return;
+      this._sync();
+      this._s.lineDash = d;
+    }
+    getLineDash() { this._sync(); return this._s.lineDash.slice(); }
+    // Styles.
+    createLinearGradient(x0, y0, x1, y1) {
+      const c = [x0, y0, x1, y1].map(Number);
+      if (!fin(...c)) throw new TypeError("a gradient's points must be finite");
+      return new CanvasGradient(1, c);
+    }
+    createRadialGradient(x0, y0, r0, x1, y1, r1) {
+      const c = [x0, y0, r0, x1, y1, r1].map(Number);
+      if (!fin(...c)) throw new TypeError("a gradient's points must be finite");
+      if (c[2] < 0 || c[5] < 0) throw new DOMException("a radius is negative", "IndexSizeError");
+      return new CanvasGradient(2, c);
+    }
+    createPattern(src, repetition) {
+      const rep = repetition === null || repetition === undefined || repetition === "" ? "repeat" : String(repetition);
+      const index = REPETITIONS.indexOf(rep);
+      if (index < 0) throw new DOMException("the repetition is not one a pattern takes", "SyntaxError");
+      let kind;
+      if (src instanceof HTMLCanvasElementClass) {
+        if (!src.width || !src.height) throw new DOMException("the canvas has no pixels", "InvalidStateError");
+        kind = 0;
+      } else if (src instanceof Element && src.tagName === "IMG") kind = 1;
+      else throw new TypeError("createPattern takes an image or a canvas");
+      return new CanvasPattern(kind, src._id, index, NODE_TOKEN);
+    }
+    createConicGradient() { return new CanvasGradient(1, [0, 0, 1, 0]); }
+    // Images.
+    drawImage(src, ...a) {
+      this._sync();
+      let kind;
+      if (src instanceof HTMLCanvasElementClass) kind = 0;
+      else if (src instanceof Element && src.tagName === "IMG") kind = 1;
+      else if (src instanceof ImageData) throw new TypeError("drawImage takes an image or a canvas, not image data");
+      else return;
+      const nums = a.map(Number);
+      if (!fin(...nums)) return;
+      let rect;
+      if (nums.length === 2) rect = [0, 0, -1, -1, nums[0], nums[1], -1, -1];
+      else if (nums.length === 4) rect = [0, 0, -1, -1, ...nums];
+      else if (nums.length === 8) rect = nums;
+      else throw new TypeError("drawImage takes 3, 5 or 9 arguments");
+      const s = this._s;
+      this._shadow();
+      n.canvasImage(this.canvas._id, kind, src._id, rect,
+        [s.globalAlpha, COMPOSITE.indexOf(s.globalCompositeOperation), ...s.m, s.imageSmoothingEnabled ? 1 : 0]);
+    }
+    createImageData(a, b) {
+      if (a instanceof ImageData) return new ImageData(a.width, a.height);
+      return new ImageData(Math.abs(Math.trunc(Number(a))), Math.abs(Math.trunc(Number(b))));
+    }
+    getImageData(x, y, w, h) {
+      this._sync();
+      [x, y, w, h] = [x, y, w, h].map((v) => Math.trunc(Number(v)));
+      if (!fin(x, y, w, h)) throw new TypeError("getImageData needs finite numbers");
+      if (!w || !h) throw new DOMException("the width and height must not be 0", "IndexSizeError");
+      if (w < 0) { x += w; w = -w; }
+      if (h < 0) { y += h; h = -h; }
+      const buf = n.canvasRead(this.canvas._id, x, y, w, h);
+      return new ImageData(new Uint8ClampedArray(buf), w, h);
+    }
+    putImageData(img, dx, dy) {
+      this._sync();
+      if (!(img instanceof ImageData)) throw new TypeError("putImageData needs an ImageData");
+      [dx, dy] = [dx, dy].map((v) => Math.trunc(Number(v)));
+      if (!fin(dx, dy)) return;
+      n.canvasWrite(this.canvas._id, dx, dy, img.width, img.height, packedBytes(new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength)));
+    }
+    // Text: laid out with the page's own fonts by the same engine as the page's text (the natives),
+    // measured from that layout, and drawn as glyph outlines.
+    measureText(text) {
+      this._sync();
+      const f = this._s.fontParts;
+      const [width, ascent, descent, inkAscent, inkDescent] = n.canvasMeasure(String(text), f[0], f.slice(1, 4));
+      const m = new TextMetrics();
+      const align = this._s.textAlign;
+      const left = align === "right" || align === "end" ? width : align === "center" ? width / 2 : 0;
+      m.width = width;
+      m.actualBoundingBoxLeft = left;
+      m.actualBoundingBoxRight = width - left;
+      m.actualBoundingBoxAscent = inkAscent;
+      m.actualBoundingBoxDescent = inkDescent;
+      m.fontBoundingBoxAscent = m.emHeightAscent = ascent;
+      m.fontBoundingBoxDescent = m.emHeightDescent = descent;
+      m.alphabeticBaseline = 0;
+      m.hangingBaseline = ascent * 0.8;
+      m.ideographicBaseline = -descent;
+      return m;
+    }
+    _text(text, x, y, maxWidth, stroke) {
+      this._sync();
+      [x, y] = [x, y].map(Number);
+      const max = maxWidth === undefined ? -1 : Number(maxWidth);
+      if (!fin(x, y) || Number.isNaN(max) || (maxWidth !== undefined && max <= 0)) return;
+      const s = this._s;
+      const align = { start: 0, left: 0, end: 1, right: 1, center: 2 }[s.textAlign];
+      const base = { alphabetic: 0, top: 1, hanging: 2, middle: 3, ideographic: 4, bottom: 4 }[s.textBaseline];
+      const f = s.fontParts;
+      this._shadow();
+      n.canvasText(this.canvas._id, String(text), f[0], [...f.slice(1, 4), x, y, align, base, max, stroke ? 1 : 0],
+        styleList(stroke ? s.strokeStyle : s.fillStyle), this._opts());
+    }
+    fillText(text, x, y, maxWidth) { this._text(text, x, y, maxWidth, false); }
+    strokeText(text, x, y, maxWidth) { this._text(text, x, y, maxWidth, true); }
+    drawFocusIfNeeded() {}
+  }
+  const styleProp = (name) => ({
+    get() {
+      this._sync();
+      const v = this._s[name];
+      return Array.isArray(v) ? serializeColor(v) : v;
+    },
+    set(v) {
+      this._sync();
+      if (v instanceof CanvasGradient || v instanceof CanvasPattern) { this._s[name] = v; return; }
+      const c = parseColor(v);
+      if (c) this._s[name] = c;
+    },
+    configurable: true,
+    enumerable: true,
+  });
+  Object.defineProperty(CanvasRenderingContext2D.prototype, "fillStyle", styleProp("fillStyle"));
+  Object.defineProperty(CanvasRenderingContext2D.prototype, "strokeStyle", styleProp("strokeStyle"));
+  // Plain state, each with the check that keeps a bad value out (the spec ignores it).
+  const STATE_CHECKS = {
+    lineWidth: (v) => Number.isFinite(v) && v > 0,
+    miterLimit: (v) => Number.isFinite(v) && v > 0,
+    globalAlpha: (v) => Number.isFinite(v) && v >= 0 && v <= 1,
+    lineDashOffset: (v) => Number.isFinite(v),
+    shadowBlur: (v) => Number.isFinite(v) && v >= 0,
+    shadowOffsetX: (v) => Number.isFinite(v),
+    shadowOffsetY: (v) => Number.isFinite(v),
+    lineCap: (v) => CAPS.includes(v),
+    lineJoin: (v) => JOINS.includes(v),
+    globalCompositeOperation: (v) => COMPOSITE.includes(v),
+    textAlign: (v) => ["start", "end", "left", "right", "center"].includes(v),
+    textBaseline: (v) => ["top", "hanging", "middle", "alphabetic", "ideographic", "bottom"].includes(v),
+    direction: (v) => ["ltr", "rtl", "inherit"].includes(v),
+    imageSmoothingQuality: (v) => ["low", "medium", "high"].includes(v),
+    font: (v) => parseFont(v) !== null,
+    shadowColor: (v) => parseColor(v) !== null,
+    filter: (v) => typeof v === "string",
+    letterSpacing: (v) => typeof v === "string",
+    wordSpacing: (v) => typeof v === "string",
+    fontKerning: (v) => ["auto", "normal", "none"].includes(v),
+    imageSmoothingEnabled: () => true,
+  };
+  for (const [name, ok] of Object.entries(STATE_CHECKS)) {
+    Object.defineProperty(CanvasRenderingContext2D.prototype, name, {
+      get() { this._sync(); return this._s[name]; },
+      set(v) {
+        this._sync();
+        const num = typeof canvasDefaults()[name] === "number";
+        const value = name === "imageSmoothingEnabled" ? !!v : num ? Number(v) : String(v);
+        if (!ok(value)) return;
+        this._s[name] = value;
+        if (name === "font") {
+          this._s.fontParts = parseFont(value);
+          this._s.font = this._s.fontParts[4];
+        }
+      },
+      configurable: true,
+      enumerable: true,
+    });
+  }
+  for (const name of ["moveTo", "lineTo", "quadraticCurveTo", "bezierCurveTo", "closePath", "rect", "roundRect", "arc", "arcTo", "ellipse"]) {
+    CanvasRenderingContext2D.prototype[name] = function (...a) { this._sync(); this._path[name](...a); };
+  }
+  const HTMLCanvasElementClass = g.HTMLCanvasElement;
+  // `getContext("2d")` answers the one context of this canvas; any other kind (WebGL, bitmaprenderer)
+  // is not supported and answers null, as a browser does for one it cannot give.
+  const canvasContext = (el, type) => {
+    if (!(el instanceof HTMLCanvasElementClass) || String(type) !== "2d") return null;
+    return (el._ctx2d ??= new CanvasRenderingContext2D(el, NODE_TOKEN));
+  };
+  for (const [name, fallback] of [["width", 300], ["height", 150]]) {
+    Object.defineProperty(HTMLCanvasElementClass.prototype, name, {
+      get() { return canvasSize(this, name, fallback); },
+      set(v) { this.setAttribute(name, String(Number(v) >>> 0)); if (this._ctx2d) this._ctx2d._sync(); },
+      configurable: true,
+      enumerable: true,
+    });
+  }
+  Object.assign(HTMLCanvasElementClass.prototype, {
+    toDataURL() {
+      const ctx = this._ctx2d;
+      if (ctx) ctx._sync(); else n.canvasInit(this._id, this.width, this.height);
+      return n.canvasPng(this._id);
+    },
+    toBlob(callback, type) {
+      if (typeof callback !== "function") throw new TypeError("toBlob needs a callback");
+      const url = this.toDataURL(type);
+      const bin = atob(url.slice(url.indexOf(",") + 1));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      addTimer(() => callback(new Blob([bytes], { type: "image/png" })), 0, false, []);
+    },
+    captureStream() { throw new DOMException("canvas streams are not supported", "NotSupportedError"); },
+    transferControlToOffscreen() { throw new DOMException("offscreen canvases are not supported", "NotSupportedError"); },
+  });
+  Object.assign(g, { CanvasRenderingContext2D, CanvasGradient, CanvasPattern, Path2D, ImageData, TextMetrics });
 })

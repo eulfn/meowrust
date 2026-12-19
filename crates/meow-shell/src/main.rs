@@ -16,9 +16,10 @@ use anyrender_vello::{VelloWindowRenderer, wgpu};
 use blitz_dom::Document;
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
 use blitz_traits::shell::ColorScheme;
+use meow_shell::chrome::{ChromeRenderer, TabStrip, strip_height, tab_at};
 use meow_shell::crash;
 use meow_shell::exit::{EXIT_WAIT, quiet_before_exit};
-use meow_shell::find::find_step;
+use meow_shell::find::{find_after, select_match};
 use meow_shell::interact::{
     Activation, LinkNav, activate, focus_step, hovered_link, hovered_new_tab_link, page_wants_keys,
     scroll_for_key, scroll_to_fragment, select_all_text,
@@ -38,7 +39,7 @@ use meow_shell::{
 };
 use url::Url;
 use winit::application::ApplicationHandler;
-use winit::data_transfer::TypeHint;
+use winit::data_transfer::{DataTransferSendBuilder, TypeHint};
 use winit::event::{ButtonSource, ElementState, MouseButton, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, AsyncRequestSerial, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -54,6 +55,12 @@ const STACK: usize = 256 << 20;
 /// How long a transient status (Ctrl+Shift+S's path or failure, Ctrl+Shift+D's scheme) stays in the
 /// title before the tab's own title returns.
 const TITLE_HOLD: Duration = Duration::from_secs(3);
+
+/// The window's renderer: the GPU one, with the shell's tab strip and loading bar painted over the page.
+type WindowRend = ChromeRenderer<VelloWindowRenderer>;
+
+/// How often the loading bar is repainted while it moves; it eases, so this is smooth enough.
+const BAR_FRAME: Duration = Duration::from_millis(50);
 
 /// `main` is a thin launcher so every Blitz call runs on [`STACK`]. Keeping the event loop on that
 /// worker also covers the first paint and every later resolve, not just the initial document build.
@@ -321,7 +328,10 @@ fn run(started: Instant) -> ExitCode {
     }
     application.refresh = first_refresh;
     application.session = session.clone();
-    application.add_window(WindowConfig::new(Box::new(doc), VelloWindowRenderer::new()));
+    application.add_window(WindowConfig::new(
+        Box::new(doc),
+        ChromeRenderer::new(VelloWindowRenderer::new()),
+    ));
     // batch-6 T3: only now do the saved tabs start loading, on a worker of their own, so no server's
     // wait can hold up the window.
     application.start_restore(restore);
@@ -607,7 +617,7 @@ impl FrameClock {
 /// counted too: `View::resume` requests a redraw while the renderer is `Pending`, and that
 /// `RedrawRequested` enters `View::redraw`, which calls `complete_resume` and paints the frame.
 struct Shell {
-    inner: BlitzApplication<VelloWindowRenderer>,
+    inner: BlitzApplication<WindowRend>,
     clock: Arc<FrameClock>,
     target: Option<u32>,
     proxy: BlitzShellProxy,
@@ -631,11 +641,20 @@ struct Shell {
     /// Ctrl+V or Shift+Insert in the address bar or find asked for the clipboard; `window_event` sends
     /// the request, since only it holds the event loop.
     paste_wanted: bool,
+    /// Text Ctrl+C or Ctrl+X took from the address bar or find, for `window_event` to put on the
+    /// clipboard: it holds the event loop the write needs.
+    copy_wanted: Option<String>,
+    /// The needle the last find Enter ran and the match it moved to (zero-based), so the next Enter
+    /// steps on from that match. It counts only while the find prompt still shows that search's
+    /// status: an edit to the query, or a new Ctrl+F, clears the status and so starts over.
+    find_at: Option<(String, usize)>,
     /// The clipboard read in flight for that paste: its reply is the entry's, never the page's.
     paste_serial: Option<AsyncRequestSerial>,
     /// Keys whose press we handled; their release must not reach the page either.
     held_ours: std::collections::HashSet<KeyCode>,
     titled: bool,
+    /// When the moving loading bar is next repainted; `None` while nothing loads.
+    bar_next: Option<Instant>,
     /// A `<meta http-equiv="refresh">` of the page in the window: when to follow it and where. Any
     /// later page swap replaces or clears it, so a tab switch or a navigation cancels it.
     refresh: Option<(std::time::Instant, meow_nav::Url)>,
@@ -674,6 +693,8 @@ struct Pending {
     /// The load answers an address the user typed (T4, U1): its landing is recorded as typed, and a page's
     /// own navigation cannot supersede it. It is dropped with the load, so Esc or a newer load clears it.
     typed: bool,
+    /// When the load started: the loading bar's clock.
+    started: Instant,
 }
 
 /// A page's own navigation (a meta refresh, a script) is not allowed to cancel a load the user typed (U1).
@@ -719,9 +740,12 @@ impl Shell {
             restoring: None,
             swallow_release: false,
             paste_wanted: false,
+            copy_wanted: None,
+            find_at: None,
             paste_serial: None,
             held_ours: Default::default(),
             titled: false,
+            bar_next: None,
             refresh: None,
             refresh_chain: RefreshChain::default(),
             refresh_landing: false,
@@ -913,7 +937,7 @@ impl Shell {
         format!("tab limit ({}) reached", meow_shell::session::MAX_OPEN_TABS)
     }
 
-    /// Print the tab list to stderr; without a tab strip this is how a user sees the other tabs.
+    /// Print the tab list to stderr, for a terminal user and the tests; the drawn strip shows the same.
     fn report_tabs(&self) {
         eprintln!("tabs: {}", self.tabs.list());
     }
@@ -971,6 +995,15 @@ impl Shell {
             if let Some(page) = any.downcast_mut::<PageDoc>()
                 && page.scripts_due()
             {
+                // The scripts' bytes arrive off this thread; until they have, the window keeps
+                // painting and taking keys, and the fetch's end wakes the loop to run them here.
+                let proxy = self.proxy.clone();
+                page.prefetch_scripts(move || proxy.wake_up());
+            }
+            if let Some(page) = any.downcast_mut::<PageDoc>()
+                && page.scripts_due()
+                && page.scripts_ready()
+            {
                 active_label = Some(meow_shell::run_scripts_and_label(
                     page,
                     &self.links,
@@ -991,12 +1024,18 @@ impl Shell {
         // frame. They run here all the same — the tab must be scripted before the user switches to
         // it, and the budget its engine was made with is already counting down.
         let links = self.links.clone();
+        let proxy = self.proxy.clone();
         self.tabs.for_each_parked(|nav, label, doc| {
             let any = &mut **doc as &mut dyn std::any::Any;
             let Some(page) = any.downcast_mut::<PageDoc>() else {
                 return;
             };
             if !page.scripts_due() {
+                return;
+            }
+            let proxy = proxy.clone();
+            page.prefetch_scripts(move || proxy.wake_up());
+            if !page.scripts_ready() {
                 return;
             }
             let fallback = nav.current().map(ToString::to_string).unwrap_or_default();
@@ -1047,6 +1086,7 @@ impl Shell {
             loading: pending,
             new_tab,
             typed,
+            started: Instant::now(),
         });
     }
 
@@ -1097,6 +1137,65 @@ impl Shell {
                 let page = self.tabs.tab_mut().nav.land(done);
                 self.show(window_id, page, pending.typed);
             }
+        }
+    }
+
+    /// Where a press at (`x`, `y`) device pixels lands on the drawn tab strip: `None` when the strip is
+    /// not under it (or not shown), `Some` with the tab whose slot holds it otherwise.
+    fn strip_press(&self, window_id: WindowId, x: f64, y: f64) -> Option<Option<usize>> {
+        let renderer = &self.inner.windows.get(&window_id)?.renderer;
+        let scale = renderer.state.scale;
+        if y < 0.0 || y >= strip_height(&renderer.tabs, scale) {
+            return None;
+        }
+        Some(tab_at(&renderer.tabs, scale, renderer.width(), x, y))
+    }
+
+    /// Keep the drawn tab strip on the window's tabs, and show the loading bar while the active tab's
+    /// navigation is in flight, kept moving by a repaint every [`BAR_FRAME`], merged with whatever the
+    /// loop already waits for. A background tab's load draws no bar, as it leaves the title alone.
+    fn sync_chrome(&mut self, event_loop: &dyn ActiveEventLoop) {
+        let since = self
+            .pending
+            .as_ref()
+            .filter(|pending| pending.new_tab.is_none())
+            .map(|pending| pending.started);
+        let strip = TabStrip {
+            labels: self.tabs.labels(),
+            active: self.tabs.active(),
+        };
+        let Some(view) = self.inner.windows.values_mut().next() else {
+            return;
+        };
+        let scale = view.window.scale_factor();
+        // The strip follows every tab change and title; a change is one more repaint.
+        let strip_changed =
+            view.renderer.tabs.labels != strip.labels || view.renderer.tabs.active != strip.active;
+        if strip_changed {
+            view.renderer.tabs = strip;
+        }
+        let state = &mut view.renderer.state;
+        let changed = strip_changed || state.loading_since != since || state.scale != scale;
+        state.loading_since = since;
+        state.scale = scale;
+        let Some(_) = since else {
+            self.bar_next = None;
+            if changed {
+                view.request_redraw();
+            }
+            return;
+        };
+        let now = Instant::now();
+        if changed || self.bar_next.is_none_or(|next| next <= now) {
+            view.request_redraw();
+            self.bar_next = Some(now + BAR_FRAME);
+        }
+        if let Some(next) = self.bar_next {
+            let flow = match event_loop.control_flow() {
+                ControlFlow::WaitUntil(t) => ControlFlow::WaitUntil(t.min(next)),
+                _ => ControlFlow::WaitUntil(next),
+            };
+            event_loop.set_control_flow(flow);
         }
     }
 
@@ -1324,19 +1423,19 @@ impl Shell {
             return status.clone();
         }
         let hint = "(Enter finds, Esc leaves)";
-        if query.selected {
-            format!("Find: [{}]  {hint}", query.text)
-        } else {
-            format!("Find: {}_  {hint}", query.text)
-        }
+        format!("Find: {}  {hint}", query.shown())
     }
 
     /// Enter in find mode: the first match at or below the viewport top, wrapping to the first.
     fn run_find(&mut self, window_id: WindowId) {
-        let Entry::Find { query, .. } = &self.entry else {
+        let Entry::Find { query, status } = &self.entry else {
             return;
         };
         let needle = query.text.clone();
+        let current = match &self.find_at {
+            Some((last, at)) if status.is_some() && *last == needle => Some(*at),
+            _ => None,
+        };
         if needle.is_empty() {
             if let Entry::Find { status, .. } = &mut self.entry {
                 *status = None;
@@ -1349,13 +1448,16 @@ impl Shell {
             };
             let mut doc = view.doc.inner_mut();
             let scroll = doc.viewport_scroll().y;
-            let Some(step) = find_step(&doc, &needle, scroll) else {
+            let Some(step) = find_after(&doc, &needle, scroll, current) else {
                 return;
             };
             if step.scroll_delta.abs() > 0.5 {
                 doc.scroll_viewport_by(0.0, step.scroll_delta);
             }
+            // The match is the page's selection now: it is painted, and Ctrl+C copies it.
+            select_match(&mut doc, step.found.as_ref(), &needle);
             drop(doc);
+            self.find_at = step.index.map(|i| (needle.clone(), i - 1));
             view.request_redraw();
             format!(
                 "find: {needle} ({}/{})",
@@ -1675,6 +1777,46 @@ impl Shell {
                 self.entry.edit(&self.store, UrlEntry::backspace);
                 None
             }
+            Action::DeleteForward => {
+                self.entry.edit(&self.store, UrlEntry::delete_forward);
+                None
+            }
+            Action::DeleteWord => {
+                self.entry.edit(&self.store, UrlEntry::delete_word);
+                None
+            }
+            Action::Move(to) => {
+                // A caret move changes no text, so a find status line stays valid; a move that ends
+                // an address's selection makes its completion worth asking for again.
+                match &mut self.entry {
+                    Entry::Address(entry) => {
+                        let was = entry.selected;
+                        entry.move_caret(to);
+                        if was {
+                            entry.refresh(&self.store);
+                        }
+                    }
+                    Entry::Find { query, .. } => query.move_caret(to),
+                    Entry::None => {}
+                }
+                None
+            }
+            Action::Select(to) => {
+                // Like a caret move, a Shift selection changes no text; leaving an all-selected
+                // address makes its completion worth asking for again.
+                match &mut self.entry {
+                    Entry::Address(entry) => {
+                        let was = entry.selected;
+                        entry.select_to(to);
+                        if was {
+                            entry.refresh(&self.store);
+                        }
+                    }
+                    Entry::Find { query, .. } => query.select_to(to),
+                    Entry::None => {}
+                }
+                None
+            }
             Action::SelectAll => {
                 // Selecting all changes no text, so a find status line stays valid.
                 match &mut self.entry {
@@ -1689,6 +1831,22 @@ impl Shell {
             }
             Action::Paste => {
                 self.paste_wanted = true;
+                None
+            }
+            Action::Copy => {
+                let text = match &self.entry {
+                    Entry::Address(entry) => entry.selection().to_owned(),
+                    Entry::Find { query, .. } => query.selection().to_owned(),
+                    Entry::None => String::new(),
+                };
+                // Nothing selected copies nothing, and leaves the clipboard as it was.
+                self.copy_wanted = (!text.is_empty()).then_some(text);
+                None
+            }
+            Action::Cut => {
+                let mut taken = String::new();
+                self.entry.edit(&self.store, |entry| taken = entry.cut());
+                self.copy_wanted = (!taken.is_empty()).then_some(taken);
                 None
             }
             Action::Cancel => {
@@ -1827,7 +1985,7 @@ impl Shell {
         true
     }
 
-    fn add_window(&mut self, window: WindowConfig<VelloWindowRenderer>) {
+    fn add_window(&mut self, window: WindowConfig<WindowRend>) {
         self.inner.add_window(window);
         // The View seeds its viewport from winit's theme (`Light` when the backend reports none); the
         // scheme this run detected, and Ctrl+Shift+D owns, is written on top before the first paint.
@@ -2027,6 +2185,25 @@ impl ApplicationHandler for Shell {
         event: WindowEvent,
     ) {
         let redraw = matches!(&event, WindowEvent::RedrawRequested);
+        // A left press on the drawn tab strip is the strip's: it switches to the tab under it, and
+        // neither the press nor its release reaches the page the strip covers.
+        if let WindowEvent::PointerButton {
+            state: ElementState::Pressed,
+            button: ButtonSource::Mouse(MouseButton::Left),
+            position,
+            ..
+        } = &event
+            && let Some(hit) = self.strip_press(window_id, position.x, position.y)
+        {
+            if let Some(i) = hit
+                && i != self.tabs.active()
+            {
+                self.switch_tab(window_id, i);
+                self.refresh_title(window_id);
+            }
+            self.swallow_release = true;
+            return;
+        }
         match &event {
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::KeyboardInput { event: key, .. } => {
@@ -2038,6 +2215,9 @@ impl ApplicationHandler for Shell {
                         // The same winit clipboard read blitz-shell makes for a text field's paste,
                         // but answered to the entry: blitz-shell would hand it to the page.
                         self.paste_serial = request_clipboard(event_loop);
+                    }
+                    if let Some(text) = self.copy_wanted.take() {
+                        set_clipboard(event_loop, text);
                     }
                     if let PhysicalKey::Code(c) = key.physical_key
                         && ours
@@ -2133,6 +2313,15 @@ impl ApplicationHandler for Shell {
                     (&mut *view.doc as &mut dyn std::any::Any).downcast_mut::<PageDoc>()
             {
                 page.scroll_to(offset);
+                view.request_redraw();
+            }
+            // A fling blitz-dom animated in this frame moved the viewport without the shell: the page
+            // hears it as a `scroll`, and what its listener changes is the next frame.
+            if let Some(view) = self.inner.windows.get_mut(&window_id)
+                && let Some(page) =
+                    (&mut *view.doc as &mut dyn std::any::Any).downcast_mut::<PageDoc>()
+                && page.report_scroll()
+            {
                 view.request_redraw();
             }
             let rendered = self.clock.frames.fetch_add(1, Ordering::Relaxed) + 1;
@@ -2234,6 +2423,8 @@ impl ApplicationHandler for Shell {
             }
         }
 
+        self.sync_chrome(event_loop);
+
         // A static document queues exactly one redraw (`View::resume`) and an animating one
         // re-arms itself, so neither reliably produces N. Ask for the next frame ourselves.
         if self.more_frames()
@@ -2248,7 +2439,7 @@ impl ApplicationHandler for Shell {
 /// provider are carried over through a throwaway document, because `View::replace_document` reads
 /// them from the document being replaced and drops it.
 fn swap_doc(
-    windows: &mut std::collections::HashMap<WindowId, blitz_shell::View<VelloWindowRenderer>>,
+    windows: &mut std::collections::HashMap<WindowId, blitz_shell::View<WindowRend>>,
     window_id: WindowId,
     new: Box<dyn Document>,
 ) -> Box<dyn Document> {
@@ -2265,6 +2456,15 @@ fn swap_doc(
     let old = std::mem::replace(&mut view.doc, Box::new(stand_in));
     view.replace_document(new, false);
     old
+}
+
+/// Put `text` on the clipboard as plain text, as blitz-shell does for a page's copy. A clipboard that
+/// refuses it leaves the clipboard as it was; there is nothing else to do about it here.
+fn set_clipboard(event_loop: &dyn ActiveEventLoop, text: String) {
+    let data = DataTransferSendBuilder::new(text)
+        .with_type(TypeHint::Plaintext, |text, _| Some(text.clone()))
+        .build();
+    let _ = event_loop.set_clipboard(data);
 }
 
 /// Ask winit for the clipboard as plain text, as blitz-shell does for a text field's paste; the text

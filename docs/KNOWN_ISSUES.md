@@ -2,9 +2,10 @@
 
 `- <issue> | <severity> | found by (role/task) | <status>`
 
-- File inputs are inert: blitz-dom's `file-input` feature is off (D162), so `<input type=file>` opens no
-  picker and never exposes a local path in its value; a POST that includes one sends no file part.
-  | minor | audit-file-input-crash | open (by design)
+- File inputs cannot choose a file: blitz-dom's `file-input` feature is off (D162), so `<input type=file>` opens no
+  picker and never exposes a local path in its value. Since D355 a submit still sends the field as a browser
+  does with nothing chosen: a multipart part with `filename=""` and an empty body, or `name=` in the other
+  encodings. | minor | audit-file-input-crash | open (by design)
 - Decoded images now share a per-document pixel budget (D163): 128 Mpx / 512 MiB RGBA, charged from
   the declared header size. An image whose header gives no size keeps the old path, bounded by the
   body cap and the decoder's own limits. | minor | audit-image-budget | recorded
@@ -49,12 +50,17 @@
   Splitting it needs a blitz-dom API that does not exist at this version. | minor | T24 Developer (documented in
   `scripts/bench.sh` and docs/PROGRESS.md) | open, M8 may want it
 - **The address bar is a title-bar entry mode, not a drawn field (D20).** Ctrl+L, type, Enter/Esc; no click-to-focus,
-  caret movement or selection, and the typed text lives only in the window title. Ctrl+V and Shift+Insert paste the
+  and the typed text lives only in the window title, with the caret drawn as `_` at the end or
+  `│` inside (the arrows, Ctrl+arrows by word, Home/End, Delete and Ctrl+Backspace edit at it, window-free in
+  `crates/meow-shell/tests/address_caret.rs`). Shift with those keys selects a part, shown in brackets, which
+  typing, a paste, Backspace or Delete replaces (D385, `crates/meow-shell/tests/address_select.rs`); Ctrl+C or
+  Ctrl+Insert copies a selection and Ctrl+X or Shift+Delete cuts it (D386, `crates/meow-shell/tests/address_copy.rs`;
+  the clipboard write itself needs a window and is untested headless). There is no mouse selection. Ctrl+V and Shift+Insert paste the
   clipboard's first non-blank line at the end (control and bidi-override characters dropped, the entry capped at
   `MAX_ENTRY_BYTES`, 8 KiB); `UrlEntry::paste` is tested window-free, the clipboard read itself needs a window. The key paths are unit-tested
   but a real key press into the window is untested headless. It completes from history and bookmarks (D84) with one
   best match, shown in the title; there is no list to cycle through (no widget to draw it in), no frecency beyond
-  recency, and the completion is never spliced into the text. While a page loads the title says so and Esc stops it, but there is no drawn progress or cancel control.
+  recency, and the completion is never spliced into the text. While a page loads the title says so, a thin bar grows along the top of the window (D357), and Esc stops it; there is no cancel control to click.
   | minor | M3 A2 | open
 - **Links and forms: `target=_blank` — and any form target that names a window — opens a background tab.** Blitz ignores `target`, so a press on a
   `target=_blank` link (or Enter on it) sends the page's synthetic click first: its listeners run, and the
@@ -64,13 +70,13 @@
   the target on the queued submit, and the result's history starts in the new tab while this tab keeps its document.
   A form target that is not `_self` or `_top` does the same, because this browser has no named windows to reuse;
   `_self`, `_top` and an empty target submit in place. Keyboard scrolling
-  yields only to a focused text field; wheel scrolling is blitz-shell's. A link click now goes through the same
+  yields only to a focused text field; wheel scrolling is blitz-shell's, and the page hears it as a `scroll` (D354). A link click now goes through the same
   worker-backed navigation as the address bar (D94), so it no longer blocks the window. | minor | M4 | open
 - **M5 (tabs, forms): form submits need http(s), and a few form rules are missing.** A form is sent only when its action
   resolves to http or https (GET with the query the shell builds, POST through `meow_net::post` with the jar, D44); a form
   on a `file://` page with a `file:` action GETs that file with its query (Blitz drops it, the shell queues it: `queue_file_form`,
-  `tests/file_forms.rs`) and a POST to `file:` is refused with a page, PUT/DELETE are logged and dropped, and a POST that includes a file input sends
-  no file part (multipart carries text fields only). The data set itself is the shell's (D70), so `<select>`, `<textarea>`,
+  `tests/file_forms.rs`) and a POST to `file:` is refused with a page, PUT/DELETE are logged and dropped, and a file input sends the empty file a
+  browser sends with nothing chosen (D355), since no file can be chosen yet. The data set itself is the shell's (D70), so `<select>`, `<textarea>`,
   hidden inputs, a control that names the form with `form=`,
   the clicked submit control — a `<button>`'s value is its `value` attribute or empty, and only an `<input type=submit>`
   falls back to `Submit` — and a clicked `<input type=image>`'s coordinates are sent, and a click on a `<label>` submits
@@ -78,7 +84,7 @@
   in the HTML standard and Blink/Gecko). A control inside a disabled `<fieldset>`
   (outside its first legend) is not sent, and POST bodies (urlencoded and multipart) normalise line breaks to CRLF. blitz-dom tracks no `<select>` selectedness, so the `selected` attribute is what the shell
   reads.
-  Tabs: no visible tab strip (title only), background tabs load on a worker like any navigation (D94), and a closed tab's document
+  Tabs: with two or more, a drawn strip over the top 22 px of the page shows them and a click switches (D358); it covers that strip of the page rather than moving it down, and has no close buttons or drag. Background tabs load on a worker like any navigation (D94), and a closed tab's document
   is simply dropped. The Ctrl/middle-click and tab swap paths run only in a real window and are not covered headless.
   | minor | M5 lane A |
   open
@@ -89,13 +95,19 @@
   fetch) sends it as multipart with one binary part per Blob (the File's name else `blob`, its type
   else `application/octet-stream`), while `sendBeacon` still sends the URL-encoded pairs and a Blob
   there is its string form;
-  `XMLHttpRequest` is asynchronous and text-only (D125), no `IndexedDB`, no
-  modules; classic scripts honour `async` and `defer` (D185), and every parsed script still runs — after
-  the first paint now (F019), and `readyState` reads `complete` from the start (F019 step 5, open). The DOM
+  `XMLHttpRequest` is asynchronous (D125); its `responseType` takes `arraybuffer`, `blob` and
+  `json` besides text, and `document` reads as text; a fetched body's bytes reach `arrayBuffer()`/`blob()`
+  as sent, though `Blob` keeps its 1 MiB cap (D363); `indexedDB` is covered below (D375, D378); modules (D372) load only
+  from the page's own origin (a cross-origin one needs CORS, which is not checked) and bare specifiers
+  fail (no import maps), a static import the prefetch scan misses and every `import()` are fetched on
+  the page's thread when QuickJS asks, `import.meta` carries no `url`, and a script element's `async`
+  reads its attribute (a created script's is not `true` by default); classic scripts honour `async` and `defer` (D185), and every parsed script still runs — after
+  the first paint now (F019), and `readyState` follows the page: `loading` while its scripts run,
+  `interactive` before `DOMContentLoaded`, `complete` before `load` (D326). The DOM
   matches `prelude.js` today: the document has
   `getElementById`, `querySelector`/`querySelectorAll`, `getElementsByTagName`/`getElementsByClassName`,
   `getElementsByName`, `createElement`, `createTextNode`, `body`/`head`/`documentElement`, `title`,
-  `scripts`/`currentScript`, `links`/`anchors`/`images`, `readyState`, `hidden`, `fonts`, `hasFocus`,
+  `scripts`/`currentScript`, `links`/`anchors`/`images`, `readyState`, `hidden`/`visibilityState` (the tab on screen or not), `fonts`, `hasFocus`,
   `characterSet`/`contentType` (the response's encoding label, uppercased, and MIME type),
   `activeElement` (the focused element, else the body), `baseURI` (the document's `<base href>`
   resolved, or its own address),
@@ -106,7 +118,10 @@
   `previousElementSibling`, `nodeType`/`nodeName`/`tagName`, `textContent`/`innerText`/`innerHTML`, `cloneNode`
   (a deep clone copies the children in document order, and a cloned `<script>` never runs), and
   `data`/`nodeValue` on text nodes; an element has `id`, `className`, `classList`, `style` (property reads and
-  writes, `setProperty`, `removeProperty`, `getPropertyValue`, `cssText`), `dataset`, `getAttribute`/
+  writes, `setProperty`, `removeProperty`, `getPropertyValue`, `cssText`, and since D356 `length`, `[i]`,
+  `item`, `in` and `for…in` over a fixed list of standard property names; `getPropertyPriority` is always `""`;
+  a write through `style` is not copied into the `style` attribute, so `getAttribute('style')` and `outerHTML` miss it,
+  and a later write to that attribute replaces it, as the reads then show: D361), `dataset`, `getAttribute`/
   `setAttribute`/`hasAttribute`/`removeAttribute`/`getAttributeNames`/`hasAttributes`,
   `getElementsByTagName`/`getElementsByClassName` (the element's descendants, in tree order, never the
   element itself), `appendChild`/`insertBefore`/
@@ -117,7 +132,11 @@
   URL-valued `href`/`src` on the tags that have them;
   `scrollIntoView` puts the element's top at the viewport top (or, with `false`/`{block: "end"}`, its
   bottom at the bottom;
-  `behavior: "smooth"` scrolls at once, and a `display:none` element does nothing); form state is `value` (input,
+  `behavior: "smooth"` scrolls at once, and a `display:none` element does nothing); an element's own
+  `scrollTop`/`scrollLeft`/`scrollTo`/`scrollBy` read and move its box's offset from the last layout,
+  clamped to what it can scroll, at once and with no `scroll` event (the document element's are the
+  window's); `document.elementFromPoint`/`elementsFromPoint` hit-test the last layout, so after a DOM
+  change they answer for the previous frame, and before the first frame they find nothing; form state is `value` (input,
   textarea, select, option), `checked`/`defaultChecked`/`disabled`, and a select's `options`/`selectedOptions`/
   `selectedIndex` with an option's `selected`/`value` (`form_state.rs`; a change by script fires no event and a
   radio is exclusive within its form); globally there is `getComputedStyle` (D337: the inline style's own
@@ -125,9 +144,16 @@
   subtree resolved on demand — and the initial `display`/`visibility` for a detached node or before the
   first frame, `""` for the rest), and there is no restyle before a read, so after a DOM change the
   value is the previous frame's until the next frame (width, height and margins read the last layout),
+  element geometry (`getBoundingClientRect`, `getClientRects` with one rect per element rather than per
+  line, `offset*`, `client*` and `scroll*`: the box of the last layout, so the same frame lag as
+  `getComputedStyle`, and zero before the first frame, outside the document or under `display: none`),
   `getSelection` (D49: `toString` reads the text Ctrl+C copies, `rangeCount`/`isCollapsed` count the
   selection's ranges without building it — a selection made only of inline boxes is still a range — and
-  `removeAllRanges` clears it; no `anchorNode`/`focusNode`/`getRangeAt`) and
+  `removeAllRanges` clears it; no `anchorNode`/`focusNode`/`getRangeAt`), `document.createRange`/`Range`
+  (D369: boundaries, `toString`, compare, `insertNode`, `surroundContents`, `createContextualFragment`
+  — parsed as `innerHTML` is, so its scripts do not run — and contents operations that keep text cut
+  at either end but copy or remove a partly selected element in the middle whole; a range does not
+  follow later tree changes, and its rects are zero) and
   `customElements` (the class's constructor runs once per element; `connectedCallback` when the
   element is connected, `attributeChangedCallback` for the names `observedAttributes` lists, and
   `disconnectedCallback` when an upgraded element leaves the document), and the interface objects
@@ -151,15 +177,32 @@
   character the selection covers, inside one native call the script deadline cannot interrupt, so one
   `toString()` or Ctrl+C over a big page with many inline boxes pays it; `rangeCount`/`isCollapsed` no
   longer reach that path.
-  Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`,
-  `beforeunload`, `unload`, `message`; `CustomEvent` carries `detail`, and `window.postMessage(data, targetOrigin)` delivers a `MessageEvent`
+  Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `pointerdown`/`pointerup`
+  (a `PointerEvent` for the one mouse pointer, fired before `mousedown`/`mouseup`; cancelling `pointerdown`
+  holds back the press's `mousedown` and `mouseup` but not its `click`; no `pointerover`,
+  pointer capture or touch pointers), `pointermove` then `mousemove` for a pointer move (D383: at most
+  one pair each 16 ms, a move in between is dropped rather than delivered late, and a cancelled
+  `pointerdown` holds back `mousemove` until its `pointerup`), `DOMContentLoaded`, `load`,
+  `beforeunload`, `pagehide`, `unload`, `pageshow` (after `load`; `persisted` is always false, there
+  is no back-forward cache), `visibilitychange` (a tab switch, and once when a visible page unloads), `message`;
+  `CustomEvent` carries `detail`, `document.createEvent` builds the interface its
+  name picks from the DOM's legacy table (`Event`/`Events`/`HTMLEvents`, `UIEvent(s)`, `MouseEvent(s)`, `KeyboardEvent`,
+  `FocusEvent`, `CustomEvent`, `MessageEvent`, `StorageEvent`; any other name throws `NotSupportedError`) with
+  `initCustomEvent`, `initUIEvent` and `initMouseEvent` (D347; no `initKeyboardEvent`, and an `init*` call during a
+  dispatch is not ignored as the spec asks), and `window.postMessage(data, targetOrigin)` delivers a `MessageEvent`
   (`data`, the page's own `origin`, the window as `source`) on a zero-delay timer, dropping a foreign `targetOrigin`
-  silently. There is no capture phase (`capture` is treated as bubble), no `mousemove`/`mouseover`/`resize`/`wheel`, no touch,
+  silently. Dispatch runs the capture, target and bubble phases (D348): `eventPhase`, `composedPath()`, `capture`
+  (boolean or option, part of a listener's identity), `passive` and `signal` work, and an element's path ends at the window;
+  there is no shadow DOM, so `composed` changes nothing. A wheel turn fires `wheel` (a `WheelEvent` in pixels at the
+  element under the pointer, before the page scrolls; cancelling it keeps the page still; listeners are not passive by
+  default, so a page that never cancels still runs before each scroll: D384), `resize` fires at the window
+  at most once a tick when the viewport's CSS size changed (D359), and `mouseover`/`mouseout`/`mouseenter`/`mouseleave`
+  fire as the pointer crosses elements, with no `relatedTarget` (D360). There is no touch,
   `change` for a text field on blur and for the checkbox or radio an activation actually flips, `submit` is synthesized from a click on a submit button or Enter in a text
   field (the form the field names with `form=`, else its nearest `<form>` ancestor; a form with no submit button and more than one text-like
   field refuses the implicit submission, as a browser's does). `scroll` fires once
   per viewport move through the shell's own scroll (a key, Home/End, a restored offset), at the document and window with
-  `scrollY`; the wheel path is blitz-shell's and fires none. Timers: a
+  `scrollY`, and once per wheel step or animated frame that moved the viewport (D354); a wheel's own `wheel` event is not dispatched. Timers: a
   repeating timer is clamped to >= 4 ms and runs once per tick; a tick runs at most 100 callbacks; `requestAnimationFrame`
   is a 16 ms timer, not vsync. Only the active tab's timers run (a background tab's pause), and a hidden tab
   earns no idle refill of its JS budget at all (FR4/D129): whatever is still delivered to it — a settling
@@ -174,7 +217,9 @@
   `pushState`/`replaceState` entries in the page with no navigation (a cross-origin URL is a `SecurityError`), and
   `back`/`forward`/`go` fire `popstate` within them but never leave the document; only `location` and a
   relative `fetch` or `sendBeacon` input see a pushed URL (`document.URL` and links keep the loaded address) and `go(0)` does nothing
-  (`meow-js/tests/history_api.rs`); there is no `window.open`. A same-origin `<base href>` installs as
+  (`meow-js/tests/history_api.rs`); `window.open` opens a background tab only
+  while the user's own click or key press is being handled, one per press, and answers `null` (no handle to
+  the new page, no `about:blank` popup to write into); `_self`/`_top`/`_parent` navigate in place (D362). A same-origin `<base href>` installs as
   blitz's document URL, which is what `document.baseURI` reads; `document.URL` and `location` keep the
   loaded address. A cross-origin (CDN) base is ignored — blitz keeps one URL for the page and its base,
   and that URL is the origin storage, cookies, `window.name` and `fetch` hang off, so taking it would hand
@@ -230,7 +275,9 @@
   the size that motivated D200 — and one such call is seconds past the 2 s budget. **Since D200:** a spent node
   budget refuses `innerHTML` before the parse and a call that goes over removes its own nodes, so the repeated-parse
   case is closed, but one reconstruction call itself still cannot be interrupted. `setText`/`setAttr` keep the 1 MiB
-  cap and the same budget still cannot interrupt a native call. | minor | J2 review, js-budgets Developer | mitigated,
+  cap and the same budget still cannot interrupt a native call. **Since D353:** the parse is linear in what it
+  builds (moving the fragment into place was n² in its siblings), so the largest call the node budget admits
+  takes under a second in a debug build, but it still cannot be interrupted. | minor | J2 review, js-budgets Developer | mitigated,
   blitz-dom's parser
 - The observer constructors are present now (pages that constructed one at load used to abort the rest of their script),
   but they are deliberately partial. `MutationObserver` sees only changes made through the prelude's native-backed
@@ -242,6 +289,26 @@
   `ResizeObserver` never calls back on its own. Neither tracks real geometry, so a script cannot use them to react to
   an actual resize or scroll into view. | minor | js-observers | open, intentional stubs pinned by
   `crates/meow-js/tests/observers.rs`
+- **`Intl` formats in US English only.** QuickJS has no `Intl`; the prelude's (D366) has `NumberFormat`
+  (decimal, percent, currency with a fixed symbol table, compact K/M/B/T, significant digits),
+  `DateTimeFormat` (the field options, `dateStyle`/`timeStyle`, `formatToParts`), `PluralRules`
+  (English cardinal and ordinal), `Collator` (accents and case after the letters, `numeric`),
+  `RelativeTimeFormat` and `ListFormat`, and `toLocaleString`/`localeCompare` answer through them.
+  Every locale resolves to `en-US` and formats as it; there is no `Segmenter`, `DisplayNames`,
+  `Locale`, scientific notation (it formats as standard) or unit names. A named time zone other than
+  UTC or `Etc/GMT±N` keeps the local clock's offset, so a page that asks for `America/New_York` on a
+  machine set to UTC gets UTC times. | minor | D366 | open
+- **`crypto.subtle` only hashes.** `digest` with SHA-1, SHA-256, SHA-384 and SHA-512 works (D370), in
+  a secure context only, as in a browser; `encrypt`, `decrypt`, `sign`, `verify`, `importKey`,
+  `exportKey`, `generateKey` and the rest reject with `NotSupportedError`, so a page that signs a
+  token or decrypts a payload in the page cannot. | minor | D370 | open
+- **`WebSocket` sends no cookies and offers no extensions.** A page's socket (D371) carries `Origin` and
+  the page's subprotocols but no cookies, so a server that signs a socket in by cookie refuses it; no
+  `permessage-deflate`; a page cannot send a message over 1 MiB, and one that large from the server
+  closes the socket with 1009; at most 16 sockets a page; only an HTTP `CONNECT` proxy from the environment is used (no
+  SOCKS); a background tab's socket events wait until the tab is active again, and the event loop
+  polls every 5 ms while a socket is open. A public page cannot open a socket to this machine or the
+  local network, which a page that drives a local app over a socket would need. | minor | D371 | open
 - **Blitz's `is_focussable` reads `disabled` through `attr_parsed::<bool>`**, which the bare attribute the parser writes
   for `<input disabled>` does not satisfy (D61). The Tab order no longer trusts it: `interact::focusables` drops any node
   carrying the `disabled` attribute before it asks, so a disabled field or button is skipped in both directions, and
@@ -304,3 +371,58 @@
   `img-src 'none'` can still display `data:;base64,…` bytes. The bytes are the page's own and nothing
   leaves the machine, so this is a conformance gap rather than an egress one; judging every `data:` URL
   needs a request kind from Blitz. | minor | 02-later-fef3314-254cba8 review | open, needs a request kind
+- **Cross-origin `fetch()` and XHR (CORS, D373)**: another origin answers the page only when its
+  `Access-Control-Allow-Origin` is `*` or the page's origin, and a request that is not a simple one is
+  preflighted with `OPTIONS` first. No credentials ever go cross-origin: no cookies on any hop,
+  `credentials: "include"` and `withCredentials` are ignored, and a `Set-Cookie` in the answer is
+  dropped. Only `GET` and `POST`, as for same-origin fetch; `mode` (`no-cors`, `same-origin`) is not
+  read, so a `no-cors` request is checked like any other and cannot give an opaque response; `Response.type`
+  does not exist. The CORS check is made on the answer the redirect chain lands on, not on each hop.
+  A cross-origin failure reaches the page as `Failed to fetch`; the reason goes to stderr. A public page
+  cannot reach loopback, private, link-local or carrier-grade NAT addresses, by the host or by what it
+  resolves to, but the name is resolved again to connect, so a DNS answer that changes between the two
+  is not caught. `sendBeacon` and module scripts stay same-origin.
+- **Dedicated workers (D374)**: `new Worker(url)` runs a same-origin, JavaScript-typed script on its own
+  thread with its own 32 MiB heap and no DOM; each task (the script, one message, one timer) is cut off
+  after 2 s. A page runs at most 8 workers at once. Messages cross as JSON text, so a `Map`, `Date`,
+  `Blob`, typed array or cycle does not survive (a cycle throws), and the transfer list is ignored. The
+  worker's global has `postMessage`, `onmessage`/message listeners, `close`, `importScripts` (same
+  origin only, fetched synchronously), timers, `queueMicrotask`, `console`, `location.href` and
+  `navigator`, plus `fetch` and XHR (D379: the worker's own origin only, GET or POST, the page's
+  header checks, text bodies, no `AbortSignal`, and the worker's own `Content-Security-Policy` is not
+  read); it has no `WebSocket`, `atob`, `TextEncoder`, `crypto`, `Blob` or `self.onerror`.
+  `type: "module"` throws `NotSupportedError`; `SharedWorker`, service workers, `blob:` and `data:`
+  worker URLs are not implemented. A worker error reaches the page as an `error` event with the
+  message only (line 0).
+- **`indexedDB` (D375, D378)**: each site's databases are saved in one file of its own under the
+  profile's storage directory (`indexeddb/`), read once when a page first uses `indexedDB`, and
+  written at most once a second and when the page goes. A site may keep 16 MiB of databases (as
+  serialised text) and all sites 64 MiB together; a write past either aborts its transaction with a
+  `QuotaExceededError`. Two tabs of one site do not see each other's changes until a page is opened
+  after the other saved, and the one that saves last wins. A page with no address of its own or an
+  opaque origin keeps its databases in memory only. Every committed write serialises the whole site,
+  so a site with large databases writes more slowly. Transactions are not isolated from one another
+  (two readwrite transactions on one store interleave their requests), a request made after its
+  transaction committed throws `TransactionInactiveError` but one made late in a promise chain is
+  still accepted, a version change does not wait for other connections to close (no `blocked`), an
+  index is rebuilt from the records on each read, and a success handler that throws does not abort
+  its transaction.
+- **`<canvas>` 2D drawing is partial (D376)**: shapes, paths (with Path2D and SVG path data), arcs,
+  transforms, clips, solid colours, linear and radial gradients, `globalAlpha`, composite modes, line
+  styles and dashes, `drawImage` from a canvas or a loaded `<img>`, `getImageData`/`putImageData` and
+  PNG `toDataURL`/`toBlob` work, and so does text (D377, below). Patterns (D380: `repeat-x` and `repeat-y` tile
+  both ways, like `repeat`) and hit testing work too. Shadows are drawn too (D381: the blur is three box
+  passes close to the spec's Gaussian, and the shadow is laid with `source-over` whatever the
+  composite mode). Conic gradients and `filter` are not drawn.
+  A stroke whose transform changed after its points were added is drawn with the stroke-time
+  transform for the whole path. One canvas holds at most 8,388,608 pixels and a page's canvases 64 MiB
+  together (at most 256 canvases); past that a canvas draws nothing. WebGL and `OffscreenCanvas` are
+  not implemented (`getContext("webgl")` answers null). The whole bitmap is copied to the element after
+  each call into JS that drew on it, so a large canvas animated every frame is slow.
+- **Canvas text (D377)**: `fillText`, `strokeText` and `measureText` use the page's own fonts through the
+  same text engine as the page, one line, left to right only (`direction` is not read, so `start`
+  and `end` act as `left` and `right`); `letterSpacing`, `wordSpacing`, `fontKerning`, `font-stretch`
+  and small caps in `font` are accepted and not applied; `em` and `%` sizes count from 10px, not the
+  canvas element's own font size. The `hanging` baseline is placed at 80% of the ascent. Text past
+  4096 characters is cut, and a font size past 2048px is drawn at 2048px.
+

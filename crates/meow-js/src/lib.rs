@@ -9,20 +9,28 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use blitz_dom::{BaseDocument, DocumentConfig, LocalName, NodeData, NodeId, QualName, ns};
 use blitz_traits::navigation::NavigationOptions;
-use rquickjs::{CatchResultExt, Coerced, Context, Ctx, Error, Function, Object, Runtime};
+use rquickjs::{
+    ArrayBuffer, CatchResultExt, Coerced, Context, Ctx, Error, Function, Object, Runtime,
+};
 
+mod canvas;
+mod canvas_text;
+mod idb_disk;
+mod modules;
+mod socket;
 /// The temp-dir guard the tests use: one file in `tests/common`, compiled here too so the unit tests
 /// drop their directories the way the integration tests do.
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 mod test_common;
+mod worker;
 
 /// Heap ceiling for one document's runtime; a script past it gets an "out of memory" exception.
 pub const MEMORY_LIMIT: usize = 64 << 20;
@@ -1344,6 +1352,9 @@ pub enum ScrollRequest {
 
 type PendingScroll = Rc<RefCell<Option<ScrollRequest>>>;
 
+/// The page's running dedicated workers, oldest first.
+type Workers = Rc<RefCell<Vec<worker::WorkerHandle>>>;
+
 /// One document's JavaScript engine.
 pub struct Js {
     // Field order matters: the context drops before the runtime.
@@ -1354,6 +1365,19 @@ pub struct Js {
     errors: Rc<RefCell<Vec<String>>>,
     /// The `fetch()`es the page has started that have not settled yet (M6).
     fetches: Rc<RefCell<Vec<InFlight>>>,
+    /// The page's open `WebSocket`s, drained by [`Js::poll_fetches`].
+    sockets: Sockets,
+    /// The page's JavaScript modules: its address, the sources fetched ahead, what was loaded.
+    modules: modules::Modules,
+    /// Time spent fetching a module the loader asked for, which [`Js::charge`] leaves out of the
+    /// page's budget.
+    excluded: Rc<Cell<Duration>>,
+    /// The page's running dedicated workers; dropping one stops its thread.
+    workers: Workers,
+    /// The bitmaps of the canvases the page draws on; [`Js::enter`] copies a changed one onto its element.
+    canvases: Rc<RefCell<canvas::Canvases>>,
+    /// The site's `indexedDB` save waiting to be written (at most once a second, and on drop).
+    idb: Rc<RefCell<idb_disk::IdbDisk>>,
     t0: Instant,
     /// Time spent inside JS so far (S6). The page budget is this, not time since load: an idle page
     /// must keep working when the user clicks 5 s after it loaded.
@@ -1382,6 +1406,9 @@ pub struct Js {
     added: Rc<RefCell<Added>>,
     /// Added scripts whose `src` is being fetched; [`Js::poll_fetches`] runs each when it arrives.
     script_fetches: RefCell<Vec<AddedFetch>>,
+    /// The document's external scripts, fetching off this thread since [`Js::prefetch_scripts`];
+    /// [`Js::run_scripts`] takes their bodies from here.
+    prefetch: Option<ScriptFetch>,
     /// `localStorage`'s map, file and dirty bit: written once a second from [`Js::tick`] and once on drop.
     storage: Rc<RefCell<Storage>>,
     /// The document's `Content-Security-Policy` (S13), as `meow-net` read it: a script this refuses
@@ -1437,6 +1464,9 @@ impl ReadyState {
 
 impl Drop for Js {
     fn drop(&mut self) {
+        if let Err(e) = self.idb.borrow_mut().flush(true, Instant::now()) {
+            self.log_error(format!("meow-js: indexedDB: {e}"));
+        }
         let (result, dropped) = {
             let mut storage = self.storage.borrow_mut();
             (storage.flush(true, Instant::now()), storage.take_dropped())
@@ -1472,6 +1502,9 @@ struct AddedFetch {
 /// One `fetch()` the page made: the id its promise is keyed by, and the channel its thread posts the
 /// result on. `ignored` marks a `sendBeacon`: its entry bounds the in-flight count like any fetch, and
 /// the poller then drops the result, so the page has no promise and is not woken by the response.
+/// The page's live sockets, shared by the natives that open, send on and close them and the poller.
+type Sockets = Rc<RefCell<Vec<socket::Socket>>>;
+
 struct InFlight {
     id: f64,
     rx: std::sync::mpsc::Receiver<Fetched>,
@@ -1485,8 +1518,21 @@ struct Fetched {
     headers: Vec<(String, String)>,
     final_url: String,
     redirected: bool,
+    /// The body decoded to text, as `text()` reads it.
     body: Option<String>,
+    /// The bytes the server sent, kept only when the text above does not hold them exactly (not
+    /// UTF-8, a BOM, or bytes UTF-8 rejects): `arrayBuffer()` reads these, and otherwise encodes the
+    /// text back to the same bytes, so a text body is not held twice.
+    bytes: Option<Vec<u8>>,
     error: Option<String>,
+}
+
+/// A response body as the page holds it: the text `text()` reads, and the raw bytes only when the
+/// text does not hold them exactly, since then encoding the text back to UTF-8 gives them anyway.
+fn body_parts(bytes: Vec<u8>, charset: Option<&str>) -> (String, Option<Vec<u8>>) {
+    let (text, _) = meow_net::decode(&bytes, charset);
+    let exact = text.as_bytes() == bytes.as_slice();
+    (text, (!exact).then_some(bytes))
 }
 
 /// What a `fetch()` POST body is declared as when the page named no content type (the Fetch
@@ -1496,9 +1542,8 @@ const DEFAULT_FETCH_CONTENT_TYPE: &str = "text/plain;charset=UTF-8";
 /// Most `fetch()` calls a page may have in flight at once (F4): each is a thread that can hold a 32 MiB body.
 const MAX_PENDING_FETCHES: usize = 16;
 
-/// The rule `fetch()` enforces on its target for now: the same scheme, host and port as the page. A
-/// `file://` page's origin is opaque, so it can fetch nothing (CORS and cross-origin requests are not
-/// implemented).
+/// Whether `fetch()`'s target is the page's own origin: the same scheme, host and port. Anything else
+/// goes through CORS. A `file://` page's origin is opaque, so it is never the same origin.
 fn same_origin(doc: &url::Url, target: &url::Url) -> bool {
     let http = |u: &url::Url| matches!(u.scheme(), "http" | "https");
     http(doc) && http(target) && doc.origin() == target.origin()
@@ -1644,6 +1689,22 @@ impl Js {
         let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
         let errors: Rc<RefCell<Vec<String>>> = Rc::default();
         let fetches: Rc<RefCell<Vec<InFlight>>> = Rc::default();
+        let sockets: Sockets = Rc::default();
+        let modules = modules::for_page(loaded.clone());
+        let excluded: Rc<Cell<Duration>> = Rc::default();
+        rt.set_loader(
+            modules::PageResolver {
+                state: modules.clone(),
+            },
+            modules::PageLoader {
+                state: modules.clone(),
+                deadline: deadline.clone(),
+                excluded: excluded.clone(),
+            },
+        );
+        let workers: Workers = Rc::default();
+        let canvases: Rc<RefCell<canvas::Canvases>> = Rc::default();
+        let idb: Rc<RefCell<idb_disk::IdbDisk>> = Rc::default();
         let t0 = Instant::now();
         let page_deadline = Rc::new(Cell::new(t0 + PAGE_BUDGET));
         let handles = Handles::default();
@@ -1665,6 +1726,10 @@ impl Js {
                     deadline.clone(),
                     errors.clone(),
                     fetches.clone(),
+                    sockets.clone(),
+                    workers.clone(),
+                    canvases.clone(),
+                    idb.clone(),
                     t0,
                     page_deadline.clone(),
                     persistent,
@@ -1693,6 +1758,12 @@ impl Js {
             shared: doc,
             errors,
             fetches,
+            sockets,
+            modules,
+            excluded,
+            workers,
+            canvases,
+            idb,
             t0,
             spent: Cell::new(Duration::ZERO),
             last: Cell::new(t0),
@@ -1704,6 +1775,7 @@ impl Js {
             handles,
             added,
             script_fetches: RefCell::default(),
+            prefetch: None,
             storage,
             policy,
             inline_handlers,
@@ -1834,6 +1906,21 @@ impl Js {
         self.last.set(now);
     }
 
+    /// Whether the shell last called this page's tab visible ([`Js::set_visible`]).
+    pub fn is_visible(&self) -> bool {
+        self.visible.get()
+    }
+
+    /// The page's tab went on or off screen: `document.hidden` follows [`Js::is_visible`], and the
+    /// page's `visibilitychange` listeners run once, at the document and the window. A page that has
+    /// started to unload hears nothing more.
+    pub fn visibility_changed(&self) {
+        let visible = self.visible.get();
+        let _: Option<()> = self.host("visibilityChanged", |ctx| {
+            Ok(rquickjs::Value::new_bool(ctx.clone(), visible))
+        });
+    }
+
     /// The viewport offset a script's `scrollY`/`pageYOffset` read until the next one: the shell writes
     /// it at the start of a call into JS and before a scroll event is dispatched, so a listener woken by
     /// a move sees the new offset.
@@ -1843,7 +1930,10 @@ impl Js {
 
     /// End of a call into JS: the time it took comes off the page budget.
     fn charge(&self, start: Instant) {
-        self.spent.set(self.spent.get() + start.elapsed());
+        // A module fetched while the call ran was network time, not the page's own work.
+        let excluded = self.excluded.take();
+        self.spent
+            .set(self.spent.get() + start.elapsed().saturating_sub(excluded));
         self.last.set(Instant::now());
     }
 
@@ -1852,8 +1942,22 @@ impl Js {
     pub fn enter<R>(&self, doc: &mut BaseDocument, f: impl FnOnce(&Doc) -> R) -> R {
         std::mem::swap(doc, &mut *self.shared.borrow_mut());
         let r = f(&self.shared);
+        self.flush_canvases();
         std::mem::swap(doc, &mut *self.shared.borrow_mut());
         r
+    }
+
+    /// Puts each canvas the page drew on since the last call onto its element as the image the painter
+    /// draws, while the page's document is entered.
+    fn flush_canvases(&self) {
+        let dirty = self.canvases.borrow_mut().take_dirty();
+        if dirty.is_empty() {
+            return;
+        }
+        let mut doc = self.shared.borrow_mut();
+        for (id, width, height, rgba) in dirty {
+            doc.set_element_raster_image(NodeId::from_u64(id as u64), width, height, rgba);
+        }
     }
 
     /// Errors logged since the last call (handlers, timers; each is `meow-js: <what>: <message>`).
@@ -1913,7 +2017,19 @@ impl Js {
         chain: &[NodeId],
         init: &[(&str, Val)],
     ) -> Outcome {
+        // The user's own press is the one moment a page may open a tab (`window.open`), and only
+        // once per press: the mark lives for this dispatch and the first open takes it.
+        let activates = matches!(
+            ty,
+            "click" | "dblclick" | "mousedown" | "mouseup" | "keydown" | "keyup" | "submit"
+        );
+        if activates {
+            USER_ACTIVATION.with(|flag| flag.set(true));
+        }
         let outcome = self.fire(ty, bubbles, chain, init);
+        if activates {
+            USER_ACTIVATION.with(|flag| flag.set(false));
+        }
         self.run_added();
         outcome
     }
@@ -1964,11 +2080,22 @@ impl Js {
         });
     }
 
+    /// The viewport's CSS size changed (a window resize or a zoom): one `resize` event at the window.
+    /// Folding several changes into one event is the shell's business.
+    pub fn resized(&self) {
+        let _: Option<()> = self.host("resized", |ctx| {
+            Ok(rquickjs::Value::new_undefined(ctx.clone()))
+        });
+    }
+
     /// Run the timers due at `now`, at most [`MAX_TIMERS_PER_TICK`] callbacks, and give the page the
     /// `MediaQueryList` `change`s a scheme flip owes it; returns how many callbacks ran.
     pub fn tick(&self, now: Instant) -> usize {
         let ran = self.run_timers(now) + usize::from(self.media_scheme_changed());
         self.run_added();
+        if let Err(e) = self.idb.borrow_mut().flush(false, now) {
+            self.log_error(format!("meow-js: indexedDB: {e}"));
+        }
         // After the callbacks: a timer's `setItem` is part of this tick, and the file is written at most
         // once a second. A failed write keeps the map dirty and the next tick retries it; a batched
         // write the merge dropped for the quota is reported once. Only a clean store that asked for a
@@ -2101,7 +2228,12 @@ impl Js {
                 init.set("redirected", result.redirected)?;
                 match (&result.error, &result.body) {
                     (Some(error), _) => init.set("error", error.as_str())?,
-                    (None, Some(body)) => init.set("body", body.as_str())?,
+                    (None, Some(body)) => {
+                        init.set("body", body.as_str())?;
+                        if let Some(bytes) = &result.bytes {
+                            init.set("bytes", ArrayBuffer::new_copy(ctx.clone(), bytes)?)?;
+                        }
+                    }
                     (None, None) => {}
                 }
                 Ok(init.into_value())
@@ -2125,18 +2257,131 @@ impl Js {
             });
             arrived
         };
-        let settled = done.len() + scripts.len();
+        let settled = done.len() + scripts.len() + self.poll_workers();
         for (id, label, source) in scripts {
             self.run_added_script(id, &label, source, true);
         }
+        let socket_events = self.poll_sockets();
         self.run_added();
-        settled
+        settled + socket_events
+    }
+
+    /// Hand the page what its sockets received since the last poll: at most
+    /// [`socket::EVENTS_PER_POLL`] events a socket, each one dispatched before the next is taken.
+    /// A socket that closed, or whose thread ended, leaves the list. Returns how many were handed over.
+    fn poll_sockets(&self) -> usize {
+        let mut events: Vec<(f64, socket::SocketEvent)> = Vec::new();
+        self.sockets.borrow_mut().retain(|s| {
+            for _ in 0..socket::EVENTS_PER_POLL {
+                match s.events.try_recv() {
+                    Ok(event) => {
+                        let closed = matches!(event, socket::SocketEvent::Closed(..));
+                        events.push((s.id, event));
+                        if closed {
+                            return false;
+                        }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return true,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        events.push((
+                            s.id,
+                            socket::SocketEvent::Closed(1006, String::new(), false),
+                        ));
+                        return false;
+                    }
+                }
+            }
+            true
+        });
+        let count = events.len();
+        for (id, event) in events {
+            let _: Option<()> = self.host("wsEvent", |ctx| {
+                let o = Object::new(ctx.clone())?;
+                o.set("id", id)?;
+                match event {
+                    socket::SocketEvent::Open(protocol) => {
+                        o.set("kind", "open")?;
+                        o.set("protocol", protocol)?;
+                    }
+                    socket::SocketEvent::Text(text) => {
+                        o.set("kind", "message")?;
+                        o.set("data", text)?;
+                    }
+                    socket::SocketEvent::Binary(bytes) => {
+                        o.set("kind", "message")?;
+                        o.set(
+                            "bytes",
+                            rquickjs::ArrayBuffer::new_copy(ctx.clone(), &bytes)?,
+                        )?;
+                    }
+                    socket::SocketEvent::Error => o.set("kind", "error")?,
+                    socket::SocketEvent::Closed(code, reason, clean) => {
+                        o.set("kind", "close")?;
+                        o.set("code", code)?;
+                        o.set("reason", reason)?;
+                        o.set("clean", clean)?;
+                    }
+                }
+                Ok(o.into_value())
+            });
+        }
+        count
     }
 
     /// True while a `fetch()`, or the `src` of a script the page added, is still in flight, so the event
     /// loop knows to wake and collect it.
     pub fn has_pending_fetches(&self) -> bool {
-        !self.fetches.borrow().is_empty() || !self.script_fetches.borrow().is_empty()
+        !self.fetches.borrow().is_empty()
+            || !self.script_fetches.borrow().is_empty()
+            || !self.sockets.borrow().is_empty()
+            || !self.workers.borrow().is_empty()
+    }
+
+    /// Hand the page what its workers sent since the last poll, in order: a `message` or an `error` on
+    /// the `Worker` object. A worker whose thread has ended leaves the list. Returns how many events.
+    fn poll_workers(&self) -> usize {
+        let (events, gone) = {
+            let mut workers = self.workers.borrow_mut();
+            let mut events = Vec::new();
+            let mut gone = Vec::new();
+            workers.retain(|w| {
+                loop {
+                    match w.rx.try_recv() {
+                        Ok(event) => events.push((w.id, event)),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break true,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            gone.push(w.id);
+                            break false;
+                        }
+                    }
+                }
+            });
+            (events, gone)
+        };
+        let count = events.len();
+        for (id, event) in events {
+            let _: Option<()> = self.host("workerEvent", |ctx| {
+                let init = Object::new(ctx.clone())?;
+                init.set("id", id)?;
+                match event {
+                    worker::FromWorker::Message(json) => {
+                        init.set("type", "message")?;
+                        init.set("data", json)?;
+                    }
+                    worker::FromWorker::Error(why) => {
+                        init.set("type", "error")?;
+                        init.set("data", why)?;
+                    }
+                }
+                Ok(init.into_value())
+            });
+        }
+        for id in gone {
+            let _: Option<()> = self.host("workerGone", |ctx| {
+                Ok(rquickjs::Value::new_number(ctx.clone(), id))
+            });
+        }
+        count
     }
 
     /// Run the scripts the page added since the last pass (M6, [`Added`]): the inline ones now, in the order
@@ -2205,8 +2450,8 @@ impl Js {
             .collect()
     }
 
-    /// One taken script: run it, fetch it, or refuse it past the cap. A script of another type (a module, a
-    /// data block) is dropped, and so is an inline one with no text yet — shortcut: a browser would still run
+    /// One taken script: run it, fetch it, or refuse it past the cap. A script of another type (a data
+    /// block) is dropped, and so is an inline one with no text yet — shortcut: a browser would still run
     /// the latter once text is added.
     fn run_one_added(
         &self,
@@ -2311,10 +2556,41 @@ impl Js {
         source: Result<String, String>,
         external: bool,
     ) {
+        // A module the page added runs as a module, under the URL its imports resolve against; one
+        // from another origin is refused, as a parsed one is.
+        let module = {
+            let d = self.shared.borrow();
+            let page = d.url().clone();
+            d.get_node(id).filter(|node| is_module(node)).map(|_| {
+                if external {
+                    page.join(label)
+                        .ok()
+                        .filter(|url| modules::allowed(self.base.as_ref().or(Some(&page)), url))
+                        .map(|url| url.to_string())
+                        .ok_or_else(|| {
+                            format!(
+                                "{label} is another origin, and cross-origin modules are not loaded"
+                            )
+                        })
+                } else {
+                    let mut name = page;
+                    name.set_fragment(Some(&format!("added-module-{}", fid(id))));
+                    Ok(name.to_string())
+                }
+            })
+        };
+        let (source, module) = match module {
+            Some(Err(why)) => (Err(why), None),
+            Some(Ok(name)) => (source, Some(name)),
+            None => (source, None),
+        };
         let loaded = match source {
             Ok(text) => {
                 CURRENT_SCRIPT.with(|c| c.set(Some(id)));
-                let r = self.eval_script(label, &text, external);
+                let r = match &module {
+                    Some(name) => self.eval_module(name, label, &text),
+                    None => self.eval_script(label, &text, external),
+                };
                 CURRENT_SCRIPT.with(|c| c.set(None));
                 if let Err(e) = r {
                     self.log_error(e);
@@ -2374,6 +2650,41 @@ impl Js {
             self.report_exception(label, &line, first)
         };
         if heard {
+            return Ok(());
+        }
+        Err(describe(label, &raw, timed_out))
+    }
+
+    /// Link and run one module script under the name its imports resolve against: its imports load
+    /// through the page's module loader first, and a top-level `await` settles before this returns
+    /// (with the jobs it queued). A module's error is not muted: its imports come from the page's
+    /// own origin.
+    fn eval_module(&self, name: &str, label: &str, src: &str) -> Result<(), String> {
+        let start = self.reset_budget();
+        let timed_out = || Instant::now() > self.deadline.get();
+        let _active = Active::set(&self.handles);
+        let r = self.ctx.with(|ctx| -> Result<(), String> {
+            let promise = match rquickjs::Module::evaluate(ctx.clone(), name, src).catch(&ctx) {
+                Ok(promise) => promise,
+                Err(e) => return Err(e.to_string()),
+            };
+            if let Err(job) = ctx.drain_jobs() {
+                return Err(job
+                    .into_value(&ctx)
+                    .map(|v| coerce(&v))
+                    .unwrap_or_else(|e| e.to_string()));
+            }
+            match promise.result::<rquickjs::Value>() {
+                Some(Err(rquickjs::Error::Exception)) => Err(coerce(&ctx.catch())),
+                Some(Err(e)) => Err(e.to_string()),
+                _ => Ok(()),
+            }
+        });
+        self.charge(start);
+        let Err(raw) = r else { return Ok(()) };
+        let timed_out = timed_out();
+        let (line, first) = describe_parts(label, &raw);
+        if self.report_exception(label, &line, first) {
             return Ok(());
         }
         Err(describe(label, &raw, timed_out))
@@ -2745,6 +3056,94 @@ fn element(ctx: &Ctx<'_>, d: &BaseDocument, id: f64) -> rquickjs::Result<NodeId>
         Some(n) if n.is_element() => Ok(n.id),
         _ => throw(ctx, "stale or invalid node handle"),
     }
+}
+
+/// The geometry list the `geometry` native returns, or `None` when the element has no box.
+fn geometry(d: &BaseDocument, id: NodeId) -> Option<Vec<f64>> {
+    // No style pass has run yet, so there is no layout to read.
+    d.root_element().primary_styles()?;
+    let node = d.get_node(id)?;
+    if !node.flags.is_in_document() {
+        return None;
+    }
+    // A box exists only when this element and every element above it is styled and displayed.
+    let mut up = Some(node);
+    while let Some(n) = up.filter(|n| n.is_element()) {
+        if n.display_style().is_none_or(|s| s.is_none()) {
+            return None;
+        }
+        up = n.parent.and_then(|p| d.get_node(p));
+    }
+    // The border-box origin in document coordinates: the box's own location, then up through the
+    // containing blocks (each of which subtracts its own scroll offset).
+    let origin = |n: &blitz_dom::Node| {
+        let l = n.final_layout().location;
+        match n.containing_block() {
+            Some(cb) => n.with(cb).absolute_position(l.x, l.y),
+            None => blitz_dom::util::Point { x: l.x, y: l.y },
+        }
+    };
+    let (x, y, w, h) = match node.inline_fragment_boxes() {
+        // A non-atomic inline has no box of its own: the union of its line fragments, which sit
+        // relative to the inline root's border box.
+        Some(frags) => {
+            let root = node.inline_root_ancestor()?;
+            let at = origin(root);
+            let mut r: Option<(f32, f32, f32, f32)> = None;
+            for f in frags {
+                r = Some(match r {
+                    None => (f.left, f.top, f.right, f.bottom),
+                    Some((l, t, rr, b)) => (
+                        l.min(f.left),
+                        t.min(f.top),
+                        rr.max(f.right),
+                        b.max(f.bottom),
+                    ),
+                });
+            }
+            let (l, t, rr, b) = r.unwrap_or_default();
+            (at.x + l, at.y + t, rr - l, b - t)
+        }
+        None => {
+            let at = origin(node);
+            let size = node.final_layout().size;
+            (at.x, at.y, size.width, size.height)
+        }
+    };
+    let scroll = d.viewport_scroll();
+    let offset = node.offset_top_left();
+    // CSSOM View falls back to `body` when no positioned ancestor qualifies, except for the root,
+    // `body` itself and a fixed box; blitz-dom walks containing blocks, which skips `body` for an
+    // absolutely placed box.
+    let parent = node.offset_parent().map(|p| p.id).or_else(|| {
+        let body = d
+            .get_node(d.root_element().id)?
+            .children
+            .iter()
+            .copied()
+            .find(|&k| {
+                d.get_node(k)
+                    .is_some_and(|k| k.data.is_element_with_tag_name(&LocalName::from("body")))
+            })?;
+        let fixed = d.resolved_style_value(id, "position") == "fixed";
+        (id != body && id != d.root_element().id && !fixed).then_some(body)
+    });
+    let parent = parent.map_or(-1.0, fid);
+    Some(vec![
+        f64::from(x) - scroll.x,
+        f64::from(y) - scroll.y,
+        f64::from(w),
+        f64::from(h),
+        f64::from(offset.x),
+        f64::from(offset.y),
+        f64::from(w),
+        f64::from(h),
+        f64::from(node.client_width()),
+        f64::from(node.client_height()),
+        f64::from(node.scroll_width()),
+        f64::from(node.scroll_height()),
+        parent,
+    ])
 }
 
 /// Any live node (element, text or comment), or a JS exception.
@@ -3188,6 +3587,38 @@ pub fn unfid(handle: f64) -> NodeId {
     })
 }
 
+/// A pattern style's bitmap ([3, source kind, source, repetition, ...]): another canvas's (kind 0) or a
+/// loaded `<img>`'s (kind 1), padded for `no-repeat`; `None` for any other style or a source with no
+/// pixels yet.
+fn pattern_source(
+    canvases: &canvas::Canvases,
+    d: &BaseDocument,
+    style: &[f64],
+) -> Option<tiny_skia::Pixmap> {
+    if style.first().copied() != Some(3.0) {
+        return None;
+    }
+    let source = unfid(*style.get(2)?);
+    let pixmap = if style.get(1).copied() == Some(0.0) {
+        canvases.snapshot(source.as_u64() as usize)?
+    } else {
+        let img = d.get_node(source)?.element_data()?.raster_image_data()?;
+        canvas::pixmap_from_rgba(img.width, img.height, img.data.as_ref())?
+    };
+    canvas::pattern_bitmap(pixmap, style.get(3).copied().unwrap_or(0.0) as u32)
+}
+
+/// A canvas `font` as the prelude parsed it: families, then [size px, weight, italic].
+fn text_font<'a>(families: &'a str, font: &[f64]) -> canvas_text::TextFont<'a> {
+    let at = |i: usize, v: f64| font.get(i).copied().filter(|x| x.is_finite()).unwrap_or(v) as f32;
+    canvas_text::TextFont {
+        families,
+        px: at(0, 10.0),
+        weight: at(1, 400.0),
+        italic: at(2, 0.0) != 0.0,
+    }
+}
+
 /// What [`install`] hands back to [`Js::new`]: the counter that moves when a native changed the
 /// document (P2-8), the queue of scripts the page added (M6), and this engine's inline-handler gate.
 type Installed = (Rc<Cell<u64>>, Rc<RefCell<Added>>, Rc<Cell<bool>>);
@@ -3201,6 +3632,10 @@ fn install<'js>(
     deadline: Rc<Cell<Instant>>,
     errors: Rc<RefCell<Vec<String>>>,
     fetches: Rc<RefCell<Vec<InFlight>>>,
+    sockets: Sockets,
+    workers: Workers,
+    canvases: Rc<RefCell<canvas::Canvases>>,
+    idb: Rc<RefCell<idb_disk::IdbDisk>>,
     t0: Instant,
     page_deadline: Rc<Cell<Instant>>,
     persistent: bool,
@@ -3531,6 +3966,57 @@ fn install<'js>(
             return Ok::<_, Error>(String::new());
         }
         Ok::<_, Error>(d.resolved_style_value(id, &prop))
+    });
+    // Element geometry from the last layout: `[left, top, width, height]` of the border box in the
+    // viewport, then `offsetLeft`, `offsetTop`, `offsetWidth`, `offsetHeight`, `clientWidth`,
+    // `clientHeight`, `scrollWidth`, `scrollHeight` and the offset parent's handle (-1 for none).
+    // Empty for an element with no box: before the first frame, outside the document, or inside a
+    // `display: none` subtree. A script that changes the tree reads the box of the last frame, as
+    // `computedStyle` reads the last style pass.
+    native!("geometry", |c, d, id: f64| {
+        let id = element(&c, d, id)?;
+        Ok::<_, Error>(geometry(d, id).unwrap_or_default())
+    });
+    // `document.elementFromPoint` (`all` false) and `elementsFromPoint` (`all` true): blitz-dom's
+    // hit test of the last layout at viewport coordinates, topmost first. Nothing before the first
+    // style pass, when there is no layout to hit, and nothing for a point outside the viewport.
+    native!("pointHit", |_c, d, x: f64, y: f64, all: bool| {
+        if d.root_element().primary_styles().is_none() || !x.is_finite() || !y.is_finite() {
+            return Ok::<_, Error>(Vec::new());
+        }
+        let (x, y) = (x as f32, y as f32);
+        let ids = if all {
+            d.elements_from_point(x, y)
+        } else {
+            d.element_from_point(x, y).into_iter().collect()
+        };
+        Ok::<_, Error>(ids.into_iter().map(fid).collect::<Vec<_>>())
+    });
+    // An element's own scroll offset as `[left, top]`, from the last layout: zero before the first
+    // style pass and for an element outside the document.
+    native!("scrollPos", |c, d, id: f64| {
+        let id = element(&c, d, id)?;
+        let node = d.get_node(id).filter(|n| n.flags.is_in_document());
+        Ok::<_, Error>(match node {
+            Some(n) if d.root_element().primary_styles().is_some() => {
+                let o = *n.scroll_offset();
+                vec![o.x, o.y]
+            }
+            _ => vec![0.0, 0.0],
+        })
+    });
+    // Scroll an element's own box to `(x, y)` at once, clamped by blitz-dom to what it can scroll; a
+    // box with nothing to scroll stays at zero. Nothing happens before the first style pass, for a
+    // non-finite coordinate, or for an element outside the document.
+    native!("scrollElement", |c, d, id: f64, x: f64, y: f64| {
+        let id = element(&c, d, id)?;
+        let live = d.get_node(id).is_some_and(|n| n.flags.is_in_document());
+        if live && d.root_element().primary_styles().is_some() && x.is_finite() && y.is_finite() {
+            let x = x.clamp(0.0, MAX_SCROLL_OFFSET);
+            let y = y.clamp(0.0, MAX_SCROLL_OFFSET);
+            d.scroll_to(id, x, y, blitz_dom::ScrollBehavior::Instant);
+        }
+        Ok::<_, Error>(())
     });
     native!("attrNames", |c, d, id: f64| {
         let id = element(&c, d, id)?;
@@ -4274,6 +4760,22 @@ fn install<'js>(
         d.navigation_provider.clone().navigate_to(opts);
         Ok(())
     });
+    // `window.open` to a new tab: only inside the user's own press, which the first open uses up, so a
+    // page cannot open tabs on load, from a timer, or several from one click. `false` when refused.
+    native!("openTab", |c, d, href: String| {
+        let Ok(url) = d.url().join(&href) else {
+            return throw(&c, "invalid url");
+        };
+        if !USER_ACTIVATION.with(Cell::take) {
+            return Ok(false);
+        }
+        let opts = NavigationOptions::new(url, None, d.id());
+        SCRIPT_NAVIGATION.with(|flag| flag.set(true));
+        SCRIPT_REPLACE.with(|flag| flag.set(false));
+        SCRIPT_NEW_TAB.with(|flag| flag.set(true));
+        d.navigation_provider.clone().navigate_to(opts);
+        Ok(true)
+    });
     // `location.hash = …` is a same-document fragment move by definition (the HTML setter never
     // loads), so the request is marked as one: the shell scrolls the page it has instead of guessing
     // from the URL, which a reload can share. A copy of `navigate` with `replace = false`, plus that mark.
@@ -4398,6 +4900,26 @@ fn install<'js>(
             .map_err(|e| rquickjs::Exception::throw_message(&c, &format!("random: {e}")))?;
         Ok::<_, Error>(buf)
     });
+    // `crypto.subtle.digest`: the SHA family the TLS stack already carries, over the bytes the page
+    // handed in. The prelude names the algorithm in its canonical spelling and rejects any other
+    // before it gets here; the hash runs under the interrupt budget like any native.
+    native!("digest", |c, _d, algorithm: String, data: Vec<u8>| {
+        use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, SHA256, SHA384, SHA512, digest};
+        let algorithm = match algorithm.as_str() {
+            "SHA-1" => &SHA1_FOR_LEGACY_USE_ONLY,
+            "SHA-256" => &SHA256,
+            "SHA-384" => &SHA384,
+            "SHA-512" => &SHA512,
+            _ => {
+                return Err(rquickjs::Exception::throw_dom(
+                    &c,
+                    "NotSupportedError",
+                    "Unrecognized algorithm name",
+                ));
+            }
+        };
+        Ok::<_, Error>(digest(algorithm, &data).as_ref().to_vec())
+    });
     n.set("storageQuota", STORAGE_QUOTA as f64)?;
     n.set(
         "now",
@@ -4434,6 +4956,430 @@ fn install<'js>(
             to_stderr(&console_line(&level, &msg));
         })?,
     )?;
+    // `WebSocket`. `wsOpen` resolves the URL against the document, refuses a scheme, a mixed
+    // ws: socket, a policy's `connect-src` and a page over its socket cap before any thread starts, and
+    // otherwise hands the connection to a socket thread; it returns the refusal, or null. `wsSend` and
+    // `wsClose` queue for that thread and never block the page.
+    {
+        let doc = doc.clone();
+        let deadline = deadline.clone();
+        let sockets = sockets.clone();
+        let policy = policy.clone();
+        n.set(
+            "wsOpen",
+            Function::new(
+                ctx.clone(),
+                move |c: Ctx<'js>, id: f64, url: String, protocols: Vec<String>| {
+                    if Instant::now() > deadline.get() {
+                        return throw(&c, "script budget exceeded");
+                    }
+                    let base = doc.borrow().url().clone();
+                    let target = match meow_net::ws_target(base.as_str(), &url) {
+                        Ok(target) => target,
+                        Err(why) => return Ok(Some(why)),
+                    };
+                    // `connect-src` names http(s) sources, and a socket's scheme maps onto them.
+                    let mut as_http = target.clone();
+                    let _ = as_http.set_scheme(if target.scheme() == "wss" {
+                        "https"
+                    } else {
+                        "http"
+                    });
+                    if !policy
+                        .borrow()
+                        .allows_connect(base.as_str(), as_http.as_str())
+                    {
+                        return Ok(Some("refused by the page's connect-src".to_owned()));
+                    }
+                    if sockets.borrow().len() >= socket::MAX_SOCKETS {
+                        return Ok(Some(format!(
+                            "too many WebSockets open (limit {})",
+                            socket::MAX_SOCKETS
+                        )));
+                    }
+                    let Some(sock) =
+                        socket::open(id, base.to_string(), target.to_string(), protocols)
+                    else {
+                        return Ok(Some("could not start the socket".to_owned()));
+                    };
+                    sockets.borrow_mut().push(sock);
+                    Ok::<Option<String>, Error>(None)
+                },
+            )?,
+        )?;
+    }
+    {
+        let sockets = sockets.clone();
+        let deadline = deadline.clone();
+        n.set(
+            "wsSend",
+            Function::new(
+                ctx.clone(),
+                move |c: Ctx<'js>, id: f64, text: Option<String>, bytes: Option<Vec<u8>>| {
+                    if Instant::now() > deadline.get() {
+                        return throw(&c, "script budget exceeded");
+                    }
+                    let sockets = sockets.borrow();
+                    let Some(sock) = sockets.iter().find(|s| s.id == id) else {
+                        return Ok(0.0);
+                    };
+                    let (len, message) = match (text, bytes) {
+                        (Some(text), _) => (text.len(), socket::Outgoing::Text(text)),
+                        (None, Some(bytes)) => (bytes.len(), socket::Outgoing::Binary(bytes)),
+                        (None, None) => return Ok(0.0),
+                    };
+                    if len > meow_net::WS_MAX_MESSAGE {
+                        return Err(rquickjs::Exception::throw_range(
+                            &c,
+                            "WebSocket message is larger than this build sends",
+                        ));
+                    }
+                    let total = sock
+                        .buffered
+                        .fetch_add(len, std::sync::atomic::Ordering::Relaxed)
+                        + len;
+                    let _ = sock.out.send(message);
+                    Ok::<f64, Error>(total as f64)
+                },
+            )?,
+        )?;
+    }
+    {
+        let sockets = sockets.clone();
+        native!("wsClose", |_c, _d, id: f64, code: f64, reason: String| {
+            if let Some(sock) = sockets.borrow().iter().find(|s| s.id == id) {
+                let _ = sock.out.send(socket::Outgoing::Close(code as u16, reason));
+            }
+            Ok::<_, Error>(())
+        });
+    }
+    {
+        let sockets = sockets.clone();
+        native!("wsBuffered", |_c, _d, id: f64| {
+            Ok::<_, Error>(
+                sockets
+                    .borrow()
+                    .iter()
+                    .find(|s| s.id == id)
+                    .map_or(0.0, |s| {
+                        s.buffered.load(std::sync::atomic::Ordering::Relaxed) as f64
+                    }),
+            )
+        });
+    }
+    // Dedicated workers: the script must be the page's own origin and allowed by its policy;
+    // each worker is a thread and a runtime, at most `worker::MAX_WORKERS` at once. A refusal comes
+    // back as the [name, message] of the `DOMException` the prelude throws.
+    {
+        let workers = workers.clone();
+        let policy = policy.clone();
+        native!("workerStart", |_c, d, id: f64, url: String| {
+            let refuse = |name: &str, why: &str| Ok(Some(vec![name.to_owned(), why.to_owned()]));
+            let base = d.url().clone();
+            let Ok(target) = base.join(&url) else {
+                return refuse("SyntaxError", "invalid worker url");
+            };
+            if !same_origin(&base, &target) {
+                return refuse(
+                    "SecurityError",
+                    "a worker's script must be the page's own origin",
+                );
+            }
+            if !policy
+                .borrow()
+                .allows_added_external(base.as_str(), target.as_str(), None)
+            {
+                return refuse("SecurityError", "blocked by Content-Security-Policy");
+            }
+            if workers.borrow().len() >= worker::MAX_WORKERS {
+                return refuse(
+                    "QuotaExceededError",
+                    &format!("too many workers (limit {})", worker::MAX_WORKERS),
+                );
+            }
+            match worker::spawn(id, base.to_string(), target.to_string()) {
+                Ok(handle) => {
+                    workers.borrow_mut().push(handle);
+                    Ok::<_, Error>(None)
+                }
+                Err(why) => refuse("OperationError", &why),
+            }
+        });
+    }
+    {
+        let workers = workers.clone();
+        native!("workerPost", |_c, _d, id: f64, json: String| {
+            if json.len() > worker::MAX_WORKER_MESSAGE {
+                return Ok(Some(vec![
+                    "DataCloneError".to_owned(),
+                    "the message is over the 1 MiB limit".to_owned(),
+                ]));
+            }
+            let workers = workers.borrow();
+            let Some(w) = workers.iter().find(|w| w.id == id) else {
+                return Ok::<_, Error>(None);
+            };
+            Ok(w.post(json)
+                .err()
+                .map(|why| vec!["QuotaExceededError".to_owned(), why]))
+        });
+    }
+    {
+        let workers = workers.clone();
+        native!("workerTerminate", |_c, _d, id: f64| {
+            workers.borrow_mut().retain(|w| w.id != id);
+            Ok::<_, Error>(())
+        });
+    }
+    // `<canvas>` 2D drawing: the prelude's context keeps the state and builds paths in device
+    // coordinates; these natives draw into the canvas's bitmap. A canvas past its size cap has no
+    // bitmap, and every one of these leaves it alone.
+    {
+        let canvases = canvases.clone();
+        native!("canvasInit", |_c, _d, id: f64, width: f64, height: f64| {
+            let size = |v: f64| {
+                if v.is_finite() && v >= 0.0 {
+                    v.min(f64::from(u32::MAX)) as u32
+                } else {
+                    0
+                }
+            };
+            Ok::<_, Error>(canvases.borrow_mut().init(
+                unfid(id).as_u64() as usize,
+                size(width),
+                size(height),
+            ))
+        });
+    }
+    {
+        let canvases = canvases.clone();
+        native!(
+            "canvasPath",
+            |_c, d, id: f64, kind: u32, path: Vec<f64>, style: Vec<f64>, opts: Vec<f64>| {
+                let pattern = pattern_source(&canvases.borrow(), d, &style);
+                canvases.borrow_mut().path(
+                    unfid(id).as_u64() as usize,
+                    kind,
+                    &path,
+                    &style,
+                    &opts,
+                    pattern.as_ref(),
+                );
+                Ok::<_, Error>(())
+            }
+        );
+    }
+    {
+        let canvases = canvases.clone();
+        native!("canvasShadow", |_c, _d, id: f64, shadow: Vec<f64>| {
+            canvases
+                .borrow_mut()
+                .set_shadow(unfid(id).as_u64() as usize, &shadow);
+            Ok::<_, Error>(())
+        });
+    }
+    {
+        let canvases = canvases.clone();
+        native!("canvasState", |_c, _d, id: f64, op: u32| {
+            canvases.borrow_mut().state(unfid(id).as_u64() as usize, op);
+            Ok::<_, Error>(())
+        });
+    }
+    {
+        let canvases = canvases.clone();
+        native!("canvasRead", |c,
+                               _d,
+                               id: f64,
+                               x: f64,
+                               y: f64,
+                               w: f64,
+                               h: f64| {
+            let (w, h) = (w.max(0.0) as u32, h.max(0.0) as u32);
+            if u64::from(w) * u64::from(h) > canvas::MAX_CANVAS_PIXELS {
+                return throw_range(&c, "the image data is over the canvas size cap");
+            }
+            let bytes =
+                canvases
+                    .borrow()
+                    .read(unfid(id).as_u64() as usize, x as i64, y as i64, w, h);
+            rquickjs::ArrayBuffer::new(c.clone(), bytes)
+        });
+    }
+    {
+        let canvases = canvases.clone();
+        native!(
+            "canvasWrite",
+            |c, _d, id: f64, x: f64, y: f64, w: f64, h: f64, packed: String| {
+                let (w, h) = (w.max(0.0) as u32, h.max(0.0) as u32);
+                let Some(bytes) = unpack_binary_body(&packed) else {
+                    return throw(&c, "image data is not byte-packed");
+                };
+                canvases.borrow_mut().write(
+                    unfid(id).as_u64() as usize,
+                    x as i64,
+                    y as i64,
+                    w,
+                    h,
+                    &bytes,
+                );
+                Ok::<_, Error>(())
+            }
+        );
+    }
+    {
+        let canvases = canvases.clone();
+        native!(
+            "canvasImage",
+            |_c, d, id: f64, kind: u32, source: f64, rect: Vec<f64>, opts: Vec<f64>| {
+                // 0: another canvas's bitmap; 1: an `<img>`'s decoded pixels (none yet: nothing drawn).
+                let pixmap = if kind == 0 {
+                    canvases.borrow().snapshot(unfid(source).as_u64() as usize)
+                } else {
+                    d.get_node(unfid(source))
+                        .and_then(|n| n.element_data())
+                        .and_then(|e| e.raster_image_data())
+                        .and_then(|img| {
+                            canvas::pixmap_from_rgba(img.width, img.height, img.data.as_ref())
+                        })
+                };
+                if let Some(pixmap) = pixmap {
+                    canvases
+                        .borrow_mut()
+                        .image(unfid(id).as_u64() as usize, &pixmap, &rect, &opts);
+                }
+                Ok::<_, Error>(())
+            }
+        );
+    }
+    native!("canvasHit", |_c,
+                          _d,
+                          kind: u32,
+                          path: Vec<f64>,
+                          x: f64,
+                          y: f64,
+                          opts: Vec<f64>| {
+        Ok::<_, Error>(canvas::hit(kind, &path, x, y, &opts))
+    });
+    // Canvas text: `families` and `font`'s [size px, weight, italic] are the context's `font` as the
+    // prelude parsed it; for drawing, `font` goes on with x, y, align (0 start/left, 1 end/right,
+    // 2 center), baseline (0 alphabetic, 1 top, 2 hanging, 3 middle, 4 ideographic/bottom), the
+    // maximum width (negative: none) and 1 to stroke.
+    native!(
+        "canvasMeasure",
+        |_c, d, text: String, families: String, font: Vec<f64>| {
+            let shaped = canvas_text::shape(
+                &d.font_context(),
+                &text,
+                &text_font(&families, &font),
+                false,
+            );
+            Ok::<_, Error>(vec![
+                f64::from(shaped.width),
+                f64::from(shaped.ascent),
+                f64::from(shaped.descent),
+                f64::from(shaped.ink_ascent),
+                f64::from(shaped.ink_descent),
+            ])
+        }
+    );
+    {
+        let canvases = canvases.clone();
+        native!(
+            "canvasText",
+            |_c,
+             d,
+             id: f64,
+             text: String,
+             families: String,
+             font: Vec<f64>,
+             style: Vec<f64>,
+             opts: Vec<f64>| {
+                // `font` carries the place after the font's own four numbers, then whether to stroke.
+                let place: Vec<f64> = font.iter().skip(3).copied().collect();
+                let stroke = font.get(8).is_some_and(|v| *v != 0.0);
+                let pattern = pattern_source(&canvases.borrow(), d, &style);
+                let shaped = canvas_text::shape(
+                    &d.font_context(),
+                    &text,
+                    &text_font(&families, &font),
+                    true,
+                );
+                let Some(glyphs) = shaped.path else {
+                    return Ok::<_, Error>(());
+                };
+                let at = |i: usize, v: f64| {
+                    place.get(i).copied().filter(|x| x.is_finite()).unwrap_or(v) as f32
+                };
+                let max = at(4, -1.0);
+                let squeeze = if max >= 0.0 && shaped.width > max && shaped.width > 0.0 {
+                    max / shaped.width
+                } else {
+                    1.0
+                };
+                let width = shaped.width * squeeze;
+                let dx = match at(2, 0.0) as u32 {
+                    1 => -width,
+                    2 => -width / 2.0,
+                    _ => 0.0,
+                };
+                let dy = match at(3, 0.0) as u32 {
+                    1 => shaped.ascent,
+                    2 => shaped.ascent * 0.8,
+                    3 => (shaped.ascent - shaped.descent) / 2.0,
+                    4 => -shaped.descent,
+                    _ => 0.0,
+                };
+                canvases.borrow_mut().text(
+                    unfid(id).as_u64() as usize,
+                    stroke,
+                    &glyphs,
+                    at(0, 0.0) + dx,
+                    at(1, 0.0) + dy,
+                    squeeze,
+                    &style,
+                    &opts,
+                    pattern.as_ref(),
+                );
+                Ok::<_, Error>(())
+            }
+        );
+    }
+    {
+        let canvases = canvases.clone();
+        native!("canvasPng", |_c, _d, id: f64| {
+            use base64::Engine as _;
+            let png = canvases.borrow().png(unfid(id).as_u64() as usize);
+            Ok::<_, Error>(format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(png)
+            ))
+        });
+    }
+    // `indexedDB` on disk: the prelude loads the site's databases once, at its first use, and hands
+    // back the whole serialised set after each change; a save past the quotas answers why, and the
+    // prelude aborts the transaction with a `QuotaExceededError`. A document with no store (opaque
+    // origin, no data directory) keeps its databases in memory only.
+    native!("idbLoad", |_c, d| {
+        let loaded = store_file(d.url(), persistent)
+            .and_then(|(origin, path)| Some((origin, idb_disk::idb_path(&path)?)))
+            .and_then(|(origin, path)| idb_disk::load(&path, &origin));
+        Ok::<_, Error>(loaded)
+    });
+    {
+        let idb = idb.clone();
+        native!("idbSave", |_c, d, text: String| {
+            let Some((origin, path)) = store_file(d.url(), persistent)
+                .and_then(|(origin, path)| Some((origin, idb_disk::idb_path(&path)?)))
+            else {
+                return Ok::<_, Error>(None);
+            };
+            if let Err(why) = idb_disk::admit(&path, &origin, &text) {
+                return Ok(Some(why));
+            }
+            idb.borrow_mut().stage(path, origin, text);
+            Ok(None)
+        });
+    }
     // `fetch()` (M6): the request runs on its own thread, so a page waiting on the network never holds
     // up the UI thread; the event loop collects the result through `Js::poll_fetches`. The page's promise
     // is rejected, not thrown at, so a caller sees a rejection for anything this refuses. Returns the
@@ -4462,8 +5408,20 @@ fn install<'js>(
                     let Ok(target) = base.join(&url) else {
                         return Ok(Some("invalid url".to_owned()));
                     };
-                    if !same_origin(&base, &target) {
-                        return Ok(Some("cross-origin fetch not supported yet".to_owned()));
+                    // Another origin goes through CORS, on http(s) only. A beacon stays
+                    // same-origin: nobody reads its answer, so there is no CORS check to make.
+                    let cross_origin = !same_origin(&base, &target);
+                    if cross_origin {
+                        let http = |u: &url::Url| matches!(u.scheme(), "http" | "https");
+                        if !http(&base) || !http(&target) {
+                            return Ok(Some(
+                                "only an http(s) page can fetch an http(s) URL of another origin"
+                                    .to_owned(),
+                            ));
+                        }
+                        if ignore_response {
+                            return Ok(Some("a beacon may not go to another origin".to_owned()));
+                        }
                     }
                     let method = method.to_ascii_uppercase();
                     if !matches!(method.as_str(), "GET" | "POST") {
@@ -4523,34 +5481,50 @@ fn install<'js>(
                                     headers: &headers,
                                     body,
                                 };
-                                let done = match meow_net::fetch_page(&doc_url, request) {
-                                    Ok(response) => Fetched {
-                                        status: response.status,
-                                        headers: response.headers,
-                                        final_url: response.final_url,
-                                        redirected: response.redirected,
+                                let answer = if cross_origin {
+                                    meow_net::fetch_cors(&doc_url, request)
+                                } else {
+                                    meow_net::fetch_page(&doc_url, request)
+                                };
+                                let done = match answer {
+                                    Ok(response) => {
                                         // A beacon's response is nobody's to read: skip the decode
-                                        // rather than build a body text that is dropped at the poller.
-                                        body: if ignore_response {
-                                            None
+                                        // rather than build a body that is dropped at the poller.
+                                        let (body, bytes) = if ignore_response {
+                                            (None, None)
                                         } else {
-                                            Some(
-                                                meow_net::decode(
-                                                    &response.body,
-                                                    response.charset.as_deref(),
-                                                )
-                                                .0,
-                                            )
-                                        },
-                                        error: None,
-                                    },
+                                            let (text, bytes) = body_parts(
+                                                response.body,
+                                                response.charset.as_deref(),
+                                            );
+                                            (Some(text), bytes)
+                                        };
+                                        Fetched {
+                                            status: response.status,
+                                            headers: response.headers,
+                                            final_url: response.final_url,
+                                            redirected: response.redirected,
+                                            body,
+                                            bytes,
+                                            error: None,
+                                        }
+                                    }
                                     Err(err) => Fetched {
                                         status: 0,
                                         headers: Vec::new(),
                                         final_url: String::new(),
                                         redirected: false,
                                         body: None,
-                                        error: Some(err.to_string()),
+                                        bytes: None,
+                                        // Another origin's failure reaches the page as Fetch's bare
+                                        // "Failed to fetch", so a page cannot tell a refused port from a
+                                        // CORS refusal and scan with it; the reason goes to the log.
+                                        error: Some(if cross_origin {
+                                            to_stderr(&format!("cross-origin fetch: {err}"));
+                                            "Failed to fetch".to_owned()
+                                        } else {
+                                            err.to_string()
+                                        }),
                                     },
                                 };
                                 tx.send(done).ok();
@@ -4616,6 +5590,8 @@ struct Script {
     /// A `defer` external script: it runs after the parser's own and `async` scripts, when HTML has
     /// the document `"interactive"` — before `DOMContentLoaded`.
     deferred: bool,
+    /// A module script's name, the URL its imports resolve against; `None` for a classic script.
+    module: Option<String>,
 }
 
 /// When a classic external script runs: with the parser's own scripts in document order, after them
@@ -4638,14 +5614,25 @@ enum ScriptSource {
     },
 }
 
-/// A `<script>`'s source when it is a classic script: its `src` to fetch, else its text. shortcut: classic
-/// scripts only; modules and data blocks (json, templates) are skipped.
+/// Whether a `<script>` is a module script (`type="module"`).
+fn is_module(node: &blitz_dom::Node) -> bool {
+    modules::is_module_type(&script_type(node))
+}
+
+/// A `<script>`'s source when it is a classic or module script: its `src` to fetch, else its text.
+/// Data blocks (json, templates) are skipped, and so is a classic script marked `nomodule`, which is
+/// the fallback a page ships for browsers without modules.
 fn classic_source(node: &blitz_dom::Node) -> Option<ScriptSource> {
     let ty = script_type(node);
-    if !CLASSIC_SCRIPT_TYPES
-        .iter()
-        .any(|classic| ty.eq_ignore_ascii_case(classic))
+    let module = modules::is_module_type(&ty);
+    if !module
+        && !CLASSIC_SCRIPT_TYPES
+            .iter()
+            .any(|classic| ty.eq_ignore_ascii_case(classic))
     {
+        return None;
+    }
+    if !module && node.attr(LocalName::from("nomodule")).is_some() {
         return None;
     }
     Some(match node.attr(LocalName::from("src")) {
@@ -4654,10 +5641,10 @@ fn classic_source(node: &blitz_dom::Node) -> Option<ScriptSource> {
             src: src.to_owned(),
             integrity: node.attr(LocalName::from("integrity")).map(str::to_owned),
             // `async` wins when both are present, as in HTML; they mean nothing on an inline script,
-            // which never reaches this arm.
+            // which never reaches this arm. A module is deferred unless it is `async`.
             timing: if node.attr(LocalName::from("async")).is_some() {
                 Timing::Async
-            } else if node.attr(LocalName::from("defer")).is_some() {
+            } else if module || node.attr(LocalName::from("defer")).is_some() {
                 Timing::Defer
             } else {
                 Timing::Parser
@@ -4735,6 +5722,14 @@ fn plan_scripts(
             ScriptSource::External { src, .. } => src.clone(),
         };
         let timing = match &source {
+            // An inline module is deferred, or runs as soon as it can when it is `async`.
+            ScriptSource::Inline(_) if is_module(node) => {
+                if node.attr(LocalName::from("async")).is_some() {
+                    Timing::Async
+                } else {
+                    Timing::Defer
+                }
+            }
             ScriptSource::Inline(_) => Timing::Parser,
             ScriptSource::External { timing, .. } => *timing,
         };
@@ -4743,116 +5738,277 @@ fn plan_scripts(
     planned
 }
 
+/// The `(src, integrity)` of each external script a plan fetches, in plan order: what a prefetch is
+/// matched against before its bodies are used.
+fn fetch_keys(
+    doc: &BaseDocument,
+    base: Option<&url::Url>,
+    planned: &[(NodeId, String, ScriptSource, Timing)],
+) -> Vec<(String, Option<String>)> {
+    planned
+        .iter()
+        .filter_map(|(id, _, source, _)| match source {
+            ScriptSource::External { src, integrity, .. }
+                if !refused_module(doc, base, *id, src) =>
+            {
+                Some((src.clone(), integrity.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A module script from another origin would need CORS, which the module loader does not check: it
+/// is refused before anything is fetched.
+fn refused_module(doc: &BaseDocument, base: Option<&url::Url>, id: NodeId, src: &str) -> bool {
+    doc.get_node(id).is_some_and(is_module) && {
+        let target = base.and_then(|base| base.join(src).ok());
+        !target.as_ref().is_some_and(|t| modules::allowed(base, t))
+    }
+}
+
+/// The document's external scripts fetching on threads of their own (F014, F019): at most
+/// `SCRIPT_THREADS` at a time, and bounded in total — at most [`MAX_EXTERNAL_SCRIPTS`] fetches and
+/// [`MAX_EXTERNAL_BYTES`] of bodies, and one deadline for the whole set. A worker takes no new
+/// script once either is reached, or once the fetch is dropped; what is left over fails with the
+/// reason named, like a failed fetch. [`collect`] waits for one it starts itself; a prefetch keeps one
+/// in the engine so the page's thread is free while the bytes arrive.
+struct ScriptFetch {
+    keys: Vec<(String, Option<String>)>,
+    base: Option<url::Url>,
+    shared: Arc<FetchShared>,
+}
+
+/// What the workers of a [`ScriptFetch`] fill in.
+#[derive(Default)]
+struct FetchSlots {
+    /// One per external script, `None` until a worker fetched it.
+    results: Vec<Option<Result<(String, usize), String>>>,
+    /// Indices into `results`, in the order their fetches landed (`async` scripts run in it).
+    landed: Vec<usize>,
+    /// Workers still running.
+    workers: usize,
+}
+
+struct FetchShared {
+    slots: Mutex<FetchSlots>,
+    ended: Condvar,
+    cursor: AtomicUsize,
+    bytes: AtomicUsize,
+    stop: AtomicBool,
+    started: Instant,
+    deadline: Duration,
+}
+
+/// How many external scripts are fetched at once. A burst limit, not a thread limit: one connection
+/// per script makes the host throttle the whole set (bbc's CDN stalled a 50-way burst past 40 s in one
+/// run of six).
+const SCRIPT_THREADS: usize = 6;
+
+impl ScriptFetch {
+    /// Start fetching `keys` against `base`; `wake` is called once the last worker has ended.
+    fn start(
+        keys: Vec<(String, Option<String>)>,
+        base: Option<url::Url>,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Self {
+        let workers = SCRIPT_THREADS.min(keys.len());
+        let shared = Arc::new(FetchShared {
+            slots: Mutex::new(FetchSlots {
+                results: vec![None; keys.len()],
+                landed: Vec::new(),
+                workers,
+            }),
+            ended: Condvar::new(),
+            cursor: AtomicUsize::new(0),
+            bytes: AtomicUsize::new(0),
+            stop: AtomicBool::new(false),
+            started: Instant::now(),
+            // Read here, on the page's own thread: the workers cannot see a thread-local seam.
+            deadline: batch_deadline(),
+        });
+        let list = Arc::new(keys.clone());
+        for _ in 0..workers {
+            let (job, list, base, ping) = (
+                Arc::clone(&shared),
+                Arc::clone(&list),
+                base.clone(),
+                wake.clone(),
+            );
+            let worker = move || {
+                job.work(&list, base.as_ref());
+                job.end_worker(ping.as_ref());
+            };
+            // No thread to be had: one fewer worker, and `wait` fetches what is left itself.
+            if thread::Builder::new()
+                .name("meow-js".into())
+                .spawn(worker)
+                .is_err()
+            {
+                shared.end_worker(wake.as_ref());
+            }
+        }
+        Self { keys, base, shared }
+    }
+
+    /// Has every worker ended? Then [`ScriptFetch::wait`] does not wait on the network (unless no
+    /// worker could be started at all, when it fetches on the calling thread as before).
+    fn ended(&self) -> bool {
+        self.shared
+            .slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .workers
+            == 0
+    }
+
+    /// Wait for the workers, then fill in every script none of them took: the cap, the body budget or
+    /// the deadline that stopped it, else a fetch on this thread. Answers the bodies, one per key, and
+    /// the keys' indices in the order their fetches landed.
+    fn wait(self) -> (Vec<Result<String, String>>, Vec<usize>) {
+        let shared = &self.shared;
+        let mut slots = shared.slots.lock().unwrap_or_else(|e| e.into_inner());
+        while slots.workers > 0 {
+            slots = shared.ended.wait(slots).unwrap_or_else(|e| e.into_inner());
+        }
+        let FetchSlots {
+            results, landed, ..
+        } = std::mem::take(&mut *slots);
+        drop(slots);
+        let bodies = results
+            .into_iter()
+            .zip(&self.keys)
+            .enumerate()
+            .map(|(at, (result, (src, integrity)))| {
+                let result = match result {
+                    Some(result) => result,
+                    None => match shared.refusal(at) {
+                        Some(why) => Err(why),
+                        None => {
+                            let result = fetch(self.base.as_ref(), src, integrity.as_deref());
+                            if let Ok((_, size)) = &result {
+                                shared.bytes.fetch_add(*size, Ordering::Relaxed);
+                            }
+                            result
+                        }
+                    },
+                };
+                result.map(|(text, _)| text)
+            })
+            .collect();
+        (bodies, landed)
+    }
+}
+
+impl FetchShared {
+    /// Why the external script at `at` may not be fetched now, if a limit says so.
+    fn refusal(&self, at: usize) -> Option<String> {
+        if at >= MAX_EXTERNAL_SCRIPTS {
+            Some(format!(
+                "too many external scripts (over {MAX_EXTERNAL_SCRIPTS})"
+            ))
+        } else if self.bytes.load(Ordering::Relaxed) >= MAX_EXTERNAL_BYTES {
+            Some(format!(
+                "script bodies over {} MiB",
+                MAX_EXTERNAL_BYTES >> 20
+            ))
+        } else if self.started.elapsed() >= self.deadline {
+            Some(format!(
+                "script batch past its {:?} deadline",
+                self.deadline
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// A worker has ended (or never started): the last one wakes whoever waits for the set.
+    fn end_worker(&self, wake: Option<&Arc<dyn Fn() + Send + Sync>>) {
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        slots.workers -= 1;
+        let last = slots.workers == 0;
+        drop(slots);
+        if last {
+            self.ended.notify_all();
+            if let Some(wake) = wake {
+                wake();
+            }
+        }
+    }
+
+    /// One worker: take the next script and fetch it until the list, a limit or a stop ends it.
+    fn work(&self, list: &[(String, Option<String>)], base: Option<&url::Url>) {
+        loop {
+            let at = self.cursor.fetch_add(1, Ordering::Relaxed);
+            let Some((src, integrity)) = list.get(at) else {
+                break;
+            };
+            if self.stop.load(Ordering::Relaxed) || self.refusal(at).is_some() {
+                break;
+            }
+            let result = fetch(base, src, integrity.as_deref());
+            if let Ok((_, size)) = &result {
+                self.bytes.fetch_add(*size, Ordering::Relaxed);
+            }
+            let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            slots.results[at] = Some(result);
+            slots.landed.push(at);
+        }
+    }
+}
+
+impl Drop for ScriptFetch {
+    /// A page that goes before its scripts were fetched takes no more of them: the fetches in flight
+    /// end on their own timeouts, and no worker starts another.
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 fn collect(
     doc: &BaseDocument,
     base: Option<&url::Url>,
     policy: Option<&meow_net::ScriptPolicy>,
+    prefetched: Option<ScriptFetch>,
 ) -> Vec<Script> {
-    let started = Instant::now();
-    // Read once, here, on the page's own thread: the workers below cannot see a thread-local seam.
-    let deadline = batch_deadline();
     let planned = plan_scripts(doc, base, policy);
 
-    // Every external script is fetched concurrently, at most `SCRIPT_THREADS` at a time, and the
-    // results are put back in document order below: execution order is the document's (which is what a
-    // classic script's order rule is about), but a page with 50 script tags — `bbc.com/news` is one,
-    // 3.0 MB — otherwise spends its whole load in 50 serial round-trips before the first frame
-    // (F014). The cap is a burst limit, not a thread limit: one connection per script makes the
-    // host throttle the whole set (bbc's CDN stalled a 50-way burst past 40 s in one run of six).
-    //
-    // The batch is also bounded in total, because this runs on the window thread before the page
-    // exists: at most MAX_EXTERNAL_SCRIPTS fetches and MAX_EXTERNAL_BYTES of bodies (D175), and one
-    // deadline for the whole set. A worker takes no new script once either is reached, and what is
-    // left over fails with the budget named, like a failed fetch.
-    const SCRIPT_THREADS: usize = 6;
+    // Every external script is fetched concurrently and the results are put back in document order
+    // below: execution order is the document's (which is what a classic script's order rule is
+    // about), but a page with 50 script tags — `bbc.com/news` is one, 3.0 MB — otherwise spends its
+    // whole load in 50 serial round-trips (F014). A prefetch of the same list is used as it stands;
+    // one for another list (the tree changed since) is dropped, which stops its workers.
+    let keys = fetch_keys(doc, base, &planned);
     let mut fetched: Vec<Option<Result<String, String>>> = planned.iter().map(|_| None).collect();
-    // (place in `planned`, place among the external scripts, src, integrity). The two places differ
-    // whenever the page has inline scripts, and only the second is what the count cap counts (review:
-    // the "too many external scripts" message used to name scripts the body budget or the deadline
-    // stopped, because it compared this place in all scripts against an external-script cap).
-    let mut external: Vec<(usize, usize, &str, Option<&str>)> = Vec::new();
-    for (index, (_, _, source, _)) in planned.iter().enumerate() {
-        if let ScriptSource::External { src, integrity, .. } = source {
-            external.push((index, external.len(), src.as_str(), integrity.as_deref()));
+    // Each external script's place in `planned`, by its place among the external scripts.
+    let mut places: Vec<usize> = Vec::new();
+    for (index, (id, _, source, _)) in planned.iter().enumerate() {
+        if let ScriptSource::External { src, .. } = source {
+            if refused_module(doc, base, *id, src) {
+                fetched[index] = Some(Err(format!(
+                    "{src} is another origin, and cross-origin modules are not loaded"
+                )));
+            } else {
+                places.push(index);
+            }
         }
     }
-    let completed = Mutex::new(Vec::<usize>::new());
-    if !external.is_empty() {
-        let cursor = AtomicUsize::new(0);
-        let bytes = AtomicUsize::new(0);
-        let slots = Mutex::new(&mut fetched);
-        thread::scope(|scope| {
-            for _ in 0..SCRIPT_THREADS.min(external.len()) {
-                let worker = || loop {
-                    let at = cursor.fetch_add(1, Ordering::Relaxed);
-                    let Some(&(index, _, src, integrity)) = external.get(at) else {
-                        break;
-                    };
-                    // No new fetch past the page budget or the batch deadline: the fill-in below
-                    // names why a script was not fetched.
-                    if at >= MAX_EXTERNAL_SCRIPTS
-                        || bytes.load(Ordering::Relaxed) >= MAX_EXTERNAL_BYTES
-                        || started.elapsed() >= deadline
-                    {
-                        break;
-                    }
-                    let result = fetch(base, src, integrity);
-                    if let Ok((_, size)) = &result {
-                        bytes.fetch_add(*size, Ordering::Relaxed);
-                    }
-                    let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
-                    slots[index] = Some(result.map(|(text, _)| text));
-                    drop(slots);
-                    completed
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(index);
-                };
-                // No thread to be had: the loop below finishes whatever is left, one at a time.
-                if thread::Builder::new()
-                    .name("meow-js".into())
-                    .spawn_scoped(scope, worker)
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
-        for &(index, at, src, integrity) in &external {
-            if fetched[index].is_some() {
-                continue;
-            }
-            let why = if at >= MAX_EXTERNAL_SCRIPTS {
-                Some(format!(
-                    "too many external scripts (over {MAX_EXTERNAL_SCRIPTS})"
-                ))
-            } else if bytes.load(Ordering::Relaxed) >= MAX_EXTERNAL_BYTES {
-                Some(format!(
-                    "script bodies over {} MiB",
-                    MAX_EXTERNAL_BYTES >> 20
-                ))
-            } else if started.elapsed() >= deadline {
-                Some(format!("script batch past its {deadline:?} deadline"))
-            } else {
-                None
-            };
-            fetched[index] = Some(match why {
-                Some(why) => Err(why),
-                None => {
-                    let result = fetch(base, src, integrity);
-                    if let Ok((_, size)) = &result {
-                        bytes.fetch_add(*size, Ordering::Relaxed);
-                    }
-                    result.map(|(text, _)| text)
-                }
-            });
+    let mut completed = Vec::new();
+    if !keys.is_empty() {
+        let job = match prefetched {
+            Some(job) if job.keys == keys && job.base.as_ref() == base => job,
+            _ => ScriptFetch::start(keys, base.cloned(), None),
+        };
+        let (bodies, landed) = job.wait();
+        for (at, body) in bodies.into_iter().enumerate() {
+            fetched[places[at]] = Some(body);
         }
+        completed = landed.into_iter().map(|at| places[at]).collect();
     }
     // Execution order: the parser's own scripts first and in document order; then `async` scripts in
     // the order their fetches landed (they hold nothing up, so document order is not theirs); then
     // `defer` scripts in document order, after every parser script. `async` and `defer` on an inline
     // script were never read, so those scripts are in the first group like any other inline one.
-    let completed = completed.into_inner().unwrap_or_else(|e| e.into_inner());
     let mut order: Vec<usize> = Vec::with_capacity(planned.len());
     let mut taken = vec![false; planned.len()];
     for (index, (_, _, _, timing)) in planned.iter().enumerate() {
@@ -4890,6 +6046,21 @@ fn collect(
         let (id, label, source, deferred) =
             planned[index].take().expect("a script was ordered twice");
         let external = matches!(source, ScriptSource::External { .. });
+        let module = doc
+            .get_node(id)
+            .is_some_and(is_module)
+            .then(|| match &source {
+                ScriptSource::External { src, .. } => base
+                    .and_then(|base| base.join(src).ok())
+                    .map_or_else(|| src.clone(), |url| url.to_string()),
+                ScriptSource::Inline(_) => {
+                    let mut page = base.cloned().unwrap_or_else(|| {
+                        url::Url::parse("about:blank").expect("about:blank parses")
+                    });
+                    page.set_fragment(Some(&format!("inline-module-{index}")));
+                    page.to_string()
+                }
+            });
         scripts.push(Script {
             id,
             label,
@@ -4901,6 +6072,7 @@ fn collect(
             },
             external,
             deferred,
+            module,
         });
     }
     scripts
@@ -5056,6 +6228,15 @@ thread_local! {
 }
 
 thread_local! {
+    /// Set with [`SCRIPT_NAVIGATION`] when the request is a `window.open` to a new tab. Taken by the
+    /// same provider call as the other marks, so it cannot be inherited by the next navigation.
+    static SCRIPT_NEW_TAB: Cell<bool> = const { Cell::new(false) };
+    /// Whether the user's own click or key press is being dispatched to the page right now, and no
+    /// `window.open` has used it yet.
+    static USER_ACTIVATION: Cell<bool> = const { Cell::new(false) };
+}
+
+thread_local! {
     /// The `<script>` whose code is running, for `document.currentScript` (D78); `None` in an inline
     /// handler or a timer, which is what a browser reports.
     static CURRENT_SCRIPT: Cell<Option<NodeId>> = const { Cell::new(None) };
@@ -5080,6 +6261,13 @@ pub fn take_script_replace() -> bool {
 /// navigation was not a fragment assignment.
 pub fn take_script_fragment() -> bool {
     SCRIPT_FRAGMENT.with(Cell::take)
+}
+
+/// Takes the "this navigation is a `window.open` to a new tab" mark: `true` once, for the same
+/// request [`take_script_navigation`] answers for. `false` after that, or when the last navigation
+/// was not a script's new-tab open.
+pub fn take_script_new_tab() -> bool {
+    SCRIPT_NEW_TAB.with(Cell::take)
 }
 
 /// Marks the next navigation on this thread as the page's own (S11). The shell calls it before it
@@ -5225,6 +6413,37 @@ pub fn start_with_policy_and_name(
 }
 
 impl Js {
+    /// Start fetching `doc`'s external scripts on threads of their own and return at once, so the
+    /// page's thread stays free while the bytes arrive; `wake` is called once every fetch has ended.
+    /// [`Js::run_scripts`] then runs the bodies fetched here (waiting for any still in flight) rather
+    /// than fetching again, as long as the page's scripts are still the ones planned now. The same
+    /// limits apply as to a fetch the run starts itself. A page with no external script starts
+    /// nothing and never calls `wake`; a second call while one is running does nothing.
+    pub fn prefetch_scripts(
+        &mut self,
+        doc: &BaseDocument,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) {
+        if self.prefetch.is_some() {
+            return;
+        }
+        let planned = plan_scripts(doc, self.base.as_ref(), Some(&*self.policy.borrow()));
+        let keys = fetch_keys(doc, self.base.as_ref(), &planned);
+        if !keys.is_empty() {
+            self.prefetch = Some(ScriptFetch::start(
+                keys,
+                self.base.clone(),
+                Some(Arc::new(wake)),
+            ));
+        }
+    }
+
+    /// Would [`Js::run_scripts`] start without waiting on the network: no prefetch is running? True
+    /// before any prefetch, and for a page with no external script.
+    pub fn scripts_fetched(&self) -> bool {
+        self.prefetch.as_ref().is_none_or(ScriptFetch::ended)
+    }
+
     /// Run every classic `<script>` of `doc` in document order, then fire `DOMContentLoaded` and
     /// `load`. The page's script and page budgets were started by [`prepare`], so each script gets
     /// what is left of them. Errors are returned (one line each) and are the caller's to log.
@@ -5234,7 +6453,21 @@ impl Js {
         // one call for a document: `PageDoc::run_scripts` takes `scripts_due` once, and a second call
         // on a live engine would move the state back after `load`.
         self.ready.set(ReadyState::Loading);
-        let scripts = collect(doc, self.base.as_ref(), Some(&*self.policy.borrow()));
+        let scripts = collect(
+            doc,
+            self.base.as_ref(),
+            Some(&*self.policy.borrow()),
+            self.prefetch.take(),
+        );
+        // The module scripts' static imports, fetched ahead and several at once before any of them
+        // is linked.
+        let roots: Vec<(String, String)> = scripts
+            .iter()
+            .filter_map(|s| Some((s.module.clone()?, s.source.as_ref().ok()?.clone())))
+            .collect();
+        if !roots.is_empty() {
+            modules::prefetch(&self.modules, &roots, Instant::now() + batch_deadline());
+        }
         let mut errors = vec![];
         self.enter(doc, |_| {
             for s in scripts {
@@ -5246,7 +6479,10 @@ impl Js {
                 }
                 CURRENT_SCRIPT.with(|c| c.set(Some(s.id)));
                 let (r, refused) = match s.source {
-                    Ok(src) => (self.eval_script(&s.label, &src, s.external), false),
+                    Ok(src) => match &s.module {
+                        Some(name) => (self.eval_module(name, &s.label, &src), false),
+                        None => (self.eval_script(&s.label, &src, s.external), false),
+                    },
                     Err(e) => (Err(format!("meow-js: {}:0: {e}", s.label)), true),
                 };
                 // S-sri: a script the loader would not run — a digest that does not match, a fetch

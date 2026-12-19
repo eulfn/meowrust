@@ -18,8 +18,7 @@
   target, event, timestamp, from_label)`, with `handle_click` a wrapper passing `from_label = false`.
   The `label` arm skips the hop when `from_label` is set and recurses with `from_label = true`, and it
   also skips the hop when the bound input is the click's target or an ancestor of it. Plus
-  `use crate::traversal::AncestorTraverser;` in that file's `use crate::{…}` list. Nothing else
-  upstream changed.
+  `use crate::traversal::AncestorTraverser;` in that file's `use crate::{…}` list.
 
 ```diff
 @@ -20,6 +20,7 @@
@@ -82,3 +81,19 @@
                              doc.set_focus_to_at(target_node_id, timestamp);
                          }
 ```
+
+## Second change: moving many children is linear (`src/mutator.rs`)
+
+- Why: `add_children_to_parent` took each moved child out of its old parent with `index_of_child`
+  and `children.retain`, one scan of the old parent's list per child. blitz-html's
+  `parse_inner_html_into_mutator` ends by moving the whole fragment from its temporary root to the
+  element, so one `innerHTML` of n siblings cost n²: 8 000 `<b></b>` took over a second in a debug build.
+- The change: the detach loop now only takes each child's parent link and records
+  `(old parent, child, was in document)`; the new `detach_from_old_parents` groups those by old
+  parent and takes each group out of its parent's list in one pass, recording where each child stood
+  once the leaving children before it had gone. The restyle for the removals is asked once at the
+  lowest and once at the highest of those indexes, which covers every later sibling and both edge
+  children that one call per child hinted. Devtools records and `maybe_record_node` are kept.
+- Verify: `crates/meow-shell/tests/inner_html_scale.rs`.
+
+Nothing else upstream changed.

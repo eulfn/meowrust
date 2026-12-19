@@ -1740,6 +1740,35 @@ impl BaseDocument {
 
     /// Cache a loaded image and apply it to all nodes waiting on it
     /// (`<img>` elements, `background-image` layers and `mask-image` layers).
+    /// Meowrust: the document's font context, shared, so `<canvas>` text is laid out with the same
+    /// fonts (system and `@font-face`) as the page's own text.
+    pub fn font_context(&self) -> Arc<Mutex<FontContext>> {
+        self.font_ctx.clone()
+    }
+
+    /// Meowrust: puts straight RGBA pixels on an element as its image, as a loaded `<img>` gets one, so
+    /// the painter draws them in the element's box; a `<canvas>`'s 2D drawing reaches the screen this
+    /// way. Unknown or non-element nodes are left alone.
+    pub fn set_element_raster_image(
+        &mut self,
+        node_id: NodeId,
+        width: u32,
+        height: u32,
+        rgba: std::sync::Arc<Vec<u8>>,
+    ) {
+        let Some(node) = self.get_node_mut(node_id) else {
+            return;
+        };
+        let Some(element) = node.element_data_mut() else {
+            return;
+        };
+        element.special_data = SpecialElementData::Image(Box::new(ImageData::Raster(
+            RasterImageData::new(width, height, rgba),
+        )));
+        node.clear_layout_cache();
+        node.insert_damage(ALL_DAMAGE);
+    }
+
     fn apply_loaded_image(&mut self, url: &str, image: ImageData) {
         // Get all nodes waiting for this image
         let waiting_nodes = self.pending_images.remove(url).unwrap_or_default();
