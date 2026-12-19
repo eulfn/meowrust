@@ -3228,6 +3228,29 @@ fn subtree_height(d: &BaseDocument, from: NodeId, limit: usize) -> usize {
     deepest
 }
 
+/// One thread counted in a browser-wide count until it is dropped: socket, worker and worker-fetch
+/// threads can wait on the network after their page let go of them, so their caps count the
+/// threads that are alive, not the handles a page still lists. The thread owns its slot, and drops
+/// it when it ends (or when it could not be started).
+pub(crate) struct LiveSlot(&'static std::sync::atomic::AtomicUsize);
+
+impl LiveSlot {
+    /// A slot of `count`, or `None` when `cap` threads already hold one.
+    pub(crate) fn take(count: &'static std::sync::atomic::AtomicUsize, cap: usize) -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        count
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < cap).then_some(n + 1))
+            .ok()
+            .map(|_| LiveSlot(count))
+    }
+}
+
+impl Drop for LiveSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
 /// HTML-escape `s` for text content the way Blitz's serializer does (`html_escape::encode_text`):
 /// `&`, `<` and `>`.
 fn push_text_escaped(out: &mut String, s: &str) {

@@ -6,7 +6,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,11 @@ use rquickjs::{CatchResultExt, Context, Ctx, Function, Object, Runtime};
 
 /// How many workers one page may run at once: each is a thread and a runtime of its own.
 pub(crate) const MAX_WORKERS: usize = 8;
+/// Worker threads alive in the whole browser: a terminated worker's thread runs on while it waits on
+/// the network (its script's load), so the per-page count alone let `new Worker(..).terminate()` in
+/// a loop pile threads up.
+const MAX_LIVE_WORKERS: usize = 2 * MAX_WORKERS;
+static LIVE_WORKERS: AtomicUsize = AtomicUsize::new(0);
 /// The largest message, as JSON text, either way.
 pub(crate) const MAX_WORKER_MESSAGE: usize = 1 << 20;
 /// Each worker's JS heap.
@@ -26,6 +31,10 @@ const WORKER_QUEUE: usize = 64;
 const MAX_WORKER_TIMERS: usize = 1000;
 /// `fetch()`es one worker may have in flight at once, as for a page: each is a thread holding a body.
 const MAX_WORKER_FETCHES: usize = 16;
+/// Worker fetch threads alive in the whole browser: a fetch thread runs on after its worker ended
+/// (`terminate()`), so the per-worker count alone let terminated workers' fetches pile up.
+const MAX_LIVE_WORKER_FETCHES: usize = 2 * MAX_WORKER_FETCHES;
+static LIVE_WORKER_FETCHES: AtomicUsize = AtomicUsize::new(0);
 
 /// What a worker's fetch thread sends back: a response, or the message its promise rejects with.
 struct WorkerFetched {
@@ -74,11 +83,15 @@ fn start_fetch(
         .into_iter()
         .filter(|(name, _)| !name.eq_ignore_ascii_case("content-type"))
         .collect();
+    let live = crate::LiveSlot::take(&LIVE_WORKER_FETCHES, MAX_LIVE_WORKER_FETCHES).ok_or_else(
+        || format!("too many worker fetches in flight in this browser (limit {MAX_LIVE_WORKER_FETCHES})"),
+    )?;
     let (tx, rx) = sync_channel(1);
     let (doc, target) = (script_url.to_owned(), target.to_string());
     std::thread::Builder::new()
         .name("meow-worker-fetch".into())
         .spawn(move || {
+            let _live = live;
             let headers: Vec<(&str, &str)> = pairs
                 .iter()
                 .map(|(n, v)| (n.as_str(), v.as_str()))
@@ -153,13 +166,19 @@ impl Drop for WorkerHandle {
 /// Starts the worker at `script_url` for the page at `doc_url`: the script is fetched on the new thread,
 /// as the page's own request, and run there.
 pub(crate) fn spawn(id: f64, doc_url: String, script_url: String) -> Result<WorkerHandle, String> {
+    let live = crate::LiveSlot::take(&LIVE_WORKERS, MAX_LIVE_WORKERS).ok_or_else(|| {
+        format!("too many workers running in this browser (limit {MAX_LIVE_WORKERS})")
+    })?;
     let (tx, inbox) = sync_channel::<String>(WORKER_QUEUE);
     let (outbox, rx) = sync_channel::<FromWorker>(WORKER_QUEUE);
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     std::thread::Builder::new()
         .name("meow-worker".into())
-        .spawn(move || run(&doc_url, &script_url, &inbox, &outbox, &flag))
+        .spawn(move || {
+            let _live = live;
+            run(&doc_url, &script_url, &inbox, &outbox, &flag);
+        })
         .map_err(|e| format!("cannot start the worker thread: {e}"))?;
     Ok(WorkerHandle { id, tx, rx, stop })
 }

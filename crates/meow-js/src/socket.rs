@@ -26,26 +26,6 @@ pub(crate) const MAX_LIVE_SOCKETS: usize = 4 * MAX_SOCKETS;
 /// Socket threads alive now, in every page.
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 
-/// One live socket thread, counted in [`LIVE`] until it is dropped (when the thread ends, or when it
-/// could not be started).
-struct Live;
-
-impl Live {
-    fn take() -> Option<Live> {
-        LIVE.try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-            (n < MAX_LIVE_SOCKETS).then_some(n + 1)
-        })
-        .ok()
-        .map(|_| Live)
-    }
-}
-
-impl Drop for Live {
-    fn drop(&mut self) {
-        LIVE.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
 /// Bytes of incoming messages a socket thread may have handed over that the page has not taken yet:
 /// past this it stops reading, so the server waits on TCP instead of the engine holding its data.
 const MAX_INBOX: usize = 4 << 20;
@@ -151,7 +131,7 @@ pub(crate) fn open(
     url: String,
     protocols: Vec<String>,
 ) -> Result<Socket, String> {
-    let live = Live::take().ok_or_else(|| {
+    let live = crate::LiveSlot::take(&LIVE, MAX_LIVE_SOCKETS).ok_or_else(|| {
         format!("too many WebSockets open in this browser (limit {MAX_LIVE_SOCKETS})")
     })?;
     let out = Arc::new(Outbox::default());

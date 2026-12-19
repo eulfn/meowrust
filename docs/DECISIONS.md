@@ -3777,3 +3777,22 @@ RED first (never closed) and `unread_messages_stop_the_socket_reading_after_a_fe
 `socket_threads_of_pages_that_went_away_still_count` was RED first (a fifth page opened all 16 sockets
 while 64 threads of gone pages waited on handshakes). All three GREEN after; the six existing socket
 tests unchanged. Date: 2026-12-19.
+
+## D391: worker and worker-fetch threads are counted while they live
+
+Why: the review of PRs #37 and #42. `workerStart` counted the handles a page listed, and
+`terminate()` drops the handle at once, but a worker thread waiting on its script's load (up to the
+30 s network timeout) runs on; `new Worker(url).terminate()` in a loop grew threads without bound.
+A worker's `fetch()` threads are not cancelled when the worker ends either, so terminating and
+respawning workers piled up fetch threads, each holding up to a 32 MiB body.
+
+How: the socket threads' rule (D390), through one helper, `LiveSlot`: every worker thread holds a
+slot of a browser-wide count, `MAX_LIVE_WORKERS` (16, two pages' worth), and every worker fetch
+thread one of `MAX_LIVE_WORKER_FETCHES` (32), from before the thread starts until it ends. Past the
+count `new Worker` throws and a worker's `fetch()` rejects, as past the per-page and per-worker caps.
+
+Verify: `crates/meow-js/tests/worker_threads.rs`
+`worker_and_worker_fetch_threads_count_until_they_end`: step 1 (five workers in turn, each terminated
+after starting 16 fetches of a URL that never answers) was RED first (no fetch refused), step 2 (40
+workers whose script never arrives, each terminated at once) RED first (all 40 started); both GREEN
+after. The worker tests in `workers.rs` pass unchanged. Date: 2026-12-19.
