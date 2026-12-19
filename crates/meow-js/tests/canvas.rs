@@ -326,3 +326,36 @@ fn saved_clips_are_capped_in_bytes() {
         held >> 20
     );
 }
+
+/// `ImageData`'s width and height are plain properties a page can rewrite: `putImageData` with a
+/// forged size is refused, and its work is bounded by the canvas, not by the size the page claims.
+#[test]
+fn put_image_data_with_a_forged_size_is_refused_at_once() {
+    let started = std::time::Instant::now();
+    let got = out(r#"
+        c.width = 1; c.height = 1;
+        var ctx = c.getContext("2d");
+        var im = new ImageData(1, 1);
+        im.width = im.height = 4294967295;
+        try { ctx.putImageData(im, 1e15, 0); out("done"); } catch (e) { out(e.name); }
+    "#);
+    let took = started.elapsed();
+    assert_eq!(got, "RangeError");
+    assert!(
+        took < std::time::Duration::from_secs(1),
+        "putImageData took {took:?}"
+    );
+}
+
+/// Far-off coordinates read and write nothing and never overflow.
+#[test]
+fn image_data_at_far_off_coordinates_reads_and_writes_nothing() {
+    let got = out(r#"
+        var ctx = c.getContext("2d");
+        var read = ctx.getImageData(1e300, 0, 2, 1).data.length;
+        ctx.putImageData(new ImageData(2, 1), 1e300, 0);
+        ctx.putImageData(new ImageData(2, 1), -1e300, -1e300);
+        out(read + ":" + px(ctx, 0, 0));
+    "#);
+    assert_eq!(got, "8:0,0,0,0");
+}

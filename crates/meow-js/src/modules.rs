@@ -35,6 +35,14 @@ type Fetched = Result<(String, usize), String>;
 /// Fetches the prefetch runs at once.
 const PREFETCH_THREADS: usize = 6;
 
+/// Most module fetch threads alive in the whole browser: the page's thread stops waiting for a fetch
+/// at its deadline, and the fetch then ends on its own thread within the network timeout, so a page
+/// that imports in a loop (or reloads itself) would otherwise pile threads up.
+const MAX_LIVE_MODULE_FETCHES: usize = 16;
+
+/// Module fetch threads alive now, in every page.
+static LIVE_MODULE_FETCHES: AtomicUsize = AtomicUsize::new(0);
+
 /// What the page's modules share with the engine: the page's address, the sources fetched ahead, and
 /// what has been loaded so far against the caps.
 #[derive(Default)]
@@ -169,8 +177,14 @@ pub(crate) fn prefetch(state: &Modules, roots: &[(String, String)], deadline: In
         let cursor = Arc::new(AtomicUsize::new(0));
         let (tx, rx) = channel::<(String, Fetched)>();
         for _ in 0..PREFETCH_THREADS.min(urls.len()) {
+            // No slot, no thread: what the prefetch does not bring falls to the loader.
+            let Some(slot) = crate::LiveSlot::take(&LIVE_MODULE_FETCHES, MAX_LIVE_MODULE_FETCHES)
+            else {
+                break;
+            };
             let (urls, cursor, tx, page) = (urls.clone(), cursor.clone(), tx.clone(), page.clone());
             let worker = move || {
+                let _live = slot;
                 loop {
                     let at = cursor.fetch_add(1, Ordering::Relaxed);
                     let Some(url) = urls.get(at) else { break };
@@ -305,11 +319,27 @@ impl Loader for PageLoader {
                     .deadline
                     .get()
                     .saturating_duration_since(Instant::now());
+                // A spent budget, or the browser's module fetch threads all busy, starts no thread.
+                if wait.is_zero() {
+                    return Err(Error::new_loading_message(
+                        name,
+                        "the script budget is spent",
+                    ));
+                }
+                let Some(slot) =
+                    crate::LiveSlot::take(&LIVE_MODULE_FETCHES, MAX_LIVE_MODULE_FETCHES)
+                else {
+                    return Err(Error::new_loading_message(
+                        name,
+                        "too many module fetches in flight in this browser",
+                    ));
+                };
                 let (tx, rx) = sync_channel(1);
                 let url = name.to_owned();
                 let started = std::thread::Builder::new()
                     .name("meow-module".into())
                     .spawn(move || {
+                        let _live = slot;
                         tx.send(super::fetch(page.as_ref(), &url, None)).ok();
                     });
                 let got = match started {
