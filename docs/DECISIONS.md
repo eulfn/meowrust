@@ -3005,4 +3005,23 @@ another: `mouseover` reaches the element and bubbles to the document with a nume
 `mouseenter` does not bubble, moving across fires `mouseout` before `mouseover`, and a second move
 inside the same element fires nothing. All four failed before the change. `scripts/gate.sh`
 prints `GATE ok`.
+## D361: `el.style` reads follow a write to the `style` attribute
+
+Why: the style object parses the `style` attribute on its first read and keeps that copy, adding
+its own writes to it. A later `setAttribute('style', …)`, `removeAttribute('style')` or
+`toggleAttribute('style')` makes Blitz parse the attribute afresh, so the page showed the new
+declarations while `el.style.color` and `cssText` kept answering with the old ones. Scripts that
+reset an element's look through the attribute and then read it back (show/hide helpers, animation
+libraries) got stale values.
+
+How: the style object's state is kept on the element as a hidden `_styleState`, and the three
+attribute methods drop its remembered copy when the attribute named is `style`, so the next read
+parses the attribute again. Writes through `style` still go to the style natives only and not
+into the attribute, which keeps them clear of the `style-src-attr` scrub as before; copying them
+into the attribute would put them in that scrub's path, so it is left out. No cap, timeout or
+trust rule changes.
+
+Verify: `crates/meow-js/tests/style_attribute_reads.rs` reads `style.color`, then writes,
+removes or toggles the attribute and reads again, and writes a property after an attribute write
+and reads both back. All four failed before the change. `scripts/gate.sh` prints `GATE ok`.
 Date: 2026-12-18.

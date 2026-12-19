@@ -639,6 +639,11 @@
   const styleIndex = /^(0|[1-9][0-9]*)$/;
   // The nth declaration's property name, in the order the declarations stand; "" past the end.
   const styleItem = (t, i) => [...styleLive(t).keys()][Number(i)] ?? "";
+  // A write to the `style` attribute replaces the element's declarations (Blitz parses the new value
+  // afresh), so the remembered copy goes with it and the next read parses the attribute again.
+  const styleForget = (el, key) => {
+    if (el._styleState && key.toLowerCase() === "style") el._styleState.cur = null;
+  };
   const styleHandler = {
     get(t, p) {
       if (typeof p !== "string") return undefined;
@@ -753,7 +758,9 @@
       };
     }
     get style() {
-      const style = new Proxy({ id: this._id, cur: null }, styleHandler);
+      const state = { id: this._id, cur: null };
+      const style = new Proxy(state, styleHandler);
+      Object.defineProperty(this, "_styleState", { value: state, configurable: true });
       Object.defineProperty(this, "style", { value: style, configurable: true });
       return style;
     }
@@ -813,6 +820,7 @@
     removeAttribute(name) {
       const key = String(name);
       n.delAttr(this._id, key);
+      styleForget(this, key);
       // A removed value attribute is an empty markup default, not the last value a reset would restore.
       if (key.toLowerCase() === "value" && this._defaultValue !== undefined) this._defaultValue = "";
     }
@@ -856,6 +864,7 @@
       const key = String(name);
       const text = String(v);
       n.setAttr(this._id, key, text);
+      styleForget(this, key);
       // The value attribute is the markup default `reset()` restores: once a script has saved one, a
       // direct attribute write is the new default, as `defaultValue` reads the attribute in a browser.
       if (key.toLowerCase() === "value" && this._defaultValue !== undefined) this._defaultValue = text;
@@ -867,6 +876,7 @@
       const on = force === undefined ? !has : !!force;
       if (on && !has) n.setAttr(this._id, key, "");
       else if (!on && has) n.delAttr(this._id, key);
+      styleForget(this, key);
       return on;
     }
     appendChild(c) {
