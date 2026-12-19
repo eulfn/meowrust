@@ -3966,3 +3966,23 @@ Verify: `a_public_pages_own_host_request_connects_to_no_local_address` (a name t
 `a_public_pages_cross_site_sub_resource_connects_to_no_local_address` connected before and are
 refused after, run with no proxy in the environment; `a_local_page_still_reaches_local_addresses`
 passes both ways. A live rebinding name was not tried. Date: 2026-12-19.
+
+## D402: a file: page's imports are judged where the files really are
+
+Why: the review of 9c0fe06. D397 kept a `file:` page's imports to its folder by comparing the URL
+paths as written, so a symlink inside the folder that points outside it was let through, and a page
+at the disk's root had the whole disk as its folder. A refused `../` import also said the file was
+"another origin", which is not what happened.
+
+How: `modules::in_folder` resolves the page's folder and the file with `canonicalize` before the
+folder check, so a symlink is judged by where it leads. A page whose folder is the root may import
+only the root's own files, never one in a folder under it. A path that cannot be resolved (a file
+that is not there) is judged as written and then fails to load on its own. `modules::refusal` gives
+each refusal its own words: "outside the page's folder" for a `file:` import, the cross-origin
+words otherwise, and both the import resolver and an added module script use it.
+
+Verify: `a_file_page_cannot_import_through_a_symlink_out_of_its_folder`,
+`a_file_page_at_the_disk_root_imports_nothing_below_the_root` and
+`an_import_out_of_a_file_pages_folder_says_so` (`crates/meow-js/tests/modules.rs`) failed before
+and pass after; `a_root_page_imports_only_the_roots_own_files` checks the root rule on the URLs
+alone. Date: 2026-12-19.
