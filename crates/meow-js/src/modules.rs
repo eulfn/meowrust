@@ -123,22 +123,46 @@ pub(crate) fn refusal(page: Option<&url::Url>, url: &url::Url) -> Option<String>
 /// A path that cannot be resolved (a file that is not there) is judged as written; its load then
 /// fails on its own.
 fn in_folder(page: &url::Url, url: &url::Url) -> bool {
+    folder_path(page, url).is_some()
+}
+
+/// [`in_folder`]'s judgement, with the path it judged: the file's real path when it lies in the page's
+/// folder. The loader opens this path, never the URL's, so a symlink swapped in after the check cannot
+/// carry the read out of the folder.
+fn folder_path(page: &url::Url, url: &url::Url) -> Option<std::path::PathBuf> {
     if url.host() != page.host() {
-        return false;
+        return None;
     }
     let (Ok(page_path), Ok(path)) = (page.to_file_path(), url.to_file_path()) else {
-        return false;
+        return None;
     };
-    let Some(folder) = page_path.parent() else {
-        return false;
-    };
+    let folder = page_path.parent()?;
     let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let folder = real(folder);
     let path = real(&path);
-    if folder.parent().is_none() {
-        return path.parent() == Some(folder.as_path());
+    let inside = if folder.parent().is_none() {
+        path.parent() == Some(folder.as_path())
+    } else {
+        path.starts_with(&folder)
+    };
+    inside.then_some(path)
+}
+
+/// A module's source for the page at `page`: a `file:` module from a `file:` page is judged again
+/// here and read from the real path the check judged; anything else is the shared script fetch.
+fn fetch_module(page: Option<&url::Url>, url: &str) -> Result<(String, usize), String> {
+    if let Some(page) = page
+        && page.scheme() == "file"
+        && let Ok(target) = url::Url::parse(url)
+        && target.scheme() == "file"
+    {
+        // The reason first: QuickJS cuts a loading error at 256 bytes.
+        let path = folder_path(page, &target)
+            .ok_or_else(|| format!("outside the page's folder: {target}"))?;
+        let bytes = meow_net::read_file(&path.to_string_lossy()).map_err(|e| e.to_string())?;
+        return Ok((meow_net::decode(&bytes, None).0, bytes.len()));
     }
-    path.starts_with(&folder)
+    super::fetch(page, url, None)
 }
 
 /// The specifiers of a module's static `import`/`export … from` statements, found by a scan that
@@ -237,7 +261,7 @@ pub(crate) fn prefetch(state: &Modules, roots: &[(String, String)], deadline: In
                     if Instant::now() >= deadline {
                         break;
                     }
-                    let got = super::fetch(page.as_ref(), url, None);
+                    let got = fetch_module(page.as_ref(), url);
                     if tx.send((url.clone(), got)).is_err() {
                         break;
                     }
@@ -393,7 +417,7 @@ impl Loader for PageLoader {
                     .name("meow-module".into())
                     .spawn(move || {
                         let _live = slot;
-                        tx.send(super::fetch(page.as_ref(), &url, None)).ok();
+                        tx.send(fetch_module(page.as_ref(), &url)).ok();
                     });
                 let got = match started {
                     Err(_) => Err("could not start the module's fetch".to_owned()),
@@ -452,6 +476,33 @@ mod tests {
             Some(&page),
             &url::Url::parse("http://b.test/m.js").unwrap()
         ));
+    }
+
+    /// The loader opens the path the folder check judged, not the URL's path: a module that is a
+    /// symlink out of the page's folder is refused by the load itself, so a link swapped in after
+    /// the import was resolved reaches nothing.
+    #[cfg(unix)]
+    #[test]
+    fn the_loader_refuses_a_file_module_that_leads_out_of_the_folder() {
+        // Under the workspace's target/tmp, as the tests' own scratch dirs are, never /tmp.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("meow-module-load-{}", std::process::id()));
+        let inner = dir.join("site");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(dir.join("secret.js"), "export const s = 'secret';").unwrap();
+        std::fs::write(inner.join("ok.js"), "export const o = 'ok';").unwrap();
+        let _ = std::fs::remove_file(inner.join("link.js"));
+        std::os::unix::fs::symlink(dir.join("secret.js"), inner.join("link.js")).unwrap();
+        let page = url::Url::from_file_path(inner.join("page.html")).unwrap();
+        let link = url::Url::from_file_path(inner.join("link.js")).unwrap();
+        let ok = url::Url::from_file_path(inner.join("ok.js")).unwrap();
+        let got = fetch_module(Some(&page), link.as_str());
+        let fine = fetch_module(Some(&page), ok.as_str());
+        let _ = std::fs::remove_dir_all(&dir);
+        let why = got.expect_err("the loader read a file outside the page's folder");
+        assert!(why.starts_with("outside the page's folder"), "{why}");
+        assert!(fine.is_ok_and(|(text, _)| text.contains("'ok'")));
     }
 
     /// A page at the disk's root may import the root's own files, and nothing in a folder under it.
