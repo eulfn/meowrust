@@ -261,8 +261,9 @@ Real gaps, roughly in the order you will meet them:
 - **Heavy pages paint first, then run their scripts.** A page appears as soon as it is parsed and laid
   out; its JavaScript then runs on the next turn, up to 5 seconds per page, and a news site's scripts can
   hold the window for seconds after the page is on screen (F019).
-- **No visible tab strip and no drawn address bar.** Tabs exist and the title counts them, but you cannot
-  click a tab; the address is typed in the title (no mouse, no cursor movement).
+- **A plain tab strip and no drawn address bar.** With two or more tabs a strip of their titles is drawn
+  over the top of the page, and a click picks a tab; it has no close buttons and covers the top of the
+  page. The address is typed in the title (no mouse, no cursor movement).
 - **Not every page looks right.** Layout, fonts and CSS come from Blitz and are younger than the browsers
   you are used to.
 - **JavaScript is a subset**: no modules, no `window.open`, no capture-phase listeners, no mouse-move or

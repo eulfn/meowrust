@@ -3148,6 +3148,11 @@ impl<D> Tabs<D> {
     }
 
     /// `[1] a | [2*] b | [3] c` for the stderr list on open/close/switch.
+    /// Every tab's label, in tab order: what the drawn tab strip shows.
+    pub fn labels(&self) -> Vec<String> {
+        self.tabs.iter().map(|tab| tab.label.clone()).collect()
+    }
+
     pub fn list(&self) -> String {
         self.tabs
             .iter()
