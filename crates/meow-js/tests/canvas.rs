@@ -296,3 +296,33 @@ fn shapes_text_and_images_cast_shadows() {
         "255,0,0,255 | 0,0,255,255 | 0,0,0,0 | true | 0,0,0,0 | 0,0,0,0"
     );
 }
+
+/// `save()` keeps the clip for `restore()`, and a clip is a mask the canvas's size (1 MiB at
+/// 1024x1024): what the saved states hold is capped like the bitmaps are, so a page that clips and
+/// saves in a loop cannot make them hold the canvas's size a thousand times over.
+#[test]
+fn saved_clips_are_capped_in_bytes() {
+    let url = "http://127.0.0.1:1/page.html";
+    let mut doc = HtmlDocument::from_html(
+        r#"<canvas id="c" width="1024" height="1024"></canvas><script>
+          var ctx = document.getElementById("c").getContext("2d");
+          ctx.rect(0, 0, 10, 10);
+          ctx.clip();
+          for (var i = 0; i < 100; i++) ctx.save();
+        </script>"#,
+        DocumentConfig {
+            base_url: Some(url.to_owned()),
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let (js, errors) = start(&mut doc, Some(url));
+    assert!(errors.is_empty(), "{errors:?}");
+    let held = js.expect("engine").canvas_saved_clip_bytes();
+    assert!(
+        held <= 64 << 20,
+        "100 saves of a 1 MiB clip hold {} MiB",
+        held >> 20
+    );
+}

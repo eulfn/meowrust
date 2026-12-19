@@ -121,6 +121,17 @@ fn box_blur(src: &[f32], dst: &mut [f32], w: usize, h: usize, radius: usize, acr
 pub(crate) struct Canvases {
     map: HashMap<usize, Canvas>,
     bytes: u64,
+    /// Bytes of the clip masks the canvases' saved states hold ([`MAX_SAVED_CLIP_BYTES`]).
+    saved_bytes: u64,
+}
+
+/// What the clip masks kept by `save()` may hold, over every canvas of the page: each is the
+/// canvas's size in bytes, and a page may save up to 1024 times per canvas.
+const MAX_SAVED_CLIP_BYTES: u64 = MAX_CANVAS_BYTES;
+
+/// The bytes a saved clip holds.
+fn clip_bytes(clip: Option<&Mask>) -> u64 {
+    clip.map_or(0, |mask| mask.data().len() as u64)
 }
 
 /// The blend modes, in the order of the prelude's `COMPOSITE` list; 100 is `clearRect`'s clear.
@@ -350,6 +361,7 @@ impl Canvases {
     pub(crate) fn init(&mut self, id: usize, width: u32, height: u32) -> bool {
         if let Some(old) = self.map.remove(&id) {
             self.bytes -= old.pixmap.as_ref().map_or(0, |p| p.data().len() as u64);
+            self.saved_bytes -= old.saved.iter().map(|c| clip_bytes(c.as_ref())).sum::<u64>();
         }
         let pixels = u64::from(width) * u64::from(height);
         let fits = pixels > 0
@@ -497,14 +509,26 @@ impl Canvases {
             return;
         };
         match op {
-            0 if c.saved.len() < 1024 => c.saved.push(c.clip.clone()),
+            0 if c.saved.len() < 1024 => {
+                // Past the cap the state is saved without its clip, so the matching `restore()`
+                // draws unclipped: wrong pixels for a page that saves that much, never more memory.
+                let clip = c
+                    .clip
+                    .as_ref()
+                    .filter(|m| self.saved_bytes + clip_bytes(Some(m)) <= MAX_SAVED_CLIP_BYTES)
+                    .cloned();
+                self.saved_bytes += clip_bytes(clip.as_ref());
+                c.saved.push(clip);
+            }
             1 => {
                 if let Some(clip) = c.saved.pop() {
+                    self.saved_bytes -= clip_bytes(clip.as_ref());
                     c.clip = clip;
                 }
             }
             2 => {
                 c.clip = None;
+                self.saved_bytes -= c.saved.iter().map(|c| clip_bytes(c.as_ref())).sum::<u64>();
                 c.saved.clear();
             }
             _ => {}
@@ -697,6 +721,16 @@ impl Canvases {
             );
         }
         c.dirty = true;
+    }
+
+    /// Bytes the saved clips hold now, counted from the masks themselves: a test seam for
+    /// [`MAX_SAVED_CLIP_BYTES`].
+    pub(crate) fn saved_clip_bytes(&self) -> u64 {
+        self.map
+            .values()
+            .flat_map(|c| &c.saved)
+            .map(|clip| clip_bytes(clip.as_ref()))
+            .sum()
     }
 
     /// The canvas as a PNG file (an empty bitmap for a canvas with none).

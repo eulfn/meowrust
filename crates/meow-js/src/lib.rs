@@ -1853,6 +1853,12 @@ impl Js {
         })
     }
 
+    /// Bytes the page's canvases keep in clips saved by `save()`; a `#[doc(hidden)]` test seam.
+    #[doc(hidden)]
+    pub fn canvas_saved_clip_bytes(&self) -> u64 {
+        self.canvases.borrow().saved_clip_bytes()
+    }
+
     /// Whether a `scrollTo`/`scrollBy` is waiting for the shell: the loop must wake for it even when
     /// no timer is due.
     pub fn has_pending_scroll(&self) -> bool {

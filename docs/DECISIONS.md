@@ -3796,3 +3796,18 @@ Verify: `crates/meow-js/tests/worker_threads.rs`
 after starting 16 fetches of a URL that never answers) was RED first (no fetch refused), step 2 (40
 workers whose script never arrives, each terminated at once) RED first (all 40 started); both GREEN
 after. The worker tests in `workers.rs` pass unchanged. Date: 2026-12-19.
+
+## D392: the clips a canvas's `save()` keeps are capped in bytes
+
+Why: the review of the canvas PRs (#39, #43, #44). `save()` clones the current clip, a mask the
+canvas's own size in bytes (8 MiB at the 8M-pixel cap), and a canvas may save 1024 times, outside
+`MAX_CANVAS_BYTES`: one page could make its saved states hold about 8 GiB.
+
+How: `Canvases` counts the bytes its saved clips hold, over every canvas of the page, and caps them
+at `MAX_SAVED_CLIP_BYTES` (64 MiB, the bitmaps' own cap). Past it a state is saved without its clip,
+so the matching `restore()` draws unclipped: wrong pixels for a page that saves that much, never more
+memory. `restore()`, a canvas reset and dropping every clip give the bytes back.
+
+Verify: `crates/meow-js/tests/canvas.rs` `saved_clips_are_capped_in_bytes` (100 saves of a 1 MiB clip)
+was RED first (100 MiB held, counted from the masks themselves) and GREEN after (at most 64 MiB); the
+13 other canvas tests pass unchanged. Date: 2026-12-19.
