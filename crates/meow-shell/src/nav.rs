@@ -2110,6 +2110,10 @@ pub enum Action {
     /// Shift with the arrow keys, Ctrl+arrows, Home or End while editing: move the caret and extend
     /// the entry's selection with it.
     Select(Caret),
+    /// Ctrl+C or Ctrl+Insert while editing: the entry's selection to the clipboard.
+    Copy,
+    /// Ctrl+X or Shift+Delete while editing: the entry's selection to the clipboard, taken out.
+    Cut,
     /// Delete while editing: the character after the caret.
     DeleteForward,
     /// Ctrl+Backspace while editing: the word before the caret.
@@ -2133,7 +2137,11 @@ pub fn key_action(
             KeyCode::Escape => Cancel,
             KeyCode::Backspace if ctrl && !alt => DeleteWord,
             KeyCode::Backspace => Backspace,
+            KeyCode::Delete if shift && !ctrl && !alt => Cut,
             KeyCode::Delete if !ctrl && !alt => DeleteForward,
+            KeyCode::KeyC if ctrl && !alt && !shift => Copy,
+            KeyCode::Insert if ctrl && !alt && !shift => Copy,
+            KeyCode::KeyX if ctrl && !alt && !shift => Cut,
             KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::Home | KeyCode::End if !alt => {
                 let to = match key {
                     KeyCode::ArrowLeft if ctrl => Caret::WordLeft,
@@ -2527,6 +2535,14 @@ pub fn bindings() -> Vec<Binding> {
             Select(Caret::Left),
         ),
         row(
+            "Ctrl+C / Ctrl+X",
+            "Copy or cut the selection in the address or find",
+            true,
+            KeyCode::KeyC,
+            CTRL,
+            Copy,
+        ),
+        row(
             "Esc",
             "Leave the address bar or find",
             true,
@@ -2642,6 +2658,16 @@ impl UrlEntry {
     /// The selected text: what Shift selected, the whole text while all selected, or "".
     pub fn selection(&self) -> &str {
         self.range().map_or("", |(from, to)| &self.text[from..to])
+    }
+
+    /// Ctrl+X: take the selection out and hand it back for the clipboard; with nothing selected,
+    /// nothing changes and the answer is empty.
+    pub fn cut(&mut self) -> String {
+        let taken = self.selection().to_owned();
+        if !taken.is_empty() {
+            self.take_selection();
+        }
+        taken
     }
 
     /// A selection is replaced by the next edit: remove it, leaving the caret where it was.

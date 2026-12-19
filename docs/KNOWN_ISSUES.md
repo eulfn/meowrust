@@ -53,8 +53,9 @@
   and the typed text lives only in the window title, with the caret drawn as `_` at the end or
   `│` inside (the arrows, Ctrl+arrows by word, Home/End, Delete and Ctrl+Backspace edit at it, window-free in
   `crates/meow-shell/tests/address_caret.rs`). Shift with those keys selects a part, shown in brackets, which
-  typing, a paste, Backspace or Delete replaces (D385, `crates/meow-shell/tests/address_select.rs`); there is
-  no mouse selection, and Ctrl+C and Ctrl+X do not copy it yet. Ctrl+V and Shift+Insert paste the
+  typing, a paste, Backspace or Delete replaces (D385, `crates/meow-shell/tests/address_select.rs`); Ctrl+C or
+  Ctrl+Insert copies a selection and Ctrl+X or Shift+Delete cuts it (D386, `crates/meow-shell/tests/address_copy.rs`;
+  the clipboard write itself needs a window and is untested headless). There is no mouse selection. Ctrl+V and Shift+Insert paste the
   clipboard's first non-blank line at the end (control and bidi-override characters dropped, the entry capped at
   `MAX_ENTRY_BYTES`, 8 KiB); `UrlEntry::paste` is tested window-free, the clipboard read itself needs a window. The key paths are unit-tested
   but a real key press into the window is untested headless. It completes from history and bookmarks (D84) with one

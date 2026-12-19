@@ -39,7 +39,7 @@ use meow_shell::{
 };
 use url::Url;
 use winit::application::ApplicationHandler;
-use winit::data_transfer::TypeHint;
+use winit::data_transfer::{DataTransferSendBuilder, TypeHint};
 use winit::event::{ButtonSource, ElementState, MouseButton, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, AsyncRequestSerial, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -641,6 +641,9 @@ struct Shell {
     /// Ctrl+V or Shift+Insert in the address bar or find asked for the clipboard; `window_event` sends
     /// the request, since only it holds the event loop.
     paste_wanted: bool,
+    /// Text Ctrl+C or Ctrl+X took from the address bar or find, for `window_event` to put on the
+    /// clipboard: it holds the event loop the write needs.
+    copy_wanted: Option<String>,
     /// The needle the last find Enter ran and the match it moved to (zero-based), so the next Enter
     /// steps on from that match. It counts only while the find prompt still shows that search's
     /// status: an edit to the query, or a new Ctrl+F, clears the status and so starts over.
@@ -737,6 +740,7 @@ impl Shell {
             restoring: None,
             swallow_release: false,
             paste_wanted: false,
+            copy_wanted: None,
             find_at: None,
             paste_serial: None,
             held_ours: Default::default(),
@@ -1829,6 +1833,22 @@ impl Shell {
                 self.paste_wanted = true;
                 None
             }
+            Action::Copy => {
+                let text = match &self.entry {
+                    Entry::Address(entry) => entry.selection().to_owned(),
+                    Entry::Find { query, .. } => query.selection().to_owned(),
+                    Entry::None => String::new(),
+                };
+                // Nothing selected copies nothing, and leaves the clipboard as it was.
+                self.copy_wanted = (!text.is_empty()).then_some(text);
+                None
+            }
+            Action::Cut => {
+                let mut taken = String::new();
+                self.entry.edit(&self.store, |entry| taken = entry.cut());
+                self.copy_wanted = (!taken.is_empty()).then_some(taken);
+                None
+            }
             Action::Cancel => {
                 self.entry = Entry::None;
                 None
@@ -2196,6 +2216,9 @@ impl ApplicationHandler for Shell {
                         // but answered to the entry: blitz-shell would hand it to the page.
                         self.paste_serial = request_clipboard(event_loop);
                     }
+                    if let Some(text) = self.copy_wanted.take() {
+                        set_clipboard(event_loop, text);
+                    }
                     if let PhysicalKey::Code(c) = key.physical_key
                         && ours
                     {
@@ -2433,6 +2456,15 @@ fn swap_doc(
     let old = std::mem::replace(&mut view.doc, Box::new(stand_in));
     view.replace_document(new, false);
     old
+}
+
+/// Put `text` on the clipboard as plain text, as blitz-shell does for a page's copy. A clipboard that
+/// refuses it leaves the clipboard as it was; there is nothing else to do about it here.
+fn set_clipboard(event_loop: &dyn ActiveEventLoop, text: String) {
+    let data = DataTransferSendBuilder::new(text)
+        .with_type(TypeHint::Plaintext, |text, _| Some(text.clone()))
+        .build();
+    let _ = event_loop.set_clipboard(data);
 }
 
 /// Ask winit for the clipboard as plain text, as blitz-shell does for a text field's paste; the text

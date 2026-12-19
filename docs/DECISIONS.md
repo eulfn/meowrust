@@ -3661,3 +3661,24 @@ the selected characters, Shift+Home then Backspace clears up to the caret, Delet
 selection and a selection shrinks back to nothing, a plain move collapses it, Shift from an
 all-selected entry shrinks it, and a paste replaces it. The caret, paste, accept and suggestion tests
 and the help-page test still pass. Date: 2026-12-19.
+
+## D386: Copy and cut from the address bar
+
+Why: with part of the address selected (D385), or all of it after Ctrl+L, Ctrl+C did nothing, so
+copying the page's address to send to someone meant leaving the browser for it. Fen asked to keep
+building.
+
+How: while the address bar or find is open, Ctrl+C and Ctrl+Insert (`Action::Copy`) take its
+selection, and Ctrl+X and Shift+Delete (`Action::Cut`) take it out with `UrlEntry::cut`; nothing
+selected copies nothing and leaves the clipboard alone. The key handler has no event loop, so it
+leaves the text in `copy_wanted`, and `window_event` writes it to the clipboard right after, as plain
+text, with the same winit call blitz-shell makes for a page's copy. The help page lists the keys.
+
+Verify: `crates/meow-shell/tests/address_copy.rs` (4 tests) was RED first (no `Copy` or `Cut` action,
+no `cut`) and GREEN after: the four keys map to copy and cut while editing and plain Delete still
+deletes forward, an all-selected address copies whole and a cut empties it, a cut takes only a Shift
+selection, and a cut with nothing selected changes nothing. The clipboard write needs a window and is
+not tested headless. One existing test changed, with a reason: `select_all_and_copy_keys_map_to_actions`
+in `crates/meow-shell/tests/navigation.rs` pinned Ctrl+C while editing as swallowed. That key never reached
+the page while editing, so nothing a page relies on changes; the test now expects `Copy` there and still
+pins Ctrl+C on a page as the page's. Date: 2026-12-19.
