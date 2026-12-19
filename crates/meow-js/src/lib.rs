@@ -18,6 +18,7 @@ use blitz_dom::{BaseDocument, DocumentConfig, LocalName, NodeData, NodeId, QualN
 use blitz_traits::navigation::NavigationOptions;
 use rquickjs::{CatchResultExt, Coerced, Context, Ctx, Error, Function, Object, Runtime};
 
+mod idb_disk;
 /// The temp-dir guard the tests use: one file in `tests/common`, compiled here too so the unit tests
 /// drop their directories the way the integration tests do.
 #[cfg(test)]
@@ -1322,6 +1323,8 @@ pub struct Js {
     errors: Rc<RefCell<Vec<String>>>,
     /// The `fetch()`es the page has started that have not settled yet (M6).
     fetches: Rc<RefCell<Vec<InFlight>>>,
+    /// The site's `indexedDB` save waiting to be written (at most once a second, and on drop).
+    idb: Rc<RefCell<idb_disk::IdbDisk>>,
     t0: Instant,
     /// Time spent inside JS so far (S6). The page budget is this, not time since load: an idle page
     /// must keep working when the user clicks 5 s after it loaded.
@@ -1405,6 +1408,9 @@ impl ReadyState {
 
 impl Drop for Js {
     fn drop(&mut self) {
+        if let Err(e) = self.idb.borrow_mut().flush(true, Instant::now()) {
+            self.log_error(format!("meow-js: indexedDB: {e}"));
+        }
         let (result, dropped) = {
             let mut storage = self.storage.borrow_mut();
             (storage.flush(true, Instant::now()), storage.take_dropped())
@@ -1612,6 +1618,7 @@ impl Js {
         let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
         let errors: Rc<RefCell<Vec<String>>> = Rc::default();
         let fetches: Rc<RefCell<Vec<InFlight>>> = Rc::default();
+        let idb: Rc<RefCell<idb_disk::IdbDisk>> = Rc::default();
         let t0 = Instant::now();
         let page_deadline = Rc::new(Cell::new(t0 + PAGE_BUDGET));
         let handles = Handles::default();
@@ -1633,6 +1640,7 @@ impl Js {
                     deadline.clone(),
                     errors.clone(),
                     fetches.clone(),
+                    idb.clone(),
                     t0,
                     page_deadline.clone(),
                     persistent,
@@ -1661,6 +1669,7 @@ impl Js {
             shared: doc,
             errors,
             fetches,
+            idb,
             t0,
             spent: Cell::new(Duration::ZERO),
             last: Cell::new(t0),
@@ -1923,6 +1932,9 @@ impl Js {
     pub fn tick(&self, now: Instant) -> usize {
         let ran = self.run_timers(now) + usize::from(self.media_scheme_changed());
         self.run_added();
+        if let Err(e) = self.idb.borrow_mut().flush(false, now) {
+            self.log_error(format!("meow-js: indexedDB: {e}"));
+        }
         // After the callbacks: a timer's `setItem` is part of this tick, and the file is written at most
         // once a second. A failed write keeps the map dirty and the next tick retries it; a batched
         // write the merge dropped for the quota is reported once. Only a clean store that asked for a
@@ -3154,6 +3166,7 @@ fn install<'js>(
     deadline: Rc<Cell<Instant>>,
     errors: Rc<RefCell<Vec<String>>>,
     fetches: Rc<RefCell<Vec<InFlight>>>,
+    idb: Rc<RefCell<idb_disk::IdbDisk>>,
     t0: Instant,
     page_deadline: Rc<Cell<Instant>>,
     persistent: bool,
@@ -4387,6 +4400,31 @@ fn install<'js>(
             to_stderr(&console_line(&level, &msg));
         })?,
     )?;
+    // `indexedDB` on disk: the prelude loads the site's databases once, at its first use, and hands
+    // back the whole serialised set after each change; a save past the quotas answers why, and the
+    // prelude aborts the transaction with a `QuotaExceededError`. A document with no store (opaque
+    // origin, no data directory) keeps its databases in memory only.
+    native!("idbLoad", |_c, d| {
+        let loaded = store_file(d.url(), persistent)
+            .and_then(|(origin, path)| Some((origin, idb_disk::idb_path(&path)?)))
+            .and_then(|(origin, path)| idb_disk::load(&path, &origin));
+        Ok::<_, Error>(loaded)
+    });
+    {
+        let idb = idb.clone();
+        native!("idbSave", |_c, d, text: String| {
+            let Some((origin, path)) = store_file(d.url(), persistent)
+                .and_then(|(origin, path)| Some((origin, idb_disk::idb_path(&path)?)))
+            else {
+                return Ok::<_, Error>(None);
+            };
+            if let Err(why) = idb_disk::admit(&path, &origin, &text) {
+                return Ok(Some(why));
+            }
+            idb.borrow_mut().stage(path, origin, text);
+            Ok(None)
+        });
+    }
     // `fetch()` (M6): the request runs on its own thread, so a page waiting on the network never holds
     // up the UI thread; the event loop collects the result through `Js::poll_fetches`. The page's promise
     // is rejected, not thrown at, so a caller sees a rejection for anything this refuses. Returns the

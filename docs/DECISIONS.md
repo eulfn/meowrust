@@ -2711,3 +2711,28 @@ it changed, requests chained through `await` staying in one transaction, reopeni
 lower version then deleting, and the key order with a bad key refused. meow-js and meow-shell match
 staging's results. Date: 2026-12-19.
 
+## D378: IndexedDB saved per site, like localStorage
+
+Why: IndexedDB lived only as long as its page (D375), so a site's cache, drafts and signed-in app
+state were gone on every reload and navigation, which is most of what sites use it for. Fen chose to
+keep building on the open IndexedDB PR.
+
+How: the prelude reads the site's databases once, the first time a page uses `indexedDB`, and after
+each committed readwrite or upgrade transaction (and a `deleteDatabase`) hands the whole set to a new
+native as JSON. Values keep their kinds through tagged entries (dates, regular expressions, binary
+data and typed arrays, maps, sets, blobs and files, `undefined`, NaN, the infinities, -0, BigInt and
+objects reached twice, cycles included); keys go through the same form. `meow-js/src/idb_disk.rs`
+keeps the file beside the site's `localStorage` file under `indexeddb/`, with the same name and the
+same origin first line, so a collision or a planted file is not another site's data, and writes it
+through the same private, atomic `write_atomic`, at most once a second from `Js::tick` and on drop. A
+save over the site's 16 MiB or the 64 MiB total (each file counted as at least the storage file
+floor) is refused before anything is staged, and the transaction aborts with a `QuotaExceededError`,
+so nothing past the quota is kept. An aborted writable transaction saves the restored set, because
+another transaction's commit may have saved its changes meanwhile. A site with no databases left has
+its file removed.
+
+Verify: `crates/meow-js/tests/indexeddb_disk.rs` (4 tests): the survive and quota tests were RED first
+(`none`; the 17 MiB write committed) and GREEN after; the other-site and delete tests passed before
+(nothing was saved at all) and pin that a site never reads another's file and a deleted database stays
+deleted. `indexeddb.rs` still passes. meow-js and meow-shell match staging's results. Date: 2026-12-19.
+

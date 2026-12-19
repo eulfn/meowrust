@@ -202,8 +202,7 @@ chosen by the page, so a hostile page must not be able to make Enter take you so
 - **JavaScript** is an embedded QuickJS engine: inline and external scripts run in document order before
   the first paint, and scripts a script adds run too. It has a DOM subset, events, timers,
   `requestAnimationFrame`, `fetch` and `XMLHttpRequest` (the page's own site only), `history.pushState`,
-  `localStorage` and `sessionStorage` (per site, capped), `indexedDB` (in memory, lost when the page
-  goes), `URL`, `matchMedia`, `getComputedStyle` (partial),
+  `localStorage` and `sessionStorage` (per site, capped), `indexedDB` (per site, capped), `URL`, `matchMedia`, `getComputedStyle` (partial),
   `MutationObserver`, `IntersectionObserver` and `navigator`. A script is cut off after 2 seconds, a page's
   scripts after 5 seconds in total, and a page's script memory is capped at 64 MiB.
 - **Forms** work on `http` and `https` pages, with GET and POST (also `multipart/form-data`). On a local
