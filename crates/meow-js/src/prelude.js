@@ -593,6 +593,18 @@
     // `outerHTML`: a text node's own markup is its escaped text, through the serializer an element's
     // markup goes through.
     get outerHTML() { return n.getOuterHtml(this._id); }
+    // `splitText`: the text from `offset` on moves to a new text node right after this one.
+    splitText(offset) {
+      const data = this.data;
+      if (!(offset >= 0 && offset <= data.length)) {
+        throw new DOMException("The offset is larger than the text's length.", "IndexSizeError");
+      }
+      const rest = document.createTextNode(data.slice(offset));
+      this.data = data.slice(0, offset);
+      const parent = this.parentNode;
+      if (parent) parent.insertBefore(rest, this.nextSibling);
+      return rest;
+    }
   }
   class Comment extends CharacterData {
     constructor(id, token) { super(id, token); }
@@ -4896,5 +4908,221 @@
     method(String.prototype, "localeCompare", function (that, l, o) {
       return (l === undefined && o === undefined ? plainCollator : new Collator(l, o)).compare(String(this), that);
     });
+  }
+  // --- Range -----------------------------------------------------------------
+  // `document.createRange()` and `new Range()`: a pair of boundary points over the tree. The
+  // contents operations handle what editors and highlighters do — text within one node, whole
+  // nodes, and text cut at either end of a span — but a partly selected element in the middle of a
+  // span is copied or removed whole rather than split. `createContextualFragment` parses markup the
+  // way `innerHTML` does, so its scripts do not run.
+  {
+    const lengthOf = (node) => (node.nodeType === 3 || node.nodeType === 8 ? node.data.length : node.childNodes.length);
+    const indexOf = (node) => (node.parentNode ? node.parentNode.childNodes.indexOf(node) : 0);
+    // -1 when (a, ao) comes before (b, bo), 0 when they are the same point, 1 when it comes after.
+    const cmp = (a, ao, b, bo) => {
+      if (a === b) return Math.sign(ao - bo);
+      const pos = a.compareDocumentPosition(b);
+      if (pos & 1) return -1;
+      if (pos & 4) {
+        if (pos & 16) {
+          let child = b;
+          while (child.parentNode !== a) child = child.parentNode;
+          return indexOf(child) < ao ? 1 : -1;
+        }
+        return -1;
+      }
+      return -cmp(b, bo, a, ao);
+    };
+    const check = (node, offset) => {
+      if (!(node instanceof Node)) throw new TypeError("Range: the boundary is not a Node");
+      if (node.nodeType === 10) throw new DOMException("The node is a doctype.", "InvalidNodeTypeError");
+      const o = Number(offset);
+      if (!(o >= 0 && o <= lengthOf(node))) {
+        throw new DOMException("The offset " + offset + " is larger than the node's length.", "IndexSizeError");
+      }
+      return Math.floor(o);
+    };
+    const isText = (node) => node.nodeType === 3 || node.nodeType === 8;
+    // Every node in `root`'s subtree, in tree order.
+    const descendants = (root) => {
+      const out = [];
+      const stack = [...root.childNodes].reverse();
+      while (stack.length) {
+        const k = stack.pop();
+        out.push(k);
+        for (let i = k.childNodes.length - 1; i >= 0; i--) stack.push(k.childNodes[i]);
+      }
+      return out;
+    };
+    class Range {
+      constructor() {
+        const root = document.documentElement;
+        this._sc = root; this._so = 0; this._ec = root; this._eo = 0;
+      }
+      get startContainer() { return this._sc; }
+      get startOffset() { return this._so; }
+      get endContainer() { return this._ec; }
+      get endOffset() { return this._eo; }
+      get collapsed() { return this._sc === this._ec && this._so === this._eo; }
+      get commonAncestorContainer() {
+        const up = new Set();
+        for (let e = this._sc; e instanceof Node; e = e.parentNode) up.add(e);
+        for (let e = this._ec; e instanceof Node; e = e.parentNode) if (up.has(e)) return e;
+        return this._sc;
+      }
+      setStart(node, offset) {
+        const o = check(node, offset);
+        this._sc = node; this._so = o;
+        if (cmp(node, o, this._ec, this._eo) > 0) { this._ec = node; this._eo = o; }
+      }
+      setEnd(node, offset) {
+        const o = check(node, offset);
+        this._ec = node; this._eo = o;
+        if (cmp(node, o, this._sc, this._so) < 0) { this._sc = node; this._so = o; }
+      }
+      setStartBefore(node) { this.setStart(node.parentNode, indexOf(node)); }
+      setStartAfter(node) { this.setStart(node.parentNode, indexOf(node) + 1); }
+      setEndBefore(node) { this.setEnd(node.parentNode, indexOf(node)); }
+      setEndAfter(node) { this.setEnd(node.parentNode, indexOf(node) + 1); }
+      selectNode(node) {
+        const parent = node.parentNode;
+        if (!parent) throw new DOMException("The node has no parent.", "InvalidNodeTypeError");
+        const i = indexOf(node);
+        this.setStart(parent, i);
+        this.setEnd(parent, i + 1);
+      }
+      selectNodeContents(node) {
+        check(node, 0);
+        this._sc = node; this._so = 0; this._ec = node; this._eo = lengthOf(node);
+      }
+      collapse(toStart = false) {
+        if (toStart) { this._ec = this._sc; this._eo = this._so; }
+        else { this._sc = this._ec; this._so = this._eo; }
+      }
+      cloneRange() {
+        const r = new Range();
+        r._sc = this._sc; r._so = this._so; r._ec = this._ec; r._eo = this._eo;
+        return r;
+      }
+      detach() {}
+      compareBoundaryPoints(how, other) {
+        const [a, ao] = how === 0 || how === 3 ? [this._sc, this._so] : [this._ec, this._eo];
+        const [b, bo] = how === 0 || how === 1 ? [other._sc, other._so] : [other._ec, other._eo];
+        return cmp(a, ao, b, bo);
+      }
+      comparePoint(node, offset) {
+        const o = check(node, offset);
+        if (cmp(node, o, this._sc, this._so) < 0) return -1;
+        if (cmp(node, o, this._ec, this._eo) > 0) return 1;
+        return 0;
+      }
+      isPointInRange(node, offset) {
+        try { return this.comparePoint(node, offset) === 0; } catch (_) { return false; }
+      }
+      intersectsNode(node) {
+        const parent = node.parentNode;
+        if (!parent) return true;
+        const i = indexOf(node);
+        return cmp(parent, i, this._ec, this._eo) < 0 && cmp(parent, i + 1, this._sc, this._so) > 0;
+      }
+      // The nodes wholly inside the range whose parent is not, in tree order.
+      _contained() {
+        const all = descendants(this.commonAncestorContainer);
+        const inside = new Set();
+        const top = [];
+        for (const k of all) {
+          const parent = k.parentNode;
+          const i = indexOf(k);
+          if (cmp(parent, i, this._sc, this._so) >= 0 && cmp(parent, i + 1, this._ec, this._eo) <= 0) {
+            inside.add(k);
+            if (!inside.has(parent)) top.push(k);
+          }
+        }
+        return top;
+      }
+      toString() {
+        if (this._sc === this._ec && isText(this._sc)) return this._sc.data.slice(this._so, this._eo);
+        let s = "";
+        if (isText(this._sc)) s += this._sc.data.slice(this._so);
+        for (const k of descendants(this.commonAncestorContainer)) {
+          if (k.nodeType !== 3 || k === this._sc || k === this._ec) continue;
+          if (cmp(k, 0, this._sc, this._so) >= 0 && cmp(k, k.data.length, this._ec, this._eo) <= 0) s += k.data;
+        }
+        if (isText(this._ec)) s += this._ec.data.slice(0, this._eo);
+        return s;
+      }
+      cloneContents() {
+        const f = document.createDocumentFragment();
+        if (this._sc === this._ec && isText(this._sc)) {
+          f.appendChild(document.createTextNode(this._sc.data.slice(this._so, this._eo)));
+          return f;
+        }
+        if (isText(this._sc)) f.appendChild(document.createTextNode(this._sc.data.slice(this._so)));
+        for (const k of this._contained()) f.appendChild(k.cloneNode(true));
+        if (isText(this._ec)) f.appendChild(document.createTextNode(this._ec.data.slice(0, this._eo)));
+        return f;
+      }
+      deleteContents() {
+        const [sc, so, ec, eo] = [this._sc, this._so, this._ec, this._eo];
+        if (sc === ec && isText(sc)) {
+          sc.data = sc.data.slice(0, so) + sc.data.slice(eo);
+          this.collapse(true);
+          return;
+        }
+        const doomed = this._contained();
+        // The range collapses to its old start, which stays in the tree: only nodes wholly inside
+        // the range go, and the start container is never one of them.
+        for (const k of doomed) if (k.parentNode) k.parentNode.removeChild(k);
+        if (isText(sc)) sc.data = sc.data.slice(0, so);
+        if (isText(ec)) ec.data = ec.data.slice(eo);
+        this._sc = sc; this._so = Math.min(so, lengthOf(sc));
+        this.collapse(true);
+      }
+      extractContents() {
+        const f = this.cloneContents();
+        this.deleteContents();
+        return f;
+      }
+      insertNode(node) {
+        let parent, ref;
+        if (isText(this._sc)) {
+          parent = this._sc.parentNode;
+          ref = this._so === 0 ? this._sc : this._so >= this._sc.data.length ? this._sc.nextSibling
+            : this._sc.splitText(this._so);
+        } else {
+          parent = this._sc;
+          ref = parent.childNodes[this._so] ?? null;
+        }
+        if (!parent) throw new DOMException("The range has no parent to insert into.", "HierarchyRequestError");
+        const wasCollapsed = this.collapsed;
+        parent.insertBefore(node, ref);
+        if (wasCollapsed) {
+          this._ec = parent;
+          this._eo = ref ? indexOf(ref) : parent.childNodes.length;
+        }
+      }
+      surroundContents(wrapper) {
+        const contents = this.extractContents();
+        while (wrapper.firstChild) wrapper.removeChild(wrapper.firstChild);
+        wrapper.appendChild(contents);
+        this.insertNode(wrapper);
+        this.selectNode(wrapper);
+      }
+      createContextualFragment(markup) {
+        const holder = document.createElement("div");
+        holder.innerHTML = String(markup);
+        const f = document.createDocumentFragment();
+        while (holder.firstChild) f.appendChild(holder.firstChild);
+        return f;
+      }
+      // No layout box is read for a range: a zero rect and no rects.
+      getBoundingClientRect() {
+        return { x: 0, y: 0, width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0, toJSON() { return {}; } };
+      }
+      getClientRects() { return []; }
+    }
+    Object.assign(Range, { START_TO_START: 0, START_TO_END: 1, END_TO_END: 2, END_TO_START: 3 });
+    g.Range = Range;
+    document.createRange = () => new Range();
   }
 })

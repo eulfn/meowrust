@@ -3216,4 +3216,29 @@ no events) and GREEN after: `a_page_starts_visible_and_shows_after_load`,
 refusal page, as the entry points in `js_entry_points.rs` do; that file's header still says
 `set_visible` runs no script, and is left as it is). `compat_interfaces.rs` still reads
 `document.hidden` as false.
+
+## D369: `document.createRange` and `Range`
+
+Why: `document.createRange` was undefined, so rich-text editors, highlighters, "copy this" buttons
+and frameworks that turn markup into nodes with `createContextualFragment` threw a `TypeError` and
+lost the rest of their script. `Text.splitText`, which range code and editors call, was missing
+too.
+
+How: one block at the end of `prelude.js`, no native. A `Range` keeps two boundary points over the
+existing node wrappers; points compare through `compareDocumentPosition` and child indexes, as the
+DOM's boundary-point order says, and a bad offset throws `IndexSizeError`. It has the setters,
+`selectNode`/`selectNodeContents`, `collapse`, `cloneRange`, `compareBoundaryPoints`,
+`comparePoint`/`isPointInRange`/`intersectsNode`, `toString`, `insertNode` (splitting a text node
+at the point), `surroundContents`, and `cloneContents`/`deleteContents`/`extractContents`, which
+keep the text cut at either end and the nodes wholly inside but copy or remove a partly selected
+element in the middle whole rather than splitting it. `createContextualFragment` parses through a
+detached element's `innerHTML` into a fragment, so a script in the markup does not run (a browser
+runs it once inserted). A range is not live: it does not follow tree changes made after it was set.
+Its rects are zero, since it reads no layout. All tree changes go through the existing
+budget-checked methods; no cap, budget or trust rule moved.
+
+Verify: `crates/meow-js/tests/range.rs` was RED first (`createRange` undefined) and GREEN after:
+`a_range_reads_the_text_between_its_boundaries`,
+`a_contextual_fragment_parses_markup_into_nodes`, `delete_extract_and_clone_contents`,
+`insert_and_surround` (with `splitText`) and `boundaries_compare_and_reject_bad_offsets`.
 Date: 2026-12-19.
