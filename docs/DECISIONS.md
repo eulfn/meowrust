@@ -3966,3 +3966,29 @@ Verify: `a_public_pages_own_host_request_connects_to_no_local_address` (a name t
 `a_public_pages_cross_site_sub_resource_connects_to_no_local_address` connected before and are
 refused after, run with no proxy in the environment; `a_local_page_still_reaches_local_addresses`
 passes both ways. A live rebinding name was not tried. Date: 2026-12-19.
+
+## D411: a pooled connection to a local address carries no public page's request
+
+Why: the review of D401. ureq resolves a name before it looks in its pool, so D401's resolver judges
+the address the name answers now, not the address a pooled connection was opened to. A load nobody
+judges (a URL the user typed, or one a page made the user open, after the name was rebound to
+127.0.0.1) leaves a connection to this machine in the shared agent's pool; when the name answers a
+public address again, a public page's own-host request passes the lookup and rides that connection.
+
+How: the last link of every agent's connector chain, `MarkLocal`, marks a connection opened to a
+local address. Its `is_open` answers "closed" while the thread makes a request for a public page
+(`PublicOnly`), so ureq's pool passes the connection over and the request opens a new one, which the
+resolver judges. Every other request reuses it as before, and a public page's own connections are
+never marked, so its pooling is unchanged. A connection through the environment's proxy is to the
+proxy and is not marked.
+
+Chosen over the two ways the task named. A separate agent for judged requests needs the page's
+cookies in a second jar, kept in step with the shared one on every request; judging page-started
+top-level navigations instead would not close this case (a typed load still pools a local
+connection) and would refuse every link a public page offers to `http://localhost`.
+
+Verify: `a_public_pages_request_does_not_reuse_a_pooled_connection_to_a_local_address`
+(`meow-net`, through the test-only resolver hook: a typed load of a name answering 127.0.0.1, then
+the name answers a public address and the page fetches its own host) reached the server over the
+pooled connection on D401's code and is refused after, with the server seeing one connection only.
+Date: 2026-12-19.
