@@ -4052,3 +4052,17 @@ Verify: four tests in `crates/meow-js/tests/fetch.rs`, all failing before and pa
 with a header and a body built as a Request reaches the loopback server as described; a Request
 made from another copies it with the overrides (and `fetch`'s own init overrides its headers); the
 GET and HEAD body errors; and `clone()` before and after the body is read. Date: 2026-12-19.
+## D407: a magic number behind whitespace does not sniff as an image
+
+Why: the review of a queued fix. `payload_head`'s raw branch skips a `data:` URL's leading
+whitespace so a long run of it cannot push an SVG out of the sniff's fixed window, but it skipped it
+for the binary signatures too: `data:, BM…` and `data:,%20%89PNG…` sniffed as images although their
+decoded bytes start with a space, which no image decoder takes.
+
+How: after skipping leading whitespace the raw branch puts one space in front of the window. A
+binary signature must stand at byte 0, so it no longer matches; the text shapes (`<svg`, `<?xml`,
+`<!--`) are matched after `trim_ascii_start` and still do.
+
+Verify: both URLs added to `the_sniff_matches_the_decoder_through_padding` (`meow-net` provider), which
+compares the sniff with the decoder's bytes: `data:, BM6%00%00%00%00` failed before and both pass
+after, with every earlier URL in the list unchanged. Date: 2026-12-19.
