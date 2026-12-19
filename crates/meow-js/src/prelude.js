@@ -96,9 +96,13 @@
           : tag === "script" ? new HTMLScriptElement(id, NODE_TOKEN)
           : new (TAG_INTERFACES.get(tag) ?? HTMLElement)(id, NODE_TOKEN);
         def = ce.get(tag);
-        if (def) Object.setPrototypeOf(e, def.prototype);
       }
-      e = watch(e, e.constructor.name);
+      // The name comes from the built-in class, before a custom element's prototype goes in: the
+      // page's class may define `static get name()`, and one that reaches its own node would wrap
+      // that node again, before the cache below holds it, until the stack runs out.
+      const builtinName = e.constructor.name;
+      if (def) Object.setPrototypeOf(e, def.prototype);
+      e = watch(e, builtinName);
       cache.set(id, e);
       // After the cache, never before: a constructor that reaches its own node (`getElementById`,
       // `querySelectorAll`) must get this wrapper, which `ceClass` skips, or it builds a second one and
