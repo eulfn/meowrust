@@ -324,3 +324,45 @@ fn a_worker_has_xhr_too() {
     );
     assert_eq!(until(&mut doc, &js, "200 42 4"), "200 42 4");
 }
+
+/// A worker's `fetch()` is held to the page's `connect-src`, as the page's own fetch is: a worker
+/// cannot reach what its page may not.
+#[test]
+fn a_worker_fetch_is_held_to_the_pages_connect_src() {
+    let base = serve_api(&[(
+        "/csp.js",
+        "fetch('/data.json').then(r => postMessage('fetched ' + r.status), e => postMessage(e.name));",
+    )]);
+    let url = format!("{base}/page.html");
+    let mut doc = HtmlDocument::from_html(
+        r#"<p id="o">waiting</p><script>
+          new Worker("/csp.js").onmessage = function (e) { document.getElementById("o").textContent = e.data; };
+        </script>"#,
+        DocumentConfig {
+            base_url: Some(url.clone()),
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let policy = meow_net::ScriptPolicy::parse("connect-src 'none'");
+    let (js, errors) = meow_js::start_with_policy(&mut doc, Some(&url), Some(&policy));
+    assert!(errors.is_empty(), "{errors:?}");
+    let js = js.expect("engine");
+    assert_eq!(until(&mut doc, &js, "TypeError"), "TypeError");
+}
+
+/// A worker that posts as fast as it can is drained a bounded batch per poll, and every message
+/// still arrives over the polls that follow.
+#[test]
+fn a_flooding_worker_is_drained_a_batch_per_poll() {
+    let base = serve(&[("/flood.js", "for (var i = 0; i < 300; i++) postMessage(i);")]);
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          var n = 0;
+          new Worker("/flood.js").onmessage = function () { n++; if (n === 300) document.getElementById("o").textContent = "all"; };
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+    assert_eq!(until(&mut doc, &js, "all"), "all");
+}

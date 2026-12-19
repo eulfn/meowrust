@@ -2217,6 +2217,16 @@ impl ScriptPolicy {
             .all(|policy| policy.allows_added_external(document, url, nonce))
     }
 
+    /// Whether a module the page's admitted module scripts import (statically or with `import()`) may
+    /// be fetched from `url`, under every policy. CSP3: the module graph inherits its root's nonce,
+    /// so a policy with a nonce (or `'strict-dynamic'`) admits it whatever its URL, as it admitted
+    /// the root; otherwise its URL must match the script sources.
+    pub fn allows_module_import(&self, document: &str, url: &str) -> bool {
+        self.policies
+            .iter()
+            .all(|policy| policy.allows_module_import(document, url))
+    }
+
     /// Whether a form may be submitted to `action` by the document at `document`, under every policy.
     /// `form-action` has no `default-src` fallback, so a policy that names only `default-src` allows
     /// every action. Both URLs are strings, read the way the request path reads them.
@@ -2491,6 +2501,16 @@ impl Policy {
             return true;
         }
         self.allows_external(document, url, nonce)
+    }
+
+    /// [`ScriptPolicy::allows_module_import`] under this policy.
+    fn allows_module_import(&self, document: &str, url: &str) -> bool {
+        let inherits = self.sources.as_ref().is_some_and(|sources| {
+            sources
+                .iter()
+                .any(|s| matches!(s, Source::Nonce(_) | Source::StrictDynamic))
+        });
+        inherits || self.allows_external(document, url, None)
     }
 
     fn strict_dynamic(&self) -> bool {

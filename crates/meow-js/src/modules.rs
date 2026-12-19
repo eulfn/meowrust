@@ -48,6 +48,9 @@ static LIVE_MODULE_FETCHES: AtomicUsize = AtomicUsize::new(0);
 #[derive(Default)]
 pub(crate) struct ModuleState {
     pub(crate) page: Option<url::Url>,
+    /// The page's `Content-Security-Policy`, which every import is held to (the engine's own, set
+    /// once the response's policy is known).
+    policy: Rc<RefCell<meow_net::ScriptPolicy>>,
     pub(crate) fetched: HashMap<String, Result<String, String>>,
     loaded: usize,
     bytes: usize,
@@ -56,9 +59,13 @@ pub(crate) struct ModuleState {
 pub(crate) type Modules = Rc<RefCell<ModuleState>>;
 
 /// A fresh module state for the page at `page`.
-pub(crate) fn for_page(page: Option<url::Url>) -> Modules {
+pub(crate) fn for_page(
+    page: Option<url::Url>,
+    policy: Rc<RefCell<meow_net::ScriptPolicy>>,
+) -> Modules {
     Rc::new(RefCell::new(ModuleState {
         page,
+        policy,
         ..ModuleState::default()
     }))
 }
@@ -91,7 +98,11 @@ pub(crate) fn resolve(page: Option<&url::Url>, base: &str, name: &str) -> Result
 /// Whether the page may load a module from `url`: its own origin, or its own files for a `file:` page.
 pub(crate) fn allowed(page: Option<&url::Url>, url: &url::Url) -> bool {
     match page {
-        Some(page) if page.scheme() == "file" => url.scheme() == "file",
+        // A `file:` page's modules come from its own folder and below, not anywhere on the disk.
+        Some(page) if page.scheme() == "file" => {
+            let folder = &page.path()[..=page.path().rfind('/').unwrap_or(0)];
+            url.scheme() == "file" && url.host() == page.host() && url.path().starts_with(folder)
+        }
         Some(page) => super::same_origin(page, url),
         None => false,
     }
@@ -160,10 +171,12 @@ fn is_ident(b: u8) -> bool {
 /// error, so the loader reports it when the module is linked.
 pub(crate) fn prefetch(state: &Modules, roots: &[(String, String)], deadline: Instant) {
     let page = state.borrow().page.clone();
+    let policy = state.borrow().policy.clone();
+    let policy = &*policy.borrow();
     let mut seen: HashSet<String> = roots.iter().map(|(name, _)| name.clone()).collect();
     let mut level: Vec<String> = Vec::new();
     for (name, src) in roots {
-        queue_imports(page.as_ref(), name, src, &mut seen, &mut level);
+        queue_imports(page.as_ref(), policy, name, src, &mut seen, &mut level);
     }
     while !level.is_empty() && Instant::now() < deadline {
         let room = MAX_MODULES.saturating_sub(state.borrow().fetched.len());
@@ -221,7 +234,7 @@ pub(crate) fn prefetch(state: &Modules, roots: &[(String, String)], deadline: In
                 text
             });
             if let Ok(src) = &got {
-                queue_imports(page.as_ref(), &url, src, &mut seen, &mut next);
+                queue_imports(page.as_ref(), policy, &url, src, &mut seen, &mut next);
             }
             st.fetched.insert(url, got);
             if st.bytes >= MAX_MODULE_BYTES {
@@ -237,6 +250,7 @@ pub(crate) fn prefetch(state: &Modules, roots: &[(String, String)], deadline: In
 /// Add the allowed imports of the module `name` that have not been seen to `out`.
 fn queue_imports(
     page: Option<&url::Url>,
+    policy: &meow_net::ScriptPolicy,
     name: &str,
     src: &str,
     seen: &mut HashSet<String>,
@@ -245,6 +259,7 @@ fn queue_imports(
     for spec in static_imports(src) {
         if let Ok(url) = resolve(page, name, &spec)
             && allowed(page, &url)
+            && policy.allows_module_import(page.map_or("", url::Url::as_str), url.as_str())
             && seen.insert(url.to_string())
         {
             out.push(url.to_string());
@@ -273,6 +288,15 @@ impl Resolver for PageResolver {
                 base,
                 name,
                 format!("{url} is another origin, and cross-origin modules are not loaded"),
+            ));
+        }
+        let document = page.as_ref().map_or("", url::Url::as_str);
+        let policy = self.state.borrow().policy.clone();
+        if !policy.borrow().allows_module_import(document, url.as_str()) {
+            return Err(Error::new_resolving_message(
+                base,
+                name,
+                "refused by the page's Content-Security-Policy",
             ));
         }
         Ok(url.to_string())
