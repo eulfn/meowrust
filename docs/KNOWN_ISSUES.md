@@ -117,7 +117,11 @@
   URL-valued `href`/`src` on the tags that have them;
   `scrollIntoView` puts the element's top at the viewport top (or, with `false`/`{block: "end"}`, its
   bottom at the bottom;
-  `behavior: "smooth"` scrolls at once, and a `display:none` element does nothing); form state is `value` (input,
+  `behavior: "smooth"` scrolls at once, and a `display:none` element does nothing); an element's own
+  `scrollTop`/`scrollLeft`/`scrollTo`/`scrollBy` read and move its box's offset from the last layout,
+  clamped to what it can scroll, at once and with no `scroll` event (the document element's are the
+  window's); `document.elementFromPoint`/`elementsFromPoint` hit-test the last layout, so after a DOM
+  change they answer for the previous frame, and before the first frame they find nothing; form state is `value` (input,
   textarea, select, option), `checked`/`defaultChecked`/`disabled`, and a select's `options`/`selectedOptions`/
   `selectedIndex` with an option's `selected`/`value` (`form_state.rs`; a change by script fires no event and a
   radio is exclusive within its form); globally there is `getComputedStyle` (D337: the inline style's own
