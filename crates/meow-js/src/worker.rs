@@ -3,7 +3,7 @@
 //! A message crosses as JSON text, so it is a copy, as a structured clone is, but only what JSON keeps
 //! survives the trip (no `Map`, `Date` or `Blob`).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,6 +24,96 @@ const WORKER_TASK_BUDGET: Duration = Duration::from_secs(2);
 const WORKER_QUEUE: usize = 64;
 /// Timers one worker may hold at once.
 const MAX_WORKER_TIMERS: usize = 1000;
+/// `fetch()`es one worker may have in flight at once, as for a page: each is a thread holding a body.
+const MAX_WORKER_FETCHES: usize = 16;
+
+/// What a worker's fetch thread sends back: a response, or the message its promise rejects with.
+struct WorkerFetched {
+    status: u16,
+    headers: Vec<(String, String)>,
+    final_url: String,
+    redirected: bool,
+    body: String,
+    error: Option<String>,
+}
+
+/// A worker fetch in flight: the id its promise is keyed by, and the channel its answer comes on.
+type PendingFetch = (f64, Receiver<WorkerFetched>);
+
+/// Starts a worker's `fetch()` on a thread of its own, under the page's rules: the worker's own origin
+/// only, `GET` or `POST`, the page's header checks. Answers the refusal, or the channel the answer
+/// comes on.
+fn start_fetch(
+    script_url: &str,
+    url: &str,
+    method: &str,
+    headers: &[String],
+    body: Option<String>,
+) -> Result<Receiver<WorkerFetched>, String> {
+    let base = url::Url::parse(script_url).map_err(|_| "invalid url".to_owned())?;
+    let target = base.join(url).map_err(|_| "invalid url".to_owned())?;
+    if !crate::same_origin(&base, &target) {
+        return Err("a worker can fetch only its own origin".to_owned());
+    }
+    let method = method.to_ascii_uppercase();
+    if !matches!(method.as_str(), "GET" | "POST") {
+        return Err(format!("fetch method {method} is not supported yet"));
+    }
+    if method == "GET" && body.is_some() {
+        return Err("a GET fetch cannot carry a body".to_owned());
+    }
+    let pairs = crate::header_pairs(headers)?;
+    let content_type = pairs
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map_or_else(
+            || crate::DEFAULT_FETCH_CONTENT_TYPE.to_owned(),
+            |(_, v)| v.clone(),
+        );
+    let pairs: Vec<(String, String)> = pairs
+        .into_iter()
+        .filter(|(name, _)| !name.eq_ignore_ascii_case("content-type"))
+        .collect();
+    let (tx, rx) = sync_channel(1);
+    let (doc, target) = (script_url.to_owned(), target.to_string());
+    std::thread::Builder::new()
+        .name("meow-worker-fetch".into())
+        .spawn(move || {
+            let headers: Vec<(&str, &str)> = pairs
+                .iter()
+                .map(|(n, v)| (n.as_str(), v.as_str()))
+                .collect();
+            let request = meow_net::PageRequest {
+                url: &target,
+                method: &method,
+                headers: &headers,
+                body: body
+                    .as_deref()
+                    .map(|b| (content_type.as_str(), b.as_bytes())),
+            };
+            let done = match meow_net::fetch_page(&doc, request) {
+                Ok(r) => WorkerFetched {
+                    status: r.status,
+                    body: meow_net::decode(&r.body, r.charset.as_deref()).0,
+                    headers: r.headers,
+                    final_url: r.final_url,
+                    redirected: r.redirected,
+                    error: None,
+                },
+                Err(e) => WorkerFetched {
+                    status: 0,
+                    headers: Vec::new(),
+                    final_url: String::new(),
+                    redirected: false,
+                    body: String::new(),
+                    error: Some(e.to_string()),
+                },
+            };
+            tx.send(done).ok();
+        })
+        .map_err(|e| format!("cannot start the fetch thread: {e}"))?;
+    Ok(rx)
+}
 
 /// What the worker thread tells the page.
 pub(crate) enum FromWorker {
@@ -141,6 +231,8 @@ fn run(
     })));
     let Ok(ctx) = Context::full(&rt) else { return };
     let closed = Rc::new(Cell::new(false));
+    // bounded: MAX_WORKER_FETCHES, refused past, and an entry leaves when its answer arrives.
+    let fetches: Rc<RefCell<Vec<PendingFetch>>> = Rc::default();
     let t0 = Instant::now();
     let report = |why: String| {
         outbox.send(FromWorker::Error(why)).ok();
@@ -213,6 +305,31 @@ fn run(
         n.set("href", script_url)?;
         n.set("userAgent", meow_net::USER_AGENT)?;
         n.set("maxTimers", MAX_WORKER_TIMERS as f64)?;
+        let (pending, base) = (fetches.clone(), script_url.to_owned());
+        n.set(
+            "fetchStart",
+            Function::new(
+                ctx.clone(),
+                move |id: f64,
+                      url: String,
+                      method: String,
+                      headers: Vec<String>,
+                      body: Option<String>| {
+                    if pending.borrow().len() >= MAX_WORKER_FETCHES {
+                        return Some(format!(
+                            "too many fetches in flight (limit {MAX_WORKER_FETCHES})"
+                        ));
+                    }
+                    match start_fetch(&base, &url, &method, &headers, body) {
+                        Ok(rx) => {
+                            pending.borrow_mut().push((id, rx));
+                            None
+                        }
+                        Err(why) => Some(why),
+                    }
+                },
+            )?,
+        )?;
         let (doc, base) = (doc_url.to_owned(), script_url.to_owned());
         n.set(
             "importScript",
@@ -262,13 +379,54 @@ fn run(
             }
         })
     };
+    // Hands the worker each fetch answer that has arrived; answers how many are still out.
+    let settle = || {
+        let arrived: Vec<(f64, WorkerFetched)> = {
+            let mut out = Vec::new();
+            fetches.borrow_mut().retain(|(id, rx)| match rx.try_recv() {
+                Ok(done) => {
+                    out.push((*id, done));
+                    false
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => true,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+            });
+            out
+        };
+        for (id, done) in arrived {
+            task(&|ctx| {
+                let hooks: Object = ctx.globals().get("__meowWorker")?;
+                let f: Function = hooks.get("fetchDone")?;
+                let init = Object::new(ctx.clone())?;
+                init.set("id", id)?;
+                init.set("status", done.status)?;
+                let flat: Vec<String> = done
+                    .headers
+                    .iter()
+                    .flat_map(|(n, v)| [n.clone(), v.clone()])
+                    .collect();
+                init.set("headers", flat)?;
+                init.set("url", done.final_url.as_str())?;
+                init.set("redirected", done.redirected)?;
+                match &done.error {
+                    Some(e) => init.set("error", e.as_str())?,
+                    None => init.set("body", done.body.as_str())?,
+                }
+                f.call((init,))
+            });
+        }
+        fetches.borrow().len()
+    };
     let mut wait = hook("tick", None).unwrap_or(-1.0);
     while !closed.get() && !stop.load(Ordering::Relaxed) {
-        let timeout = if wait < 0.0 {
+        let mut timeout = if wait < 0.0 {
             Duration::from_secs(3600)
         } else {
             Duration::from_secs_f64(wait / 1000.0)
         };
+        if !fetches.borrow().is_empty() {
+            timeout = timeout.min(Duration::from_millis(5));
+        }
         match inbox.recv_timeout(timeout) {
             Ok(json) => {
                 hook("deliver", Some(json));
@@ -279,6 +437,7 @@ fn run(
         if closed.get() || stop.load(Ordering::Relaxed) {
             break;
         }
+        settle();
         wait = hook("tick", None).unwrap_or(-1.0);
     }
 }
@@ -330,8 +489,106 @@ const WORKER_PRELUDE: &str = r#"(function (n, g) {
   g.console = { log: line("log"), info: line("info"), warn: line("warn"), error: line("error"), debug: line("debug") };
   const href = n.href;
   g.location = { href, toString() { return href; } };
+  // `fetch()` and XHR, under the page's rules (the worker's own origin, GET or POST); bodies are text.
+  class Headers {
+    constructor(init) {
+      this._m = new Map();
+      if (init instanceof Headers) init.forEach((v, k) => this.append(k, v));
+      else if (Array.isArray(init)) for (const [k, v] of init) this.append(k, v);
+      else if (init) for (const k of Object.keys(init)) this.append(k, init[k]);
+    }
+    append(k, v) {
+      k = String(k).toLowerCase();
+      this._m.set(k, this._m.has(k) ? this._m.get(k) + ", " + v : String(v));
+    }
+    set(k, v) { this._m.set(String(k).toLowerCase(), String(v)); }
+    get(k) { const v = this._m.get(String(k).toLowerCase()); return v === undefined ? null : v; }
+    has(k) { return this._m.has(String(k).toLowerCase()); }
+    delete(k) { this._m.delete(String(k).toLowerCase()); }
+    forEach(fn, self) { for (const [k, v] of this._m) fn.call(self, v, k, this); }
+    entries() { return this._m.entries(); }
+    [Symbol.iterator]() { return this._m.entries(); }
+  }
+  class Response {
+    constructor(body, init) {
+      const o = init || {};
+      this.status = o.status === undefined ? 200 : Number(o.status);
+      this.ok = this.status >= 200 && this.status < 300;
+      this.statusText = o.statusText || "";
+      this.headers = new Headers(o.headers);
+      this.url = o.url || "";
+      this.redirected = !!o.redirected;
+      this._body = body == null ? "" : String(body);
+    }
+    get bodyUsed() { return this._body === null; }
+    text() {
+      if (this._body === null) return Promise.reject(new TypeError("body already used"));
+      const t = this._body;
+      this._body = null;
+      return Promise.resolve(t);
+    }
+    json() { return this.text().then((t) => JSON.parse(t)); }
+    clone() { return new Response(this._body, this); }
+  }
+  // bounded: the native's MAX_WORKER_FETCHES (16), refused past; an entry leaves when it settles.
+  const fetches = new Map();
+  let fetchSeq = 0;
+  g.fetch = (input, init) => new Promise((resolve, reject) => {
+    const o = init || {};
+    const method = String(o.method == null ? "GET" : o.method).toUpperCase();
+    const pairs = [];
+    const h = o.headers instanceof Headers ? o.headers : new Headers(o.headers);
+    h.forEach((v, k) => pairs.push(k, v));
+    const id = ++fetchSeq;
+    const refused = n.fetchStart(id, String(input), method, pairs, o.body == null ? undefined : String(o.body));
+    if (refused != null) { reject(new TypeError(String(refused))); return; }
+    fetches.set(id, { resolve, reject });
+  });
+  g.Headers = Headers;
+  g.Response = Response;
+  class XMLHttpRequest {
+    constructor() {
+      this.readyState = 0;
+      this.status = 0;
+      this.responseText = this.response = "";
+      this.onload = this.onerror = this.onreadystatechange = this.onloadend = null;
+      this._h = {};
+    }
+    _fire(type) { const f = this["on" + type]; if (typeof f === "function") call(f, this, [{ type, target: this }]); }
+    open(method, url) { this._m = String(method); this._u = String(url); this.readyState = 1; this._fire("readystatechange"); }
+    setRequestHeader(k, v) { this._h[k] = String(v); }
+    getResponseHeader(k) { return this._r ? this._r.headers.get(k) : null; }
+    send(body) {
+      g.fetch(this._u, { method: this._m, headers: this._h, body: body == null ? undefined : body }).then(
+        (r) => r.text().then((t) => {
+          this._r = r;
+          this.status = r.status;
+          this.responseText = this.response = t;
+          this.readyState = 4;
+          this._fire("readystatechange");
+          this._fire("load");
+          this._fire("loadend");
+        }),
+        () => { this.readyState = 4; this._fire("readystatechange"); this._fire("error"); this._fire("loadend"); },
+      );
+    }
+    abort() {}
+  }
+  g.XMLHttpRequest = XMLHttpRequest;
   g.navigator = { userAgent: n.userAgent, hardwareConcurrency: 1, onLine: true };
   return {
+    fetchDone(init) {
+      const p = fetches.get(init.id);
+      if (!p) return 0;
+      fetches.delete(init.id);
+      if (init.error != null) p.reject(new TypeError(String(init.error)));
+      else {
+        const headers = [];
+        for (let i = 0; i + 1 < init.headers.length; i += 2) headers.push([init.headers[i], init.headers[i + 1]]);
+        p.resolve(new Response(init.body, { status: init.status, headers, url: init.url, redirected: init.redirected }));
+      }
+      return 0;
+    },
     deliver(json) {
       const ev = { type: "message", data: JSON.parse(json).v, target: g, currentTarget: g };
       const fns = listeners.message.slice();

@@ -218,3 +218,109 @@ fn a_page_may_run_only_a_few_workers_at_once() {
     );
     assert_eq!(text(&doc, "o"), "8 QuotaExceededError");
 }
+
+/// Serves `files` and also answers `/data.json` with a JSON body and `/echo` with the request's method,
+/// its `x-test` header and its body.
+fn serve_api(files: &'static [(&'static str, &'static str)]) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 1024];
+            loop {
+                if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase();
+                    let length = head
+                        .split_once("content-length:")
+                        .and_then(|(_, rest)| rest.split("\r\n").next())
+                        .and_then(|n| n.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if raw.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => raw.extend_from_slice(&buf[..n]),
+                }
+            }
+            let request = String::from_utf8_lossy(&raw).into_owned();
+            let path = request.split(' ').nth(1).unwrap_or("").to_owned();
+            let (kind, body) = if path == "/data.json" {
+                ("application/json", r#"{"n":42}"#.to_owned())
+            } else if path == "/echo" {
+                let method = request.split(' ').next().unwrap_or("").to_owned();
+                let lower = request.to_ascii_lowercase();
+                let header = lower
+                    .split("\r\nx-test: ")
+                    .nth(1)
+                    .and_then(|r| r.split("\r\n").next())
+                    .unwrap_or("-")
+                    .to_owned();
+                let sent = request.split("\r\n\r\n").nth(1).unwrap_or("").to_owned();
+                ("text/plain", format!("{method} {header} {sent}"))
+            } else if let Some((_, script)) = files.iter().find(|(p, _)| *p == path) {
+                ("text/javascript", (*script).to_owned())
+            } else {
+                let miss =
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                stream.write_all(miss.as_bytes()).ok();
+                continue;
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).ok();
+        }
+    });
+    base
+}
+
+#[test]
+fn a_worker_can_fetch_and_post_to_its_own_site() {
+    let base = serve_api(&[(
+        "/net.js",
+        "onmessage = async function () {\
+           var r = await fetch('/data.json');\
+           var j = await r.json();\
+           var e = await fetch('echo', { method: 'POST', headers: { 'X-Test': 'yes' }, body: 'hi' });\
+           var t = await e.text();\
+           var away = 'none';\
+           try { await fetch('http://127.0.0.1:1/x'); } catch (err) { away = err.name; }\
+           postMessage([r.status, r.ok, r.headers.get('content-type'), j.n, t, away].join(' | '));\
+         };",
+    )]);
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          var w = new Worker("/net.js");
+          w.onmessage = function (e) { document.getElementById("o").textContent = e.data; };
+          w.postMessage("go");
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+    let want = "200 | true | application/json | 42 | POST yes hi | TypeError";
+    assert_eq!(until(&mut doc, &js, want), want);
+}
+
+#[test]
+fn a_worker_has_xhr_too() {
+    let base = serve_api(&[(
+        "/xhr.js",
+        "var x = new XMLHttpRequest();\
+         x.open('GET', '/data.json');\
+         x.onload = function () { postMessage(x.status + ' ' + JSON.parse(x.responseText).n + ' ' + x.readyState); };\
+         x.onerror = function () { postMessage('error'); };\
+         x.send();",
+    )]);
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          new Worker("/xhr.js").onmessage = function (e) { document.getElementById("o").textContent = e.data; };
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+    assert_eq!(until(&mut doc, &js, "200 42 4"), "200 42 4");
+}

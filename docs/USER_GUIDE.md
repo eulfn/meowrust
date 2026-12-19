@@ -213,7 +213,7 @@ chosen by the page, so a hostile page must not be able to make Enter take you so
   cookies), `history.pushState`,
   `localStorage` and `sessionStorage` (per site, capped), `indexedDB` (per site, capped), `URL`, `matchMedia`,
   `getComputedStyle` (partial), `MutationObserver`, `IntersectionObserver`, `navigator`, background scripts
-  (`Worker`, with no network access of their own yet) and `<canvas>` 2D drawing (shapes, images,
+  (`Worker`, with `fetch` and `XMLHttpRequest` to their own site) and `<canvas>` 2D drawing (shapes, images,
   gradients and text). A script is cut off after 2 seconds, a page's
   scripts after 5 seconds in total, and a page's script memory is capped at 64 MiB.
 - **Forms** work on `http` and `https` pages, with GET and POST (also `multipart/form-data`). On a local
