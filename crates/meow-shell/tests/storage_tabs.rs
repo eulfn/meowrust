@@ -471,3 +471,91 @@ fn a_dirty_listening_store_does_not_ask_to_wake_at_once() {
         "a dirty store asked to wake at once ({due:?}), which spins the event loop"
     );
 }
+
+/// A store whose second write fell inside the flush second is dirty with nothing else due: it asks the
+/// event loop to wake when the flush may run (a second after the last one), so the write reaches the
+/// file without waiting for the user's next key or click, and asks for nothing once it has.
+#[test]
+fn a_throttled_dirty_store_asks_to_wake_when_its_flush_is_due() {
+    let dir = TmpDir::new("storage-flush-wake");
+    meow_js::set_storage_dir(Some(dir.path().to_path_buf()));
+    let start = Instant::now();
+    let mut b = meow_shell::build_page(
+        r#"<script>
+          localStorage.setItem("k", "1");
+          localStorage.setItem("k", "2");
+        </script>"#,
+        "https://a.test/",
+        None,
+    );
+    b.tick(Instant::now());
+    let due = b
+        .next_timer()
+        .expect("a dirty store asks to wake for its flush");
+    assert!(due > start, "the flush wake is in the past");
+    assert!(
+        due <= Instant::now() + Duration::from_secs(1),
+        "the flush wake came later than a second after the first write"
+    );
+    b.tick(due);
+    let file = std::fs::read_to_string(origin_file(dir.path())).expect("store file");
+    assert!(
+        file.contains("\"k\":\"2\""),
+        "the throttled write did not land: {file}"
+    );
+    assert_eq!(b.next_timer(), None, "a clean store still asks to wake");
+}
+
+/// A listening page whose origin file is missing, or holds what is not a store, reads it once and
+/// not again on every poll: only a file whose size or time moved is read again.
+#[test]
+fn a_missing_or_unreadable_file_is_not_read_on_every_poll() {
+    let dir = TmpDir::new("storage-missing");
+    meow_js::set_storage_dir(Some(dir.path().to_path_buf()));
+    let base = "https://a.test/";
+    let mut b = meow_shell::build_page(
+        r#"<p id="o"></p><script>
+          window.addEventListener("storage", function (e) {
+            document.getElementById("o").textContent += e.key + ":" + e.newValue + ";";
+          });
+        </script>"#,
+        base,
+        None,
+    );
+    let now = Instant::now();
+    let before = meow_js::storage_polls();
+    for s in 1..6 {
+        b.tick(now + Duration::from_secs(s));
+    }
+    let missing = meow_js::storage_polls() - before;
+    assert!(
+        missing <= 1,
+        "a missing file was read {missing} times in five polls"
+    );
+    let _a = meow_shell::build_page("<script>localStorage.setItem('k','1')</script>", base, None);
+    b.tick(now + Duration::from_secs(6));
+    assert_eq!(text(&b, "o"), "k:1;", "the file's arrival was missed");
+    std::fs::write(origin_file(dir.path()), "https://a.test\nnot a store").expect("write");
+    b.tick(now + Duration::from_secs(7));
+    let before = meow_js::storage_polls();
+    for s in 8..13 {
+        b.tick(now + Duration::from_secs(s));
+    }
+    assert_eq!(
+        meow_js::storage_polls() - before,
+        0,
+        "an unchanged unreadable file was read again"
+    );
+    let _c = meow_shell::build_page(
+        "<script>localStorage.setItem('k2','22')</script>",
+        base,
+        None,
+    );
+    b.tick(now + Duration::from_secs(14));
+    // The other tab could not read the bad file either, so its write replaced it: `k` went with it.
+    assert_eq!(
+        text(&b, "o"),
+        "k:1;k2:22;k:null;",
+        "a write after the bad file was missed"
+    );
+}

@@ -143,17 +143,26 @@ fn a_created_comment_inside_a_nested_element_serializes_and_tracks_data() {
 
 /// The depth cap is 8192, so a page can build a chain thousands deep: `innerHTML` walks it with an
 /// explicit stack, writing a comment at the bottom and closing every element, instead of recursing.
+/// The chain is 8180 elements under the body's `div`, a few levels short of the cap, built by appends
+/// because one `innerHTML` parse is held to 16 KiB.
 #[test]
 fn inner_html_walks_a_deeply_nested_comment() {
     let (doc, errs) = run(
         r#"<!doctype html><title>c</title><body><div id=p></div><p id=out></p>
         <script>
+          var N = 8180;
           var p = document.getElementById('p');
-          p.innerHTML = '<i>'.repeat(4000) + '<!--deep-->';
+          var cur = p;
+          for (var k = 0; k < N; k += 1) {
+            var i = document.createElement('i');
+            cur.appendChild(i);
+            cur = i;
+          }
+          cur.appendChild(document.createComment('deep'));
           var html = p.innerHTML;
           document.getElementById('out').textContent = [
-            String(html.indexOf('<!--deep-->') === 3 * 4000),
-            String(html.endsWith('</i>'.repeat(4000))),
+            String(html.indexOf('<!--deep-->') === 3 * N),
+            String(html.endsWith('</i>'.repeat(N))),
             String(html.length),
           ].join('|');
         </script></body>"#,
@@ -161,7 +170,7 @@ fn inner_html_walks_a_deeply_nested_comment() {
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(
         text(&doc, "out"),
-        "true|true|28011",
-        "a 4000-deep subtree with a comment at the bottom did not serialize"
+        "true|true|57271",
+        "an 8180-deep subtree with a comment at the bottom did not serialize"
     );
 }

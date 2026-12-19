@@ -4180,3 +4180,36 @@ name is judged by spelling, and failed with `Local` allowed to replace `Public` 
 design): the rebound page's own-host request connected. `a_public_mark_stays_and_the_reach_map_keeps_its_cap`
 (`site.rs`) holds both rules and the cap on a small map. The own-host test and the edited pool test
 passed 10 runs in a row. Date: 2026-12-19.
+## D416: small follow-ups from the reviews of D405, D402 and the storage poll
+
+Why: review notes that each needed a few lines. A throttled `localStorage` write waited for the
+page's next event, because the event loop had no deadline for it. A listening page re-read a
+missing or unreadable origin file every 500 ms. The deep `innerHTML` test stopped at 4000 levels of
+an 8192-level cap. The `data:` page `form-action` test took its policy from an http page, not from
+the page's own `<meta>`. A `file:` page's module loader checked a module's real path, then opened
+the URL's path, so a symlink swapped in between was read.
+
+How:
+- `Js::next_storage_flush` gives the page's event loop a deadline a second after the store's last
+  write attempt while it holds a write, and `PageDoc::next_timer` includes it. It counts from the
+  last attempt, landed or not, so a write that keeps failing retries once a second, never at once.
+- A poll that finds the origin file missing skips the read until the file exists, and one that
+  could not read or parse it keeps the file's size and time and skips it while both stay the same.
+- The deep serialization test builds its 8180-level chain by appends (one `innerHTML` parse is held
+  to 16 KiB), a few levels short of the cap; it takes about 1.7 s in a debug build.
+- The `data:` test enters the page and builds it the way the window does, and uses the policy the
+  built page holds.
+- `modules::fetch_module` judges a `file:` module again at load time and reads the real path it
+  judged, for the prefetch and for the loader. A module `<script src>` element still goes through
+  the shared script fetch after its own check.
+- KNOWN_ISSUES records that a page-started top-level navigation to its own rebound name is not
+  judged (D418). The `outerHTML` item was already done on staging.
+
+Verify: `crates/meow-shell/tests/storage_tabs.rs`
+`a_throttled_dirty_store_asks_to_wake_when_its_flush_is_due` and
+`a_missing_or_unreadable_file_is_not_read_on_every_poll` failed on staging (no wake; 5 reads in five
+polls) and pass; `modules::tests::the_loader_refuses_a_file_module_that_leads_out_of_the_folder`
+read the outside file through the old load path and passes;
+`a_data_pages_own_meta_form_action_judges_its_get_forms_hops` (`tests/csp.rs`) passes on both, as a
+cover for the window's path. The edited `inner_html_walks_a_deeply_nested_comment`
+(`meow-js/tests/comments.rs`) passed 10 runs in a row. Date: 2026-12-19.
