@@ -2682,3 +2682,33 @@ subclass dispatch), `the_document_window_and_character_data_interfaces_exist` an
 `an_element_is_wrapped_in_its_tags_interface` (`instanceof` per tag, `new Image()`, a prototype
 member reaching only its tag, a custom element keeping its class, the constructors refused).
 Date: 2026-12-18.
+
+## D366: an `Intl` in the prelude that formats in US English
+
+Why: QuickJS has no `Intl`, so `new Intl.NumberFormat(...)`, `Intl.DateTimeFormat` and the rest
+threw a `ReferenceError` that ended the page's script, and storefronts, dashboards and news sites
+format every price, date and count with them. `(1234.5).toLocaleString()` gave `1234.5` with no
+grouping, and `localeCompare` compared code points, so `"a".localeCompare("B")` was 1.
+
+How: one block at the end of `prelude.js`, no native. `NumberFormat` handles the decimal, percent
+and currency styles (a fixed symbol table, the three-letter code with a no-break space otherwise,
+zero decimals for yen-like currencies), fraction and significant digits, grouping, sign display and
+compact notation; `DateTimeFormat` builds US-English patterns from the field options or
+`dateStyle`/`timeStyle`, in UTC, an `Etc/GMT±N` zone or the local clock, with `formatToParts` and a
+`resolvedOptions().timeZone`; `PluralRules` has English cardinal and ordinal rules; `Collator`
+compares the letters first, then accents, then lowercase before uppercase, with `numeric` digit
+runs; `RelativeTimeFormat` and `ListFormat` cover the long, short and `numeric: "auto"` forms. The
+constructors answer a call without `new`, and `format`/`compare` are bound getters, so
+`arr.sort(collator.compare)` works. `Number`, `BigInt` and `Date`'s `toLocale*String` and
+`String.prototype.localeCompare` answer through the same code. Every locale resolves to `en-US`
+(`supportedLocalesOf` keeps the English tags asked for), so a German page reads US formats rather
+than a script that stopped. No cap, budget or trust rule moved: the code runs inside the script's
+deadline and keeps no state a page can grow.
+
+Verify: `crates/meow-js/tests/intl.rs` was RED first (every test threw `Intl is not defined`) and
+GREEN after: `numbers_are_grouped_and_rounded`, `currency_percent_and_compact_styles`,
+`dates_format_with_options_and_styles`, `plural_rules_pick_english_categories`,
+`sorting_ignores_case_first_and_reads_numbers_when_asked`, `relative_time_and_lists` and
+`locales_resolve_to_us_english`. The rest of meow-js, meow-shell, meow-cli and meow-corpus are
+unchanged.
+Date: 2026-12-19.

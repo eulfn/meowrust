@@ -241,6 +241,15 @@
   `ResizeObserver` never calls back on its own. Neither tracks real geometry, so a script cannot use them to react to
   an actual resize or scroll into view. | minor | js-observers | open, intentional stubs pinned by
   `crates/meow-js/tests/observers.rs`
+- **`Intl` formats in US English only.** QuickJS has no `Intl`; the prelude's (D366) has `NumberFormat`
+  (decimal, percent, currency with a fixed symbol table, compact K/M/B/T, significant digits),
+  `DateTimeFormat` (the field options, `dateStyle`/`timeStyle`, `formatToParts`), `PluralRules`
+  (English cardinal and ordinal), `Collator` (accents and case after the letters, `numeric`),
+  `RelativeTimeFormat` and `ListFormat`, and `toLocaleString`/`localeCompare` answer through them.
+  Every locale resolves to `en-US` and formats as it; there is no `Segmenter`, `DisplayNames`,
+  `Locale`, scientific notation (it formats as standard) or unit names. A named time zone other than
+  UTC or `Etc/GMT±N` keeps the local clock's offset, so a page that asks for `America/New_York` on a
+  machine set to UTC gets UTC times. | minor | D366 | open
 - **Blitz's `is_focussable` reads `disabled` through `attr_parsed::<bool>`**, which the bare attribute the parser writes
   for `<input disabled>` does not satisfy (D61). The Tab order no longer trusts it: `interact::focusables` drops any node
   carrying the `disabled` attribute before it asks, so a disabled field or button is skipped in both directions, and

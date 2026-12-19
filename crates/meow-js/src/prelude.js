@@ -4007,4 +4007,487 @@
     [Symbol.iterator]() { return this.entries(); }
   }
   g.FormData = FormData;
+
+  // --- Intl ------------------------------------------------------------------
+  // QuickJS has no `Intl`, and pages format prices, dates and counts with it. This one formats in US
+  // English whatever locale is asked for (`resolvedOptions().locale` is "en-US"), so a page gets a
+  // readable answer rather than a `ReferenceError` that ends its script. Every table here is a
+  // constant; nothing grows with what a page asks.
+  {
+    const range = (v, lo, hi, def, name) => {
+      if (v === undefined) return def;
+      const x = Math.floor(Number(v));
+      if (!(x >= lo && x <= hi)) throw new RangeError(name + " value is out of range.");
+      return x;
+    };
+    const pick = (v, allowed, def, name) => {
+      if (v === undefined) return def;
+      const s = String(v);
+      if (!allowed.includes(s)) throw new RangeError("Value " + s + " out of range for " + name);
+      return s;
+    };
+    const canonical = (tag) => {
+      const t = String(tag);
+      if (!/^[A-Za-z]{2,8}([-_][A-Za-z0-9]{1,8})*$/.test(t)) {
+        throw new RangeError("Incorrect locale information provided");
+      }
+      return t.split(/[-_]/).map((p, i) => {
+        if (i === 0) return p.toLowerCase();
+        if (p.length === 4 && /^[A-Za-z]+$/.test(p)) return p[0].toUpperCase() + p.slice(1).toLowerCase();
+        if (p.length === 2 || /^\d{3}$/.test(p)) return p.toUpperCase();
+        return p.toLowerCase();
+      }).join("-");
+    };
+    const localeList = (locales) => {
+      if (locales === undefined) return [];
+      const list = typeof locales === "string" ? [locales] : Array.from(locales);
+      const out = [];
+      for (const l of list) {
+        const c = canonical(l);
+        if (!out.includes(c)) out.push(c);
+      }
+      return out;
+    };
+    const supportedLocalesOf = (locales) => localeList(locales).filter((l) => l.split("-")[0] === "en");
+    // A constructor that also answers a call without `new`, as the Intl constructors do.
+    const ctor = (init) => {
+      function C(locales, options) {
+        if (!new.target) return new C(locales, options);
+        localeList(locales);
+        init(this, options === undefined ? {} : Object(options));
+      }
+      C.supportedLocalesOf = supportedLocalesOf;
+      return C;
+    };
+    // A method a page may detach (`arr.sort(collator.compare)`): a getter that hands out one bound copy.
+    const bound = (C, name, fn) => {
+      Object.defineProperty(C.prototype, name, {
+        get() {
+          if (!this._bound) Object.defineProperty(this, "_bound", { value: {} });
+          return this._bound[name] ??= fn.bind(this);
+        },
+        configurable: true,
+      });
+    };
+
+    // --- numbers ---
+    // bounded: constant
+    const SYMBOLS = { USD: "$", EUR: "€", GBP: "£", JPY: "¥", INR: "₹", CNY: "CN¥", KRW: "₩",
+      CAD: "CA$", AUD: "A$", MXN: "MX$", BRL: "R$", HKD: "HK$", NZD: "NZ$", ILS: "₪", VND: "₫",
+      TWD: "NT$", PHP: "₱" };
+    // bounded: constant
+    const ZERO_DIGIT_CURRENCIES = ["JPY", "KRW", "VND", "CLP", "ISK", "UGX"];
+    const group = (int) => int.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    // The digits of |x| rounded as `o` asks, as [integer, fraction] strings.
+    const digits = (a, o) => {
+      let s;
+      if (o.maxSig !== undefined) {
+        s = Number(a.toPrecision(o.maxSig)).toString();
+        if (/e/.test(s)) s = a >= 1 ? BigInt(Math.round(a)).toString() : a.toFixed(20);
+      } else if (a >= 1e21) {
+        s = BigInt(Math.round(a)).toString();
+      } else {
+        s = a.toFixed(o.maxFD);
+      }
+      let [int, frac = ""] = s.split(".");
+      if (o.maxSig === undefined) {
+        while (frac.length > o.minFD && frac.endsWith("0")) frac = frac.slice(0, -1);
+      } else {
+        frac = frac.replace(/0+$/, "");
+      }
+      while (int.length < o.minInt) int = "0" + int;
+      return [int, frac];
+    };
+    // bounded: constant
+    const COMPACT = [[1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "K"]];
+    const numberParts = (x, o) => {
+      x = Number(x);
+      const parts = [];
+      const neg = x < 0 || Object.is(x, -0);
+      const zeroSign = x === 0 && (o.signDisplay === "negative" || o.signDisplay === "exceptZero");
+      if (neg && o.signDisplay !== "never" && !zeroSign) parts.push({ type: "minusSign", value: "-" });
+      else if (!neg && o.signDisplay === "always" || (o.signDisplay === "exceptZero" && x > 0)) {
+        parts.push({ type: "plusSign", value: "+" });
+      }
+      if (o.style === "currency") parts.push({ type: "currency", value: o.symbol });
+      if (Number.isNaN(x)) {
+        parts.push({ type: "nan", value: "NaN" });
+      } else if (!Number.isFinite(x)) {
+        parts.push({ type: "infinity", value: "∞" });
+      } else {
+        let a = Math.abs(x);
+        if (o.style === "percent") a *= 100;
+        let suffix = "";
+        let d = o;
+        if (o.notation === "compact") {
+          for (const [div, sym] of COMPACT) {
+            if (a >= div) { a /= div; suffix = sym; break; }
+          }
+          d = a < 100 ? Object.assign({}, o, { maxSig: 2 }) : Object.assign({}, o, { maxFD: 0, minFD: 0 });
+        }
+        const [int, frac] = digits(a, d);
+        const ints = o.useGrouping ? group(int).split(",") : [int];
+        ints.forEach((g, i) => {
+          if (i) parts.push({ type: "group", value: "," });
+          parts.push({ type: "integer", value: g });
+        });
+        if (frac) {
+          parts.push({ type: "decimal", value: "." });
+          parts.push({ type: "fraction", value: frac });
+        }
+        if (suffix) parts.push({ type: "compact", value: suffix });
+      }
+      if (o.style === "percent") parts.push({ type: "percentSign", value: "%" });
+      return parts;
+    };
+    const NumberFormat = ctor((self, op) => {
+      const style = pick(op.style, ["decimal", "percent", "currency", "unit"], "decimal", "style");
+      let currency, symbol;
+      if (style === "currency") {
+        if (op.currency === undefined) throw new TypeError("Currency code is required with currency style.");
+        currency = String(op.currency).toUpperCase();
+        const display = pick(op.currencyDisplay, ["symbol", "narrowSymbol", "code", "name"], "symbol",
+          "currencyDisplay");
+        symbol = display === "code" || display === "name" || !SYMBOLS[currency]
+          ? currency + "\u00a0" : SYMBOLS[currency];
+      }
+      const cur = style === "currency" ? (ZERO_DIGIT_CURRENCIES.includes(currency) ? 0 : 2) : null;
+      const defMin = cur ?? 0;
+      const defMax = cur ?? (style === "percent" ? 0 : 3);
+      let minFD = range(op.minimumFractionDigits, 0, 100, undefined, "minimumFractionDigits");
+      let maxFD = range(op.maximumFractionDigits, 0, 100, undefined, "maximumFractionDigits");
+      if (minFD === undefined) minFD = Math.min(defMin, maxFD ?? defMin);
+      if (maxFD === undefined) maxFD = Math.max(defMax, minFD);
+      if (minFD > maxFD) throw new RangeError("maximumFractionDigits value is out of range.");
+      Object.defineProperty(self, "_o", {
+        value: {
+          style, currency, symbol, minFD, maxFD,
+          minInt: range(op.minimumIntegerDigits, 1, 21, 1, "minimumIntegerDigits"),
+          maxSig: range(op.maximumSignificantDigits, 1, 21, undefined, "maximumSignificantDigits"),
+          useGrouping: op.useGrouping === undefined ? true : op.useGrouping !== false && op.useGrouping !== "false",
+          notation: pick(op.notation, ["standard", "scientific", "engineering", "compact"], "standard", "notation"),
+          signDisplay: pick(op.signDisplay, ["auto", "never", "always", "exceptZero", "negative"], "auto",
+            "signDisplay"),
+          unit: op.unit === undefined ? undefined : String(op.unit),
+        },
+      });
+    });
+    const numberText = (nf, x) => {
+      const t = numberParts(typeof x === "bigint" ? Number(x) : x, nf._o).map((p) => p.value).join("");
+      return nf._o.style === "unit" && nf._o.unit ? t + " " + nf._o.unit : t;
+    };
+    bound(NumberFormat, "format", function (x) { return numberText(this, x); });
+    NumberFormat.prototype.formatToParts = function (x) { return numberParts(x, this._o); };
+    NumberFormat.prototype.resolvedOptions = function () {
+      const o = this._o;
+      const r = { locale: "en-US", numberingSystem: "latn", style: o.style };
+      if (o.currency) r.currency = o.currency;
+      if (o.unit) r.unit = o.unit;
+      Object.assign(r, {
+        minimumIntegerDigits: o.minInt, minimumFractionDigits: o.minFD, maximumFractionDigits: o.maxFD,
+        useGrouping: o.useGrouping ? "auto" : false, notation: o.notation, signDisplay: o.signDisplay,
+      });
+      if (o.maxSig !== undefined) r.maximumSignificantDigits = o.maxSig;
+      return r;
+    };
+
+    // --- dates ---
+    // bounded: constant
+    const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August",
+      "September", "October", "November", "December"];
+    // bounded: constant
+    const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    // The zone as [name, minutes east of UTC]; a name this build cannot convert to keeps the local
+    // clock's offset.
+    const localOffset = () => -new Date().getTimezoneOffset();
+    const zone = (tz) => {
+      if (tz === undefined) {
+        const off = localOffset();
+        if (off === 0) return ["UTC", 0];
+        return [off % 60 ? "UTC" : "Etc/GMT" + (off > 0 ? "-" : "+") + Math.abs(off / 60), off];
+      }
+      const s = String(tz);
+      if (/^(utc|gmt|etc\/utc|etc\/gmt|etc\/uct|uct|zulu|etc\/zulu)$/i.test(s)) return ["UTC", 0];
+      const m = /^etc\/gmt([+-])(\d{1,2})$/i.exec(s);
+      if (m) return ["Etc/GMT" + m[1] + Number(m[2]), (m[1] === "+" ? -60 : 60) * Number(m[2])];
+      if (!/^[A-Za-z_]+(\/[A-Za-z0-9_+-]+)*$/.test(s)) throw new RangeError("Invalid time zone specified: " + s);
+      return [s, null];
+    };
+    const STYLES = ["full", "long", "medium", "short"];
+    const DateTimeFormat = ctor((self, op) => {
+      const o = {};
+      for (const k of ["weekday", "era", "year", "month", "day", "hour", "minute", "second", "timeZoneName"]) {
+        if (op[k] !== undefined) o[k] = String(op[k]);
+      }
+      o.dateStyle = pick(op.dateStyle, STYLES, undefined, "dateStyle");
+      o.timeStyle = pick(op.timeStyle, STYLES, undefined, "timeStyle");
+      const cycle = op.hourCycle === undefined ? undefined : String(op.hourCycle);
+      o.hour12 = op.hour12 !== undefined ? !!op.hour12 : cycle ? cycle === "h12" || cycle === "h11" : true;
+      [o.timeZone, o.offset] = zone(op.timeZone);
+      const fill = op._defaults ?? "date";
+      const anyDate = o.weekday || o.year || o.month || o.day;
+      const anyTime = o.hour || o.minute || o.second;
+      if (!anyDate && !anyTime && !o.dateStyle && !o.timeStyle) {
+        if (fill === "date" || fill === "all") Object.assign(o, { year: "numeric", month: "numeric", day: "numeric" });
+        if (fill === "time" || fill === "all") Object.assign(o, { hour: "numeric", minute: "2-digit", second: "2-digit" });
+      }
+      Object.defineProperty(self, "_o", { value: o });
+    });
+    const toDate = (d) => {
+      const t = d === undefined ? Date.now() : d instanceof Date ? d.getTime() : Number(d);
+      if (!Number.isFinite(t)) throw new RangeError("Invalid time value");
+      return t;
+    };
+    const two = (v) => String(v).padStart(2, "0");
+    const dateParts = (o, t) => {
+      const off = o.offset ?? -new Date(t).getTimezoneOffset();
+      const z = new Date(t + off * 60000);
+      const f = { y: z.getUTCFullYear(), mo: z.getUTCMonth(), d: z.getUTCDate(), wd: z.getUTCDay(),
+        h: z.getUTCHours(), mi: z.getUTCMinutes(), s: z.getUTCSeconds() };
+      let wd = o.weekday, y = o.year, mo = o.month, d = o.day, h = o.hour, mi = o.minute, s = o.second;
+      let tzn = o.timeZoneName;
+      if (o.dateStyle) {
+        if (o.dateStyle === "full") [wd, y, mo, d] = ["long", "numeric", "long", "numeric"];
+        else if (o.dateStyle === "long") [y, mo, d] = ["numeric", "long", "numeric"];
+        else if (o.dateStyle === "medium") [y, mo, d] = ["numeric", "short", "numeric"];
+        else [y, mo, d] = ["2-digit", "numeric", "numeric"];
+      }
+      if (o.timeStyle) {
+        [h, mi] = ["numeric", "2-digit"];
+        if (o.timeStyle !== "short") s = "2-digit";
+        if (o.timeStyle === "full") tzn = "long";
+        else if (o.timeStyle === "long") tzn = "short";
+      }
+      const out = [];
+      const lit = (v) => out.push({ type: "literal", value: v });
+      const put = (type, value) => out.push({ type, value: String(value) });
+      const year = () => (y === "2-digit" ? two(f.y % 100) : f.y);
+      const wdName = () => (wd === "long" ? DAYS[f.wd] : wd === "narrow" ? DAYS[f.wd][0] : DAYS[f.wd].slice(0, 3));
+      // The date half: numeric months as M/D/Y, named months as "Month D, Y".
+      if (wd) {
+        put("weekday", wdName());
+        if (y || mo || d) lit(", ");
+      }
+      if (mo && (mo === "numeric" || mo === "2-digit")) {
+        const bits = [];
+        bits.push(["month", mo === "2-digit" ? two(f.mo + 1) : f.mo + 1]);
+        if (d) bits.push(["day", d === "2-digit" ? two(f.d) : f.d]);
+        if (y) bits.push(["year", year()]);
+        bits.forEach(([k, v], i) => { if (i) lit("/"); put(k, v); });
+      } else if (mo) {
+        put("month", mo === "long" ? MONTHS[f.mo] : mo === "narrow" ? MONTHS[f.mo][0] : MONTHS[f.mo].slice(0, 3));
+        if (d) { lit(" "); put("day", d === "2-digit" ? two(f.d) : f.d); }
+        if (y) { lit(d ? ", " : " "); put("year", year()); }
+      } else {
+        if (d) put("day", d === "2-digit" ? two(f.d) : f.d);
+        if (y) { if (d) lit("/"); put("year", year()); }
+      }
+      if (h || mi || s) {
+        if (out.length) lit(o.dateStyle === "full" || o.dateStyle === "long" ? " at " : ", ");
+        const twelve = o.hour12;
+        if (h) {
+          const hv = twelve ? (f.h % 12 || 12) : f.h;
+          put("hour", h === "2-digit" || (!twelve && (mi || s)) ? two(hv) : hv);
+        }
+        if (mi) { if (h) lit(":"); put("minute", h ? two(f.mi) : f.mi); }
+        if (s) { if (h || mi) lit(":"); put("second", h || mi ? two(f.s) : f.s); }
+        if (h && twelve) { lit(" "); put("dayPeriod", f.h < 12 ? "AM" : "PM"); }
+      }
+      if (tzn) {
+        if (out.length) lit(" ");
+        const offMin = off;
+        const name = o.timeZone === "UTC" && offMin === 0
+          ? (tzn === "long" ? "Coordinated Universal Time" : "UTC")
+          : "GMT" + (offMin ? (offMin > 0 ? "+" : "-") + Math.floor(Math.abs(offMin) / 60)
+            + (Math.abs(offMin) % 60 ? ":" + two(Math.abs(offMin) % 60) : "") : "");
+        put("timeZoneName", name);
+      }
+      return out;
+    };
+    bound(DateTimeFormat, "format", function (d) {
+      return dateParts(this._o, toDate(d)).map((p) => p.value).join("");
+    });
+    DateTimeFormat.prototype.formatToParts = function (d) { return dateParts(this._o, toDate(d)); };
+    DateTimeFormat.prototype.formatRange = function (a, b) { return this.format(a) + " – " + this.format(b); };
+    DateTimeFormat.prototype.resolvedOptions = function () {
+      const o = this._o;
+      const r = { locale: "en-US", calendar: "gregory", numberingSystem: "latn", timeZone: o.timeZone };
+      for (const k of ["hour12", "weekday", "era", "year", "month", "day", "hour", "minute", "second",
+        "timeZoneName", "dateStyle", "timeStyle"]) {
+        if (o[k] !== undefined && (k !== "hour12" || o.hour || o.timeStyle)) r[k] = o[k];
+      }
+      if (r.hour12 !== undefined) r.hourCycle = r.hour12 ? "h12" : "h23";
+      return r;
+    };
+
+    // --- plurals ---
+    const PluralRules = ctor((self, op) => {
+      Object.defineProperty(self, "_type", { value: pick(op.type, ["cardinal", "ordinal"], "cardinal", "type") });
+    });
+    PluralRules.prototype.select = function (x) {
+      const n = Math.abs(Number(x));
+      if (this._type === "ordinal") {
+        const t = n % 10, h = n % 100;
+        if (t === 1 && h !== 11) return "one";
+        if (t === 2 && h !== 12) return "two";
+        if (t === 3 && h !== 13) return "few";
+        return "other";
+      }
+      return n === 1 ? "one" : "other";
+    };
+    PluralRules.prototype.selectRange = function () { return "other"; };
+    PluralRules.prototype.resolvedOptions = function () {
+      return { locale: "en-US", type: this._type, pluralCategories:
+        this._type === "ordinal" ? ["few", "one", "two", "other"] : ["one", "other"] };
+    };
+
+    // --- sorting ---
+    // Primary: letters without accents or case; then accents; then lowercase before uppercase.
+    const stripMarks = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const chunks = (s) => s.match(/\d+|\D+/g) ?? [];
+    const plain = (a, b, numeric) => {
+      if (!numeric) return a < b ? -1 : a > b ? 1 : 0;
+      const x = chunks(a), y = chunks(b);
+      for (let i = 0; i < Math.min(x.length, y.length); i++) {
+        if (x[i] === y[i]) continue;
+        const dx = /^\d/.test(x[i]), dy = /^\d/.test(y[i]);
+        if (dx && dy) {
+          const c = Number(x[i]) - Number(y[i]);
+          if (c) return c < 0 ? -1 : 1;
+          continue;
+        }
+        return x[i] < y[i] ? -1 : 1;
+      }
+      return x.length === y.length ? 0 : x.length < y.length ? -1 : 1;
+    };
+    const collate = (o, a, b) => {
+      a = String(a); b = String(b);
+      if (a === b) return 0;
+      const base = plain(stripMarks(a).toLowerCase(), stripMarks(b).toLowerCase(), o.numeric);
+      if (base || o.sensitivity === "base") return base;
+      if (o.sensitivity !== "case") {
+        const accent = plain(a.normalize("NFD").toLowerCase(), b.normalize("NFD").toLowerCase(), o.numeric);
+        if (accent || o.sensitivity === "accent") return accent;
+      }
+      for (let i = 0; i < Math.min(a.length, b.length); i++) {
+        if (a[i] !== b[i] && a[i].toLowerCase() === b[i].toLowerCase()) {
+          const lower = a[i] === a[i].toLowerCase();
+          return (o.caseFirst === "upper") === lower ? 1 : -1;
+        }
+      }
+      return a < b ? -1 : 1;
+    };
+    const Collator = ctor((self, op) => {
+      Object.defineProperty(self, "_o", {
+        value: {
+          numeric: !!op.numeric,
+          sensitivity: pick(op.sensitivity, ["base", "accent", "case", "variant"], "variant", "sensitivity"),
+          caseFirst: pick(op.caseFirst, ["upper", "lower", "false"], "false", "caseFirst"),
+          usage: pick(op.usage, ["sort", "search"], "sort", "usage"),
+        },
+      });
+    });
+    bound(Collator, "compare", function (a, b) { return collate(this._o, a, b); });
+    Collator.prototype.resolvedOptions = function () {
+      return Object.assign({ locale: "en-US", ignorePunctuation: false, collation: "default" }, this._o);
+    };
+
+    // --- relative time and lists ---
+    // bounded: constant
+    const UNITS = ["second", "minute", "hour", "day", "week", "month", "quarter", "year"];
+    // bounded: constant
+    const SHORT_UNITS = { second: "sec.", minute: "min.", hour: "hr.", day: "day", week: "wk.",
+      month: "mo.", quarter: "qtr.", year: "yr." };
+    // bounded: constant
+    const AUTO = { day: ["yesterday", "today", "tomorrow"], second: [null, "now", null] };
+    const RelativeTimeFormat = ctor((self, op) => {
+      Object.defineProperty(self, "_o", {
+        value: {
+          numeric: pick(op.numeric, ["always", "auto"], "always", "numeric"),
+          style: pick(op.style, ["long", "short", "narrow"], "long", "style"),
+        },
+      });
+    });
+    const relParts = (o, v, unit) => {
+      let u = String(unit);
+      if (u.endsWith("s")) u = u.slice(0, -1);
+      if (!UNITS.includes(u)) throw new RangeError("Invalid unit argument for format() '" + unit + "'");
+      v = Number(v);
+      if (!Number.isFinite(v)) throw new RangeError("Invalid value");
+      if (o.numeric === "auto" && (v === -1 || v === 0 || v === 1)) {
+        const word = AUTO[u]?.[v + 1] ?? (u === "hour" || u === "minute" ? (v === 0 ? "this " + u : null)
+          : ["last ", "this ", "next "][v + 1] + u);
+        if (word) return [{ type: "literal", value: word }];
+      }
+      const a = Math.abs(v);
+      const num = new NumberFormat().format(a);
+      let name = o.style === "long" ? u : SHORT_UNITS[u];
+      if (a !== 1) name = o.style === "long" || name === "day" ? name + "s" : name === "qtr." ? "qtrs." : name;
+      const past = v < 0 || Object.is(v, -0);
+      const parts = [{ type: "integer", value: num, unit: u }];
+      if (past) return [...parts, { type: "literal", value: " " + name + " ago" }];
+      return [{ type: "literal", value: "in " }, ...parts, { type: "literal", value: " " + name }];
+    };
+    RelativeTimeFormat.prototype.format = function (v, unit) {
+      return relParts(this._o, v, unit).map((p) => p.value).join("");
+    };
+    RelativeTimeFormat.prototype.formatToParts = function (v, unit) { return relParts(this._o, v, unit); };
+    RelativeTimeFormat.prototype.resolvedOptions = function () {
+      return Object.assign({ locale: "en-US", numberingSystem: "latn" }, this._o);
+    };
+    const ListFormat = ctor((self, op) => {
+      Object.defineProperty(self, "_o", {
+        value: {
+          type: pick(op.type, ["conjunction", "disjunction", "unit"], "conjunction", "type"),
+          style: pick(op.style, ["long", "short", "narrow"], "long", "style"),
+        },
+      });
+    });
+    const listParts = (o, list) => {
+      const items = Array.from(list, String);
+      const word = o.type === "disjunction" ? "or" : o.type === "unit" || o.style === "narrow" ? ""
+        : o.style === "short" ? "&" : "and";
+      const out = [];
+      items.forEach((v, i) => {
+        if (i) {
+          const last = i === items.length - 1;
+          const sep = !last || !word ? ", " : items.length === 2 ? " " + word + " " : ", " + word + " ";
+          out.push({ type: "literal", value: sep });
+        }
+        out.push({ type: "element", value: v });
+      });
+      return out;
+    };
+    ListFormat.prototype.format = function (list) { return listParts(this._o, list).map((p) => p.value).join(""); };
+    ListFormat.prototype.formatToParts = function (list) { return listParts(this._o, list); };
+    ListFormat.prototype.resolvedOptions = function () { return Object.assign({ locale: "en-US" }, this._o); };
+
+    const Intl = {
+      getCanonicalLocales: (l) => localeList(l),
+      supportedValuesOf: () => [],
+      NumberFormat, DateTimeFormat, PluralRules, Collator, RelativeTimeFormat, ListFormat,
+    };
+    Object.defineProperty(Intl, Symbol.toStringTag, { value: "Intl" });
+    Object.defineProperty(g, "Intl", { value: Intl, writable: true, configurable: true });
+
+    // The built-in locale methods answer through the same formatters.
+    const method = (proto, name, fn) =>
+      Object.defineProperty(proto, name, { value: fn, writable: true, configurable: true });
+    method(Number.prototype, "toLocaleString", function (l, o) { return new NumberFormat(l, o).format(Number(this)); });
+    method(BigInt.prototype, "toLocaleString", function (l, o) {
+      const s = this.toString();
+      return s.startsWith("-") ? "-" + group(s.slice(1)) : group(s);
+    });
+    const dateMethod = (name, fill) => method(Date.prototype, name, function (l, o) {
+      if (Number.isNaN(this.getTime())) return "Invalid Date";
+      return new DateTimeFormat(l, Object.assign({}, o, { _defaults: fill })).format(this);
+    });
+    dateMethod("toLocaleString", "all");
+    dateMethod("toLocaleDateString", "date");
+    dateMethod("toLocaleTimeString", "time");
+    const plainCollator = new Collator();
+    method(String.prototype, "localeCompare", function (that, l, o) {
+      return (l === undefined && o === undefined ? plainCollator : new Collator(l, o)).compare(String(this), that);
+    });
+  }
 })
