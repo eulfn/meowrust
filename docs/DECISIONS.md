@@ -4001,3 +4001,18 @@ object for it, so the messages go nowhere. No runtime path calls it.
 Verify: `one_poll_takes_at_most_a_batch_of_a_workers_waiting_messages`
 (`crates/meow-js/tests/workers.rs`) sees 64, 64, 64 and 8 messages over four polls of 200 waiting;
 with the bound replaced by an unbounded loop it saw 200, 0, 0, 0 and failed. Date: 2026-12-19.
+## D404: the throwing-interval test holds the error log's limits, not the machine's speed
+
+Why: `a_throwing_interval_cannot_keep_unbounded_error_strings` failed 3 of 10 runs on staging on
+2026-12-19 with "interrupted (script budget exceeded)". Each tick builds a 1 MiB string: measured
+here, that alone costs about 9 ms a tick in a debug build (QuickJS's `repeat`), and the throw and its
+cut log line about 4 ms more, against 12 µs for a short throw. So the timer ticks are not slower than
+the engine's error path makes them; the test's own string is the cost, and 200 ticks spent about
+2.5 s of the 5 s page budget here and all of it on a loaded machine.
+
+How: the test runs under `with_page_budget` of 600 s, the seam meant for this, and also checks that
+the page threw more than 64 times, so the cap on kept errors is what held the count. Its other
+checks (at most 64 errors kept, each at most 4096 bytes and cut) are unchanged.
+
+Changed test: the one above, for the reason given. Verify: 10 green runs in a row, each about 2.5 s.
+Date: 2026-12-19.
