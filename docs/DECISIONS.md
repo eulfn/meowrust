@@ -3536,3 +3536,21 @@ every hit answered false) and GREEN after: repeat, no-repeat, a pattern transfor
 refused; and a transformed path with nonzero and even-odd rules, a Path2D, and a stroke. The other
 canvas tests still pass. meow-js and meow-shell match staging's results. Date: 2026-12-19.
 
+## D381: Canvas shadows
+
+Why: `shadowColor`, `shadowBlur` and the shadow offsets were kept as state and drawn as nothing, so
+charts, buttons and cards drawn on a canvas lost their depth, and code that draws a glow with a
+blurred shadow drew nothing at all. Fen chose to keep building on the open canvas PRs.
+
+How: the context tells the native its shadow before a drawing whenever it changed (and a fresh
+bitmap starts with none). When the shadow is visible (a colour with alpha and a blur or an offset, as
+the spec says), each fill, stroke, text and image draws first into a layer of its own with no clip;
+that layer's coverage is blurred with three box passes of a radius close to the spec's Gaussian of
+half the blur (capped at 200), filled with the shadow's colour, and laid onto the canvas at the offset
+in device pixels under the clip, then the drawing itself follows. `clearRect` casts none.
+
+Verify: one test in `crates/meow-js/tests/canvas.rs` was RED first (no shadow pixels) and GREEN after:
+a hard offset shadow beside its shape, a blurred shadow fading out past the edge, and a transparent
+shadow casting nothing. The other canvas and canvas text tests still pass. meow-js and meow-shell
+match staging's results. Date: 2026-12-19.
+

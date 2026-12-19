@@ -5124,6 +5124,15 @@ fn install<'js>(
     }
     {
         let canvases = canvases.clone();
+        native!("canvasShadow", |_c, _d, id: f64, shadow: Vec<f64>| {
+            canvases
+                .borrow_mut()
+                .set_shadow(unfid(id).as_u64() as usize, &shadow);
+            Ok::<_, Error>(())
+        });
+    }
+    {
+        let canvases = canvases.clone();
         native!("canvasState", |_c, _d, id: f64, op: u32| {
             canvases.borrow_mut().state(unfid(id).as_u64() as usize, op);
             Ok::<_, Error>(())
