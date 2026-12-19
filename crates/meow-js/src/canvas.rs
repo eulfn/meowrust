@@ -31,6 +31,89 @@ struct Canvas {
     saved: Vec<Option<Mask>>,
     /// Changed since its image was last copied onto the element.
     dirty: bool,
+    /// The shadow every drawing casts, when the context's shadow is visible.
+    shadow: Option<Shadow>,
+}
+
+/// A canvas shadow: its colour (straight, 0–1), blur and offset in device pixels.
+#[derive(Clone, Copy)]
+pub(crate) struct Shadow {
+    color: [f32; 4],
+    blur: f32,
+    dx: f32,
+    dy: f32,
+}
+
+/// The largest shadow blur drawn; a larger one is drawn at this.
+const MAX_SHADOW_BLUR: f32 = 200.0;
+
+/// Draws `draw`'s shadow onto `pixmap`: the drawing goes into a layer of its own, its coverage is
+/// blurred (three box passes, close to the spec's Gaussian of half the blur) and filled with the
+/// shadow's colour, and that is laid under the clip at the offset.
+fn cast(pixmap: &mut Pixmap, clip: Option<&Mask>, shadow: Shadow, draw: impl Fn(&mut Pixmap)) {
+    let (w, h) = (pixmap.width(), pixmap.height());
+    let Some(mut layer) = Pixmap::new(w, h) else {
+        return;
+    };
+    draw(&mut layer);
+    let mut alpha: Vec<f32> = layer
+        .pixels()
+        .iter()
+        .map(|p| f32::from(p.alpha()))
+        .collect();
+    let sigma = (shadow.blur.min(MAX_SHADOW_BLUR) / 2.0).max(0.0);
+    let radius = (sigma * 1.73).round() as usize;
+    if radius > 0 {
+        let (w, h) = (w as usize, h as usize);
+        let mut tmp = vec![0f32; alpha.len()];
+        for _ in 0..3 {
+            box_blur(&alpha, &mut tmp, w, h, radius, true);
+            box_blur(&tmp, &mut alpha, w, h, radius, false);
+        }
+    }
+    let [r, g, b, a] = shadow.color;
+    for (p, cover) in layer
+        .data_mut()
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(&alpha)
+    {
+        let k = (cover / 255.0).clamp(0.0, 1.0) * a;
+        *p = [
+            (r * k * 255.0) as u8,
+            (g * k * 255.0) as u8,
+            (b * k * 255.0) as u8,
+            (k * 255.0) as u8,
+        ];
+    }
+    pixmap.draw_pixmap(
+        shadow.dx.round() as i32,
+        shadow.dy.round() as i32,
+        layer.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        Transform::identity(),
+        clip,
+    );
+}
+
+/// One box-blur pass of `radius` across rows (`across`) or down columns.
+fn box_blur(src: &[f32], dst: &mut [f32], w: usize, h: usize, radius: usize, across: bool) {
+    let (lines, len) = if across { (h, w) } else { (w, h) };
+    let at = |line: usize, i: usize| if across { line * w + i } else { i * w + line };
+    let span = (2 * radius + 1) as f32;
+    for line in 0..lines {
+        let mut sum: f32 = (0..=radius.min(len - 1)).map(|i| src[at(line, i)]).sum();
+        for i in 0..len {
+            dst[at(line, i)] = sum / span;
+            if i + radius + 1 < len {
+                sum += src[at(line, i + radius + 1)];
+            }
+            if i >= radius {
+                sum -= src[at(line, i - radius)];
+            }
+        }
+    }
 }
 
 /// Every canvas a page has drawn on.
@@ -289,6 +372,7 @@ impl Canvases {
                 clip: None,
                 saved: Vec::new(),
                 dirty: true,
+                shadow: None,
             },
         );
         ok
@@ -315,6 +399,18 @@ impl Canvases {
         match kind {
             0 => {
                 if let Some(paint) = paint(style, opts.alpha(), opts.blend(), transform, pattern) {
+                    // `clearRect` casts no shadow.
+                    if let Some(shadow) = c.shadow.filter(|_| opts.blend() != BlendMode::Clear) {
+                        cast(pixmap, c.clip.as_ref(), shadow, |layer| {
+                            layer.fill_path(
+                                &device,
+                                &paint,
+                                opts.rule(),
+                                Transform::identity(),
+                                None,
+                            );
+                        });
+                    }
                     pixmap.fill_path(
                         &device,
                         &paint,
@@ -343,6 +439,11 @@ impl Canvases {
                     Transform::identity(),
                     pattern,
                 ) {
+                    if let Some(shadow) = c.shadow {
+                        cast(pixmap, c.clip.as_ref(), shadow, |layer| {
+                            layer.stroke_path(&shape, &paint, &opts.stroke(), xf, None);
+                        });
+                    }
                     pixmap.stroke_path(&shape, &paint, &opts.stroke(), xf, c.clip.as_ref());
                     c.dirty = true;
                 }
@@ -360,6 +461,34 @@ impl Canvases {
                 }
             }
         }
+    }
+
+    /// Sets the shadow the canvas's drawing casts: [r, g, b, a, blur, offset x, offset y], colour channels
+    /// 0–255 and alpha 0–1; none when it is transparent or has neither blur nor offset, as the spec says.
+    pub(crate) fn set_shadow(&mut self, id: usize, list: &[f64]) {
+        let Some(c) = self.map.get_mut(&id) else {
+            return;
+        };
+        let v = |i: usize| {
+            list.get(i)
+                .copied()
+                .filter(|x| x.is_finite())
+                .unwrap_or(0.0) as f32
+        };
+        let shadow = Shadow {
+            color: [
+                v(0) / 255.0,
+                v(1) / 255.0,
+                v(2) / 255.0,
+                v(3).clamp(0.0, 1.0),
+            ],
+            blur: v(4).max(0.0),
+            dx: v(5),
+            dy: v(6),
+        };
+        let visible =
+            shadow.color[3] > 0.0 && (shadow.blur > 0.0 || shadow.dx != 0.0 || shadow.dy != 0.0);
+        c.shadow = visible.then_some(shadow);
     }
 
     /// `save()` (0) keeps the clip, `restore()` (1) puts the kept one back, 2 drops every clip.
@@ -508,6 +637,11 @@ impl Canvases {
             o(6, 0.0),
             o(7, 0.0),
         );
+        if let Some(shadow) = c.shadow {
+            cast(pixmap, c.clip.as_ref(), shadow, |layer| {
+                layer.fill_rect(dest, &paint, transform, None);
+            });
+        }
         pixmap.fill_rect(dest, &paint, transform, c.clip.as_ref());
         c.dirty = true;
     }
@@ -542,6 +676,15 @@ impl Canvases {
             return;
         };
         let transform = opts.transform().pre_concat(place);
+        if let Some(shadow) = c.shadow {
+            cast(pixmap, c.clip.as_ref(), shadow, |layer| {
+                if stroke {
+                    layer.stroke_path(glyphs, &paint, &opts.stroke(), transform, None);
+                } else {
+                    layer.fill_path(glyphs, &paint, FillRule::Winding, transform, None);
+                }
+            });
+        }
         if stroke {
             pixmap.stroke_path(glyphs, &paint, &opts.stroke(), transform, c.clip.as_ref());
         } else {

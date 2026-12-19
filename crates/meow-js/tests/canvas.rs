@@ -266,3 +266,33 @@ fn points_are_tested_against_paths_and_strokes() {
         "true false false true true,false true false"
     );
 }
+
+#[test]
+fn shapes_text_and_images_cast_shadows() {
+    assert_eq!(
+        out(r##"
+          var ctx = c.getContext("2d");
+          ctx.shadowColor = "rgba(0, 0, 255, 1)";
+          ctx.shadowOffsetX = 20;
+          ctx.shadowOffsetY = 10;
+          ctx.fillStyle = "red";
+          ctx.fillRect(10, 10, 10, 10);
+          var hard = [px(ctx, 15, 15), px(ctx, 35, 25), px(ctx, 45, 25)];
+          ctx.clearRect(0, 0, 300, 150);
+          ctx.shadowOffsetX = 0;
+          ctx.shadowOffsetY = 0;
+          ctx.shadowBlur = 10;
+          ctx.fillRect(100, 50, 20, 20);
+          var soft = ctx.getImageData(124, 60, 1, 1).data;
+          var far = px(ctx, 150, 60);
+          ctx.clearRect(0, 0, 300, 150);
+          ctx.shadowBlur = 0;
+          ctx.shadowOffsetX = 30;
+          ctx.shadowColor = "transparent";
+          ctx.fillRect(10, 10, 10, 10);
+          var none = px(ctx, 45, 15);
+          out(hard.concat([soft[2] > 0 && soft[3] > 0 && soft[3] < 255, far, none]).join(" | "));
+        "##),
+        "255,0,0,255 | 0,0,255,255 | 0,0,0,0 | true | 0,0,0,0 | 0,0,0,0"
+    );
+}

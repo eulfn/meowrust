@@ -4447,6 +4447,7 @@
       this._s = canvasDefaults();
       this._stack = [];
       this._path = new PathData((x, y) => this._xf(x, y));
+      this._sentShadow = "0,0,0,0,0,0,0";
       n.canvasInit(this.canvas._id, w, h);
     }
     _xf(x, y) {
@@ -4459,8 +4460,19 @@
         s.lineWidth, CAPS.indexOf(s.lineCap), JOINS.indexOf(s.lineJoin), s.miterLimit, s.lineDashOffset,
         ...s.m, ...(s.lineDash.length % 2 ? s.lineDash.concat(s.lineDash) : s.lineDash)];
     }
+    // Tells the native the shadow the next drawing casts, when it changed since the last one sent.
+    _shadow() {
+      const s = this._s;
+      const c = parseColor(s.shadowColor) || [0, 0, 0, 0];
+      const list = [...c, s.shadowBlur, s.shadowOffsetX, s.shadowOffsetY];
+      const key = list.join(",");
+      if (key === this._sentShadow) return;
+      this._sentShadow = key;
+      n.canvasShadow(this.canvas._id, list);
+    }
     _draw(kind, seg, style, rule) {
       this._sync();
+      if (kind !== 2) this._shadow();
       const opts = this._opts();
       opts[2] = rule === "evenodd" ? 1 : 0;
       n.canvasPath(this.canvas._id, kind, seg, style === null ? [] : styleList(style), opts);
@@ -4606,6 +4618,7 @@
       else if (nums.length === 8) rect = nums;
       else throw new TypeError("drawImage takes 3, 5 or 9 arguments");
       const s = this._s;
+      this._shadow();
       n.canvasImage(this.canvas._id, kind, src._id, rect,
         [s.globalAlpha, COMPOSITE.indexOf(s.globalCompositeOperation), ...s.m, s.imageSmoothingEnabled ? 1 : 0]);
     }
@@ -4660,6 +4673,7 @@
       const align = { start: 0, left: 0, end: 1, right: 1, center: 2 }[s.textAlign];
       const base = { alphabetic: 0, top: 1, hanging: 2, middle: 3, ideographic: 4, bottom: 4 }[s.textBaseline];
       const f = s.fontParts;
+      this._shadow();
       n.canvasText(this.canvas._id, String(text), f[0], [...f.slice(1, 4), x, y, align, base, max, stroke ? 1 : 0],
         styleList(stroke ? s.strokeStyle : s.fillStyle), this._opts());
     }
