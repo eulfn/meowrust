@@ -32,7 +32,9 @@ psl = "=2.1.276"
 # the `handshake` feature: TLS is this workspace's own rustls connector, so its TLS features stay off.
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 # D25: the JavaScript engine (D13).
-rquickjs = "=0.15.0"
+# D372: `loader` for JavaScript modules (QuickJS's resolver and loader hooks). Not a new package:
+# it adds `relative-path`, which the lock file already holds at the version it asks for.
+rquickjs = { version = "=0.15.0", features = ["loader"] }
 # D122: decoders are chosen per crate; meow-shell names all four formats explicitly. The exact
 # versions below are the decoders `image` resolves for jpeg / gif / webp (finding 015).
 image = { version = "=0.25.10", default-features = false }

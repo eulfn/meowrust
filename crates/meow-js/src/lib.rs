@@ -21,6 +21,7 @@ use rquickjs::{
 };
 
 mod socket;
+mod modules;
 /// The temp-dir guard the tests use: one file in `tests/common`, compiled here too so the unit tests
 /// drop their directories the way the integration tests do.
 #[cfg(test)]
@@ -1327,6 +1328,11 @@ pub struct Js {
     fetches: Rc<RefCell<Vec<InFlight>>>,
     /// The page's open `WebSocket`s, drained by [`Js::poll_fetches`].
     sockets: Sockets,
+    /// The page's JavaScript modules: its address, the sources fetched ahead, what was loaded.
+    modules: modules::Modules,
+    /// Time spent fetching a module the loader asked for, which [`Js::charge`] leaves out of the
+    /// page's budget.
+    excluded: Rc<Cell<Duration>>,
     t0: Instant,
     /// Time spent inside JS so far (S6). The page budget is this, not time since load: an idle page
     /// must keep working when the user clicks 5 s after it loaded.
@@ -1637,6 +1643,18 @@ impl Js {
         let errors: Rc<RefCell<Vec<String>>> = Rc::default();
         let fetches: Rc<RefCell<Vec<InFlight>>> = Rc::default();
         let sockets: Sockets = Rc::default();
+        let modules = modules::for_page(loaded.clone());
+        let excluded: Rc<Cell<Duration>> = Rc::default();
+        rt.set_loader(
+            modules::PageResolver {
+                state: modules.clone(),
+            },
+            modules::PageLoader {
+                state: modules.clone(),
+                deadline: deadline.clone(),
+                excluded: excluded.clone(),
+            },
+        );
         let t0 = Instant::now();
         let page_deadline = Rc::new(Cell::new(t0 + PAGE_BUDGET));
         let handles = Handles::default();
@@ -1688,6 +1706,8 @@ impl Js {
             errors,
             fetches,
             sockets,
+            modules,
+            excluded,
             t0,
             spent: Cell::new(Duration::ZERO),
             last: Cell::new(t0),
@@ -1840,7 +1860,10 @@ impl Js {
 
     /// End of a call into JS: the time it took comes off the page budget.
     fn charge(&self, start: Instant) {
-        self.spent.set(self.spent.get() + start.elapsed());
+        // A module fetched while the call ran was network time, not the page's own work.
+        let excluded = self.excluded.take();
+        self.spent
+            .set(self.spent.get() + start.elapsed().saturating_sub(excluded));
         self.last.set(Instant::now());
     }
 
@@ -2291,8 +2314,8 @@ impl Js {
             .collect()
     }
 
-    /// One taken script: run it, fetch it, or refuse it past the cap. A script of another type (a module, a
-    /// data block) is dropped, and so is an inline one with no text yet — shortcut: a browser would still run
+    /// One taken script: run it, fetch it, or refuse it past the cap. A script of another type (a data
+    /// block) is dropped, and so is an inline one with no text yet — shortcut: a browser would still run
     /// the latter once text is added.
     fn run_one_added(
         &self,
@@ -2397,10 +2420,41 @@ impl Js {
         source: Result<String, String>,
         external: bool,
     ) {
+        // A module the page added runs as a module, under the URL its imports resolve against; one
+        // from another origin is refused, as a parsed one is.
+        let module = {
+            let d = self.shared.borrow();
+            let page = d.url().clone();
+            d.get_node(id).filter(|node| is_module(node)).map(|_| {
+                if external {
+                    page.join(label)
+                        .ok()
+                        .filter(|url| modules::allowed(self.base.as_ref().or(Some(&page)), url))
+                        .map(|url| url.to_string())
+                        .ok_or_else(|| {
+                            format!(
+                                "{label} is another origin, and cross-origin modules are not loaded"
+                            )
+                        })
+                } else {
+                    let mut name = page;
+                    name.set_fragment(Some(&format!("added-module-{}", fid(id))));
+                    Ok(name.to_string())
+                }
+            })
+        };
+        let (source, module) = match module {
+            Some(Err(why)) => (Err(why), None),
+            Some(Ok(name)) => (source, Some(name)),
+            None => (source, None),
+        };
         let loaded = match source {
             Ok(text) => {
                 CURRENT_SCRIPT.with(|c| c.set(Some(id)));
-                let r = self.eval_script(label, &text, external);
+                let r = match &module {
+                    Some(name) => self.eval_module(name, label, &text),
+                    None => self.eval_script(label, &text, external),
+                };
                 CURRENT_SCRIPT.with(|c| c.set(None));
                 if let Err(e) = r {
                     self.log_error(e);
@@ -2460,6 +2514,41 @@ impl Js {
             self.report_exception(label, &line, first)
         };
         if heard {
+            return Ok(());
+        }
+        Err(describe(label, &raw, timed_out))
+    }
+
+    /// Link and run one module script under the name its imports resolve against: its imports load
+    /// through the page's module loader first, and a top-level `await` settles before this returns
+    /// (with the jobs it queued). A module's error is not muted: its imports come from the page's
+    /// own origin.
+    fn eval_module(&self, name: &str, label: &str, src: &str) -> Result<(), String> {
+        let start = self.reset_budget();
+        let timed_out = || Instant::now() > self.deadline.get();
+        let _active = Active::set(&self.handles);
+        let r = self.ctx.with(|ctx| -> Result<(), String> {
+            let promise = match rquickjs::Module::evaluate(ctx.clone(), name, src).catch(&ctx) {
+                Ok(promise) => promise,
+                Err(e) => return Err(e.to_string()),
+            };
+            if let Err(job) = ctx.drain_jobs() {
+                return Err(job
+                    .into_value(&ctx)
+                    .map(|v| coerce(&v))
+                    .unwrap_or_else(|e| e.to_string()));
+            }
+            match promise.result::<rquickjs::Value>() {
+                Some(Err(rquickjs::Error::Exception)) => Err(coerce(&ctx.catch())),
+                Some(Err(e)) => Err(e.to_string()),
+                _ => Ok(()),
+            }
+        });
+        self.charge(start);
+        let Err(raw) = r else { return Ok(()) };
+        let timed_out = timed_out();
+        let (line, first) = describe_parts(label, &raw);
+        if self.report_exception(label, &line, first) {
             return Ok(());
         }
         Err(describe(label, &raw, timed_out))
@@ -4992,6 +5081,8 @@ struct Script {
     /// A `defer` external script: it runs after the parser's own and `async` scripts, when HTML has
     /// the document `"interactive"` — before `DOMContentLoaded`.
     deferred: bool,
+    /// A module script's name, the URL its imports resolve against; `None` for a classic script.
+    module: Option<String>,
 }
 
 /// When a classic external script runs: with the parser's own scripts in document order, after them
@@ -5014,14 +5105,25 @@ enum ScriptSource {
     },
 }
 
-/// A `<script>`'s source when it is a classic script: its `src` to fetch, else its text. shortcut: classic
-/// scripts only; modules and data blocks (json, templates) are skipped.
+/// Whether a `<script>` is a module script (`type="module"`).
+fn is_module(node: &blitz_dom::Node) -> bool {
+    modules::is_module_type(&script_type(node))
+}
+
+/// A `<script>`'s source when it is a classic or module script: its `src` to fetch, else its text.
+/// Data blocks (json, templates) are skipped, and so is a classic script marked `nomodule`, which is
+/// the fallback a page ships for browsers without modules.
 fn classic_source(node: &blitz_dom::Node) -> Option<ScriptSource> {
     let ty = script_type(node);
-    if !CLASSIC_SCRIPT_TYPES
-        .iter()
-        .any(|classic| ty.eq_ignore_ascii_case(classic))
+    let module = modules::is_module_type(&ty);
+    if !module
+        && !CLASSIC_SCRIPT_TYPES
+            .iter()
+            .any(|classic| ty.eq_ignore_ascii_case(classic))
     {
+        return None;
+    }
+    if !module && node.attr(LocalName::from("nomodule")).is_some() {
         return None;
     }
     Some(match node.attr(LocalName::from("src")) {
@@ -5030,10 +5132,10 @@ fn classic_source(node: &blitz_dom::Node) -> Option<ScriptSource> {
             src: src.to_owned(),
             integrity: node.attr(LocalName::from("integrity")).map(str::to_owned),
             // `async` wins when both are present, as in HTML; they mean nothing on an inline script,
-            // which never reaches this arm.
+            // which never reaches this arm. A module is deferred unless it is `async`.
             timing: if node.attr(LocalName::from("async")).is_some() {
                 Timing::Async
-            } else if node.attr(LocalName::from("defer")).is_some() {
+            } else if module || node.attr(LocalName::from("defer")).is_some() {
                 Timing::Defer
             } else {
                 Timing::Parser
@@ -5111,6 +5213,14 @@ fn plan_scripts(
             ScriptSource::External { src, .. } => src.clone(),
         };
         let timing = match &source {
+            // An inline module is deferred, or runs as soon as it can when it is `async`.
+            ScriptSource::Inline(_) if is_module(node) => {
+                if node.attr(LocalName::from("async")).is_some() {
+                    Timing::Async
+                } else {
+                    Timing::Defer
+                }
+            }
             ScriptSource::Inline(_) => Timing::Parser,
             ScriptSource::External { timing, .. } => *timing,
         };
@@ -5121,14 +5231,29 @@ fn plan_scripts(
 
 /// The `(src, integrity)` of each external script a plan fetches, in plan order: what a prefetch is
 /// matched against before its bodies are used.
-fn fetch_keys(planned: &[(NodeId, String, ScriptSource, Timing)]) -> Vec<(String, Option<String>)> {
+fn fetch_keys(
+    doc: &BaseDocument,
+    base: Option<&url::Url>,
+    planned: &[(NodeId, String, ScriptSource, Timing)],
+) -> Vec<(String, Option<String>)> {
     planned
         .iter()
-        .filter_map(|(_, _, source, _)| match source {
-            ScriptSource::External { src, integrity, .. } => Some((src.clone(), integrity.clone())),
-            ScriptSource::Inline(_) => None,
+        .filter_map(|(id, _, source, _)| match source {
+            ScriptSource::External { src, integrity, .. } if !refused_module(doc, base, *id, src) => {
+                Some((src.clone(), integrity.clone()))
+            }
+            _ => None,
         })
         .collect()
+}
+
+/// A module script from another origin would need CORS, which the module loader does not check: it
+/// is refused before anything is fetched.
+fn refused_module(doc: &BaseDocument, base: Option<&url::Url>, id: NodeId, src: &str) -> bool {
+    doc.get_node(id).is_some_and(is_module) && {
+        let target = base.and_then(|base| base.join(src).ok());
+        !target.as_ref().is_some_and(|t| modules::allowed(base, t))
+    }
 }
 
 /// The document's external scripts fetching on threads of their own (F014, F019): at most
@@ -5342,15 +5467,21 @@ fn collect(
     // about), but a page with 50 script tags — `bbc.com/news` is one, 3.0 MB — otherwise spends its
     // whole load in 50 serial round-trips (F014). A prefetch of the same list is used as it stands;
     // one for another list (the tree changed since) is dropped, which stops its workers.
-    let keys = fetch_keys(&planned);
+    let keys = fetch_keys(doc, base, &planned);
     let mut fetched: Vec<Option<Result<String, String>>> = planned.iter().map(|_| None).collect();
     // Each external script's place in `planned`, by its place among the external scripts.
-    let places: Vec<usize> = planned
-        .iter()
-        .enumerate()
-        .filter(|(_, (_, _, source, _))| matches!(source, ScriptSource::External { .. }))
-        .map(|(index, _)| index)
-        .collect();
+    let mut places: Vec<usize> = Vec::new();
+    for (index, (id, _, source, _)) in planned.iter().enumerate() {
+        if let ScriptSource::External { src, .. } = source {
+            if refused_module(doc, base, *id, src) {
+                fetched[index] = Some(Err(format!(
+                    "{src} is another origin, and cross-origin modules are not loaded"
+                )));
+            } else {
+                places.push(index);
+            }
+        }
+    }
     let mut completed = Vec::new();
     if !keys.is_empty() {
         let job = match prefetched {
@@ -5404,6 +5535,21 @@ fn collect(
         let (id, label, source, deferred) =
             planned[index].take().expect("a script was ordered twice");
         let external = matches!(source, ScriptSource::External { .. });
+        let module = doc
+            .get_node(id)
+            .is_some_and(is_module)
+            .then(|| match &source {
+                ScriptSource::External { src, .. } => base
+                    .and_then(|base| base.join(src).ok())
+                    .map_or_else(|| src.clone(), |url| url.to_string()),
+                ScriptSource::Inline(_) => {
+                    let mut page = base.cloned().unwrap_or_else(|| {
+                        url::Url::parse("about:blank").expect("about:blank parses")
+                    });
+                    page.set_fragment(Some(&format!("inline-module-{index}")));
+                    page.to_string()
+                }
+            });
         scripts.push(Script {
             id,
             label,
@@ -5415,6 +5561,7 @@ fn collect(
             },
             external,
             deferred,
+            module,
         });
     }
     scripts
@@ -5770,7 +5917,7 @@ impl Js {
             return;
         }
         let planned = plan_scripts(doc, self.base.as_ref(), Some(&*self.policy.borrow()));
-        let keys = fetch_keys(&planned);
+        let keys = fetch_keys(doc, self.base.as_ref(), &planned);
         if !keys.is_empty() {
             self.prefetch = Some(ScriptFetch::start(
                 keys,
@@ -5801,6 +5948,15 @@ impl Js {
             Some(&*self.policy.borrow()),
             self.prefetch.take(),
         );
+        // The module scripts' static imports, fetched ahead and several at once before any of them
+        // is linked.
+        let roots: Vec<(String, String)> = scripts
+            .iter()
+            .filter_map(|s| Some((s.module.clone()?, s.source.as_ref().ok()?.clone())))
+            .collect();
+        if !roots.is_empty() {
+            modules::prefetch(&self.modules, &roots, Instant::now() + batch_deadline());
+        }
         let mut errors = vec![];
         self.enter(doc, |_| {
             for s in scripts {
@@ -5812,7 +5968,10 @@ impl Js {
                 }
                 CURRENT_SCRIPT.with(|c| c.set(Some(s.id)));
                 let (r, refused) = match s.source {
-                    Ok(src) => (self.eval_script(&s.label, &src, s.external), false),
+                    Ok(src) => match &s.module {
+                        Some(name) => (self.eval_module(name, &s.label, &src), false),
+                        None => (self.eval_script(&s.label, &src, s.external), false),
+                    },
                     Err(e) => (Err(format!("meow-js: {}:0: {e}", s.label)), true),
                 };
                 // S-sri: a script the loader would not run — a digest that does not match, a fetch
