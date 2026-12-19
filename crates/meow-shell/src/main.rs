@@ -669,6 +669,10 @@ struct Shell {
     title_until: Option<Instant>,
     /// Ctrl+W on the last tab: `window_event` closes the window.
     quit: bool,
+    /// A `--frames N` run painted its last frame while the page's scripts were still owed (their
+    /// bytes arrive off this thread, D352): the run ends once they have run, without more frames
+    /// counted, so N stays the frames painted and the scripts' work (its history visit) is not lost.
+    exit_owed: bool,
     /// The colour scheme this run shows (D67): detected from the desktop at startup, flipped by
     /// Ctrl+Shift+D, written onto every document's viewport so `prefers-color-scheme` follows it.
     scheme: ColorScheme,
@@ -751,6 +755,7 @@ impl Shell {
             refresh_landing: false,
             title_until: None,
             quit: false,
+            exit_owed: false,
             scheme,
             typed: false,
             pending_scroll: None,
@@ -1995,6 +2000,15 @@ impl Shell {
         }
     }
 
+    /// Whether the page in `window_id` still has scripts to run (waiting for their bytes).
+    fn scripts_owed(&self, window_id: WindowId) -> bool {
+        self.inner.windows.get(&window_id).is_some_and(|view| {
+            (&*view.doc as &dyn std::any::Any)
+                .downcast_ref::<PageDoc>()
+                .is_some_and(PageDoc::scripts_due)
+        })
+    }
+
     fn more_frames(&self) -> bool {
         self.target
             .is_some_and(|target| self.clock.frames.load(Ordering::Relaxed) < target as usize)
@@ -2324,6 +2338,9 @@ impl ApplicationHandler for Shell {
             {
                 view.request_redraw();
             }
+            if self.exit_owed {
+                return;
+            }
             let rendered = self.clock.frames.fetch_add(1, Ordering::Relaxed) + 1;
             if rendered == 1 {
                 // Time to first paint: the count went 0 -> 1 above, after the inner `window_event`
@@ -2335,6 +2352,10 @@ impl ApplicationHandler for Shell {
                 .target
                 .is_some_and(|target| rendered >= target as usize)
             {
+                if self.scripts_owed(window_id) {
+                    self.exit_owed = true;
+                    return;
+                }
                 // Drop the view (and its GPU surface) before the loop shuts down, as blitz-shell
                 // does on a window close: dropping the surface afterwards segfaults on Wayland.
                 self.inner.windows.remove(&window_id);
@@ -2349,6 +2370,11 @@ impl ApplicationHandler for Shell {
         // scripts land a frame later, with the title, tree and navigation they make.
         if let Some(window_id) = self.inner.windows.keys().next().copied() {
             self.run_due_scripts(window_id);
+            if self.exit_owed && !self.scripts_owed(window_id) {
+                self.inner.windows.remove(&window_id);
+                event_loop.exit();
+                return;
+            }
         }
         self.inner.about_to_wait(event_loop);
         // A finished load may have woken us without a user event of its own (D94); collect it here too.

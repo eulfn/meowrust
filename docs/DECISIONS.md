@@ -3833,3 +3833,20 @@ Verify: in `crates/meow-js/tests/modules.rs`,
 `a_static_import_from_a_server_that_never_answers_does_not_hold_the_page` were RED first (the page's
 thread waited 31 s on one import) and GREEN after; the eight existing module tests and the budget
 tests pass unchanged. Date: 2026-12-19.
+
+## D394: a `--frames N` run ends once the page's owed scripts have run
+
+Why: since D352 a page's scripts run only once their bytes have arrived off the window thread, so a
+`--frames 2` run could paint its two frames and exit before a held script ran; the page's scripted
+visit was then never recorded, and `a_held_load_time_script_does_not_hold_the_first_frame`
+(`crates/meow-shell/tests/window_path.rs`, on staging since F019) failed on PR #15's branch and on
+everything stacked on it (history.tsv missing), while it passes on staging.
+
+How: a `--frames` run that reaches N while the window's page still has scripts due stops counting
+frames and ends at the first turn on which none are due, right after `run_due_scripts`. An
+interactive run (no `--frames`) is unchanged. The scripts' fetch ends within the batch deadline, so
+the wait is bounded as the run was before D352.
+
+Verify: that test failed on hermes/window-script-prefetch, hermes/combined and the stack's tip, and
+passes after (10 runs of 10); the rest of `window_path.rs` and `script_prefetch.rs` pass. Date:
+2026-12-19.
