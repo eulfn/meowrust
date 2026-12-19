@@ -3986,6 +3986,7 @@ Verify: `a_file_page_cannot_import_through_a_symlink_out_of_its_folder`,
 `an_import_out_of_a_file_pages_folder_says_so` (`crates/meow-js/tests/modules.rs`) failed before
 and pass after; `a_root_page_imports_only_the_roots_own_files` checks the root rule on the URLs
 alone. Date: 2026-12-19.
+
 ## D403: a test proves a poll takes at most a batch of a worker's messages
 
 Why: the review of 9c0fe06. D398 bounded `poll_workers` to `socket::EVENTS_PER_POLL` messages per
