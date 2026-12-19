@@ -237,7 +237,9 @@
   the size that motivated D200 — and one such call is seconds past the 2 s budget. **Since D200:** a spent node
   budget refuses `innerHTML` before the parse and a call that goes over removes its own nodes, so the repeated-parse
   case is closed, but one reconstruction call itself still cannot be interrupted. `setText`/`setAttr` keep the 1 MiB
-  cap and the same budget still cannot interrupt a native call. | minor | J2 review, js-budgets Developer | mitigated,
+  cap and the same budget still cannot interrupt a native call. **Since D353:** the parse is linear in what it
+  builds (moving the fragment into place was n² in its siblings), so the largest call the node budget admits
+  takes under a second in a debug build, but it still cannot be interrupted. | minor | J2 review, js-budgets Developer | mitigated,
   blitz-dom's parser
 - The observer constructors are present now (pages that constructed one at load used to abort the rest of their script),
   but they are deliberately partial. `MutationObserver` sees only changes made through the prelude's native-backed

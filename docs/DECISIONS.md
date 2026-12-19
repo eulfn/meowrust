@@ -2832,3 +2832,23 @@ it with the script's title in under 300 ms and one request; an inline-only page 
 stays ready once run) failed before and passes; the rest of meow-shell passes but for the loopback
 and GPU tests that fail the same on staging here.
 Date: 2026-12-18.
+
+## D353: moving many children out of one parent takes one pass
+
+Why: every `innerHTML` parse ends with blitz-html moving the whole fragment from a temporary root
+to the element, and the vendored blitz-dom took each moved child out of its old parent with its own
+scan of that parent's list. One call of n siblings cost n²: 8 000 `<b></b>` took 1.2 s in a debug
+build, inside one native call the script budget cannot interrupt (J2).
+
+How: `add_children_to_parent` in `vendor/blitz-dom/src/mutator.rs` records each child's old parent,
+and `detach_from_old_parents` takes the children leaving one parent out of its list in a single
+pass. The restyle for the removals is asked at the lowest and highest index they left from instead
+of once per child, which hints the same later siblings and edge children. No cap or budget changes;
+`vendor/blitz-dom/VENDORED.md` records the change.
+
+Verify: `crates/meow-shell/tests/inner_html_scale.rs` (8x the siblings took 50x as long before and
+now under 20x, about 8x; a reconstructing `<p><b><i><u>` fragment stays in proportion; the moved
+children keep their order, parent and ids) failed before and passes. In a debug build 8 000 siblings
+now parse in 60 ms, and 8 000 reconstructing paragraphs (112 000 nodes) in 0.4 s, down from 1.6 s.
+Date: 2026-12-18.
+
