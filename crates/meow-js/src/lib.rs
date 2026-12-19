@@ -18,6 +18,7 @@ use blitz_dom::{BaseDocument, DocumentConfig, LocalName, NodeData, NodeId, QualN
 use blitz_traits::navigation::NavigationOptions;
 use rquickjs::{CatchResultExt, Coerced, Context, Ctx, Error, Function, Object, Runtime};
 
+mod canvas;
 /// The temp-dir guard the tests use: one file in `tests/common`, compiled here too so the unit tests
 /// drop their directories the way the integration tests do.
 #[cfg(test)]
@@ -1322,6 +1323,8 @@ pub struct Js {
     errors: Rc<RefCell<Vec<String>>>,
     /// The `fetch()`es the page has started that have not settled yet (M6).
     fetches: Rc<RefCell<Vec<InFlight>>>,
+    /// The bitmaps of the canvases the page draws on; [`Js::enter`] copies a changed one onto its element.
+    canvases: Rc<RefCell<canvas::Canvases>>,
     t0: Instant,
     /// Time spent inside JS so far (S6). The page budget is this, not time since load: an idle page
     /// must keep working when the user clicks 5 s after it loaded.
@@ -1612,6 +1615,7 @@ impl Js {
         let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
         let errors: Rc<RefCell<Vec<String>>> = Rc::default();
         let fetches: Rc<RefCell<Vec<InFlight>>> = Rc::default();
+        let canvases: Rc<RefCell<canvas::Canvases>> = Rc::default();
         let t0 = Instant::now();
         let page_deadline = Rc::new(Cell::new(t0 + PAGE_BUDGET));
         let handles = Handles::default();
@@ -1633,6 +1637,7 @@ impl Js {
                     deadline.clone(),
                     errors.clone(),
                     fetches.clone(),
+                    canvases.clone(),
                     t0,
                     page_deadline.clone(),
                     persistent,
@@ -1661,6 +1666,7 @@ impl Js {
             shared: doc,
             errors,
             fetches,
+            canvases,
             t0,
             spent: Cell::new(Duration::ZERO),
             last: Cell::new(t0),
@@ -1806,8 +1812,22 @@ impl Js {
     pub fn enter<R>(&self, doc: &mut BaseDocument, f: impl FnOnce(&Doc) -> R) -> R {
         std::mem::swap(doc, &mut *self.shared.borrow_mut());
         let r = f(&self.shared);
+        self.flush_canvases();
         std::mem::swap(doc, &mut *self.shared.borrow_mut());
         r
+    }
+
+    /// Puts each canvas the page drew on since the last call onto its element as the image the painter
+    /// draws, while the page's document is entered.
+    fn flush_canvases(&self) {
+        let dirty = self.canvases.borrow_mut().take_dirty();
+        if dirty.is_empty() {
+            return;
+        }
+        let mut doc = self.shared.borrow_mut();
+        for (id, width, height, rgba) in dirty {
+            doc.set_element_raster_image(NodeId::from_u64(id as u64), width, height, rgba);
+        }
     }
 
     /// Errors logged since the last call (handlers, timers; each is `meow-js: <what>: <message>`).
@@ -3154,6 +3174,7 @@ fn install<'js>(
     deadline: Rc<Cell<Instant>>,
     errors: Rc<RefCell<Vec<String>>>,
     fetches: Rc<RefCell<Vec<InFlight>>>,
+    canvases: Rc<RefCell<canvas::Canvases>>,
     t0: Instant,
     page_deadline: Rc<Cell<Instant>>,
     persistent: bool,
@@ -4387,6 +4408,122 @@ fn install<'js>(
             to_stderr(&console_line(&level, &msg));
         })?,
     )?;
+    // `<canvas>` 2D drawing: the prelude's context keeps the state and builds paths in device
+    // coordinates; these natives draw into the canvas's bitmap. A canvas past its size cap has no
+    // bitmap, and every one of these leaves it alone.
+    {
+        let canvases = canvases.clone();
+        native!("canvasInit", |_c, _d, id: f64, width: f64, height: f64| {
+            let size = |v: f64| {
+                if v.is_finite() && v >= 0.0 {
+                    v.min(f64::from(u32::MAX)) as u32
+                } else {
+                    0
+                }
+            };
+            Ok::<_, Error>(canvases.borrow_mut().init(
+                unfid(id).as_u64() as usize,
+                size(width),
+                size(height),
+            ))
+        });
+    }
+    {
+        let canvases = canvases.clone();
+        native!(
+            "canvasPath",
+            |_c, _d, id: f64, kind: u32, path: Vec<f64>, style: Vec<f64>, opts: Vec<f64>| {
+                canvases
+                    .borrow_mut()
+                    .path(unfid(id).as_u64() as usize, kind, &path, &style, &opts);
+                Ok::<_, Error>(())
+            }
+        );
+    }
+    {
+        let canvases = canvases.clone();
+        native!("canvasState", |_c, _d, id: f64, op: u32| {
+            canvases.borrow_mut().state(unfid(id).as_u64() as usize, op);
+            Ok::<_, Error>(())
+        });
+    }
+    {
+        let canvases = canvases.clone();
+        native!("canvasRead", |c,
+                               _d,
+                               id: f64,
+                               x: f64,
+                               y: f64,
+                               w: f64,
+                               h: f64| {
+            let (w, h) = (w.max(0.0) as u32, h.max(0.0) as u32);
+            if u64::from(w) * u64::from(h) > canvas::MAX_CANVAS_PIXELS {
+                return throw_range(&c, "the image data is over the canvas size cap");
+            }
+            let bytes =
+                canvases
+                    .borrow()
+                    .read(unfid(id).as_u64() as usize, x as i64, y as i64, w, h);
+            rquickjs::ArrayBuffer::new(c.clone(), bytes)
+        });
+    }
+    {
+        let canvases = canvases.clone();
+        native!(
+            "canvasWrite",
+            |c, _d, id: f64, x: f64, y: f64, w: f64, h: f64, packed: String| {
+                let (w, h) = (w.max(0.0) as u32, h.max(0.0) as u32);
+                let Some(bytes) = unpack_binary_body(&packed) else {
+                    return throw(&c, "image data is not byte-packed");
+                };
+                canvases.borrow_mut().write(
+                    unfid(id).as_u64() as usize,
+                    x as i64,
+                    y as i64,
+                    w,
+                    h,
+                    &bytes,
+                );
+                Ok::<_, Error>(())
+            }
+        );
+    }
+    {
+        let canvases = canvases.clone();
+        native!(
+            "canvasImage",
+            |_c, d, id: f64, kind: u32, source: f64, rect: Vec<f64>, opts: Vec<f64>| {
+                // 0: another canvas's bitmap; 1: an `<img>`'s decoded pixels (none yet: nothing drawn).
+                let pixmap = if kind == 0 {
+                    canvases.borrow().snapshot(unfid(source).as_u64() as usize)
+                } else {
+                    d.get_node(unfid(source))
+                        .and_then(|n| n.element_data())
+                        .and_then(|e| e.raster_image_data())
+                        .and_then(|img| {
+                            canvas::pixmap_from_rgba(img.width, img.height, img.data.as_ref())
+                        })
+                };
+                if let Some(pixmap) = pixmap {
+                    canvases
+                        .borrow_mut()
+                        .image(unfid(id).as_u64() as usize, &pixmap, &rect, &opts);
+                }
+                Ok::<_, Error>(())
+            }
+        );
+    }
+    {
+        let canvases = canvases.clone();
+        native!("canvasPng", |_c, _d, id: f64| {
+            use base64::Engine as _;
+            let png = canvases.borrow().png(unfid(id).as_u64() as usize);
+            Ok::<_, Error>(format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(png)
+            ))
+        });
+    }
     // `fetch()` (M6): the request runs on its own thread, so a page waiting on the network never holds
     // up the UI thread; the event loop collects the result through `Js::poll_fetches`. The page's promise
     // is rejected, not thrown at, so a caller sees a rejection for anything this refuses. Returns the

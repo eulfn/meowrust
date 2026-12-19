@@ -2682,3 +2682,33 @@ subclass dispatch), `the_document_window_and_character_data_interfaces_exist` an
 `an_element_is_wrapped_in_its_tags_interface` (`instanceof` per tag, `new Image()`, a prototype
 member reaching only its tag, a custom element keeping its class, the constructors refused).
 Date: 2026-12-18.
+
+## D376: Canvas 2D drawing, into a bitmap that becomes the element's image
+
+Why: `getContext("2d")` answered null (D80: no canvas backend), so charts, games, image editors,
+video players' overlays and every library that draws on a canvas showed nothing or took a fallback.
+Fen chose to reverse that and draw.
+
+How: the prelude's `CanvasRenderingContext2D` keeps the state (styles, line settings, the transform and
+its save/restore stack) and builds paths as flat segment lists in device coordinates, each point put
+through the transform of its time, with arcs and ellipses turned into cubic curves of at most a
+quarter turn; `Path2D` keeps its points untransformed (SVG path data included, arcs through SVG 2's
+centre form) and goes through the transform when used. `meow-js/src/canvas.rs` draws those lists into
+one premultiplied tiny-skia bitmap per canvas: fills, strokes (redrawn through the stroke-time
+transform, so widths and dashes scale), clips as masks that `save`/`restore` keep, gradients as
+shaders, `drawImage` as a pattern over the destination rectangle, and pixel reads and writes with
+(de)multiplication. After each call into JS, `Js::enter` copies every bitmap that changed onto its
+element through a small vendored blitz-dom method, `set_element_raster_image`, the same image slot a
+loaded `<img>` fills, so layout and the painter draw it with no new paint path. The bitmap follows the
+element's `width`/`height` (property or attribute): a change gives a fresh bitmap and default state.
+tiny-skia (std and simd, as sctk-adwaita already builds it) and png were already in the lock, so no
+package is new. Caps: 8,388,608 pixels per canvas, 64 MiB and 256 canvases per page.
+
+Verify: `crates/meow-js/tests/canvas.rs` (10 tests): nine were RED first (`getContext` answered null)
+and GREEN after, and the tenth (Path2D, clip and restore) was added with the change. They cover one
+context per canvas, rectangles with clear and global alpha, arcs and strokes, transforms with restore,
+image data and PNG export, gradients and drawing another canvas, resizing, the pixels arriving as
+the element's image, and a canvas past the cap staying usable. `compat_interfaces.rs` still passes
+(`typeof getContext("2d")` was "object" for null and stays "object"). meow-js, meow-shell, meow-cli
+and meow-corpus match staging's results. Date: 2026-12-19.
+

@@ -1,0 +1,220 @@
+//! `<canvas>` 2D drawing (D376): `getContext("2d")` draws into the canvas's own pixels — rectangles,
+//! paths, arcs, transforms, gradients, other canvases, pixel reads and writes, PNG export — and those
+//! pixels become the canvas element's image, which is what the painter draws on screen.
+
+use blitz_dom::{BaseDocument, DocumentConfig};
+use blitz_html::HtmlDocument;
+use meow_js::start;
+
+/// Runs `script` on a page with one 300x150 canvas `#c`, and answers the page and `#o`'s text.
+fn run(script: &str) -> (BaseDocument, String) {
+    let url = "http://127.0.0.1:1/page.html";
+    let html = format!(
+        r#"<canvas id="c"></canvas><p id="o">waiting</p><script>
+          function out(t) {{ document.getElementById("o").textContent = String(t); }}
+          var c = document.getElementById("c");
+          function px(ctx, x, y) {{ return Array.from(ctx.getImageData(x, y, 1, 1).data).join(","); }}
+          try {{ {script} }} catch (e) {{ out("threw " + e.name + ": " + e.message); }}
+        </script>"#
+    );
+    let mut doc = HtmlDocument::from_html(
+        &html,
+        DocumentConfig {
+            base_url: Some(url.to_owned()),
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let (js, errors) = start(&mut doc, Some(url));
+    assert!(errors.is_empty(), "{errors:?}");
+    drop(js);
+    let node = doc.get_element_by_id("o").expect("output");
+    let text = doc.get_node(node).unwrap().text_content();
+    (doc, text)
+}
+
+fn out(script: &str) -> String {
+    run(script).1
+}
+
+#[test]
+fn get_context_answers_one_2d_context_per_canvas() {
+    assert_eq!(
+        out(r##"
+          var a = c.getContext("2d"), b = c.getContext("2d");
+          out([a === b, a.canvas === c, a instanceof CanvasRenderingContext2D, String(c.getContext("webgl")), c.width, c.height].join(" "));
+        "##),
+        "true true true null 300 150"
+    );
+}
+
+#[test]
+fn rectangles_fill_clear_and_blend_with_global_alpha() {
+    assert_eq!(
+        out(r##"
+          var ctx = c.getContext("2d");
+          ctx.fillStyle = "#ff0000";
+          ctx.fillRect(0, 0, 50, 50);
+          var red = px(ctx, 10, 10);
+          ctx.clearRect(5, 5, 10, 10);
+          var cleared = px(ctx, 10, 10);
+          ctx.globalAlpha = 0.5;
+          ctx.fillStyle = "rgb(0, 0, 255)";
+          ctx.fillRect(20, 20, 10, 10);
+          out([red, cleared, px(ctx, 25, 25), px(ctx, 100, 100), ctx.fillStyle].join(" | "));
+        "##),
+        "255,0,0,255 | 0,0,0,0 | 127,0,128,255 | 0,0,0,0 | #0000ff"
+    );
+}
+
+#[test]
+fn paths_arcs_and_strokes_draw_where_they_should() {
+    assert_eq!(
+        out(r##"
+          var ctx = c.getContext("2d");
+          ctx.beginPath();
+          ctx.arc(50, 50, 20, 0, Math.PI * 2);
+          ctx.fillStyle = "lime";
+          ctx.fill();
+          ctx.beginPath();
+          ctx.moveTo(100, 10);
+          ctx.lineTo(200, 10);
+          ctx.lineWidth = 4;
+          ctx.strokeStyle = "black";
+          ctx.stroke();
+          out([px(ctx, 50, 50), px(ctx, 50, 25), px(ctx, 33, 33), px(ctx, 150, 10), px(ctx, 150, 20)].join(" | "));
+        "##),
+        "0,255,0,255 | 0,0,0,0 | 0,0,0,0 | 0,0,0,255 | 0,0,0,0"
+    );
+}
+
+#[test]
+fn transforms_move_drawing_and_restore_undoes_them() {
+    assert_eq!(
+        out(r##"
+          var ctx = c.getContext("2d");
+          ctx.fillStyle = "#00f";
+          ctx.save();
+          ctx.translate(100, 0);
+          ctx.scale(2, 2);
+          ctx.fillRect(0, 0, 10, 10);
+          var m = ctx.getTransform();
+          ctx.restore();
+          ctx.fillRect(0, 100, 10, 10);
+          out([px(ctx, 115, 15), px(ctx, 5, 5), px(ctx, 5, 105), m.a + "," + m.e, ctx.getTransform().a].join(" | "));
+        "##),
+        "0,0,255,255 | 0,0,0,0 | 0,0,255,255 | 2,100 | 1"
+    );
+}
+
+#[test]
+fn image_data_round_trips_and_png_export_is_a_png() {
+    assert_eq!(
+        out(r##"
+          var ctx = c.getContext("2d");
+          var img = ctx.createImageData(2, 1);
+          img.data.set([10, 20, 30, 255, 200, 100, 50, 255]);
+          ctx.putImageData(img, 7, 3);
+          var made = new ImageData(new Uint8ClampedArray(4), 1, 1);
+          var url = c.toDataURL();
+          out([px(ctx, 7, 3), px(ctx, 8, 3), img.width + "x" + img.height, made.data.length, url.slice(0, 33)].join(" | "));
+        "##),
+        "10,20,30,255 | 200,100,50,255 | 2x1 | 4 | data:image/png;base64,iVBORw0KGgo"
+    );
+}
+
+#[test]
+fn gradients_and_drawing_another_canvas() {
+    assert_eq!(
+        out(r##"
+          var ctx = c.getContext("2d");
+          var g = ctx.createLinearGradient(0, 0, 100, 0);
+          g.addColorStop(0, "#000");
+          g.addColorStop(1, "#fff");
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, 100, 10);
+          var left = ctx.getImageData(1, 5, 1, 1).data[0], right = ctx.getImageData(98, 5, 1, 1).data[0];
+          var other = document.createElement("canvas");
+          other.width = 4; other.height = 4;
+          var o = other.getContext("2d");
+          o.fillStyle = "red";
+          o.fillRect(0, 0, 4, 4);
+          ctx.drawImage(other, 200, 100);
+          ctx.drawImage(other, 0, 0, 2, 2, 250, 100, 20, 20);
+          out([left < 20, right > 235, px(ctx, 202, 102), px(ctx, 260, 110), px(ctx, 275, 110)].join(" | "));
+        "##),
+        "true | true | 255,0,0,255 | 255,0,0,255 | 0,0,0,0"
+    );
+}
+
+#[test]
+fn resizing_clears_the_bitmap_and_the_state() {
+    assert_eq!(
+        out(r##"
+          var ctx = c.getContext("2d");
+          ctx.fillStyle = "red";
+          ctx.translate(5, 5);
+          ctx.fillRect(0, 0, 10, 10);
+          c.width = 40;
+          out([c.width, c.height, px(ctx, 7, 7), ctx.fillStyle, ctx.getTransform().e, ctx.measureText("hello").width > 0].join(" | "));
+        "##),
+        "40 | 150 | 0,0,0,0 | #000000 | 0 | true"
+    );
+}
+
+#[test]
+fn the_pixels_become_the_canvas_elements_image() {
+    let (doc, text) = run(r##"
+      var ctx = c.getContext("2d");
+      ctx.fillStyle = "#ff0000";
+      ctx.fillRect(10, 10, 5, 5);
+      out("drawn");
+    "##);
+    assert_eq!(text, "drawn");
+    let id = doc.get_element_by_id("c").expect("canvas");
+    let element = doc.get_node(id).unwrap().element_data().unwrap();
+    let image = element
+        .raster_image_data()
+        .expect("the canvas has an image");
+    assert_eq!((image.width, image.height), (300, 150));
+    let bytes = image.data.as_ref();
+    let at = (12 * 300 + 12) * 4;
+    assert_eq!(&bytes[at..at + 4], &[255, 0, 0, 255]);
+    assert_eq!(&bytes[0..4], &[0, 0, 0, 0]);
+}
+
+#[test]
+fn a_canvas_past_the_size_cap_draws_nothing_and_stays_usable() {
+    assert_eq!(
+        out(r##"
+          c.width = 100000; c.height = 100000;
+          var ctx = c.getContext("2d");
+          ctx.fillRect(0, 0, 10, 10);
+          out([ctx !== null, px(ctx, 1, 1)].join(" | "));
+        "##),
+        "true | 0,0,0,0"
+    );
+}
+
+#[test]
+fn path2d_takes_svg_path_data_and_restore_drops_the_clip_and_the_style() {
+    assert_eq!(
+        out(r##"
+          var ctx = c.getContext("2d");
+          ctx.fillStyle = "#0f0";
+          ctx.fill(new Path2D("M10 10 h20 v20 h-20 z"));
+          ctx.fill(new Path2D("M100 50 a 10 10 0 1 0 0.01 0"));
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(200, 0, 10, 10);
+          ctx.clip();
+          ctx.fillStyle = "#f00";
+          ctx.fillRect(195, 0, 30, 30);
+          ctx.restore();
+          ctx.fillRect(250, 0, 5, 5);
+          out([px(ctx, 20, 20), px(ctx, 35, 20), px(ctx, 100, 60), px(ctx, 205, 5), px(ctx, 215, 5), px(ctx, 252, 2)].join(" | "));
+        "##),
+        "0,255,0,255 | 0,0,0,0 | 0,255,0,255 | 255,0,0,255 | 0,0,0,0 | 0,255,0,255"
+    );
+}

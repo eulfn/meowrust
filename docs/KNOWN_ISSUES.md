@@ -303,3 +303,15 @@
   `img-src 'none'` can still display `data:;base64,…` bytes. The bytes are the page's own and nothing
   leaves the machine, so this is a conformance gap rather than an egress one; judging every `data:` URL
   needs a request kind from Blitz. | minor | 02-later-fef3314-254cba8 review | open, needs a request kind
+- **`<canvas>` 2D drawing is partial (D376)**: shapes, paths (with Path2D and SVG path data), arcs,
+  transforms, clips, solid colours, linear and radial gradients, `globalAlpha`, composite modes, line
+  styles and dashes, `drawImage` from a canvas or a loaded `<img>`, `getImageData`/`putImageData` and
+  PNG `toDataURL`/`toBlob` work. Text is not drawn (`fillText`/`strokeText` do nothing) and
+  `measureText` is an estimate from the font size; patterns (`createPattern` answers null), conic
+  gradients, shadows and `filter` are not drawn; `isPointInPath`/`isPointInStroke` always answer false.
+  A stroke whose transform changed after its points were added is drawn with the stroke-time
+  transform for the whole path. One canvas holds at most 8,388,608 pixels and a page's canvases 64 MiB
+  together (at most 256 canvases); past that a canvas draws nothing. WebGL and `OffscreenCanvas` are
+  not implemented (`getContext("webgl")` answers null). The whole bitmap is copied to the element after
+  each call into JS that drew on it, so a large canvas animated every frame is slow.
+

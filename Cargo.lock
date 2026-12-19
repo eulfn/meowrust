@@ -1812,7 +1812,9 @@ dependencies = [
  "blitz-html",
  "blitz-traits",
  "meow-net",
+ "png",
  "rquickjs",
+ "tiny-skia",
  "url",
 ]
 
