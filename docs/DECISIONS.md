@@ -4034,3 +4034,21 @@ passes; in `tests/csp.rs`, `a_policied_get_forms_redirect_loop_names_the_redirec
 action redirecting to itself lands a failed page naming too many redirects) and
 `a_get_form_its_form_action_refuses_still_sends_nothing` (failed before the meow-net change: it
 landed a failed page) pass, and the existing GET and POST redirect tests stay green. Date: 2026-12-19.
+## D406: a Request object, and fetch() takes one
+
+Why: the review of a queued fix. There was no `Request` global, so `fetch(new Request(url))` threw,
+and a page that built a Request to pass around (most fetch wrappers do) requested `[object Object]`
+or never ran.
+
+How: `class Request` in the prelude, next to `Headers` and `Response`. It takes a string, a URL or a
+Request, and an init. `url` is resolved against `location.href` as `fetch()` resolves its own;
+`method` is uppercased; `headers` is a `Headers`; it keeps `body`, `signal`, `credentials`, `mode`
+and `redirect`. A GET or HEAD with a body is a `TypeError`. Its body is held as given, not as a
+stream: `text()`, `json()` and `arrayBuffer()` use it up once, and `clone()` throws after that.
+`fetch(request, init)` sends what the Request describes, with `init` overriding what it names, and
+uses the Request's body up.
+
+Verify: four tests in `crates/meow-js/tests/fetch.rs`, all failing before and passing after: a POST
+with a header and a body built as a Request reaches the loopback server as described; a Request
+made from another copies it with the overrides (and `fetch`'s own init overrides its headers); the
+GET and HEAD body errors; and `clone()` before and after the body is read. Date: 2026-12-19.
