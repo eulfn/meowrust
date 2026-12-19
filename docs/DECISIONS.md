@@ -3710,3 +3710,45 @@ still delivered, the next read after the gap); `an_unchanged_file_is_not_read_ag
 another tab's write is still read and delivered; `an_idle_listening_page_asks_to_wake_for_its_next_poll`
 was RED without the wake (no deadline at all) and GREEN with it. `a_dirty_listening_store_does_not_ask_to_wake_at_once`
 was RED on the PR (a deadline of now while dirty) and GREEN with the dirty check. The ten existing storage tests pass unchanged. Date: 2026-12-19.
+## D388: a WebSocket's unsent data is capped at 16 MiB
+
+Why: the owner's review of the WebSocket PR (D371) found that `wsSend` queued every message into an
+unbounded channel for the socket thread. A page that loops `ws.send()` while the server reads slowly
+grows that queue without end, and it lives outside the script heap's 64 MiB limit, so one page could
+push the whole machine into swap.
+
+How: before queueing, `wsSend` checks the bytes already sent and not yet written (`bufferedAmount`)
+against `socket::MAX_BUFFERED`, 16 MiB. A send that would pass it is not queued; the socket is taken
+out of the page's list, so its thread sees the page gone, closes and ends, and the prelude marks the
+socket closing and reports an error and an unclean close (1006) on a later turn, as the spec asks
+when a send buffer is full. Each message is still capped at 1 MiB, so the queue holds at most 16 MiB
+for that socket, and 16 sockets a page bound the page's total.
+
+Verify: `sends_past_the_buffer_cap_fail_the_socket_instead_of_queueing` in
+`crates/meow-js/tests/websocket.rs` was RED first (a server that never reads, 40 sends of 1 MiB all
+queued, `bufferedAmount` past 16 MiB, the socket still open) and GREEN after (the sends stop short of
+40, `bufferedAmount` never passes 16 MiB, the socket is closing, then `error` and `close` 1006). The
+other WebSocket tests still pass. Date: 2026-12-19.
+## D389: a huge log line is cut before it is escaped
+
+Why: `a_throwing_interval_cannot_keep_unbounded_error_strings` in `crates/meow-js/tests/events.rs`
+failed on a slower machine, 3 runs in 10 on staging and every run on the combined branch there. Its
+interval throws a 1 MiB string on each of 200 ticks, and each throw took about 40 ms in a debug
+build: the error went to stderr and into the kept errors, and both paths escaped the whole megabyte
+([`sanitize`]) before cutting it to 4 KiB. 200 throws spent the page's 5 s of script time, so a tick
+was interrupted, and whether that interrupt landed among the 64 kept errors depended on the
+machine's speed. The cost was the engine's, not the test's: any page that throws large values paid it.
+
+How: `log_text` escapes only the head that can show. Escaping never shortens text, so the first
+4 KiB of the escaped line come from at most that many bytes of the original; one byte more is kept,
+so a longer line still comes out cut and marked exactly as before. `write_line` and `push_error`
+both go through it. A 1 MiB throw now costs about 4 ms, and the test runs in about 1.4 s instead of
+8.5 s.
+
+Verify: `a_huge_error_is_cut_before_it_is_escaped` in `crates/meow-js/tests/events.rs` was RED first
+(ten throws escaped 20,972,020 bytes, through a new `#[doc(hidden)] sanitized_bytes` seam) and GREEN
+after (at most 16 KiB a throw, the ten errors still cut and marked). The unit test
+`log_text_matches_escaping_the_whole_line_then_cutting` checks the new path against escaping the
+whole line then cutting, for lines at and around the cap with an escape, a multi-byte character, a
+bidi override or two escapes on each side of the cut. The throwing-interval test passes unchanged,
+in about 1.4 s. Date: 2026-12-19.

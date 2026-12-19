@@ -1078,6 +1078,9 @@ thread_local! {
     /// Origin-file reads by [`Storage::poll`] on this thread: a `#[doc(hidden)]` test seam for
     /// checking that a page without a `storage` listener never polls.
     static STORAGE_POLLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Bytes [`sanitize`] has escaped on this thread: a `#[doc(hidden)]` test seam for checking
+    /// that a huge log line is cut before it is escaped.
+    static SANITIZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How many times this thread has written an atomic file (see [`write_atomic`]); a `#[doc(hidden)]`
@@ -1091,6 +1094,12 @@ pub fn write_atomic_calls() -> usize {
 #[doc(hidden)]
 pub fn merge_comparisons() -> usize {
     MERGE_COMPARISONS.with(std::cell::Cell::get)
+}
+
+/// How many bytes this thread's log lines have escaped ([`sanitize`]); a `#[doc(hidden)]` test seam.
+#[doc(hidden)]
+pub fn sanitized_bytes() -> usize {
+    SANITIZED.with(std::cell::Cell::get)
 }
 
 /// How many origin-file reads this thread's storage polls have made; a `#[doc(hidden)]` test seam.
@@ -2796,6 +2805,7 @@ pub fn scroll_into_view(doc: &mut BaseDocument, node: NodeId, block_end: bool) {
 /// The bidi embeddings, overrides and isolates (U+202A-202E, U+2066-2069) are escaped too: they are not
 /// `is_control`, yet they reorder the text after them in the terminal and the window title.
 pub fn sanitize(s: &str) -> Cow<'_, str> {
+    SANITIZED.with(|n| n.set(n.get() + s.len()));
     let control = |c: char| {
         (c.is_control() && c != '\n' && c != '\t')
             || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
@@ -2848,7 +2858,7 @@ fn clamp_selection(text: &str, start: f64, end: f64) -> (usize, usize) {
 /// Keep the newest [`MAX_ERRORS`] errors, each cut to [`MAX_LOG_BYTES`]. Both error paths (the
 /// native `__meow.err` and `Js::log_error`) share this so neither can grow the list without bound.
 fn push_error(errors: &mut Vec<String>, e: String) {
-    let e = cut_log(&sanitize(&e)).into_owned();
+    let e = log_text(&e).into_owned();
     if errors.len() == MAX_ERRORS {
         errors.remove(0);
     }
@@ -2860,8 +2870,22 @@ fn push_error(errors: &mut Vec<String>, e: String) {
 ///
 /// Public as the test seam for the stderr cap: a page's `console.log` reaches stderr through here.
 pub fn write_line(out: &mut impl std::io::Write, line: &str) -> std::io::Result<()> {
-    let clean = sanitize(line);
-    writeln!(out, "{}", cut_log(&clean))
+    writeln!(out, "{}", log_text(line))
+}
+
+/// `line` escaped ([`sanitize`]) and cut ([`cut_log`]), escaping only the part that can show: escaping
+/// never shortens text, so the first [`MAX_LOG_BYTES`] bytes of the escaped line come from at most that
+/// many bytes of it. One byte more is kept, so a line that was longer still comes out cut and marked,
+/// as it did when the whole line was escaped first; a page that throws a 1 MiB string pays for 4 KiB.
+fn log_text(line: &str) -> Cow<'_, str> {
+    if line.len() <= MAX_LOG_BYTES {
+        return match sanitize(line) {
+            Cow::Borrowed(clean) => cut_log(clean),
+            Cow::Owned(clean) => Cow::Owned(cut_log(&clean).into_owned()),
+        };
+    }
+    let head = &line[..line.ceil_char_boundary(MAX_LOG_BYTES + 1)];
+    Cow::Owned(cut_log(&sanitize(head)).into_owned())
 }
 
 /// The components of `url`, in the order the prelude's `URL` and `location` read them (D90): the
@@ -5019,10 +5043,11 @@ fn install<'js>(
                     if Instant::now() > deadline.get() {
                         return throw(&c, "script budget exceeded");
                     }
-                    let sockets = sockets.borrow();
-                    let Some(sock) = sockets.iter().find(|s| s.id == id) else {
+                    let mut sockets = sockets.borrow_mut();
+                    let Some(at) = sockets.iter().position(|s| s.id == id) else {
                         return Ok(0.0);
                     };
+                    let sock = &sockets[at];
                     let (len, message) = match (text, bytes) {
                         (Some(text), _) => (text.len(), socket::Outgoing::Text(text)),
                         (None, Some(bytes)) => (bytes.len(), socket::Outgoing::Binary(bytes)),
@@ -5033,6 +5058,14 @@ fn install<'js>(
                             &c,
                             "WebSocket message is larger than this build sends",
                         ));
+                    }
+                    let queued = sock.buffered.load(std::sync::atomic::Ordering::Relaxed);
+                    if queued + len > socket::MAX_BUFFERED {
+                        // A full buffer fails the socket: it leaves the page's list, so its thread
+                        // sees the page gone, closes and ends, and the prelude reports an error and
+                        // an unclean close. Nothing more is queued.
+                        sockets.remove(at);
+                        return Ok(-1.0);
                     }
                     let total = sock
                         .buffered
@@ -6522,8 +6555,9 @@ mod tests {
     use blitz_html::HtmlDocument;
 
     use super::{
-        DOM_NODES, DOM_TEXT_BYTES, DomBudget, Js, MAX_STRING_BYTES, PAGE_BUDGET, PLACEHOLDER,
-        SCRIPT_BUDGET, console_line, sanitize, start, store_read_unchanged, tmp_path, write_line,
+        DOM_NODES, DOM_TEXT_BYTES, DomBudget, Js, MAX_LOG_BYTES, MAX_STRING_BYTES, PAGE_BUDGET,
+        PLACEHOLDER, SCRIPT_BUDGET, console_line, cut_log, log_text, sanitize, start,
+        store_read_unchanged, tmp_path, write_line,
     };
 
     #[test]
@@ -6568,6 +6602,34 @@ mod tests {
         );
         assert!(text.contains("\\u{1b}]52;c;cHduZWQ=\\u{7}"), "{text:?}");
         assert!(text.starts_with("meow-js console: log: "), "{text:?}");
+    }
+
+    #[test]
+    fn log_text_matches_escaping_the_whole_line_then_cutting() {
+        let long = "y".repeat(MAX_LOG_BYTES * 3);
+        let mut cases = vec![
+            String::new(),
+            "short\u{1b}[2J".to_owned(),
+            "a".repeat(MAX_LOG_BYTES),
+            "a".repeat(MAX_LOG_BYTES + 1),
+            long.clone(),
+        ];
+        // An escape, a multi-byte character and a bidi override on each side of the cut.
+        for at in [
+            MAX_LOG_BYTES - 20,
+            MAX_LOG_BYTES - 1,
+            MAX_LOG_BYTES,
+            MAX_LOG_BYTES + 1,
+        ] {
+            for mark in ["\u{1b}", "é", "\u{202e}", "\u{7}\u{7}"] {
+                let mut s = long.clone();
+                s.replace_range(at..at + 1, mark);
+                cases.push(s);
+            }
+        }
+        for s in &cases {
+            assert_eq!(log_text(s), cut_log(&sanitize(s)), "{} bytes", s.len());
+        }
     }
 
     #[test]
