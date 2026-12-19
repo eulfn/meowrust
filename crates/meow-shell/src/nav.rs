@@ -1759,9 +1759,10 @@ fn load(
         form_policy,
     ) {
         Ok(page) => page_from(page),
-        // A form GET's refused redirect hop sent nothing and landed nothing: the same no-request
-        // refusal the queue path makes, so the page on screen stays, as a POST's hop refusal does.
-        Err(LoadError::Refused { url, .. }) if form_policy.is_some() => {
+        // A form GET's redirect hop its `form-action` refused sent nothing and landed nothing: the
+        // same no-request refusal the queue path makes, so the page on screen stays, as a POST's hop
+        // refusal does. Only that refusal: anything else that refused the load is an error page.
+        Err(LoadError::Refused { url, .. }) if form_action_refused(form_policy, &url) => {
             let named: String = meow_js::sanitize(&url).chars().take(200).collect();
             eprintln!(
                 "meow-shell: form submit to {named} refused by Content-Security-Policy form-action"
@@ -1770,6 +1771,13 @@ fn load(
         }
         Err(e) => error_page(shown.as_str(), &e),
     }
+}
+
+/// Whether a form's load refused at `url` was refused by the submitting page's own `form-action`:
+/// the one refusal that keeps the page on screen, as the queue path's does. Any other refusal of a
+/// policied form's load (one a later rule makes) is an error page like an unpolicied form's.
+fn form_action_refused(form_policy: Option<(&meow_net::ScriptPolicy, &str)>, url: &str) -> bool {
+    form_policy.is_some_and(|(policy, document)| !policy.allows_form_action(document, url))
 }
 
 /// The [`Page`] a loaded response becomes: what an http(s) and a `data:` load share.
@@ -3305,6 +3313,18 @@ fn shorten(label: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a refusal the page's own `form-action` makes keeps the page on screen: a policy that
+    /// allows the URL refused nothing, so whatever refused the load is an error page's business.
+    #[test]
+    fn only_the_form_action_refusal_keeps_the_page() {
+        let policy = meow_net::ScriptPolicy::parse("form-action 'self'");
+        let doc = "http://a.test/page";
+        let form = Some((&policy, doc));
+        assert!(form_action_refused(form, "http://b.test/save"));
+        assert!(!form_action_refused(form, "http://a.test/save"));
+        assert!(!form_action_refused(None, "http://b.test/save"));
+    }
 
     /// Land one page the way `Load::run` hands it over, so the referrer rule can be checked without a
     /// server.

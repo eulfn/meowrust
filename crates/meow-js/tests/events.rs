@@ -578,21 +578,36 @@ fn inline_handlers_are_gated_per_page_not_per_thread() {
     );
 }
 
+/// The page budget is raised for this test: building each 1 MiB string costs about 9 ms a tick in a
+/// debug build (QuickJS's `repeat`, not the error path), so 200 ticks spent half of the 5 s budget
+/// here and all of it on a loaded machine, and the run then stopped on "script budget exceeded"
+/// before the limits it checks were reached. What it holds is the error log's limits, not the budget.
 #[test]
 fn a_throwing_interval_cannot_keep_unbounded_error_strings() {
-    let (mut doc, js) =
-        start("<script>setInterval(function () { throw 'x'.repeat(1 << 20); }, 0);</script>");
-    for _ in 0..200 {
-        tick(&mut doc, &js, 1);
-    }
-    let errs = js.take_errors();
-    assert!(!errs.is_empty(), "the interval threw");
-    assert!(errs.len() <= 64, "kept {} errors", errs.len());
-    for e in &errs {
-        assert!(e.len() <= 4096, "an error kept {} bytes", e.len());
-        assert!(e.ends_with("...(cut)"), "{e:?}");
-        assert!(e.starts_with("meow-js: timer callback:"), "{e:?}");
-    }
+    meow_js::with_page_budget(Duration::from_secs(600), || {
+        let (mut doc, js) = start(
+            "<script>var thrown = 0; setInterval(function () { thrown++; throw 'x'.repeat(1 << 20); }, 0);</script>",
+        );
+        for _ in 0..200 {
+            tick(&mut doc, &js, 1);
+        }
+        let errs = js.take_errors();
+        assert!(!errs.is_empty(), "the interval threw");
+        assert!(errs.len() <= 64, "kept {} errors", errs.len());
+        for e in &errs {
+            assert!(e.len() <= 4096, "an error kept {} bytes", e.len());
+            assert!(e.ends_with("...(cut)"), "{e:?}");
+            assert!(e.starts_with("meow-js: timer callback:"), "{e:?}");
+        }
+        // More throws than the log keeps, so the cap on kept errors is what held the count.
+        let more = js.enter(&mut doc, |_| {
+            js.eval(
+                "count",
+                "if (!(thrown > 64)) throw new Error('only ' + thrown)",
+            )
+        });
+        assert!(more.is_ok(), "{more:?}");
+    });
 }
 
 #[test]
