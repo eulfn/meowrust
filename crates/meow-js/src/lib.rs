@@ -2201,6 +2201,18 @@ impl Js {
             .and_then(|d| self.t0.checked_add(d))
     }
 
+    /// Adds a worker whose outbox already holds `messages` messages, as a worker that outran the
+    /// page's polls leaves it; the page has no `Worker` object for it, so its messages go nowhere.
+    /// A `#[doc(hidden)]` test seam: it lets a test fill a worker's queue before a poll, so the batch
+    /// one poll takes is counted without racing a worker thread.
+    #[doc(hidden)]
+    pub fn queue_worker_messages(&self, messages: usize) {
+        let id = -1.0 - self.workers.borrow().len() as f64;
+        self.workers
+            .borrow_mut()
+            .push(worker::WorkerHandle::backlog(id, messages));
+    }
+
     /// Settle every `fetch()` whose response has arrived: the page's promise resolves or rejects, and
     /// the microtasks it queued run before this returns. The event loop calls this; it returns how many
     /// fetches settled (the caller redraws if any did).
@@ -2578,15 +2590,14 @@ impl Js {
             let page = d.url().clone();
             d.get_node(id).filter(|node| is_module(node)).map(|_| {
                 if external {
-                    page.join(label)
-                        .ok()
-                        .filter(|url| modules::allowed(self.base.as_ref().or(Some(&page)), url))
-                        .map(|url| url.to_string())
-                        .ok_or_else(|| {
-                            format!(
-                                "{label} is another origin, and cross-origin modules are not loaded"
-                            )
-                        })
+                    let base = self.base.as_ref().or(Some(&page));
+                    match page.join(label) {
+                        Ok(url) => match modules::refusal(base, &url) {
+                            None => Ok(url.to_string()),
+                            Some(why) => Err(why),
+                        },
+                        Err(e) => Err(format!("cannot resolve '{label}': {e}")),
+                    }
                 } else {
                     let mut name = page;
                     name.set_fragment(Some(&format!("added-module-{}", fid(id))));

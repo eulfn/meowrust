@@ -97,15 +97,48 @@ pub(crate) fn resolve(page: Option<&url::Url>, base: &str, name: &str) -> Result
 
 /// Whether the page may load a module from `url`: its own origin, or its own files for a `file:` page.
 pub(crate) fn allowed(page: Option<&url::Url>, url: &url::Url) -> bool {
-    match page {
-        // A `file:` page's modules come from its own folder and below, not anywhere on the disk.
-        Some(page) if page.scheme() == "file" => {
-            let folder = &page.path()[..=page.path().rfind('/').unwrap_or(0)];
-            url.scheme() == "file" && url.host() == page.host() && url.path().starts_with(folder)
+    refusal(page, url).is_none()
+}
+
+/// Why the page may not load a module from `url`, or `None` when it may: [`allowed`] with the words
+/// the import's error carries.
+pub(crate) fn refusal(page: Option<&url::Url>, url: &url::Url) -> Option<String> {
+    let ok = match page {
+        Some(page) if page.scheme() == "file" && url.scheme() == "file" => {
+            if in_folder(page, url) {
+                return None;
+            }
+            // The reason first: QuickJS cuts a resolve error at 256 bytes, after the specifier and the page.
+            return Some(format!("outside the page's folder: {url}"));
         }
         Some(page) => super::same_origin(page, url),
         None => false,
+    };
+    (!ok).then(|| format!("{url} is another origin, and cross-origin modules are not loaded"))
+}
+
+/// Whether the file at `url` lies in the folder of the `file:` page at `page`, or below it. Both are
+/// judged where they really are, so a symlink in the folder that points out of it is outside. A page
+/// at the disk's root has the whole disk under its folder, so there only the root's own files count.
+/// A path that cannot be resolved (a file that is not there) is judged as written; its load then
+/// fails on its own.
+fn in_folder(page: &url::Url, url: &url::Url) -> bool {
+    if url.host() != page.host() {
+        return false;
     }
+    let (Ok(page_path), Ok(path)) = (page.to_file_path(), url.to_file_path()) else {
+        return false;
+    };
+    let Some(folder) = page_path.parent() else {
+        return false;
+    };
+    let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let folder = real(folder);
+    let path = real(&path);
+    if folder.parent().is_none() {
+        return path.parent() == Some(folder.as_path());
+    }
+    path.starts_with(&folder)
 }
 
 /// The specifiers of a module's static `import`/`export … from` statements, found by a scan that
@@ -283,12 +316,8 @@ impl Resolver for PageResolver {
         let page = self.state.borrow().page.clone();
         let url = resolve(page.as_ref(), base, name)
             .map_err(|why| Error::new_resolving_message(base, name, why))?;
-        if !allowed(page.as_ref(), &url) {
-            return Err(Error::new_resolving_message(
-                base,
-                name,
-                format!("{url} is another origin, and cross-origin modules are not loaded"),
-            ));
+        if let Some(why) = refusal(page.as_ref(), &url) {
+            return Err(Error::new_resolving_message(base, name, why));
         }
         let document = page.as_ref().map_or("", url::Url::as_str);
         let policy = self.state.borrow().policy.clone();
@@ -423,5 +452,15 @@ mod tests {
             Some(&page),
             &url::Url::parse("http://b.test/m.js").unwrap()
         ));
+    }
+
+    /// A page at the disk's root may import the root's own files, and nothing in a folder under it.
+    #[test]
+    fn a_root_page_imports_only_the_roots_own_files() {
+        let page = url::Url::parse("file:///page.html").unwrap();
+        let at = |u: &str| allowed(Some(&page), &url::Url::parse(u).unwrap());
+        assert!(at("file:///m.js"));
+        assert!(!at("file:///etc/m.js"));
+        assert!(!at("file:///home/someone/m.js"));
     }
 }

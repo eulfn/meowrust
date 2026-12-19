@@ -342,3 +342,75 @@ fn a_file_page_imports_only_from_its_own_folder() {
     parts.sort_unstable();
     assert_eq!(parts, ["in", "out refused"]);
 }
+
+/// A symlink inside the page's folder that points outside it is outside it: the folder check is made
+/// on where the file really is, not on the name the page used.
+#[cfg(unix)]
+#[test]
+fn a_file_page_cannot_import_through_a_symlink_out_of_its_folder() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("meow-module-symlink-{}", std::process::id()));
+    let inner = dir.join("site");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::write(dir.join("secret.js"), "export const v = 'secret';").unwrap();
+    std::fs::write(inner.join("ok.js"), "export const v = 'ok';").unwrap();
+    std::os::unix::fs::symlink(dir.join("secret.js"), inner.join("link.js")).unwrap();
+    let page = url::Url::from_file_path(inner.join("page.html")).unwrap();
+    let (got, _) = run(
+        r#"<script type="module">
+            import('./link.js').then(m => L(m.v), e => L('link refused: ' + e.message));
+            import('./ok.js').then(m => L(m.v), () => L('ok refused'));
+        </script>"#,
+        page.as_str(),
+    );
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(
+        !got.contains("secret"),
+        "the symlink reached outside the folder: {got}"
+    );
+    assert!(got.contains("link refused"), "{got}");
+    assert!(got.contains("outside the page's folder"), "{got}");
+    assert!(got.split(',').any(|part| part == "ok"), "{got}");
+}
+
+/// A page at the disk's root has the root as its folder, and that folder is the whole disk: it may
+/// import a file in `/` itself, never one in a folder under it.
+#[test]
+fn a_file_page_at_the_disk_root_imports_nothing_below_the_root() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("meow-module-root-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("deep.js"), "export const v = 'deep';").unwrap();
+    let deep = url::Url::from_file_path(dir.join("deep.js")).unwrap();
+    let (got, _) = run(
+        &format!(
+            r#"<script type="module">
+            import('{deep}').then(m => L(m.v), e => L('deep refused: ' + e.message));
+        </script>"#
+        ),
+        "file:///page.html",
+    );
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(got.starts_with("deep refused"), "{got}");
+    assert!(got.contains("outside the page's folder"), "{got}");
+}
+
+/// A `../` import out of a `file:` page's folder says so, and does not call the file another origin.
+#[test]
+fn an_import_out_of_a_file_pages_folder_says_so() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("meow-module-message-{}", std::process::id()));
+    let inner = dir.join("site");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::write(dir.join("out.js"), "export const v = 'out';").unwrap();
+    let page = url::Url::from_file_path(inner.join("page.html")).unwrap();
+    let (got, _) = run(
+        r#"<script type="module">
+            import('../out.js').then(m => L(m.v), e => L(e.message));
+        </script>"#,
+        page.as_str(),
+    );
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(got.contains("outside the page's folder"), "{got}");
+    assert!(!got.contains("another origin"), "{got}");
+}

@@ -431,10 +431,12 @@ fn a_third_party_resource_is_cached_per_top_level_site() {
     // P2-14: one copy shared by every site would let site A time it to learn the user visited site B.
     let (base, heads) = serve(|_, _| ok("Cache-Control: max-age=60\r\n", "lib"));
     let url = format!("{base}/cdn.js");
-    assert_eq!(subresource("http://a.test/one.html", &url), "lib");
-    assert_eq!(subresource("http://a.test/two.html", &url), "lib");
+    // The two sites are addresses on this machine: a public page may not load a sub-resource from
+    // 127.0.0.1 at all (same-origin rebinding), so public names cannot host this test.
+    assert_eq!(subresource("http://127.0.0.2/one.html", &url), "lib");
+    assert_eq!(subresource("http://127.0.0.2/two.html", &url), "lib");
     assert_eq!(requests(&heads), 1, "the same site shares its copy");
-    assert_eq!(subresource("http://b.test/", &url), "lib");
+    assert_eq!(subresource("http://127.0.0.3/", &url), "lib");
     assert_eq!(requests(&heads), 2, "another site gets its own request");
 }
 

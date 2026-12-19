@@ -3936,3 +3936,68 @@ loopback before and is refused after. A live rebinding name was not tried. Date:
 The review's last item, shadow cost, needed no change: every canvas native asks the deadline before
 it runs, so a loop of shadowed draws ends at the script budget
 (`a_loop_of_shadowed_draws_ends_at_the_script_budget`).
+
+## D401: every request a public page makes is judged on the address it connects to
+
+Why: D400 covered a public page's cross-origin requests and preflights only. Its own-site requests
+(a script, an image, its `fetch()`, a worker's fetch, a form POST) and its cross-site sub-resources
+went through the shared agent or a fresh plain one, so a page whose name later answered 127.0.0.1 or
+a local-network address (DNS rebinding) could still reach this machine, and a public page's `<img>`
+could name `http://127.0.0.1:port/` outright.
+
+How: every agent this crate builds resolves through `PublicResolver`. A cross-origin agent refuses a
+local address always, as before; every other agent refuses one only while its thread is making a
+request for a public document, which the redirect loop marks around each hop (`PublicOnly`). ureq's
+blocking client resolves on the thread that makes the request, so the mark is seen by the resolver
+of exactly that hop. The shared agent stays the one agent with the cookie jar, and a `localhost` the
+user types, a `file:` page or a page on this machine still connect as before. The environment's HTTP
+proxy is let through as in D400. WebSocket already dialled through the same check (`connect_tcp`).
+
+Not covered: a GET form is a top-level navigation, like a link, and stays unjudged; a connection
+the shared agent already holds open to a name is reused without a new lookup, so only a new
+connection is judged.
+
+Changed test: `a_third_party_resource_is_cached_per_top_level_site` used `http://a.test` and
+`http://b.test` as the two sites, public pages loading from 127.0.0.1, which this refuses. It now
+uses 127.0.0.2 and 127.0.0.3, two local sites, and still checks one copy per top-level site.
+
+Verify: `a_public_pages_own_host_request_connects_to_no_local_address` (a name that answers
+127.0.0.1 through a test-only resolver hook) and
+`a_public_pages_cross_site_sub_resource_connects_to_no_local_address` connected before and are
+refused after, run with no proxy in the environment; `a_local_page_still_reaches_local_addresses`
+passes both ways. A live rebinding name was not tried. Date: 2026-12-19.
+
+## D402: a file: page's imports are judged where the files really are
+
+Why: the review of 9c0fe06. D397 kept a `file:` page's imports to its folder by comparing the URL
+paths as written, so a symlink inside the folder that points outside it was let through, and a page
+at the disk's root had the whole disk as its folder. A refused `../` import also said the file was
+"another origin", which is not what happened.
+
+How: `modules::in_folder` resolves the page's folder and the file with `canonicalize` before the
+folder check, so a symlink is judged by where it leads. A page whose folder is the root may import
+only the root's own files, never one in a folder under it. A path that cannot be resolved (a file
+that is not there) is judged as written and then fails to load on its own. `modules::refusal` gives
+each refusal its own words: "outside the page's folder" for a `file:` import, the cross-origin
+words otherwise, and both the import resolver and an added module script use it.
+
+Verify: `a_file_page_cannot_import_through_a_symlink_out_of_its_folder`,
+`a_file_page_at_the_disk_root_imports_nothing_below_the_root` and
+`an_import_out_of_a_file_pages_folder_says_so` (`crates/meow-js/tests/modules.rs`) failed before
+and pass after; `a_root_page_imports_only_the_roots_own_files` checks the root rule on the URLs
+alone. Date: 2026-12-19.
+
+## D403: a test proves a poll takes at most a batch of a worker's messages
+
+Why: the review of 9c0fe06. D398 bounded `poll_workers` to `socket::EVENTS_PER_POLL` messages per
+worker and poll, but no test failed with the bound taken out: a real worker's queue holds as many
+messages as one batch, so only a worker refilling it during the drain shows the difference, and that
+is a race no test can win every time.
+
+How: a `#[doc(hidden)]` seam, `Js::queue_worker_messages`, adds a worker with no thread whose outbox
+already holds the messages, as a worker that outran the page leaves it. The page has no `Worker`
+object for it, so the messages go nowhere. No runtime path calls it.
+
+Verify: `one_poll_takes_at_most_a_batch_of_a_workers_waiting_messages`
+(`crates/meow-js/tests/workers.rs`) sees 64, 64, 64 and 8 messages over four polls of 200 waiting;
+with the bound replaced by an unbounded loop it saw 200, 0, 0, 0 and failed. Date: 2026-12-19.
