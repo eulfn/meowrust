@@ -4057,6 +4057,25 @@ encoder): `a_reader_whose_read_was_interrupted_takes_the_next_read` (a page Blob
 `tests/fetch.rs`, `a_fetch_refused_for_the_cap_unpacks_no_body`, through a `#[doc(hidden)]` count of
 unpacked bodies (10 unpacked before, 0 after); and the unit test
 `base64_encode_matches_the_rfc_4648_vectors`. Date: 2026-12-19.
+## D414: a form body is read as a browser reads it
+
+Why: the review's form-body items. `Response.formData()` split a multipart body on `--boundary`
+anywhere, so a value holding `--` and the boundary's letters broke the body; a boundary line padded
+with spaces was refused; a urlencoded body lost a leading `?` as if it were a query; and one broken
+percent escape left the whole pair undecoded, `+` included.
+
+How: multipart splits on CRLF, `--` and the boundary (RFC 2046), with a CRLF put in front of the body
+so the first delimiter matches, and trims spaces and tabs after a boundary before its CRLF. The
+urlencoded reader keeps every character of the body. `formDec` turns `+` into a space first and, when
+the whole string does not decode, decodes each run of escapes that does. The item that `formData()`
+should not use a page-replaced `FormData` was already true on staging (`class FormData` is lexical);
+its test is added and passed before the change.
+
+Verify: in `crates/meow-js/tests/fetch.rs`,
+`a_multipart_value_holding_dashes_and_the_boundary_letters_survives`,
+`a_urlencoded_body_keeps_a_leading_question_mark`, `a_pair_with_a_bad_escape_still_decodes_the_rest`
+and `a_boundary_line_may_carry_trailing_whitespace` failed on staging and pass;
+`form_data_answers_with_the_browsers_class_after_the_page_replaces_it` passes on both. Date: 2026-12-19.
 ## D404: the throwing-interval test holds the error log's limits, not the machine's speed
 
 Why: `a_throwing_interval_cannot_keep_unbounded_error_strings` failed 3 of 10 runs on staging on

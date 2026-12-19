@@ -977,6 +977,76 @@ fn a_fetch_refused_for_the_cap_unpacks_no_body() {
         "a refused fetch unpacked its body"
     );
     settle(&mut doc, &js);
+/// Runs `script`, which sets `#o`, and returns `#o` once its promises have settled.
+fn form_data_case(script: &str) -> String {
+    let (mut doc, js) = page(
+        &format!("<p id=\"o\">waiting</p><script>{script}</script>"),
+        "http://example.test/page.html",
+    );
+    settle(&mut doc, &js);
+    text(&doc, "o")
+}
+
+/// A multipart value may contain `--` and the boundary's own letters: only `CRLF--boundary` ends a
+/// part, so `x--By` under boundary `B` stays `x--By`.
+#[test]
+fn a_multipart_value_holding_dashes_and_the_boundary_letters_survives() {
+    let got = form_data_case(
+        r#"var body = "--B\r\nContent-Disposition: form-data; name=\"v\"\r\n\r\nx--By\r\n--B--\r\n";
+          new Response(body, { headers: { "content-type": "multipart/form-data; boundary=B" } })
+            .formData().then(function (fd) { document.getElementById("o").textContent = fd.get("v"); },
+                             function (e) { document.getElementById("o").textContent = "ERR " + e; });"#,
+    );
+    assert_eq!(got, "x--By");
+}
+
+/// A urlencoded body is not a query: a leading `?` is part of the first key.
+#[test]
+fn a_urlencoded_body_keeps_a_leading_question_mark() {
+    let got = form_data_case(
+        r#"new Response("?a=1&b=2", { headers: { "content-type": "application/x-www-form-urlencoded" } })
+            .formData().then(function (fd) {
+              document.getElementById("o").textContent = [fd.get("?a"), fd.get("a"), fd.get("b")].join("|");
+            });"#,
+    );
+    assert_eq!(got, "1||2");
+}
+
+/// A pair with a bad percent escape still turns `+` into a space and decodes the escapes that are
+/// valid, as a browser's form decoding does; only the broken escape stays as written.
+#[test]
+fn a_pair_with_a_bad_escape_still_decodes_the_rest() {
+    let got = form_data_case(
+        r#"new Response("k=a+b%20c%zz%41", { headers: { "content-type": "application/x-www-form-urlencoded" } })
+            .formData().then(function (fd) { document.getElementById("o").textContent = fd.get("k"); });"#,
+    );
+    assert_eq!(got, "a b c%zzA");
+}
+
+/// Spaces and tabs may follow a boundary line before its CRLF (RFC 2046 transport padding).
+#[test]
+fn a_boundary_line_may_carry_trailing_whitespace() {
+    let got = form_data_case(
+        r#"var body = "--B \t\r\nContent-Disposition: form-data; name=\"v\"\r\n\r\nok\r\n--B--  \r\n";
+          new Response(body, { headers: { "content-type": "multipart/form-data; boundary=B" } })
+            .formData().then(function (fd) { document.getElementById("o").textContent = fd.get("v"); },
+                             function (e) { document.getElementById("o").textContent = "ERR " + e; });"#,
+    );
+    assert_eq!(got, "ok");
+}
+
+/// A page that replaces `window.FormData` still gets the browser's FormData from `formData()`.
+#[test]
+fn form_data_answers_with_the_browsers_class_after_the_page_replaces_it() {
+    let got = form_data_case(
+        r#"var Real = FormData;
+          window.FormData = function Fake() { this.fake = true; };
+          new Response("a=1", { headers: { "content-type": "application/x-www-form-urlencoded" } })
+            .formData().then(function (fd) {
+              document.getElementById("o").textContent = [fd instanceof Real, fd.fake === undefined, fd.get("a")].join("|");
+            }, function (e) { document.getElementById("o").textContent = "ERR " + e; });"#,
+    );
+    assert_eq!(got, "true|true|1");
 }
 
 /// `fetch(new Request(...))`: the Request carries the URL (resolved against the page), the method,
