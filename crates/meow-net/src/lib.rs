@@ -3878,11 +3878,15 @@ fn send_start(
         return Err(refused(url, why));
     }
     // `form-action` is judged before the cache is asked too, as mixed content is: a stored copy
-    // must not serve a GET form for a URL the submitting page's policy refuses.
+    // must not serve a GET form for a URL the submitting page's policy refuses. The variant is the
+    // one the shell reads as a form refusal (like the hop loop's), so the page on screen stays.
     if let Some((policy, doc)) = route.form_policy
         && !policy.allows_form_action(doc, url)
     {
-        return Err(refused(url, "refused by the page's form-action".into()));
+        return Err(NetError::Refused {
+            url: url.to_owned(),
+            reason: "refused by the page's form-action".to_owned(),
+        });
     }
     // The origin a `fetch()` must stay on, if it is one: the *document's*, not the request's, so a
     // request that leaves it is refused here — before the cache is asked and before anything is sent —

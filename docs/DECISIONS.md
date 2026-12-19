@@ -4016,3 +4016,21 @@ checks (at most 64 errors kept, each at most 4096 bytes and cut) are unchanged.
 
 Changed test: the one above, for the reason given. Verify: 10 green runs in a row, each about 2.5 s.
 Date: 2026-12-19.
+## D405: only a form-action refusal keeps the page on screen
+
+Why: the review of a queued fix. `nav.rs` turned every `LoadError::Refused` of a GET form that had
+a policy into the silent "page stays" refusal, whether or not the policy refused anything. Today only
+`form-action` raises that variant, so nothing else was swallowed yet, but any later refusal of a
+policied form's load would have been: the guard named the presence of a policy, not its verdict.
+
+How: the shell keeps the page only when `form_action_refused` finds the page's `form-action` refuses
+the URL that was refused; anything else is the error page an unpolicied form gets. The pre-cache
+`form-action` check in meow-net now raises `NetError::Refused`, as the hop loop and the cached-copy
+check already did, so a refused action loaded through the navigator is recorded as refused (nothing
+sent, the page stays) instead of a "file could not be read" error page.
+
+Verify: `only_the_form_action_refusal_keeps_the_page` (`meow-shell` lib) failed on the old guard and
+passes; in `tests/csp.rs`, `a_policied_get_forms_redirect_loop_names_the_redirects` (an allowed
+action redirecting to itself lands a failed page naming too many redirects) and
+`a_get_form_its_form_action_refuses_still_sends_nothing` (failed before the meow-net change: it
+landed a failed page) pass, and the existing GET and POST redirect tests stay green. Date: 2026-12-19.
