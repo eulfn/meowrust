@@ -2681,8 +2681,1007 @@ Verify: three tests in `crates/meow-js/tests/interfaces.rs` were RED first and G
 subclass dispatch), `the_document_window_and_character_data_interfaces_exist` and
 `an_element_is_wrapped_in_its_tags_interface` (`instanceof` per tag, `new Image()`, a prototype
 member reaching only its tag, a custom element keeping its class, the constructors refused).
+
+## D347: `document.createEvent` builds the interface its name picks, with the legacy `init*` calls
+
+Why: `createEvent` returned a plain `Event` whatever it was asked for. YouTube's spf.js (GitHub
+issue 8, "spf.js:10: Error: not a function") fires its navigation events with
+`document.createEvent("CustomEvent")` followed by `initCustomEvent(...)`; the plain event had no
+such member, so the call threw and the script stopped. Older click simulators do the same with
+`createEvent("MouseEvents")` and `initMouseEvent`.
+
+How: the prelude maps the lowercased name through the DOM's legacy table to the interface it
+already has (`Event`, `CustomEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `MessageEvent`,
+`StorageEvent`) and a new `UIEvent` (`view`, `detail`, now the parent of the mouse, keyboard and
+focus events), and builds it uninitialized: empty type, not bubbling, not cancelable. A name outside
+the table throws a `NotSupportedError` `DOMException`, as browsers do, so a touch-support probe
+that calls `createEvent("TouchEvent")` reads the throw as "no touch". `CustomEvent` gains
+`initCustomEvent(type, bubbles, cancelable, detail)`, `UIEvent` `initUIEvent`, and `MouseEvent`
+the positional `initMouseEvent`. `initKeyboardEvent` is left out: its argument list differs
+between engines. An `init*` call during a dispatch still re-initializes the event (the spec
+ignores it); no page found depends on that. Not checked against YouTube itself: the host is
+unreachable from the machine this was built on; the spf.js line was read from the published
+spf 2.4.0 build.
+
+Verify: `crates/meow-js/tests/create_event.rs` fails before and passes after: a
+`createEvent("CustomEvent")` event inits, bubbles and reaches a listener with its `detail`; each
+table name gives its interface and `TouchEvent` throws `NotSupportedError`; `initMouseEvent` and
+`initUIEvent` set every argument. `compat_interfaces.rs`'s `createEvent('Event')` check stays
+green. Date: 2026-12-18.
+
+## D348: event dispatch runs the capture, target and bubble phases
+
+Why: every listener was a bubble listener. `addEventListener(type, f, true)` ran after the target's
+own listeners instead of before, so a framework that delegates from the root with capture
+listeners (React attaches both kinds at its container) saw events in the wrong order, and a
+capture listener on a form never heard a `focus` from one of its fields, because `focus` does not
+bubble and the walk stopped at the target. `eventPhase` was never set, `composedPath()` did not
+exist, the same function added for capture and for bubble was one listener, `passive` and
+`signal` were ignored, and a listener removed by an earlier one in the same dispatch still ran.
+
+How: `walk(ev, path, bubbles)` in the prelude runs the capture listeners from the outermost entry
+down to the target's parent, then the target's listeners (capture first), then, when the event
+bubbles, the bubbling listeners back out; `stopPropagation` stops between nodes and
+`stopImmediatePropagation` between listeners, as before. `dispatchEvent` builds the path from the
+target's ancestors and adds the window once the walk reaches the document; a shell event that does
+not bubble arrives with its target alone, so its ancestors come from the tree for the capture
+phase. A listener's identity is (type, function, capture); `passive` makes `preventDefault` a no-op
+for that call; an aborted `signal` removes the listener (and an already aborted one adds nothing);
+a removed listener is flagged so a dispatch under way skips it. `eventPhase` and the four phase
+constants are on `Event` and every event, and `composedPath()` returns the path during dispatch and
+`[]` after. Callers that hand `walk` an explicit list of targets (the lifecycle events at
+`[document, window]`) keep the old behaviour: each entry still hears the event.
+
+Verify: `crates/meow-js/tests/event_phases.rs` fails before and passes after: the nine-step capture,
+target and bubble order through window, document and three elements; capture on a non-bubbling
+event's ancestor; capture as part of a listener's identity; `stopPropagation` in a capture
+listener keeping the event from the target; `passive`, `signal` and removal during dispatch. The
+other meow-js and meow-shell event tests stay green. Date: 2026-12-18.
+
+## D349: the address bar and find prompt edit at a caret
+
+Why: the title-bar entry could only type and delete at its end, so fixing one letter in the middle of
+a long URL meant deleting back to it and typing the rest again (docs/ALPHA.md "Missing for daily use",
+item 4). Every other text field a user meets moves a caret with the arrows, Home and End.
+
+How: `UrlEntry` keeps a `caret` byte offset, read through `UrlEntry::at`, which clamps it to the text
+and to a character boundary, so a stored value can never split a character. Typing and paste insert at
+it (still capped at `MAX_ENTRY_BYTES`, the cut now taken from the inserted text), Backspace deletes
+before it and Delete after it, Ctrl+Backspace deletes the word before it. While editing, Left/Right,
+Ctrl+Left/Right (a word is a run of alphanumerics, so `/ . : - ? & =` separate words), Home and End
+are `Action::Move(Caret)`; outside editing they stay the page's, as before. A move from an all-selected
+entry collapses it to its start (Left, Ctrl+Left, Home) or end. `UrlEntry::shown` is the one place the
+title text comes from: `[text]` while selected, `text_` with the caret at the end (the format the
+existing tests pin), `│` at the caret otherwise; the find prompt now uses it too. Delete used to act as
+Backspace; it now deletes forward. No click-to-focus and no Shift selection: the entry lives in the
+window title, and a drawn field belongs to the browser-chrome work.
+
+Verify: `crates/meow-shell/tests/address_caret.rs` (key mapping in and out of editing, insertion in the
+middle with the title, Backspace/Delete at both ends, word steps across a URL, selection collapse and a
+two-byte character as one step) failed before and passes; `address_paste`, `address_suggest`,
+`address_accept`, `navigation`, `text_editing` and `help_page` stay green, and the help page lists the
+new keys. Date: 2026-12-18.
+
+## D350: find selects the match it moves to, and Enter steps from that match
+
+Why: Ctrl+F scrolled to a match without marking it, so on a page with several matches in view a person
+could not tell which one the count meant (docs/ALPHA.md "Missing for daily use", item 8). Stepping by
+scroll alone also meant two matches on one line, or on a page too short to scroll, never cycled: every
+Enter landed on the same match, and a match on the page's first line was skipped by the first Enter.
+
+How: `find::select_match` makes the match the document's text selection, which blitz-dom already
+paints and Ctrl+C already copies, so no new drawing code is needed. A selection counts bytes into the
+inline root's layout text (white space collapsed, inline boxes as one character), while a match counts
+into its text node, so the match is mapped: the root's text nodes, in layout order and without nested
+inline roots, are found in turn in the layout text, and the match's start and end follow its node's
+collapsed text. When the layout text does not hold the node's text (a script changed the tree since the
+last layout, or a `text-transform` changed its length), nothing is selected rather than wrong text. The
+walk uses the document's own lookups, so a freed id ends it instead of panicking. `find::find_after`
+is the step the window plays: after a match it takes the next in document order and wraps, and the
+first Enter of a search takes the first match at or below the viewport top. The shell keeps the needle
+and index of the last step and uses it only while the prompt still shows that search's status, so an
+edit or a new Ctrl+F starts over. `find_step` keeps its scroll-only choice for the existing suites. A
+miss clears the selection; Esc leaves the last match selected.
+
+Verify: `crates/meow-shell/tests/find_highlight.rs` (the match is selected with the page's case, three
+matches on one line cycle 1, 2, 3, 1, collapsed white space and a second paragraph, a non-ASCII match,
+a miss clears the selection) failed before and passes; `find_step`, `find_scroll`, `find_case`,
+`find_cap`, `selection` and the find unit tests stay green. Date: 2026-12-18.
+
+## D351: a page's external scripts can be fetched off its thread before they run
+
+Why: since D327 the window paints a page before its scripts run, but the run itself still fetched
+every external script on the window thread (`collect`, six at a time). On `bbc.com/news` that is
+several seconds after the first frame in which the window takes no key, no scroll and no Esc
+(docs/ALPHA.md "Missing for daily use", item 1). The fetch has to be able to start, and finish, without
+the page's thread waiting on it before the shell can run the scripts only once their bytes are here.
+
+How: the fetch phase of `collect` is now `ScriptFetch`: the same workers (at most six at once), the
+same limits (`MAX_EXTERNAL_SCRIPTS`, `MAX_EXTERNAL_BYTES`, the batch deadline read on the page's
+thread), the same fill-in naming the limit that stopped a script, and the same landing order for
+`async` scripts, but on detached threads with a shared slot table instead of a scope. `collect` starts
+one and waits for it, so `run_scripts` without a prefetch behaves as before. `Js::prefetch_scripts`
+starts one and keeps it in the engine, returning at once; its `wake` callback fires when the last
+worker ends, and `Js::scripts_fetched` says so. `run_scripts` uses the prefetched bodies when the
+page's planned `(src, integrity)` list is still the same, waiting for any still in flight, and
+otherwise drops the prefetch and fetches as before. Dropping a fetch (the page went first) stops its
+workers taking new scripts; a fetch in flight ends on its own timeout, as before. No cap, deadline or
+policy changes, and nothing in the shell calls the prefetch yet.
+
+Verify: `crates/meow-js/tests/prefetch.rs` (a prefetch of three scripts held 400 ms returns in under
+250 ms, wakes once, runs nothing, and the run then takes under 300 ms with no second request; a run
+started before the bodies land waits and fetches once; a page with no external script has nothing to
+wait for) failed before and passes; `script_fetch` and `prepared` stay green, and the rest of meow-js
+passes but for the timing-dependent `events.rs` interval test, which fails the same on staging here.
+
+## D352: the window waits for a page's script bytes off its thread
+
+Why: a page painted before its scripts (F019), but the turn that ran them still fetched every
+external script on the window thread, so the window froze, keys and all, for as long as the slowest
+script took to arrive, up to the page budget.
+
+How: `PageDoc::prefetch_scripts` starts the engine's prefetch (D351) for a page whose scripts are
+due, with a wake that posts to the event loop, and returns at once; `PageDoc::scripts_ready` is true
+when nothing is due or every fetch it started has ended. `run_due_scripts` starts the prefetch for
+the window's page and for each parked tab, and runs a page's scripts only once it is ready; the wake
+brings the loop back to run them. A page with no external script is ready at once, and the run then
+takes the prefetched bodies with no second request. Run order, caps and budgets are unchanged.
+
+Verify: `crates/meow-shell/tests/script_prefetch.rs` (a page holding a 400 ms script returns from the
+prefetch in under 250 ms, is not ready until the script lands, wakes once, and the run then labels
+it with the script's title in under 300 ms and one request; an inline-only page is ready at once and
+stays ready once run) failed before and passes; the rest of meow-shell passes but for the loopback
+and GPU tests that fail the same on staging here.
 Date: 2026-12-18.
 
+## D353: moving many children out of one parent takes one pass
+
+Why: every `innerHTML` parse ends with blitz-html moving the whole fragment from a temporary root
+to the element, and the vendored blitz-dom took each moved child out of its old parent with its own
+scan of that parent's list. One call of n siblings cost n²: 8 000 `<b></b>` took 1.2 s in a debug
+build, inside one native call the script budget cannot interrupt (J2).
+
+How: `add_children_to_parent` in `vendor/blitz-dom/src/mutator.rs` records each child's old parent,
+and `detach_from_old_parents` takes the children leaving one parent out of its list in a single
+pass. The restyle for the removals is asked at the lowest and highest index they left from instead
+of once per child, which hints the same later siblings and edge children. No cap or budget changes;
+`vendor/blitz-dom/VENDORED.md` records the change.
+
+Verify: `crates/meow-shell/tests/inner_html_scale.rs` (8x the siblings took 50x as long before and
+now under 20x, about 8x; a reconstructing `<p><b><i><u>` fragment stays in proportion; the moved
+children keep their order, parent and ids) failed before and passes. In a debug build 8 000 siblings
+now parse in 60 ms, and 8 000 reconstructing paragraphs (112 000 nodes) in 0.4 s, down from 1.6 s.
+
+## D354: a wheel scroll fires the page's `scroll` event
+
+Why: the shell fired `scroll` for its own scrolls (keys, Home/End, a script's `scrollTo`, a restored
+offset), but a wheel is handled by blitz-dom inside blitz-shell, so a page scrolled by the wheel never
+heard it: a lazy loader or sticky header that listens for `scroll` did nothing for a wheel.
+
+How: `PageDoc` keeps the offset its last `scroll` event reported. A wheel event goes straight to the
+event driver (it can submit nothing) and is followed by `PageDoc::report_scroll`, which fires one
+`scroll` at the document and window when the viewport now differs from that offset. The window also
+calls it after each redraw, for a fling blitz-dom animates between frames, and asks for another frame
+when it fired. The shell's own scrolls record the offset they report, so nothing is reported twice.
+A wheel's own `wheel` event is still not dispatched to the page.
+
+Verify: `crates/meow-shell/tests/wheel_scroll.rs` (a wheel down fires one `scroll` with the new
+`scrollY`, and a second step a second; a wheel up at the top fires nothing; a key scroll after a wheel
+is its own event and is not reported again; a viewport move the shell did not make is reported once)
+failed before and passes; the rest of meow-shell passes but for the loopback and GPU tests that fail
+the same on staging here.
+Date: 2026-12-18.
+
+
+## D355: a file input sends the empty file a browser sends, and a file entry is a real part
+
+Why: `form_data` skipped `<input type=file>` and `encode_form` dropped every non-text entry, so a
+form with an optional upload field (a profile form with an avatar) reached the server without the
+field. Many servers reject that body outright: the field is expected even when empty, and every
+browser sends it.
+
+How: a named, enabled file input now contributes `EntryValue::EmptyFile`, HTML's "no selected
+files" entry, since no file can be chosen yet (the picker stays off, D162). In multipart that is a
+part with `filename=""`, `Content-Type: application/octet-stream` and an empty body; a
+`File(path)` entry is a part with the path's last component as `filename` and the file's bytes,
+never the directory. The urlencoded, `text/plain` and GET encodings carry a file entry as its file
+name, empty for `EmptyFile` (HTML "converting an entry list to a name-value pairs list"). The
+multipart body is now built as bytes, so a binary file is sent unchanged. The filename goes through
+the same quote and line-break escaping as a part's name.
+
+Verify: `crates/meow-shell/tests/file_fields.rs` is RED on the old code (all three tests): a
+multipart page form sends the empty file part in tree order, urlencoded and `text/plain` send
+`avatar=` and skip a disabled or unnamed file input, and a `File` entry sends its name and its
+non-UTF-8 bytes. `post_forms.rs::encode_form_makes_urlencoded_and_multipart_bodies` now checks
+that the empty file part is present instead of absent (approved change of that test).
+
+## D356: `element.style` answers `in`, lists its property names and indexes its declarations
+
+Why: issue 8 (YouTube) loads the web-animations polyfill. It decides prefixed names with
+`"transform" in document.documentElement.style`, and wraps an animated element's style in an object
+whose accessors are built from `for (p in document.documentElement.style)`. The style proxy had no
+`has`, `ownKeys` or descriptor trap, so `in` was false for every property and `for…in` listed the
+proxy target's own `id` and `cur`. After an animation, the wrapper forwarded only those two names, and
+a page's `el.style.display = "none"` set a plain field on the wrapper, never reaching the element.
+`length`, `[i]` and `item(i)` read as property names and returned `""`.
+
+How: the proxy keeps a fixed set of standard property names (camelCase, shorthands and longhands, no
+vendor prefixes) and the declaration's own members. `has` answers for both and for an index below
+`length`; `ownKeys` lists the indices of the current declarations and the property names, and
+`getOwnPropertyDescriptor` reports them as enumerable data, so `for…in` and `Object.keys` see them and
+not the target's fields. `length`, `[i]` and `item(i)` read the declarations in order (`item` past the
+end is `""`, an index past the end is `undefined`); `parentRule` is `null`; `cssFloat` maps to `float`.
+Ceiling: `getPropertyPriority` always answers `""` (the stored value keeps any `!important` text), and
+a property outside the list still reads and writes, but `in` is false for it.
+
+Verify: `crates/meow-js/tests/style_declaration.rs` is RED on the old prelude (all four tests): `in`
+answers, `for…in` lists the names without `id`/`cur`, the declarations are indexed, and a wrapper
+built from the listing (the polyfill's pattern) forwards a later `display = "none"` so the element
+lays out with no height. Run against web-animations-js 2.3.2 (the published package YouTube's copy is
+built from; YouTube itself is not reachable from the build machine), an animated element's style keeps
+taking the page's writes afterwards.
+
+## D357: a loading bar painted over the top of the page
+
+Why: a navigation runs on a worker (D94) and only the window title said a page was loading, which a
+title bar hidden by the desktop or a full-screen window does not show. ALPHA listed the loading
+state as logic-only.
+
+How: blitz-shell gives the document the whole window surface, so the shell owns no strip of its
+own. `meow_shell::chrome::ChromeRenderer` wraps `VelloWindowRenderer`, forwards every renderer call,
+and in `render` paints the page and then `paint_chrome` in the same scene: while
+`ChromeState::loading_since` is set, a 3 CSS px blue rectangle from the left edge, scaled by the
+window's scale factor, whose width is `bar_fraction` of the window (a tenth at once, easing toward
+95%, never full). `Shell::sync_loading_bar` runs each `about_to_wait`: it sets the state from the
+pending load (the active tab's only; a background tab's load draws nothing, as it leaves the title
+alone), asks for a redraw when the state changes, and while loading asks for one every 50 ms,
+merged into the loop's wait deadline, so an idle window still sleeps. The Ctrl+Shift+S screenshot
+paints the document alone and never shows the bar. kurbo and peniko are pinned at the versions
+anyrender already uses (Cargo.lock adds no package).
+
+Verify: `crates/meow-shell/tests/chrome.rs`: nothing is drawn when idle; a loading state fills one
+rectangle from (0, 0), `BAR_HEIGHT` times the scale tall and `bar_fraction` of the width; the
+fraction is above zero, never shrinks and stays below one; and `ChromeRenderer` around a recording
+renderer forwards the size, draws the page first and the bar after it only while loading. The bar
+has not been looked at on a real screen: this machine has no GPU, so the look of the bar and the
+50 ms repaint are unchecked by eye.
+Date: 2026-12-18.
+
+## D358: a drawn tab strip over the top of the page, with click-to-switch
+
+Why: tabs existed (D24) but only the window title and a stderr line showed them, so a user could
+not see the other tabs or pick one with the mouse. ALPHA listed "no tab strip".
+
+How: the strip is painted by the renderer wrapper of D357, whose `Shell::sync_loading_bar` is now
+`Shell::sync_chrome`: each turn it copies `Tabs::labels` and the active index into
+`ChromeRenderer::tabs` and asks for a repaint when they change. `chrome::paint_frame` paints, with
+two tabs or more, a 22 CSS px grey band across the top, one slot per tab sharing the width evenly
+and never wider than 220 CSS px, the active slot white and the others light grey, and each title
+shaped with parley in the page's own font collection (generic sans-serif, 12 px), clipped to its
+slot; the loading bar then sits just under the strip. With one tab nothing is drawn, so a single
+window looks as before. A left press whose position is inside the strip is the shell's
+(`strip_press`, `chrome::tab_at`): on another tab's slot it switches as Ctrl+Tab does, and the press
+and its release never reach the page. The strip covers the page's top 22 px instead of moving the
+page down: shrinking the document's viewport and shifting every pointer event is the larger change,
+and it cannot be checked on this machine.
+
+Verify: `crates/meow-shell/tests/tab_strip.rs`: one tab draws nothing and takes no click; slots run
+left to right without overlap, capped in width and inside a narrow window; a click in each slot
+names that tab, below the strip or past the last slot none; the strip paints its band, both slots in
+different colours, glyphs for both titles and one clip per title; the loading bar sits under it. The
+D357 tests stay green. Not looked at on a real screen: this machine has no GPU.
+
+## D359: `resize` fires at the window when the viewport's CSS size changes
+
+Why: `innerWidth`/`innerHeight` already read the live viewport, but nothing told a page it had changed,
+so a page that lays itself out from a `resize` listener (carousels, sticky headers, chart widgets, a
+menu that collapses below a width) kept the layout of the size it was opened at. KNOWN_ISSUES listed
+"no `resize`".
+
+How: `PageDoc` keeps the viewport's size in CSS pixels (`window_size` over `scale_f64`, the same
+numbers `innerWidth`/`innerHeight` answer) as the page last heard it. Each `PageDoc::tick`, before the
+page's timers run, compares it with the current viewport; when it differs, `Js::resized` dispatches one
+`resize` event at the window (not bubbling, not cancelable; listeners and `window.onresize`). The first
+tick only records the size, so a page hears no resize for the size it was built with, and a drag or a
+zoom that changed the size several times between ticks is one event, the way browsers fold resizes into
+a frame. A zoom changes the CSS size and so fires it; a scale-factor change that leaves the CSS size
+alone does not. Only the active tab ticks, so a background tab hears the change when it is shown. The
+event costs one host call under the ordinary page budget; no new loop, cap or trust rule.
+
+Verify: `crates/meow-shell/tests/resize_event.rs`: the build size fires nothing; a new window size
+fires one `resize` at the window with the new `innerWidth`/`innerHeight`, not bubbling and not
+cancelable, and a tick with no change fires nothing; two changes between ticks are one event, and a
+return to the first size is a change; a zoom to 2 fires with half the size; `window.onresize` is
+called.
+
+## D360: the hover events reach page listeners
+
+Why: Blitz already works out which element is under the pointer and fires `mouseover`,
+`mouseout`, `mouseenter` and `mouseleave` when that changes, but the shell's JS handler dropped
+them, so a page's hover menu or tooltip never opened. `mousemove` stays out: it fires on every
+pointer move, while these fire once per element crossed.
+
+How: `describe` in `crates/meow-shell/src/page.rs` maps the four Blitz events to their DOM names
+with the same mouse init as `click` (coordinates, button, modifier keys). Blitz decides which
+elements get each event and whether it bubbles (`mouseenter`/`mouseleave` do not), and the
+prelude's `run` already honours that flag. `relatedTarget` is not set. No cap, timeout or trust
+rule changes.
+
+Verify: `crates/meow-shell/tests/mouse_over.rs` moves a synthetic pointer onto one element, then
+another: `mouseover` reaches the element and bubbles to the document with a numeric `clientX`,
+`mouseenter` does not bubble, moving across fires `mouseout` before `mouseover`, and a second move
+inside the same element fires nothing. All four failed before the change. `scripts/gate.sh`
+prints `GATE ok`.
+
+## D361: `el.style` reads follow a write to the `style` attribute
+
+Why: the style object parses the `style` attribute on its first read and keeps that copy, adding
+its own writes to it. A later `setAttribute('style', …)`, `removeAttribute('style')` or
+`toggleAttribute('style')` makes Blitz parse the attribute afresh, so the page showed the new
+declarations while `el.style.color` and `cssText` kept answering with the old ones. Scripts that
+reset an element's look through the attribute and then read it back (show/hide helpers, animation
+libraries) got stale values.
+
+How: the style object's state is kept on the element as a hidden `_styleState`, and the three
+attribute methods drop its remembered copy when the attribute named is `style`, so the next read
+parses the attribute again. Writes through `style` still go to the style natives only and not
+into the attribute, which keeps them clear of the `style-src-attr` scrub as before; copying them
+into the attribute would put them in that scrub's path, so it is left out. No cap, timeout or
+trust rule changes.
+
+Verify: `crates/meow-js/tests/style_attribute_reads.rs` reads `style.color`, then writes,
+removes or toggles the attribute and reads again, and writes a property after an attribute write
+and reads both back. All four failed before the change. `scripts/gate.sh` prints `GATE ok`.
+
+## D362: `window.open` opens a background tab, only from the user's press
+
+Why: `window.open` was missing, so a page's "open in new window" button, a share popup or a
+sign-in helper threw a TypeError and stopped its script. A `target=_blank` link already opens a
+background tab, so the same path serves a script's open. Left unchecked, an open on load or from a
+timer is how pages flood tabs, so it is held to the user's own press, as browsers' popup blockers do.
+
+How: `Js::dispatch` marks a user activation while it delivers a click, double click, mouse press or
+release, key press or release, or the submit they cause; the new `openTab` native takes that mark
+(so one press opens one tab) and requests the navigation with the script mark and a new-tab mark,
+which `LinkNav` turns into `NavRequest::new_tab`. Script navigations still cannot save downloads.
+The prelude's `window.open` sends `_self`, `_top` and `_parent` to the ordinary navigation, any
+other target to `openTab`, opens nothing for an empty URL, and answers `null` for a new tab, since
+no handle to the other page exists. No cap, timeout or trust rule changes; the URL cap on requests
+still applies.
+
+Verify: `crates/meow-shell/tests/window_open.rs`: a click listener's open queues one new-tab request
+for the resolved URL and gets `null`; an open at load and one from a timer the click set queue
+nothing; three opens in one click queue one tab; `_self` navigates in place. All five failed before
+the change. `scripts/gate.sh` prints `GATE ok`.
+
+## D363: a fetched body's bytes reach the page
+
+Why: the fetch thread decoded every response to text before the page saw it, and `Response` had no
+`arrayBuffer()`, so a page that loads a font, an image or any binary file through `fetch` threw a
+TypeError, and `response.blob()` held replacement characters where the bytes were not text. An
+`XMLHttpRequest` ignored `responseType`, so `json`, `arraybuffer` and `blob` requests got a string.
+
+How: the fetch thread still decodes the body (the `Content-Type` charset, else a BOM or a `<meta>`,
+else UTF-8, as for a page), and now also keeps the raw bytes when that text does not hold them
+exactly — not UTF-8, a BOM, or bytes UTF-8 rejects. The poller hands those bytes over as an
+`ArrayBuffer` beside the text. `Response.arrayBuffer()` returns a copy of them, or the text encoded as
+UTF-8 when none were kept, since that is the same bytes; `blob()` builds from the bytes the same way,
+and `clone()` carries them. A text body is therefore never held twice; a binary one is held as its
+bytes and its decoded text. The XHR reads `arraybuffer` and `blob` through those methods and parses
+`json` (`null` when it does not parse). No cap, timeout or trust rule changes: the 32 MiB body limit
+and `Blob`'s 1 MiB cap stand.
+
+Verify: `crates/meow-js/tests/binary_responses.rs`: `arrayBuffer()` returns six bytes that are not
+UTF-8 exactly; `text()` on a Latin-1 body still reads `café`; a clone reads bytes while the original
+reads text; XHR `arraybuffer`, `json` and `blob` answer in their shapes. The four tests of new
+behaviour failed before the change (the Latin-1 one guards the text path); the `fetch` and `xhr`
+tests stay green. `scripts/gate.sh` prints `GATE ok`.
+Date: 2026-12-18.
+
+## D364: element geometry reads the last layout
+
+Why: `getBoundingClientRect` and `getClientRects` did not exist, so a page that measured an element
+threw a `TypeError` and lost the rest of its run; `offsetWidth`/`offsetHeight` answered 0 forever,
+and `offsetLeft`, `offsetTop`, `offsetParent`, `clientWidth`, `clientHeight`, `scrollWidth` and
+`scrollHeight` were undefined. Sliders, sticky headers, lazy loaders and menus that place
+themselves all read these.
+
+How: a new native `geometry(node id)` beside `computedStyle` returns one list from the last layout:
+the border box in the viewport (the box's own location, then `absolute_position` up through the
+containing blocks, minus the viewport scroll), blitz-dom's `offset_top_left`, `client_width`/
+`client_height` and `scroll_width`/`scroll_height`, and the offset parent's handle. A non-atomic
+inline unions its line fragments from `inline_fragment_boxes`, placed from its inline root. When no
+positioned ancestor qualifies, the offset parent falls back to `body` (CSSOM View's rule; blitz-dom
+walks containing blocks, which skips `body` for an absolutely placed box), except for the root,
+`body` itself and a fixed box. The list is empty, and every value reads 0 with a `null` offset
+parent, before the first style pass (the same check `computedStyle` makes), for a node outside the
+document, and when the element or an ancestor is unstyled or `display: none`. The prelude adds
+`DOMRect`/`DOMRectReadOnly` (exported on the window), `getBoundingClientRect`, `getClientRects` (one
+rect per element rather than one per line), and the getters; the root element's client size is the
+viewport's (`innerWidth`/`innerHeight`), which is how a page measures the window. There is no
+forced layout before a read: after a DOM change a script reads the previous frame's box, the same
+lag `getComputedStyle` has. No cap, budget or trust rule moved: the native refuses a stale handle
+as `getAttr` does, reads only, and the script deadline still bounds a loop of reads.
+
+Verify: `crates/meow-shell/tests/element_geometry.rs` was RED first (the page's script threw on
+`getBoundingClientRect`, so `#out` stayed empty) and GREEN after, eight tests:
+`a_laid_out_box_reports_its_border_box`, `offset_and_client_sizes_follow_the_box_model`,
+`a_block_in_the_flow_sits_below_its_margin`, `a_detached_element_has_no_box`,
+`before_the_first_frame_the_box_is_zero`, `a_positioned_parent_is_the_offset_parent`,
+`an_inline_element_reports_its_line_fragments` and
+`the_root_client_size_is_the_viewport_and_a_hidden_element_has_no_box`.
+`crates/meow-js/tests/compat_interfaces.rs` still reads `offsetWidth` as 0 on a page with no style
+pass.
+Date: 2026-12-18.
+
+## D365: a press fires `pointerdown` and `pointerup` before the mouse events
+
+Why: a page heard a press only as `mousedown`, `mouseup` and `click`. Menu, button and drag
+libraries listen for `pointerdown` instead (a dropdown that opens on `pointerdown` never opened),
+and `PointerEvent` was undefined, so a page that built one or tested `instanceof` against it threw.
+
+How: the shell's event handler dispatches a `pointerdown` before the page's `mousedown`, and a
+`pointerup` before its `mouseup`, at the same chain with the mouse's own fields plus the one mouse
+pointer (`pointerId` 1, `pointerType` `"mouse"`, `isPrimary`, half pressure while down). When the
+page cancels the `pointerdown`, the press's `mousedown` and `mouseup` are held back, as Pointer
+Events requires; a thread-local flag set by the `pointerdown` and taken by the `pointerup` carries
+that across the press. Only the page's compatibility events are skipped: Blitz's own handling of
+the press, and the `click` it builds, go on. The prelude adds a constructible `PointerEvent`
+(extending `MouseEvent`, exported on the window), and native events are now built as their
+interface: pointer events as `PointerEvent`, presses and clicks as `MouseEvent`, the rest as
+`Event`, with the same members as before. No `pointermove` (one call per pointer move, the same
+reason `mousemove` is left out), pointer capture or touch pointers. No cap, budget or trust rule
+moved: each press is two more dispatches through the existing path and its script deadline.
+
+Verify: `crates/meow-shell/tests/pointer_events.rs` was RED first (no pointer events in the log,
+`PointerEvent` undefined) and GREEN after: `a_press_fires_pointer_events_before_the_mouse_events`,
+`a_pointer_event_is_a_mouse_pointer_that_bubbles`,
+`a_cancelled_pointerdown_holds_back_the_mouse_events_but_not_the_click`,
+`the_next_press_fires_the_mouse_events_again` and `a_page_can_build_a_pointer_event`.
+`crates/meow-shell/tests/js_events.rs` stays green.
+Date: 2026-12-18.
+
+## D366: an `Intl` in the prelude that formats in US English
+
+Why: QuickJS has no `Intl`, so `new Intl.NumberFormat(...)`, `Intl.DateTimeFormat` and the rest
+threw a `ReferenceError` that ended the page's script, and storefronts, dashboards and news sites
+format every price, date and count with them. `(1234.5).toLocaleString()` gave `1234.5` with no
+grouping, and `localeCompare` compared code points, so `"a".localeCompare("B")` was 1.
+
+How: one block at the end of `prelude.js`, no native. `NumberFormat` handles the decimal, percent
+and currency styles (a fixed symbol table, the three-letter code with a no-break space otherwise,
+zero decimals for yen-like currencies), fraction and significant digits, grouping, sign display and
+compact notation; `DateTimeFormat` builds US-English patterns from the field options or
+`dateStyle`/`timeStyle`, in UTC, an `Etc/GMT±N` zone or the local clock, with `formatToParts` and a
+`resolvedOptions().timeZone`; `PluralRules` has English cardinal and ordinal rules; `Collator`
+compares the letters first, then accents, then lowercase before uppercase, with `numeric` digit
+runs; `RelativeTimeFormat` and `ListFormat` cover the long, short and `numeric: "auto"` forms. The
+constructors answer a call without `new`, and `format`/`compare` are bound getters, so
+`arr.sort(collator.compare)` works. `Number`, `BigInt` and `Date`'s `toLocale*String` and
+`String.prototype.localeCompare` answer through the same code. Every locale resolves to `en-US`
+(`supportedLocalesOf` keeps the English tags asked for), so a German page reads US formats rather
+than a script that stopped. No cap, budget or trust rule moved: the code runs inside the script's
+deadline and keeps no state a page can grow.
+
+Verify: `crates/meow-js/tests/intl.rs` was RED first (every test threw `Intl is not defined`) and
+GREEN after: `numbers_are_grouped_and_rounded`, `currency_percent_and_compact_styles`,
+`dates_format_with_options_and_styles`, `plural_rules_pick_english_categories`,
+`sorting_ignores_case_first_and_reads_numbers_when_asked`, `relative_time_and_lists` and
+`locales_resolve_to_us_english`. The rest of meow-js, meow-shell, meow-cli and meow-corpus are
+unchanged.
+
+## D367: `elementFromPoint` and an element's own scroll offset
+
+Why: `document.elementFromPoint` and `elementsFromPoint` did not exist, so a script that found what
+sat under a point (drag and drop, tooltips, "is this element covered?") threw a `TypeError`; an
+element's `scrollTop`/`scrollLeft` were undefined and `scrollTo`/`scrollBy` missing, so a chat
+window that scrolled itself to the newest message, or a carousel that read its offset, did nothing
+or threw.
+
+How: three natives beside `computedStyle`. `pointHit(x, y, all)` asks blitz-dom's
+`element_from_point`/`elements_from_point`, its hit test of the last layout at viewport
+coordinates, topmost first. `scrollPos(id)` reads the element's `scroll_offset`, and
+`scrollElement(id, x, y)` calls blitz-dom's programmatic `scroll_to` with an instant scroll, which
+clamps to the box's scroll range, so a box with nothing to scroll stays at zero. Each answers
+nothing (null, an empty list, zero, no move) before the first style pass, for a non-finite
+coordinate and for an element outside the document; a coordinate is held to the ±1e9 the
+window's own scroll already uses. The prelude adds `document.elementFromPoint`,
+`elementsFromPoint`, and the element's `scrollTop`/`scrollLeft` getters and setters, `scrollTo`
+(both forms, a member left out keeps its offset), `scroll` and `scrollBy`; the document element is
+the page's scrolling element, so its offset reads and moves the window's. No `scroll` event fires
+for an element's scroll. No cap, budget or trust rule moved: the natives refuse a stale handle as
+`getAttr` does, the move changes no node in the tree, and the script deadline bounds a loop.
+
+Verify: `crates/meow-shell/tests/element_from_point.rs` was RED first (the page's script threw, so
+`#out` stayed empty) and GREEN after: `element_from_point_finds_the_topmost_element`,
+`elements_from_point_lists_topmost_first_down_to_the_root`, `an_element_scrolls_within_its_range`,
+`an_element_with_nothing_to_scroll_stays_at_zero` and
+`before_the_first_frame_there_is_nothing_to_hit_or_scroll`.
+
+## D368: `visibilitychange`, `pageshow` and `pagehide`
+
+Why: `document.hidden` always answered false, `document.visibilityState` was undefined and no
+`visibilitychange` fired, so a page that pauses a video, stops polling or saves a draft when its
+tab goes to the background never did, and an analytics script that sends its last beacon on
+`pagehide` (the event browsers recommend over `unload`) never sent it. `pageshow`, which some
+pages wait on instead of `load`, never fired either.
+
+How: the shell already tells each page's engine when its tab goes on or off screen (D129, for the
+idle refill). `PageDoc::set_visible` now notices a change and, through `PageDoc::with_js` like every
+other entry point, has the engine run `visibilitychange` at the document, bubbling to the window;
+telling a page what it already is runs nothing. The prelude keeps the tab's visibility and a
+"leaving" flag, and `document.hidden`/`visibilityState` read both. In the lifecycle, `pageshow`
+(`persisted: false`) fires at the window after `load`; on `unload`, `pagehide` fires first, then the
+page turns hidden — one `visibilitychange` if it was on screen — and then the `unload` listeners
+run, the order the HTML unload steps give. `persisted` is always false: there is no back-forward
+cache. No cap, budget or trust rule moved: the listeners run under the page's script budget, and the
+shell's after-script checks (queued clicks, the depth and text re-measure) run after them.
+
+Verify: `crates/meow-shell/tests/visibility_events.rs` was RED first (`visibilityState` undefined,
+no events) and GREEN after: `a_page_starts_visible_and_shows_after_load`,
+`hiding_and_showing_the_tab_fires_visibilitychange`,
+`leaving_a_visible_page_hides_it_between_pagehide_and_unload`,
+`leaving_a_hidden_page_fires_no_second_visibilitychange` and
+`a_visibilitychange_listener_is_checked_after` (a listener that passes the text cap leaves the
+refusal page, as the entry points in `js_entry_points.rs` do; that file's header still says
+`set_visible` runs no script, and is left as it is). `compat_interfaces.rs` still reads
+`document.hidden` as false.
+
+## D369: `document.createRange` and `Range`
+
+Why: `document.createRange` was undefined, so rich-text editors, highlighters, "copy this" buttons
+and frameworks that turn markup into nodes with `createContextualFragment` threw a `TypeError` and
+lost the rest of their script. `Text.splitText`, which range code and editors call, was missing
+too.
+
+How: one block at the end of `prelude.js`, no native. A `Range` keeps two boundary points over the
+existing node wrappers; points compare through `compareDocumentPosition` and child indexes, as the
+DOM's boundary-point order says, and a bad offset throws `IndexSizeError`. It has the setters,
+`selectNode`/`selectNodeContents`, `collapse`, `cloneRange`, `compareBoundaryPoints`,
+`comparePoint`/`isPointInRange`/`intersectsNode`, `toString`, `insertNode` (splitting a text node
+at the point), `surroundContents`, and `cloneContents`/`deleteContents`/`extractContents`, which
+keep the text cut at either end and the nodes wholly inside but copy or remove a partly selected
+element in the middle whole rather than splitting it. `createContextualFragment` parses through a
+detached element's `innerHTML` into a fragment, so a script in the markup does not run (a browser
+runs it once inserted). A range is not live: it does not follow tree changes made after it was set.
+Its rects are zero, since it reads no layout. All tree changes go through the existing
+budget-checked methods; no cap, budget or trust rule moved.
+
+Verify: `crates/meow-js/tests/range.rs` was RED first (`createRange` undefined) and GREEN after:
+`a_range_reads_the_text_between_its_boundaries`,
+`a_contextual_fragment_parses_markup_into_nodes`, `delete_extract_and_clone_contents`,
+`insert_and_surround` (with `splitText`) and `boundaries_compare_and_reject_bad_offsets`.
+
+## D370: `crypto.subtle.digest`, and the rest of `subtle` as rejecting stubs
+
+Why: `crypto.subtle` was undefined. A single-page app's sign-in hashes its PKCE code verifier with
+`crypto.subtle.digest("SHA-256", …)` before it sends the user to the identity provider, and cache
+keys and content checks hash the same way, so those flows threw a `TypeError` at the first step.
+
+How: a native `digest(algorithm, bytes)` beside `random` hashes with the SHA family the TLS stack
+already carries (`aws-lc-rs`: SHA-1, SHA-256, SHA-384, SHA-512), so no dependency is added. The
+prelude's `crypto.subtle.digest` takes the algorithm as a string or `{name}` in any case, takes an
+`ArrayBuffer`, a typed array or a `DataView` (just the bytes it views), and resolves to an
+`ArrayBuffer`; an unknown algorithm rejects with `NotSupportedError` and data that is not a buffer
+with `TypeError`, as a browser's do. The other `subtle` methods exist, so a page's feature test
+finds them, and reject with `NotSupportedError`. `crypto.subtle` is an accessor that answers
+`undefined` outside a secure context (`window.isSecureContext`), which is where a browser hides it.
+No cap, budget or trust rule moved: the bytes cross as one array under the page's memory limit,
+and the hash runs inside the script's deadline.
+
+Verify: `crates/meow-shell/tests/subtle_digest.rs` was RED first (`subtle` undefined) and GREEN
+after: `digest_hashes_bytes_with_the_sha_family` (the published test vectors for "abc" and the
+empty string, and a `DataView` over part of a buffer),
+`an_unknown_algorithm_or_a_bad_input_rejects` and `subtle_exists_only_in_a_secure_context`.
+
+## D371: `WebSocket`, on a thread per socket over this workspace's own TLS
+
+Why: `WebSocket` was undefined, so chat, live scores, collaborative editors and dashboards that
+update over a socket threw a `ReferenceError` or never connected. Fen chose to add it with a new
+library for the protocol.
+
+How: `tungstenite` 0.30.0 does the opening handshake and the framing, with only its `handshake`
+feature: the TCP connection, the environment's HTTP `CONNECT` proxy (the one ureq honours) and the
+TLS are `meow-net`'s, so a `wss:` socket is verified by the same rustls configuration, trust anchors
+and accepted-certificate exceptions as the page's requests. It adds ten packages to the lock file
+(`tungstenite`, the `sha1` chain and `data-encoding`), all MIT or Apache-2.0. `meow-net` refuses,
+before any byte leaves, a scheme other than `ws`/`wss`, a `ws:` socket from an `https` page, and a
+socket from a public page to this machine or the local network — by the host as written and by
+every address it resolves to, so a name pointed at 127.0.0.1 is refused too — and upgrades `ws:` to
+`wss:` for a host on the HSTS list. The handshake sends `Origin`, the user agent and the page's
+subprotocols, and no cookies, so a socket cannot carry the user's session to a site the page does
+not belong to. Messages and frames over 1 MiB close the socket with 1009. In `meow-js` each socket
+runs on a thread of its own: the page's sends go to it over a channel, and its events come back
+over one that holds 64, so a page that stops reading makes the thread wait rather than buffer.
+`poll_fetches` hands those events to the page (64 a socket a poll) and `has_pending_fetches` stays
+true while a socket is open, so the event loop keeps polling. The `wsOpen` native also checks the
+page's `connect-src` (a socket's scheme mapped onto http(s)) and a cap of 16 sockets a page. The
+prelude's `WebSocket` throws `SyntaxError` for a bad URL, scheme, fragment or subprotocol list and
+`SecurityError` for mixed content, as a browser does; `send` before `open` is `InvalidStateError`,
+and `close` checks its code and reason. A failure tells the page only that the connection failed,
+never why, so a page cannot probe which hosts and ports answer. When the engine goes away, each
+socket's thread sees its channel close, sends a 1001 close and ends.
+
+Verify: `crates/meow-js/tests/websocket.rs` was RED first (`WebSocket` undefined) and GREEN after,
+against a loopback server built on the same library:
+`a_socket_opens_exchanges_text_and_binary_and_closes` (subprotocol, `Origin`, text, `ArrayBuffer`
+messages both ways, a server close with code and reason),
+`a_blob_is_the_default_binary_type`, `bad_urls_and_calls_throw_as_a_browser_does`,
+`a_refused_connection_fires_error_then_an_unclean_close` and
+`a_public_page_cannot_open_a_socket_to_this_machine`; and two unit tests in
+`crates/meow-net/src/ws.rs` for the address and target rules. meow-net's 28 failing tests fail the
+same way on staging in the environment this was written in.
+
+## D372: JavaScript modules from the page's own origin
+
+Why: `<script type="module">` was skipped as a data block, so a site built since about 2020 —
+Vite, Next and most bundlers now ship modules, with a `nomodule` fallback at most — loaded and
+then did nothing, and a page's `import()` threw. Fen chose modules as the next piece, as the
+biggest step toward ordinary sites working.
+
+How: rquickjs's `loader` feature (it adds `relative-path`, already in the lock file at that
+version) gives QuickJS a resolver and a loader for each page. The resolver takes an absolute URL as
+written and resolves a `/`, `./` or `../` path against the importing module (against the page for
+an `import()` in a classic script); a bare specifier fails, since there are no import maps; and a
+module from another origin is refused (a `file:` page reads its own files), because a cross-origin
+module needs CORS and this build checks none, the same rule `fetch()` keeps. A module script is
+planned with the others: deferred unless `async`, so it runs after the parser's scripts in document
+order with the `defer` ones; a cross-origin `src` module is refused before anything is fetched; and
+a classic script with `nomodule` no longer runs. Before the scripts run, the static imports of the
+page's modules are found by a light scan (not a parse: a string in a comment may be fetched ahead,
+and a miss is fetched later) and fetched ahead a level at a time, six at once, under the script
+batch deadline. The loader takes a source fetched ahead, or fetches one when QuickJS asks; that
+fetch's time moves the running script's deadline on and is left out of the page's budget, since it
+is the network's, not the page's. A page loads at most 512 modules and 32 MiB of them. A module runs
+through `Module::evaluate` under its URL (an inline one under the page's URL with its own fragment),
+so each is strict, has its own scope and is linked once, and a top-level `await` settles with the
+jobs it queued before the next script; its error is reported to the page unmuted, as its source is
+the page's own origin. A module script the page inserts runs as a module the same way, and a script
+element's `type`, `noModule`, `defer` and `async` now reflect their attributes so a loader can set
+them. No cap, budget or trust rule moved beyond the module caps named here.
+
+Verify: `crates/meow-js/tests/modules.rs` was RED first (no module ran) and GREEN after:
+`a_module_runs_after_the_parser_scripts_in_document_order`,
+`imports_load_relative_to_the_importing_module`, `a_module_is_strict_and_keeps_its_own_scope`,
+`a_nomodule_script_does_not_run`, `top_level_await_and_dynamic_import`,
+`a_failed_or_cross_origin_import_stops_that_module_only` and
+`a_module_the_page_adds_runs_as_a_module`; two unit tests in `crates/meow-js/src/modules.rs` cover the
+import scan and specifier resolution.
+Date: 2026-12-19.
+
+## D373: Cross-origin fetch and XHR, checked by CORS
+
+Why: `fetch()` and XHR refused every other origin, so a page that reads an API on another host (a
+CDN, a public JSON service, a sign-in provider's metadata) got `cross-origin fetch not supported yet`
+and lost whatever depended on it. Fen chose to allow other origins, checked by CORS.
+
+How: `fetchStart` sends a cross-origin http(s) request to `meow_net::fetch_cors` instead of refusing it.
+That call carries the page's `Origin` and no cookies on any hop (a new `Jar::Credentialless` route, a
+fresh agent per hop), refuses mixed content, and keeps a public page off this machine and the local
+network on every hop, by the host as written or by any address it resolves to
+(`site::private_network_refusal`). A request with a header outside the CORS safelist, or a body type
+other than form, multipart or plain text, is preflighted with `OPTIONS` (no redirects, a 2xx, the
+origin allowed, the method and every header named or `*`), and nothing else is sent when that fails.
+The answer is handed back only when `Access-Control-Allow-Origin` is `*` or the page's origin (`*` or
+`null` after a redirect to a third origin, which taints the origin), and then with only the safelisted
+headers and those `Access-Control-Expose-Headers` names; `Set-Cookie` never. Any cross-origin failure
+reaches the page as Fetch's bare `Failed to fetch`, so a page cannot tell a closed port from a refusal
+and scan with it; the reason goes to stderr. XHR is built on fetch and gets all of this. A beacon stays
+same-origin, since nobody reads its answer. `fetch.rs`'s cross-origin test pinned the old refusal
+message; it now expects `Failed to fetch` and still checks that nothing was sent to the closed port.
+
+Verify: `crates/meow-js/tests/cors.rs` (9 tests) was RED first (7 failed on the old refusal, the beacon
+test passed) and GREEN after: a simple GET read with `Origin` and no `Cookie`, safelisted and exposed
+headers only, a missing allow-origin rejected after the request went, a JSON POST preflighted and then
+sent, a refused preflight sending no POST, XHR in both directions, a public page kept off loopback, a
+beacon still refused, and a redirect to a third origin needing `*`. `site.rs` gained two unit tests.
+meow-js, meow-shell, meow-net, meow-cli and meow-corpus match staging's results. Date: 2026-12-19.
+
+## D374: Dedicated workers on their own thread and runtime
+
+Why: `new Worker(...)` threw `ReferenceError`, so a page that moves parsing, search indexing or a
+codec into a background script stopped at that line, and libraries that feature-test `Worker` chose
+paths this browser could not run.
+
+How: `workerStart` checks that the script is the page's own origin (a `SecurityError` otherwise, as
+a browser throws) and allowed by the page's policy as a script a script adds, then starts a thread
+(`meow-js/src/worker.rs`) with a QuickJS runtime of its own: a 32 MiB heap, a 2 s budget per task
+and an interrupt that the page's `terminate()` (or the page going away) trips at once, so a busy
+loop is stopped, not waited out. The thread fetches the script as the page's own same-origin request
+and requires a JavaScript content type. Messages cross both ways as JSON text over bounded queues
+(64 waiting, 1 MiB each); the page's queue full throws `QuotaExceededError`, the worker's blocks the
+worker. `Js::poll_fetches` hands the page each message as a `MessageEvent` and each uncaught worker
+error as an `error` event, and a worker whose thread ended leaves the list, so `has_pending_fetches`
+keeps the loop awake only while a worker lives. At most 8 run at once. The worker's global is a small
+prelude: `postMessage`, message listeners, `close`, same-origin `importScripts`, timers (at most 1000),
+`console`, `location` and `navigator`; a listener or timer that throws is reported and the rest run.
+
+Verify: `crates/meow-js/tests/workers.rs` (6 tests) was RED first (`ReferenceError`) and GREEN after: a
+message round trip with no DOM in the worker, timers plus listeners plus `importScripts`, a throwing
+and a missing script each firing `error`, a cross-origin URL throwing `SecurityError`, `terminate()`
+stopping a busy loop well inside the 2 s budget and `close()` ending a worker from inside, and the
+eighth worker as the last one allowed. meow-js and meow-shell match staging's results. Date: 2026-12-19.
+
+## D375: IndexedDB, in memory for the document's run
+
+Why: `indexedDB` was undefined, so any page that keeps a cache, a draft or its app state there
+(YouTube's player and most offline-capable apps among them, and every idb-keyval style wrapper)
+threw at its first `indexedDB.open` and stopped that path.
+
+How: a block at the end of the prelude. Databases live in a map for the document's life; nothing goes
+to disk, which keeps the disk caps and the per-site storage rules out of this change. Keys follow the
+spec's order (numbers, dates, strings, binary, arrays) and are copied on the way in; values are copied
+with the prelude's own `structuredClone` at the call, so a later change to the caller's object does not
+reach the store. A store's records are a sorted array searched by binary search, and an index's
+entries are built from the records on each read, so a write or an abort never has to keep an index in
+step. Each transaction runs its requests one at a time, each as a microtask after the last one's events,
+so a request a promise continuation makes joins the same transaction; it commits from a timer once its
+queue is empty (after every microtask), and an abort puts back the record arrays (and for an upgrade,
+the version and schema) it began with. `open` runs `upgradeneeded` in a versionchange transaction and
+`success` after it commits; an older version is a `VersionError`. Stores support key paths (dotted
+and compound), the key generator, `put`/`add`/`get`/`getKey`/`getAll`/`getAllKeys`/`count`/`delete`/
+`clear`, indexes (unique and multi-entry) and cursors in all four directions with `continue`,
+`advance`, `continuePrimaryKey`, `update` and `delete`.
+
+Verify: `crates/meow-js/tests/indexeddb.rs` (6 tests) was RED first (`indexedDB is not defined`) and
+GREEN after: an upgrade then a put read back as a copy, key paths with generated keys, indexes,
+a reverse cursor, a key range count and a unique-index `ConstraintError`, an abort that restores what
+it changed, requests chained through `await` staying in one transaction, reopening at a higher and a
+lower version then deleting, and the key order with a bad key refused. meow-js and meow-shell match
+staging's results. Date: 2026-12-19.
+
+## D376: Canvas 2D drawing, into a bitmap that becomes the element's image
+
+Why: `getContext("2d")` answered null (D80: no canvas backend), so charts, games, image editors,
+video players' overlays and every library that draws on a canvas showed nothing or took a fallback.
+Fen chose to reverse that and draw.
+
+How: the prelude's `CanvasRenderingContext2D` keeps the state (styles, line settings, the transform and
+its save/restore stack) and builds paths as flat segment lists in device coordinates, each point put
+through the transform of its time, with arcs and ellipses turned into cubic curves of at most a
+quarter turn; `Path2D` keeps its points untransformed (SVG path data included, arcs through SVG 2's
+centre form) and goes through the transform when used. `meow-js/src/canvas.rs` draws those lists into
+one premultiplied tiny-skia bitmap per canvas: fills, strokes (redrawn through the stroke-time
+transform, so widths and dashes scale), clips as masks that `save`/`restore` keep, gradients as
+shaders, `drawImage` as a pattern over the destination rectangle, and pixel reads and writes with
+(de)multiplication. After each call into JS, `Js::enter` copies every bitmap that changed onto its
+element through a small vendored blitz-dom method, `set_element_raster_image`, the same image slot a
+loaded `<img>` fills, so layout and the painter draw it with no new paint path. The bitmap follows the
+element's `width`/`height` (property or attribute): a change gives a fresh bitmap and default state.
+tiny-skia (std and simd, as sctk-adwaita already builds it) and png were already in the lock, so no
+package is new. Caps: 8,388,608 pixels per canvas, 64 MiB and 256 canvases per page.
+
+Verify: `crates/meow-js/tests/canvas.rs` (10 tests): nine were RED first (`getContext` answered null)
+and GREEN after, and the tenth (Path2D, clip and restore) was added with the change. They cover one
+context per canvas, rectangles with clear and global alpha, arcs and strokes, transforms with restore,
+image data and PNG export, gradients and drawing another canvas, resizing, the pixels arriving as
+the element's image, and a canvas past the cap staying usable. `compat_interfaces.rs` still passes
+(`typeof getContext("2d")` was "object" for null and stays "object"). meow-js, meow-shell, meow-cli
+and meow-corpus match staging's results. Date: 2026-12-19.
+
+## D377: Canvas text through the page's own fonts and text engine
+
+Why: canvas drawing (D376) left `fillText`/`strokeText` as no-ops and `measureText` as a guess, so
+chart labels, game scores and every canvas UI with words drew none, and code that sizes boxes from
+`measureText` placed them wrongly. Fen chose to keep building on the open canvas PR.
+
+How: the prelude parses the context's `font` shorthand (style and weight words, a size in any CSS
+unit or keyword, an optional line height, and the family list) and keeps the old font when the new one
+does not parse, as the spec says. `meow-js/src/canvas_text.rs` lays the string out with parley using
+the document's own font context (a new vendored blitz-dom accessor, `font_context`), so the page's
+system and `@font-face` fonts and their fallback apply exactly as to the page's text; each positioned
+glyph's outline is read with skrifa into one tiny-skia path, flipped to y-down, with the baseline
+start at the origin. The canvas fills or strokes that path placed at the text's position, moved for
+`textAlign` and `textBaseline` and squeezed across for `maxWidth`, under the current transform, with the
+style's gradient kept in the page's coordinates. `measureText` answers the layout's width, the fonts'
+ascent and descent, and the glyph outlines' real vertical extent. skrifa 0.50 with `std` was already
+built for blitz-dom and parley 0.14 for meow-shell, so the lock gains only two names on meow-js.
+
+Verify: `crates/meow-js/tests/canvas_text.rs` (4 tests) was RED first (no ink, the estimate, the bad
+font kept) and GREEN after: ink only where the text is, measuring that follows the string and the
+font, right and centre alignment with the top baseline, and a stroke, a `maxWidth` squeeze and a bad
+`font` ignored. `canvas.rs` still passes. meow-js and meow-shell match staging's results. Date:
+2026-12-19.
+
+## D378: IndexedDB saved per site, like localStorage
+
+Why: IndexedDB lived only as long as its page (D375), so a site's cache, drafts and signed-in app
+state were gone on every reload and navigation, which is most of what sites use it for. Fen chose to
+keep building on the open IndexedDB PR.
+
+How: the prelude reads the site's databases once, the first time a page uses `indexedDB`, and after
+each committed readwrite or upgrade transaction (and a `deleteDatabase`) hands the whole set to a new
+native as JSON. Values keep their kinds through tagged entries (dates, regular expressions, binary
+data and typed arrays, maps, sets, blobs and files, `undefined`, NaN, the infinities, -0, BigInt and
+objects reached twice, cycles included); keys go through the same form. `meow-js/src/idb_disk.rs`
+keeps the file beside the site's `localStorage` file under `indexeddb/`, with the same name and the
+same origin first line, so a collision or a planted file is not another site's data, and writes it
+through the same private, atomic `write_atomic`, at most once a second from `Js::tick` and on drop. A
+save over the site's 16 MiB or the 64 MiB total (each file counted as at least the storage file
+floor) is refused before anything is staged, and the transaction aborts with a `QuotaExceededError`,
+so nothing past the quota is kept. An aborted writable transaction saves the restored set, because
+another transaction's commit may have saved its changes meanwhile. A site with no databases left has
+its file removed.
+
+Verify: `crates/meow-js/tests/indexeddb_disk.rs` (4 tests): the survive and quota tests were RED first
+(`none`; the 17 MiB write committed) and GREEN after; the other-site and delete tests passed before
+(nothing was saved at all) and pin that a site never reads another's file and a deleted database stays
+deleted. `indexeddb.rs` still passes. meow-js and meow-shell match staging's results. Date: 2026-12-19.
+
+## D379: fetch and XHR inside workers, under the page's rules
+
+Why: workers (D374) had no network access, and the most common reason a page starts a worker is to
+fetch and parse data off the main thread, so such code stopped at its first `fetch`. Fen chose to keep
+building on the open workers PR.
+
+How: the worker gets a `fetchStart` native that applies the page's rules (the worker's own origin,
+which a worker shares with its page; `GET` or `POST`; the same header validation and forbidden-header
+filter, through the crate's `header_pairs`) and runs `meow_net::fetch_page` on a thread of its own, at
+most 16 at once. The worker's loop waits at most 5 ms while a fetch is out and hands each arrived
+answer to the worker prelude's `fetchDone`, which settles the promise with a `Response` (status,
+headers, url, `text`/`json`). A small `Headers` and an `XMLHttpRequest` built on that `fetch` complete it.
+
+Verify: two tests in `crates/meow-js/tests/workers.rs` were RED first (no answer reached the page) and
+GREEN after: a worker's GET with JSON, a POST with a header and body echoed back, and a refused
+cross-origin fetch as a `TypeError`; and a worker's XHR. The six earlier worker tests still pass.
+meow-js and meow-shell match staging's results. Date: 2026-12-19.
+
+## D380: Canvas patterns and hit testing
+
+Why: after canvas drawing and text (D376, D377), `createPattern` still answered null, so tiled
+backgrounds and textured fills took a fallback, and `isPointInPath`/`isPointInStroke` always answered
+false, so games and charts could not tell which shape a click landed on. Fen chose to keep building on
+the open canvas PRs.
+
+How: a `CanvasPattern` holds its source (another canvas or an `<img>`), its repetition and its own
+transform; as a style it reaches the natives as a fourth style kind. The native finds the source's
+pixels when the pattern is used (a copy for a canvas, so a canvas may tile itself; nothing for an
+image not loaded yet) and the canvas draws it as a tiny-skia pattern shader under the page's transform
+and the pattern's own. `no-repeat` pads the bitmap with a transparent pixel and spreads that edge; tiny-
+skia has no one-axis repeat, so `repeat-x` and `repeat-y` repeat both ways (a named gap). Hit testing
+renders the path, or its stroke under the stroke-time transform, into a one-pixel mask at the point's
+pixel centre, without anti-aliasing, and answers whether that pixel is covered; the point is in the
+canvas's own coordinates and a Path2D goes through the transform, as the spec says.
+
+Verify: two tests in `crates/meow-js/tests/canvas.rs` were RED first (`createPattern` answered null;
+every hit answered false) and GREEN after: repeat, no-repeat, a pattern transform and a bad repetition
+refused; and a transformed path with nonzero and even-odd rules, a Path2D, and a stroke. The other
+canvas tests still pass. meow-js and meow-shell match staging's results. Date: 2026-12-19.
+
+## D381: Canvas shadows
+
+Why: `shadowColor`, `shadowBlur` and the shadow offsets were kept as state and drawn as nothing, so
+charts, buttons and cards drawn on a canvas lost their depth, and code that draws a glow with a
+blurred shadow drew nothing at all. Fen chose to keep building on the open canvas PRs.
+
+How: the context tells the native its shadow before a drawing whenever it changed (and a fresh
+bitmap starts with none). When the shadow is visible (a colour with alpha and a blur or an offset, as
+the spec says), each fill, stroke, text and image draws first into a layer of its own with no clip;
+that layer's coverage is blurred with three box passes of a radius close to the spec's Gaussian of
+half the blur (capped at 200), filled with the shadow's colour, and laid onto the canvas at the offset
+in device pixels under the clip, then the drawing itself follows. `clearRect` casts none.
+
+Verify: one test in `crates/meow-js/tests/canvas.rs` was RED first (no shadow pixels) and GREEN after:
+a hard offset shadow beside its shape, a blurred shadow fading out past the edge, and a transparent
+shadow casting nothing. The other canvas and canvas text tests still pass. meow-js and meow-shell
+match staging's results. Date: 2026-12-19.
+
+## D382: One branch for the open work (D347 to D381)
+
+Why: thirty-five pull requests were open against staging at once, and nearly every pair of them
+touched the same lines of `docs/ALPHA.md`, `docs/KNOWN_ISSUES.md`, `docs/USER_GUIDE.md`,
+`crates/meow-js/src/lib.rs` or the prelude, so merging them one by one meant a conflict at almost
+every step. Fen chose to merge them all into one branch and review that.
+
+How: each branch was merged in its PR order onto staging. Where two branches added beside each
+other (a field, a native, a prelude class, a known issue) both were kept; where two rewrote one
+sentence of a document, the new sentence says what both branches made true. Two places needed more
+than that: the cross-origin module refusal (D372) moved into a shared `refused_module` check that the
+script prefetch (D351, D352) also uses, so a module from another origin is neither prefetched nor run;
+and the stale "no `IndexedDB`" notes now point at D375 and D378. DECISIONS keeps every entry, in order.
+
+Verify: the workspace builds, clippy and rustfmt are clean, and the gate's docs, seam, tmpdir,
+bounded and decref checks pass. meow-js (one failing test), meow-shell (the same 21), meow-net (the
+same 28, all needing network this machine lacks) and meow-cli with meow-corpus (all pass) match
+staging's results test for test. A new test in `crates/meow-js/tests/modules.rs` pins the moved
+refusal: a module script from another origin fails with its reason and the page's own module still runs.
+Date: 2026-12-19.
+
+## D383: Pointer moves reach the page as `pointermove` and `mousemove`
+
+Why: a page heard nothing while the pointer moved, only when it crossed into another element
+(D360). Drag handles, sliders, colour pickers, drawing apps, carousels you can swipe with the mouse
+and effects that follow the pointer all listen for `mousemove` or `pointermove`, so none of them
+moved. D360 left moves out because a pointer can report a thousand of them a second, each a call into
+the page's script. Fen asked to keep building after the combined branch (D382).
+
+How: Blitz already dispatches each pointer move as `PointerMove` and then its compatibility
+`MouseMove`; the shell's event handler now passes both to the page, `pointermove` as a `PointerEvent`
+for the one mouse pointer (id 1, primary, `buttons` and a pressure of 0.5 while a button is held) and
+`mousemove` as a `MouseEvent`. The page hears at most one move each 16 ms on the window's clock (one a
+frame at 60 Hz), the rate browsers coalesce moves to: a move closer than that to the last one heard
+is dropped, `pointermove` and `mousemove` alike, and the next move, `mouseup` or `click` carries the
+newer position. A clock that went backwards (a new window clock) restarts the count. As Pointer Events
+asks, a cancelled `pointerdown` holds back `mousemove` until the press's `pointerup`. The hover and
+move events (`mouseover` to `mouseleave`, `mousemove`) are now built as `MouseEvent` objects rather
+than plain events with the same fields.
+
+Verify: `crates/meow-shell/tests/mouse_move.rs` (4 tests) was RED first (no move reached the page)
+and GREEN after: a move's `pointermove`, `mousemove` and its bubble to the document, in that order;
+four moves 0, 5, 10 and 20 ms apart heard as two; a page with no move listener taking 200 moves without
+an error; and `mousemove` held back after a cancelled `pointerdown` (that test fails with the hold-back
+removed). `mouse_over.rs` and `pointer_events.rs` still pass. One existing test was changed, with a
+reason: `xhr_reads_another_origin_that_allows_it` in `crates/meow-js/tests/cors.rs` (D373) wrote both
+requests' outcomes into one element, so when the refused request's error landed before the allowed
+one's `load`, the `load` overwrote it and the test failed under a loaded machine; each outcome now has
+its own element and the same two outcomes are asserted. meow-js and meow-shell match staging.
+Date: 2026-12-19.
+
+## D384: A wheel turn reaches the page as a `wheel` event it can cancel
+
+Why: the page heard a wheel only as the `scroll` it caused (D354), after the fact. Maps zoom on the
+wheel, carousels and full-page scrollers move one slide per turn, and editors and canvases take the
+wheel for themselves; all of them listen for `wheel` and most cancel it so the page stays still. None
+of that worked. Fen asked to keep building.
+
+How: blitz-dom already dispatches a `Wheel` event at the element under the pointer, through the shell's
+handler, before its default action scrolls; the handler now passes it to the page as `wheel`, and a
+cancelled one is reported as prevented, so blitz-dom only tracks the gesture and scrolls nothing. The
+prelude builds it as a `WheelEvent` (a `MouseEvent` with `deltaX`, `deltaY`, `deltaZ`, `deltaMode` and
+the `DOM_DELTA_*` constants, also constructible by a script). Deltas are in pixels (`deltaMode` 0, as
+Chromium reports), a line counted as the 20 px blitz-dom scrolls by, with the DOM's sign: a turn
+toward the user, which scrolls down, has a positive `deltaY`. Listeners are not made passive by
+default on the window, document and body as Chromium does, so a listener that cancels works wherever
+it is added.
+
+Verify: `crates/meow-shell/tests/wheel_event.rs` (4 tests) was RED first (no `wheel` reached the page)
+and GREEN after: a turn down is a `WheelEvent` and `MouseEvent` with a positive `deltaY` at the
+element under the pointer, bubbling to the window, and the page still scrolls; a cancelled turn
+leaves the page at the top; a pixel delta keeps its pixels; and a script can build a `WheelEvent`.
+`wheel_scroll.rs` still passes. Date: 2026-12-19.
+
+## D385: Shift selects part of the address bar's text
+
+Why: the address bar (and find) could move a caret (D349) and select everything (Ctrl+A), but not a
+part, so replacing a path's last segment or a search's last word meant deleting it one character or
+word at a time. Shift+Home then typing, or Shift+Ctrl+Left then typing, are the everyday edits of any
+text field. Fen asked to keep building.
+
+How: `UrlEntry` keeps an `anchor` beside its caret; Shift with the arrow keys, Ctrl+arrows, Home or
+End (`Action::Select`) moves the caret and leaves the anchor where the selection started, and the
+selection is the text between them (none once they meet again). From an all-selected entry the
+selection starts as the whole text anchored at its start, so Shift+Left shrinks it from the end. Typing,
+a paste, Backspace, Delete and Ctrl+Backspace replace just the selection, and a plain move collapses it
+to the side it goes (Left to its start, Right to its end), as text fields do. The title shows the
+selected part in brackets, as it already showed an all-selected entry. The help page lists the key.
+
+Verify: `crates/meow-shell/tests/address_select.rs` (7 tests) was RED first (no `Select` action, no
+`select_to`) and GREEN after: the keys map to `Select` while editing, Shift+Left then typing replaces
+the selected characters, Shift+Home then Backspace clears up to the caret, Delete removes only the
+selection and a selection shrinks back to nothing, a plain move collapses it, Shift from an
+all-selected entry shrinks it, and a paste replaces it. The caret, paste, accept and suggestion tests
+and the help-page test still pass. Date: 2026-12-19.
+
+## D386: Copy and cut from the address bar
+
+Why: with part of the address selected (D385), or all of it after Ctrl+L, Ctrl+C did nothing, so
+copying the page's address to send to someone meant leaving the browser for it. Fen asked to keep
+building.
+
+How: while the address bar or find is open, Ctrl+C and Ctrl+Insert (`Action::Copy`) take its
+selection, and Ctrl+X and Shift+Delete (`Action::Cut`) take it out with `UrlEntry::cut`; nothing
+selected copies nothing and leaves the clipboard alone. The key handler has no event loop, so it
+leaves the text in `copy_wanted`, and `window_event` writes it to the clipboard right after, as plain
+text, with the same winit call blitz-shell makes for a page's copy. The help page lists the keys.
+
+Verify: `crates/meow-shell/tests/address_copy.rs` (4 tests) was RED first (no `Copy` or `Cut` action,
+no `cut`) and GREEN after: the four keys map to copy and cut while editing and plain Delete still
+deletes forward, an all-selected address copies whole and a cut empties it, a cut takes only a Shift
+selection, and a cut with nothing selected changes nothing. The clipboard write needs a window and is
+not tested headless. One existing test changed, with a reason: `select_all_and_copy_keys_map_to_actions`
+in `crates/meow-shell/tests/navigation.rs` pinned Ctrl+C while editing as swallowed. That key never reached
+the page while editing, so nothing a page relies on changes; the test now expects `Copy` there and still
+pins Ctrl+C on a page as the page's. Date: 2026-12-19.
 ## D387: a `storage` listener polls at most twice a second, and only a file that may have changed
 
 Why: the review of 42d2998, the merge that brought cross-tab `storage` events (D340), rejected it:
@@ -2711,3 +3710,143 @@ still delivered, the next read after the gap); `an_unchanged_file_is_not_read_ag
 another tab's write is still read and delivered; `an_idle_listening_page_asks_to_wake_for_its_next_poll`
 was RED without the wake (no deadline at all) and GREEN with it. `a_dirty_listening_store_does_not_ask_to_wake_at_once`
 was RED on the PR (a deadline of now while dirty) and GREEN with the dirty check. The ten existing storage tests pass unchanged. Date: 2026-12-19.
+## D388: a WebSocket's unsent data is capped at 16 MiB
+
+Why: the owner's review of the WebSocket PR (D371) found that `wsSend` queued every message into an
+unbounded channel for the socket thread. A page that loops `ws.send()` while the server reads slowly
+grows that queue without end, and it lives outside the script heap's 64 MiB limit, so one page could
+push the whole machine into swap.
+
+How: before queueing, `wsSend` checks the bytes already sent and not yet written (`bufferedAmount`)
+against `socket::MAX_BUFFERED`, 16 MiB. A send that would pass it is not queued; the socket is taken
+out of the page's list, so its thread sees the page gone, closes and ends, and the prelude marks the
+socket closing and reports an error and an unclean close (1006) on a later turn, as the spec asks
+when a send buffer is full. Each message is still capped at 1 MiB, so the queue holds at most 16 MiB
+for that socket, and 16 sockets a page bound the page's total.
+
+Verify: `sends_past_the_buffer_cap_fail_the_socket_instead_of_queueing` in
+`crates/meow-js/tests/websocket.rs` was RED first (a server that never reads, 40 sends of 1 MiB all
+queued, `bufferedAmount` past 16 MiB, the socket still open) and GREEN after (the sends stop short of
+40, `bufferedAmount` never passes 16 MiB, the socket is closing, then `error` and `close` 1006). The
+other WebSocket tests still pass. Date: 2026-12-19.
+## D389: a huge log line is cut before it is escaped
+
+Why: `a_throwing_interval_cannot_keep_unbounded_error_strings` in `crates/meow-js/tests/events.rs`
+failed on a slower machine, 3 runs in 10 on staging and every run on the combined branch there. Its
+interval throws a 1 MiB string on each of 200 ticks, and each throw took about 40 ms in a debug
+build: the error went to stderr and into the kept errors, and both paths escaped the whole megabyte
+([`sanitize`]) before cutting it to 4 KiB. 200 throws spent the page's 5 s of script time, so a tick
+was interrupted, and whether that interrupt landed among the 64 kept errors depended on the
+machine's speed. The cost was the engine's, not the test's: any page that throws large values paid it.
+
+How: `log_text` escapes only the head that can show. Escaping never shortens text, so the first
+4 KiB of the escaped line come from at most that many bytes of the original; one byte more is kept,
+so a longer line still comes out cut and marked exactly as before. `write_line` and `push_error`
+both go through it. A 1 MiB throw now costs about 4 ms, and the test runs in about 1.4 s instead of
+8.5 s.
+
+Verify: `a_huge_error_is_cut_before_it_is_escaped` in `crates/meow-js/tests/events.rs` was RED first
+(ten throws escaped 20,972,020 bytes, through a new `#[doc(hidden)] sanitized_bytes` seam) and GREEN
+after (at most 16 KiB a throw, the ten errors still cut and marked). The unit test
+`log_text_matches_escaping_the_whole_line_then_cutting` checks the new path against escaping the
+whole line then cutting, for lines at and around the cap with an escape, a multi-byte character, a
+bidi override or two escapes on each side of the cut. The throwing-interval test passes unchanged,
+in about 1.4 s. Date: 2026-12-19.
+
+## D390: socket threads are counted while they live, and a socket's memory is bounded both ways
+
+Why: the review of PR #34 and of D388's send cap found three ways a page still grew memory or
+threads outside every cap. A write the server never took timed out, the error was dropped, and the
+frame stayed in tungstenite's write buffer (unbounded by default), while the counted queue let the
+page send again. A socket the page failed or dropped left its list at once but its thread drained the
+whole queue first, a blocked write at a time, so a page could fail and reopen sockets (or reload
+itself) and hold hundreds of threads and their queued data. And only the active tab ticks, so a
+background tab's sockets each kept up to 64 incoming messages of 1 MiB.
+
+How: a failed write fails the socket (error, then close 1006). The page's sends go through a shared
+queue; dropping the `Socket` marks it gone and empties the queue at once, and the thread ends at its
+next turn. Every socket thread holds a slot of a browser-wide count, `MAX_LIVE_SOCKETS` (64, four
+pages' worth), from before it starts until it ends, so a thread still waiting on the network after
+its page let go of it is counted; past the count a new socket is refused like any other. A thread
+stops reading while the page has not taken `MAX_INBOX` (4 MiB) of what it handed over, so the server
+waits on TCP instead.
+
+Verify: in `crates/meow-js/tests/websocket.rs`, `a_send_the_server_never_takes_fails_the_socket` was
+RED first (never closed) and `unread_messages_stop_the_socket_reading_after_a_few_mib` was RED first
+(the server pushed 74 MiB at a page that read none of it); `crates/meow-js/tests/websocket_threads.rs`
+`socket_threads_of_pages_that_went_away_still_count` was RED first (a fifth page opened all 16 sockets
+while 64 threads of gone pages waited on handshakes). All three GREEN after; the six existing socket
+tests unchanged. Date: 2026-12-19.
+
+## D391: worker and worker-fetch threads are counted while they live
+
+Why: the review of PRs #37 and #42. `workerStart` counted the handles a page listed, and
+`terminate()` drops the handle at once, but a worker thread waiting on its script's load (up to the
+30 s network timeout) runs on; `new Worker(url).terminate()` in a loop grew threads without bound.
+A worker's `fetch()` threads are not cancelled when the worker ends either, so terminating and
+respawning workers piled up fetch threads, each holding up to a 32 MiB body.
+
+How: the socket threads' rule (D390), through one helper, `LiveSlot`: every worker thread holds a
+slot of a browser-wide count, `MAX_LIVE_WORKERS` (16, two pages' worth), and every worker fetch
+thread one of `MAX_LIVE_WORKER_FETCHES` (32), from before the thread starts until it ends. Past the
+count `new Worker` throws and a worker's `fetch()` rejects, as past the per-page and per-worker caps.
+
+Verify: `crates/meow-js/tests/worker_threads.rs`
+`worker_and_worker_fetch_threads_count_until_they_end`: step 1 (five workers in turn, each terminated
+after starting 16 fetches of a URL that never answers) was RED first (no fetch refused), step 2 (40
+workers whose script never arrives, each terminated at once) RED first (all 40 started); both GREEN
+after. The worker tests in `workers.rs` pass unchanged. Date: 2026-12-19.
+
+## D392: the clips a canvas's `save()` keeps are capped in bytes
+
+Why: the review of the canvas PRs (#39, #43, #44). `save()` clones the current clip, a mask the
+canvas's own size in bytes (8 MiB at the 8M-pixel cap), and a canvas may save 1024 times, outside
+`MAX_CANVAS_BYTES`: one page could make its saved states hold about 8 GiB.
+
+How: `Canvases` counts the bytes its saved clips hold, over every canvas of the page, and caps them
+at `MAX_SAVED_CLIP_BYTES` (64 MiB, the bitmaps' own cap). Past it a state is saved without its clip,
+so the matching `restore()` draws unclipped: wrong pixels for a page that saves that much, never more
+memory. `restore()`, a canvas reset and dropping every clip give the bytes back.
+
+Verify: `crates/meow-js/tests/canvas.rs` `saved_clips_are_capped_in_bytes` (100 saves of a 1 MiB clip)
+was RED first (100 MiB held, counted from the masks themselves) and GREEN after (at most 64 MiB); the
+13 other canvas tests pass unchanged. Date: 2026-12-19.
+
+## D393: a module load waits only within the page's budgets
+
+Why: the review of PR #35. The module loader fetched an import the prefetch had not brought (and
+every `import()`) synchronously on the window thread, and moved the script's deadline on by the time
+it took, leaving it out of the page's budget: a server that never answers held the window for the
+30 s network timeout per import, up to 512 modules. The static-import prefetch joined its scoped
+threads, so it waited past its 15 s deadline for whichever fetch was still out.
+
+How: the loader fetches on a thread of its own and the window thread waits for it no later than the
+running script's deadline; the wait is the script's time, charged like the rest of it, and a fetch
+still out then fails that import (its thread ends within the network timeout). The prefetch's threads
+are detached and the window stops waiting at its deadline, now `PAGE_BUDGET` (5 s) instead of the
+network batch's 15 s, since it runs on the window thread; what it did not bring falls to the loader.
+Shortcut: the prefetch still waits on the window thread; it can move off it as the classic scripts'
+did (`prefetch_scripts`) if that wait shows on real sites.
+
+Verify: in `crates/meow-js/tests/modules.rs`,
+`a_dynamic_import_from_a_server_that_never_answers_is_held_to_the_script_budget` and
+`a_static_import_from_a_server_that_never_answers_does_not_hold_the_page` were RED first (the page's
+thread waited 31 s on one import) and GREEN after; the eight existing module tests and the budget
+tests pass unchanged. Date: 2026-12-19.
+
+## D394: a `--frames N` run ends once the page's owed scripts have run
+
+Why: since D352 a page's scripts run only once their bytes have arrived off the window thread, so a
+`--frames 2` run could paint its two frames and exit before a held script ran; the page's scripted
+visit was then never recorded, and `a_held_load_time_script_does_not_hold_the_first_frame`
+(`crates/meow-shell/tests/window_path.rs`, on staging since F019) failed on PR #15's branch and on
+everything stacked on it (history.tsv missing), while it passes on staging.
+
+How: a `--frames` run that reaches N while the window's page still has scripts due stops counting
+frames and ends at the first turn on which none are due, right after `run_due_scripts`. An
+interactive run (no `--frames`) is unchanged. The scripts' fetch ends within the batch deadline, so
+the wait is bounded as the run was before D352.
+
+Verify: that test failed on hermes/window-script-prefetch, hermes/combined and the stack's tip, and
+passes after (10 runs of 10); the rest of `window_path.rs` and `script_prefetch.rs` pass. Date:
+2026-12-19.

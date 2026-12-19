@@ -13,9 +13,11 @@ use blitz_dom::{
 };
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{
-    BlitzPointerEvent, DomEvent, DomEventData, EventState, MouseEventButton, UiEvent, UiEventData,
+    BlitzPointerEvent, BlitzWheelEvent, DomEvent, DomEventData, EventState, MouseEventButton,
+    UiEvent, UiEventData,
 };
 use blitz_traits::node_id::NodeId;
+use blitz_traits::time::Timestamp;
 use meow_js::{Js, ScrollRequest, Val};
 
 use crate::MainBudget;
@@ -46,6 +48,10 @@ thread_local! {
     /// queues for that flip then fires `change` only when the state read back moved, so a radio
     /// click on the radio already checked (or the group's other radios) stays silent.
     static BEFORE_TOGGLE: Cell<Option<(NodeId, bool)>> = const { Cell::new(None) };
+    /// Set when the page cancelled the press's `pointerdown`: the press's `mousedown` and `mouseup`
+    /// are then held back, as Pointer Events requires, and the `pointerup` clears it. The click
+    /// still fires.
+    static MOUSE_HELD_BACK: Cell<bool> = const { Cell::new(false) };
 }
 
 pub struct PageDoc {
@@ -86,7 +92,22 @@ pub struct PageDoc {
     /// The main document's node-budget bookkeeping, held until the scripts have run, so the adjust that
     /// gives back what the tree did not use happens where the scripts do.
     budget: Option<MainBudget>,
+    /// The viewport offset the page's last `scroll` event reported, so a move made outside the
+    /// shell's own scroll (a wheel, which blitz-dom applies, or a fling it animates) is reported once.
+    scroll_reported: f64,
+    /// The viewport's size in CSS pixels as the page last heard it: `resize` fires when it differs.
+    /// `None` until the first tick, which only records it, so a page hears no resize for the size it
+    /// was built with.
+    css_size: Option<(f64, f64)>,
+    /// The window-clock time of the last pointer move the page heard, and whether the move being
+    /// handled now goes to the page: moves closer than [`MOVE_GAP`] are dropped, as a browser
+    /// coalesces them to its frames, and a move's `mousemove` follows its `pointermove`.
+    moves: Cell<(Option<Timestamp>, bool)>,
 }
+
+/// The shortest gap between two pointer moves the page hears: one a frame at 60 Hz. A pointer
+/// can report a thousand moves a second, and each is a call into the page's script.
+const MOVE_GAP: Duration = Duration::from_millis(16);
 
 impl PageDoc {
     pub fn new(html: HtmlDocument, js: Option<Js>) -> Self {
@@ -103,6 +124,9 @@ impl PageDoc {
             scripts_due: false,
             nav_queue: None,
             budget: None,
+            scroll_reported: 0.0,
+            css_size: None,
+            moves: Cell::new((None, false)),
         }
     }
 
@@ -219,6 +243,26 @@ impl PageDoc {
         self.scripts_due
     }
 
+    /// Start fetching the external scripts this page still owes, off the calling thread, and return at
+    /// once: `wake` runs when the last fetch has ended, so a window can stay responsive meanwhile and
+    /// run the scripts on its next turn. A page with nothing due, no engine or no external script, or
+    /// one already fetching, is left as it is.
+    pub fn prefetch_scripts(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        if !self.scripts_due {
+            return;
+        }
+        if let Some(js) = self.js.as_mut() {
+            js.prefetch_scripts(&self.html, wake);
+        }
+    }
+
+    /// Whether [`PageDoc::run_scripts`] can run now without waiting on the network: nothing is due,
+    /// or every fetch [`PageDoc::prefetch_scripts`] started has ended (a page that never started one
+    /// fetches in the run itself, as before, and answers `true`).
+    pub fn scripts_ready(&self) -> bool {
+        !self.scripts_due || self.js.as_ref().is_none_or(Js::scripts_fetched)
+    }
+
     /// Play the clicks the page's scripts asked for (`HTMLElement.prototype.click`), in order. The
     /// engine holds the document while a script runs, so `click()` only queues; here each request
     /// becomes the pointer pair a user's click sends, through [`Document::handle_ui_event`]: the
@@ -319,13 +363,21 @@ impl PageDoc {
     }
 
     /// D129: tell this page's engine whether it is the active tab, so a background tab's idle
-    /// refill drops to a tenth of the visible rate. No engine (or a refused page) ignores it. This
-    /// build dispatches no `visibilitychange`, so no page script runs here — nothing for
-    /// [`PageDoc::with_js`] to check after.
+    /// refill drops to a tenth of the visible rate. No engine (or a refused page) ignores it. A
+    /// change runs the page's `visibilitychange` listeners, so it goes through
+    /// [`PageDoc::with_js`] like every other entry point; telling a page what it already is runs
+    /// nothing.
     pub fn set_visible(&mut self, visible: bool) {
-        if let Some(js) = &self.js {
-            js.set_visible(visible);
+        let Some(js) = &self.js else { return };
+        let changed = js.is_visible() != visible;
+        js.set_visible(visible);
+        if !changed {
+            return;
         }
+        self.with_js(|page| {
+            let Some(js) = &page.js else { return };
+            js.enter(&mut page.html, |_| js.visibility_changed());
+        });
     }
 
     /// The work every path that ran page JavaScript owes the shell before its next style pass: play
@@ -357,6 +409,14 @@ impl PageDoc {
             // `scrollY`/`pageYOffset` read the offset as of the start of this call into JS.
             let Some(js) = &page.js else { return false };
             js.set_scroll_y(page.inner().viewport_scroll().y);
+            // A window resize or a zoom since the last tick is one `resize`, however many steps it
+            // took: the page lays out once for the size it now has, before this tick's timers.
+            let size = css_size(&page.inner());
+            let resized = page.css_size.is_some_and(|seen| seen != size);
+            page.css_size = Some(size);
+            if resized {
+                js.enter(&mut page.html, |_| js.resized());
+            }
             let (settled, ran) = js.enter(&mut page.html, |_| (js.poll_fetches(), js.tick(now)));
             // A script's `form.submit()` is played here on the event loop, as a click would be: the
             // data set and the navigation are built here, not while the engine held the document.
@@ -364,7 +424,7 @@ impl PageDoc {
             // A script's `window.scrollTo`/`scrollBy` moves the viewport here, clamped, so the `scroll`
             // event fires from the shell and a no-op move fires nothing.
             page.drain_scrolls();
-            settled > 0 || ran > 0
+            resized || settled > 0 || ran > 0
         })
     }
 
@@ -493,6 +553,24 @@ impl PageDoc {
         if y == before {
             return false;
         }
+        self.fire_scroll(y);
+        true
+    }
+
+    /// Report a viewport move the shell's own scroll did not make: a wheel, which blitz-dom applies
+    /// as it handles the event, or a fling it animates between frames. One `scroll` event when the
+    /// offset differs from the one last reported; false and no event when it does not.
+    pub fn report_scroll(&mut self) -> bool {
+        let y = self.inner().viewport_scroll().y;
+        if y == self.scroll_reported {
+            return false;
+        }
+        self.fire_scroll(y);
+        true
+    }
+
+    fn fire_scroll(&mut self, y: f64) {
+        self.scroll_reported = y;
         self.with_js(|page| {
             if let Some(js) = &page.js {
                 // The natives write through the shared document, which `enter` swaps in; outside it they
@@ -500,7 +578,6 @@ impl PageDoc {
                 js.enter(&mut page.html, |_| js.scrolled(y));
             }
         });
-        true
     }
 
     /// Scroll the viewport by `step`; false when the offset did not move (already at the top or the
@@ -562,9 +639,10 @@ impl PageDoc {
             // A listener reads `scrollY` as of the moment it starts, like any other script.
             js.set_scroll_y(page.inner().viewport_scroll().y);
             let policy = page.policy.clone();
+            let moves = &page.moves;
             js.enter(&mut page.html, |shared| {
                 let mut doc = shared.clone();
-                let mut driver = EventDriver::new(&mut doc, JsHandler { js, policy });
+                let mut driver = EventDriver::new(&mut doc, JsHandler { js, policy, moves });
                 f(&mut driver);
             });
         });
@@ -621,6 +699,17 @@ impl Document for PageDoc {
             None => clear_form_snapshot(),
         }
         let enter = matches!(&event.data, UiEventData::KeyDown(_));
+        if matches!(&event.data, UiEventData::Wheel(_)) {
+            // blitz-dom scrolls for a wheel as it handles it; the page hears the move as a `scroll`.
+            if self.js.is_some() {
+                self.drive(|d| d.handle_ui_event(event));
+            } else {
+                let mut doc = self.inner_mut();
+                EventDriver::new(&mut *doc, ClickGuard { looping: false }).handle_ui_event(event);
+            }
+            self.report_scroll();
+            return;
+        }
         if self.js.is_some() {
             self.drive(|d| d.handle_ui_event(event));
         } else {
@@ -693,6 +782,8 @@ struct JsHandler<'a> {
     /// The policy this page was built with (S13): a click or Enter whose submit the policy refuses
     /// sends nothing, so its default action is prevented before Blitz queues the request.
     policy: Option<meow_net::ScriptPolicy>,
+    /// The page's pointer-move clock ([`PageDoc`]'s `moves`).
+    moves: &'a Cell<(Option<Timestamp>, bool)>,
 }
 
 /// Holds back the one default action [`recursive_label`] names, on a page with no script: Blitz still
@@ -737,14 +828,91 @@ fn mouse(e: &BlitzPointerEvent) -> Init {
     ]
 }
 
-/// The DOM event name and init data for the Blitz events pages listen to (no `mousemove`: one JS call per
-/// pointer move is not worth it yet).
+/// The viewport's size in CSS pixels: what `innerWidth`/`innerHeight` answer.
+fn css_size(doc: &BaseDocument) -> (f64, f64) {
+    let viewport = doc.viewport();
+    let scale = viewport.scale_f64();
+    (
+        f64::from(viewport.window_size.0) / scale,
+        f64::from(viewport.window_size.1) / scale,
+    )
+}
+
+/// The `pointerdown`/`pointerup` that goes before a press's `mousedown`/`mouseup`: the mouse's
+/// own fields plus the one mouse pointer (id 1, primary), pressed at half pressure.
+fn pointer(data: &DomEventData) -> Option<(&'static str, Init)> {
+    let (ty, e, pressure) = match data {
+        DomEventData::MouseDown(e) => ("pointerdown", e, 0.5),
+        DomEventData::MouseUp(e) => ("pointerup", e, 0.0),
+        _ => return None,
+    };
+    let mut init = mouse(e);
+    init.extend([
+        ("pointerId", Val::Num(1.0)),
+        ("pointerType", Val::Str("mouse".to_owned())),
+        ("isPrimary", Val::Bool(true)),
+        ("pressure", Val::Num(pressure)),
+    ]);
+    Some((ty, init))
+}
+
+/// The `pointermove` init for a move of the one mouse pointer: pressed at half pressure while a
+/// button is held, as for `pointerdown`.
+fn pointer_move(e: &BlitzPointerEvent) -> Init {
+    let mut init = mouse(e);
+    let held = e.buttons.bits();
+    init.extend([
+        ("buttons", Val::Num(f64::from(held))),
+        ("pointerId", Val::Num(1.0)),
+        ("pointerType", Val::Str("mouse".to_owned())),
+        ("isPrimary", Val::Bool(true)),
+        ("pressure", Val::Num(if held != 0 { 0.5 } else { 0.0 })),
+    ]);
+    init
+}
+
+/// How far one line of a line-counting wheel moves the page: the same 20 px blitz-dom scrolls by,
+/// so a page's `deltaY` is the distance the turn would scroll.
+const WHEEL_LINE_PX: f64 = 20.0;
+
+/// The `wheel` init for a turn, in pixels (`deltaMode` 0, as Chromium reports). A wheel turned
+/// toward the user (winit's negative `y`) scrolls down, which the DOM counts as a positive `deltaY`.
+fn wheel(e: &BlitzWheelEvent) -> Init {
+    let (x, y) = e.delta.to_pixels(WHEEL_LINE_PX);
+    vec![
+        ("clientX", Val::Num(f64::from(e.coords.client_x))),
+        ("clientY", Val::Num(f64::from(e.coords.client_y))),
+        ("pageX", Val::Num(f64::from(e.coords.page_x))),
+        ("pageY", Val::Num(f64::from(e.coords.page_y))),
+        ("button", Val::Num(0.0)),
+        ("buttons", Val::Num(f64::from(e.buttons.bits()))),
+        ("shiftKey", Val::Bool(e.mods.shift())),
+        ("ctrlKey", Val::Bool(e.mods.ctrl())),
+        ("altKey", Val::Bool(e.mods.alt())),
+        ("metaKey", Val::Bool(e.mods.meta())),
+        ("deltaX", Val::Num(-x)),
+        ("deltaY", Val::Num(-y)),
+        ("deltaZ", Val::Num(0.0)),
+        ("deltaMode", Val::Num(0.0)),
+    ]
+}
+
+/// The DOM event name and init data for the Blitz events pages listen to. A pointer move is a
+/// `pointermove` and then its `mousemove`, both thinned out by [`JsHandler`] to one each
+/// [`MOVE_GAP`]; the hover events come only when the element under the pointer changes.
 fn describe(data: &DomEventData) -> Option<(&'static str, Init)> {
     Some(match data {
         DomEventData::Click(e) => ("click", mouse(e)),
         DomEventData::DoubleClick(e) => ("dblclick", mouse(e)),
         DomEventData::MouseDown(e) => ("mousedown", mouse(e)),
         DomEventData::MouseUp(e) => ("mouseup", mouse(e)),
+        DomEventData::PointerMove(e) => ("pointermove", pointer_move(e)),
+        DomEventData::Wheel(e) => ("wheel", wheel(e)),
+        DomEventData::MouseMove(e) => ("mousemove", mouse(e)),
+        DomEventData::MouseOver(e) => ("mouseover", mouse(e)),
+        DomEventData::MouseOut(e) => ("mouseout", mouse(e)),
+        DomEventData::MouseEnter(e) => ("mouseenter", mouse(e)),
+        DomEventData::MouseLeave(e) => ("mouseleave", mouse(e)),
         DomEventData::KeyDown(e) | DomEventData::KeyUp(e) => {
             let ty = if matches!(data, DomEventData::KeyDown(_)) {
                 "keydown"
@@ -936,6 +1104,21 @@ impl EventHandler for JsHandler<'_> {
         let Some((ty, init)) = describe(&event.data) else {
             return;
         };
+        match ty {
+            "pointermove" => {
+                let (last, _) = self.moves.get();
+                let now = event.timestamp;
+                let due = last.is_none_or(|last| now < last || now - last >= MOVE_GAP);
+                self.moves.set((if due { Some(now) } else { last }, due));
+                if !due {
+                    return;
+                }
+            }
+            // A cancelled `pointerdown` holds back its press's mouse events until the `pointerup`,
+            // moves included.
+            "mousemove" if !self.moves.get().1 || MOUSE_HELD_BACK.with(Cell::get) => return,
+            _ => {}
+        }
         if ty == "click" {
             // No record survives a click whose default action never runs.
             BEFORE_TOGGLE.with(|slot| slot.set(None));
@@ -946,6 +1129,20 @@ impl EventHandler for JsHandler<'_> {
             && BEFORE_TOGGLE.with(Cell::take).is_some_and(|(id, before)| {
                 chain[0] == id && checked(&doc.inner(), id).is_some_and(|after| after != before)
             });
+        if let Some((pty, pinit)) = pointer(&event.data) {
+            let cancelled = self.js.dispatch(pty, true, chain, &pinit).prevented;
+            let held_back = if pty == "pointerdown" {
+                MOUSE_HELD_BACK.with(|h| h.set(cancelled));
+                cancelled
+            } else {
+                MOUSE_HELD_BACK.with(Cell::take)
+            };
+            // Only the page's compatibility mouse event is skipped; Blitz's own handling of the
+            // press (focus, the click it builds from down and up) goes on.
+            if held_back {
+                return;
+            }
+        }
         let out = self.js.dispatch(ty, event.bubbles, chain, &init);
         if toggled {
             // Blitz has no `change`: the control it just toggled gets one after the `input` it

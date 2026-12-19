@@ -141,9 +141,10 @@ fn select_all_and_copy_keys_map_to_actions() {
     // On a page, Ctrl+A is the page's select-all; while editing the entry it selects the entry.
     assert_eq!(k(false, true, KeyCode::KeyA), Action::SelectAllPage);
     assert_eq!(k(true, true, KeyCode::KeyA), Action::SelectAll);
-    // Ctrl+C is never the shell's: a page selection or a focused text field copies through the page.
+    // On a page Ctrl+C is never the shell's: a page selection or a focused text field copies through
+    // the page. While editing, the page never sees it, and it copies the entry's selection (D386).
     assert_eq!(k(false, true, KeyCode::KeyC), Action::Pass);
-    assert_eq!(k(true, true, KeyCode::KeyC), Action::Swallow);
+    assert_eq!(k(true, true, KeyCode::KeyC), Action::Copy);
 }
 
 #[test]

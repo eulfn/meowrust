@@ -28,8 +28,13 @@ aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc
 base64 = "=0.23.1"
 # S3: Mozilla's public suffix list, compiled into the crate, for the cookie Domain check.
 psl = "=2.1.276"
+# D371: WebSocket framing and the opening handshake. A new package (Fen chose to add it), with only
+# the `handshake` feature: TLS is this workspace's own rustls connector, so its TLS features stay off.
+tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 # D25: the JavaScript engine (D13).
-rquickjs = "=0.15.0"
+# D372: `loader` for JavaScript modules (QuickJS's resolver and loader hooks). Not a new package:
+# it adds `relative-path`, which the lock file already holds at the version it asks for.
+rquickjs = { version = "=0.15.0", features = ["loader"] }
 # D122: decoders are chosen per crate; meow-shell names all four formats explicitly. The exact
 # versions below are the decoders `image` resolves for jpeg / gif / webp (finding 015).
 image = { version = "=0.25.10", default-features = false }
@@ -60,6 +65,18 @@ parley = { version = "=0.14.0", default-features = false, features = ["std"] }
 blitz-paint = "=0.3.0-beta.7"
 anyrender = "0.16.0"
 anyrender_vello = "0.17.0"
+# The shell's loading bar is drawn through anyrender's `PaintScene`, whose shapes and colours are
+# kurbo's and peniko's types; anyrender names them in its signatures but re-exports neither. Not new
+# packages: anyrender 0.16.0 already depends on both, and these pins are the versions Cargo.lock has.
+# Apache-2.0 OR MIT.
+kurbo = "=0.13.1"
+peniko = "=0.6.1"
+# D376: `<canvas>` 2D drawing. Both are already in the lock (tiny-skia through sctk-adwaita with these same
+# features, png through `image`), so no new package comes in.
+tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", "simd"] }
+png = "=0.18.1"
+# D377: canvas text outlines; blitz-dom already builds skrifa 0.50 with only `std`, so nothing new comes in.
+skrifa = { version = "=0.50.0", default-features = false, features = ["std"] }
 # Must match blitz-shell's exact pin, so the `ApplicationHandler` wrapper sees the same winit.
 winit = "=0.31.0-beta.5"
 # D108: test only — `meow-shell`'s text-editing tests name `Modifiers`, which blitz-traits does not re-export. The

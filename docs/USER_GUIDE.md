@@ -87,12 +87,19 @@ from (`[1*] Hacker News  [2] Rust` — the star is the tab you are looking at).
 | Enter | Load what is in the address (or the match shown beside it — see "Finishing an address") |
 | ↓ | Accept the match shown in the title, so that Enter loads it |
 | Esc | Stop typing and go back to the page |
-| Backspace or Delete | Delete the last character |
+| Backspace | Delete the character before the cursor |
+| Delete | Delete the character after the cursor |
+| Ctrl+Backspace | Delete the word before the cursor |
+| ← / → | Move the cursor one character |
+| Ctrl+← / Ctrl+→ | Move the cursor one word (the parts between `/`, `.`, `-` and the like) |
+| Home / End | Move the cursor to the start or the end |
 | Ctrl+A | Select the whole address |
 | Ctrl+V or Shift+Insert | Paste the first non-blank line of the clipboard |
 | printable keys | Type |
 
-There is no mouse focus and no cursor movement inside the address: typing and pasting add at the end.
+Typing and pasting go in at the cursor. The title shows the cursor as `_` at the end of the address and as
+`│` anywhere else. The same keys work in the find prompt (Ctrl+F). There is no mouse focus: the address lives in the
+window title, which a click cannot reach.
 
 ### On a page
 
@@ -132,11 +139,12 @@ There is no zoom with the mouse wheel; scrolling with the wheel is the window li
 ### Searching in a page (Ctrl+F)
 
 Ctrl+F turns the title into `Find: [_]  (Enter finds, Esc leaves)`. Type the text and press Enter: the page
-scrolls to the next match at or below the top of the window, wrapping to the first one, and the title shows
-`find: <text> (<n>/<total>)`. Press Enter again for the next match. Esc leaves.
+scrolls to the first match at or below the top of the window, selects it, and the title shows
+`find: <text> (<n>/<total>)`. Press Enter again for the next match, in page order, wrapping to the first one.
+Esc leaves, and the last match stays selected, so Ctrl+C copies it.
 
-The search ignores case and skips text in scripts, styles and the page head. Matches are not highlighted —
-the page only scrolls.
+The search ignores case and skips text in scripts, styles and the page head. A match cannot run across two
+pieces of differently styled text (`Hello <b>world</b>` does not contain `Hello world`).
 
 ### Tabs
 
@@ -201,9 +209,12 @@ chosen by the page, so a hostile page must not be able to make Enter take you so
   everything else is parsed as HTML.
 - **JavaScript** is an embedded QuickJS engine: inline and external scripts run in document order before
   the first paint, and scripts a script adds run too. It has a DOM subset, events, timers,
-  `requestAnimationFrame`, `fetch` and `XMLHttpRequest` (the page's own site only), `history.pushState`,
-  `localStorage` and `sessionStorage` (per site, capped), `URL`, `matchMedia`, `getComputedStyle` (partial),
-  `MutationObserver`, `IntersectionObserver` and `navigator`. A script is cut off after 2 seconds, a page's
+  `requestAnimationFrame`, `fetch` and `XMLHttpRequest` (another site only when it allows the page, by CORS, and never with your
+  cookies), `history.pushState`,
+  `localStorage` and `sessionStorage` (per site, capped), `indexedDB` (per site, capped), `URL`, `matchMedia`,
+  `getComputedStyle` (partial), `MutationObserver`, `IntersectionObserver`, `navigator`, background scripts
+  (`Worker`, with `fetch` and `XMLHttpRequest` to their own site) and `<canvas>` 2D drawing (shapes, images,
+  gradients and text). A script is cut off after 2 seconds, a page's
   scripts after 5 seconds in total, and a page's script memory is capped at 64 MiB.
 - **Forms** work on `http` and `https` pages, with GET and POST (also `multipart/form-data`). On a local
   `file://` page a GET form works and a POST form shows a page saying why it was not sent. After a form has
@@ -253,16 +264,19 @@ Real gaps, roughly in the order you will meet them:
 - **Heavy pages paint first, then run their scripts.** A page appears as soon as it is parsed and laid
   out; its JavaScript then runs on the next turn, up to 5 seconds per page, and a news site's scripts can
   hold the window for seconds after the page is on screen (F019).
-- **No visible tab strip and no drawn address bar.** Tabs exist and the title counts them, but you cannot
-  click a tab; the address is typed in the title (no mouse, no cursor movement).
+- **A plain tab strip and no drawn address bar.** With two or more tabs a strip of their titles is drawn
+  over the top of the page, and a click picks a tab; it has no close buttons and covers the top of the
+  page. The address is typed in the title (no mouse, no cursor movement).
 - **Not every page looks right.** Layout, fonts and CSS come from Blitz and are younger than the browsers
   you are used to.
-- **JavaScript is a subset**: no modules, no `window.open`, no capture-phase listeners, no mouse-move or
-  resize events, and `fetch`/`XMLHttpRequest` reach only the page's own site.
+- **JavaScript is a subset**: modules load only from the page's own site, `window.open` only opens a background
+  tab when you click, mouse movement reaches the page at most about 60 times a second, and
+  `fetch`/`XMLHttpRequest` reach another site only when it allows the page (CORS), without cookies, and a
+  public page cannot reach your own machine or local network.
 - **Nothing is kept on disk but history, bookmarks, the session and `localStorage`**: cookies and the page
   cache last for the run, so closing the browser logs you out and the next start downloads every page again.
 - **Forms**: PUT and DELETE forms are dropped and a file input sends no file.
-- **No printing**, no find highlight (find only scrolls), no download manager or progress display.
+- **No printing**, no download manager or progress display.
 
 ## Reporting a bug
 

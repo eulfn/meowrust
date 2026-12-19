@@ -900,6 +900,7 @@ impl DocumentMutator<'_> {
         // would remove both the old and the newly-inserted entries from the
         // parent's child list, and anchor indices would be computed against a
         // child list that still contains the moved nodes.
+        let mut detached: Vec<(NodeId, NodeId, bool)> = Vec::new();
         for child_id in child_ids.iter().copied() {
             let child = &self.doc.nodes[child_id];
             if child.contains_focus() {
@@ -912,25 +913,9 @@ impl DocumentMutator<'_> {
             let Some(old_parent_id) = child.parent.take() else {
                 continue;
             };
-
-            let old_parent = &mut self.doc.nodes[old_parent_id];
-            old_parent.insert_damage(ALL_DAMAGE);
-            let index = old_parent.index_of_child(child_id).unwrap_or(0);
-            old_parent.children.retain(|id| *id != child_id);
-
-            if child_was_in_doc {
-                self.restyle_for_child_list_change(old_parent_id, index..index);
-                devtools!(
-                    self,
-                    MutationRecord::NodeRemoved(NodeRemoved {
-                        parent_id: old_parent_id,
-                        node_id: child_id,
-                    })
-                );
-            }
-
-            self.maybe_record_node(old_parent_id);
+            detached.push((old_parent_id, child_id, child_was_in_doc));
         }
+        self.detach_from_old_parents(&detached);
 
         let new_parent = &mut self.doc.nodes[parent_id];
         new_parent.insert_damage(ALL_DAMAGE);
@@ -995,6 +980,67 @@ impl DocumentMutator<'_> {
         }
 
         self.maybe_record_node(parent_id);
+    }
+
+    /// Take each `(old parent, child, child was in the document)` out of its old parent's child list.
+    /// The children leaving one parent go in a single pass over its list: taking them out one at a
+    /// time scanned the list once per child, so moving n children (the last step of every
+    /// `innerHTML` parse moves the whole fragment) cost n² and a few thousand siblings took seconds.
+    /// The restyle for the removals is asked at the lowest and highest index they left from, which
+    /// covers every later sibling and both edge children that one call per child would have hinted.
+    fn detach_from_old_parents(&mut self, detached: &[(NodeId, NodeId, bool)]) {
+        if detached.is_empty() {
+            return;
+        }
+        let mut groups: Vec<(NodeId, Vec<(NodeId, bool)>)> = Vec::new();
+        let mut group_of: std::collections::HashMap<NodeId, usize> =
+            std::collections::HashMap::new();
+        for &(old_parent_id, child_id, was_in_doc) in detached {
+            let at = *group_of.entry(old_parent_id).or_insert_with(|| {
+                groups.push((old_parent_id, Vec::new()));
+                groups.len() - 1
+            });
+            groups[at].1.push((child_id, was_in_doc));
+        }
+        for (old_parent_id, leaving) in groups {
+            let ids: HashSet<NodeId> = leaving.iter().map(|(id, _)| *id).collect();
+            let old_parent = &mut self.doc.nodes[old_parent_id];
+            old_parent.insert_damage(ALL_DAMAGE);
+            // Where each leaving child stood once the leaving children before it had gone.
+            let mut index_of = std::collections::HashMap::with_capacity(ids.len());
+            let mut gone = 0;
+            for (i, id) in old_parent.children.iter().enumerate() {
+                if ids.contains(id) {
+                    index_of.entry(*id).or_insert(i - gone);
+                    gone += 1;
+                }
+            }
+            old_parent.children.retain(|id| !ids.contains(id));
+
+            let mut span: Option<(usize, usize)> = None;
+            for &(child_id, was_in_doc) in &leaving {
+                if !was_in_doc {
+                    continue;
+                }
+                let index = index_of.get(&child_id).copied().unwrap_or(0);
+                span = Some(span.map_or((index, index), |(lo, hi)| (lo.min(index), hi.max(index))));
+                devtools!(
+                    self,
+                    MutationRecord::NodeRemoved(NodeRemoved {
+                        parent_id: old_parent_id,
+                        node_id: child_id,
+                    })
+                );
+            }
+            if let Some((lo, hi)) = span {
+                self.restyle_for_child_list_change(old_parent_id, lo..lo);
+                if hi != lo {
+                    self.restyle_for_child_list_change(old_parent_id, hi..hi);
+                }
+            }
+
+            self.maybe_record_node(old_parent_id);
+        }
     }
 
     /// The nearest preceding sibling of `node_id` in `parent_id`'s children

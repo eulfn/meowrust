@@ -225,7 +225,8 @@ fn encode_form_makes_urlencoded_and_multipart_bodies() {
         )
     );
 
-    // An unknown enctype is the urlencoded default, and a file entry is left out of the parts.
+    // An unknown enctype is the urlencoded default, and a file entry with nothing chosen is a part
+    // with an empty filename and an empty body, as a browser sends it.
     let (content_type, _) = encode_form("text/x-unknown", &data);
     assert_eq!(content_type, "application/x-www-form-urlencoded");
     let files = FormData(vec![Entry {
@@ -234,7 +235,13 @@ fn encode_form_makes_urlencoded_and_multipart_bodies() {
     }]);
     let (_, body) = encode_form("multipart/form-data", &files);
     let text = String::from_utf8(body).unwrap();
-    assert!(!text.contains("name=\"upload\""), "{text}");
+    assert!(
+        text.contains(
+            "Content-Disposition: form-data; name=\"upload\"; filename=\"\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n\r\n"
+        ),
+        "{text}"
+    );
     assert!(text.ends_with("--\r\n"), "{text}");
 }
 

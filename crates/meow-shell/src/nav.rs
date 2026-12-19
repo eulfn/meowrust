@@ -2105,6 +2105,19 @@ pub enum Action {
     FocusPrev,
     /// F1: show the generated help page (D108).
     ShowHelp,
+    /// The arrow keys, Ctrl+arrows, Home and End while editing: move the entry's caret.
+    Move(Caret),
+    /// Shift with the arrow keys, Ctrl+arrows, Home or End while editing: move the caret and extend
+    /// the entry's selection with it.
+    Select(Caret),
+    /// Ctrl+C or Ctrl+Insert while editing: the entry's selection to the clipboard.
+    Copy,
+    /// Ctrl+X or Shift+Delete while editing: the entry's selection to the clipboard, taken out.
+    Cut,
+    /// Delete while editing: the character after the caret.
+    DeleteForward,
+    /// Ctrl+Backspace while editing: the word before the caret.
+    DeleteWord,
 }
 
 pub fn key_action(
@@ -2122,7 +2135,24 @@ pub fn key_action(
             // T4: the explicit accept for a completion Enter will not take on its own.
             KeyCode::ArrowDown if !ctrl && !alt && !shift => AcceptHint,
             KeyCode::Escape => Cancel,
-            KeyCode::Backspace | KeyCode::Delete => Backspace,
+            KeyCode::Backspace if ctrl && !alt => DeleteWord,
+            KeyCode::Backspace => Backspace,
+            KeyCode::Delete if shift && !ctrl && !alt => Cut,
+            KeyCode::Delete if !ctrl && !alt => DeleteForward,
+            KeyCode::KeyC if ctrl && !alt && !shift => Copy,
+            KeyCode::Insert if ctrl && !alt && !shift => Copy,
+            KeyCode::KeyX if ctrl && !alt && !shift => Cut,
+            KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::Home | KeyCode::End if !alt => {
+                let to = match key {
+                    KeyCode::ArrowLeft if ctrl => Caret::WordLeft,
+                    KeyCode::ArrowLeft => Caret::Left,
+                    KeyCode::ArrowRight if ctrl => Caret::WordRight,
+                    KeyCode::ArrowRight => Caret::Right,
+                    KeyCode::Home => Caret::Start,
+                    _ => Caret::End,
+                };
+                if shift { Select(to) } else { Move(to) }
+            }
             KeyCode::KeyA if ctrl && !alt => SelectAll,
             KeyCode::KeyV if ctrl && !alt => Paste,
             KeyCode::Insert if shift && !ctrl && !alt => Paste,
@@ -2457,6 +2487,62 @@ pub fn bindings() -> Vec<Binding> {
             Backspace,
         ),
         row(
+            "Delete",
+            "Delete the character after the caret",
+            true,
+            KeyCode::Delete,
+            0,
+            DeleteForward,
+        ),
+        row(
+            "Ctrl+Backspace",
+            "Delete the word before the caret",
+            true,
+            KeyCode::Backspace,
+            CTRL,
+            DeleteWord,
+        ),
+        row(
+            "Left / Right",
+            "Move the caret in the address or find",
+            true,
+            KeyCode::ArrowLeft,
+            0,
+            Move(Caret::Left),
+        ),
+        row(
+            "Ctrl+Left / Ctrl+Right",
+            "Move the caret by a word",
+            true,
+            KeyCode::ArrowLeft,
+            CTRL,
+            Move(Caret::WordLeft),
+        ),
+        row(
+            "Home / End",
+            "Move the caret to the start or end",
+            true,
+            KeyCode::Home,
+            0,
+            Move(Caret::Start),
+        ),
+        row(
+            "Shift+Left / Shift+Right",
+            "Select in the address or find (with Ctrl, Home or End too); typing replaces it",
+            true,
+            KeyCode::ArrowLeft,
+            SHIFT,
+            Select(Caret::Left),
+        ),
+        row(
+            "Ctrl+C / Ctrl+X",
+            "Copy or cut the selection in the address or find",
+            true,
+            KeyCode::KeyC,
+            CTRL,
+            Copy,
+        ),
+        row(
             "Esc",
             "Leave the address bar or find",
             true,
@@ -2501,36 +2587,204 @@ pub struct UrlEntry {
     /// The explicit accept key was pressed for the completion on screen (T4): Enter loads it whatever
     /// kind of match it is. Any edit clears it.
     pub accepted: bool,
+    /// Where typing goes in, as a byte offset into `text`; the text's end unless an arrow, Home or
+    /// End moved it. Read through [`UrlEntry::at`], which keeps it on a character boundary.
+    pub caret: usize,
+    /// The other end of a part selected with Shift (a byte offset, like `caret`); the selection is the
+    /// text between it and the caret. `None` with nothing selected, or the whole text (`selected`).
+    pub anchor: Option<usize>,
+}
+
+/// A caret move in the address bar or find entry: the arrow keys, Ctrl+arrows by word, Home and End.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caret {
+    Left,
+    Right,
+    WordLeft,
+    WordRight,
+    Start,
+    End,
+}
+
+/// A character that belongs to a word for Ctrl+arrows: the punctuation of a URL (`/`, `.`, `:`, `?`,
+/// `&`, `=`, `-`) separates words, so a word step lands between a host's labels and a path's parts.
+fn wordy(c: char) -> bool {
+    c.is_alphanumeric()
 }
 
 impl UrlEntry {
     pub fn seed(text: String) -> Self {
         Self {
+            caret: text.len(),
             text,
             selected: true,
             hint: None,
             accepted: false,
+            anchor: None,
         }
     }
 
     /// An entry with text already typed into it (the title bar after the user stopped selecting).
     pub fn typed(text: String) -> Self {
         Self {
+            caret: text.len(),
             text,
             selected: false,
             hint: None,
             accepted: false,
+            anchor: None,
         }
     }
 
-    pub fn type_str(&mut self, t: &str) {
+    /// The caret on a character boundary inside the text, whatever was stored.
+    pub fn at(&self) -> usize {
+        self.text
+            .floor_char_boundary(self.caret.min(self.text.len()))
+    }
+
+    /// The selected part's byte range: the whole text while all selected, the span between the
+    /// anchor and the caret after Shift moves, and `None` when nothing is selected.
+    fn range(&self) -> Option<(usize, usize)> {
         if self.selected {
-            self.text.clear();
-            self.selected = false;
+            return Some((0, self.text.len()));
         }
-        self.text.push_str(t);
-        let end = self.text.floor_char_boundary(MAX_ENTRY_BYTES);
-        self.text.truncate(end);
+        let anchor = self
+            .text
+            .floor_char_boundary(self.anchor?.min(self.text.len()));
+        let at = self.at();
+        (anchor != at).then(|| (anchor.min(at), anchor.max(at)))
+    }
+
+    /// The selected text: what Shift selected, the whole text while all selected, or "".
+    pub fn selection(&self) -> &str {
+        self.range().map_or("", |(from, to)| &self.text[from..to])
+    }
+
+    /// Ctrl+X: take the selection out and hand it back for the clipboard; with nothing selected,
+    /// nothing changes and the answer is empty.
+    pub fn cut(&mut self) -> String {
+        let taken = self.selection().to_owned();
+        if !taken.is_empty() {
+            self.take_selection();
+        }
+        taken
+    }
+
+    /// A selection is replaced by the next edit: remove it, leaving the caret where it was.
+    fn take_selection(&mut self) {
+        if let Some((from, to)) = self.range() {
+            self.text.replace_range(from..to, "");
+            self.caret = from;
+        }
+        self.selected = false;
+        self.anchor = None;
+    }
+
+    /// Shift with a caret key: move the caret and keep the selection's other end where it was. From
+    /// an all-selected entry the selection starts as the whole text, anchored at its start, so
+    /// Shift+Left shrinks it from the end as in any text field.
+    pub fn select_to(&mut self, to: Caret) {
+        if self.selected {
+            self.selected = false;
+            self.anchor = Some(0);
+            self.caret = self.text.len();
+        }
+        let anchor = self.anchor.unwrap_or(self.at());
+        self.caret = self.step(to);
+        self.anchor = (anchor != self.at()).then_some(anchor);
+    }
+
+    /// Type `t` at the caret (replacing an all-selected entry), capped at `MAX_ENTRY_BYTES`.
+    pub fn type_str(&mut self, t: &str) {
+        self.take_selection();
+        let room = MAX_ENTRY_BYTES.saturating_sub(self.text.len());
+        let t = &t[..t.floor_char_boundary(room)];
+        let at = self.at();
+        self.text.insert_str(at, t);
+        self.caret = at + t.len();
+    }
+
+    /// Move the caret. A move from an all-selected entry collapses the selection to its start (Left,
+    /// Ctrl+Left, Home) or its end (the rest), as in any text field.
+    pub fn move_caret(&mut self, to: Caret) {
+        if let Some((from, end)) = self.range() {
+            self.selected = false;
+            self.anchor = None;
+            self.caret = match to {
+                Caret::Left | Caret::WordLeft => from,
+                Caret::Right | Caret::WordRight => end,
+                Caret::Start => 0,
+                Caret::End => self.text.len(),
+            };
+            return;
+        }
+        self.anchor = None;
+        self.caret = self.step(to);
+    }
+
+    /// Where `to` takes the caret from where it is now.
+    fn step(&self, to: Caret) -> usize {
+        match to {
+            Caret::Left => self.prev_char(),
+            Caret::Right => self.next_char(),
+            Caret::WordLeft => self.word_start(),
+            Caret::WordRight => {
+                let rest = &self.text[self.at()..];
+                let gap = rest.find(wordy).unwrap_or(rest.len());
+                let word = rest[gap..].find(|c| !wordy(c)).unwrap_or(rest.len() - gap);
+                self.at() + gap + word
+            }
+            Caret::Start => 0,
+            Caret::End => self.text.len(),
+        }
+    }
+
+    fn prev_char(&self) -> usize {
+        let at = self.at();
+        self.text[..at]
+            .chars()
+            .next_back()
+            .map_or(0, |c| at - c.len_utf8())
+    }
+
+    fn next_char(&self) -> usize {
+        let at = self.at();
+        self.text[at..]
+            .chars()
+            .next()
+            .map_or(at, |c| at + c.len_utf8())
+    }
+
+    /// Where Ctrl+Left lands: back over any punctuation, then back over one word.
+    fn word_start(&self) -> usize {
+        let before = &self.text[..self.at()];
+        let gap = before.trim_end_matches(|c| !wordy(c));
+        gap.trim_end_matches(wordy).len()
+    }
+
+    /// Remove the text between the caret and `other` (either side), leaving the caret at the start.
+    fn cut_to(&mut self, other: usize) {
+        let (from, to) = (self.at().min(other), self.at().max(other));
+        self.text.replace_range(from..to, "");
+        self.caret = from;
+    }
+
+    /// Delete: the character after the caret, or the whole of an all-selected entry.
+    pub fn delete_forward(&mut self) {
+        if self.range().is_none() {
+            let next = self.next_char();
+            self.cut_to(next);
+        }
+        self.take_selection();
+    }
+
+    /// Ctrl+Backspace: the word before the caret, or the whole of an all-selected entry.
+    pub fn delete_word(&mut self) {
+        if self.range().is_none() {
+            let start = self.word_start();
+            self.cut_to(start);
+        }
+        self.take_selection();
     }
 
     /// Ctrl+V or Shift+Insert with `clip` from the clipboard: its first line that is not blank (a URL
@@ -2552,17 +2806,18 @@ impl UrlEntry {
         }
     }
 
+    /// Backspace: the character before the caret, or the whole of an all-selected entry.
     pub fn backspace(&mut self) {
-        if self.selected {
-            self.text.clear();
-            self.selected = false;
-        } else {
-            self.text.pop();
+        if self.range().is_none() {
+            let prev = self.prev_char();
+            self.cut_to(prev);
         }
+        self.take_selection();
     }
 
     pub fn select_all(&mut self) {
         self.selected = true;
+        self.anchor = None;
     }
 
     /// Recompute the completion for the current text (T4), after an edit and before the title is
@@ -2615,11 +2870,7 @@ impl UrlEntry {
         } else {
             "(Enter loads, Esc cancels)"
         };
-        let typed = if self.selected {
-            format!("[{}]", self.text)
-        } else {
-            format!("{}_", self.text)
-        };
+        let typed = self.shown();
         match &self.hint {
             // The match and the title are shown, so what Enter loads is what the user read; both are
             // flattened first, because a page's title is the page's to choose (T4).
@@ -2632,6 +2883,24 @@ impl UrlEntry {
                 format!("{shown}  {hint}")
             }
             None => format!("Go to: {typed}  {hint}"),
+        }
+    }
+
+    /// The text as a title shows it: the selected part in brackets (`[text]` while all selected),
+    /// `text_` with the caret at the end, and a `│` where the caret is anywhere else.
+    pub fn shown(&self) -> String {
+        let at = self.at();
+        if let Some((from, to)) = self.range() {
+            format!(
+                "{}[{}]{}",
+                &self.text[..from],
+                &self.text[from..to],
+                &self.text[to..]
+            )
+        } else if at == self.text.len() {
+            format!("{}_", self.text)
+        } else {
+            format!("{}│{}", &self.text[..at], &self.text[at..])
         }
     }
 }
@@ -2976,6 +3245,11 @@ impl<D> Tabs<D> {
     }
 
     /// `[1] a | [2*] b | [3] c` for the stderr list on open/close/switch.
+    /// Every tab's label, in tab order: what the drawn tab strip shows.
+    pub fn labels(&self) -> Vec<String> {
+        self.tabs.iter().map(|tab| tab.label.clone()).collect()
+    }
+
     pub fn list(&self) -> String {
         self.tabs
             .iter()
