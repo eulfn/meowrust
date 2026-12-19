@@ -3588,13 +3588,22 @@
     send(data) {
       if (this._state === 0) throw new DOMException("Still in CONNECTING state.", "InvalidStateError");
       if (this._state !== 1) return;
-      if (typeof data === "string") { n.wsSend(this._id, data, null); return; }
-      let bytes;
-      if (data instanceof ArrayBuffer) bytes = new Uint8Array(data);
-      else if (ArrayBuffer.isView(data)) bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-      else if (data instanceof Blob) bytes = data._bytes;
-      else { n.wsSend(this._id, String(data), null); return; }
-      n.wsSend(this._id, null, Array.from(bytes));
+      let sent;
+      if (typeof data === "string") sent = n.wsSend(this._id, data, null);
+      else if (data instanceof ArrayBuffer) sent = n.wsSend(this._id, null, Array.from(new Uint8Array(data)));
+      else if (ArrayBuffer.isView(data)) {
+        sent = n.wsSend(this._id, null, Array.from(new Uint8Array(data.buffer, data.byteOffset, data.byteLength)));
+      } else if (data instanceof Blob) sent = n.wsSend(this._id, null, Array.from(data._bytes));
+      else sent = n.wsSend(this._id, String(data), null);
+      // The engine's send buffer was full: the socket is failed and gone, and the page hears an error
+      // and an unclean close on a later turn, as for a connection that broke.
+      if (sent === -1) {
+        this._state = 2;
+        setTimeout(() => {
+          this._event({ kind: "error" });
+          this._event({ kind: "close", code: 1006, reason: "", clean: false });
+        }, 0);
+      }
     }
     close(code, reason) {
       if (code !== undefined && code !== 1000 && !(code >= 3000 && code <= 4999)) {

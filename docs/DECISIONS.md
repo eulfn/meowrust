@@ -2721,3 +2721,23 @@ messages both ways, a server close with code and reason),
 `crates/meow-net/src/ws.rs` for the address and target rules. meow-net's 28 failing tests fail the
 same way on staging in the environment this was written in.
 Date: 2026-12-19.
+
+## D388: a WebSocket's unsent data is capped at 16 MiB
+
+Why: the owner's review of the WebSocket PR (D371) found that `wsSend` queued every message into an
+unbounded channel for the socket thread. A page that loops `ws.send()` while the server reads slowly
+grows that queue without end, and it lives outside the script heap's 64 MiB limit, so one page could
+push the whole machine into swap.
+
+How: before queueing, `wsSend` checks the bytes already sent and not yet written (`bufferedAmount`)
+against `socket::MAX_BUFFERED`, 16 MiB. A send that would pass it is not queued; the socket is taken
+out of the page's list, so its thread sees the page gone, closes and ends, and the prelude marks the
+socket closing and reports an error and an unclean close (1006) on a later turn, as the spec asks
+when a send buffer is full. Each message is still capped at 1 MiB, so the queue holds at most 16 MiB
+for that socket, and 16 sockets a page bound the page's total.
+
+Verify: `sends_past_the_buffer_cap_fail_the_socket_instead_of_queueing` in
+`crates/meow-js/tests/websocket.rs` was RED first (a server that never reads, 40 sends of 1 MiB all
+queued, `bufferedAmount` past 16 MiB, the socket still open) and GREEN after (the sends stop short of
+40, `bufferedAmount` never passes 16 MiB, the socket is closing, then `error` and `close` 1006). The
+other WebSocket tests still pass. Date: 2026-12-19.

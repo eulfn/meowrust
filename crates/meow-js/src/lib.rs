@@ -4525,10 +4525,11 @@ fn install<'js>(
                     if Instant::now() > deadline.get() {
                         return throw(&c, "script budget exceeded");
                     }
-                    let sockets = sockets.borrow();
-                    let Some(sock) = sockets.iter().find(|s| s.id == id) else {
+                    let mut sockets = sockets.borrow_mut();
+                    let Some(at) = sockets.iter().position(|s| s.id == id) else {
                         return Ok(0.0);
                     };
+                    let sock = &sockets[at];
                     let (len, message) = match (text, bytes) {
                         (Some(text), _) => (text.len(), socket::Outgoing::Text(text)),
                         (None, Some(bytes)) => (bytes.len(), socket::Outgoing::Binary(bytes)),
@@ -4539,6 +4540,14 @@ fn install<'js>(
                             &c,
                             "WebSocket message is larger than this build sends",
                         ));
+                    }
+                    let queued = sock.buffered.load(std::sync::atomic::Ordering::Relaxed);
+                    if queued + len > socket::MAX_BUFFERED {
+                        // A full buffer fails the socket: it leaves the page's list, so its thread
+                        // sees the page gone, closes and ends, and the prelude reports an error and
+                        // an unclean close. Nothing more is queued.
+                        sockets.remove(at);
+                        return Ok(-1.0);
                     }
                     let total = sock
                         .buffered

@@ -16,6 +16,10 @@ pub(crate) const MAX_SOCKETS: usize = 16;
 
 /// Events a socket thread may hold for its page before it waits for the poller.
 const EVENT_QUEUE: usize = 64;
+/// The most a page may have sent and the socket thread not yet written: the queue lives outside the
+/// script heap, so a page sending faster than the server reads is stopped here. A send past it
+/// fails the socket, as the spec asks when the buffer is full.
+pub(crate) const MAX_BUFFERED: usize = 16 << 20;
 
 /// Events one poll takes from one socket, so a busy server cannot hold the event loop.
 pub(crate) const EVENTS_PER_POLL: usize = 64;
