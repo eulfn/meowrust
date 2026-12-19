@@ -1081,6 +1081,9 @@ thread_local! {
     /// Bytes [`sanitize`] has escaped on this thread: a `#[doc(hidden)]` test seam for checking
     /// that a huge log line is cut before it is escaped.
     static SANITIZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Binary fetch bodies this thread has unpacked: a `#[doc(hidden)]` test seam for checking that
+    /// a fetch refused for the in-flight cap allocates no body.
+    static UNPACKED_BODIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How many times this thread has written an atomic file (see [`write_atomic`]); a `#[doc(hidden)]`
@@ -1100,6 +1103,12 @@ pub fn merge_comparisons() -> usize {
 #[doc(hidden)]
 pub fn sanitized_bytes() -> usize {
     SANITIZED.with(std::cell::Cell::get)
+}
+
+/// How many binary fetch bodies this thread has unpacked; a `#[doc(hidden)]` test seam.
+#[doc(hidden)]
+pub fn unpacked_fetch_bodies() -> usize {
+    UNPACKED_BODIES.with(std::cell::Cell::get)
 }
 
 /// How many origin-file reads this thread's storage polls have made; a `#[doc(hidden)]` test seam.
@@ -1587,9 +1596,32 @@ const FETCH_IGNORE_RESPONSE: u32 = 2;
 /// the body as a string. Read those code units back as the bytes they stand for; a code unit over
 /// 0xFF never comes from the prelude, and is refused rather than truncated.
 fn unpack_binary_body(text: &str) -> Option<Vec<u8>> {
+    UNPACKED_BODIES.with(|n| n.set(n.get() + 1));
     text.chars()
         .map(|ch| u8::try_from(u32::from(ch)).ok())
         .collect()
+}
+
+/// Standard base64 with padding (RFC 4648 section 4), as `btoa` gives for the same bytes.
+fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * i)) as usize & 63] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
 }
 
 /// The Fetch standard's forbidden request-header names, lowercase. The browser owns these (framing, the
@@ -3934,6 +3966,20 @@ fn install<'js>(
         }
         Ok::<_, Error>(())
     });
+    // A Blob's bytes as standard base64 (`readAsDataURL`), handed over packed one byte to a
+    // character (`packedBytes`, a few native `fromCharCode` calls): the encoding is one pass here
+    // instead of a JS loop of `btoa` chunks. The bytes are the Blob's own, at most 1 MiB, so the
+    // answer is at most about 1.4 MB; the script budget is checked on entry.
+    native!("bytesBase64", |c, _d, packed: String| {
+        let Some(bytes) = packed
+            .chars()
+            .map(|ch| u8::try_from(u32::from(ch)).ok())
+            .collect::<Option<Vec<u8>>>()
+        else {
+            return throw(&c, "bytesBase64: the bytes are not byte-packed");
+        };
+        Ok::<_, Error>(base64_encode(&bytes))
+    });
     native_write!("setText", |c, d, b, id: f64, s: String| {
         b.capped_text(&c, s.len())?;
         let id = node(&c, d, id)?;
@@ -5491,6 +5537,14 @@ fn install<'js>(
                     if Instant::now() > deadline.get() {
                         return throw(&c, "script budget exceeded");
                     }
+                    // F4: each in-flight fetch is a thread holding up to 32 MiB, so a loop inside the page's
+                    // script budget cannot start an unbounded number of them. Judged first, so a fetch
+                    // refused for it unpacks and copies nothing of its body.
+                    if fetches.borrow().len() >= MAX_PENDING_FETCHES {
+                        return Ok(Some(format!(
+                            "too many fetches in flight (limit {MAX_PENDING_FETCHES})"
+                        )));
+                    }
                     let base = doc.borrow().url().clone();
                     let Ok(target) = base.join(&url) else {
                         return Ok(Some("invalid url".to_owned()));
@@ -5542,13 +5596,6 @@ fn install<'js>(
                         .into_iter()
                         .filter(|(name, _)| !name.eq_ignore_ascii_case("content-type"))
                         .collect();
-                    // F4: each in-flight fetch is a thread holding up to 32 MiB, so a loop inside the page's
-                    // script budget cannot start an unbounded number of them.
-                    if fetches.borrow().len() >= MAX_PENDING_FETCHES {
-                        return Ok(Some(format!(
-                            "too many fetches in flight (limit {MAX_PENDING_FETCHES})"
-                        )));
-                    }
                     let (tx, rx) = std::sync::mpsc::channel();
                     let doc_url = base.to_string();
                     let target = target.to_string();
@@ -6662,6 +6709,22 @@ mod tests {
         );
         assert!(text.contains("\\u{1b}]52;c;cHduZWQ=\\u{7}"), "{text:?}");
         assert!(text.starts_with("meow-js console: log: "), "{text:?}");
+    }
+
+    #[test]
+    fn base64_encode_matches_the_rfc_4648_vectors() {
+        for (input, want) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(super::base64_encode(input.as_bytes()), want, "{input:?}");
+        }
+        assert_eq!(super::base64_encode(&[0, 200, 255]), "AMj/");
     }
 
     #[test]
