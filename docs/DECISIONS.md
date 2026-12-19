@@ -4083,3 +4083,17 @@ Verify: `a_script_src_with_an_absolute_url_behind_a_root_path_is_fetched_from_th
 (`crates/meow-js/tests/script_fetch.rs`, two servers: B sees `/x.js` for the parsed script and
 `/x.js?v=2` for one made with `createElement`, A sees no path starting with `/http`) failed before
 and passes after; `ordinary_script_srcs_are_not_repaired` passes both ways. Date: 2026-12-19.
+## D409: a window is its own parent and top, and nothing opened it
+
+Why: the review of a queued fix. `window.parent`, `top`, `opener`, `frameElement`, `closed` and
+`length` did not exist, so the frame-busting check older pages run (`if (top !== self)`) and code
+that reads `window.opener` saw `undefined`.
+
+How: the prelude defines them next to `self`. This build has no frames, so every window is a
+top-level one: `parent` and `top` are the window, `opener` and `frameElement` are null, `closed` is
+false and `length` is 0. Each is [Replaceable], as `innerWidth` is, so a strict-mode page that
+assigns one (`window.opener = null` is common) replaces it instead of throwing.
+
+Verify: `crates/meow-js/tests/window_identity.rs`: the identity and frame-busting tests failed before
+and pass after; the strict assignment test passes both ways and guards the [Replaceable] setters.
+Date: 2026-12-19.
