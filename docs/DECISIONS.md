@@ -3986,3 +3986,17 @@ Verify: `a_file_page_cannot_import_through_a_symlink_out_of_its_folder`,
 `an_import_out_of_a_file_pages_folder_says_so` (`crates/meow-js/tests/modules.rs`) failed before
 and pass after; `a_root_page_imports_only_the_roots_own_files` checks the root rule on the URLs
 alone. Date: 2026-12-19.
+## D403: a test proves a poll takes at most a batch of a worker's messages
+
+Why: the review of 9c0fe06. D398 bounded `poll_workers` to `socket::EVENTS_PER_POLL` messages per
+worker and poll, but no test failed with the bound taken out: a real worker's queue holds as many
+messages as one batch, so only a worker refilling it during the drain shows the difference, and that
+is a race no test can win every time.
+
+How: a `#[doc(hidden)]` seam, `Js::queue_worker_messages`, adds a worker with no thread whose outbox
+already holds the messages, as a worker that outran the page leaves it. The page has no `Worker`
+object for it, so the messages go nowhere. No runtime path calls it.
+
+Verify: `one_poll_takes_at_most_a_batch_of_a_workers_waiting_messages`
+(`crates/meow-js/tests/workers.rs`) sees 64, 64, 64 and 8 messages over four polls of 200 waiting;
+with the bound replaced by an unbounded loop it saw 200, 0, 0, 0 and failed. Date: 2026-12-19.

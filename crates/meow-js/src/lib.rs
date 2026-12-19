@@ -2201,6 +2201,18 @@ impl Js {
             .and_then(|d| self.t0.checked_add(d))
     }
 
+    /// Adds a worker whose outbox already holds `messages` messages, as a worker that outran the
+    /// page's polls leaves it; the page has no `Worker` object for it, so its messages go nowhere.
+    /// A `#[doc(hidden)]` test seam: it lets a test fill a worker's queue before a poll, so the batch
+    /// one poll takes is counted without racing a worker thread.
+    #[doc(hidden)]
+    pub fn queue_worker_messages(&self, messages: usize) {
+        let id = -1.0 - self.workers.borrow().len() as f64;
+        self.workers
+            .borrow_mut()
+            .push(worker::WorkerHandle::backlog(id, messages));
+    }
+
     /// Settle every `fetch()` whose response has arrived: the page's promise resolves or rejects, and
     /// the microtasks it queued run before this returns. The event loop calls this; it returns how many
     /// fetches settled (the caller redraws if any did).

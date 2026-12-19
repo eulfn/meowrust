@@ -162,6 +162,25 @@ impl WorkerHandle {
     }
 }
 
+impl WorkerHandle {
+    /// A worker with no thread whose outbox already holds `messages` messages, all sent before the
+    /// page looks: what a worker that outran the page's polls leaves behind, without the race. Test
+    /// seam for [`crate::Js::queue_worker_messages`].
+    pub(crate) fn backlog(id: f64, messages: usize) -> WorkerHandle {
+        let (tx, _inbox) = sync_channel::<String>(1);
+        let (outbox, rx) = sync_channel::<FromWorker>(messages.max(1));
+        for n in 0..messages {
+            let _ = outbox.try_send(FromWorker::Message(n.to_string()));
+        }
+        WorkerHandle {
+            id,
+            tx,
+            rx,
+            stop: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
 impl Drop for WorkerHandle {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
