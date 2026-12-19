@@ -4259,3 +4259,38 @@ Verify: in `crates/meow-js/tests/fetch.rs`, `a_requests_fields_are_read_only`,
 `fetch_keeps_a_requests_mode_and_init_overrides_it` and
 `fetch_keeps_a_requests_redirect_and_init_overrides_it` failed before the change (fields changed,
 the cross-origin request was attempted, the redirected response resolved) and pass. Date: 2026-12-19.
+## D418: a page is public by where its host answered, and a public host stays public
+
+Why: the review of `e412df7` (D401). `site::public_document` decided by the host's spelling alone,
+so `http://nas.local/`, `http://router.lan/` or `http://intranet.corp.example/` counted as public
+pages. Those names answer LAN addresses, so every request such a page made to its own host (scripts,
+styles, images, `fetch()`) was refused: the page loaded and was broken. A plain set of "hosts loaded
+locally" would fix that and open a hole: a page loaded from a public address could rebind its name to
+127.0.0.1 and `window.open` it, marking the host local and freeing the first tab's own-host requests.
+
+How: one process-wide map, host to `Local` or `Public`, filled by top-level loads. A thread-local
+`TopLevel` guard, held around each hop of a `Jar::TopLevel` request as `PublicOnly` is, tells the
+resolver to record where the host answered: `Public` when any address is outside this machine and the
+local network, `Local` when all are inside. Two rules:
+- `Public` is permanent. Nothing changes it back, and it is never pushed out.
+- `Local` is recorded only for a host that is not `Public`.
+The map is capped at 4096 hosts. Past it a new `Local` host is not kept, so it is judged (the safe
+side), and a new `Public` host takes a `Local` entry's place; when every entry is `Public` the new one
+is not kept, which judges it just the same. `public_document` is a public page's host spelling test
+and `map[host] != Local`; it is the only copy of the rule, so `ws.rs` now uses `site`'s
+`public_document`, `local_host` and `local_address` instead of its own. Behind an HTTP proxy the
+proxy resolves the name and nothing is recorded, so such hosts are judged by spelling as before.
+
+The pool test from D411 (`a_public_pages_request_does_not_reuse_a_pooled_connection_to_a_local_address`)
+now opens with one top-level load of its name at a public address. Without it, the name is only ever
+seen on this machine, which makes its page a LAN page whose own-host requests may use the pooled
+connection; the attack that test covers is a public page's, and a public page's name is now one first
+loaded at a public address. The rest of the test is unchanged.
+
+Verify: in `crates/meow-net/src/lib.rs`, `a_lan_site_opened_by_name_keeps_its_own_sub_resources`
+failed on staging (its script was refused as a public page reaching the local network) and passes.
+`a_host_first_seen_public_stays_judged_after_a_local_top_level_load` passes on staging, where every
+name is judged by spelling, and failed with `Local` allowed to replace `Public` (the plain-set
+design): the rebound page's own-host request connected. `a_public_mark_stays_and_the_reach_map_keeps_its_cap`
+(`site.rs`) holds both rules and the cap on a small map. The own-host test and the edited pool test
+passed 10 runs in a row. Date: 2026-12-19.
