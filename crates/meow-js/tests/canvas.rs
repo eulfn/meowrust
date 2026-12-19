@@ -218,3 +218,51 @@ fn path2d_takes_svg_path_data_and_restore_drops_the_clip_and_the_style() {
         "0,255,0,255 | 0,0,0,0 | 0,255,0,255 | 255,0,0,255 | 0,0,0,0 | 0,255,0,255"
     );
 }
+
+#[test]
+fn patterns_tile_a_canvas_and_follow_their_transform() {
+    assert_eq!(
+        out(r##"
+          var ctx = c.getContext("2d");
+          var tile = document.createElement("canvas");
+          tile.width = 4; tile.height = 4;
+          var t = tile.getContext("2d");
+          t.fillStyle = "red"; t.fillRect(0, 0, 2, 4);
+          t.fillStyle = "blue"; t.fillRect(2, 0, 2, 4);
+          ctx.fillStyle = ctx.createPattern(tile, "repeat");
+          ctx.fillRect(0, 0, 16, 16);
+          var tiled = [px(ctx, 1, 1), px(ctx, 3, 1), px(ctx, 5, 1)];
+          ctx.clearRect(0, 0, 300, 150);
+          ctx.fillStyle = ctx.createPattern(tile, "no-repeat");
+          ctx.fillRect(0, 0, 16, 16);
+          var once = px(ctx, 5, 1);
+          var big = ctx.createPattern(tile, "repeat");
+          big.setTransform({ a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 });
+          ctx.fillStyle = big;
+          ctx.fillRect(0, 20, 16, 16);
+          out(tiled.concat([once, px(ctx, 5, 21), (function () { try { ctx.createPattern(tile, "sideways"); return "made"; } catch (e) { return e.name; } })()]).join(" | "));
+        "##),
+        "255,0,0,255 | 0,0,255,255 | 255,0,0,255 | 0,0,0,0 | 0,0,255,255 | SyntaxError"
+    );
+}
+
+#[test]
+fn points_are_tested_against_paths_and_strokes() {
+    assert_eq!(
+        out(r##"
+          var ctx = c.getContext("2d");
+          ctx.translate(10, 10);
+          ctx.beginPath();
+          ctx.rect(0, 0, 20, 20);
+          ctx.rect(5, 5, 10, 10);
+          var inside = ctx.isPointInPath(15, 15), outside = ctx.isPointInPath(5, 5);
+          var evenodd = ctx.isPointInPath(20, 20, "evenodd"), nonzero = ctx.isPointInPath(20, 20);
+          var p = new Path2D(); p.rect(0, 0, 10, 10);
+          var viaPath = ctx.isPointInPath(p, 15, 15) + "," + ctx.isPointInPath(p, 5, 5);
+          ctx.resetTransform();
+          ctx.beginPath(); ctx.moveTo(0, 50); ctx.lineTo(100, 50); ctx.lineWidth = 10;
+          out([inside, outside, evenodd, nonzero, viaPath, ctx.isPointInStroke(50, 53), ctx.isPointInStroke(50, 60)].join(" "));
+        "##),
+        "true false false true true,false true false"
+    );
+}
