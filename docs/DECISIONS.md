@@ -2736,3 +2736,25 @@ font, right and centre alignment with the top baseline, and a stroke, a `maxWidt
 `font` ignored. `canvas.rs` still passes. meow-js and meow-shell match staging's results. Date:
 2026-12-19.
 
+## D380: Canvas patterns and hit testing
+
+Why: after canvas drawing and text (D376, D377), `createPattern` still answered null, so tiled
+backgrounds and textured fills took a fallback, and `isPointInPath`/`isPointInStroke` always answered
+false, so games and charts could not tell which shape a click landed on. Fen chose to keep building on
+the open canvas PRs.
+
+How: a `CanvasPattern` holds its source (another canvas or an `<img>`), its repetition and its own
+transform; as a style it reaches the natives as a fourth style kind. The native finds the source's
+pixels when the pattern is used (a copy for a canvas, so a canvas may tile itself; nothing for an
+image not loaded yet) and the canvas draws it as a tiny-skia pattern shader under the page's transform
+and the pattern's own. `no-repeat` pads the bitmap with a transparent pixel and spreads that edge; tiny-
+skia has no one-axis repeat, so `repeat-x` and `repeat-y` repeat both ways (a named gap). Hit testing
+renders the path, or its stroke under the stroke-time transform, into a one-pixel mask at the point's
+pixel centre, without anti-aliasing, and answers whether that pixel is covered; the point is in the
+canvas's own coordinates and a Path2D goes through the transform, as the spec says.
+
+Verify: two tests in `crates/meow-js/tests/canvas.rs` were RED first (`createPattern` answered null;
+every hit answered false) and GREEN after: repeat, no-repeat, a pattern transform and a bad repetition
+refused; and a transformed path with nonzero and even-odd rules, a Path2D, and a stroke. The other
+canvas tests still pass. meow-js and meow-shell match staging's results. Date: 2026-12-19.
+

@@ -186,15 +186,18 @@ fn color(r: f64, g: f64, b: f64, a: f64, alpha: f32) -> Color {
     Color::from_rgba(c(r), c(g), c(b), (a.clamp(0.0, 1.0) as f32) * alpha).unwrap_or(Color::BLACK)
 }
 
-/// The paint for a style list: [0, r, g, b, a], [1, x0, y0, x1, y1, n, stops], or
-/// [2, x0, y0, r0, x1, y1, r1, n, stops], each stop being offset, r, g, b, a. A gradient's points are in
-/// the page's coordinates, so its shader takes the transform.
-fn paint(
+/// The paint for a style list: [0, r, g, b, a], [1, x0, y0, x1, y1, n, stops],
+/// [2, x0, y0, r0, x1, y1, r1, n, stops] (each stop being offset, r, g, b, a), or a pattern
+/// [3, source kind, source, repetition, a, b, c, d, e, f] whose bitmap the caller found (`pattern`,
+/// already padded for `no-repeat`). A gradient's points and a pattern's tiles are in the page's
+/// coordinates, so their shader takes the transform.
+fn paint<'a>(
     style: &[f64],
     alpha: f32,
     mode: BlendMode,
     transform: Transform,
-) -> Option<Paint<'static>> {
+    pattern: Option<&'a Pixmap>,
+) -> Option<Paint<'a>> {
     let v = |i: usize| style.get(i).copied().filter(|x| x.is_finite());
     let stops = |from: usize| -> Option<Vec<GradientStop>> {
         let n = v(from)? as usize;
@@ -226,6 +229,27 @@ fn paint(
             SpreadMode::Pad,
             transform,
         )?,
+        3 => {
+            let source = pattern?;
+            let m: Vec<f32> = (4..10)
+                .map(|i| v(i).unwrap_or(if i == 4 || i == 7 { 1.0 } else { 0.0 }) as f32)
+                .collect();
+            let mut local = Transform::from_row(m[0], m[1], m[2], m[3], m[4], m[5]);
+            // `no-repeat`'s bitmap has a transparent border of one pixel, which `Pad` spreads.
+            let spread = if v(3)? as u32 == 3 {
+                local = local.pre_translate(-1.0, -1.0);
+                SpreadMode::Pad
+            } else {
+                SpreadMode::Repeat
+            };
+            Pattern::new(
+                source.as_ref(),
+                spread,
+                FilterQuality::Bilinear,
+                alpha,
+                transform.pre_concat(local),
+            )
+        }
         _ => return None,
     };
     Some(Paint {
@@ -271,7 +295,15 @@ impl Canvases {
     }
 
     /// Fills (`kind` 0), strokes (1) or clips to (2) a path given in device coordinates.
-    pub(crate) fn path(&mut self, id: usize, kind: u32, list: &[f64], style: &[f64], opts: &[f64]) {
+    pub(crate) fn path(
+        &mut self,
+        id: usize,
+        kind: u32,
+        list: &[f64],
+        style: &[f64],
+        opts: &[f64],
+        pattern: Option<&Pixmap>,
+    ) {
         let Some(c) = self.map.get_mut(&id) else {
             return;
         };
@@ -282,7 +314,7 @@ impl Canvases {
         let transform = opts.transform();
         match kind {
             0 => {
-                if let Some(paint) = paint(style, opts.alpha(), opts.blend(), transform) {
+                if let Some(paint) = paint(style, opts.alpha(), opts.blend(), transform, pattern) {
                     pixmap.fill_path(
                         &device,
                         &paint,
@@ -304,8 +336,13 @@ impl Canvases {
                     None => (device, Transform::identity()),
                 };
                 // The paint's shader already maps through `xf`, so it is given in local coordinates.
-                if let Some(paint) = paint(style, opts.alpha(), opts.blend(), Transform::identity())
-                {
+                if let Some(paint) = paint(
+                    style,
+                    opts.alpha(),
+                    opts.blend(),
+                    Transform::identity(),
+                    pattern,
+                ) {
                     pixmap.stroke_path(&shape, &paint, &opts.stroke(), xf, c.clip.as_ref());
                     c.dirty = true;
                 }
@@ -489,6 +526,7 @@ impl Canvases {
         squeeze: f32,
         style: &[f64],
         opts: &[f64],
+        pattern: Option<&Pixmap>,
     ) {
         let Some(c) = self.map.get_mut(&id) else {
             return;
@@ -500,7 +538,7 @@ impl Canvases {
         let place = Transform::from_row(squeeze, 0.0, 0.0, 1.0, x, y);
         // The style's gradient is in the page's coordinates, not the text's own.
         let Some(back) = place.invert() else { return };
-        let Some(paint) = paint(style, opts.alpha(), opts.blend(), back) else {
+        let Some(paint) = paint(style, opts.alpha(), opts.blend(), back, pattern) else {
             return;
         };
         let transform = opts.transform().pre_concat(place);
@@ -582,4 +620,53 @@ pub(crate) fn pixmap_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<P
         to.copy_from_slice(&[pm(from[0]), pm(from[1]), pm(from[2]), from[3]]);
     }
     Some(pixmap)
+}
+
+/// A pattern's bitmap for its repetition: `no-repeat` (3) gets a transparent border of one pixel, so
+/// spreading its edge spreads nothing.
+pub(crate) fn pattern_bitmap(source: Pixmap, repetition: u32) -> Option<Pixmap> {
+    if repetition != 3 {
+        return Some(source);
+    }
+    let mut padded = Pixmap::new(source.width() + 2, source.height() + 2)?;
+    padded.draw_pixmap(
+        1,
+        1,
+        source.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+    Some(padded)
+}
+
+/// `isPointInPath` (`kind` 0, with the fill rule in `opts`) and `isPointInStroke` (1, with the line
+/// settings in `opts`): whether the pixel centre at `x, y`, in device coordinates, is inside the path
+/// given in device coordinates, or inside its stroke drawn under the transform in `opts`.
+pub(crate) fn hit(kind: u32, list: &[f64], x: f64, y: f64, opts: &[f64]) -> bool {
+    let (Some(device), true) = (path(list), x.is_finite() && y.is_finite()) else {
+        return false;
+    };
+    let opts = Opts(opts);
+    let (shape, rule) = if kind == 1 {
+        let transform = opts.transform();
+        let Some(local) = transform.invert().and_then(|inv| device.transform(inv)) else {
+            return false;
+        };
+        let Some(stroked) = local
+            .stroke(&opts.stroke(), 1.0)
+            .and_then(|p| p.transform(transform))
+        else {
+            return false;
+        };
+        (stroked, FillRule::Winding)
+    } else {
+        (device, opts.rule())
+    };
+    let Some(mut mask) = Mask::new(1, 1) else {
+        return false;
+    };
+    let at = Transform::from_translate(0.5 - x as f32, 0.5 - y as f32);
+    mask.fill_path(&shape, rule, false, at);
+    mask.data()[0] > 0
 }

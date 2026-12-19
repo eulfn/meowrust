@@ -4093,7 +4093,22 @@
       if (this._stops.length < 256) this._stops.push([offset, c]);
     }
   }
-  class CanvasPattern { setTransform() {} }
+  // A pattern tiles another canvas's or a loaded `<img>`'s pixels; the bitmap is read when it is used.
+  const REPETITIONS = ["repeat", "repeat-x", "repeat-y", "no-repeat"]; // bounded: a fixed list nothing appends to.
+  class CanvasPattern {
+    constructor(kind, source, repetition, token) {
+      if (token !== NODE_TOKEN) throw new TypeError("Illegal constructor");
+      this._kind = kind;
+      this._source = source;
+      this._rep = repetition;
+      this._m = [1, 0, 0, 1, 0, 0];
+    }
+    setTransform(m) {
+      if (m === undefined) { this._m = [1, 0, 0, 1, 0, 0]; return; }
+      const t = [m.a ?? 1, m.b ?? 0, m.c ?? 0, m.d ?? 1, m.e ?? 0, m.f ?? 0].map(Number);
+      if (fin(...t)) this._m = t;
+    }
+  }
   // A style as the native's list: a colour, or a gradient with its stops sorted by offset.
   const styleList = (style) => {
     if (style instanceof CanvasGradient) {
@@ -4101,6 +4116,7 @@
       if (!stops.length) return [0, 0, 0, 0, 0];
       return [style._kind, ...style._coords, stops.length, ...stops.flatMap(([o, c]) => [o, ...c])];
     }
+    if (style instanceof CanvasPattern) return [3, style._kind, style._source, style._rep, ...style._m];
     return [0, ...style];
   };
   // bounded: a fixed list nothing appends to.
@@ -4524,9 +4540,24 @@
     fill(a, b) { const [seg, rule] = this._target(a, b); this._draw(0, seg, this._s.fillStyle, rule); }
     stroke(path) { const [seg] = this._target(path); this._draw(1, seg, this._s.strokeStyle, "nonzero"); }
     clip(a, b) { const [seg, rule] = this._target(a, b); this._draw(2, seg, null, rule); }
-    // shortcut: hit testing is not implemented; nothing is ever inside a path here.
-    isPointInPath() { return false; }
-    isPointInStroke() { return false; }
+    // Hit testing: the point is in the canvas's own coordinates (not through the transform), as the
+    // spec says; a Path2D goes through the transform first, like a fill of it.
+    isPointInPath(a, b, c, d) {
+      this._sync();
+      const path = a instanceof Path2D;
+      const [x, y, rule] = path ? [b, c, d] : [a, b, c];
+      const [seg] = this._target(path ? a : undefined);
+      const opts = this._opts();
+      opts[2] = rule === "evenodd" ? 1 : 0;
+      return n.canvasHit(0, seg, Number(x), Number(y), opts);
+    }
+    isPointInStroke(a, b, c) {
+      this._sync();
+      const path = a instanceof Path2D;
+      const [x, y] = path ? [b, c] : [a, b];
+      const [seg] = this._target(path ? a : undefined);
+      return n.canvasHit(1, seg, Number(x), Number(y), this._opts());
+    }
     setLineDash(list) {
       const d = Array.from(list, Number);
       if (d.some((x) => !Number.isFinite(x) || x < 0)) return;
@@ -4546,8 +4577,18 @@
       if (c[2] < 0 || c[5] < 0) throw new DOMException("a radius is negative", "IndexSizeError");
       return new CanvasGradient(2, c);
     }
-    // shortcut: patterns are not drawn; a page that checks for null takes its fallback.
-    createPattern() { return null; }
+    createPattern(src, repetition) {
+      const rep = repetition === null || repetition === undefined || repetition === "" ? "repeat" : String(repetition);
+      const index = REPETITIONS.indexOf(rep);
+      if (index < 0) throw new DOMException("the repetition is not one a pattern takes", "SyntaxError");
+      let kind;
+      if (src instanceof HTMLCanvasElementClass) {
+        if (!src.width || !src.height) throw new DOMException("the canvas has no pixels", "InvalidStateError");
+        kind = 0;
+      } else if (src instanceof Element && src.tagName === "IMG") kind = 1;
+      else throw new TypeError("createPattern takes an image or a canvas");
+      return new CanvasPattern(kind, src._id, index, NODE_TOKEN);
+    }
     createConicGradient() { return new CanvasGradient(1, [0, 0, 1, 0]); }
     // Images.
     drawImage(src, ...a) {

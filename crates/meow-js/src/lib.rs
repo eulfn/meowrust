@@ -3162,6 +3162,27 @@ pub fn unfid(handle: f64) -> NodeId {
     })
 }
 
+/// A pattern style's bitmap ([3, source kind, source, repetition, ...]): another canvas's (kind 0) or a
+/// loaded `<img>`'s (kind 1), padded for `no-repeat`; `None` for any other style or a source with no
+/// pixels yet.
+fn pattern_source(
+    canvases: &canvas::Canvases,
+    d: &BaseDocument,
+    style: &[f64],
+) -> Option<tiny_skia::Pixmap> {
+    if style.first().copied() != Some(3.0) {
+        return None;
+    }
+    let source = unfid(*style.get(2)?);
+    let pixmap = if style.get(1).copied() == Some(0.0) {
+        canvases.snapshot(source.as_u64() as usize)?
+    } else {
+        let img = d.get_node(source)?.element_data()?.raster_image_data()?;
+        canvas::pixmap_from_rgba(img.width, img.height, img.data.as_ref())?
+    };
+    canvas::pattern_bitmap(pixmap, style.get(3).copied().unwrap_or(0.0) as u32)
+}
+
 /// A canvas `font` as the prelude parsed it: families, then [size px, weight, italic].
 fn text_font<'a>(families: &'a str, font: &[f64]) -> canvas_text::TextFont<'a> {
     let at = |i: usize, v: f64| font.get(i).copied().filter(|x| x.is_finite()).unwrap_or(v) as f32;
@@ -4444,10 +4465,16 @@ fn install<'js>(
         let canvases = canvases.clone();
         native!(
             "canvasPath",
-            |_c, _d, id: f64, kind: u32, path: Vec<f64>, style: Vec<f64>, opts: Vec<f64>| {
-                canvases
-                    .borrow_mut()
-                    .path(unfid(id).as_u64() as usize, kind, &path, &style, &opts);
+            |_c, d, id: f64, kind: u32, path: Vec<f64>, style: Vec<f64>, opts: Vec<f64>| {
+                let pattern = pattern_source(&canvases.borrow(), d, &style);
+                canvases.borrow_mut().path(
+                    unfid(id).as_u64() as usize,
+                    kind,
+                    &path,
+                    &style,
+                    &opts,
+                    pattern.as_ref(),
+                );
                 Ok::<_, Error>(())
             }
         );
@@ -4525,6 +4552,15 @@ fn install<'js>(
             }
         );
     }
+    native!("canvasHit", |_c,
+                          _d,
+                          kind: u32,
+                          path: Vec<f64>,
+                          x: f64,
+                          y: f64,
+                          opts: Vec<f64>| {
+        Ok::<_, Error>(canvas::hit(kind, &path, x, y, &opts))
+    });
     // Canvas text: `families` and `font`'s [size px, weight, italic] are the context's `font` as the
     // prelude parsed it; for drawing, `font` goes on with x, y, align (0 start/left, 1 end/right,
     // 2 center), baseline (0 alphabetic, 1 top, 2 hanging, 3 middle, 4 ideographic/bottom), the
@@ -4562,6 +4598,7 @@ fn install<'js>(
                 // `font` carries the place after the font's own four numbers, then whether to stroke.
                 let place: Vec<f64> = font.iter().skip(3).copied().collect();
                 let stroke = font.get(8).is_some_and(|v| *v != 0.0);
+                let pattern = pattern_source(&canvases.borrow(), d, &style);
                 let shaped = canvas_text::shape(
                     &d.font_context(),
                     &text,
@@ -4602,6 +4639,7 @@ fn install<'js>(
                     squeeze,
                     &style,
                     &opts,
+                    pattern.as_ref(),
                 );
                 Ok::<_, Error>(())
             }
