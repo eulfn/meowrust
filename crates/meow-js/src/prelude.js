@@ -5626,6 +5626,10 @@
       this._settling = false;
       if (this._done) return;
       if (this._queue.length) { this._kick(); return; }
+      if (this.mode !== "readonly") {
+        const refused = idbSave();
+        if (refused != null) { this._abort(idbErr("QuotaExceededError", String(refused))); return; }
+      }
       this._done = true;
       this.db._txs.delete(this);
       idbFire(this, "complete");
@@ -5645,6 +5649,9 @@
           if (store) { store.records = s.records; store.current = s.current; }
         }
       }
+      // Another transaction's commit may have saved this one's changes meanwhile: save the set
+      // as it now is (it only shrinks back, so the quotas cannot refuse it).
+      if (this.mode !== "readonly") idbSave();
       this.error = error;
       for (const { req } of this._queue.splice(0)) {
         req.readyState = "done";
@@ -5934,6 +5941,119 @@
   // Every database this document opened, by name.
   // bounded: the page's JS heap (MEMORY_LIMIT) holds them; nothing outlives the document.
   const IDB_DATABASES = new Map();
+  // --- indexedDB on disk (D378): the site's databases are read from its file once, at the first use of
+  // `indexedDB` in this document, and the whole set is handed to the native after each committed
+  // write; a save the native refuses (the site's or the total quota) aborts that transaction with a
+  // `QuotaExceededError`. Values keep their kinds through a tagged JSON form: dates, regular
+  // expressions, binary data, maps, sets, blobs and files, `undefined`, NaN, the infinities and -0,
+  // and objects reached twice (cycles included).
+  const TYPED_ARRAYS = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array,
+    Float32Array, Float64Array, BigInt64Array, BigUint64Array, DataView };
+  const bytesB64 = (bytes) => btoa(packedBytes(bytes));
+  const b64Bytes = (s) => {
+    const bin = atob(s);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  };
+  const idbEncode = (v, seen) => {
+    if (v === undefined) return { $: "u" };
+    if (typeof v === "number") return Number.isFinite(v) && !Object.is(v, -0) ? v : { $: "n", v: Object.is(v, -0) ? "-0" : String(v) };
+    if (v === null || typeof v === "string" || typeof v === "boolean") return v;
+    if (typeof v === "bigint") return { $: "bi", v: String(v) };
+    if (typeof v !== "object") return { $: "u" };
+    if (seen.has(v)) return { $: "ref", i: seen.get(v) };
+    const i = seen.size;
+    seen.set(v, i);
+    if (v instanceof Date) return { $: "d", i, v: v.getTime() };
+    if (v instanceof RegExp) return { $: "re", i, s: v.source, f: v.flags };
+    if (v instanceof ArrayBuffer) return { $: "ab", i, b: bytesB64(new Uint8Array(v)) };
+    if (ArrayBuffer.isView(v)) {
+      const name = Object.keys(TYPED_ARRAYS).find((k) => v instanceof TYPED_ARRAYS[k]) || "Uint8Array";
+      return { $: "ta", i, t: name, b: bytesB64(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)) };
+    }
+    if (v instanceof Map) return { $: "m", i, e: [...v].map(([k, x]) => [idbEncode(k, seen), idbEncode(x, seen)]) };
+    if (v instanceof Set) return { $: "s", i, e: [...v].map((x) => idbEncode(x, seen)) };
+    if (v instanceof File) return { $: "f", i, n: v.name, t: v.type, l: v.lastModified, b: bytesB64(v._bytes) };
+    if (v instanceof Blob) return { $: "bl", i, t: v.type, b: bytesB64(v._bytes) };
+    if (Array.isArray(v)) return { $: "a", i, e: v.map((x) => idbEncode(x, seen)) };
+    const p = {};
+    for (const k of Object.keys(v)) p[k] = idbEncode(v[k], seen);
+    return { $: "o", i, p };
+  };
+  const idbDecode = (e, refs) => {
+    if (e === null || typeof e !== "object") return e;
+    const keep = (x) => { refs[e.i] = x; return x; };
+    switch (e.$) {
+      case "u": return undefined;
+      case "n": return Number(e.v);
+      case "bi": return BigInt(e.v);
+      case "ref": return refs[e.i];
+      case "d": return keep(new Date(e.v));
+      case "re": return keep(new RegExp(e.s, e.f));
+      case "ab": return keep(b64Bytes(e.b).buffer);
+      case "ta": {
+        const C = TYPED_ARRAYS[e.t] || Uint8Array;
+        return keep(new C(b64Bytes(e.b).buffer));
+      }
+      case "m": {
+        const m = keep(new Map());
+        for (const [k, x] of e.e) m.set(idbDecode(k, refs), idbDecode(x, refs));
+        return m;
+      }
+      case "s": {
+        const s = keep(new Set());
+        for (const x of e.e) s.add(idbDecode(x, refs));
+        return s;
+      }
+      case "f": return keep(new File([b64Bytes(e.b)], e.n, { type: e.t, lastModified: e.l }));
+      case "bl": return keep(new Blob([b64Bytes(e.b)], { type: e.t }));
+      case "a": {
+        const a = keep([]);
+        for (const x of e.e) a.push(idbDecode(x, refs));
+        return a;
+      }
+      case "o": {
+        const o = keep({});
+        for (const k of Object.keys(e.p)) o[k] = idbDecode(e.p[k], refs);
+        return o;
+      }
+      default: return undefined;
+    }
+  };
+  let idbLoaded = false;
+  const idbLoad = () => {
+    if (idbLoaded) return;
+    idbLoaded = true;
+    const text = n.idbLoad();
+    if (!text) return;
+    let saved;
+    try { saved = JSON.parse(text); } catch (_) { return; }
+    for (const d of saved.dbs || []) {
+      const stores = new Map();
+      for (const s of d.stores) {
+        stores.set(s.name, {
+          name: s.name, keyPath: s.keyPath, autoIncrement: s.autoIncrement, current: s.current,
+          indexes: new Map(s.indexes.map((x) => [x.name, x])),
+          records: s.records.map(([k, v]) => ({ k: idbDecode(k, []), v: idbDecode(v, []) })),
+        });
+      }
+      IDB_DATABASES.set(d.name, { name: d.name, version: d.version, stores, conns: new Set() });
+    }
+  };
+  // The whole set as the file's text ("" for none); answers the native's refusal, or null.
+  const idbSave = () => {
+    const dbs = [...IDB_DATABASES.values()].map((r) => ({
+      name: r.name,
+      version: r.version,
+      stores: [...r.stores.values()].map((s) => ({
+        name: s.name, keyPath: s.keyPath, autoIncrement: s.autoIncrement, current: s.current,
+        indexes: [...s.indexes.values()],
+        records: s.records.map((x) => [idbEncode(x.k, new Map()), idbEncode(x.v, new Map())]),
+      })),
+    }));
+    return n.idbSave(dbs.length ? JSON.stringify({ v: 1, dbs }) : "");
+  };
   // Tells the other open connections of `rec` that its version is changing; one that does not close
   // is not waited for (no `blocked`).
   const versionChange = (rec, oldVersion, newVersion, except) => {
@@ -5951,6 +6071,7 @@
       }
       const req = new IDBOpenDBRequest();
       addTimer(() => {
+        idbLoad();
         let rec = IDB_DATABASES.get(name);
         const fresh = !rec;
         if (rec && version !== undefined && version < rec.version) {
@@ -5998,12 +6119,14 @@
       name = String(name);
       const req = new IDBOpenDBRequest();
       addTimer(() => {
+        idbLoad();
         const rec = IDB_DATABASES.get(name);
         const oldVersion = rec ? rec.version : 0;
         if (rec) {
           versionChange(rec, oldVersion, null, null);
           for (const db of rec.conns) db._closed = true;
           IDB_DATABASES.delete(name);
+          idbSave();
         }
         req.readyState = "done";
         idbFire(req, "success", new IDBVersionChangeEvent("success", { oldVersion, newVersion: null }));
@@ -6011,6 +6134,7 @@
       return req;
     }
     databases() {
+      idbLoad();
       return Promise.resolve([...IDB_DATABASES.values()].map((r) => ({ name: r.name, version: r.version })));
     }
     cmp(a, b) { return idbCmp(keyOf(a), keyOf(b)); }
