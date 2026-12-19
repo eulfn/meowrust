@@ -16,6 +16,7 @@ use anyrender_vello::{VelloWindowRenderer, wgpu};
 use blitz_dom::Document;
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
 use blitz_traits::shell::ColorScheme;
+use meow_shell::chrome::ChromeRenderer;
 use meow_shell::crash;
 use meow_shell::exit::{EXIT_WAIT, quiet_before_exit};
 use meow_shell::find::{find_after, select_match};
@@ -54,6 +55,12 @@ const STACK: usize = 256 << 20;
 /// How long a transient status (Ctrl+Shift+S's path or failure, Ctrl+Shift+D's scheme) stays in the
 /// title before the tab's own title returns.
 const TITLE_HOLD: Duration = Duration::from_secs(3);
+
+/// The window's renderer: the GPU one, with the shell's loading bar painted over the page.
+type WindowRend = ChromeRenderer<VelloWindowRenderer>;
+
+/// How often the loading bar is repainted while it moves; it eases, so this is smooth enough.
+const BAR_FRAME: Duration = Duration::from_millis(50);
 
 /// `main` is a thin launcher so every Blitz call runs on [`STACK`]. Keeping the event loop on that
 /// worker also covers the first paint and every later resolve, not just the initial document build.
@@ -321,7 +328,10 @@ fn run(started: Instant) -> ExitCode {
     }
     application.refresh = first_refresh;
     application.session = session.clone();
-    application.add_window(WindowConfig::new(Box::new(doc), VelloWindowRenderer::new()));
+    application.add_window(WindowConfig::new(
+        Box::new(doc),
+        ChromeRenderer::new(VelloWindowRenderer::new()),
+    ));
     // batch-6 T3: only now do the saved tabs start loading, on a worker of their own, so no server's
     // wait can hold up the window.
     application.start_restore(restore);
@@ -607,7 +617,7 @@ impl FrameClock {
 /// counted too: `View::resume` requests a redraw while the renderer is `Pending`, and that
 /// `RedrawRequested` enters `View::redraw`, which calls `complete_resume` and paints the frame.
 struct Shell {
-    inner: BlitzApplication<VelloWindowRenderer>,
+    inner: BlitzApplication<WindowRend>,
     clock: Arc<FrameClock>,
     target: Option<u32>,
     proxy: BlitzShellProxy,
@@ -640,6 +650,8 @@ struct Shell {
     /// Keys whose press we handled; their release must not reach the page either.
     held_ours: std::collections::HashSet<KeyCode>,
     titled: bool,
+    /// When the moving loading bar is next repainted; `None` while nothing loads.
+    bar_next: Option<Instant>,
     /// A `<meta http-equiv="refresh">` of the page in the window: when to follow it and where. Any
     /// later page swap replaces or clears it, so a tab switch or a navigation cancels it.
     refresh: Option<(std::time::Instant, meow_nav::Url)>,
@@ -678,6 +690,8 @@ struct Pending {
     /// The load answers an address the user typed (T4, U1): its landing is recorded as typed, and a page's
     /// own navigation cannot supersede it. It is dropped with the load, so Esc or a newer load clears it.
     typed: bool,
+    /// When the load started: the loading bar's clock.
+    started: Instant,
 }
 
 /// A page's own navigation (a meta refresh, a script) is not allowed to cancel a load the user typed (U1).
@@ -727,6 +741,7 @@ impl Shell {
             paste_serial: None,
             held_ours: Default::default(),
             titled: false,
+            bar_next: None,
             refresh: None,
             refresh_chain: RefreshChain::default(),
             refresh_landing: false,
@@ -1067,6 +1082,7 @@ impl Shell {
             loading: pending,
             new_tab,
             typed,
+            started: Instant::now(),
         });
     }
 
@@ -1117,6 +1133,44 @@ impl Shell {
                 let page = self.tabs.tab_mut().nav.land(done);
                 self.show(window_id, page, pending.typed);
             }
+        }
+    }
+
+    /// Show the loading bar while the active tab's navigation is in flight, and keep it moving: a
+    /// repaint every [`BAR_FRAME`], merged with whatever the loop already waits for. A background
+    /// tab's load draws no bar, as it leaves the title alone.
+    fn sync_loading_bar(&mut self, event_loop: &dyn ActiveEventLoop) {
+        let since = self
+            .pending
+            .as_ref()
+            .filter(|pending| pending.new_tab.is_none())
+            .map(|pending| pending.started);
+        let Some(view) = self.inner.windows.values_mut().next() else {
+            return;
+        };
+        let scale = view.window.scale_factor();
+        let state = &mut view.renderer.state;
+        let changed = state.loading_since != since || state.scale != scale;
+        state.loading_since = since;
+        state.scale = scale;
+        let Some(_) = since else {
+            self.bar_next = None;
+            if changed {
+                view.request_redraw();
+            }
+            return;
+        };
+        let now = Instant::now();
+        if changed || self.bar_next.is_none_or(|next| next <= now) {
+            view.request_redraw();
+            self.bar_next = Some(now + BAR_FRAME);
+        }
+        if let Some(next) = self.bar_next {
+            let flow = match event_loop.control_flow() {
+                ControlFlow::WaitUntil(t) => ControlFlow::WaitUntil(t.min(next)),
+                _ => ControlFlow::WaitUntil(next),
+            };
+            event_loop.set_control_flow(flow);
         }
     }
 
@@ -1874,7 +1928,7 @@ impl Shell {
         true
     }
 
-    fn add_window(&mut self, window: WindowConfig<VelloWindowRenderer>) {
+    fn add_window(&mut self, window: WindowConfig<WindowRend>) {
         self.inner.add_window(window);
         // The View seeds its viewport from winit's theme (`Light` when the backend reports none); the
         // scheme this run detected, and Ctrl+Shift+D owns, is written on top before the first paint.
@@ -2290,6 +2344,8 @@ impl ApplicationHandler for Shell {
             }
         }
 
+        self.sync_loading_bar(event_loop);
+
         // A static document queues exactly one redraw (`View::resume`) and an animating one
         // re-arms itself, so neither reliably produces N. Ask for the next frame ourselves.
         if self.more_frames()
@@ -2304,7 +2360,7 @@ impl ApplicationHandler for Shell {
 /// provider are carried over through a throwaway document, because `View::replace_document` reads
 /// them from the document being replaced and drops it.
 fn swap_doc(
-    windows: &mut std::collections::HashMap<WindowId, blitz_shell::View<VelloWindowRenderer>>,
+    windows: &mut std::collections::HashMap<WindowId, blitz_shell::View<WindowRend>>,
     window_id: WindowId,
     new: Box<dyn Document>,
 ) -> Box<dyn Document> {
