@@ -134,6 +134,9 @@
   subtree resolved on demand — and the initial `display`/`visibility` for a detached node or before the
   first frame, `""` for the rest), and there is no restyle before a read, so after a DOM change the
   value is the previous frame's until the next frame (width, height and margins read the last layout),
+  element geometry (`getBoundingClientRect`, `getClientRects` with one rect per element rather than per
+  line, `offset*`, `client*` and `scroll*`: the box of the last layout, so the same frame lag as
+  `getComputedStyle`, and zero before the first frame, outside the document or under `display: none`),
   `getSelection` (D49: `toString` reads the text Ctrl+C copies, `rangeCount`/`isCollapsed` count the
   selection's ranges without building it — a selection made only of inline boxes is still a range — and
   `removeAllRanges` clears it; no `anchorNode`/`focusNode`/`getRangeAt`) and
