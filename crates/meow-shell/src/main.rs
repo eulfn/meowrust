@@ -18,7 +18,7 @@ use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConf
 use blitz_traits::shell::ColorScheme;
 use meow_shell::crash;
 use meow_shell::exit::{EXIT_WAIT, quiet_before_exit};
-use meow_shell::find::find_step;
+use meow_shell::find::{find_after, select_match};
 use meow_shell::interact::{
     Activation, LinkNav, activate, focus_step, hovered_link, hovered_new_tab_link, page_wants_keys,
     scroll_for_key, scroll_to_fragment, select_all_text,
@@ -631,6 +631,10 @@ struct Shell {
     /// Ctrl+V or Shift+Insert in the address bar or find asked for the clipboard; `window_event` sends
     /// the request, since only it holds the event loop.
     paste_wanted: bool,
+    /// The needle the last find Enter ran and the match it moved to (zero-based), so the next Enter
+    /// steps on from that match. It counts only while the find prompt still shows that search's
+    /// status: an edit to the query, or a new Ctrl+F, clears the status and so starts over.
+    find_at: Option<(String, usize)>,
     /// The clipboard read in flight for that paste: its reply is the entry's, never the page's.
     paste_serial: Option<AsyncRequestSerial>,
     /// Keys whose press we handled; their release must not reach the page either.
@@ -719,6 +723,7 @@ impl Shell {
             restoring: None,
             swallow_release: false,
             paste_wanted: false,
+            find_at: None,
             paste_serial: None,
             held_ours: Default::default(),
             titled: false,
@@ -1329,10 +1334,14 @@ impl Shell {
 
     /// Enter in find mode: the first match at or below the viewport top, wrapping to the first.
     fn run_find(&mut self, window_id: WindowId) {
-        let Entry::Find { query, .. } = &self.entry else {
+        let Entry::Find { query, status } = &self.entry else {
             return;
         };
         let needle = query.text.clone();
+        let current = match &self.find_at {
+            Some((last, at)) if status.is_some() && *last == needle => Some(*at),
+            _ => None,
+        };
         if needle.is_empty() {
             if let Entry::Find { status, .. } = &mut self.entry {
                 *status = None;
@@ -1345,13 +1354,16 @@ impl Shell {
             };
             let mut doc = view.doc.inner_mut();
             let scroll = doc.viewport_scroll().y;
-            let Some(step) = find_step(&doc, &needle, scroll) else {
+            let Some(step) = find_after(&doc, &needle, scroll, current) else {
                 return;
             };
             if step.scroll_delta.abs() > 0.5 {
                 doc.scroll_viewport_by(0.0, step.scroll_delta);
             }
+            // The match is the page's selection now: it is painted, and Ctrl+C copies it.
+            select_match(&mut doc, step.found.as_ref(), &needle);
             drop(doc);
+            self.find_at = step.index.map(|i| (needle.clone(), i - 1));
             view.request_redraw();
             format!(
                 "find: {needle} ({}/{})",
