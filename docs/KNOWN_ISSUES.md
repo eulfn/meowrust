@@ -380,9 +380,13 @@
   read, so a `no-cors` request is checked like any other and cannot give an opaque response; `Response.type`
   does not exist. The CORS check is made on the answer the redirect chain lands on, not on each hop.
   A cross-origin failure reaches the page as `Failed to fetch`; the reason goes to stderr. A public page
-  cannot reach loopback, private, link-local or carrier-grade NAT addresses, by the host or by what it
-  resolves to, but the name is resolved again to connect, so a DNS answer that changes between the two
-  is not caught. `sendBeacon` and module scripts stay same-origin.
+  cannot reach loopback, private, link-local or carrier-grade NAT addresses, by the host or by the
+  address it connects to (D400, D401, D418, D420). A site is a public page unless a top-level load found
+  its host only on this machine or the local network and no lookup ever found it outside; that record
+  lives for the session, holds 4096 hosts, and a page that fills it with public names pushes out the
+  LAN names, whose pages are then judged as public again until restart. A page-started top-level
+  navigation to its own rebound name still loads from the local address (a top-level load is never
+  judged). `sendBeacon` and module scripts stay same-origin.
 - **Dedicated workers (D374)**: `new Worker(url)` runs a same-origin, JavaScript-typed script on its own
   thread with its own 32 MiB heap and no DOM; each task (the script, one message, one timer) is cut off
   after 2 s. A page runs at most 8 workers at once. Messages cross as JSON text, so a `Map`, `Date`,
