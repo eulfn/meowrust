@@ -254,5 +254,8 @@ fn a_static_import_from_a_server_that_never_answers_does_not_hold_the_page() {
         took < Duration::from_secs(10),
         "the page's thread waited {took:?} on one static import"
     );
-    assert!(!errors.is_empty(), "the import that never arrived was not reported");
+    assert!(
+        !errors.is_empty(),
+        "the import that never arrived was not reported"
+    );
 }

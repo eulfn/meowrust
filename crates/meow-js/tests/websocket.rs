@@ -351,7 +351,10 @@ fn a_send_the_server_never_takes_fails_the_socket() {
         if got.contains("close:") {
             break got;
         }
-        assert!(Instant::now() < deadline, "a deaf server never failed the socket: {got}");
+        assert!(
+            Instant::now() < deadline,
+            "a deaf server never failed the socket: {got}"
+        );
         thread::sleep(Duration::from_millis(5));
     };
     assert_eq!(got, "sent|error|close:1006:false");
@@ -368,8 +371,12 @@ fn unread_messages_stop_the_socket_reading_after_a_few_mib() {
     let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = sent.clone();
     thread::spawn(move || {
-        let Ok((stream, _)) = listener.accept() else { return };
-        let Ok(mut ws) = tungstenite::accept(stream) else { return };
+        let Ok((stream, _)) = listener.accept() else {
+            return;
+        };
+        let Ok(mut ws) = tungstenite::accept(stream) else {
+            return;
+        };
         let chunk = vec![7u8; 1 << 20];
         while ws.send(Message::Binary(chunk.clone().into())).is_ok() {
             counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

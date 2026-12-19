@@ -361,7 +361,11 @@ impl Canvases {
     pub(crate) fn init(&mut self, id: usize, width: u32, height: u32) -> bool {
         if let Some(old) = self.map.remove(&id) {
             self.bytes -= old.pixmap.as_ref().map_or(0, |p| p.data().len() as u64);
-            self.saved_bytes -= old.saved.iter().map(|c| clip_bytes(c.as_ref())).sum::<u64>();
+            self.saved_bytes -= old
+                .saved
+                .iter()
+                .map(|c| clip_bytes(c.as_ref()))
+                .sum::<u64>();
         }
         let pixels = u64::from(width) * u64::from(height);
         let fits = pixels > 0

@@ -100,7 +100,10 @@ fn worker_and_worker_fetch_threads_count_until_they_end() {
         if got.starts_with("done:") {
             break got;
         }
-        assert!(Instant::now() < deadline, "the workers never answered: {got:?}");
+        assert!(
+            Instant::now() < deadline,
+            "the workers never answered: {got:?}"
+        );
         thread::sleep(Duration::from_millis(5));
     };
     let refused: usize = got["done:".len()..]

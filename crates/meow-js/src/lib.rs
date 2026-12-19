@@ -3149,15 +3149,10 @@ fn geometry(d: &BaseDocument, id: NodeId) -> Option<Vec<f64>> {
     // absolutely placed box.
     let root = d.try_root_element()?.id;
     let parent = node.offset_parent().map(|p| p.id).or_else(|| {
-        let body = d
-            .get_node(root)?
-            .children
-            .iter()
-            .copied()
-            .find(|&k| {
-                d.get_node(k)
-                    .is_some_and(|k| k.data.is_element_with_tag_name(&LocalName::from("body")))
-            })?;
+        let body = d.get_node(root)?.children.iter().copied().find(|&k| {
+            d.get_node(k)
+                .is_some_and(|k| k.data.is_element_with_tag_name(&LocalName::from("body")))
+        })?;
         let fixed = d.resolved_style_value(id, "position") == "fixed";
         (id != body && id != root && !fixed).then_some(body)
     });
@@ -3236,7 +3231,9 @@ impl LiveSlot {
     pub(crate) fn take(count: &'static std::sync::atomic::AtomicUsize, cap: usize) -> Option<Self> {
         use std::sync::atomic::Ordering;
         count
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < cap).then_some(n + 1))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < cap).then_some(n + 1)
+            })
             .ok()
             .map(|_| LiveSlot(count))
     }

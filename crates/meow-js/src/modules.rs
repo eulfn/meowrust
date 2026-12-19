@@ -301,7 +301,10 @@ impl Loader for PageLoader {
                         ));
                     }
                 }
-                let wait = self.deadline.get().saturating_duration_since(Instant::now());
+                let wait = self
+                    .deadline
+                    .get()
+                    .saturating_duration_since(Instant::now());
                 let (tx, rx) = sync_channel(1);
                 let url = name.to_owned();
                 let started = std::thread::Builder::new()
