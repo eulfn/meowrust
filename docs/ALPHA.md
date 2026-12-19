@@ -108,7 +108,7 @@ Ordered by how often an ordinary website runs into it. Each names the file or is
 5. **No tab strip**, no drawn controls of any kind: the window shows the page and the title bar, nothing else.
 6. **A wheel scroll is blitz-shell's**: the page hears it as a `scroll` (`crates/meow-shell/tests/wheel_scroll.rs`),
    but no headless test sends a real wheel or key event through winit.
-7. **Forms** drop PUT/DELETE and send no file for a file input (KNOWN_ISSUES.md).
+7. **Forms** drop PUT/DELETE, and a file input has no picker, so it always sends an empty file (KNOWN_ISSUES.md).
 8. **Find in page is logic-tested only** (`crates/meow-shell/tests/find_highlight.rs`): each match is selected,
    but the painted highlight and a real Ctrl+F key press into a window are untested headless.
 9. **The conformance suite needs a gitignored clone** (`ref/wpt`); without it the gate fails (D119) unless

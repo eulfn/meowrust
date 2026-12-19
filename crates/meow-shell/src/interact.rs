@@ -527,7 +527,7 @@ fn form_controls(doc: &BaseDocument, form: NodeId) -> (Vec<NodeId>, HashSet<Node
 /// The successful controls of one form, in tree order, as name/value entries (D70). Disabled
 /// controls, datalist descendants, object elements (listed but not submittable; the entry list skips
 /// them, HTML "constructing the entry list"), unchecked checkboxes and radios, unclicked submit
-/// controls and file inputs are left out; a select contributes its selected options. This is the
+/// controls are left out; a file input contributes an empty file; a select contributes its selected options. This is the
 /// browser's form data set, of which Blitz's private `construct_entry_list` implements all but the
 /// selects and the submit controls.
 fn form_entries(
@@ -548,10 +548,10 @@ fn form_data(
     submitter: Option<NodeId>,
 ) -> FormData {
     let mut entries = FormData::new();
-    let mut push = |name: &str, value: &str| {
+    let mut push = |name: &str, value: EntryValue| {
         entries.0.push(Entry {
             name: name.to_owned(),
-            value: EntryValue::String(value.to_owned()),
+            value,
         });
     };
 
@@ -603,7 +603,7 @@ fn form_data(
                 let value = attr(doc, option, "value")
                     .map(str::to_owned)
                     .unwrap_or_else(|| text_of(doc, option));
-                push(name, &value);
+                push(name, text(&value));
             }
             continue;
         }
@@ -614,7 +614,7 @@ fn form_data(
                     if el.checkbox_input_checked() != Some(true) {
                         continue;
                     }
-                    push(name, attr(doc, id, "value").unwrap_or("on"));
+                    push(name, text(attr(doc, id, "value").unwrap_or("on")));
                 }
                 "image" => {
                     // An image button reports where it was clicked: `name=x.y` plus the integer
@@ -623,9 +623,9 @@ fn form_data(
                     if Some(id) == submitter
                         && let Some((x, y)) = click.and_then(|at| image_position(doc, id, at))
                     {
-                        push(name, &format!("{x}.{y}"));
-                        push(&format!("{name}.x"), &x.to_string());
-                        push(&format!("{name}.y"), &y.to_string());
+                        push(name, text(&format!("{x}.{y}")));
+                        push(&format!("{name}.x"), text(&x.to_string()));
+                        push(&format!("{name}.y"), text(&y.to_string()));
                     }
                 }
                 "submit" => {
@@ -633,21 +633,25 @@ fn form_data(
                     // no `value` attribute it carries its label: an `<input type=submit>`'s is
                     // `Submit`, its own default value.
                     if Some(id) == submitter {
-                        push(name, attr(doc, id, "value").unwrap_or("Submit"));
+                        push(name, text(attr(doc, id, "value").unwrap_or("Submit")));
                     }
                 }
                 // A reset control and a plain button have no default action that submits, so a click
                 // on one sends nothing through this arm.
                 "button" | "reset" => {}
-                "file" => {}
-                "hidden" if name.eq_ignore_ascii_case("_charset_") => push(name, "UTF-8"),
+                // No file can be chosen yet (blitz-dom's picker is off), so a named file input is
+                // the "no selected files" entry: an empty File, which multipart sends as
+                // `filename=""` and the other encodings as an empty value.
+                "file" => push(name, EntryValue::EmptyFile),
+                "hidden" if name.eq_ignore_ascii_case("_charset_") => push(name, text("UTF-8")),
                 _ => push(
                     name,
-                    el.text_input_data()
-                        .map(|data| data.editor.text().to_string())
-                        .or_else(|| attr(doc, id, "value").map(str::to_owned))
-                        .unwrap_or_default()
-                        .as_str(),
+                    EntryValue::String(
+                        el.text_input_data()
+                            .map(|data| data.editor.text().to_string())
+                            .or_else(|| attr(doc, id, "value").map(str::to_owned))
+                            .unwrap_or_default(),
+                    ),
                 ),
             }
             continue;
@@ -658,17 +662,22 @@ fn form_data(
                 .text_input_data()
                 .map(|data| data.editor.text().to_string())
                 .unwrap_or_else(|| text_of(doc, id));
-            push(name, &value);
+            push(name, text(&value));
             continue;
         }
 
         if tag == "button" && Some(id) == submitter && el.is_submit_button() {
             // A button's form value is its `value` attribute or "" (HTML spec; Blink/Gecko), never
             // its text.
-            push(name, attr(doc, id, "value").unwrap_or_default());
+            push(name, text(attr(doc, id, "value").unwrap_or_default()));
         }
     }
     entries
+}
+
+/// A text entry's value.
+fn text(value: &str) -> EntryValue {
+    EntryValue::String(value.to_owned())
 }
 
 /// A navigation the page asked for: a URL (a link or a GET form), or a form POST with its body
@@ -928,25 +937,36 @@ fn crlf(text: &str) -> String {
 
 /// Encodes a form's entries as the request body. `content_type` is the form's `enctype`:
 /// `multipart/form-data` gets one part per entry, `text/plain` one `name=value` line per entry, and
-/// anything else is urlencoded (the HTML default). Text fields only: a file entry would need a
-/// filename and the file's bytes, so it is left out.
+/// anything else is urlencoded (the HTML default). A file entry is a part with a `filename` and the
+/// file's bytes in multipart, and its file name alone in the other two encodings (HTML "converting an
+/// entry list to a name-value pairs list"); a file input with nothing chosen sends `filename=""` and an
+/// empty `application/octet-stream` body, as a browser does.
 pub fn encode_form(content_type: &str, entries: &FormData) -> (String, Vec<u8>) {
     let enctype = content_type.trim().to_ascii_lowercase();
     if enctype.starts_with(MULTIPART) {
         let boundary = boundary();
-        let mut body = String::new();
-        for (name, value) in pairs(entries) {
-            body.push_str(&format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{}\r\n",
-                part_name(name),
-                crlf(value)
-            ));
+        let mut body = Vec::new();
+        for entry in entries.0.iter() {
+            let name = part_name(&entry.name);
+            match &entry.value {
+                EntryValue::String(value) => body.extend_from_slice(
+                    format!(
+                        "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{}\r\n",
+                        crlf(value)
+                    )
+                    .as_bytes(),
+                ),
+                EntryValue::EmptyFile => file_part(&mut body, &boundary, &name, "", &[]),
+                EntryValue::File(path) => {
+                    // A file that cannot be read now (moved, unreadable) still sends its name with an
+                    // empty body rather than dropping the field the server expects.
+                    let bytes = std::fs::read(path).unwrap_or_default();
+                    file_part(&mut body, &boundary, &name, &file_name(path), &bytes);
+                }
+            }
         }
-        body.push_str(&format!("--{boundary}--\r\n"));
-        (
-            format!("{MULTIPART}; boundary={boundary}"),
-            body.into_bytes(),
-        )
+        body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+        (format!("{MULTIPART}; boundary={boundary}"), body)
     } else if enctype == TEXT_PLAIN {
         // The HTML standard's `text/plain` encoding: the name, `=`, the value, then CRLF, with no
         // percent-encoding — a plain-text endpoint reads the pairs as the page wrote them.
@@ -954,24 +974,51 @@ pub fn encode_form(content_type: &str, entries: &FormData) -> (String, Vec<u8>) 
         for (name, value) in pairs(entries) {
             body.push_str(&crlf(name));
             body.push('=');
-            body.push_str(&crlf(value));
+            body.push_str(&crlf(&value));
             body.push_str("\r\n");
         }
         (TEXT_PLAIN.to_owned(), body.into_bytes())
     } else {
         let mut body = String::new();
         url::form_urlencoded::Serializer::new(&mut body)
-            .extend_pairs(pairs(entries).map(|(name, value)| (crlf(name), crlf(value))));
+            .extend_pairs(pairs(entries).map(|(name, value)| (crlf(name), crlf(&value))));
         (URLENCODED.to_owned(), body.into_bytes())
     }
 }
 
-/// The text entries of a form: file entries need a filename and bytes, so they are left out.
-fn pairs(entries: &FormData) -> impl Iterator<Item = (&str, &str)> {
-    entries.0.iter().filter_map(|entry| match &entry.value {
-        EntryValue::String(value) => Some((entry.name.as_str(), value.as_str())),
-        _ => None,
+/// A form's entries as name/value pairs, for the urlencoded, `text/plain` and GET encodings: a file
+/// entry's value is the file's name, empty when nothing was chosen.
+fn pairs(entries: &FormData) -> impl Iterator<Item = (&str, String)> {
+    entries.0.iter().map(|entry| {
+        let value = match &entry.value {
+            EntryValue::String(value) => value.clone(),
+            EntryValue::EmptyFile => String::new(),
+            EntryValue::File(path) => file_name(path),
+        };
+        (entry.name.as_str(), value)
     })
+}
+
+/// The name a file is sent under: the last path component, never the directory it came from.
+fn file_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// One multipart file part. The type is `application/octet-stream`, the default the HTML standard gives
+/// an empty File, and what a server reads as "bytes, look at them yourself".
+fn file_part(body: &mut Vec<u8>, boundary: &str, name: &str, filename: &str, bytes: &[u8]) {
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{}\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n",
+            part_name(filename)
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(b"\r\n");
 }
 
 /// A multipart part's name cannot carry a quote or a line break; percent-escape them rather than

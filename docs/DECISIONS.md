@@ -2707,6 +2707,27 @@ Verify: `crates/meow-js/tests/prefetch.rs` (a prefetch of three scripts held 400
 started before the bodies land waits and fetches once; a page with no external script has nothing to
 wait for) failed before and passes; `script_fetch` and `prepared` stay green, and the rest of meow-js
 passes but for the timing-dependent `events.rs` interval test, which fails the same on staging here.
+## D355: a file input sends the empty file a browser sends, and a file entry is a real part
+
+Why: `form_data` skipped `<input type=file>` and `encode_form` dropped every non-text entry, so a
+form with an optional upload field (a profile form with an avatar) reached the server without the
+field. Many servers reject that body outright: the field is expected even when empty, and every
+browser sends it.
+
+How: a named, enabled file input now contributes `EntryValue::EmptyFile`, HTML's "no selected
+files" entry, since no file can be chosen yet (the picker stays off, D162). In multipart that is a
+part with `filename=""`, `Content-Type: application/octet-stream` and an empty body; a
+`File(path)` entry is a part with the path's last component as `filename` and the file's bytes,
+never the directory. The urlencoded, `text/plain` and GET encodings carry a file entry as its file
+name, empty for `EmptyFile` (HTML "converting an entry list to a name-value pairs list"). The
+multipart body is now built as bytes, so a binary file is sent unchanged. The filename goes through
+the same quote and line-break escaping as a part's name.
+
+Verify: `crates/meow-shell/tests/file_fields.rs` is RED on the old code (all three tests): a
+multipart page form sends the empty file part in tree order, urlencoded and `text/plain` send
+`avatar=` and skip a disabled or unnamed file input, and a `File` entry sends its name and its
+non-UTF-8 bytes. `post_forms.rs::encode_form_makes_urlencoded_and_multipart_bodies` now checks
+that the empty file part is present instead of absent (approved change of that test).
 Date: 2026-12-18.
 ## D347: `document.createEvent` builds the interface its name picks, with the legacy `init*` calls
 
