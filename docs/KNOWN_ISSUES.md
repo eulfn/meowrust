@@ -127,7 +127,11 @@
   value is the previous frame's until the next frame (width, height and margins read the last layout),
   `getSelection` (D49: `toString` reads the text Ctrl+C copies, `rangeCount`/`isCollapsed` count the
   selection's ranges without building it — a selection made only of inline boxes is still a range — and
-  `removeAllRanges` clears it; no `anchorNode`/`focusNode`/`getRangeAt`) and
+  `removeAllRanges` clears it; no `anchorNode`/`focusNode`/`getRangeAt`), `document.createRange`/`Range`
+  (D369: boundaries, `toString`, compare, `insertNode`, `surroundContents`, `createContextualFragment`
+  — parsed as `innerHTML` is, so its scripts do not run — and contents operations that keep text cut
+  at either end but copy or remove a partly selected element in the middle whole; a range does not
+  follow later tree changes, and its rects are zero) and
   `customElements` (the class's constructor runs once per element; `connectedCallback` when the
   element is connected, `attributeChangedCallback` for the names `observedAttributes` lists, and
   `disconnectedCallback` when an upgraded element leaves the document), and the interface objects
