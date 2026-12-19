@@ -44,6 +44,10 @@
         })
       : target;
 
+  // Whether the page's tab is the one on screen, as the shell last said, and whether the page has
+  // started to unload; `document.hidden` reads both.
+  let pageVisible = true;
+  let leaving = false;
   // The tag interfaces an element is wrapped in (filled where the classes are made, below).
   // bounded: constant
   const TAG_INTERFACES = new Map();
@@ -1563,7 +1567,10 @@
     // branches on "loading" takes the browser's path. An engine with no page lifecycle answers
     // "complete", as this getter always used to.
     get readyState() { return n.readyState(); },
-    get hidden() { return false; },
+    // The tab's visibility: hidden while the tab is in the background, and from the moment the page
+    // starts to unload.
+    get hidden() { return leaving || !pageVisible; },
+    get visibilityState() { return leaving || !pageVisible ? "hidden" : "visible"; },
     // KNOWN_ISSUES' location entry assumed `document.URL`: the loaded address, which a URL a
     // `pushState` left behind does not change (`location.href` is that one). `documentURI` is the
     // same string; `baseURI` is the document's `<base href>` once the shell installed a same-origin
@@ -3017,6 +3024,8 @@
   // interval runs once per tick. Returns how many ran.
   const MAX = 100;
 
+  const visibilityEvent = () =>
+    walk(new Ev("visibilitychange", { cancelable: false, bubbles: true, target: document }), [document, g]);
   const run = (type, init, chain, bubbles) => {
     const target = wrap(chain[0]);
     const ev = new Ev(type, Object.assign({ bubbles, target }, init));
@@ -3275,7 +3284,24 @@
             }
           } catch (_) { /* budget spent: no onload runs */ }
         }
+        // Leaving the page: `pagehide` at the window, then the page turns hidden — a `visibilitychange`
+        // if it was on screen — before its `unload` listeners run.
+        if (type === "unload") {
+          walk(new Ev("pagehide", { cancelable: false, bubbles: false, target: document, persisted: false }), [g]);
+          const wasVisible = !leaving && pageVisible;
+          leaving = true;
+          if (wasVisible) visibilityEvent();
+        }
         walk(ev, type === "load" ? [g] : [document, g]);
+        if (type === "load") {
+          walk(new Ev("pageshow", { cancelable: false, bubbles: false, target: document, persisted: false }), [g]);
+        }
+      },
+      // The shell switched tabs: this page's tab went on or off screen.
+      visibilityChanged(visible) {
+        const was = !leaving && pageVisible;
+        pageVisible = !!visible;
+        if (!leaving && was !== pageVisible) visibilityEvent();
       },
       // The viewport moved through the shell's own scroll (a key, `scroll_to`): one event at the
       // document and the window, with the new offset, and no ancestor walk — a browser fires the

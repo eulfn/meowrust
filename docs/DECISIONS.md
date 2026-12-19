@@ -2682,3 +2682,33 @@ subclass dispatch), `the_document_window_and_character_data_interfaces_exist` an
 `an_element_is_wrapped_in_its_tags_interface` (`instanceof` per tag, `new Image()`, a prototype
 member reaching only its tag, a custom element keeping its class, the constructors refused).
 Date: 2026-12-18.
+
+## D368: `visibilitychange`, `pageshow` and `pagehide`
+
+Why: `document.hidden` always answered false, `document.visibilityState` was undefined and no
+`visibilitychange` fired, so a page that pauses a video, stops polling or saves a draft when its
+tab goes to the background never did, and an analytics script that sends its last beacon on
+`pagehide` (the event browsers recommend over `unload`) never sent it. `pageshow`, which some
+pages wait on instead of `load`, never fired either.
+
+How: the shell already tells each page's engine when its tab goes on or off screen (D129, for the
+idle refill). `PageDoc::set_visible` now notices a change and, through `PageDoc::with_js` like every
+other entry point, has the engine run `visibilitychange` at the document, bubbling to the window;
+telling a page what it already is runs nothing. The prelude keeps the tab's visibility and a
+"leaving" flag, and `document.hidden`/`visibilityState` read both. In the lifecycle, `pageshow`
+(`persisted: false`) fires at the window after `load`; on `unload`, `pagehide` fires first, then the
+page turns hidden — one `visibilitychange` if it was on screen — and then the `unload` listeners
+run, the order the HTML unload steps give. `persisted` is always false: there is no back-forward
+cache. No cap, budget or trust rule moved: the listeners run under the page's script budget, and the
+shell's after-script checks (queued clicks, the depth and text re-measure) run after them.
+
+Verify: `crates/meow-shell/tests/visibility_events.rs` was RED first (`visibilityState` undefined,
+no events) and GREEN after: `a_page_starts_visible_and_shows_after_load`,
+`hiding_and_showing_the_tab_fires_visibilitychange`,
+`leaving_a_visible_page_hides_it_between_pagehide_and_unload`,
+`leaving_a_hidden_page_fires_no_second_visibilitychange` and
+`a_visibilitychange_listener_is_checked_after` (a listener that passes the text cap leaves the
+refusal page, as the entry points in `js_entry_points.rs` do; that file's header still says
+`set_visible` runs no script, and is left as it is). `compat_interfaces.rs` still reads
+`document.hidden` as false.
+Date: 2026-12-19.

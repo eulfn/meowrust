@@ -95,7 +95,7 @@
   matches `prelude.js` today: the document has
   `getElementById`, `querySelector`/`querySelectorAll`, `getElementsByTagName`/`getElementsByClassName`,
   `getElementsByName`, `createElement`, `createTextNode`, `body`/`head`/`documentElement`, `title`,
-  `scripts`/`currentScript`, `links`/`anchors`/`images`, `readyState`, `hidden`, `fonts`, `hasFocus`,
+  `scripts`/`currentScript`, `links`/`anchors`/`images`, `readyState`, `hidden`/`visibilityState` (the tab on screen or not), `fonts`, `hasFocus`,
   `characterSet`/`contentType` (the response's encoding label, uppercased, and MIME type),
   `activeElement` (the focused element, else the body), `baseURI` (the document's `<base href>`
   resolved, or its own address),
@@ -152,7 +152,8 @@
   `toString()` or Ctrl+C over a big page with many inline boxes pays it; `rangeCount`/`isCollapsed` no
   longer reach that path.
   Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `DOMContentLoaded`, `load`,
-  `beforeunload`, `unload`, `message`; `CustomEvent` carries `detail`, and `window.postMessage(data, targetOrigin)` delivers a `MessageEvent`
+  `beforeunload`, `pagehide`, `unload`, `pageshow` (after `load`; `persisted` is always false, there
+  is no back-forward cache), `visibilitychange` (a tab switch, and once when a visible page unloads), `message`; `CustomEvent` carries `detail`, and `window.postMessage(data, targetOrigin)` delivers a `MessageEvent`
   (`data`, the page's own `origin`, the window as `source`) on a zero-delay timer, dropping a foreign `targetOrigin`
   silently. There is no capture phase (`capture` is treated as bubble), no `mousemove`/`mouseover`/`resize`/`wheel`, no touch,
   `change` for a text field on blur and for the checkbox or radio an activation actually flips, `submit` is synthesized from a click on a submit button or Enter in a text
