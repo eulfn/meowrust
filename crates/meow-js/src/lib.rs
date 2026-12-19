@@ -2553,7 +2553,7 @@ impl Js {
             ScriptSource::External { src, .. } => {
                 let refused = match (
                     base.as_ref(),
-                    base.as_ref().and_then(|base| base.join(src).ok()),
+                    base.as_ref().and_then(|base| script_url(base, src)),
                 ) {
                     (Some(base), Some(url)) => !self.policy.borrow().allows_added_external(
                         base.as_str(),
@@ -5892,11 +5892,20 @@ fn fetch_keys(
         .collect()
 }
 
+/// The URL a script's `src` names against `base`. The broken-CDN shape `/https://host/x.js`, an
+/// absolute URL behind a root path, is repaired to the URL it holds, by the rule meow-net applies to
+/// stylesheets, fonts and images, so a script is fetched (and judged by the page's policy) at the
+/// server it names, never at the page's own host. Every other src joins as usual.
+fn script_url(base: &url::Url, src: &str) -> Option<url::Url> {
+    let url = base.join(src).ok()?;
+    Some(meow_net::repair_root_absolute(&url).unwrap_or(url))
+}
+
 /// A module script from another origin would need CORS, which the module loader does not check: it
 /// is refused before anything is fetched.
 fn refused_module(doc: &BaseDocument, base: Option<&url::Url>, id: NodeId, src: &str) -> bool {
     doc.get_node(id).is_some_and(is_module) && {
-        let target = base.and_then(|base| base.join(src).ok());
+        let target = base.and_then(|base| script_url(base, src));
         !target.as_ref().is_some_and(|t| modules::allowed(base, t))
     }
 }
@@ -6185,7 +6194,7 @@ fn collect(
             .is_some_and(is_module)
             .then(|| match &source {
                 ScriptSource::External { src, .. } => base
-                    .and_then(|base| base.join(src).ok())
+                    .and_then(|base| script_url(base, src))
                     .map_or_else(|| src.clone(), |url| url.to_string()),
                 ScriptSource::Inline(_) => {
                     let mut page = base.cloned().unwrap_or_else(|| {
@@ -6227,7 +6236,7 @@ fn allowed_by_policy(
             policy.allows_inline_script(text, node.attr(LocalName::from("nonce")))
         }
         ScriptSource::External { src, .. } => {
-            match (base, base.and_then(|base| base.join(src).ok())) {
+            match (base, base.and_then(|base| script_url(base, src))) {
                 (Some(base), Some(url)) => policy.allows_external(
                     base.as_str(),
                     url.as_str(),
@@ -6250,6 +6259,7 @@ fn fetch(
 ) -> Result<(String, usize), String> {
     let base = base.ok_or("no base url")?;
     let url = base.join(src).map_err(|e| e.to_string())?;
+    let url = meow_net::repair_root_absolute(&url).unwrap_or(url);
     let bytes = match url.scheme() {
         "http" | "https" => meow_net::fetch_for(base.as_str(), url.as_str()),
         "file" if base.scheme() == "file" => {

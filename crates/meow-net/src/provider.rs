@@ -495,15 +495,23 @@ fn payload_head(meta: &str, payload: &str) -> Vec<u8> {
         let whole = chars.len() - chars.len() % 4;
         base64_decode(&chars[..whole]).unwrap_or_default()
     } else {
-        let mut head = Vec::with_capacity(SNIFF_RAW_BYTES);
+        // Leading whitespace may outlast the fixed window, so it is skipped rather than kept; one space
+        // stands in for all of it, so a magic number behind it does not sniff as one (the decoder sees
+        // the whitespace) while a text shape (`<svg`) still does.
+        let mut head = Vec::with_capacity(SNIFF_RAW_BYTES + 1);
         let mut at = 0;
+        let mut skipped = false;
         while at < bytes.len() && head.len() < SNIFF_RAW_BYTES {
             let (byte, used) = percent_byte(&bytes[at..]);
             at += used;
             if head.is_empty() && byte.is_ascii_whitespace() {
+                skipped = true;
                 continue;
             }
             head.push(byte);
+        }
+        if skipped {
+            head.insert(0, b' ');
         }
         head
     }
@@ -618,7 +626,7 @@ fn fetch_one(
 /// `/https://host/x` → `https://host/x` — the shape a broken stylesheet ships. The query moves to the
 /// inner URL when the inner one has none of its own; a fragment on the outer URL is dropped by the
 /// parse, as it never names the resource. `None` for every other URL, so the common path is untouched.
-fn repair_root_absolute(url: &Url) -> Option<Url> {
+pub fn repair_root_absolute(url: &Url) -> Option<Url> {
     if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
@@ -787,6 +795,10 @@ mod tests {
                 "%20".repeat(16)
             ),
             "data:text/html,%3Cp%3Ehi".to_owned(),
+            // A magic number behind whitespace is not one: the decoded bytes start with the space, so
+            // no image decoder takes them, and the sniff must not call them an image either.
+            "data:, BM6%00%00%00%00".to_owned(),
+            "data:,%20%89PNG%0D%0A%1A%0A".to_owned(),
         ] {
             let decoded = decode_data_url(&url, usize::MAX).unwrap();
             assert_eq!(

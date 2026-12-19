@@ -4028,3 +4028,145 @@ encoder): `a_reader_whose_read_was_interrupted_takes_the_next_read` (a page Blob
 `tests/fetch.rs`, `a_fetch_refused_for_the_cap_unpacks_no_body`, through a `#[doc(hidden)]` count of
 unpacked bodies (10 unpacked before, 0 after); and the unit test
 `base64_encode_matches_the_rfc_4648_vectors`. Date: 2026-12-19.
+## D404: the throwing-interval test holds the error log's limits, not the machine's speed
+
+Why: `a_throwing_interval_cannot_keep_unbounded_error_strings` failed 3 of 10 runs on staging on
+2026-12-19 with "interrupted (script budget exceeded)". Each tick builds a 1 MiB string: measured
+here, that alone costs about 9 ms a tick in a debug build (QuickJS's `repeat`), and the throw and its
+cut log line about 4 ms more, against 12 µs for a short throw. So the timer ticks are not slower than
+the engine's error path makes them; the test's own string is the cost, and 200 ticks spent about
+2.5 s of the 5 s page budget here and all of it on a loaded machine.
+
+How: the test runs under `with_page_budget` of 600 s, the seam meant for this, and also checks that
+the page threw more than 64 times, so the cap on kept errors is what held the count. Its other
+checks (at most 64 errors kept, each at most 4096 bytes and cut) are unchanged.
+
+Changed test: the one above, for the reason given. Verify: 10 green runs in a row, each about 2.5 s.
+Date: 2026-12-19.
+
+## D405: only a form-action refusal keeps the page on screen
+
+Why: the review of a queued fix. `nav.rs` turned every `LoadError::Refused` of a GET form that had
+a policy into the silent "page stays" refusal, whether or not the policy refused anything. Today only
+`form-action` raises that variant, so nothing else was swallowed yet, but any later refusal of a
+policied form's load would have been: the guard named the presence of a policy, not its verdict.
+
+How: the shell keeps the page only when `form_action_refused` finds the page's `form-action` refuses
+the URL that was refused; anything else is the error page an unpolicied form gets. The pre-cache
+`form-action` check in meow-net now raises `NetError::Refused`, as the hop loop and the cached-copy
+check already did, so a refused action loaded through the navigator is recorded as refused (nothing
+sent, the page stays) instead of a "file could not be read" error page.
+
+Verify: `only_the_form_action_refusal_keeps_the_page` (`meow-shell` lib) failed on the old guard and
+passes; in `tests/csp.rs`, `a_policied_get_forms_redirect_loop_names_the_redirects` (an allowed
+action redirecting to itself lands a failed page naming too many redirects) and
+`a_get_form_its_form_action_refuses_still_sends_nothing` (failed before the meow-net change: it
+landed a failed page) pass, and the existing GET and POST redirect tests stay green. Date: 2026-12-19.
+
+## D406: a Request object, and fetch() takes one
+
+Why: the review of a queued fix. There was no `Request` global, so `fetch(new Request(url))` threw,
+and a page that built a Request to pass around (most fetch wrappers do) requested `[object Object]`
+or never ran.
+
+How: `class Request` in the prelude, next to `Headers` and `Response`. It takes a string, a URL or a
+Request, and an init. `url` is resolved against `location.href` as `fetch()` resolves its own;
+`method` is uppercased; `headers` is a `Headers`; it keeps `body`, `signal`, `credentials`, `mode`
+and `redirect`. A GET or HEAD with a body is a `TypeError`. Its body is held as given, not as a
+stream: `text()`, `json()` and `arrayBuffer()` use it up once, and `clone()` throws after that.
+`fetch(request, init)` sends what the Request describes, with `init` overriding what it names, and
+uses the Request's body up.
+
+Verify: four tests in `crates/meow-js/tests/fetch.rs`, all failing before and passing after: a POST
+with a header and a body built as a Request reaches the loopback server as described; a Request
+made from another copies it with the overrides (and `fetch`'s own init overrides its headers); the
+GET and HEAD body errors; and `clone()` before and after the body is read. Date: 2026-12-19.
+
+## D407: a magic number behind whitespace does not sniff as an image
+
+Why: the review of a queued fix. `payload_head`'s raw branch skips a `data:` URL's leading
+whitespace so a long run of it cannot push an SVG out of the sniff's fixed window, but it skipped it
+for the binary signatures too: `data:, BM…` and `data:,%20%89PNG…` sniffed as images although their
+decoded bytes start with a space, which no image decoder takes.
+
+How: after skipping leading whitespace the raw branch puts one space in front of the window. A
+binary signature must stand at byte 0, so it no longer matches; the text shapes (`<svg`, `<?xml`,
+`<!--`) are matched after `trim_ascii_start` and still do.
+
+Verify: both URLs added to `the_sniff_matches_the_decoder_through_padding` (`meow-net` provider), which
+compares the sniff with the decoder's bytes: `data:, BM6%00%00%00%00` failed before and both pass
+after, with every earlier URL in the list unchanged. Date: 2026-12-19.
+
+## D408: a script src with an absolute URL behind a root path is fetched from that URL
+
+Why: the review of a queued fix. A src like `/https://static.example/x.js` (a broken CDN rewrite)
+was joined onto the page's own host, so the page asked itself for `/https://static.example/x.js`.
+meow-net already repairs that shape for stylesheets, fonts and images. Checked on staging 9c0fe06
+before the change: the new test's server B saw no request at all.
+
+How: meow-js joins every script src through `script_url`, which applies meow-net's own rule
+(`repair_root_absolute`, now public): a root path whose first segment is an absolute http(s) URL
+becomes that URL, and the outer query moves onto it when the inner URL has none. The parser's
+scripts, added scripts, the policy checks and the fetch itself all use it, so a script is judged at
+the URL it is fetched from. `//host/x.js`, plain root paths and relative srcs join as before.
+
+Verify: `a_script_src_with_an_absolute_url_behind_a_root_path_is_fetched_from_that_url`
+(`crates/meow-js/tests/script_fetch.rs`, two servers: B sees `/x.js` for the parsed script and
+`/x.js?v=2` for one made with `createElement`, A sees no path starting with `/http`) failed before
+and passes after; `ordinary_script_srcs_are_not_repaired` passes both ways. Date: 2026-12-19.
+
+## D409: a window is its own parent and top, and nothing opened it
+
+Why: the review of a queued fix. `window.parent`, `top`, `opener`, `frameElement`, `closed` and
+`length` did not exist, so the frame-busting check older pages run (`if (top !== self)`) and code
+that reads `window.opener` saw `undefined`.
+
+How: the prelude defines them next to `self`. This build has no frames, so every window is a
+top-level one: `parent` and `top` are the window, `opener` and `frameElement` are null, `closed` is
+false and `length` is 0. Each is [Replaceable], as `innerWidth` is, so a strict-mode page that
+assigns one (`window.opener = null` is common) replaces it instead of throwing.
+
+Verify: `crates/meow-js/tests/window_identity.rs`: the identity and frame-busting tests failed before
+and pass after; the strict assignment test passes both ways and guards the [Replaceable] setters.
+Date: 2026-12-19.
+
+## D410: a wrapper takes its name from the built-in class
+
+Why: the review of a queued fix. `wrap` read `e.constructor.name` after a custom element's prototype
+went in, so a page class with `static get name()` ran page code in the middle of wrapping. A getter
+that looked up its own node (`getElementById`) found no cached wrapper yet, wrapped the node again,
+read the name again, and recursed until the JS stack ran out.
+
+How: the name is read from the built-in class before the prototype swap. The wrapper is still cached
+before the custom element's constructor runs, so a constructor that reaches its own node gets this
+wrapper, as before.
+
+Verify: `a_class_whose_name_getter_reaches_its_own_node_is_wrapped_once`
+(`crates/meow-js/tests/wrappers.rs`) failed with "Maximum call stack size exceeded" before and passes
+after; `custom_elements.rs`, `dom_members.rs` and `node_handles.rs` stay green. Date: 2026-12-19.
+
+## D411: a pooled connection to a local address carries no public page's request
+
+Why: the review of D401. ureq resolves a name before it looks in its pool, so D401's resolver judges
+the address the name answers now, not the address a pooled connection was opened to. A load nobody
+judges (a URL the user typed, or one a page made the user open, after the name was rebound to
+127.0.0.1) leaves a connection to this machine in the shared agent's pool; when the name answers a
+public address again, a public page's own-host request passes the lookup and rides that connection.
+
+How: the last link of every agent's connector chain, `MarkLocal`, marks a connection opened to a
+local address. Its `is_open` answers "closed" while the thread makes a request for a public page
+(`PublicOnly`), so ureq's pool passes the connection over and the request opens a new one, which the
+resolver judges. Every other request reuses it as before, and a public page's own connections are
+never marked, so its pooling is unchanged. A connection through the environment's proxy is to the
+proxy and is not marked.
+
+Chosen over the two ways the task named. A separate agent for judged requests needs the page's
+cookies in a second jar, kept in step with the shared one on every request; judging page-started
+top-level navigations instead would not close this case (a typed load still pools a local
+connection) and would refuse every link a public page offers to `http://localhost`.
+
+Verify: `a_public_pages_request_does_not_reuse_a_pooled_connection_to_a_local_address`
+(`meow-net`, through the test-only resolver hook: a typed load of a name answering 127.0.0.1, then
+the name answers a public address and the page fetches its own host) reached the server over the
+pooled connection on D401's code and is refused after, with the server seeing one connection only.
+Date: 2026-12-19.
