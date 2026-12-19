@@ -575,10 +575,81 @@
   };
   const styleLive = (t) => (t.cur ??= styleDecls(t.id));
   const stylePut = (t, k, v) => { n.setStyle(t.id, k, v); styleLive(t).set(k, v); };
+  // The CSS properties a declaration answers `in` for and lists in `for…in`, camelCase as a browser's
+  // CSSStyleDeclaration lists them (shorthands and longhands, no vendor prefixes, so a prefix probe
+  // such as `"webkitTransform" in style` takes the standard path). Code that builds a wrapper from
+  // this listing (the web-animations polyfill) forwards exactly these names to the element.
+  // bounded: a fixed literal, never appended to.
+  const styleProps = new Set([
+    "accentColor", "alignContent", "alignItems", "alignSelf", "all", "animation", "animationDelay",
+    "animationDirection", "animationDuration", "animationFillMode", "animationIterationCount",
+    "animationName", "animationPlayState", "animationTimingFunction", "appearance", "aspectRatio",
+    "backdropFilter", "backfaceVisibility", "background", "backgroundAttachment",
+    "backgroundBlendMode", "backgroundClip", "backgroundColor", "backgroundImage", "backgroundOrigin",
+    "backgroundPosition", "backgroundPositionX", "backgroundPositionY", "backgroundRepeat",
+    "backgroundSize", "blockSize", "border", "borderBlock", "borderBlockColor", "borderBlockEnd",
+    "borderBlockStart", "borderBlockStyle", "borderBlockWidth", "borderBottom", "borderBottomColor",
+    "borderBottomLeftRadius", "borderBottomRightRadius", "borderBottomStyle", "borderBottomWidth",
+    "borderCollapse", "borderColor", "borderImage", "borderImageOutset", "borderImageRepeat",
+    "borderImageSlice", "borderImageSource", "borderImageWidth", "borderInline", "borderInlineColor",
+    "borderInlineEnd", "borderInlineStart", "borderInlineStyle", "borderInlineWidth", "borderLeft",
+    "borderLeftColor", "borderLeftStyle", "borderLeftWidth", "borderRadius", "borderRight",
+    "borderRightColor", "borderRightStyle", "borderRightWidth", "borderSpacing", "borderStyle",
+    "borderTop", "borderTopColor", "borderTopLeftRadius", "borderTopRightRadius", "borderTopStyle",
+    "borderTopWidth", "borderWidth", "bottom", "boxShadow", "boxSizing", "breakAfter", "breakBefore",
+    "breakInside", "captionSide", "caretColor", "clear", "clip", "clipPath", "color", "columnCount",
+    "columnFill", "columnGap", "columnRule", "columnRuleColor", "columnRuleStyle", "columnRuleWidth",
+    "columnSpan", "columnWidth", "columns", "contain", "content", "counterIncrement", "counterReset",
+    "cssFloat", "cursor", "direction", "display", "emptyCells", "fill", "fillOpacity", "filter",
+    "flex", "flexBasis", "flexDirection", "flexFlow", "flexGrow", "flexShrink", "flexWrap", "float",
+    "font", "fontFamily", "fontFeatureSettings", "fontKerning", "fontSize", "fontStretch", "fontStyle",
+    "fontVariant", "fontWeight", "gap", "grid", "gridArea", "gridAutoColumns", "gridAutoFlow",
+    "gridAutoRows", "gridColumn", "gridColumnEnd", "gridColumnGap", "gridColumnStart", "gridGap",
+    "gridRow", "gridRowEnd", "gridRowGap", "gridRowStart", "gridTemplate", "gridTemplateAreas",
+    "gridTemplateColumns", "gridTemplateRows", "height", "hyphens", "imageRendering", "inlineSize",
+    "inset", "insetBlock", "insetInline", "isolation", "justifyContent", "justifyItems", "justifySelf",
+    "left", "letterSpacing", "lineHeight", "listStyle", "listStyleImage", "listStylePosition",
+    "listStyleType", "margin", "marginBlock", "marginBlockEnd", "marginBlockStart", "marginBottom",
+    "marginInline", "marginInlineEnd", "marginInlineStart", "marginLeft", "marginRight", "marginTop",
+    "mask", "maskImage", "maxBlockSize", "maxHeight", "maxInlineSize", "maxWidth", "minBlockSize",
+    "minHeight", "minInlineSize", "minWidth", "mixBlendMode", "objectFit", "objectPosition", "offset",
+    "opacity", "order", "orphans", "outline", "outlineColor", "outlineOffset", "outlineStyle",
+    "outlineWidth", "overflow", "overflowAnchor", "overflowWrap", "overflowX", "overflowY",
+    "overscrollBehavior", "padding", "paddingBlock", "paddingBlockEnd", "paddingBlockStart",
+    "paddingBottom", "paddingInline", "paddingInlineEnd", "paddingInlineStart", "paddingLeft",
+    "paddingRight", "paddingTop", "pageBreakAfter", "pageBreakBefore", "pageBreakInside",
+    "perspective", "perspectiveOrigin", "placeContent", "placeItems", "placeSelf", "pointerEvents",
+    "position", "quotes", "resize", "right", "rotate", "rowGap", "scale", "scrollBehavior",
+    "scrollMargin", "scrollPadding", "scrollSnapAlign", "scrollSnapType", "shapeOutside", "stroke",
+    "strokeDasharray", "strokeDashoffset", "strokeLinecap", "strokeLinejoin", "strokeOpacity",
+    "strokeWidth", "tabSize", "tableLayout", "textAlign", "textAlignLast", "textDecoration",
+    "textDecorationColor", "textDecorationLine", "textDecorationStyle", "textIndent", "textOverflow",
+    "textRendering", "textShadow", "textTransform", "textUnderlineOffset", "top", "touchAction",
+    "transform", "transformOrigin", "transformStyle", "transition", "transitionDelay",
+    "transitionDuration", "transitionProperty", "transitionTimingFunction", "translate", "unicodeBidi",
+    "userSelect", "verticalAlign", "visibility", "whiteSpace", "widows", "width", "willChange",
+    "wordBreak", "wordSpacing", "wordWrap", "writingMode", "zIndex", "zoom",
+  ]);
+  // The members of a declaration itself, which `in` also answers for.
+  // bounded: a fixed literal, never appended to.
+  const styleMembers = new Set([
+    "cssText", "length", "parentRule", "getPropertyValue", "getPropertyPriority", "setProperty",
+    "removeProperty", "item",
+  ]);
+  const styleIndex = /^(0|[1-9][0-9]*)$/;
+  // The nth declaration's property name, in the order the declarations stand; "" past the end.
+  const styleItem = (t, i) => [...styleLive(t).keys()][Number(i)] ?? "";
   const styleHandler = {
     get(t, p) {
       if (typeof p !== "string") return undefined;
       if (p === "cssText") return [...styleLive(t)].map(([k, v]) => k + ": " + v).join("; ");
+      if (p === "length") return styleLive(t).size;
+      if (p === "item") return (i) => styleItem(t, i);
+      if (p === "parentRule") return null;
+      // No declaration here carries a priority the reads keep: `!important` is not split off.
+      if (p === "getPropertyPriority") return () => "";
+      if (styleIndex.test(p)) return Number(p) < styleLive(t).size ? styleItem(t, p) : undefined;
+      if (p === "cssFloat") return styleLive(t).get("float") ?? "";
       if (p === "setProperty") return (k, v) => stylePut(t, String(k).toLowerCase(), String(v));
       if (p === "removeProperty") {
         return (k) => {
@@ -604,8 +675,26 @@
           if (i <= 0) continue;
           stylePut(t, d.slice(0, i).trim().toLowerCase(), d.slice(i + 1).trim());
         }
-      } else stylePut(t, kebab(String(p)), String(v));
+      } else if (p === "cssFloat") stylePut(t, "float", String(v));
+      else stylePut(t, kebab(String(p)), String(v));
       return true;
+    },
+    has(t, p) {
+      if (typeof p !== "string") return false;
+      return styleProps.has(p) || styleMembers.has(p) ||
+        (styleIndex.test(p) && Number(p) < styleLive(t).size);
+    },
+    // `for…in` and `Object.keys` see the declarations' indices and the property names, never the
+    // proxy target's own `id` and `cur`.
+    ownKeys(t) {
+      const keys = [];
+      for (let i = 0; i < styleLive(t).size; i += 1) keys.push(String(i));
+      for (const name of styleProps) keys.push(name);
+      return keys;
+    },
+    getOwnPropertyDescriptor(t, p) {
+      if (typeof p !== "string" || !this.has(t, p) || styleMembers.has(p)) return undefined;
+      return { value: this.get(t, p), writable: true, enumerable: true, configurable: true };
     },
   };
   // The input types whose value mode is "default": the `value` attribute is the value and the markup
