@@ -4001,3 +4001,23 @@ object for it, so the messages go nowhere. No runtime path calls it.
 Verify: `one_poll_takes_at_most_a_batch_of_a_workers_waiting_messages`
 (`crates/meow-js/tests/workers.rs`) sees 64, 64, 64 and 8 messages over four polls of 200 waiting;
 with the bound replaced by an unbounded loop it saw 200, 0, 0, 0 and failed. Date: 2026-12-19.
+
+## D414: a form body is read as a browser reads it
+
+Why: the review's form-body items. `Response.formData()` split a multipart body on `--boundary`
+anywhere, so a value holding `--` and the boundary's letters broke the body; a boundary line padded
+with spaces was refused; a urlencoded body lost a leading `?` as if it were a query; and one broken
+percent escape left the whole pair undecoded, `+` included.
+
+How: multipart splits on CRLF, `--` and the boundary (RFC 2046), with a CRLF put in front of the body
+so the first delimiter matches, and trims spaces and tabs after a boundary before its CRLF. The
+urlencoded reader keeps every character of the body. `formDec` turns `+` into a space first and, when
+the whole string does not decode, decodes each run of escapes that does. The item that `formData()`
+should not use a page-replaced `FormData` was already true on staging (`class FormData` is lexical);
+its test is added and passed before the change.
+
+Verify: in `crates/meow-js/tests/fetch.rs`,
+`a_multipart_value_holding_dashes_and_the_boundary_letters_survives`,
+`a_urlencoded_body_keeps_a_leading_question_mark`, `a_pair_with_a_bad_escape_still_decodes_the_rest`
+and `a_boundary_line_may_carry_trailing_whitespace` failed on staging and pass;
+`form_data_answers_with_the_browsers_class_after_the_page_replaces_it` passes on both. Date: 2026-12-19.

@@ -2533,8 +2533,16 @@
     encodeURIComponent(String(s))
       .replace(/%20/g, "+")
       .replace(/[!'()~]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+  // `+` is a space, and percent escapes decode. A string with a broken escape (`%zz`, or bytes that
+  // are not UTF-8) still gets both: each run of escapes that decodes is decoded, and only a run that
+  // does not stays as written, as a browser's form decoding leaves it.
   const formDec = (s) => {
-    try { return decodeURIComponent(s.replace(/\+/g, " ")); } catch (_) { return s; }
+    const spaced = s.replace(/\+/g, " ");
+    try { return decodeURIComponent(spaced); } catch (_) {
+      return spaced.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+        try { return decodeURIComponent(run); } catch (_) { return run; }
+      });
+    }
   };
   // A `FormData` fetch body is multipart, as a browser sends it: one part per entry and a boundary the
   // header names. The name escaping and CRLF normalisation are the shell form encoder's (`encode_form`
@@ -2893,7 +2901,8 @@
   // epilogue after the closing one. Every scan is one pass over the bounded body string.
   const formDataUrlEncoded = (body) => {
     const fd = new FormData();
-    for (const part of body.replace(/^\?/, "").split("&")) {
+    // A body is not a query: a leading `?` belongs to the first key.
+    for (const part of body.split("&")) {
       if (!part) continue;
       const i = part.indexOf("=");
       if (i < 0) fd.append(formDec(part), "");
@@ -2944,7 +2953,9 @@
   const formDataMultipart = (body, boundary) => {
     if (!boundary) throw new TypeError("multipart/form-data has no boundary");
     const fd = new FormData();
-    const sections = multipartCrlf(body).split("--" + boundary);
+    // A delimiter is CRLF, `--` and the boundary (RFC 2046): a CRLF goes in front of the body so the
+    // first one matches too, and a value holding `--` or the boundary's own letters is never split.
+    const sections = ("\r\n" + multipartCrlf(body)).split("\r\n--" + boundary);
     let closed = false;
     for (let i = 1; i < sections.length; i += 1) {
       let section = sections[i];
@@ -2952,9 +2963,10 @@
         closed = true;
         break;
       }
+      // Spaces and tabs may pad a boundary line before its CRLF.
+      section = section.replace(/^[ \t]+/, "");
       if (!section.startsWith("\r\n")) throw new TypeError("multipart body is malformed");
       section = section.slice(2);
-      if (section.endsWith("\r\n")) section = section.slice(0, -2);
       const split = section.indexOf("\r\n\r\n");
       if (split < 0) throw new TypeError("multipart body is malformed");
       let disposition = null;
