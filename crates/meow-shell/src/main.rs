@@ -670,7 +670,7 @@ struct Shell {
     /// Ctrl+W on the last tab: `window_event` closes the window.
     quit: bool,
     /// A `--frames N` run painted its last frame while the page's scripts were still owed (their
-    /// bytes arrive off this thread, D352): the run ends once they have run, without more frames
+    /// bytes arrive off this thread): the run ends once they have run, without more frames
     /// counted, so N stays the frames painted and the scripts' work (its history visit) is not lost.
     exit_owed: bool,
     /// The colour scheme this run shows (D67): detected from the desktop at startup, flipped by
