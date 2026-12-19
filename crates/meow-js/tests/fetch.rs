@@ -977,6 +977,8 @@ fn a_fetch_refused_for_the_cap_unpacks_no_body() {
         "a refused fetch unpacked its body"
     );
     settle(&mut doc, &js);
+}
+
 /// Runs `script`, which sets `#o`, and returns `#o` once its promises have settled.
 fn form_data_case(script: &str) -> String {
     let (mut doc, js) = page(
@@ -1141,4 +1143,93 @@ fn a_request_clones_until_its_body_is_used() {
     );
     settle(&mut doc, &js);
     assert_eq!(text(&doc, "o"), "POST,1,true,false,hello,true,true,hello");
+}
+
+/// A Request's `url`, `method`, `headers` and `signal` (and its `credentials`, `mode` and `redirect`)
+/// are read-only, as in a browser: a sloppy-mode assignment changes nothing and a strict one throws.
+#[test]
+fn a_requests_fields_are_read_only() {
+    let (doc, _js) = page(
+        r#"<p id="o"></p><script>
+          var r = new Request("/x", { method: "POST", headers: { "X-A": "1" }, mode: "same-origin" });
+          var h = r.headers;
+          r.url = "http://elsewhere.test/"; r.method = "DELETE"; r.headers = null; r.signal = 1; r.mode = "cors";
+          var out = [r.url.endsWith("/x"), r.method, r.headers === h, String(r.signal), r.mode];
+          (function () {
+            "use strict";
+            try { r.method = "PUT"; out.push("assigned"); } catch (e) { out.push(e instanceof TypeError); }
+          })();
+          document.getElementById("o").textContent = out.join(",");
+        </script>"#,
+        "http://127.0.0.1:1/page.html",
+    );
+    assert_eq!(text(&doc, "o"), "true,POST,true,null,same-origin,true");
+}
+
+/// `fetch(request)` keeps the Request's `mode`: a `same-origin` Request for another origin is refused
+/// before anything is sent, and `init.mode` overrides it.
+#[test]
+fn fetch_keeps_a_requests_mode_and_init_overrides_it() {
+    let (base, seen) = serve(|_| ok_json("{}"));
+    let port = base.rsplit(':').next().unwrap().to_string();
+    let (mut doc, js) = page(
+        &format!(
+            r#"<p id="o">waiting</p><p id="p">waiting</p><script>
+          var r = new Request("http://localhost:{port}/x", {{ mode: "same-origin" }});
+          fetch(r).then(function () {{ document.getElementById("o").textContent = "RESOLVED"; }},
+                        function (e) {{ document.getElementById("o").textContent = (e instanceof TypeError) + " " + e.message; }});
+          var s = new Request("http://localhost:{port}/y", {{ mode: "same-origin" }});
+          fetch(s, {{ mode: "cors" }}).then(function () {{ document.getElementById("p").textContent = "sent"; }},
+                        function (e) {{ document.getElementById("p").textContent = "sent " + e.message; }});
+        </script>"#
+        ),
+        &format!("{base}/page.html"),
+    );
+    settle(&mut doc, &js);
+    assert_eq!(
+        text(&doc, "o"),
+        "true fetch refused: the request's mode is same-origin"
+    );
+    assert!(
+        !text(&doc, "p").contains("same-origin"),
+        "init.mode overrides the Request's: {}",
+        text(&doc, "p")
+    );
+    let first = seen.recv().unwrap();
+    assert!(
+        first.starts_with("GET /y "),
+        "only the overridden one went out: {first}"
+    );
+    assert!(seen.try_recv().is_err());
+}
+
+/// `fetch(request)` keeps the Request's `redirect`: with `error` a redirected response rejects, and
+/// `init.redirect` overrides it.
+#[test]
+fn fetch_keeps_a_requests_redirect_and_init_overrides_it() {
+    let (base, _seen) = serve(|req| {
+        if req.starts_with("GET /a ") {
+            "HTTP/1.1 302 Found\r\nLocation: /b\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_string()
+        } else {
+            ok_json("{}")
+        }
+    });
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><p id="p">waiting</p><script>
+          var r = new Request("/a", { redirect: "error" });
+          fetch(r).then(function (res) { document.getElementById("o").textContent = "RESOLVED " + res.status; },
+                        function (e) { document.getElementById("o").textContent = (e instanceof TypeError) + " " + e.message; });
+          fetch(new Request("/a", { redirect: "error" }), { redirect: "follow" }).then(
+            function (res) { document.getElementById("p").textContent = res.status + " " + res.redirected; },
+            function (e) { document.getElementById("p").textContent = "ERR " + e.message; });
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+    settle(&mut doc, &js);
+    assert_eq!(
+        text(&doc, "o"),
+        "true fetch refused: the response was redirected and the request's redirect is error"
+    );
+    assert_eq!(text(&doc, "p"), "200 true");
 }

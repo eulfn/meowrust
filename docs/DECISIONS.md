@@ -4002,80 +4002,6 @@ Verify: `one_poll_takes_at_most_a_batch_of_a_workers_waiting_messages`
 (`crates/meow-js/tests/workers.rs`) sees 64, 64, 64 and 8 messages over four polls of 200 waiting;
 with the bound replaced by an unbounded loop it saw 200, 0, 0, 0 and failed. Date: 2026-12-19.
 
-## D412: no root element is not a panic in the vendored engine
-
-Why: reviewer notes from 2026-12-17 to 19. The vendored blitz-dom calls `root_element()`, an unwrap,
-in several places, and a page can leave its document with no root element by moving `<html>` into
-a fragment.
-
-How, site by site, as checked on staging e412df7:
-- `scrolling.rs` (scroll to `#top` or an empty fragment): reachable. A page without a root that is
-  sent to `#top` panicked the window thread. It now scrolls nothing and answers false.
-- `resolve.rs` (the frame's resolve, and `resolve_layout`) and `stylo/traversal.rs`
-  (`resolve_stylist`): guarded today by `resolve_at_frame_time`'s own check, but `handle_messages`
-  runs between that check and the unwrap, and both functions are public. Each now returns early
-  without a root; `resolve_stylist` checks before it enters the layout thread state, so no state
-  is left entered.
-- `stylo/dom.rs` (`is_html_document_body_element`) had the same unwrap through
-  `first_element_child()`; it now answers false.
-- `debug.rs` (`print_taffy_tree`): debug output nobody calls; it prints that there is no root.
-- `mutator.rs` (every listed line): test code under `#[cfg(test)]`, which no page reaches; left as is.
-- `node/svg.rs:34`: roxmltree's `root_element()` on a parsed SVG document, which always has one;
-  not this unwrap.
-- `document.rs`'s hit test already checks for a root before its unwrap.
-
-The comment in `crates/meow-shell/tests/computed_style.rs` said a style pass had run; none does
-there, so it now says only that the call must answer without panicking.
-
-Verify: `a_fragment_scroll_on_a_page_without_a_root_element_does_not_panic`
-(`crates/meow-shell/tests/js_events.rs`) panicked at the unwrap before and passes after; it also
-key-scrolls, scrolls to the top and resolves a frame on the rootless page. `blitz-dom`'s own 114
-tests pass. Date: 2026-12-19.
-## D413: an interrupted FileReader read is over, and a Blob's bytes are its own
-
-Why: reviewer notes from 2026-12-17 to 19. A FileReader conversion runs in a timer under the script
-budget, whose interrupt no `try`/`catch` sees: when it was cut off, `readyState` stayed 1 for good and
-every later read threw `InvalidStateError`. A Blob kept its bytes in the page-writable `_bytes`, so a
-page could replace them after the constructor's 1 MiB check and every reader trusted the new array.
-And `fetchStart` unpacked a binary body before checking the in-flight cap.
-
-How:
-- A reader notes when its conversion starts and ends. A read that started and never ended was cut
-  off; the next read ends it (`readyState` 2, an `AbortError`) and starts. `readAsDataURL` builds its
-  base64 in Rust (`bytesBase64`, the bytes handed over packed one to a character), which removes
-  the slow JS loop that made a 1 MiB read the expensive part of a tick.
-- A Blob's bytes live in a `WeakMap` in the prelude's closure. Every reader in the prelude (the
-  FileReader, `text`, `arrayBuffer`, `slice`, multipart bodies, WebSocket sends, `structuredClone`,
-  IndexedDB) goes through it.
-- `fetchStart` checks `MAX_PENDING_FETCHES` right after the script budget, before the URL, the
-  headers and the body, so a refused fetch unpacks nothing.
-
-Verify, all failing before the change and passing after (except the third, which guards the new
-encoder): `a_reader_whose_read_was_interrupted_takes_the_next_read` (a page Blob subclass whose
-`type` getter never returns) and `a_blobs_bytes_cannot_be_replaced_by_the_page` in
-`crates/meow-js/tests/binary.rs`; `a_large_blob_reads_as_the_same_data_url_btoa_gives`; in
-`tests/fetch.rs`, `a_fetch_refused_for_the_cap_unpacks_no_body`, through a `#[doc(hidden)]` count of
-unpacked bodies (10 unpacked before, 0 after); and the unit test
-`base64_encode_matches_the_rfc_4648_vectors`. Date: 2026-12-19.
-## D414: a form body is read as a browser reads it
-
-Why: the review's form-body items. `Response.formData()` split a multipart body on `--boundary`
-anywhere, so a value holding `--` and the boundary's letters broke the body; a boundary line padded
-with spaces was refused; a urlencoded body lost a leading `?` as if it were a query; and one broken
-percent escape left the whole pair undecoded, `+` included.
-
-How: multipart splits on CRLF, `--` and the boundary (RFC 2046), with a CRLF put in front of the body
-so the first delimiter matches, and trims spaces and tabs after a boundary before its CRLF. The
-urlencoded reader keeps every character of the body. `formDec` turns `+` into a space first and, when
-the whole string does not decode, decodes each run of escapes that does. The item that `formData()`
-should not use a page-replaced `FormData` was already true on staging (`class FormData` is lexical);
-its test is added and passed before the change.
-
-Verify: in `crates/meow-js/tests/fetch.rs`,
-`a_multipart_value_holding_dashes_and_the_boundary_letters_survives`,
-`a_urlencoded_body_keeps_a_leading_question_mark`, `a_pair_with_a_bad_escape_still_decodes_the_rest`
-and `a_boundary_line_may_carry_trailing_whitespace` failed on staging and pass;
-`form_data_answers_with_the_browsers_class_after_the_page_replaces_it` passes on both. Date: 2026-12-19.
 ## D404: the throwing-interval test holds the error log's limits, not the machine's speed
 
 Why: `a_throwing_interval_cannot_keep_unbounded_error_strings` failed 3 of 10 runs on staging on
@@ -4219,6 +4145,83 @@ the name answers a public address and the page fetches its own host) reached the
 pooled connection on D401's code and is refused after, with the server seeing one connection only.
 Date: 2026-12-19.
 
+## D412: no root element is not a panic in the vendored engine
+
+Why: reviewer notes from 2026-12-17 to 19. The vendored blitz-dom calls `root_element()`, an unwrap,
+in several places, and a page can leave its document with no root element by moving `<html>` into
+a fragment.
+
+How, site by site, as checked on staging e412df7:
+- `scrolling.rs` (scroll to `#top` or an empty fragment): reachable. A page without a root that is
+  sent to `#top` panicked the window thread. It now scrolls nothing and answers false.
+- `resolve.rs` (the frame's resolve, and `resolve_layout`) and `stylo/traversal.rs`
+  (`resolve_stylist`): guarded today by `resolve_at_frame_time`'s own check, but `handle_messages`
+  runs between that check and the unwrap, and both functions are public. Each now returns early
+  without a root; `resolve_stylist` checks before it enters the layout thread state, so no state
+  is left entered.
+- `stylo/dom.rs` (`is_html_document_body_element`) had the same unwrap through
+  `first_element_child()`; it now answers false.
+- `debug.rs` (`print_taffy_tree`): debug output nobody calls; it prints that there is no root.
+- `mutator.rs` (every listed line): test code under `#[cfg(test)]`, which no page reaches; left as is.
+- `node/svg.rs:34`: roxmltree's `root_element()` on a parsed SVG document, which always has one;
+  not this unwrap.
+- `document.rs`'s hit test already checks for a root before its unwrap.
+
+The comment in `crates/meow-shell/tests/computed_style.rs` said a style pass had run; none does
+there, so it now says only that the call must answer without panicking.
+
+Verify: `a_fragment_scroll_on_a_page_without_a_root_element_does_not_panic`
+(`crates/meow-shell/tests/js_events.rs`) panicked at the unwrap before and passes after; it also
+key-scrolls, scrolls to the top and resolves a frame on the rootless page. `blitz-dom`'s own 114
+tests pass. Date: 2026-12-19.
+
+## D413: an interrupted FileReader read is over, and a Blob's bytes are its own
+
+Why: reviewer notes from 2026-12-17 to 19. A FileReader conversion runs in a timer under the script
+budget, whose interrupt no `try`/`catch` sees: when it was cut off, `readyState` stayed 1 for good and
+every later read threw `InvalidStateError`. A Blob kept its bytes in the page-writable `_bytes`, so a
+page could replace them after the constructor's 1 MiB check and every reader trusted the new array.
+And `fetchStart` unpacked a binary body before checking the in-flight cap.
+
+How:
+- A reader notes when its conversion starts and ends. A read that started and never ended was cut
+  off; the next read ends it (`readyState` 2, an `AbortError`) and starts. `readAsDataURL` builds its
+  base64 in Rust (`bytesBase64`, the bytes handed over packed one to a character), which removes
+  the slow JS loop that made a 1 MiB read the expensive part of a tick.
+- A Blob's bytes live in a `WeakMap` in the prelude's closure. Every reader in the prelude (the
+  FileReader, `text`, `arrayBuffer`, `slice`, multipart bodies, WebSocket sends, `structuredClone`,
+  IndexedDB) goes through it.
+- `fetchStart` checks `MAX_PENDING_FETCHES` right after the script budget, before the URL, the
+  headers and the body, so a refused fetch unpacks nothing.
+
+Verify, all failing before the change and passing after (except the third, which guards the new
+encoder): `a_reader_whose_read_was_interrupted_takes_the_next_read` (a page Blob subclass whose
+`type` getter never returns) and `a_blobs_bytes_cannot_be_replaced_by_the_page` in
+`crates/meow-js/tests/binary.rs`; `a_large_blob_reads_as_the_same_data_url_btoa_gives`; in
+`tests/fetch.rs`, `a_fetch_refused_for_the_cap_unpacks_no_body`, through a `#[doc(hidden)]` count of
+unpacked bodies (10 unpacked before, 0 after); and the unit test
+`base64_encode_matches_the_rfc_4648_vectors`. Date: 2026-12-19.
+
+## D414: a form body is read as a browser reads it
+
+Why: the review's form-body items. `Response.formData()` split a multipart body on `--boundary`
+anywhere, so a value holding `--` and the boundary's letters broke the body; a boundary line padded
+with spaces was refused; a urlencoded body lost a leading `?` as if it were a query; and one broken
+percent escape left the whole pair undecoded, `+` included.
+
+How: multipart splits on CRLF, `--` and the boundary (RFC 2046), with a CRLF put in front of the body
+so the first delimiter matches, and trims spaces and tabs after a boundary before its CRLF. The
+urlencoded reader keeps every character of the body. `formDec` turns `+` into a space first and, when
+the whole string does not decode, decodes each run of escapes that does. The item that `formData()`
+should not use a page-replaced `FormData` was already true on staging (`class FormData` is lexical);
+its test is added and passed before the change.
+
+Verify: in `crates/meow-js/tests/fetch.rs`,
+`a_multipart_value_holding_dashes_and_the_boundary_letters_survives`,
+`a_urlencoded_body_keeps_a_leading_question_mark`, `a_pair_with_a_bad_escape_still_decodes_the_rest`
+and `a_boundary_line_may_carry_trailing_whitespace` failed on staging and pass;
+`form_data_answers_with_the_browsers_class_after_the_page_replaces_it` passes on both. Date: 2026-12-19.
+
 ## D415: a custom element hears the callback that matches where it is
 
 Why: the review of the custom element subtree walk. The walk collects every upgraded element of an
@@ -4236,3 +4239,23 @@ Verify: `an_element_removed_by_an_earlier_reaction_hears_no_connected_callback` 
 `up:r1:true,down:r2,up:r2:false` on staging and logs `up:r1:true,down:r2`;
 `a_hidden_child_nodes_getter_does_not_hide_a_custom_element_from_the_walk` logged nothing on staging
 and logs `up:h1` (`crates/meow-js/tests/custom_elements.rs`). Date: 2026-12-19.
+
+## D417: fetch keeps a Request's mode and redirect, and a Request's fields are read-only
+
+Why: the review of D406. `fetch(request)` passed on the Request's URL, method, headers, body and
+signal but dropped its `credentials`, `mode` and `redirect`, and a page could overwrite `url`,
+`method`, `headers` and `signal` on a Request after building it, which a browser does not allow.
+
+How: a Request's fields are stored in a module `WeakMap` and read through getters, so assignment
+changes nothing (and throws in strict code); `fetch` reads the stored fields, not the getters. It
+passes all seven on, with `init` overriding any of them. Two of them now do something: a
+`same-origin` mode refuses another origin (or an opaque one) before anything is sent, and an `error`
+redirect rejects a response that arrived redirected. The network layer follows redirects itself and
+has no way to stop at the first hop, so the redirected request was still made; `manual` and
+`credentials` are carried but not acted on yet (`credentials: "omit"` would need the native request
+to skip the jar).
+
+Verify: in `crates/meow-js/tests/fetch.rs`, `a_requests_fields_are_read_only`,
+`fetch_keeps_a_requests_mode_and_init_overrides_it` and
+`fetch_keeps_a_requests_redirect_and_init_overrides_it` failed before the change (fields changed,
+the cross-origin request was attempted, the redirected response resolved) and pass. Date: 2026-12-19.
