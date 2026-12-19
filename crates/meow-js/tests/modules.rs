@@ -201,3 +201,58 @@ fn a_module_script_from_another_origin_is_refused_before_any_fetch() {
     let all = errors.join("\n");
     assert!(all.contains("cross-origin modules are not loaded"), "{all}");
 }
+
+/// A server whose `/hold.js` is taken and never answered (each connection on a thread of its own),
+/// so a module load from it waits out the network timeout (30 s) unless something stops waiting.
+fn serve_holding() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            thread::spawn(move || {
+                let _held = stream;
+                thread::sleep(Duration::from_secs(40));
+            });
+        }
+    });
+    base
+}
+
+/// A module the page's thread must wait for (one the prefetch missed, or an `import()`) is waited
+/// for within the running script's budget, and that wait is the script's time: a server that never
+/// answers cannot hold the window for the 30 s network timeout per import.
+#[test]
+fn a_dynamic_import_from_a_server_that_never_answers_is_held_to_the_script_budget() {
+    let base = serve_holding();
+    let started = std::time::Instant::now();
+    let (_got, _errors) = run(
+        r#"<script type="module">import('/hold.js').then(() => L('loaded'), () => L('failed'));</script>"#,
+        &format!("{base}/page.html"),
+    );
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_secs(10),
+        "the page's thread waited {took:?} on one import"
+    );
+}
+
+/// The prefetch of a module graph's static imports runs before the page's scripts, on the page's
+/// thread: it gives up at its deadline even while a fetch is still waiting, and the import it
+/// missed is then held to the script budget, so the page's thread is not held for the network
+/// timeout either.
+#[test]
+fn a_static_import_from_a_server_that_never_answers_does_not_hold_the_page() {
+    let base = serve_holding();
+    let started = std::time::Instant::now();
+    let (_got, errors) = run(
+        r#"<script type="module">import '/hold.js'; L('ran');</script>"#,
+        &format!("{base}/page.html"),
+    );
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_secs(10),
+        "the page's thread waited {took:?} on one static import"
+    );
+    assert!(!errors.is_empty(), "the import that never arrived was not reported");
+}

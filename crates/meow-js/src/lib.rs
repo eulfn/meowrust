@@ -1378,9 +1378,6 @@ pub struct Js {
     sockets: Sockets,
     /// The page's JavaScript modules: its address, the sources fetched ahead, what was loaded.
     modules: modules::Modules,
-    /// Time spent fetching a module the loader asked for, which [`Js::charge`] leaves out of the
-    /// page's budget.
-    excluded: Rc<Cell<Duration>>,
     /// The page's running dedicated workers; dropping one stops its thread.
     workers: Workers,
     /// The bitmaps of the canvases the page draws on; [`Js::enter`] copies a changed one onto its element.
@@ -1700,7 +1697,6 @@ impl Js {
         let fetches: Rc<RefCell<Vec<InFlight>>> = Rc::default();
         let sockets: Sockets = Rc::default();
         let modules = modules::for_page(loaded.clone());
-        let excluded: Rc<Cell<Duration>> = Rc::default();
         rt.set_loader(
             modules::PageResolver {
                 state: modules.clone(),
@@ -1708,7 +1704,6 @@ impl Js {
             modules::PageLoader {
                 state: modules.clone(),
                 deadline: deadline.clone(),
-                excluded: excluded.clone(),
             },
         );
         let workers: Workers = Rc::default();
@@ -1769,7 +1764,6 @@ impl Js {
             fetches,
             sockets,
             modules,
-            excluded,
             workers,
             canvases,
             idb,
@@ -1945,10 +1939,7 @@ impl Js {
 
     /// End of a call into JS: the time it took comes off the page budget.
     fn charge(&self, start: Instant) {
-        // A module fetched while the call ran was network time, not the page's own work.
-        let excluded = self.excluded.take();
-        self.spent
-            .set(self.spent.get() + start.elapsed().saturating_sub(excluded));
+        self.spent.set(self.spent.get() + start.elapsed());
         self.last.set(Instant::now());
     }
 
@@ -6540,7 +6531,13 @@ impl Js {
             .filter_map(|s| Some((s.module.clone()?, s.source.as_ref().ok()?.clone())))
             .collect();
         if !roots.is_empty() {
-            modules::prefetch(&self.modules, &roots, Instant::now() + batch_deadline());
+            // On the page's thread, so held to the page's budget rather than the network batch's
+            // (shortcut: the window waits up to PAGE_BUDGET here; move this prefetch off the window
+            // thread as the classic scripts' is, `prefetch_scripts`, when that wait shows on real
+            // sites). An import still out at the deadline is fetched by the loader, within the
+            // budget of the script that asks for it.
+            let deadline = Instant::now() + batch_deadline().min(PAGE_BUDGET);
+            modules::prefetch(&self.modules, &roots, deadline);
         }
         let mut errors = vec![];
         self.enter(doc, |_| {

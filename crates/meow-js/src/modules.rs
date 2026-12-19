@@ -5,15 +5,19 @@
 //! as a cross-origin `fetch()` is. Bare specifiers (`import "react"`) need an import map, which this
 //! build does not read. Before the page's scripts run, the static imports of its modules are found by a
 //! light scan and fetched ahead, a level at a time and several at once, so linking a module graph does
-//! not wait on one round trip per file on the page's own thread; anything the scan missed, and every
-//! `import()`, is fetched when QuickJS asks, and that network time is not charged to the page's script
-//! budget. A page may load at most [`MAX_MODULES`] modules and [`MAX_MODULE_BYTES`] of them.
+//! not wait on one round trip per file on the page's own thread; the prefetch stops waiting at its
+//! deadline even while a fetch is still out. Anything it did not bring, and every `import()`, is
+//! fetched when QuickJS asks, and the page's thread waits for it only within the running script's
+//! budget, which that wait is charged to. A page may load at most [`MAX_MODULES`] modules and
+//! [`MAX_MODULE_BYTES`] of them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel, sync_channel};
+use std::time::Instant;
 
 use rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use rquickjs::module::Declared;
@@ -159,34 +163,45 @@ pub(crate) fn prefetch(state: &Modules, roots: &[(String, String)], deadline: In
         if level.is_empty() {
             break;
         }
-        let results: Mutex<Vec<(String, Fetched)>> = Mutex::default();
-        let cursor = std::sync::atomic::AtomicUsize::new(0);
-        std::thread::scope(|scope| {
-            for _ in 0..PREFETCH_THREADS.min(level.len()) {
-                let worker = || loop {
-                    let at = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(url) = level.get(at) else { break };
+        // Detached threads, not scoped ones: the page's thread stops waiting at the deadline, and a
+        // fetch still out then ends on its own thread within the network timeout.
+        let urls = Arc::new(std::mem::take(&mut level));
+        let cursor = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = channel::<(String, Fetched)>();
+        for _ in 0..PREFETCH_THREADS.min(urls.len()) {
+            let (urls, cursor, tx, page) = (urls.clone(), cursor.clone(), tx.clone(), page.clone());
+            let worker = move || {
+                loop {
+                    let at = cursor.fetch_add(1, Ordering::Relaxed);
+                    let Some(url) = urls.get(at) else { break };
                     if Instant::now() >= deadline {
                         break;
                     }
                     let got = super::fetch(page.as_ref(), url, None);
-                    results
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push((url.clone(), got));
-                };
-                if std::thread::Builder::new()
-                    .name("meow-module".into())
-                    .spawn_scoped(scope, worker)
-                    .is_err()
-                {
-                    break;
+                    if tx.send((url.clone(), got)).is_err() {
+                        break;
+                    }
                 }
+            };
+            if std::thread::Builder::new()
+                .name("meow-module".into())
+                .spawn(worker)
+                .is_err()
+            {
+                break;
             }
-        });
+        }
+        drop(tx);
+        let mut results = Vec::new();
+        while results.len() < urls.len() {
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(got) => results.push(got),
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
+            }
+        }
         let mut next = Vec::new();
         let mut st = state.borrow_mut();
-        for (url, got) in results.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        for (url, got) in results {
             let got = got.map(|(text, size)| {
                 st.bytes += size;
                 text
@@ -250,13 +265,13 @@ impl Resolver for PageResolver {
     }
 }
 
-/// QuickJS's loader for this page: a source fetched ahead, else one fetched now. A fetch made now does
-/// not count against the running script's deadline or the page's budget: `deadline` moves on by the
-/// time it took, and `excluded` tells the engine's charge to leave that time out.
+/// QuickJS's loader for this page: a source fetched ahead, else one fetched now, on a thread of its
+/// own while the page's thread waits for it no later than the running script's `deadline`. The wait
+/// is the script's time, charged like the rest of it; a fetch still out at the deadline fails the
+/// import and ends on its own thread within the network timeout.
 pub(crate) struct PageLoader {
     pub(crate) state: Modules,
     pub(crate) deadline: Rc<Cell<Instant>>,
-    pub(crate) excluded: Rc<Cell<Duration>>,
 }
 
 impl Loader for PageLoader {
@@ -286,11 +301,20 @@ impl Loader for PageLoader {
                         ));
                     }
                 }
-                let started = Instant::now();
-                let got = super::fetch(page.as_ref(), name, None);
-                let took = started.elapsed();
-                self.deadline.set(self.deadline.get() + took);
-                self.excluded.set(self.excluded.get() + took);
+                let wait = self.deadline.get().saturating_duration_since(Instant::now());
+                let (tx, rx) = sync_channel(1);
+                let url = name.to_owned();
+                let started = std::thread::Builder::new()
+                    .name("meow-module".into())
+                    .spawn(move || {
+                        tx.send(super::fetch(page.as_ref(), &url, None)).ok();
+                    });
+                let got = match started {
+                    Err(_) => Err("could not start the module's fetch".to_owned()),
+                    Ok(_) => rx.recv_timeout(wait).unwrap_or_else(|_| {
+                        Err("the module did not arrive within the script's budget".to_owned())
+                    }),
+                };
                 got.map(|(text, size)| {
                     self.state.borrow_mut().bytes += size;
                     text

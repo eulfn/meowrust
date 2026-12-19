@@ -3811,3 +3811,25 @@ memory. `restore()`, a canvas reset and dropping every clip give the bytes back.
 Verify: `crates/meow-js/tests/canvas.rs` `saved_clips_are_capped_in_bytes` (100 saves of a 1 MiB clip)
 was RED first (100 MiB held, counted from the masks themselves) and GREEN after (at most 64 MiB); the
 13 other canvas tests pass unchanged. Date: 2026-12-19.
+
+## D393: a module load waits only within the page's budgets
+
+Why: the review of PR #35. The module loader fetched an import the prefetch had not brought (and
+every `import()`) synchronously on the window thread, and moved the script's deadline on by the time
+it took, leaving it out of the page's budget: a server that never answers held the window for the
+30 s network timeout per import, up to 512 modules. The static-import prefetch joined its scoped
+threads, so it waited past its 15 s deadline for whichever fetch was still out.
+
+How: the loader fetches on a thread of its own and the window thread waits for it no later than the
+running script's deadline; the wait is the script's time, charged like the rest of it, and a fetch
+still out then fails that import (its thread ends within the network timeout). The prefetch's threads
+are detached and the window stops waiting at its deadline, now `PAGE_BUDGET` (5 s) instead of the
+network batch's 15 s, since it runs on the window thread; what it did not bring falls to the loader.
+Shortcut: the prefetch still waits on the window thread; it can move off it as the classic scripts'
+did (`prefetch_scripts`) if that wait shows on real sites.
+
+Verify: in `crates/meow-js/tests/modules.rs`,
+`a_dynamic_import_from_a_server_that_never_answers_is_held_to_the_script_budget` and
+`a_static_import_from_a_server_that_never_answers_does_not_hold_the_page` were RED first (the page's
+thread waited 31 s on one import) and GREEN after; the eight existing module tests and the budget
+tests pass unchanged. Date: 2026-12-19.
