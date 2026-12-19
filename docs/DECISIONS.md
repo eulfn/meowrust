@@ -4001,3 +4001,33 @@ object for it, so the messages go nowhere. No runtime path calls it.
 Verify: `one_poll_takes_at_most_a_batch_of_a_workers_waiting_messages`
 (`crates/meow-js/tests/workers.rs`) sees 64, 64, 64 and 8 messages over four polls of 200 waiting;
 with the bound replaced by an unbounded loop it saw 200, 0, 0, 0 and failed. Date: 2026-12-19.
+
+## D412: no root element is not a panic in the vendored engine
+
+Why: reviewer notes from 2026-12-17 to 19. The vendored blitz-dom calls `root_element()`, an unwrap,
+in several places, and a page can leave its document with no root element by moving `<html>` into
+a fragment.
+
+How, site by site, as checked on staging e412df7:
+- `scrolling.rs` (scroll to `#top` or an empty fragment): reachable. A page without a root that is
+  sent to `#top` panicked the window thread. It now scrolls nothing and answers false.
+- `resolve.rs` (the frame's resolve, and `resolve_layout`) and `stylo/traversal.rs`
+  (`resolve_stylist`): guarded today by `resolve_at_frame_time`'s own check, but `handle_messages`
+  runs between that check and the unwrap, and both functions are public. Each now returns early
+  without a root; `resolve_stylist` checks before it enters the layout thread state, so no state
+  is left entered.
+- `stylo/dom.rs` (`is_html_document_body_element`) had the same unwrap through
+  `first_element_child()`; it now answers false.
+- `debug.rs` (`print_taffy_tree`): debug output nobody calls; it prints that there is no root.
+- `mutator.rs` (every listed line): test code under `#[cfg(test)]`, which no page reaches; left as is.
+- `node/svg.rs:34`: roxmltree's `root_element()` on a parsed SVG document, which always has one;
+  not this unwrap.
+- `document.rs`'s hit test already checks for a root before its unwrap.
+
+The comment in `crates/meow-shell/tests/computed_style.rs` said a style pass had run; none does
+there, so it now says only that the call must answer without panicking.
+
+Verify: `a_fragment_scroll_on_a_page_without_a_root_element_does_not_panic`
+(`crates/meow-shell/tests/js_events.rs`) panicked at the unwrap before and passes after; it also
+key-scrolls, scrolls to the top and resolves a frame on the rootless page. `blitz-dom`'s own 114
+tests pass. Date: 2026-12-19.

@@ -38,6 +38,10 @@ static PARALLEL_TRAVERSAL_LOCK: Mutex<()> = Mutex::new(());
 
 impl crate::document::BaseDocument {
     pub fn resolve_stylist(&mut self, now: f64) {
+        // With no root element (a page can move its `<html>` out) there is nothing to style.
+        let Some(root_id) = self.try_root_element().map(|root| root.id) else {
+            return;
+        };
         style::thread_state::enter(ThreadState::LAYOUT);
 
         let guard = &self.guard;
@@ -46,7 +50,7 @@ impl crate::document::BaseDocument {
             ua_or_user: &guard.read(),
         };
 
-        let root = BlitzNode(self.nodes[self.root_node_id].first_element_child().unwrap());
+        let root = BlitzNode(&self.nodes[root_id]);
 
         self.stylist
             .flush(&guards)
@@ -115,7 +119,7 @@ impl crate::document::BaseDocument {
         };
 
         // components/layout_2020/lib.rs:983
-        let root = BlitzNode(self.root_element());
+        let root = BlitzNode(&self.nodes[root_id]);
         // dbg!(root);
         let token = RecalcStyle::pre_traverse(root, &context);
 

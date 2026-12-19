@@ -688,8 +688,10 @@ impl<'a> TElement for BlitzNode<'a> {
         }
 
         // If it is then check if it is a child of the root (<html>) element
-        let root_element = self.0.owner_doc().first_element_child().unwrap();
-        root_element.children.contains(&self.id)
+        self.0
+            .owner_doc()
+            .first_element_child()
+            .is_some_and(|root_element| root_element.children.contains(&self.id))
     }
 
     fn synthesize_presentational_hints_for_legacy_attributes<'h, V>(
