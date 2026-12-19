@@ -6,7 +6,11 @@ use crate::layout::TaffyDebugTree;
 
 impl BaseDocument {
     pub fn print_taffy_tree(&self) {
-        let root_id = crate::taffy_node_id(self.root_element().id);
+        let Some(root) = self.try_root_element() else {
+            println!("(no root element)");
+            return;
+        };
+        let root_id = crate::taffy_node_id(root.id);
         taffy::print_tree(&TaffyDebugTree(self), root_id);
         for &node_id in &self.sub_document_nodes {
             if let Some(sub_doc) = self.nodes[node_id].subdoc() {

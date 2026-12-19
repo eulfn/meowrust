@@ -944,6 +944,113 @@ fn a_response_form_data_rejects_an_already_used_body() {
     assert_eq!(text(&doc, "o"), "a=1|TypeError|true");
 }
 
+/// A fetch refused for the in-flight cap is refused before its body is touched: a page that fills
+/// the cap and then posts binary bodies in a loop has none of them unpacked.
+#[test]
+fn a_fetch_refused_for_the_cap_unpacks_no_body() {
+    let (base, _seen) = serve(|_| ok_json("{}"));
+    let before = meow_js::unpacked_fetch_bodies();
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          var refused = 0;
+          for (var i = 0; i < 16; i++) fetch("/x");
+          for (var i = 0; i < 10; i++) {
+            var form = new FormData();
+            form.append("f", new Blob([new Uint8Array([0, 200, 255])]), "b.bin");
+            fetch("/post", { method: "POST", body: form })
+              .catch(function (e) { if (String(e).indexOf("too many fetches") >= 0) refused++; });
+          }
+          Promise.resolve().then(function () {}).then(function () {
+            document.getElementById("o").textContent = String(refused);
+          });
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+    assert_eq!(
+        text(&doc, "o"),
+        "10",
+        "the ten posts past the cap were refused"
+    );
+    assert_eq!(
+        meow_js::unpacked_fetch_bodies() - before,
+        0,
+        "a refused fetch unpacked its body"
+    );
+    settle(&mut doc, &js);
+}
+
+/// Runs `script`, which sets `#o`, and returns `#o` once its promises have settled.
+fn form_data_case(script: &str) -> String {
+    let (mut doc, js) = page(
+        &format!("<p id=\"o\">waiting</p><script>{script}</script>"),
+        "http://example.test/page.html",
+    );
+    settle(&mut doc, &js);
+    text(&doc, "o")
+}
+
+/// A multipart value may contain `--` and the boundary's own letters: only `CRLF--boundary` ends a
+/// part, so `x--By` under boundary `B` stays `x--By`.
+#[test]
+fn a_multipart_value_holding_dashes_and_the_boundary_letters_survives() {
+    let got = form_data_case(
+        r#"var body = "--B\r\nContent-Disposition: form-data; name=\"v\"\r\n\r\nx--By\r\n--B--\r\n";
+          new Response(body, { headers: { "content-type": "multipart/form-data; boundary=B" } })
+            .formData().then(function (fd) { document.getElementById("o").textContent = fd.get("v"); },
+                             function (e) { document.getElementById("o").textContent = "ERR " + e; });"#,
+    );
+    assert_eq!(got, "x--By");
+}
+
+/// A urlencoded body is not a query: a leading `?` is part of the first key.
+#[test]
+fn a_urlencoded_body_keeps_a_leading_question_mark() {
+    let got = form_data_case(
+        r#"new Response("?a=1&b=2", { headers: { "content-type": "application/x-www-form-urlencoded" } })
+            .formData().then(function (fd) {
+              document.getElementById("o").textContent = [fd.get("?a"), fd.get("a"), fd.get("b")].join("|");
+            });"#,
+    );
+    assert_eq!(got, "1||2");
+}
+
+/// A pair with a bad percent escape still turns `+` into a space and decodes the escapes that are
+/// valid, as a browser's form decoding does; only the broken escape stays as written.
+#[test]
+fn a_pair_with_a_bad_escape_still_decodes_the_rest() {
+    let got = form_data_case(
+        r#"new Response("k=a+b%20c%zz%41", { headers: { "content-type": "application/x-www-form-urlencoded" } })
+            .formData().then(function (fd) { document.getElementById("o").textContent = fd.get("k"); });"#,
+    );
+    assert_eq!(got, "a b c%zzA");
+}
+
+/// Spaces and tabs may follow a boundary line before its CRLF (RFC 2046 transport padding).
+#[test]
+fn a_boundary_line_may_carry_trailing_whitespace() {
+    let got = form_data_case(
+        r#"var body = "--B \t\r\nContent-Disposition: form-data; name=\"v\"\r\n\r\nok\r\n--B--  \r\n";
+          new Response(body, { headers: { "content-type": "multipart/form-data; boundary=B" } })
+            .formData().then(function (fd) { document.getElementById("o").textContent = fd.get("v"); },
+                             function (e) { document.getElementById("o").textContent = "ERR " + e; });"#,
+    );
+    assert_eq!(got, "ok");
+}
+
+/// A page that replaces `window.FormData` still gets the browser's FormData from `formData()`.
+#[test]
+fn form_data_answers_with_the_browsers_class_after_the_page_replaces_it() {
+    let got = form_data_case(
+        r#"var Real = FormData;
+          window.FormData = function Fake() { this.fake = true; };
+          new Response("a=1", { headers: { "content-type": "application/x-www-form-urlencoded" } })
+            .formData().then(function (fd) {
+              document.getElementById("o").textContent = [fd instanceof Real, fd.fake === undefined, fd.get("a")].join("|");
+            }, function (e) { document.getElementById("o").textContent = "ERR " + e; });"#,
+    );
+    assert_eq!(got, "true|true|1");
+}
+
 /// `fetch(new Request(...))`: the Request carries the URL (resolved against the page), the method,
 /// the headers and the body, and the request on the wire is the one it describes.
 #[test]
@@ -1036,4 +1143,93 @@ fn a_request_clones_until_its_body_is_used() {
     );
     settle(&mut doc, &js);
     assert_eq!(text(&doc, "o"), "POST,1,true,false,hello,true,true,hello");
+}
+
+/// A Request's `url`, `method`, `headers` and `signal` (and its `credentials`, `mode` and `redirect`)
+/// are read-only, as in a browser: a sloppy-mode assignment changes nothing and a strict one throws.
+#[test]
+fn a_requests_fields_are_read_only() {
+    let (doc, _js) = page(
+        r#"<p id="o"></p><script>
+          var r = new Request("/x", { method: "POST", headers: { "X-A": "1" }, mode: "same-origin" });
+          var h = r.headers;
+          r.url = "http://elsewhere.test/"; r.method = "DELETE"; r.headers = null; r.signal = 1; r.mode = "cors";
+          var out = [r.url.endsWith("/x"), r.method, r.headers === h, String(r.signal), r.mode];
+          (function () {
+            "use strict";
+            try { r.method = "PUT"; out.push("assigned"); } catch (e) { out.push(e instanceof TypeError); }
+          })();
+          document.getElementById("o").textContent = out.join(",");
+        </script>"#,
+        "http://127.0.0.1:1/page.html",
+    );
+    assert_eq!(text(&doc, "o"), "true,POST,true,null,same-origin,true");
+}
+
+/// `fetch(request)` keeps the Request's `mode`: a `same-origin` Request for another origin is refused
+/// before anything is sent, and `init.mode` overrides it.
+#[test]
+fn fetch_keeps_a_requests_mode_and_init_overrides_it() {
+    let (base, seen) = serve(|_| ok_json("{}"));
+    let port = base.rsplit(':').next().unwrap().to_string();
+    let (mut doc, js) = page(
+        &format!(
+            r#"<p id="o">waiting</p><p id="p">waiting</p><script>
+          var r = new Request("http://localhost:{port}/x", {{ mode: "same-origin" }});
+          fetch(r).then(function () {{ document.getElementById("o").textContent = "RESOLVED"; }},
+                        function (e) {{ document.getElementById("o").textContent = (e instanceof TypeError) + " " + e.message; }});
+          var s = new Request("http://localhost:{port}/y", {{ mode: "same-origin" }});
+          fetch(s, {{ mode: "cors" }}).then(function () {{ document.getElementById("p").textContent = "sent"; }},
+                        function (e) {{ document.getElementById("p").textContent = "sent " + e.message; }});
+        </script>"#
+        ),
+        &format!("{base}/page.html"),
+    );
+    settle(&mut doc, &js);
+    assert_eq!(
+        text(&doc, "o"),
+        "true fetch refused: the request's mode is same-origin"
+    );
+    assert!(
+        !text(&doc, "p").contains("same-origin"),
+        "init.mode overrides the Request's: {}",
+        text(&doc, "p")
+    );
+    let first = seen.recv().unwrap();
+    assert!(
+        first.starts_with("GET /y "),
+        "only the overridden one went out: {first}"
+    );
+    assert!(seen.try_recv().is_err());
+}
+
+/// `fetch(request)` keeps the Request's `redirect`: with `error` a redirected response rejects, and
+/// `init.redirect` overrides it.
+#[test]
+fn fetch_keeps_a_requests_redirect_and_init_overrides_it() {
+    let (base, _seen) = serve(|req| {
+        if req.starts_with("GET /a ") {
+            "HTTP/1.1 302 Found\r\nLocation: /b\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_string()
+        } else {
+            ok_json("{}")
+        }
+    });
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><p id="p">waiting</p><script>
+          var r = new Request("/a", { redirect: "error" });
+          fetch(r).then(function (res) { document.getElementById("o").textContent = "RESOLVED " + res.status; },
+                        function (e) { document.getElementById("o").textContent = (e instanceof TypeError) + " " + e.message; });
+          fetch(new Request("/a", { redirect: "error" }), { redirect: "follow" }).then(
+            function (res) { document.getElementById("p").textContent = res.status + " " + res.redirected; },
+            function (e) { document.getElementById("p").textContent = "ERR " + e.message; });
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+    settle(&mut doc, &js);
+    assert_eq!(
+        text(&doc, "o"),
+        "true fetch refused: the response was redirected and the request's redirect is error"
+    );
+    assert_eq!(text(&doc, "p"), "200 true");
 }

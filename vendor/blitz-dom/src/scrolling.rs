@@ -855,7 +855,10 @@ impl BaseDocument {
                 true
             }
             Some(None) => {
-                let root_id = self.root_element().id;
+                // A page can move its `<html>` out of the document; then there is no top to scroll to.
+                let Some(root_id) = self.try_root_element().map(|root| root.id) else {
+                    return false;
+                };
                 self.scroll_to(root_id, 0.0, 0.0, behavior);
                 true
             }
