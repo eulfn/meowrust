@@ -619,7 +619,9 @@ impl PageDoc {
         let scroll = js.has_pending_scroll().then(Instant::now);
         // A page listening for `storage` events polls for other tabs' writes on its own schedule.
         let storage = js.next_storage_poll();
-        [js.next_due(), fetch, click, submit, scroll, storage]
+        // A write the flush throttle held back lands a second after the last one.
+        let flush = js.next_storage_flush();
+        [js.next_due(), fetch, click, submit, scroll, storage, flush]
             .into_iter()
             .flatten()
             .min()

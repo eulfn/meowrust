@@ -1233,3 +1233,120 @@ fn fetch_keeps_a_requests_redirect_and_init_overrides_it() {
     );
     assert_eq!(text(&doc, "p"), "200 true");
 }
+
+/// `credentials: "omit"`, on `fetch()` or on a Request, sends none of the site's cookies and keeps
+/// none the response sets; the default (`same-origin`) still sends them. The cookies are scoped to
+/// `/omit-case` so the other tests on 127.0.0.1 (cookies do not tell ports apart) never see them.
+#[test]
+fn credentials_omit_sends_no_cookie_and_keeps_none() {
+    let (base, seen) = serve(|req| {
+        let set = if req.starts_with("GET /omit-case/set ") {
+            "Set-Cookie: omit_a=1; Path=/omit-case\r\n"
+        } else if req.starts_with("GET /omit-case/omit-set ") {
+            "Set-Cookie: omit_b=2; Path=/omit-case\r\n"
+        } else {
+            ""
+        };
+        format!(
+            "HTTP/1.1 200 OK\r\n{set}Content-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+        )
+    });
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          fetch("/omit-case/set")
+            .then(function () { return fetch("/omit-case/omit", { credentials: "omit" }); })
+            .then(function () { return fetch("/omit-case/omit-set", { credentials: "omit" }); })
+            .then(function () { return fetch(new Request("/omit-case/request-omit", { credentials: "omit" })); })
+            .then(function () { return fetch(new Request("/omit-case/request-override", { credentials: "omit" }), { credentials: "same-origin" }); })
+            .then(function () { return fetch("/omit-case/after"); })
+            .then(function () { document.getElementById("o").textContent = "done"; },
+                  function (e) { document.getElementById("o").textContent = "ERR " + e; });
+        </script>"#,
+        &format!("{base}/omit-case/page.html"),
+    );
+    settle(&mut doc, &js);
+    assert_eq!(text(&doc, "o"), "done");
+    let requests: Vec<String> = seen.try_iter().collect();
+    let cookie_of = |path: &str| -> String {
+        let request = requests
+            .iter()
+            .find(|r| r.starts_with(&format!("GET {path} ")))
+            .unwrap_or_else(|| panic!("{path} was not requested: {requests:?}"));
+        request
+            .lines()
+            .find(|line| line.to_ascii_lowercase().starts_with("cookie:"))
+            .unwrap_or("")
+            .to_owned()
+    };
+    assert!(
+        !cookie_of("/omit-case/omit").contains("omit_a"),
+        "omit sent the cookie"
+    );
+    assert!(
+        !cookie_of("/omit-case/request-omit").contains("omit_a"),
+        "a Request's omit sent the cookie"
+    );
+    assert!(
+        cookie_of("/omit-case/request-override").contains("omit_a=1"),
+        "init's credentials did not override the Request's"
+    );
+    let after = cookie_of("/omit-case/after");
+    assert!(
+        after.contains("omit_a=1"),
+        "the default sent no cookie: {after}"
+    );
+    assert!(
+        !after.contains("omit_b"),
+        "a cookie set on an omit response was kept: {after}"
+    );
+}
+
+/// A Request with a FormData body reads as the multipart `fetch()` sends, under the boundary its own
+/// content type names, and `fetch(request)` sends that same body and type.
+#[test]
+fn a_requests_form_data_body_reads_as_the_multipart_fetch_sends() {
+    let (base, seen) = serve(|_| ok_json("{}"));
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><p id="t"></p><p id="c"></p><script>
+          var fd = new FormData();
+          fd.append("a", "1");
+          fd.append("b", "x y");
+          var r = new Request("/up", { method: "POST", body: fd });
+          var ct = r.headers.get("content-type") || "";
+          var boundary = ct.split("boundary=")[1];
+          document.getElementById("c").textContent = ct;
+          Promise.all([r.clone().text(), r.clone().arrayBuffer()]).then(function (got) {
+            var t = got[0];
+            document.getElementById("t").textContent = t;
+            document.getElementById("o").textContent = [
+              ct.indexOf("multipart/form-data; boundary=") === 0,
+              t.indexOf("--" + boundary + "\r\n") === 0,
+              t.indexOf('name="a"\r\n\r\n1\r\n') > 0,
+              t.endsWith("--" + boundary + "--\r\n"),
+              got[1].byteLength === new TextEncoder().encode(t).length,
+            ].join(",");
+            return fetch(r);
+          }).then(function (res) { document.getElementById("o").textContent += " " + res.status; },
+                  function (e) { document.getElementById("o").textContent += " ERR " + e; });
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+    settle(&mut doc, &js);
+    assert_eq!(text(&doc, "o"), "true,true,true,true,true 200");
+    let request = seen.recv().unwrap();
+    let content_type = text(&doc, "c");
+    assert!(
+        request.to_ascii_lowercase().contains(&format!(
+            "content-type: {}",
+            content_type.to_ascii_lowercase()
+        )),
+        "fetch sent another content type than the Request's {content_type}: {request}"
+    );
+    let body = text(&doc, "t")
+        .replace('\n', "\r\n")
+        .replace("\r\r\n", "\r\n");
+    assert!(
+        request.ends_with(&body),
+        "fetch sent another body than the Request read: {request}"
+    );
+}

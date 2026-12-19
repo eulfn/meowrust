@@ -4602,6 +4602,31 @@ pub struct PageResponse {
 /// `fetch()` for the page at `doc_url`: the agent for that page's site (so the same cookies as the
 /// document, D30), the same timeouts and body cap as [`load`], and the response whatever its status.
 pub fn fetch_page(doc_url: &str, request: PageRequest<'_>) -> Result<PageResponse, NetError> {
+    page_request(doc_url, request, Route::for_fetch(doc_url))
+}
+
+/// [`fetch_page`] for a page's `fetch()` with `credentials: "omit"`: the same request, judged the same
+/// way on every hop, with a fresh cookie-less agent, so the site's cookies are not sent and none the
+/// response sets is kept.
+pub fn fetch_page_without_credentials(
+    doc_url: &str,
+    request: PageRequest<'_>,
+) -> Result<PageResponse, NetError> {
+    page_request(
+        doc_url,
+        request,
+        Route {
+            jar: Jar::Credentialless(doc_url),
+            ..Route::for_fetch(doc_url)
+        },
+    )
+}
+
+fn page_request(
+    doc_url: &str,
+    request: PageRequest<'_>,
+    route: Route<'_>,
+) -> Result<PageResponse, NetError> {
     let shape = match request.method {
         "GET" if request.body.is_none() => Shape::get(),
         "POST" => match request.body {
@@ -4657,7 +4682,7 @@ pub fn fetch_page(doc_url: &str, request: PageRequest<'_>) -> Result<PageRespons
         shape.headers(&headers),
         None,
         accept,
-        Route::for_fetch(doc_url),
+        route,
     )
     .map(|raw| PageResponse {
         status: raw.status,

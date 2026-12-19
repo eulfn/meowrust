@@ -308,6 +308,14 @@ struct Storage {
     loaded: bool,
     dirty: bool,
     last_flush: Option<Instant>,
+    /// When a write was last tried, landed or not: a dirty store asks to wake a second after it, so a
+    /// write that keeps failing retries once a second instead of spinning the loop.
+    last_attempt: Option<Instant>,
+    /// The origin file was missing at the last poll: the next poll skips the read until it exists.
+    missing: bool,
+    /// The file's size and modification time when a poll last failed to read or parse it: a later
+    /// poll that finds both unchanged skips the read.
+    unreadable: Option<(u64, std::time::SystemTime)>,
     /// Keys changed or removed since the last write, merged over whatever another tab wrote meanwhile.
     touched: Vec<String>,
     /// A `clear()` empties the file whatever another tab wrote; it wins over the merge.
@@ -505,6 +513,7 @@ impl Storage {
         }
         let previous_flush = self.last_flush;
         self.last_flush = Some(now);
+        self.last_attempt = Some(now);
         // clear() already emptied the map; what follows it is exactly what must be written, and
         // clearing the map again here would throw those new values away (D181 review blocker 2).
         if !self.cleared {
@@ -692,9 +701,14 @@ impl Storage {
         let stamp = std::fs::metadata(&path)
             .ok()
             .and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
-        if stamp.is_some() && stamp == self.settled {
+        if stamp.is_some() && (stamp == self.settled || stamp == self.unreadable) {
             return Vec::new();
         }
+        // A missing file stays missing until a write creates it, which gives it a stamp.
+        if stamp.is_none() && self.missing {
+            return Vec::new();
+        }
+        self.missing = stamp.is_none();
         // The stamp vouches for the file only once it had stood still long enough that a later write
         // must move its time; a fresher file is read again next time.
         self.settled = stamp
@@ -704,8 +718,10 @@ impl Storage {
             .as_deref()
             .and_then(json_entries)
         else {
+            self.unreadable = stamp;
             return Vec::new();
         };
+        self.unreadable = None;
         if file == self.seen {
             self.owned.clear();
             self.clear_owned = false;
@@ -1585,11 +1601,13 @@ fn header_pairs(flat: &[String]) -> Result<Vec<(String, String)>, String> {
     Ok(pairs)
 }
 
-/// `fetchStart`'s flags argument, the prelude's `FETCH_BINARY_BODY` and `FETCH_IGNORE_RESPONSE`: bit
-/// 1 says the body is packed one byte per JS code unit (`unpack_binary_body`), bit 2 says the
-/// response is nobody's to read (a beacon, whose result the poller drops).
+/// `fetchStart`'s flags argument, the prelude's `FETCH_BINARY_BODY`, `FETCH_IGNORE_RESPONSE` and
+/// `FETCH_OMIT_CREDENTIALS`: bit 1 says the body is packed one byte per JS code unit
+/// (`unpack_binary_body`), bit 2 says the response is nobody's to read (a beacon, whose result the
+/// poller drops), bit 4 says the request carries no cookies and keeps none (`credentials: "omit"`).
 const FETCH_BINARY_BODY: u32 = 1;
 const FETCH_IGNORE_RESPONSE: u32 = 2;
+const FETCH_OMIT_CREDENTIALS: u32 = 4;
 
 /// A binary `fetch()` body — the prelude's multipart body when a `FormData` holds a `Blob` or `File`
 /// (`multipartBody` in prelude.js) — is packed one byte per JS code unit, because the native takes
@@ -1876,6 +1894,18 @@ impl Js {
             storage
                 .last_poll
                 .map_or_else(Instant::now, |last| last + STORAGE_POLL_GAP)
+        })
+    }
+
+    /// When a store holding a write the flush throttle held back may write it: a second after the
+    /// last write it tried. The loop must wake for it even when no timer is due, or the write waits
+    /// for the user's next key or click. `None` for a clean store or one with no file.
+    pub fn next_storage_flush(&self) -> Option<Instant> {
+        let storage = self.storage.borrow();
+        (storage.dirty && storage.path.is_some()).then(|| {
+            storage
+                .last_attempt
+                .map_or_else(Instant::now, |last| last + Duration::from_secs(1))
         })
     }
 
@@ -5534,6 +5564,7 @@ fn install<'js>(
                       flags: u32| {
                     let binary_body = flags & FETCH_BINARY_BODY != 0;
                     let ignore_response = flags & FETCH_IGNORE_RESPONSE != 0;
+                    let omit_credentials = flags & FETCH_OMIT_CREDENTIALS != 0;
                     if Instant::now() > deadline.get() {
                         return throw(&c, "script budget exceeded");
                     }
@@ -5615,8 +5646,12 @@ fn install<'js>(
                                     headers: &headers,
                                     body,
                                 };
+                                // A cross-origin request carries no cookies whatever it asks;
+                                // `omit` keeps a same-origin one cookie-less too.
                                 let answer = if cross_origin {
                                     meow_net::fetch_cors(&doc_url, request)
+                                } else if omit_credentials {
+                                    meow_net::fetch_page_without_credentials(&doc_url, request)
                                 } else {
                                     meow_net::fetch_page(&doc_url, request)
                                 };

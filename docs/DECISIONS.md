@@ -4259,6 +4259,7 @@ Verify: in `crates/meow-js/tests/fetch.rs`, `a_requests_fields_are_read_only`,
 `fetch_keeps_a_requests_mode_and_init_overrides_it` and
 `fetch_keeps_a_requests_redirect_and_init_overrides_it` failed before the change (fields changed,
 the cross-origin request was attempted, the redirected response resolved) and pass. Date: 2026-12-19.
+
 ## D418: a page is public by where its host answered, and a public host stays public
 
 Why: the review of `e412df7` (D401). `site::public_document` decided by the host's spelling alone,
@@ -4317,3 +4318,58 @@ Proof: `a_host_a_sub_resource_saw_public_stays_judged_after_a_local_top_level_lo
 `only_a_top_level_lookup_marks_a_host_local` (`site.rs`) holds the two rules on the process map.
 The D401, D411 and D418 tests are unchanged and pass. KNOWN_ISSUES now names the session-long, 4096-host
 record and what filling it does. Date: 2026-12-20.
+## D416: small follow-ups from the reviews of D405, D402 and the storage poll
+
+Why: review notes that each needed a few lines. A throttled `localStorage` write waited for the
+page's next event, because the event loop had no deadline for it. A listening page re-read a
+missing or unreadable origin file every 500 ms. The deep `innerHTML` test stopped at 4000 levels of
+an 8192-level cap. The `data:` page `form-action` test took its policy from an http page, not from
+the page's own `<meta>`. A `file:` page's module loader checked a module's real path, then opened
+the URL's path, so a symlink swapped in between was read.
+
+How:
+- `Js::next_storage_flush` gives the page's event loop a deadline a second after the store's last
+  write attempt while it holds a write, and `PageDoc::next_timer` includes it. It counts from the
+  last attempt, landed or not, so a write that keeps failing retries once a second, never at once.
+- A poll that finds the origin file missing skips the read until the file exists, and one that
+  could not read or parse it keeps the file's size and time and skips it while both stay the same.
+- The deep serialization test builds its 8180-level chain by appends (one `innerHTML` parse is held
+  to 16 KiB), a few levels short of the cap; it takes about 1.7 s in a debug build.
+- The `data:` test enters the page and builds it the way the window does, and uses the policy the
+  built page holds.
+- `modules::fetch_module` judges a `file:` module again at load time and reads the real path it
+  judged, for the prefetch and for the loader. A module `<script src>` element still goes through
+  the shared script fetch after its own check.
+- KNOWN_ISSUES records that a page-started top-level navigation to its own rebound name is not
+  judged (D418). The `outerHTML` item was already done on staging.
+
+Verify: `crates/meow-shell/tests/storage_tabs.rs`
+`a_throttled_dirty_store_asks_to_wake_when_its_flush_is_due` and
+`a_missing_or_unreadable_file_is_not_read_on_every_poll` failed on staging (no wake; 5 reads in five
+polls) and pass; `modules::tests::the_loader_refuses_a_file_module_that_leads_out_of_the_folder`
+read the outside file through the old load path and passes;
+`a_data_pages_own_meta_form_action_judges_its_get_forms_hops` (`tests/csp.rs`) passes on both, as a
+cover for the window's path. The edited `inner_html_walks_a_deeply_nested_comment`
+(`meow-js/tests/comments.rs`) passed 10 runs in a row. Date: 2026-12-19.
+
+## D419: fetch honours credentials "omit", and a Request's FormData body reads as what fetch sends
+
+Why: the review of D417. `credentials` was carried through `fetch()` but not acted on, so
+`new Request(url, { credentials: "omit" })` still sent the site's cookies. A Request with a FormData
+body read as urlencoded pairs from `text()` and `arrayBuffer()`, while `fetch()` sent it as multipart.
+
+How: the prelude sets a third `fetchStart` flag bit, `FETCH_OMIT_CREDENTIALS`, when the request's
+`credentials` (from `init`, or from the Request with `init` overriding) is `omit`. The fetch thread
+then calls meow-net's new `fetch_page_without_credentials`, which is `fetch_page` with the
+cookie-less `Jar::Credentialless` route: a fresh agent on every hop, so no cookie is sent and none the
+response sets is kept, with mixed content and the local network still judged on every hop.
+`include` and `same-origin` act as before, and a cross-origin request never carries cookies. A
+Request with a FormData body gets a boundary of its own and, unless the page set one, the
+`multipart/form-data` content type naming it; `text()` and `arrayBuffer()` read the multipart under
+that boundary, and `fetch(request)` encodes with the same boundary through a key no page can name.
+
+Verify: in `crates/meow-js/tests/fetch.rs`, `credentials_omit_sends_no_cookie_and_keeps_none` (the
+loopback server sees no `Cookie` header for `omit`, on `fetch()` and on a Request, sees it again when
+`init` overrides, and the cookie an `omit` response set is never sent) and
+`a_requests_form_data_body_reads_as_the_multipart_fetch_sends` failed before the change and pass.
+Date: 2026-12-19.
