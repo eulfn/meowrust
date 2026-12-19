@@ -445,3 +445,29 @@ fn an_idle_listening_page_asks_to_wake_for_its_next_poll() {
         "the wake came later than the poll gap"
     );
 }
+
+/// A listening page whose store is dirty (a second write inside the flush second) cannot poll until
+/// the flush lands, so it must not ask the event loop to wake for a poll: a deadline in the past
+/// would wake the loop at once, tick, skip the poll, and hand back the same past deadline, spinning
+/// the window thread until the next flush (or forever, when the flush keeps failing).
+#[test]
+fn a_dirty_listening_store_does_not_ask_to_wake_at_once() {
+    let dir = TmpDir::new("storage-dirty-wake");
+    meow_js::set_storage_dir(Some(dir.path().to_path_buf()));
+    let mut b = meow_shell::build_page(
+        r#"<script>
+          window.addEventListener("storage", function () {});
+          localStorage.setItem("k", "1");
+          localStorage.setItem("k", "2");
+        </script>"#,
+        "https://a.test/",
+        None,
+    );
+    // Under a second after the first write: the flush is throttled and the store stays dirty.
+    b.tick(Instant::now());
+    let due = b.next_timer();
+    assert!(
+        due.is_none_or(|due| due > Instant::now()),
+        "a dirty store asked to wake at once ({due:?}), which spins the event loop"
+    );
+}

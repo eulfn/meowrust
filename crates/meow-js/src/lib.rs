@@ -1760,10 +1760,12 @@ impl Js {
 
     /// When a page listening for `storage` events next polls the origin file for another tab's
     /// writes ([`STORAGE_POLL_GAP`] after the last poll, or now before the first): the loop must wake
-    /// for it even when no timer is due. `None` for a page that is not listening or has no store file.
+    /// for it even when no timer is due. `None` for a page that is not listening, has no store file, or
+    /// holds a write not yet flushed: the poll cannot run until the flush lands, so a deadline then
+    /// would be in the past and wake the loop over and over.
     pub fn next_storage_poll(&self) -> Option<Instant> {
         let storage = self.storage.borrow();
-        (storage.watching && storage.path.is_some()).then(|| {
+        (storage.watching && storage.path.is_some() && !storage.dirty).then(|| {
             storage
                 .last_poll
                 .map_or_else(Instant::now, |last| last + STORAGE_POLL_GAP)
