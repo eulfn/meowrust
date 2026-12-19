@@ -251,3 +251,69 @@ fn a_public_page_cannot_open_a_socket_to_this_machine() {
         "the loopback server saw a connection from a public page"
     );
 }
+
+/// A server that completes the handshake and then never reads: everything the page sends stays
+/// queued on this side.
+fn serve_deaf() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("ws://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            if let Ok(ws) = tungstenite::accept(stream) {
+                held.push(ws);
+            }
+        }
+    });
+    base
+}
+
+/// The page's sends wait in a queue on the engine's side, outside the script heap, so a page that
+/// sends faster than the server reads must not grow it without end: past 16 MiB of unsent data the
+/// socket is failed, as the spec asks for a full buffer, and the send is not queued.
+#[test]
+fn sends_past_the_buffer_cap_fail_the_socket_instead_of_queueing() {
+    let base = serve_deaf();
+    let (mut doc, js) = page(
+        &format!(
+            r#"<p id=o></p><script>{LOG}
+            var ws = new WebSocket('{base}/');
+            ws.onopen = () => {{
+              var chunk = 'x'.repeat(1 << 20);
+              var most = 0, sent = 0;
+              for (var i = 0; i < 40 && ws.readyState === 1; i++) {{
+                ws.send(chunk);
+                sent++;
+                most = Math.max(most, ws.bufferedAmount);
+              }}
+              L('sent:' + sent + ':' + (most <= 16 * 1048576) + ':' + ws.readyState);
+            }};
+            ws.onerror = () => L('error');
+            ws.onclose = (e) => L('close:' + e.code + ':' + e.wasClean);
+            </script>"#
+        ),
+        "http://127.0.0.1/page.html",
+    );
+    // The failure is reported on a later turn, from a timer, so this loop ticks as well as polls.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let got = loop {
+        js.enter(&mut doc, |_| {
+            js.poll_fetches();
+            js.tick(Instant::now());
+        });
+        let got = text(&doc, "o");
+        if got.contains("close:") {
+            break got;
+        }
+        assert!(Instant::now() < deadline, "never closed: {got}");
+        thread::sleep(Duration::from_millis(2));
+    };
+    let parts: Vec<&str> = got.split('|').collect();
+    let sent: Vec<&str> = parts[0].split(':').collect();
+    assert_eq!(sent[0], "sent", "{got}");
+    let count: usize = sent[1].parse().unwrap();
+    assert!(count < 40, "every send was queued: {got}");
+    assert_eq!(&sent[2..], ["true", "2"], "{got}");
+    assert_eq!(&parts[1..], ["error", "close:1006:false"], "{got}");
+}

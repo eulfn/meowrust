@@ -297,7 +297,8 @@
 - **`WebSocket` sends no cookies and offers no extensions.** A page's socket (D371) carries `Origin` and
   the page's subprotocols but no cookies, so a server that signs a socket in by cookie refuses it; no
   `permessage-deflate`; a page cannot send a message over 1 MiB, and one that large from the server
-  closes the socket with 1009; at most 16 sockets a page; only an HTTP `CONNECT` proxy from the environment is used (no
+  closes the socket with 1009; a send that would leave more than 16 MiB unsent fails the socket (an error and an
+  unclean 1006 close, D388); at most 16 sockets a page; only an HTTP `CONNECT` proxy from the environment is used (no
   SOCKS); a background tab's socket events wait until the tab is active again, and the event loop
   polls every 5 ms while a socket is open. A public page cannot open a socket to this machine or the
   local network, which a page that drives a local app over a socket would need. | minor | D371 | open
