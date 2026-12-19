@@ -626,7 +626,7 @@ fn fetch_one(
 /// `/https://host/x` → `https://host/x` — the shape a broken stylesheet ships. The query moves to the
 /// inner URL when the inner one has none of its own; a fragment on the outer URL is dropped by the
 /// parse, as it never names the resource. `None` for every other URL, so the common path is untouched.
-fn repair_root_absolute(url: &Url) -> Option<Url> {
+pub fn repair_root_absolute(url: &Url) -> Option<Url> {
     if !matches!(url.scheme(), "http" | "https") {
         return None;
     }

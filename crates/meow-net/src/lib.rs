@@ -28,6 +28,7 @@ use ureq::unversioned::transport::{
 
 pub use encoding::decode;
 pub use hsts::{hsts_known, hsts_seed};
+pub use provider::repair_root_absolute;
 mod inflight;
 mod provider;
 mod site;
