@@ -31,6 +31,8 @@ pub use hsts::{hsts_known, hsts_seed};
 mod inflight;
 mod provider;
 mod site;
+mod ws;
+pub use ws::{WS_MAX_MESSAGE, WsIncoming, WsSocket, ws_connect, ws_target};
 
 pub use error::NetError;
 pub use inflight::{inflight, wait_until_quiet};

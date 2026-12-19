@@ -3215,6 +3215,11 @@
           null,
         );
       },
+      // A socket thread's event, through `Js::poll_sockets`: the socket with this id hears it.
+      wsEvent(e) {
+        const ws = sockets.get(e.id);
+        if (ws) ws._event(e);
+      },
       fetchDone(init) {
         const p = FETCHES.get(init.id);
         if (!p) return;
@@ -3519,6 +3524,116 @@
     }
   }
   g.MessageEvent = MessageEvent;
+  // --- WebSocket ---------------------------------------------------------------
+  // The socket runs on a thread of its own (the engine's `wsOpen`); its events arrive through
+  // `__meow.wsEvent` from the event loop's poller. A failure tells the page only that the connection
+  // failed, as a browser's does.
+  class CloseEvent extends Ev {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.code = init.code ?? 0;
+      this.reason = init.reason == null ? "" : String(init.reason);
+      this.wasClean = !!init.wasClean;
+    }
+  }
+  g.CloseEvent = CloseEvent;
+  // bounded: a socket leaves when its close arrives; the engine caps open sockets at sixteen.
+  const sockets = new Map();
+  let nextSocket = 1;
+  const TOKEN_CHARS = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+  class WebSocket extends EventTarget {
+    constructor(url, protocols) {
+      super();
+      let u;
+      try { u = new URL(String(url), n.getHref()); } catch (_) {
+        throw new DOMException("The URL '" + url + "' is invalid.", "SyntaxError");
+      }
+      if (u.protocol === "http:") u.protocol = "ws:";
+      else if (u.protocol === "https:") u.protocol = "wss:";
+      if (u.protocol !== "ws:" && u.protocol !== "wss:") {
+        throw new DOMException("The URL's scheme must be either 'ws' or 'wss'.", "SyntaxError");
+      }
+      if (u.hash) throw new DOMException("The URL contains a fragment identifier.", "SyntaxError");
+      const list = protocols === undefined ? [] : typeof protocols === "string" ? [protocols] : Array.from(protocols, String);
+      if (new Set(list).size !== list.length || list.some((p) => !TOKEN_CHARS.test(p))) {
+        throw new DOMException("The subprotocol list is invalid.", "SyntaxError");
+      }
+      const page = new URL(n.getHref());
+      if (page.protocol === "https:" && u.protocol === "ws:") {
+        throw new DOMException("An insecure WebSocket connection may not be initiated from a page loaded over HTTPS.", "SecurityError");
+      }
+      this._url = u.href;
+      this._state = 0;
+      this._protocol = "";
+      this._binaryType = "blob";
+      this._id = nextSocket++;
+      sockets.set(this._id, this);
+      const refused = n.wsOpen(this._id, this._url, list);
+      if (refused != null) {
+        // Refused before anything left: the page hears the failure on a later turn, as for a
+        // connection that failed.
+        setTimeout(() => {
+          this._event({ kind: "error" });
+          this._event({ kind: "close", code: 1006, reason: "", clean: false });
+        }, 0);
+      }
+    }
+    get url() { return this._url; }
+    get readyState() { return this._state; }
+    get protocol() { return this._protocol; }
+    get extensions() { return ""; }
+    get bufferedAmount() { return this._state === 1 ? n.wsBuffered(this._id) : 0; }
+    get binaryType() { return this._binaryType; }
+    set binaryType(v) { if (v === "blob" || v === "arraybuffer") this._binaryType = v; }
+    send(data) {
+      if (this._state === 0) throw new DOMException("Still in CONNECTING state.", "InvalidStateError");
+      if (this._state !== 1) return;
+      if (typeof data === "string") { n.wsSend(this._id, data, null); return; }
+      let bytes;
+      if (data instanceof ArrayBuffer) bytes = new Uint8Array(data);
+      else if (ArrayBuffer.isView(data)) bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      else if (data instanceof Blob) bytes = data._bytes;
+      else { n.wsSend(this._id, String(data), null); return; }
+      n.wsSend(this._id, null, Array.from(bytes));
+    }
+    close(code, reason) {
+      if (code !== undefined && code !== 1000 && !(code >= 3000 && code <= 4999)) {
+        throw new DOMException("The close code must be either 1000, or between 3000 and 4999.", "InvalidAccessError");
+      }
+      const why = reason === undefined ? "" : String(reason);
+      if (new TextEncoder().encode(why).length > 123) {
+        throw new DOMException("The close reason must not be greater than 123 UTF-8 bytes.", "SyntaxError");
+      }
+      if (this._state >= 2) return;
+      this._state = 2;
+      n.wsClose(this._id, code ?? 1000, why);
+    }
+    _event(e) {
+      if (e.kind === "open") {
+        if (this._state === 0) this._state = 1;
+        this._protocol = e.protocol || "";
+        this.dispatchEvent(new Ev("open", { cancelable: false, target: this }));
+      } else if (e.kind === "message") {
+        if (this._state !== 1) return;
+        const data = e.bytes !== undefined
+          ? (this._binaryType === "arraybuffer" ? e.bytes : new Blob([new Uint8Array(e.bytes)]))
+          : e.data;
+        const u = new URL(this._url);
+        const origin = u.protocol + "//" + u.host;
+        this.dispatchEvent(new MessageEvent("message", { cancelable: false, target: this, data, origin }));
+      } else if (e.kind === "error") {
+        this._state = 3;
+        this.dispatchEvent(new Ev("error", { cancelable: false, target: this }));
+      } else if (e.kind === "close") {
+        this._state = 3;
+        sockets.delete(this._id);
+        this.dispatchEvent(new CloseEvent("close", { cancelable: false, target: this, code: e.code, reason: e.reason, wasClean: e.clean }));
+      }
+    }
+  }
+  Object.assign(WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+  Object.assign(WebSocket.prototype, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+  g.WebSocket = WebSocket;
   // The second argument says which window is meant: `*` any, `/` (the default, and a missing argument)
   // this caller's own origin, and anything else its origin — the spec reduces a targetOrigin to that, so
   // a path or a trailing slash is not a reason to drop a message, and an options object's

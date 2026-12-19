@@ -28,6 +28,9 @@ aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc
 base64 = "=0.23.1"
 # S3: Mozilla's public suffix list, compiled into the crate, for the cookie Domain check.
 psl = "=2.1.276"
+# D371: WebSocket framing and the opening handshake. A new package (Fen chose to add it), with only
+# the `handshake` feature: TLS is this workspace's own rustls connector, so its TLS features stay off.
+tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 # D25: the JavaScript engine (D13).
 rquickjs = "=0.15.0"
 # D122: decoders are chosen per crate; meow-shell names all four formats explicitly. The exact

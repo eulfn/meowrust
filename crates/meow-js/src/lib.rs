@@ -18,6 +18,7 @@ use blitz_dom::{BaseDocument, DocumentConfig, LocalName, NodeData, NodeId, QualN
 use blitz_traits::navigation::NavigationOptions;
 use rquickjs::{CatchResultExt, Coerced, Context, Ctx, Error, Function, Object, Runtime};
 
+mod socket;
 /// The temp-dir guard the tests use: one file in `tests/common`, compiled here too so the unit tests
 /// drop their directories the way the integration tests do.
 #[cfg(test)]
@@ -1322,6 +1323,8 @@ pub struct Js {
     errors: Rc<RefCell<Vec<String>>>,
     /// The `fetch()`es the page has started that have not settled yet (M6).
     fetches: Rc<RefCell<Vec<InFlight>>>,
+    /// The page's open `WebSocket`s, drained by [`Js::poll_fetches`].
+    sockets: Sockets,
     t0: Instant,
     /// Time spent inside JS so far (S6). The page budget is this, not time since load: an idle page
     /// must keep working when the user clicks 5 s after it loaded.
@@ -1440,6 +1443,9 @@ struct AddedFetch {
 /// One `fetch()` the page made: the id its promise is keyed by, and the channel its thread posts the
 /// result on. `ignored` marks a `sendBeacon`: its entry bounds the in-flight count like any fetch, and
 /// the poller then drops the result, so the page has no promise and is not woken by the response.
+/// The page's live sockets, shared by the natives that open, send on and close them and the poller.
+type Sockets = Rc<RefCell<Vec<socket::Socket>>>;
+
 struct InFlight {
     id: f64,
     rx: std::sync::mpsc::Receiver<Fetched>,
@@ -1612,6 +1618,7 @@ impl Js {
         let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
         let errors: Rc<RefCell<Vec<String>>> = Rc::default();
         let fetches: Rc<RefCell<Vec<InFlight>>> = Rc::default();
+        let sockets: Sockets = Rc::default();
         let t0 = Instant::now();
         let page_deadline = Rc::new(Cell::new(t0 + PAGE_BUDGET));
         let handles = Handles::default();
@@ -1633,6 +1640,7 @@ impl Js {
                     deadline.clone(),
                     errors.clone(),
                     fetches.clone(),
+                    sockets.clone(),
                     t0,
                     page_deadline.clone(),
                     persistent,
@@ -1661,6 +1669,7 @@ impl Js {
             shared: doc,
             errors,
             fetches,
+            sockets,
             t0,
             spent: Cell::new(Duration::ZERO),
             last: Cell::new(t0),
@@ -2082,14 +2091,79 @@ impl Js {
         for (id, label, source) in scripts {
             self.run_added_script(id, &label, source, true);
         }
+        let socket_events = self.poll_sockets();
         self.run_added();
-        settled
+        settled + socket_events
+    }
+
+    /// Hand the page what its sockets received since the last poll: at most
+    /// [`socket::EVENTS_PER_POLL`] events a socket, each one dispatched before the next is taken.
+    /// A socket that closed, or whose thread ended, leaves the list. Returns how many were handed over.
+    fn poll_sockets(&self) -> usize {
+        let mut events: Vec<(f64, socket::SocketEvent)> = Vec::new();
+        self.sockets.borrow_mut().retain(|s| {
+            for _ in 0..socket::EVENTS_PER_POLL {
+                match s.events.try_recv() {
+                    Ok(event) => {
+                        let closed = matches!(event, socket::SocketEvent::Closed(..));
+                        events.push((s.id, event));
+                        if closed {
+                            return false;
+                        }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return true,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        events.push((
+                            s.id,
+                            socket::SocketEvent::Closed(1006, String::new(), false),
+                        ));
+                        return false;
+                    }
+                }
+            }
+            true
+        });
+        let count = events.len();
+        for (id, event) in events {
+            let _: Option<()> = self.host("wsEvent", |ctx| {
+                let o = Object::new(ctx.clone())?;
+                o.set("id", id)?;
+                match event {
+                    socket::SocketEvent::Open(protocol) => {
+                        o.set("kind", "open")?;
+                        o.set("protocol", protocol)?;
+                    }
+                    socket::SocketEvent::Text(text) => {
+                        o.set("kind", "message")?;
+                        o.set("data", text)?;
+                    }
+                    socket::SocketEvent::Binary(bytes) => {
+                        o.set("kind", "message")?;
+                        o.set(
+                            "bytes",
+                            rquickjs::ArrayBuffer::new_copy(ctx.clone(), &bytes)?,
+                        )?;
+                    }
+                    socket::SocketEvent::Error => o.set("kind", "error")?,
+                    socket::SocketEvent::Closed(code, reason, clean) => {
+                        o.set("kind", "close")?;
+                        o.set("code", code)?;
+                        o.set("reason", reason)?;
+                        o.set("clean", clean)?;
+                    }
+                }
+                Ok(o.into_value())
+            });
+        }
+        count
     }
 
     /// True while a `fetch()`, or the `src` of a script the page added, is still in flight, so the event
     /// loop knows to wake and collect it.
     pub fn has_pending_fetches(&self) -> bool {
-        !self.fetches.borrow().is_empty() || !self.script_fetches.borrow().is_empty()
+        !self.fetches.borrow().is_empty()
+            || !self.script_fetches.borrow().is_empty()
+            || !self.sockets.borrow().is_empty()
     }
 
     /// Run the scripts the page added since the last pass (M6, [`Added`]): the inline ones now, in the order
@@ -3154,6 +3228,7 @@ fn install<'js>(
     deadline: Rc<Cell<Instant>>,
     errors: Rc<RefCell<Vec<String>>>,
     fetches: Rc<RefCell<Vec<InFlight>>>,
+    sockets: Sockets,
     t0: Instant,
     page_deadline: Rc<Cell<Instant>>,
     persistent: bool,
@@ -4387,6 +4462,117 @@ fn install<'js>(
             to_stderr(&console_line(&level, &msg));
         })?,
     )?;
+    // `WebSocket`. `wsOpen` resolves the URL against the document, refuses a scheme, a mixed
+    // ws: socket, a policy's `connect-src` and a page over its socket cap before any thread starts, and
+    // otherwise hands the connection to a socket thread; it returns the refusal, or null. `wsSend` and
+    // `wsClose` queue for that thread and never block the page.
+    {
+        let doc = doc.clone();
+        let deadline = deadline.clone();
+        let sockets = sockets.clone();
+        let policy = policy.clone();
+        n.set(
+            "wsOpen",
+            Function::new(
+                ctx.clone(),
+                move |c: Ctx<'js>, id: f64, url: String, protocols: Vec<String>| {
+                    if Instant::now() > deadline.get() {
+                        return throw(&c, "script budget exceeded");
+                    }
+                    let base = doc.borrow().url().clone();
+                    let target = match meow_net::ws_target(base.as_str(), &url) {
+                        Ok(target) => target,
+                        Err(why) => return Ok(Some(why)),
+                    };
+                    // `connect-src` names http(s) sources, and a socket's scheme maps onto them.
+                    let mut as_http = target.clone();
+                    let _ = as_http.set_scheme(if target.scheme() == "wss" {
+                        "https"
+                    } else {
+                        "http"
+                    });
+                    if !policy
+                        .borrow()
+                        .allows_connect(base.as_str(), as_http.as_str())
+                    {
+                        return Ok(Some("refused by the page's connect-src".to_owned()));
+                    }
+                    if sockets.borrow().len() >= socket::MAX_SOCKETS {
+                        return Ok(Some(format!(
+                            "too many WebSockets open (limit {})",
+                            socket::MAX_SOCKETS
+                        )));
+                    }
+                    let Some(sock) =
+                        socket::open(id, base.to_string(), target.to_string(), protocols)
+                    else {
+                        return Ok(Some("could not start the socket".to_owned()));
+                    };
+                    sockets.borrow_mut().push(sock);
+                    Ok::<Option<String>, Error>(None)
+                },
+            )?,
+        )?;
+    }
+    {
+        let sockets = sockets.clone();
+        let deadline = deadline.clone();
+        n.set(
+            "wsSend",
+            Function::new(
+                ctx.clone(),
+                move |c: Ctx<'js>, id: f64, text: Option<String>, bytes: Option<Vec<u8>>| {
+                    if Instant::now() > deadline.get() {
+                        return throw(&c, "script budget exceeded");
+                    }
+                    let sockets = sockets.borrow();
+                    let Some(sock) = sockets.iter().find(|s| s.id == id) else {
+                        return Ok(0.0);
+                    };
+                    let (len, message) = match (text, bytes) {
+                        (Some(text), _) => (text.len(), socket::Outgoing::Text(text)),
+                        (None, Some(bytes)) => (bytes.len(), socket::Outgoing::Binary(bytes)),
+                        (None, None) => return Ok(0.0),
+                    };
+                    if len > meow_net::WS_MAX_MESSAGE {
+                        return Err(rquickjs::Exception::throw_range(
+                            &c,
+                            "WebSocket message is larger than this build sends",
+                        ));
+                    }
+                    let total = sock
+                        .buffered
+                        .fetch_add(len, std::sync::atomic::Ordering::Relaxed)
+                        + len;
+                    let _ = sock.out.send(message);
+                    Ok::<f64, Error>(total as f64)
+                },
+            )?,
+        )?;
+    }
+    {
+        let sockets = sockets.clone();
+        native!("wsClose", |_c, _d, id: f64, code: f64, reason: String| {
+            if let Some(sock) = sockets.borrow().iter().find(|s| s.id == id) {
+                let _ = sock.out.send(socket::Outgoing::Close(code as u16, reason));
+            }
+            Ok::<_, Error>(())
+        });
+    }
+    {
+        let sockets = sockets.clone();
+        native!("wsBuffered", |_c, _d, id: f64| {
+            Ok::<_, Error>(
+                sockets
+                    .borrow()
+                    .iter()
+                    .find(|s| s.id == id)
+                    .map_or(0.0, |s| {
+                        s.buffered.load(std::sync::atomic::Ordering::Relaxed) as f64
+                    }),
+            )
+        });
+    }
     // `fetch()` (M6): the request runs on its own thread, so a page waiting on the network never holds
     // up the UI thread; the event loop collects the result through `Js::poll_fetches`. The page's promise
     // is rejected, not thrown at, so a caller sees a rejection for anything this refuses. Returns the
