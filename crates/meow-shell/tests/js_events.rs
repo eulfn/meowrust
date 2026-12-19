@@ -1759,3 +1759,26 @@ fn a_non_finite_scroll_request_cannot_poison_the_viewport() {
         "the viewport is not usable after the poison attempts"
     );
 }
+
+/// A page that moves its own `<html>` into a fragment leaves a document with no root element; scrolling it to the
+/// top (`#top`, or an empty fragment) has no root to scroll and must do nothing, not panic.
+#[test]
+fn a_fragment_scroll_on_a_page_without_a_root_element_does_not_panic() {
+    let (mut doc, _links) = page(
+        "<p id=x>x</p><script>document.createDocumentFragment().appendChild(document.documentElement);</script>",
+    );
+    assert!(
+        doc.try_root_element().is_none(),
+        "the page did not move its root element out"
+    );
+    for fragment in ["top", ""] {
+        let mut url = doc.url().clone();
+        url.set_fragment(Some(fragment));
+        scroll_to_fragment(&mut doc, &url, true);
+    }
+    // The other ways in once the root is gone: a key scroll, a scroll to the top, and a frame.
+    let down = scroll_for_key(KeyCode::ArrowDown, false).expect("a scroll key");
+    doc.scroll(down, 600.0);
+    doc.scroll_to(0.0);
+    doc.resolve_frame(Timestamp::ZERO);
+}

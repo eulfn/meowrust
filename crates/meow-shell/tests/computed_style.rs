@@ -100,7 +100,8 @@ fn a_document_without_a_root_element_still_answers_computed_style() {
           var root = document.documentElement;
           document.createDocumentFragment().appendChild(root);
           // The page's own nodes are out of the document now, so the answer leaves as an error line,
-          // from a timer (where the style pass of a frame has run, as in a window).
+          // from a timer. No style pass runs here (there is no root to style): what the call must do
+          // is answer without panicking.
           setTimeout(function () {
             throw new Error('got ' + document.documentElement + ':' + getComputedStyle(d).display);
           }, 0);

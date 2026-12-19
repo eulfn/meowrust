@@ -95,7 +95,11 @@ impl BaseDocument {
         let now = self.frame_time();
         self.scrollbar_activity.retain(|_, fade| fade.advance(now));
 
-        let root_node_id = self.root_element().id;
+        // Checked again after `handle_messages`, which runs page-visible work: with no root element
+        // there is nothing to style or lay out.
+        let Some(root_node_id) = self.try_root_element().map(|root| root.id) else {
+            return;
+        };
         debug_timer!(timer, feature = "log-phase-times");
 
         // Apply any device changes (viewport resize, zoom, color-scheme, etc)
@@ -481,7 +485,10 @@ impl BaseDocument {
             height: AvailableSpace::Definite(size.height.to_f32_px()),
         };
 
-        let root_element_id = crate::taffy_node_id(self.root_element().id);
+        let Some(root) = self.try_root_element() else {
+            return;
+        };
+        let root_element_id = crate::taffy_node_id(root.id);
 
         // println!("\n\nRESOLVE LAYOUT\n===========\n");
 
