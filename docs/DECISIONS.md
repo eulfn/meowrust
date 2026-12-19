@@ -3639,3 +3639,25 @@ and GREEN after: a turn down is a `WheelEvent` and `MouseEvent` with a positive 
 element under the pointer, bubbling to the window, and the page still scrolls; a cancelled turn
 leaves the page at the top; a pixel delta keeps its pixels; and a script can build a `WheelEvent`.
 `wheel_scroll.rs` still passes. Date: 2026-12-19.
+
+## D385: Shift selects part of the address bar's text
+
+Why: the address bar (and find) could move a caret (D349) and select everything (Ctrl+A), but not a
+part, so replacing a path's last segment or a search's last word meant deleting it one character or
+word at a time. Shift+Home then typing, or Shift+Ctrl+Left then typing, are the everyday edits of any
+text field. Fen asked to keep building.
+
+How: `UrlEntry` keeps an `anchor` beside its caret; Shift with the arrow keys, Ctrl+arrows, Home or
+End (`Action::Select`) moves the caret and leaves the anchor where the selection started, and the
+selection is the text between them (none once they meet again). From an all-selected entry the
+selection starts as the whole text anchored at its start, so Shift+Left shrinks it from the end. Typing,
+a paste, Backspace, Delete and Ctrl+Backspace replace just the selection, and a plain move collapses it
+to the side it goes (Left to its start, Right to its end), as text fields do. The title shows the
+selected part in brackets, as it already showed an all-selected entry. The help page lists the key.
+
+Verify: `crates/meow-shell/tests/address_select.rs` (7 tests) was RED first (no `Select` action, no
+`select_to`) and GREEN after: the keys map to `Select` while editing, Shift+Left then typing replaces
+the selected characters, Shift+Home then Backspace clears up to the caret, Delete removes only the
+selection and a selection shrinks back to nothing, a plain move collapses it, Shift from an
+all-selected entry shrinks it, and a paste replaces it. The caret, paste, accept and suggestion tests
+and the help-page test still pass. Date: 2026-12-19.

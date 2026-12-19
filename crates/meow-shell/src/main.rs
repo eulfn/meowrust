@@ -1797,6 +1797,22 @@ impl Shell {
                 }
                 None
             }
+            Action::Select(to) => {
+                // Like a caret move, a Shift selection changes no text; leaving an all-selected
+                // address makes its completion worth asking for again.
+                match &mut self.entry {
+                    Entry::Address(entry) => {
+                        let was = entry.selected;
+                        entry.select_to(to);
+                        if was {
+                            entry.refresh(&self.store);
+                        }
+                    }
+                    Entry::Find { query, .. } => query.select_to(to),
+                    Entry::None => {}
+                }
+                None
+            }
             Action::SelectAll => {
                 // Selecting all changes no text, so a find status line stays valid.
                 match &mut self.entry {

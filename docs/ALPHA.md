@@ -105,8 +105,8 @@ Ordered by how often an ordinary website runs into it. Each names the file or is
    tab loads (D357, `crates/meow-shell/tests/chrome.rs`), but there is no cancel button, and the bar's
    look on a real screen has not been checked by a test.
 4. **The address bar is not a field.** Ctrl+L and the window title, with one completion and no dropdown
-   (KNOWN_ISSUES.md); the caret moves and edits by character and word (Ctrl+V pastes at it),
-   but there is no click-to-focus and no Shift selection.
+   (KNOWN_ISSUES.md); the caret moves and edits by character and word (Ctrl+V pastes at it) and Shift selects,
+   but there is no click-to-focus and no copy from it.
 5. **The tab strip is plain.** With two or more tabs, their titles are drawn in a strip over the top of the
    page and a click switches (D358); there are no close or new-tab buttons, no drag, and the strip covers
    the top 22 px of the page instead of moving it down. Its look on a real screen has not been checked.
