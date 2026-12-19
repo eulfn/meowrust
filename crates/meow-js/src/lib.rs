@@ -3145,9 +3145,6 @@ pub fn unfid(handle: f64) -> NodeId {
 /// document (P2-8), the queue of scripts the page added (M6), and this engine's inline-handler gate.
 type Installed = (Rc<Cell<u64>>, Rc<RefCell<Added>>, Rc<Cell<bool>>);
 
-// The natives are installed once per engine and need every piece of that engine's state; a struct for
-// them would be ceremony around one call.
-#[allow(clippy::too_many_arguments)]
 /// Whether a style pass has run on the document: its root element has styles. A document whose root
 /// a script took out (into a fragment) has none, and answers no, never a panic (`root_element`
 /// unwraps).
@@ -3156,6 +3153,9 @@ fn styled(d: &BaseDocument) -> bool {
         .is_some_and(|root| root.primary_styles().is_some())
 }
 
+// The natives are installed once per engine and need every piece of that engine's state; a struct for
+// them would be ceremony around one call.
+#[allow(clippy::too_many_arguments)]
 fn install<'js>(
     ctx: &Ctx<'js>,
     doc: Doc,
