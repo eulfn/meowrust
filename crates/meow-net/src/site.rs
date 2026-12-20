@@ -129,7 +129,9 @@ pub(crate) fn local_host(host: &str) -> bool {
     lower == "localhost" || lower.ends_with(".localhost")
 }
 
-/// Where a top-level load found a host: on this machine or the local network, or outside it.
+/// Where a lookup found a host: `Public` when any lookup of it answered an address outside this
+/// machine and the local network, `Local` when only a top-level load's lookup found local ones and
+/// none ever found it outside.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Reach {
     Local,
