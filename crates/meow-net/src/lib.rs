@@ -3471,62 +3471,30 @@ fn carry_same_site_none(agent: &ureq::Agent, cookies: &[((String, String, String
     }
 }
 
-/// Remove this hop's `SameSite=Strict` cookies before a cross-site navigation sends it — the one cookie
-/// rule `cookie_store` 0.22.1 does not apply itself (S-samesite) — and hand them back so the hop that
-/// follows can put them back. `snapshot` is the pre-request jar ([`hop_cookie_snapshot`]), whose text
-/// still names each cookie's setting because [`keep_cookie_attributes`] filed it again. Each cookie
-/// leaves as the object the jar holds: its `Set-Cookie` text says `Max-Age` from when it was set, and
-/// parsing that text again would restart the lifetime.
-fn withhold_strict_cookies(
-    agent: &ureq::Agent,
-    snapshot: &[((String, String, String), String)],
-) -> Vec<((String, String, String), ureq::Cookie<'static>)> {
+/// Give this hop's own agent the cookies the shared jar would send on this request, except the
+/// `SameSite=Strict` ones a cross-site hop withholds — the one cookie rule `cookie_store` 0.22.1
+/// does not apply itself (S-samesite). `snapshot` is the pre-request jar ([`hop_cookie_snapshot`]),
+/// whose text still names each cookie's setting because [`keep_cookie_attributes`] filed it again.
+/// The shared jar is never mutated: a same-site request running while this hop is called still sees
+/// every cookie, and the hop's own jar applies the rest of the jar's rules (domain, path, `Secure`,
+/// expiry) when it builds the `Cookie` header, so the hop sends what the shared jar would less the
+/// Strict ones. Each cookie is filed under its own key's domain and path ([`restore_uri`]), never
+/// the destination's; the copies die with the hop.
+fn carry_hop_cookies(agent: &ureq::Agent, snapshot: &[((String, String, String), String)]) {
     let mut jar = agent.cookie_jar_lock();
-    let mut withheld = Vec::new();
     for (key, raw) in snapshot {
-        let strict = cookie::Cookie::parse(raw.as_str())
-            .is_ok_and(|cookie| cookie.same_site() == Some(cookie::SameSite::Strict));
-        if !strict {
+        let Ok(parsed) = cookie::Cookie::parse(raw.as_str()) else {
             continue;
-        }
-        if let Some(cookie) = jar.remove(&key.1, &key.2, &key.0) {
-            withheld.push((key.clone(), cookie));
-        }
-    }
-    withheld
-}
-
-/// Put the withheld cookies back once this hop's response has been filed, except a key the response
-/// itself set (`named`): the newer value from this response stands, and the ordinary prefix, suffix and
-/// cap rules have already had their say on it. The error path calls this with no names, so a hop that
-/// never answered still puts every withheld cookie back. They go back as the objects taken out, so a
-/// cookie that expired while the hop was out stays expired instead of coming back with a full
-/// `Max-Age`.
-fn restore_withheld_cookies(
-    agent: &ureq::Agent,
-    withheld: &mut Vec<((String, String, String), ureq::Cookie<'static>)>,
-    named: &[(String, String, String)],
-) {
-    if withheld.is_empty() {
-        return;
-    }
-    let mut jar = agent.cookie_jar_lock();
-    for (key, cookie) in std::mem::take(withheld) {
-        if named.contains(&key) {
+        };
+        if parsed.same_site() == Some(cookie::SameSite::Strict) {
             continue;
         }
         let Some(target) = restore_uri(&key.1, &key.2) else {
             continue;
         };
-        // A request that ran while this hop was in flight may have rotated the cookie. The jar's newer
-        // value stands; putting this hop's older one back would undo the rotation (ede5347 item 1).
-        if jar
-            .get(&key.1, &key.2, &key.0)
-            .is_some_and(|current| current.to_string() != cookie.to_string())
-        {
-            continue;
+        if let Ok(cookie) = ureq::Cookie::parse(raw.clone(), &target) {
+            let _ = jar.insert(cookie, &target);
         }
-        let _ = jar.insert(cookie, &target);
     }
 }
 
@@ -3560,17 +3528,6 @@ fn file_hop_cookies(into: &ureq::Agent, url: &str, headers: &ureq::http::HeaderM
             let _ = jar.insert(cookie, &uri);
         }
     }
-}
-
-/// The `(name, domain, path)` keys this response's `Set-Cookie` headers file, read the way [`cap_key`]
-/// keys the header that [`restore_withheld_cookies`] must not put back over.
-fn set_cookie_keys(headers: &ureq::http::HeaderMap, url: &str) -> Vec<(String, String, String)> {
-    headers
-        .get_all(ureq::http::header::SET_COOKIE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .filter_map(|value| cap_key(value, url).map(|(name, domain, path, _)| (name, domain, path)))
-        .collect()
 }
 
 /// Put back the cookie a `Set-Cookie` replaced when it must not have. A value the prefix or public-suffix
@@ -4099,6 +4056,14 @@ fn send_start(
                 reason: "refused by the page's form-action".to_owned(),
             });
         }
+        // S-samesite: a navigation another site started does not carry this site's `SameSite=Strict`
+        // cookies (RFC 6265bis 5.2), the one cookie rule the jar does not apply itself. The check
+        // covers the navigation as a whole: a chain that went cross-site stays cross-site for its
+        // later hops, even when one comes back to the initiator's own site.
+        cross_site_chain |= route
+            .initiator
+            .is_some_and(|initiator| !site::same_site(Some(initiator), &current));
+        let cross_site_hop = cross_site_chain;
         // The agent for this hop — a top-level request keeps the one it was given (the shared jar), a
         // document-scoped one re-picks against that document for the hop's own site, and an isolated one
         // is a fresh, cookie-less agent every time (D73) — and, with it, the acceptance order that jar
@@ -4108,6 +4073,17 @@ fn send_start(
         // in a loop grew the jar without bound. Only an agent whose jar outlives the request has an
         // order; a fresh agent's jar dies with this response, so its own header order is the whole story.
         let (hop, order) = match route.jar {
+            // A hop cross-site to the initiator withholds this site's `SameSite=Strict` cookies, and
+            // does it in a jar of its own: taking them out of the shared jar and putting them back
+            // would hide them from a same-site request that ran while this hop was called.
+            Jar::TopLevel if cross_site_hop => {
+                let order = if accepted_host(&current) {
+                    &ACCEPTED_COOKIE_ORDER
+                } else {
+                    &SHARED_COOKIE_ORDER
+                };
+                (build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT), Some(order))
+            }
             // D81: the user accepted this host's certificate, so the one agent that does not verify
             // certificates serves it — and every other host keeps the agent it was given.
             Jar::TopLevel if accepted_host(&current) => {
@@ -4150,15 +4126,22 @@ fn send_start(
         // (D177). A sub-resource's or a `fetch()`'s third-party response keeps D30's rule: `navigation`
         // is only set by the form POST's route.
         let navigation_hop = route.navigation && order.is_none();
-        // What a navigation's hop files outlives the hop: the shared jar, or — when the hop is a host
-        // whose certificate the user accepted — that host's own jar (D81), so the unverified server
-        // cannot plant a cookie in the jar verified connections use (D177).
+        // A hop on an agent of its own files its response into the jar that outlives it: the shared
+        // jar, or — when the user accepted the hop host's certificate — the accepted host's own jar,
+        // so the unverified server cannot plant a cookie in the jar verified connections use.
+        let own_jar_hop = cross_site_hop && matches!(route.jar, Jar::TopLevel);
         let accepted_navigation = navigation_hop && accepted_host(&current);
         let filing = if navigation_hop {
             if accepted_navigation {
                 accepted_agent()
             } else {
                 crate::agent()
+            }
+        } else if own_jar_hop {
+            if accepted_host(&current) {
+                accepted_agent()
+            } else {
+                agent
             }
         } else {
             &hop
@@ -4176,19 +4159,6 @@ fn send_start(
         // Secure one, or a `Domain=` cookie replacing a host-only one must leave the old value alone,
         // and by this point the jar still holds it.
         let saved = hop_cookie_snapshot(filing, &current, order);
-        // S-samesite: a navigation another site started does not carry this site's `SameSite=Strict`
-        // cookies (RFC 6265bis 5.2), the one cookie rule the jar does not apply itself. The check covers
-        // the navigation as a whole: a chain that went cross-site stays cross-site for its later hops,
-        // even when one comes back to the initiator's own site. They leave the jar for this hop only,
-        // and go back once the response has been filed below.
-        cross_site_chain |= route
-            .initiator
-            .is_some_and(|initiator| !site::same_site(Some(initiator), &current));
-        let mut withheld = if cross_site_chain {
-            withhold_strict_cookies(&hop, &saved)
-        } else {
-            Vec::new()
-        };
         // D60's cross-site hop starts with an empty jar; the one exception is the site's own
         // `SameSite=None` cookies, which exist to be sent on a cross-site request like this POST
         // (D193). They go into the hop's jar under their own domains, which dies with the hop, and
@@ -4196,6 +4166,11 @@ fn send_start(
         // this URL (D207).
         if navigation_hop {
             carry_same_site_none(&hop, &saved);
+        } else if own_jar_hop {
+            // S-samesite: the shared jar is not mutated to withhold this site's `SameSite=Strict`
+            // cookies; this hop's own jar carries every cookie the jar would send except those, so a
+            // same-site request that runs while the hop is called still sees the whole shared jar.
+            carry_hop_cookies(&hop, &saved);
         }
         // The `Referer` this hop sends: taken from the page that made the request, never from a
         // script — the full URL on the page's own origin, only the origin across origins, and
@@ -4218,19 +4193,11 @@ fn send_start(
             referer.as_deref(),
             save,
         )
-        .map_err(|err| {
-            // A hop that never got an answer must still give the withheld cookies back.
-            restore_withheld_cookies(&hop, &mut withheld, &[]);
-            transport_error(&current, err)
-        })?;
-        restore_withheld_cookies(
-            &hop,
-            &mut withheld,
-            &set_cookie_keys(resp.headers(), &current),
-        );
-        // A navigation's hop ran on a fresh agent whose jar dies with it; what its response filed —
-        // or deleted — is applied to the jar that outlives it before the rules below run there (D177).
-        if navigation_hop {
+        .map_err(|err| transport_error(&current, err))?;
+        // A hop on an agent of its own — a form POST's, or a cross-site navigation's — ran on a jar
+        // that dies with it; what its response filed or deleted is applied to the jar that outlives it
+        // before the rules below run there.
+        if navigation_hop || own_jar_hop {
             file_hop_cookies(filing, &current, resp.headers());
         }
         // ureq stored this hop's Set-Cookie in its jar inside `call()`; drop a public-suffix one now,

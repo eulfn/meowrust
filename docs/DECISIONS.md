@@ -4535,4 +4535,35 @@ a value instead of `EvalError`) and GREEN after: `a_direct_eval_is_refused_witho
 `a_string_timer_runs_nothing_and_an_inline_handler_still_runs` (two string timers reported and never
 run, a function timer still runs, an inline `onclick` still compiles);
 `unsafe_eval_allows_every_path` and `with_no_policy_every_path_works` hold the other side.
+
+## D426: a cross-site hop withholds `SameSite=Strict` cookies in a jar of its own
+
+Why: the withholding took the hop site's Strict cookies out of the shared jar before `call()` and put
+them back after, because the jar lock cannot be held across the call. A same-site request to that site
+that ran inside that window on another thread read the jar without them and went out without them — a
+session cookie dropped from a request that had nothing to do with the cross-site navigation.
+
+How: the rule now runs on a jar the hop owns. A top-level hop cross-site to the initiator is served by
+a fresh agent ([`build_agent`]) instead of a clone of the shared one, and `carry_hop_cookies` fills
+that jar with the cookies the shared jar would send, each filed under its own key's domain and path
+([`restore_uri`]), less the `SameSite=Strict` ones. The hop's own jar applies the rest of the jar's
+rules — domain-match, path-match, `Secure`, expiry — when ureq builds the `Cookie` header, so the hop
+sends what the shared jar would less the Strict ones. The shared jar is only read, by the pre-request
+snapshot the clobber restore also needs; it is never mutated for the hop. The response's `Set-Cookie`
+is filed into the jar that outlives the hop exactly as for a form POST (`file_hop_cookies`), and the
+drop rules (public suffix, prefix, insecure `None`), the attribute refile, the clobber restore and the
+cap run on that jar as before. A host whose certificate the user accepted keeps its own jar as the
+filing target (D81) and its connector: every agent checks the accepted fingerprint (D170).
+
+Verify: `crates/meow-net/tests/it/cookies.rs`'s
+`a_cross_site_hop_in_flight_does_not_hide_the_strict_cookie_from_a_same_site_request` was RED on
+staging — the held cross-site hop had taken the Strict cookie out of the shared jar, and a same-site
+load of the same site sent only the Lax one — and GREEN after; the same test proves the hop itself
+still withholds Strict, still sends Lax, and still files its response's cookie into the shared jar. The
+other SameSite tests still pass: `a_cross_site_initiator_withholds_strict_cookies_but_not_lax_ones`,
+`a_chain_that_went_cross_site_keeps_withholding_strict_cookies_on_the_way_back`,
+`a_slow_hop_does_not_put_a_withheld_cookie_back_over_a_newer_one`,
+`a_cross_site_navigation_does_not_restart_a_strict_cookies_max_age`,
+`a_same_site_initiator_and_no_initiator_send_both_cookies`, the two strict-path tests, and the form
+POST and prefix tests.
 Date: 2026-12-20.

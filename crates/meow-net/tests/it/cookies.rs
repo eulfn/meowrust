@@ -495,6 +495,73 @@ fn a_same_site_initiator_and_no_initiator_send_both_cookies() {
     }
 }
 
+/// The withholding never touches the shared jar: while a cross-site navigation to this site waits
+/// for its response, a same-site request on another thread still carries the site's
+/// `SameSite=Strict` cookie, and the hop's own response still files into the shared jar.
+#[test]
+fn a_cross_site_hop_in_flight_does_not_hide_the_strict_cookie_from_a_same_site_request() {
+    let (base, seen) = serve_on("127.0.0.11", |path| match path {
+        "/set" => ok(&format!(
+            "{}{}",
+            set_cookie("race_strict", "1", "; SameSite=Strict; Path=/"),
+            set_cookie("race_lax", "1", "; SameSite=Lax; Path=/")
+        )),
+        _ => ok(""),
+    });
+    // The hop's own listener on the same site (cookies ignore ports). It holds `/hold` until the
+    // same-site load below has been answered, so the overlap is certain and no sleep guesses it.
+    let (arrived_tx, arrived_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let (hop_base, hop_seen) = serve_on("127.0.0.11", move |path| {
+        if path != "/hold" {
+            return ok("");
+        }
+        arrived_tx.send(()).expect("the test is waiting");
+        release_rx.recv().expect("the test released the hop");
+        ok(&set_cookie("race_filed", "1", "; Path=/"))
+    });
+
+    meow_net::load_document(&format!("{base}/set")).expect("the cookie is set");
+    let target = format!("{hop_base}/hold");
+    let hop = thread::spawn(move || {
+        meow_net::load_document_from(Some("http://attacker.example/page"), &target)
+    });
+    arrived_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the cross-site hop never reached the server");
+    meow_net::load_document(&format!("{base}/same")).expect("the same-site load answers");
+    release_tx.send(()).expect("the hop is waiting");
+    hop.join()
+        .expect("the hop thread")
+        .expect("the hop answers");
+
+    let during = cookies_sent(&seen, "/same");
+    assert!(
+        during.iter().any(|c| c == "race_strict=1"),
+        "a same-site request made while a cross-site hop was in flight missed the Strict cookie: {during:?}"
+    );
+    let hop_sent = cookies_sent(&hop_seen, "/hold");
+    assert!(
+        !hop_sent.iter().any(|c| c == "race_strict=1"),
+        "the cross-site hop sent the Strict cookie: {hop_sent:?}"
+    );
+    assert!(
+        hop_sent.iter().any(|c| c == "race_lax=1"),
+        "the cross-site hop withheld a Lax cookie: {hop_sent:?}"
+    );
+    // The hop's response still files its cookie into the shared jar, as the shared agent's did.
+    meow_net::load_document(&format!("{base}/after")).expect("the after load answers");
+    let after = cookies_sent(&seen, "/after");
+    assert!(
+        after.iter().any(|c| c == "race_filed=1"),
+        "the cross-site hop's response cookie was not filed: {after:?}"
+    );
+    assert!(
+        after.iter().any(|c| c == "race_strict=1"),
+        "the Strict cookie did not stay in the jar: {after:?}"
+    );
+}
+
 /// Samesite (c): the snapshot must name a Strict host-only cookie filed under a directory the jar does
 /// not otherwise mention. A cookie set from `/a/set` with no `Path` attribute lands under `/a`
 /// (RFC 6265 5.1.4); a request to `/a/b/c` carries it (the path matches), while that request's own
