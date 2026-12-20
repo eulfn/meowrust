@@ -30,17 +30,14 @@
   its quotes, which `meow-net` strips itself (`trim_matches` in `get`). Upstream fix: algesten/ureq#1250, open
   since 2026-12-09. | minor | review after M0 (#1) | open, upstream: once released, bump ureq and drop the
   `trim_matches`
-- Every failure on the Blitz window path is a panic, not a `Result` (F008 §5): no compositor is
-  `create_default_event_loop`'s `unwrap` (`blitz-shell/src/lib.rs:66`), no adapter is
-  `expect("Error creating DeviceHandle")` in `anyrender_vello`'s `resume`, and a compositor that goes away
-  mid-run has no handling at all — a failed present is silently skipped (F008 §8). `meow-shell` catches the
-  start-up cases it can (builds its own `EventLoop`, probes the adapter before any window exists — D17), but a
-  panic *after* the window exists, or a compositor lost mid-run, has no `Result` to propagate; the bad-page
-  corpus and D14's `catch_unwind`/child-process policy (M7) are where this is exercised and recorded. |
-  major | F008 §5/§8, M1 review issue #5 | open; policy in D14/M7
+- Blitz window creation and renderer setup still contain panic sites (F008 §5). The shell builds
+  its own event loop and probes the adapter before opening a window. During a run, the vendored
+  Vello renderer exposes failed presents and the shell reports them through the same exit path as
+  compositor loss. The surface API groups timeout and occlusion with other acquisition failures,
+  so these can also end the run. | major | F008 §5/§8, M1 review issue #5 | partially resolved
 - When the compositor dies mid-run, winit's own backend prints unprefixed lines to stderr before `meow-shell`'s
   error: killing weston under `--frames 1000000` gives `Io error: Broken pipe (os error 32)` twice, then
-  `meow-shell: Exit Failure: 1`, exit 1. R28 is met (a named error, non-zero exit, no panic, no abort) but the
+  an event-loop error (now reported as `meow-shell: compositor lost: Exit Failure: 1`), exit 1. R28 is met (a named error, non-zero exit, no panic, no abort) but the
   output is noisier than the contract needs; suppressing winit's own stderr logging would mean a second hook on
   its `log`/`eprintln` path, which is not worth the coupling unless a caller parses our stderr. | minor |
   Orchestrator (T35 verification) | open, recorded
