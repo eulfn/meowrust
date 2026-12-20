@@ -48,7 +48,7 @@ use winit::event_loop::{ActiveEventLoop, AsyncRequestSerial, ControlFlow, EventL
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::WindowId;
 
-const USAGE: &str = "usage: meow-shell [<target>] [--frames N]";
+const USAGE: &str = "usage: meow-shell [<target>] [--frames N [--input-probe]]";
 
 /// Blitz's style/layout recursion overflows the 8 MiB main-thread stack on deeply nested pages
 /// (KNOWN_ISSUES: deep nesting). The whole window path — document build, JS, style, layout and the
@@ -134,10 +134,22 @@ fn run(started: Instant) -> ExitCode {
     }));
 
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // `--input-probe` (Real input reaches the page through winit) rides on a `--frames` run: it is
+    // taken out before the usual arguments are read, and is a usage error without `--frames`.
+    let input_probe = args.iter().any(|arg| arg == "--input-probe");
+    let args: Vec<String> = args
+        .into_iter()
+        .filter(|arg| arg != "--input-probe")
+        .collect();
     let Some((target, frames)) = parse_args(&args) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+    if input_probe && frames.is_none() {
+        eprintln!("meow-shell: --input-probe needs --frames N");
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    }
     // D99: the settings file is read once, before anything parses an address.
     let settings = meow_shell::settings::load();
     if let Some(url) = settings.search.clone() {
@@ -336,6 +348,7 @@ fn run(started: Instant) -> ExitCode {
         application.tabs.owe_visit(url, false);
     }
     application.refresh = first_refresh;
+    application.input_probe = input_probe;
     application.session = session.clone();
     application.add_window(WindowConfig::new(
         Box::new(doc),
@@ -690,6 +703,9 @@ struct Shell {
     title_until: Option<Instant>,
     /// Ctrl+W on the last tab: `window_event` closes the window.
     quit: bool,
+    /// `--input-probe`: after the second frame, feed the window a pointer move, a wheel turn and keys
+    /// through `window_event`, and print what the page made of them after the third.
+    input_probe: bool,
     /// A `--frames N` run painted its last frame while the page's scripts were still owed (their
     /// bytes arrive off this thread): the run ends once they have run, without more frames
     /// counted, so N stays the frames painted and the scripts' work (its history visit) is not lost.
@@ -777,6 +793,7 @@ impl Shell {
             title_until: None,
             quit: false,
             exit_owed: false,
+            input_probe: false,
             scheme,
             typed: false,
             pending_scroll: None,
@@ -2215,6 +2232,45 @@ impl Shell {
         })
     }
 
+    /// One step of `--input-probe`, after frame `rendered` was painted. Frame 1 is the parsed page;
+    /// its scripts (which focus the probe input) run before frame 2, after which the probe's events
+    /// go through this window's own `window_event`, the path a person's input takes; frame 3 shows
+    /// what they did, and the report is printed. Each step asks for the next frame, since nothing
+    /// else on a still page would.
+    fn run_input_probe(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        window_id: WindowId,
+        rendered: usize,
+    ) {
+        if rendered == 2 {
+            let Some(view) = self.inner.windows.get(&window_id) else {
+                return;
+            };
+            let size = view.window.surface_size();
+            let at = winit::dpi::PhysicalPosition::new(
+                f64::from(size.width) / 2.0,
+                f64::from(size.height) / 2.0,
+            );
+            for event in meow_shell::input_probe::probe_events(at) {
+                self.window_event(event_loop, window_id, event);
+            }
+        }
+        if rendered == 3
+            && let Some(view) = self.inner.windows.get(&window_id)
+        {
+            println!(
+                "{}",
+                meow_shell::input_probe::probe_report(&view.doc.inner())
+            );
+        }
+        if rendered <= 3
+            && let Some(view) = self.inner.windows.get_mut(&window_id)
+        {
+            view.request_redraw();
+        }
+    }
+
     fn more_frames(&self) -> bool {
         self.target
             .is_some_and(|target| self.clock.frames.load(Ordering::Relaxed) < target as usize)
@@ -2599,6 +2655,9 @@ impl ApplicationHandler for Shell {
                 // painted this frame. Whole ms, and never 0, so `--frames` reports a number.
                 let ms = self.clock.started.elapsed().as_millis().max(1) as u64;
                 self.clock.first_ms.store(ms, Ordering::Relaxed);
+            }
+            if self.input_probe {
+                self.run_input_probe(event_loop, window_id, rendered);
             }
             if self
                 .target

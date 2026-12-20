@@ -121,6 +121,11 @@ Ordered by how often an ordinary website runs into it. Each names the file or is
 7. **Forms**: a file input has no picker, so it always sends an empty file (KNOWN_ISSUES.md). A `put`, `delete`
    or unknown `method` is sent as GET, as a browser does, and `method=dialog` navigates nowhere (D450,
    `crates/meow-shell/tests/form_methods.rs`).
+   (`crates/meow-shell/tests/wheel_event.rs`, `crates/meow-shell/tests/wheel_scroll.rs`).
+   `scripts/headless_input.sh` sends winit's own pointer, wheel and key events through the window under a
+   headless weston and fails unless the page scrolled and a focused `<input>` got the keys (D452); it is
+   run where weston and a GPU are, not in the gate.
+7. **Forms** drop PUT/DELETE, and a file input has no picker, so it always sends an empty file (KNOWN_ISSUES.md).
 8. **Find in page is logic-tested only** (`crates/meow-shell/tests/find_highlight.rs`): each match is selected,
    but the painted highlight and a real Ctrl+F key press into a window are untested headless.
 9. **The conformance suite needs a gitignored clone** (`ref/wpt`); without it the gate fails (D119) unless
