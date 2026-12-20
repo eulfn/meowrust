@@ -4204,31 +4204,80 @@
     },
   };
 
-  // `crypto.subtle`: `digest` hashes with SHA-1/256/384/512 through one native; every other method
-  // is here so a page's feature test finds it, and rejects with `NotSupportedError`. Like a
-  // browser's, it exists only in a secure context.
+  // Digest and raw HMAC share the native SHA implementation.
   const subtleBytes = (data) => {
     if (data instanceof ArrayBuffer) return new Uint8Array(data);
     if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
     throw new TypeError("crypto.subtle: the data is not a BufferSource");
   };
+  const algorithmName = (algorithm) =>
+    String(typeof algorithm === "object" && algorithm !== null ? algorithm.name : algorithm).toUpperCase();
+  const hashName = (algorithm) => {
+    const name = algorithmName(algorithm);
+    if (!["SHA-1", "SHA-256", "SHA-384", "SHA-512"].includes(name)) {
+      throw new DOMException("Unrecognized algorithm name", "NotSupportedError");
+    }
+    return name;
+  };
+  const sha = (name, bytes) => n.digest(name, Array.from(bytes));
+  const hmacKeys = new WeakMap(); // One padded block per live key, on the page's heap.
+  const hmac = (algorithm, key, data, usage) => {
+    if (algorithmName(algorithm) !== "HMAC") {
+      throw new DOMException("Unrecognized algorithm name", "NotSupportedError");
+    }
+    const block = hmacKeys.get(key);
+    if (!block) throw new TypeError("Expected an HMAC key");
+    if (!key.usages.includes(usage)) throw new DOMException("Invalid key usage", "InvalidAccessError");
+    const hash = key.algorithm.hash.name;
+    const bytes = subtleBytes(data);
+    const inner = new Uint8Array(block.length + bytes.length);
+    for (let i = 0; i < block.length; i++) inner[i] = block[i] ^ 0x36;
+    inner.set(bytes, block.length);
+    const outer = Array.from(block, x => x ^ 0x5c);
+    return new Uint8Array(n.digest(hash, outer.concat(sha(hash, inner))));
+  };
   const subtle = {
-    digest(algorithm, data) {
-      try {
-        const name = String(typeof algorithm === "object" && algorithm !== null ? algorithm.name : algorithm)
-          .toUpperCase();
-        if (!["SHA-1", "SHA-256", "SHA-384", "SHA-512"].includes(name)) {
-          return Promise.reject(new DOMException("Unrecognized algorithm name", "NotSupportedError"));
-        }
-        const out = n.digest(name, Array.from(subtleBytes(data)));
-        return Promise.resolve(new Uint8Array(out).buffer);
-      } catch (e) {
-        return Promise.reject(e);
+    async digest(algorithm, data) {
+      return new Uint8Array(sha(hashName(algorithm), subtleBytes(data))).buffer;
+    },
+    async importKey(format, data, algorithm, extractable, usages) {
+      if (format !== "raw" || algorithmName(algorithm) !== "HMAC") {
+        throw new DOMException("Unsupported key format or algorithm", "NotSupportedError");
       }
+      const hash = hashName(algorithm.hash);
+      const uses = [];
+      for (const usage of usages) {
+        if (usage !== "sign" && usage !== "verify") {
+          throw new DOMException("Invalid HMAC key usage", "SyntaxError");
+        }
+        if (!uses.includes(usage)) uses.push(usage);
+      }
+      if (!uses.length) throw new DOMException("Missing HMAC key usages", "SyntaxError");
+      const bytes = subtleBytes(data);
+      if (!bytes.length) throw new DOMException("Empty HMAC key", "DataError");
+      const block = new Uint8Array(hash === "SHA-384" || hash === "SHA-512" ? 128 : 64);
+      block.set(bytes.length > block.length ? sha(hash, bytes) : bytes);
+      const key = Object.freeze({
+        type: "secret", extractable: !!extractable, usages: Object.freeze(uses),
+        algorithm: Object.freeze({ name: "HMAC", hash: Object.freeze({ name: hash }), length: bytes.length * 8 }),
+      });
+      hmacKeys.set(key, block);
+      return key;
+    },
+    async sign(algorithm, key, data) {
+      return hmac(algorithm, key, data, "sign").buffer;
+    },
+    async verify(algorithm, key, signature, data) {
+      const mac = hmac(algorithm, key, data, "verify");
+      const tag = subtleBytes(signature);
+      // Always compare the full digest, even for a truncated tag.
+      let diff = mac.length ^ tag.length;
+      for (let i = 0; i < mac.length; i++) diff |= mac[i] ^ tag[i];
+      return diff === 0;
     },
   };
-  for (const m of ["encrypt", "decrypt", "sign", "verify", "generateKey", "deriveKey", "deriveBits",
-    "importKey", "exportKey", "wrapKey", "unwrapKey"]) {
+  for (const m of ["encrypt", "decrypt", "generateKey", "deriveKey", "deriveBits",
+    "exportKey", "wrapKey", "unwrapKey"]) {
     subtle[m] = () => Promise.reject(new DOMException("crypto.subtle." + m + " is not supported", "NotSupportedError"));
   }
   Object.defineProperty(g.crypto, "subtle", {

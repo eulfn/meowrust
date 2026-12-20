@@ -5036,3 +5036,17 @@ scroll and its focused input, `scrolled=0 typed=` at first and a scroll past 0 w
 the same input as Blitz events). Run on a machine with weston: `scripts/headless_input.sh` prints
 `headless_input: PROVED scrolled=<y> typed=meow …` and exits 0. `scripts/gate.sh` prints `GATE ok`.
 Date: 2026-12-20.
+
+## D436: Raw HMAC keys for `crypto.subtle`
+
+A page checking an HS256 token can import a raw secret and verify the signature in a secure context.
+HMAC reuses the native SHA digests. Import hashes oversized keys and copies shorter keys into a
+zero-padded block. A page-local WeakMap holds 64 or 128 bytes per live key under the page's memory
+budget. No key is persisted, and export still rejects even for an extractable key.
+
+Verification folds the length difference and every byte difference into one result without an early
+exit. JavaScript provides no runtime timing guarantee.
+
+`crates/meow-shell/tests/subtle_digest.rs` covers RFC 4231 case 1 for SHA-256 and SHA-512, a changed
+tag, unsupported export and invalid key usage.
+Date: 2026-12-21.
