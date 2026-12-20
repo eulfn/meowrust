@@ -1,6 +1,7 @@
 //! Saved cookies outlive the run: the shared jar's persistent cookies live in one file in the profile,
 //! loaded when the shell names the folder and written back, debounced and atomically, when they change.
-//! Session cookies and the accepted-certificate jar (D81, this run only) are never written.
+//! Session cookies and the accepted-certificate jar are never written (a certificate failure is the one
+//! error page the user may overrule, and only for this run).
 //!
 //! The file is text: a header line, then one cookie per line as `domain \t path \t Set-Cookie string`,
 //! the domain and path being the jar's key for it and the string the one that files it again, with an
