@@ -313,8 +313,9 @@ struct Storage {
     last_attempt: Option<Instant>,
     /// The origin file was missing at the last poll: the next poll skips the read until it exists.
     missing: bool,
-    /// The file's size and modification time when a poll last failed to read or parse it: a later
-    /// poll that finds both unchanged skips the read.
+    /// The file's size and modification time when a poll last failed to read or parse it, kept only
+    /// when the stamp had stood still for [`STORAGE_SETTLED`]: a fresher file is read again, so a
+    /// same-stamp replacement cannot hide behind it.
     unreadable: Option<(u64, std::time::SystemTime)>,
     /// Keys changed or removed since the last write, merged over whatever another tab wrote meanwhile.
     touched: Vec<String>,
@@ -718,7 +719,10 @@ impl Storage {
             .as_deref()
             .and_then(json_entries)
         else {
-            self.unreadable = stamp;
+            // The failed read's stamp is trusted on `settled`'s rule: only once it had stood still
+            // long enough that a later write must move its time.
+            self.unreadable = stamp
+                .filter(|(_, modified)| modified.elapsed().is_ok_and(|age| age >= STORAGE_SETTLED));
             return Vec::new();
         };
         self.unreadable = None;
