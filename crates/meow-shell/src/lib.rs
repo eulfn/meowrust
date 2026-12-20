@@ -3,6 +3,7 @@
 use std::cell::{Cell, OnceCell};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
+use std::time::Duration;
 
 pub mod chrome;
 pub mod crash;
@@ -836,6 +837,27 @@ pub fn run_scripts_and_label(
     page.run_scripts();
     page.deliver_pending_navigation(links);
     page_label(page, fallback)
+}
+
+/// How long the window lets a page's scripts run before it paints and takes input again (Heavy pages
+/// run their scripts in slices): a script is never cut for it, so a page of short scripts runs a few at
+/// a time and a long one still runs whole, but a page with many of them — bbc.com's fifty — no longer
+/// holds the window for the length of all of them.
+pub const SCRIPT_SLICE: Duration = Duration::from_millis(50);
+
+/// [`run_scripts_and_label`] one slice at a time: run the page's due scripts for `slice`, hand
+/// `links` what they queued, and answer the label the page has once they are over, or `None` while
+/// scripts are left. A window calls this once a turn, painting and taking input between turns.
+pub fn run_script_slice_and_label(
+    page: &mut page::PageDoc,
+    links: &crate::interact::LinkNav,
+    fallback: &str,
+    slice: Duration,
+) -> Option<String> {
+    page.deliver_pending_navigation(links);
+    let done = page.run_script_slice(slice);
+    page.deliver_pending_navigation(links);
+    done.then(|| page_label(page, fallback))
 }
 
 /// The first valid `<meta http-equiv="refresh">` of `doc`, resolved against `base`.

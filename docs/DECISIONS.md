@@ -4629,3 +4629,40 @@ unreachable step) and GREEN after; the two `connect_src` tests in `crates/meow-s
 passed 30 of 30 runs (`for i in $(seq 30)`) where they had failed 4 of 5; `events` and the whole
 `csp` file pass, plus `scripts/gate.sh` and `scripts/headless_window.sh`.
 Date: 2026-12-20.
+## D442: Heavy pages run their scripts in slices
+
+Why: after F019 the window paints the markup first and fetches the scripts off its thread, but the
+document's parser-ordered scripts still ran in one call, so a page with many of them (bbc.com/news has
+fifty, about 5 s of execution under the page budget) held the window thread for all of them: no paint and
+no input until the last one and `load` had run (ALPHA "Missing for daily use" item 1).
+
+How: `Js::run_scripts` is now `Js::begin_scripts` (collect, module prefetch, `"loading"`) plus
+`Js::run_script_slice(doc, slice)`, which runs scripts in document order until the slice has passed (at
+least one, never cut for the slice; each still has its own budget) and fires `DOMContentLoaded` and `load`
+in the call that runs the last one. While a run is under way `Js::tick` runs nothing — no timer, no added
+script — so the page sees exactly the order one uninterrupted run gives it, and `readyState` moves as
+before. `PageDoc::run_script_slice` runs one slice and measures the tree after every slice, so a slice that
+takes the tree past a limit is refused before any paint sees it and its later scripts never run; when the
+run is over it takes the queued navigations and gives back the budget, as `run_scripts` did at its end
+(`run_scripts` is one unlimited slice). The window runs one `SCRIPT_SLICE` (50 ms) per turn for the active
+tab and for each parked tab, wakes itself for the next turn and asks for a redraw, so what the scripts built
+so far is painted and input is handled between slices. A prefetch is not started again once a run has
+taken the scripts' bodies.
+
+Not covered: a single long script still holds the window for its whole run (the script budget bounds it);
+input that reaches the page between slices finds the listeners the earlier scripts added, as it would in a
+browser. The real-site survey (`scripts/compat_survey.sh`, weston and the open network) cannot run in the
+container this was written in; `crates/meow-shell/examples/script_slices.rs` measures the window thread's
+side on any page or file, without the GPU part of a paint.
+
+Ceiling: no new loop or growth; the queue is the document's own scripts, collected once, and each turn runs
+one slice plus a paint.
+
+Verify: `crates/meow-js/tests/script_slices.rs` and `crates/meow-shell/tests/script_slices.rs` were RED
+first (no `begin_scripts`, `run_script_slice` or `run_script_slice_and_label`) and GREEN after: a 1 ms slice
+runs one 40 ms script per call with the page's order, readyState and event timing unchanged and a timer
+held back while scripts are due; a long slice and `run_scripts` end the same way; a slice past a limit is
+refused before the next paint. On a synthetic page of 50 scripts of 60 ms each (release, this container) the
+longest stretch without input went from 3 012 ms to 62 ms and settle from 3 061 ms to 3 088 ms; 1 000 scripts
+of 1 ms went from 1 003 ms to 52 ms, settle 1 052 ms to 1 032 ms. `scripts/gate.sh` prints `GATE ok`.
+Date: 2026-12-20.
