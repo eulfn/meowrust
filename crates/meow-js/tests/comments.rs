@@ -2,6 +2,8 @@
 //! element whose tag is null, so `nodeType`, `nodeName` and `data` were all wrong and a page walking the
 //! tree or cloning a node hit it.
 
+use std::time::Duration;
+
 use blitz_dom::{BaseDocument, DocumentConfig};
 use blitz_html::HtmlDocument;
 
@@ -147,8 +149,12 @@ fn a_created_comment_inside_a_nested_element_serializes_and_tracks_data() {
 /// because one `innerHTML` parse is held to 16 KiB.
 #[test]
 fn inner_html_walks_a_deeply_nested_comment() {
-    let (doc, errs) = run(
-        r#"<!doctype html><title>c</title><body><div id=p></div><p id=out></p>
+    // The chain spends about 2 s of script time on a loaded box: measure the serializer, not the machine.
+    const BUDGET: Duration = Duration::from_secs(30);
+    let (doc, errs) = meow_js::with_page_budget(BUDGET, || {
+        meow_js::with_script_budget(BUDGET, || {
+            run(
+                r#"<!doctype html><title>c</title><body><div id=p></div><p id=out></p>
         <script>
           var N = 8180;
           var p = document.getElementById('p');
@@ -166,7 +172,9 @@ fn inner_html_walks_a_deeply_nested_comment() {
             String(html.length),
           ].join('|');
         </script></body>"#,
-    );
+            )
+        })
+    });
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(
         text(&doc, "out"),
