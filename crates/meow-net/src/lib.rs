@@ -3969,6 +3969,17 @@ fn send_start(
     if let Some(why) = mixed(url) {
         return Err(refused(url, why));
     }
+    // A top-level navigation a page starts is judged here, before the cache is asked, by the address
+    // its target host answers from — the same rule the page's own requests get, and the same one every
+    // redirect hop is held to below. A name rebound to this machine since the page loaded therefore
+    // lands nothing, and the refusal names the reason for the page the shell draws.
+    if matches!(route.jar, Jar::TopLevel)
+        && let Some(why) = route
+            .initiator
+            .and_then(|doc| site::private_network_refusal(doc, url))
+    {
+        return Err(refused(url, why));
+    }
     // `form-action` is judged before the cache is asked too, as mixed content is: a stored copy
     // must not serve a GET form for a URL the submitting page's policy refuses. The variant is the
     // one the shell reads as a form refusal (like the hop loop's), so the page on screen stays.
@@ -4089,7 +4100,19 @@ fn send_start(
             Jar::TopLevel if accepted_host(&current) => {
                 (accepted_agent().clone(), Some(&ACCEPTED_COOKIE_ORDER))
             }
-            Jar::TopLevel => (agent.clone(), Some(&SHARED_COOKIE_ORDER)),
+            // A top-level navigation a page starts is judged on every hop, as the page's own requests
+            // are: a rebound name is refused by the address it answers from, and a redirect cannot
+            // carry the navigation to a URL the page could not have named. The user's own navigation
+            // names no initiator and is never judged, so a typed `localhost` still connects.
+            Jar::TopLevel => {
+                if let Some(why) = route
+                    .initiator
+                    .and_then(|doc| site::private_network_refusal(doc, &current))
+                {
+                    return Err(refused(&current, why));
+                }
+                (agent.clone(), Some(&SHARED_COOKIE_ORDER))
+            }
             Jar::ForDocument(doc) => {
                 if let Some(why) = mixed_content_refusal(Some(doc), &current) {
                     return Err(refused(&current, why));
@@ -4179,11 +4202,20 @@ fn send_start(
         let referer = referer_for(route.referrer, &current, route.referrer_policy);
         // A public page's request connects to no address on this machine or the local network, on
         // its own site as across sites: the name it was loaded from may answer a local address now.
+        // A top-level navigation the page starts is judged with that same map and the same refusal:
+        // its target's host may have been rebound to this machine since the page loaded, and the new
+        // document would be that address's. The user's own navigation names no initiator and is never
+        // judged, so a typed `localhost` still connects.
         let _public = PublicOnly::enter(match route.jar {
             Jar::ForDocument(doc) | Jar::Credentialless(doc) => site::public_document(doc),
-            Jar::TopLevel | Jar::Isolated => false,
+            Jar::TopLevel => route.initiator.is_some_and(site::public_document),
+            Jar::Isolated => false,
         });
-        let _top_level = TopLevel::enter(matches!(route.jar, Jar::TopLevel));
+        // Only the user's own top-level load may mark a host local: a page-started navigation that
+        // found its own name answering here was refused above, and recording that answer would let the
+        // same page lift the judgement off its own host on the next try.
+        let _top_level =
+            TopLevel::enter(matches!(route.jar, Jar::TopLevel) && route.initiator.is_none());
         let resp = request(
             &hop,
             &current,

@@ -109,7 +109,7 @@ fn a_cross_origin_hop_with_origin_when_cross_origin_sends_only_the_origin() {
 fn an_https_page_asking_for_http_sends_none_even_for_the_strict_policy() {
     let (base, seen) = serve(None);
     meow_net::document_download_from_with_referrer(
-        Some("https://page.example/dir/page.html"),
+        Some("https://page.localhost/dir/page.html"),
         &format!("{base}/x"),
         ReferrerPolicy::StrictOriginWhenCrossOrigin,
     )

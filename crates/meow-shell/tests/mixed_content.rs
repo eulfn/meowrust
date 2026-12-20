@@ -107,3 +107,72 @@ fn an_http_page_still_runs_its_http_script() {
         "the script was fetched"
     );
 }
+
+/// Load `target` the way the shell's navigation does: `started_by` is the page that asked, `None` for
+/// the user's own typed address.
+fn navigate(
+    started_by: Option<&str>,
+    target: &str,
+) -> Result<meow_net::FetchedDocument, meow_net::NetError> {
+    meow_net::document_download_from_with_referrer_and_policy(
+        started_by,
+        target,
+        meow_net::ReferrerPolicy::default(),
+        None,
+    )
+}
+
+/// A top-level navigation a page starts is judged by the address its host answers from, as the page's
+/// own requests already are: a public page's link, `location` or `window.open` to this machine or the
+/// local network reaches no address at all, so a host name rebound to 127.0.0.1 after the page loaded
+/// cannot be opened in a new document. The user's own typed address names no initiator and still loads,
+/// and a page that is local by its own host keeps today's behaviour.
+#[test]
+fn a_page_started_navigation_cannot_reach_a_local_address() {
+    let (base, seen) = serve();
+    let target = format!("{base}/x");
+    // The page is public by its host as written (a name no load here marked local), which is the same
+    // state a rebound name is in: the address the target answers from is what decides.
+    let refused = match navigate(Some("http://news.example/article"), &target) {
+        Err(err) => err.to_string(),
+        Ok(_) => panic!("a public page's navigation to a loopback address loaded"),
+    };
+    assert!(
+        refused.contains("may not reach this machine or the local network"),
+        "{refused}"
+    );
+    // The user typing the same address, and a page that is local by its own host: both still load.
+    assert!(
+        navigate(None, &target).is_ok(),
+        "a typed address must still load"
+    );
+    assert!(
+        navigate(Some(&format!("{base}/page")), &target).is_ok(),
+        "a local page's navigation must still load"
+    );
+    let heads: Vec<String> = seen.try_iter().collect();
+    assert_eq!(
+        heads.len(),
+        2,
+        "the refused navigation requested nothing: {heads:?}"
+    );
+}
+
+/// What a refusal looks like on screen: the error page this path already draws, naming the target and
+/// the reason, marked failed — not the loopback document.
+#[test]
+fn a_refused_page_navigation_renders_the_named_error_page() {
+    let (base, _seen) = serve();
+    let target = format!("{base}/x");
+    let Err(refusal) = navigate(Some("http://news.example/article"), &target) else {
+        panic!("the navigation was not refused");
+    };
+    let page = meow_shell::nav::error_page(&target, &refusal.into());
+    assert!(page.failed, "the refusal must not land as a page");
+    assert!(
+        page.html
+            .contains("a public page may not reach this machine or the local network"),
+        "the refusal page does not name the reason: {}",
+        page.html
+    );
+}
