@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1444,6 +1444,11 @@ pub struct Js {
     /// The document's external scripts, fetching off this thread since [`Js::prefetch_scripts`];
     /// [`Js::run_scripts`] takes their bodies from here.
     prefetch: Option<ScriptFetch>,
+    /// The document's parser-ordered scripts still to run, from [`Js::begin_scripts`] until the slice
+    /// that runs the last one and fires `DOMContentLoaded` and `load` (Heavy pages run their scripts in
+    /// slices). `None` when no run is under way.
+    // bounded: one entry per script the document's markup held, collected once.
+    script_queue: RefCell<Option<VecDeque<Script>>>,
     /// `localStorage`'s map, file and dirty bit: written once a second from [`Js::tick`] and once on drop.
     storage: Rc<RefCell<Storage>>,
     /// The document's `Content-Security-Policy` (S13), as `meow-net` read it: a script this refuses
@@ -1876,6 +1881,7 @@ impl Js {
             added,
             script_fetches: RefCell::default(),
             prefetch: None,
+            script_queue: RefCell::new(None),
             storage,
             policy,
             inline_handlers,
@@ -2224,6 +2230,12 @@ impl Js {
     /// Run the timers due at `now`, at most [`MAX_TIMERS_PER_TICK`] callbacks, and give the page the
     /// `MediaQueryList` `change`s a scheme flip owes it; returns how many callbacks ran.
     pub fn tick(&self, now: Instant) -> usize {
+        // Heavy pages run their scripts in slices: while parser scripts are still due, nothing of the
+        // page's own runs between two of them — no timer, no added script — so the page sees the order
+        // one uninterrupted run gives it. The tick after `load` runs what waited.
+        if self.scripts_running() {
+            return 0;
+        }
         let ran = self.run_timers(now) + usize::from(self.media_scheme_changed());
         self.run_added();
         if let Err(e) = self.idb.borrow_mut().flush(false, now) {
@@ -6768,7 +6780,8 @@ impl Js {
         doc: &BaseDocument,
         wake: impl Fn() + Send + Sync + 'static,
     ) {
-        if self.prefetch.is_some() {
+        // A run under way already took its scripts' bodies; a second fetch would be wasted bytes.
+        if self.prefetch.is_some() || self.scripts_running() {
             return;
         }
         let planned = plan_scripts(doc, self.base.as_ref(), Some(&*self.policy.borrow()));
@@ -6789,13 +6802,27 @@ impl Js {
     }
 
     /// Run every classic `<script>` of `doc` in document order, then fire `DOMContentLoaded` and
-    /// `load`. The page's script and page budgets were started by [`prepare`], so each script gets
-    /// what is left of them. Errors are returned (one line each) and are the caller's to log.
+    /// `load`, in one call: [`Js::begin_scripts`] and one unlimited [`Js::run_script_slice`]. The
+    /// page's script and page budgets were started by [`prepare`], so each script gets what is left of
+    /// them. Errors are returned (one line each) and are the caller's to log.
     pub fn run_scripts(&mut self, doc: &mut BaseDocument) -> Vec<String> {
+        self.begin_scripts(doc);
+        let (_, errors) = self.run_script_slice(doc, Duration::MAX);
+        errors
+    }
+
+    /// Collect the document's parser-ordered scripts and put the document in `"loading"`, without
+    /// running any: [`Js::run_script_slice`] runs them (Heavy pages run their scripts in slices). The
+    /// module scripts' static imports are fetched here, ahead and several at once, as before. This is
+    /// the one start of a document's run; a second call while one is under way does nothing.
+    pub fn begin_scripts(&mut self, doc: &mut BaseDocument) {
+        if self.scripts_running() {
+            return;
+        }
         // F019 step 5: the page's scripts run while the document is loading — `prepare` already set
-        // that, and a bare engine (`Js::new`) starts complete until its scripts run here. This is the
-        // one call for a document: `PageDoc::run_scripts` takes `scripts_due` once, and a second call
-        // on a live engine would move the state back after `load`.
+        // that, and a bare engine (`Js::new`) starts complete until its scripts run. This is the one
+        // start for a document: `PageDoc::run_scripts` takes `scripts_due` once, and a second start on
+        // a live engine would move the state back after `load`.
         self.ready.set(ReadyState::Loading);
         let scripts = collect(
             doc,
@@ -6818,9 +6845,38 @@ impl Js {
             let deadline = Instant::now() + batch_deadline().min(PAGE_BUDGET);
             modules::prefetch(&self.modules, &roots, deadline);
         }
+        *self.script_queue.borrow_mut() = Some(scripts.into());
+    }
+
+    /// Whether a run [`Js::begin_scripts`] started still has scripts, or the `DOMContentLoaded` and
+    /// `load` events, to go.
+    pub fn scripts_running(&self) -> bool {
+        self.script_queue.borrow().is_some()
+    }
+
+    /// Run the next of the document's scripts, in document order, until `slice` has passed: at least
+    /// one script runs, and a script is never cut for the slice (its own budget still is). When the
+    /// last one has run, `DOMContentLoaded` and `load` fire in this same call and the run is over.
+    /// Returns whether it is over, and the errors of the scripts this call ran. With no run under way
+    /// it does nothing and answers `true`.
+    pub fn run_script_slice(
+        &mut self,
+        doc: &mut BaseDocument,
+        slice: Duration,
+    ) -> (bool, Vec<String>) {
+        if !self.scripts_running() {
+            return (true, Vec::new());
+        }
+        let started = Instant::now();
         let mut errors = vec![];
-        self.enter(doc, |_| {
-            for s in scripts {
+        let done = self.enter(doc, |_| {
+            loop {
+                let next = self
+                    .script_queue
+                    .borrow_mut()
+                    .as_mut()
+                    .and_then(VecDeque::pop_front);
+                let Some(s) = next else { break };
                 // A deferred script runs once the parser is done, when HTML has the document
                 // `"interactive"` — before `DOMContentLoaded`; the parser's own and `async` scripts
                 // still read `"loading"`.
@@ -6846,16 +6902,30 @@ impl Js {
                     push_error(&mut errors, e);
                 }
                 self.run_added();
+                if started.elapsed() >= slice {
+                    break;
+                }
             }
-            self.lifecycle("DOMContentLoaded");
-            self.run_added();
-            self.lifecycle("load");
-            self.run_added();
+            let empty = self
+                .script_queue
+                .borrow()
+                .as_ref()
+                .is_none_or(VecDeque::is_empty);
+            if empty {
+                // The run is over before the events fire, so a tick a listener's work leads to is
+                // not held back for a run that has nothing left.
+                *self.script_queue.borrow_mut() = None;
+                self.lifecycle("DOMContentLoaded");
+                self.run_added();
+                self.lifecycle("load");
+                self.run_added();
+            }
+            empty
         });
         for e in self.take_errors() {
             push_error(&mut errors, e);
         }
-        errors
+        (done, errors)
     }
 }
 
