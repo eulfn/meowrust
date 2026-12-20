@@ -4785,3 +4785,43 @@ loads one). The existing `module_threads.rs` (a page that reloads itself stays u
 cap), `modules.rs`, `data_modules.rs` and `prefetch.rs` still pass. `scripts/gate.sh` and
 `scripts/headless_window.sh` as usual.
 Date: 2026-12-20.
+
+## D431: a top-level navigation a page starts is judged by where its host answers
+
+Why: a public page's own requests already connected to no address on this machine or the local network
+(D401, D418), but a top-level navigation the same page started — `location`, a click on a link,
+`window.open`, a due meta refresh — was never judged: `Jar::TopLevel` asked no question about the
+address, and its hops were not held to the public-page rule. A hostile page that got its own name
+rebound to 127.0.0.1 could therefore open that name in a new document and land whatever answers here,
+in that origin (KNOWN_ISSUES, "A page can open its own rebound name at the top level").
+
+How: the same map and the same wording, at the two places every hop passes. `send_start` judges the
+target before the cache is asked (as it already does for mixed content), and the hop loop judges each
+redirect hop as the page's own requests are judged, so a redirect cannot carry the navigation to a
+local address either. The refusal is the request path's own (`site::private_network_refusal` through
+`refused`), so the shell draws the named error page it already draws for a refused load — no new page
+and no new reason. A navigation the user starts names no initiator and is never judged, so a typed
+`localhost` still connects, and a page that is local by its own host keeps today's behaviour.
+
+Two things moved with it, both stricter: a page-started top-level hop also holds the public-page guard
+over the connection itself (`PublicOnly`), so an answer that changes between the lookup and the connect
+still reaches nothing; and only the user's own top-level load may mark a host local (`TopLevel`), since
+a page-started navigation that found its own name here was refused and recording that answer would
+have let the same page lift the judgement off its own host on its next try. Two boundaries stay, and
+are recorded in KNOWN_ISSUES: a navigation to a host the user accepted a certificate for keeps the
+accepted-host route, and a cached copy of a URL the user fetched themselves can be shown without a
+lookup because no connection is made.
+
+Verify: `crates/meow-shell/tests/mixed_content.rs` was RED on staging first
+(`a_page_started_navigation_cannot_reach_a_local_address` loaded the loopback page) and GREEN after:
+a page public by its host as written cannot navigate to a loopback address (the refusal names the
+public-page rule, and the loopback server logs no request for it), while the same address typed by the
+user (`None` initiator) and a page local by its own host both still load;
+`a_refused_page_navigation_renders_the_named_error_page` proves the refusal lands as the failed error
+page naming the reason. Eight fixtures in `crates/meow-net/tests/it/` (`cookies`, `headers`, `referrer`)
+started their top-level navigation from a page public by its host as written (`attacker.example`) and
+now start it from `attacker.localhost`, a local name whose own site still differs from the loopback
+target: the rules they test (Strict cookies withheld, the https downgrade's missing `Referer`) are
+unchanged, and the navigation they make is one a page may make. `scripts/gate.sh` and
+`scripts/headless_window.sh` as usual.
+Date: 2026-12-20.

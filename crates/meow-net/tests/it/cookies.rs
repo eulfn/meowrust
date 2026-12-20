@@ -440,9 +440,10 @@ fn a_cross_site_initiator_withholds_strict_cookies_but_not_lax_ones() {
         _ => ok(""),
     });
     meow_net::load_document(&format!("{base}/set")).unwrap();
-    // A link from another site: `attacker.example` is not 127.0.0.8, so the hop is cross-site.
+    // A link from another site: `attacker.localhost` is not 127.0.0.8, so the hop is cross-site. (A
+    // local name: a page public by its host may not navigate to this machine at all.)
     meow_net::load_document_from(
-        Some("http://attacker.example/page"),
+        Some("http://attacker.localhost/page"),
         &format!("{base}/cross"),
     )
     .unwrap();
@@ -524,7 +525,7 @@ fn a_cross_site_hop_in_flight_does_not_hide_the_strict_cookie_from_a_same_site_r
     meow_net::load_document(&format!("{base}/set")).expect("the cookie is set");
     let target = format!("{hop_base}/hold");
     let hop = thread::spawn(move || {
-        meow_net::load_document_from(Some("http://attacker.example/page"), &target)
+        meow_net::load_document_from(Some("http://attacker.localhost/page"), &target)
     });
     arrived_rx
         .recv_timeout(Duration::from_secs(30))
@@ -575,7 +576,7 @@ fn a_strict_cookie_filed_under_an_unmentioned_directory_is_still_withheld() {
     });
     meow_net::load_document(&format!("{base}/a/set")).unwrap();
     meow_net::load_document_from(
-        Some("http://attacker.example/page"),
+        Some("http://attacker.localhost/page"),
         &format!("{base}/a/b/c"),
     )
     .unwrap();
@@ -801,7 +802,7 @@ fn a_strict_cookie_under_a_parent_path_is_still_withheld() {
     });
     meow_net::load_document(&format!("{base}/deep/x")).unwrap();
     meow_net::load_document_from(
-        Some("http://attacker.example/page"),
+        Some("http://attacker.localhost/page"),
         &format!("{base}/deep/dir/page"),
     )
     .unwrap();
@@ -834,7 +835,7 @@ fn a_cross_site_navigation_does_not_restart_a_strict_cookies_max_age() {
     // One and a half seconds into its three-second lifetime.
     thread::sleep(Duration::from_millis(1500));
     meow_net::load_document_from(
-        Some("http://attacker.example/page"),
+        Some("http://attacker.localhost/page"),
         &format!("{base}/slow"),
     )
     .expect("the cross-site navigation");
@@ -898,7 +899,7 @@ fn a_slow_hop_does_not_put_a_withheld_cookie_back_over_a_newer_one() {
         let base = base.clone();
         thread::spawn(move || {
             meow_net::load_document_from(
-                Some("http://attacker.example/page"),
+                Some("http://attacker.localhost/page"),
                 &format!("{base}/slow"),
             )
             .unwrap()

@@ -312,12 +312,14 @@
   SOCKS); a background tab's socket events wait until the tab is active again, and the event loop
   polls every 5 ms while a socket is open. A public page cannot open a socket to this machine or the
   local network, which a page that drives a local app over a socket would need. | minor | D371 | open
-- **A page can open its own rebound name at the top level.** A public page's requests connect to no
-  address on this machine or the local network, by its own host as by any other (D401, D418), but a
-  top-level navigation the page starts (`location`, `window.open`, a link) is never judged: after the
-  page's name is rebound to 127.0.0.1, opening that name again loads from the local address, in the
-  new tab. The first tab's own-host requests stay refused, because a host first loaded at a public
-  address stays public (D418). | minor | D418 | open
+- **A page's top-level navigation is judged by where its host answers.** A public page's requests
+  connect to no address on this machine or the local network (D401, D418), and a top-level navigation
+  the page starts (`location`, `window.open`, a link, a meta refresh) is held to the same rule now
+  (D431): after the page's own name is rebound to 127.0.0.1, opening it again is refused by the address
+  the name answers from, on every hop, and the tab shows the named refusal page. Two boundaries stay:
+  a navigation to a host the user accepted a certificate for takes the accepted-host route, and a
+  cached copy of a URL the user fetched themselves can be shown without a lookup (no connect is made).
+  | minor | D418, D431 | recorded
 - **Blitz's `is_focussable` reads `disabled` through `attr_parsed::<bool>`**, which the bare attribute the parser writes
   for `<input disabled>` does not satisfy (D61). The Tab order no longer trusts it: `interact::focusables` drops any node
   carrying the `disabled` attribute before it asks, so a disabled field or button is skipped in both directions, and
