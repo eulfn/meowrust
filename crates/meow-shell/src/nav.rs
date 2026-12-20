@@ -2645,6 +2645,15 @@ impl UrlEntry {
     }
 
     /// The caret on a character boundary inside the text, whatever was stored.
+    /// A click in the drawn address field (The address bar is a drawn field): the caret goes to byte
+    /// offset `index`, moved back to the character boundary before it and kept inside the text, and any
+    /// selection ends, as a click in a text field does.
+    pub fn place_caret(&mut self, index: usize) {
+        self.caret = self.text.floor_char_boundary(index.min(self.text.len()));
+        self.selected = false;
+        self.anchor = None;
+    }
+
     pub fn at(&self) -> usize {
         self.text
             .floor_char_boundary(self.caret.min(self.text.len()))
@@ -3206,6 +3215,32 @@ impl<D> Tabs<D> {
             drop(swap(new));
         }
         true
+    }
+
+    /// Close tab `i` when it is not the active one (The tab strip has its own room and buttons): the
+    /// window keeps showing the active tab, whose index moves down when the closed tab was before it.
+    /// Hands back the closed tab's document, for the caller to unload, and the visit it still owed
+    /// history with its label. Its URL is kept for Ctrl+Shift+T as [`Tabs::close`] keeps it. `None`, and
+    /// nothing done, for the active tab or an unknown one.
+    pub fn close_background(&mut self, i: usize) -> Option<(D, Option<(Visit, String)>)> {
+        if i == self.active || i >= self.tabs.len() {
+            return None;
+        }
+        let mut tab = self.tabs.remove(i);
+        if let Some(url) = tab.nav.restore_url().map(ToString::to_string) {
+            self.closed.push(url);
+            if self.closed.len() > CLOSED_TABS {
+                self.closed.remove(0);
+            }
+        }
+        if i < self.active {
+            self.active -= 1;
+        }
+        let visit = tab
+            .pending_visit
+            .take()
+            .map(|visit| (visit, tab.label.clone()));
+        tab.doc.map(|doc| (doc, visit))
     }
 
     /// Ctrl+Shift+T: the newest restorable URL of a closed tab, or `None` when there is none. The

@@ -4734,3 +4734,71 @@ refused before the next paint. On a synthetic page of 50 scripts of 60 ms each (
 longest stretch without input went from 3 012 ms to 62 ms and settle from 3 061 ms to 3 088 ms; 1 000 scripts
 of 1 ms went from 1 003 ms to 52 ms, settle 1 052 ms to 1 032 ms. `scripts/gate.sh` prints `GATE ok`.
 Date: 2026-12-20.
+## D444: The tab strip has its own room and buttons
+
+Why: with two or more tabs the strip (D358) was painted over the top 22 px of the page, so the page's own
+top edge was hidden under it, and it offered no close or new-tab buttons (ALPHA item 5).
+
+How: the page is given the strip's room through blitz-shell's own safe-area inset: the shell sets the
+view's `safe_area_insets.top` to `chrome::page_inset` (the strip's height in device pixels, rounded up; 0
+with one tab) and the viewport to the surface less the insets. blitz-shell then lays the page out in that
+height, paints it under the inset, and maps pointer positions past it (`pointer_coords` subtracts the
+inset), so nothing else in the shell changes. blitz-shell resets the inset on a resize, so
+`apply_page_inset` runs after every window event and when the strip appears or goes. In the strip, each
+slot gets a close button (`chrome::close_box`, a 14 px square at its right end, drawn as an ×; the title is
+clipped before it), and a new-tab button (`chrome::new_tab_button`, 22 px, a +) follows the last slot; the
+slots share the width left after it. `chrome::strip_action` is the one decision a press on the strip goes
+through: left on a tab switches, left on its close button or middle anywhere on a tab closes it, left on
+the new-tab button opens one, any other press on the strip does nothing, and a press under the strip is the
+page's. A tab behind the active one closes through the new `Tabs::close_background`, which keeps the window
+on the tab it shows, hands back the closed page to unload and its owed history visit, and keeps its URL for
+Ctrl+Shift+T as `Tabs::close` does; the active tab closes through the Ctrl+W path (`close_active_tab`), and
+the new-tab button keeps Ctrl+T's tab cap.
+
+Not covered: no drag, no close-on-hover styling, and the strip's look on a real screen is still unchecked
+(the container this was written in has no GPU or weston); `the_buttons_are_drawn` checks the strokes in a
+recorded scene.
+
+Ceiling: nothing new is queued or grown; a press is one walk over the slots, at most `MAX_OPEN_TABS`.
+
+Verify: `crates/meow-shell/tests/tab_strip_buttons.rs` was RED first (no `page_inset`, `close_box`,
+`new_tab_button`, `strip_action` or `close_background`) and GREEN after: one tab takes no room and has no
+buttons; two tabs move the page down by the strip's height at scales 1, 1.5 and 2; every button sits inside
+its slot, the strip and the window, with 3 tabs and with 12 in a narrow window; left, middle and off-button
+presses give the action their button names, and a press under the strip is the page's; each × and the + are
+drawn; closing a background tab keeps the active one. The existing `tab_strip.rs` tests pass unchanged.
+`scripts/gate.sh` prints `GATE ok`.
+Date: 2026-12-20.
+
+## D445: The address bar is a drawn field
+
+Why: the address bar lived only in the window title (D20): nothing in the window showed the address, and a
+click could not focus it or place the caret (ALPHA item 4).
+
+How: a 26 px row (`chrome::address_row`) is drawn under the tab strip, or at the top with one tab, and holds
+a field (`AddressField`: the text and, when focused, the caret's byte index). The page is given the strip's
+and the row's room through the same safe-area inset as the strip (`chrome::chrome_inset`, rounded up), so
+blitz-shell lays out, paints and maps pointers past it unchanged. Each turn the shell copies the field from
+the entry: the typed text and its caret while the address bar is open, the tab's address and no caret
+otherwise; a change is one repaint. A left press in the row opens the address bar on the tab's address if
+it was closed and puts the caret at the clicked character: parley lays the text out with the field's font
+and width, and `Cursor::from_point` picks the boundary nearest the press (`chrome::address_caret_at`), which
+`UrlEntry::place_caret` floors to a character boundary, ending any selection. The release is swallowed. A
+left press below the chrome while the address bar is open closes it and still goes to the page. The text is
+clipped to the field, capped at 2048 bytes for drawing, and the caret is drawn as a 1 px line at
+`chrome::address_caret_x`. `ChromeRenderer::address` is an `Option`: the shell sets it on its first turn,
+and a renderer left at `None` draws no row, so other users of the renderer paint as before.
+
+Not covered: no mouse selection or drag, no scrolling of long text to keep the caret in view, and the
+completion is still shown only in the title. The click path needs a window, and the row's look on a real
+screen is unchecked (the container this was written in has no GPU or weston).
+
+Ceiling: nothing is queued or grown; a press lays out at most 2048 bytes once, and each repaint does the same.
+
+Verify: `crates/meow-shell/tests/address_field.rs` was RED first (no `address_row`, `chrome_inset`,
+`address_caret_at`, `address_caret_x`, `paint_window_chrome` or `UrlEntry::place_caret`) and GREEN after:
+the row sits under the strip and the page under the row, with one and two tabs at scales 1, 1.5 and 2; a
+click left of, inside and past the text puts the caret at the start, at the clicked character and at the
+end; placing the caret ends a selection; the field draws its text, and a caret only when focused. The
+existing `tab_strip.rs` and `tab_strip_buttons.rs` tests pass unchanged. `scripts/gate.sh` prints `GATE ok`.
+Date: 2026-12-20.

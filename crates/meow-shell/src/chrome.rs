@@ -30,6 +30,13 @@ pub const STRIP_HEIGHT: f64 = 22.0;
 /// The widest a tab's slot gets, in CSS pixels; a window with few tabs does not stretch them.
 pub const MAX_TAB_WIDTH: f64 = 220.0;
 
+/// A tab's close button: a square this many CSS pixels wide at the right end of its slot, centred top to
+/// bottom, with [`TAB_PAD`]'s half as its margin from the slot's edge.
+pub const CLOSE_SIZE: f64 = 14.0;
+
+/// The new-tab button's width in CSS pixels; it follows the last tab and is as tall as the strip.
+pub const NEW_TAB_WIDTH: f64 = 22.0;
+
 /// The space between two slots and around a title, in CSS pixels.
 const TAB_GAP: f64 = 1.0;
 const TAB_PAD: f64 = 8.0;
@@ -99,8 +106,167 @@ pub fn strip_height(strip: &TabStrip, scale: f64) -> f64 {
     }
 }
 
+/// The address row's height in CSS pixels (The address bar is a drawn field): always shown, under the
+/// tab strip when there is one.
+pub const ADDRESS_HEIGHT: f64 = 26.0;
+
+/// The address text's size in CSS pixels, and the field's margin inside the row and the text's inside
+/// the field.
+const ADDRESS_FONT: f32 = 13.0;
+const ADDRESS_PAD: f64 = 4.0;
+
+/// An address is cut to this many characters before it is shaped: a page can make its URL as long as
+/// it likes, and the field shows only its start.
+const ADDRESS_CHARS: usize = 2048;
+
+/// The row behind the field, and the field itself.
+const ADDRESS_ROW_COLOR: Color = Color::from_rgb8(0xe8, 0xea, 0xee);
+const FIELD_COLOR: Color = Color::from_rgb8(0xff, 0xff, 0xff);
+
+/// What the address field shows: the address (or what is being typed), and the caret's byte offset in
+/// it while the field has the focus.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AddressField {
+    pub text: String,
+    pub caret: Option<usize>,
+}
+
+/// The address row in device pixels: the window's width, right under the tab strip (at the top with one
+/// tab).
+pub fn address_row(strip: &TabStrip, scale: f64, width: u32) -> Rect {
+    let top = strip_height(strip, scale);
+    Rect::new(
+        0.0,
+        top,
+        f64::from(width),
+        top + ADDRESS_HEIGHT * usable(scale),
+    )
+}
+
+/// How far down the page starts, in whole device pixels: the strip and the address row, rounded up so no
+/// row of the page slides under them. The shell gives this to the page as its top inset.
+pub fn chrome_inset(strip: &TabStrip, scale: f64) -> u32 {
+    address_row(strip, scale, 0).y1.ceil() as u32
+}
+
+/// The white field inside the address row.
+fn field_box(row: Rect, scale: f64) -> Rect {
+    row.inset(-ADDRESS_PAD * usable(scale))
+}
+
+/// The address as it is drawn: its first [`ADDRESS_CHARS`] characters.
+fn drawn_address(text: &str) -> &str {
+    match text.char_indices().nth(ADDRESS_CHARS) {
+        Some((end, _)) => &text[..end],
+        None => text,
+    }
+}
+
+/// Lay `text` out on one line in the address font and hand the layout to `use_it`.
+fn with_address_layout<R>(
+    text: &str,
+    scale: f64,
+    use_it: impl FnOnce(&parley::Layout<[u8; 4]>) -> R,
+) -> R {
+    TEXT.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        let (fonts, layouts) =
+            cell.get_or_insert_with(|| (crate::page_font_ctx(), LayoutContext::new()));
+        let mut builder = layouts.ranged_builder(fonts, text, usable(scale) as f32, true);
+        builder.push_default(FontFamily::from(GenericFamily::SansSerif));
+        builder.push_default(parley::StyleProperty::FontSize(ADDRESS_FONT));
+        let mut layout = builder.build(text);
+        layout.break_all_lines(None);
+        use_it(&layout)
+    })
+}
+
+/// Where the address text starts, in device pixels.
+fn address_left(strip: &TabStrip, scale: f64, width: u32) -> f64 {
+    field_box(address_row(strip, scale, width), scale).x0 + ADDRESS_PAD * usable(scale)
+}
+
+/// The caret's byte offset for a click at `x` device pixels in the address field showing `text`: before
+/// the character whose left half is under the click, the start left of the text and the end past it.
+pub fn address_caret_at(strip: &TabStrip, scale: f64, width: u32, text: &str, x: f64) -> usize {
+    let drawn = drawn_address(text);
+    let left = address_left(strip, scale, width);
+    with_address_layout(drawn, scale, |layout| {
+        parley::Cursor::from_point(layout, (x - left) as f32, 0.0).index()
+    })
+    .min(drawn.len())
+}
+
+/// The x of the caret at byte offset `index` of `text`, in device pixels: the left edge of the
+/// character there.
+pub fn address_caret_x(strip: &TabStrip, scale: f64, width: u32, text: &str, index: usize) -> f64 {
+    let drawn = drawn_address(text);
+    let left = address_left(strip, scale, width);
+    let index = drawn.floor_char_boundary(index.min(drawn.len()));
+    with_address_layout(drawn, scale, |layout| {
+        let cursor = parley::Cursor::from_byte_index(layout, index, parley::Affinity::Downstream);
+        left + cursor.geometry(layout, 1.0).x0
+    })
+}
+
+/// Draw the address row and its field: the text, and the caret while the field has the focus.
+fn paint_address<P: PaintScene>(
+    scene: &mut P,
+    strip: &TabStrip,
+    field: &AddressField,
+    scale: f64,
+    width: u32,
+) {
+    let row = address_row(strip, scale, width);
+    fill(scene, ADDRESS_ROW_COLOR, row);
+    let inner = field_box(row, scale);
+    fill(scene, FIELD_COLOR, inner);
+    let drawn = drawn_address(&field.text);
+    let left = address_left(strip, scale, width);
+    scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &inner);
+    with_address_layout(drawn, scale, |layout| {
+        let top = inner.y0 + ((inner.height() - f64::from(layout.height())) / 2.0).max(0.0);
+        paint_layout(scene, layout, Affine::translate((left, top)));
+    });
+    scene.pop_layer();
+    if let Some(caret) = field.caret {
+        let x = address_caret_x(strip, scale, width, &field.text, caret).min(inner.x1);
+        let pad = 2.0 * usable(scale);
+        scene.stroke(
+            &kurbo::Stroke::new(usable(scale)),
+            Affine::IDENTITY,
+            TITLE_COLOR,
+            None,
+            &kurbo::Line::new((x, inner.y0 + pad), (x, inner.y1 - pad)),
+            AntiAliasing::Enabled,
+        );
+    }
+}
+
+/// Draw everything the shell owns over the page: the address row, then the tab strip and the loading
+/// bar ([`paint_frame`]). This is what the window renderer paints each frame.
+pub fn paint_window_chrome<P: PaintScene>(
+    scene: &mut P,
+    state: &ChromeState,
+    strip: &TabStrip,
+    field: &AddressField,
+    width: u32,
+    now: Instant,
+) {
+    paint_address(scene, strip, field, state.scale, width);
+    paint_frame(scene, state, strip, width, now);
+}
+
+/// The strip's share of the room above the page, in whole device pixels (The tab strip has its own room
+/// and buttons): its height rounded up, and nothing with fewer than two tabs. [`chrome_inset`] adds the
+/// address row under it.
+pub fn page_inset(strip: &TabStrip, scale: f64) -> u32 {
+    strip_height(strip, scale).ceil() as u32
+}
+
 /// Each tab's slot in device pixels, left to right, across a surface `width` wide. The tabs share the
-/// width evenly, none wider than [`MAX_TAB_WIDTH`]; there are none with fewer than two tabs.
+/// width evenly, after the new-tab button's room, none wider than [`MAX_TAB_WIDTH`]; there are none with
+/// fewer than two tabs.
 pub fn tab_slots(strip: &TabStrip, scale: f64, width: u32) -> Vec<Rect> {
     let height = strip_height(strip, scale);
     if height == 0.0 {
@@ -108,7 +274,8 @@ pub fn tab_slots(strip: &TabStrip, scale: f64, width: u32) -> Vec<Rect> {
     }
     let scale = usable(scale);
     let count = strip.labels.len() as f64;
-    let step = (f64::from(width) / count).min(MAX_TAB_WIDTH * scale);
+    let room = (f64::from(width) - NEW_TAB_WIDTH * scale).max(0.0);
+    let step = (room / count).min(MAX_TAB_WIDTH * scale);
     let gap = (TAB_GAP * scale).min(step / 2.0);
     (0..strip.labels.len())
         .map(|i| {
@@ -123,6 +290,79 @@ pub fn tab_at(strip: &TabStrip, scale: f64, width: u32, x: f64, y: f64) -> Optio
     tab_slots(strip, scale, width)
         .iter()
         .position(|slot| slot.contains(kurbo::Point::new(x, y)))
+}
+
+/// A tab's close button inside its `slot`, in device pixels: a [`CLOSE_SIZE`] square at the slot's right
+/// end, centred top to bottom, shrunk to the slot when the slot is narrower.
+pub fn close_box(slot: Rect, scale: f64) -> Rect {
+    let scale = usable(scale);
+    let size = (CLOSE_SIZE * scale).min(slot.width()).min(slot.height());
+    let margin = ((TAB_PAD / 2.0) * scale).min((slot.width() - size).max(0.0));
+    let x1 = slot.x1 - margin;
+    let y0 = slot.y0 + (slot.height() - size) / 2.0;
+    Rect::new(x1 - size, y0, x1, y0 + size)
+}
+
+/// The new-tab button, in device pixels: right after the last slot, as tall as the strip; `None` with
+/// fewer than two tabs, when there is no strip.
+pub fn new_tab_button(strip: &TabStrip, scale: f64, width: u32) -> Option<Rect> {
+    let slots = tab_slots(strip, scale, width);
+    let last = slots.last()?;
+    let x0 = last.x1 + TAB_GAP * usable(scale);
+    let x1 = (x0 + NEW_TAB_WIDTH * usable(scale)).min(f64::from(width));
+    Some(Rect::new(x0.min(x1), 0.0, x1, last.y1))
+}
+
+/// Which mouse button pressed on the strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripButton {
+    Left,
+    Middle,
+}
+
+/// What a press on the strip does. The shell acts on it and keeps the press from the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripAction {
+    /// Show this tab.
+    Switch(usize),
+    /// Close this tab.
+    Close(usize),
+    /// Open a new tab.
+    NewTab,
+    /// The strip took the press, and it does nothing.
+    Nothing,
+}
+
+/// What a press of `button` at (`x`, `y`) device pixels does on the strip, the one call the shell's
+/// window events go through: `None` when the strip is not under the point (or not shown), so the press
+/// is the page's. A left press switches to a tab, closes it from its close button, or opens one from
+/// the new-tab button; a middle press closes the tab under it, as in other browsers.
+pub fn strip_action(
+    strip: &TabStrip,
+    scale: f64,
+    width: u32,
+    x: f64,
+    y: f64,
+    button: StripButton,
+) -> Option<StripAction> {
+    if y < 0.0 || y >= strip_height(strip, scale) {
+        return None;
+    }
+    let point = kurbo::Point::new(x, y);
+    let slots = tab_slots(strip, scale, width);
+    if let Some(i) = slots.iter().position(|slot| slot.contains(point)) {
+        let on_close = close_box(slots[i], scale).contains(point);
+        return Some(match (button, on_close) {
+            (StripButton::Middle, _) | (StripButton::Left, true) => StripAction::Close(i),
+            (StripButton::Left, false) => StripAction::Switch(i),
+        });
+    }
+    let on_plus = new_tab_button(strip, scale, width).is_some_and(|plus| plus.contains(point));
+    Some(if on_plus && button == StripButton::Left {
+        StripAction::NewTab
+    } else {
+        StripAction::Nothing
+    })
 }
 
 /// Draw the loading bar alone, as with no tab strip; see [`paint_frame`].
@@ -182,9 +422,54 @@ fn paint_tabs<P: PaintScene>(scene: &mut P, strip: &TabStrip, scale: f64, width:
             TAB_COLOR
         };
         fill(scene, color, *slot);
-        scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, slot);
+        // The title stops where the close button starts, so the two never overlap.
+        let close = close_box(*slot, scale);
+        let title = Rect::new(slot.x0, slot.y0, close.x0.max(slot.x0), slot.y1);
+        scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &title);
         paint_title(scene, label, *slot, scale);
         scene.pop_layer();
+        paint_cross(scene, close, scale, true);
+    }
+    if let Some(plus) = new_tab_button(strip, scale, width) {
+        fill(scene, TAB_COLOR, plus);
+        let side = (CLOSE_SIZE * usable(scale))
+            .min(plus.width())
+            .min(plus.height());
+        let mark = Rect::from_center_size(plus.center(), (side, side));
+        paint_cross(scene, mark, scale, false);
+    }
+}
+
+/// Two strokes inside `area`: an × for a close button (`diagonal`), a + for the new-tab button. A
+/// quarter of the box is left clear on each side, so the mark reads at the strip's small size.
+fn paint_cross<P: PaintScene>(scene: &mut P, area: Rect, scale: f64, diagonal: bool) {
+    let inset = area.width().min(area.height()) / 4.0;
+    let inner = area.inset(-inset);
+    if inner.width() <= 0.0 || inner.height() <= 0.0 {
+        return;
+    }
+    let lines = if diagonal {
+        [
+            kurbo::Line::new((inner.x0, inner.y0), (inner.x1, inner.y1)),
+            kurbo::Line::new((inner.x0, inner.y1), (inner.x1, inner.y0)),
+        ]
+    } else {
+        let c = inner.center();
+        [
+            kurbo::Line::new((inner.x0, c.y), (inner.x1, c.y)),
+            kurbo::Line::new((c.x, inner.y0), (c.x, inner.y1)),
+        ]
+    };
+    let style = kurbo::Stroke::new(1.25 * usable(scale));
+    for line in &lines {
+        scene.stroke(
+            &style,
+            Affine::IDENTITY,
+            TITLE_COLOR,
+            None,
+            line,
+            AntiAliasing::Enabled,
+        );
     }
 }
 
@@ -213,39 +498,43 @@ fn paint_title<P: PaintScene>(scene: &mut P, label: &str, slot: Rect, scale: f64
         layout.break_all_lines(None);
         let left = slot.x0 + TAB_PAD * scale;
         let top = slot.y0 + ((slot.height() - f64::from(layout.height())) / 2.0).max(0.0);
-        let at = Affine::translate((left, top));
-        for line in layout.lines() {
-            for item in line.items() {
-                let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
-                    continue;
-                };
-                let run = glyph_run.run();
-                let coords: Vec<i16> = run
-                    .normalized_coords()
-                    .iter()
-                    .map(|coord| coord.to_bits())
-                    .collect();
-                scene.draw_glyphs(
-                    run.font(),
-                    run.font_size(),
-                    anyrender::GlyphPixelSnap::Hinted,
-                    &coords,
-                    kurbo::Vec2::default(),
-                    Fill::NonZero,
-                    TITLE_COLOR,
-                    1.0,
-                    at,
-                    None,
-                    glyph_run.positioned_glyphs().map(|glyph| anyrender::Glyph {
-                        id: glyph.id as _,
-                        x: glyph.x,
-                        y: glyph.y,
-                    }),
-                    AntiAliasing::Enabled,
-                );
-            }
-        }
+        paint_layout(scene, &layout, Affine::translate((left, top)));
     });
+}
+
+/// Draw a laid-out line of text at `at` in the strip's text colour.
+fn paint_layout<P: PaintScene>(scene: &mut P, layout: &parley::Layout<[u8; 4]>, at: Affine) {
+    for line in layout.lines() {
+        for item in line.items() {
+            let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
+                continue;
+            };
+            let run = glyph_run.run();
+            let coords: Vec<i16> = run
+                .normalized_coords()
+                .iter()
+                .map(|coord| coord.to_bits())
+                .collect();
+            scene.draw_glyphs(
+                run.font(),
+                run.font_size(),
+                anyrender::GlyphPixelSnap::Hinted,
+                &coords,
+                kurbo::Vec2::default(),
+                Fill::NonZero,
+                TITLE_COLOR,
+                1.0,
+                at,
+                None,
+                glyph_run.positioned_glyphs().map(|glyph| anyrender::Glyph {
+                    id: glyph.id as _,
+                    x: glyph.x,
+                    y: glyph.y,
+                }),
+                AntiAliasing::Enabled,
+            );
+        }
+    }
 }
 
 /// A window renderer that paints the page through `R`, then the shell's marks over it.
@@ -255,6 +544,9 @@ pub struct ChromeRenderer<R> {
     pub state: ChromeState,
     /// The tabs the strip shows; the shell keeps it current.
     pub tabs: TabStrip,
+    /// What the address field shows; the shell keeps it current. `None` draws no address row, as a
+    /// renderer without the shell's chrome (a test's, say) had before the row existed.
+    pub address: Option<AddressField>,
     width: u32,
 }
 
@@ -264,6 +556,7 @@ impl<R> ChromeRenderer<R> {
             inner,
             state: ChromeState::default(),
             tabs: TabStrip::default(),
+            address: None,
             width: 0,
         }
     }
@@ -339,12 +632,16 @@ impl<R: WindowRenderer + 'static> WindowRenderer for ChromeRenderer<R> {
             inner,
             state,
             tabs,
+            address,
             width,
         } = self;
         let now = Instant::now();
         inner.render(|scene| {
             draw_fn(scene);
-            paint_frame(scene, state, tabs, *width, now);
+            match address {
+                Some(field) => paint_window_chrome(scene, state, tabs, field, *width, now),
+                None => paint_frame(scene, state, tabs, *width, now),
+            }
         });
     }
 }
