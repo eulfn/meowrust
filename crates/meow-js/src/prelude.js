@@ -318,17 +318,33 @@
   // CSP3: a `script-src` list without `'unsafe-eval'` refuses every string-to-code path — `eval`, the
   // `Function` constructors of each function kind, and a timer given a string. QuickJS gives the
   // embedder no eval hook, so `setEvalPolicy` (called by the engine once the policy is known, before
-  // any page script) swaps the two globals and each kind's `prototype.constructor` for one thrower.
+  // any page script) swaps `eval` and the global `Function` for refusing values and each kind's
+  // `prototype.constructor` for one. The global `Function` keeps the real `Function.prototype`, so a
+  // bundle that reads `Function.prototype.call`/`bind` or writes to the prototype still loads.
   // The real constructors stay in this closure: `realFunction` compiles the inline `on…=` handlers
   // below, which are inline script judged by `'unsafe-inline'`, not eval. No page path reaches them —
   // `Reflect.construct` constructs the value it is handed, and every `.constructor` a function,
   // object, array or class exposes is the thrower.
   const realFunction = Function;
   // A plain `function`, not an arrow: `new Function(...)` constructs this value, and a constructed
-  // arrow throws TypeError before its body — an EvalError is what both forms must raise.
+  // arrow throws TypeError before its body — an EvalError is what both forms must raise. Strict mode
+  // forbids the expression name `eval`, so the name is set for the pages that sniff it.
   const evalRefusal = function () {
     throw new EvalError("eval is refused by the page's Content-Security-Policy");
   };
+  Object.defineProperty(evalRefusal, "name", { value: "eval" });
+  // The global `Function` is a thrower with Function's shape: its prototype is the real one, so
+  // `Function.prototype.call`/`bind`, `instanceof Function` and prototype writes behave as before and
+  // only a call throws.
+  const functionRefusal = function Function() {
+    throw new EvalError("eval is refused by the page's Content-Security-Policy");
+  };
+  Object.defineProperty(functionRefusal, "prototype", {
+    value: realFunction.prototype,
+    writable: false,
+    enumerable: false,
+    configurable: false,
+  });
   // bounded: four constructor objects, whatever the page does.
   const refusableKinds = [realFunction];
   for (const kind of [async function () {}, function* () {}, async function* () {}]) {
@@ -339,12 +355,12 @@
     if (!refused || evalRefused) return;
     evalRefused = true;
     g.eval = evalRefusal;
-    g.Function = evalRefusal;
+    g.Function = functionRefusal;
     // A function kind's `prototype.constructor` is non-writable (as the spec makes it), so it is
     // replaced rather than assigned; it is configurable, which is what lets this build take it away.
     for (const kind of refusableKinds) {
       Object.defineProperty(kind.prototype, "constructor", {
-        value: evalRefusal,
+        value: kind === realFunction ? functionRefusal : evalRefusal,
         writable: true,
         configurable: true,
       });

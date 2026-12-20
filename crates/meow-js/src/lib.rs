@@ -1950,9 +1950,13 @@ impl Js {
         // The eval refusal is installed here, before any page script runs: the prelude cannot know the
         // policy at setup (it arrives now), and a per-call check is impossible — `eval` has to stay the
         // engine's own direct eval when the policy allows it.
-        let _: Option<()> = self.host("evalPolicy", |ctx| {
+        let installed: Option<()> = self.host("evalPolicy", |ctx| {
             Ok(rquickjs::Value::new_bool(ctx.clone(), eval_refused))
         });
+        debug_assert!(
+            installed.is_some(),
+            "the prelude installs the eval policy before any script runs"
+        );
     }
 
     /// A count that moves whenever a native that may have changed the document ran (P2-8), so the shell

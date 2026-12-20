@@ -4509,10 +4509,13 @@ list still refuses, which is the stricter reading. The token is its own `Source:
 matches no URL. QuickJS gives the embedder no eval hook, so the refusal is installed by replacing
 values: `set_script_policy` calls the prelude's `__meow.evalPolicy` before any page script runs
 (the policy arrives after the prelude is built, and a per-call check is impossible — `eval` must
-stay the engine's own direct eval when the policy allows it), and the prelude swaps `eval`,
-`Function` and the `prototype.constructor` of the function, async function, generator and async
-generator kinds for one plain function that throws `EvalError` (plain, so `new Function(...)`
-throws `EvalError` rather than the `TypeError` a constructed arrow raises). The real constructors
+stay the engine's own direct eval when the policy allows it), and the prelude swaps `eval` and the
+global `Function` for refusing values and the `prototype.constructor` of the function, async
+function, generator and async generator kinds for one (plain, so `new Function(...)` throws
+`EvalError` rather than the `TypeError` a constructed arrow raises). The global `Function` keeps the
+real `Function.prototype`, so a bundle that reads `Function.prototype.call`/`bind`, tests
+`instanceof Function` or writes to its prototype still loads, and its `prototype.constructor` points
+back at the thrower. The real constructors
 stay in the prelude's closure, where the inline-handler compiler uses one — an `on…=` attribute is
 inline script, judged by `'unsafe-inline'`, never by `'unsafe-eval'` — and no page path reaches
 them: `Reflect.construct` constructs the value it is handed, and every `.constructor` reachable from
@@ -4530,6 +4533,9 @@ a value instead of `EvalError`) and GREEN after: `a_direct_eval_is_refused_witho
 `an_async_functions_constructor_is_refused_without_unsafe_eval`,
 `a_generators_constructor_is_refused_without_unsafe_eval`,
 `an_async_generators_constructor_is_refused_without_unsafe_eval`,
+`the_function_global_keeps_its_shape_under_a_refusal` (the global keeps `Function.prototype.call`
+and `bind`, `instanceof Function`, the `prototype.constructor` slot and an uncurried builtin, and
+`eval.name` reads `eval`; RED on the merge first),
 `a_hostile_page_cannot_recover_a_constructor` (eight recovery routes, `Reflect.construct` and
 `Object.getPrototypeOf` included, each `EvalError`), and
 `a_string_timer_runs_nothing_and_an_inline_handler_still_runs` (two string timers reported and never

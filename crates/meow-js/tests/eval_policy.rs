@@ -94,6 +94,25 @@ fn a_functions_constructor_property_is_refused_without_unsafe_eval() {
     );
 }
 
+/// The global `Function` is a thrower with Function's shape: a bundle that reads
+/// `Function.prototype.call`/`bind`, tests `instanceof Function` or uncurries a builtin still loads
+/// under a policy that refuses eval, and the thrower is named `eval` for pages that sniff it.
+#[test]
+fn the_function_global_keeps_its_shape_under_a_refusal() {
+    let script = r#"
+      out.push(typeof Function.prototype.call === 'function');
+      out.push(typeof Function.prototype.bind === 'function');
+      out.push((function() {}) instanceof Function);
+      out.push(Function.prototype.constructor === Function);
+      out.push(Function.prototype.bind.call(Function.prototype.call, Function.prototype.call)(Array.prototype.slice, [1, 2])[1] === 2);
+      out.push(eval.name);
+    "#;
+    assert_eq!(
+        out(&run(script, Some(REFUSING)).0),
+        "true|true|true|true|true|eval"
+    );
+}
+
 #[test]
 fn an_async_functions_constructor_is_refused_without_unsafe_eval() {
     assert_eq!(
