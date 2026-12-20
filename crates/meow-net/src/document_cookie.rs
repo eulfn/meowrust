@@ -17,8 +17,9 @@ use std::sync::Mutex;
 /// longer write is dropped before it is parsed, so a page cannot make each write cost what it likes.
 pub const MAX_SCRIPT_COOKIE_BYTES: usize = 8192;
 
-/// The jar a document's own requests use and the acceptance order that jar keeps: an accepted server's
-/// own agent (D81) or the shared one. `None` for anything that is not an http(s) URL: an opaque
+/// The jar a document's own requests use and the acceptance order that jar keeps: the shared one, or
+/// the own agent of a server whose certificate the user accepted (a certificate failure is the one
+/// error page the user may overrule). `None` for anything that is not an http(s) URL: an opaque
 /// document has no cookies at all.
 fn document_jar(doc_url: &str) -> Option<(ureq::Agent, &'static Mutex<VecDeque<CookieKey>>)> {
     let uri: ureq::http::Uri = doc_url.parse().ok()?;
