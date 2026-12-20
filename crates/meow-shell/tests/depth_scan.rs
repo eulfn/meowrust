@@ -80,26 +80,32 @@ fn the_scan_grows_with_the_formatting_reinvention() {
     }
 }
 
+/// The scan runs on every page before the parse, so it must stay linear: 256 KiB and 1 MiB of the same
+/// markup is about 4x of work when linear and 16x when quadratic, and the minimum of three runs keeps
+/// another build's slice from deciding the result. The 20 s ceiling is only a backstop so a hang fails.
 #[test]
 fn the_depth_scan_is_linear_in_the_page_size() {
-    for reps in [10_000usize, 20_000, 40_000] {
+    let best = |reps: usize| {
         let html = "<title></title>".repeat(reps);
-        let t = Instant::now();
-        let _ = meow_shell::depth::nesting_depth(&html);
-        println!(
-            "{:>5} KB of <title></title>: {:?}",
-            html.len() / 1024,
-            t.elapsed()
-        );
-    }
-    let html = "<title></title>".repeat(70_000); // about 1 MiB
-    let t = Instant::now();
-    let _ = meow_shell::depth::nesting_depth(&html);
-    let took = t.elapsed();
-    println!("1 MiB: {took:?}");
+        (0..3)
+            .map(|_| {
+                let t = Instant::now();
+                let _ = meow_shell::depth::nesting_depth(&html);
+                t.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let small = best(16_384); // 256 KiB
+    let large = best(65_536); // 1 MiB
+    println!("256 KiB: {small:?}, 1 MiB: {large:?}");
     assert!(
-        took < Duration::from_secs(1),
-        "1 MiB page scanned in {took:?}"
+        large < small * 10,
+        "1 MiB took {large:?}, over 10x the 256 KiB page's {small:?}: the scan is not linear"
+    );
+    assert!(
+        large < Duration::from_secs(20),
+        "1 MiB page scanned in {large:?}"
     );
 }
 
