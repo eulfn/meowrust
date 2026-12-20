@@ -188,10 +188,10 @@ fn write_private(dir: &Path, text: &str) -> std::io::Result<()> {
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
     let temp = dir.join(format!("{COOKIE_FILE}.tmp"));
-    if let Err(err) = std::fs::remove_file(&temp) {
-        if err.kind() != std::io::ErrorKind::NotFound {
-            return Err(err);
-        }
+    if let Err(err) = std::fs::remove_file(&temp)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(err);
     }
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
