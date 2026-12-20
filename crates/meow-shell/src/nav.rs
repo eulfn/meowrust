@@ -3221,11 +3221,12 @@ impl<D> Tabs<D> {
     /// window keeps showing the active tab, whose index moves down when the closed tab was before it.
     /// Hands back the closed tab's document, for the caller to unload, and the visit it still owed
     /// history with its label. Its URL is kept for Ctrl+Shift+T as [`Tabs::close`] keeps it. `None`, and
-    /// nothing done, for the active tab or an unknown one.
+    /// nothing done, for the active tab, an unknown tab or one without a document.
     pub fn close_background(&mut self, i: usize) -> Option<(D, Option<(Visit, String)>)> {
-        if i == self.active || i >= self.tabs.len() {
+        if i == self.active {
             return None;
         }
+        let doc = self.tabs.get_mut(i)?.doc.take()?;
         let mut tab = self.tabs.remove(i);
         if let Some(url) = tab.nav.restore_url().map(ToString::to_string) {
             self.closed.push(url);
@@ -3240,7 +3241,7 @@ impl<D> Tabs<D> {
             .pending_visit
             .take()
             .map(|visit| (visit, tab.label.clone()));
-        tab.doc.map(|doc| (doc, visit))
+        Some((doc, visit))
     }
 
     /// Ctrl+Shift+T: the newest restorable URL of a closed tab, or `None` when there is none. The
@@ -3612,6 +3613,18 @@ mod tests {
                 "[2*] https://second.example/page".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn closing_a_background_tab_without_a_document_preserves_its_visit() {
+        let mut tabs = tabs_at(&[("https://a.test/", "A"), ("https://b.test/", "B")], 1);
+        tabs.owe_visit_at(0, "https://a.test/".to_owned(), false);
+        tabs.tabs[0].doc = None;
+
+        assert!(tabs.close_background(0).is_none());
+        assert_eq!((tabs.len(), tabs.active()), (2, 1));
+        assert!(tabs.reopen_tab().is_none());
+        assert_eq!(tabs.take_parked_visits()[0].0.url, "https://a.test/");
     }
 
     /// F019: the visit a page owes history belongs to the tab that showed it. It is taken with that
