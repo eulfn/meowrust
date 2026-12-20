@@ -4210,16 +4210,15 @@ fn send_start(
         // its target's host may have been rebound to this machine since the page loaded, and the new
         // document would be that address's. The user's own navigation names no initiator and is never
         // judged, so a typed `localhost` still connects.
-        let _public = PublicOnly::enter(match route.jar {
+        let public = match route.jar {
             Jar::ForDocument(doc) | Jar::Credentialless(doc) => site::public_document(doc),
             Jar::TopLevel => route.initiator.is_some_and(site::public_document),
             Jar::Isolated => false,
-        });
-        // Only the user's own top-level load may mark a host local: a page-started navigation that
-        // found its own name answering here was refused above, and recording that answer would let the
-        // same page lift the judgement off its own host on the next try.
-        let _top_level =
-            TopLevel::enter(matches!(route.jar, Jar::TopLevel) && route.initiator.is_none());
+        };
+        let _public = PublicOnly::enter(public);
+        // Top-level loads started by the user or a local page may mark a host local. Recording a
+        // refused local answer for a public page would let it bypass the check on its next try.
+        let _top_level = TopLevel::enter(matches!(route.jar, Jar::TopLevel) && !public);
         let resp = request(
             &hop,
             &current,
@@ -5362,6 +5361,25 @@ mod tests {
             Some(&b"ok"[..]),
             "a LAN page's own script was refused: {got:?}"
         );
+    }
+
+    #[test]
+    fn a_lan_site_linked_from_a_local_page_keeps_its_own_sub_resources() {
+        use std::sync::atomic::Ordering;
+        if ureq::Proxy::try_from_env().is_some() {
+            // Behind a proxy the proxy resolves the name.
+            return;
+        }
+        let (port, hits) = counting_server();
+        test_names::answer("router.example", "127.0.0.1".parse().unwrap());
+        let start = format!("http://127.0.0.1:{port}/start");
+        let page = format!("http://router.example:{port}/page");
+        let style = format!("http://router.example:{port}/style.css");
+
+        load_document_from(Some(&start), &page).unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(fetch_for(&page, &style).unwrap(), b"ok");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
     }
 
     /// A host a page's sub-resource request found at a public address is a public page's host for
