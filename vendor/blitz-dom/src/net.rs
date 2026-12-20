@@ -45,6 +45,16 @@ pub(crate) fn stylesheet_request(mut request: Request) -> Request {
     request
 }
 
+/// Marks a request made for an image (an `<img>` or a CSS image) with an image `Accept`, so a net
+/// provider can tell an image request from a font, frame or stylesheet without guessing from the URL.
+/// The value is the one the meowrust provider already sent for an image-looking URL.
+pub(crate) fn image_request(mut request: Request) -> Request {
+    request
+        .headers
+        .insert("accept", "image/*,*/*;q=0.8".parse().unwrap());
+    request
+}
+
 #[derive(Clone, Debug)]
 pub enum Resource {
     Image(ImageType, u32, u32, Arc<Vec<u8>>),

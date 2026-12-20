@@ -418,12 +418,12 @@ fn shown_url(url: &str) -> String {
 /// How much of a `data:` URL a log line names; the same prefix `decode_data_url`'s errors carry.
 const SHOWN_DATA_URL_CHARS: usize = 64;
 
-/// Whether a sub-resource request is an image: Blitz sets no `Accept` on an image request, so the
-/// extension or the `data:image/` media type does, through the same `request_accept` the request
-/// itself is sent with. A `data:` URL that declares no image type is judged by what its payload
-/// sniffs as, whatever media type it names: Blitz's decoder sniffs the bytes, so an inlined
-/// `text/plain` PNG still renders as an image and must face `img-src`, while an inlined font or
-/// iframe does not sniff as one.
+/// Whether a sub-resource request is an image. The vendored blitz-dom marks every request an `<img>`
+/// or a CSS image makes with an image `Accept` (The image requests are marked as images), so any URL
+/// such a request names, a `data:` URL of any media type included, faces `img-src`. A request without
+/// that mark falls back to the extension or the `data:image/` media type, through the same
+/// `request_accept` the request itself is sent with, and an untyped `data:` URL to what its payload
+/// sniffs as: an inlined font or iframe does not sniff as an image.
 fn is_image_request(request: &Request, url: &str) -> bool {
     let accept = request_accept(request, url);
     url.get(..11)

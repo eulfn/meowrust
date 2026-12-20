@@ -618,10 +618,10 @@ impl BaseDocument {
 
                         self.net_provider.fetch(
                             doc_id,
-                            crate::net::stamped_request(
+                            crate::net::image_request(crate::net::stamped_request(
                                 (**new_url).clone(),
                                 self.abort_signal.as_ref(),
-                            ),
+                            )),
                             ResourceHandler::boxed(
                                 self.tx.clone(),
                                 doc_id,
