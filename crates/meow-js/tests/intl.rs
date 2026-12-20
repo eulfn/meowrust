@@ -93,6 +93,49 @@ fn currency_percent_and_compact_styles() {
 }
 
 #[test]
+fn scientific_and_engineering_notation() {
+    let got = run(r#"
+        var parts = (f, n) => f.formatToParts(n).map(p => p.type + '=' + p.value).join(' ');
+        for (var notation of ['scientific', 'engineering']) {
+            var f = new Intl.NumberFormat('en-US', { notation });
+            out.push(f.resolvedOptions().notation);
+            out.push([1.5e6, 1.5e4, -2e-3, -2e-4, 0, NaN].map(f.format).join(','));
+            out.push(parts(f, -2e-3));
+            out.push(parts(f, NaN) + '|' + parts(f, Infinity) + '|' + parts(f, -Infinity));
+            var rounded = new Intl.NumberFormat('en-US', { notation, maximumFractionDigits: 2 });
+            out.push([1.23456789e6, 9.99999e5].map(rounded.format).join(','));
+        }
+        var percent = new Intl.NumberFormat('en-US', {
+            notation: 'scientific', style: 'percent', maximumFractionDigits: 1, signDisplay: 'exceptZero'
+        });
+        out.push(parts(percent, 0.15));
+        out.push(percent.format(-0));
+        var currency = new Intl.NumberFormat('en-US', {
+            notation: 'engineering', style: 'currency', currency: 'USD', signDisplay: 'never'
+        });
+        out.push(parts(currency, -15000));
+    "#);
+    assert_eq!(
+        got,
+        [
+            "scientific",
+            "1.5E6,1.5E4,-2E-3,-2E-4,0E0,NaN",
+            "minusSign=- integer=2 exponentSeparator=E exponentMinusSign=- exponentInteger=3",
+            "nan=NaN|infinity=∞|minusSign=- infinity=∞",
+            "1.23E6,1E6",
+            "engineering",
+            "1.5E6,15E3,-2E-3,-200E-6,0E0,NaN",
+            "minusSign=- integer=2 exponentSeparator=E exponentMinusSign=- exponentInteger=3",
+            "nan=NaN|infinity=∞|minusSign=- infinity=∞",
+            "1.23E6,1E6",
+            "plusSign=+ integer=1 decimal=. fraction=5 exponentSeparator=E exponentInteger=1 percentSign=%",
+            "0E0%",
+            "currency=$ integer=15 decimal=. fraction=00 exponentSeparator=E exponentInteger=3",
+        ]
+    );
+}
+
+#[test]
 fn dates_format_with_options_and_styles() {
     let got = run(r#"
         var d = new Date(Date.UTC(2026, 11, 8, 15, 4, 5));
