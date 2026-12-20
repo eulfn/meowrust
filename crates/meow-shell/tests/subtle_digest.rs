@@ -1,6 +1,5 @@
 //! `crypto.subtle.digest`: the hash a single-page app's sign-in takes for its PKCE challenge, and
-//! that cache keys and integrity checks use. It exists only in a secure context, as in a browser;
-//! every other `subtle` method rejects as not supported rather than being undefined. Window-free:
+//! that cache keys and integrity checks use. HMAC uses the same hashes in secure contexts. Window-free:
 //! `build_page` runs the page's scripts and their promise jobs.
 
 use meow_shell::build_page;
@@ -55,6 +54,45 @@ fn digest_hashes_bytes_with_the_sha_family() {
 }
 
 #[test]
+fn hmac_matches_rfc_4231_case_1() {
+    for (hash, mac) in [
+        ("SHA-256", "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"),
+        ("SHA-512", "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cde\
+                     daa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854"),
+    ] {
+        let got = run(
+            "https://example.com/",
+            &format!(
+                "{HEX}
+                 const s = crypto.subtle, data = bytes('Hi There');
+                 const raw = new Uint8Array(20).fill(0x0b);
+                 const alg = {{name: 'HMAC', hash: '{hash}'}};
+                 const key = s.importKey('raw', raw, alg, true, ['sign', 'verify']);
+                 raw.fill(0);
+                 const tag = Uint8Array.from('{mac}'.match(/../g), x => parseInt(x, 16));
+                 const bad = tag.slice();
+                 bad[0] ^= 1;
+                 out.push(key.then(k => s.sign('HMAC', k, data)).then(b => b instanceof ArrayBuffer && hex(b)));
+                 out.push(key.then(k => s.verify('HMAC', k, tag, data)));
+                 out.push(key.then(k => s.verify('HMAC', k, bad, data)));
+                 out.push(key.then(k => s.exportKey('raw', k)));
+                 out.push(s.importKey('raw', raw, alg, false, ['encrypt']));"
+            ),
+        );
+        assert_eq!(
+            got,
+            [
+                mac,
+                "true",
+                "false",
+                "rejected NotSupportedError",
+                "rejected SyntaxError"
+            ]
+        );
+    }
+}
+
+#[test]
 fn an_unknown_algorithm_or_a_bad_input_rejects() {
     let got = run(
         "https://example.com/",
@@ -63,7 +101,9 @@ fn an_unknown_algorithm_or_a_bad_input_rejects() {
              out.push(crypto.subtle.digest('MD5', bytes('abc')).then(hex));\
              out.push(crypto.subtle.digest('SHA-256', 'abc').then(hex));\
              out.push(crypto.subtle.sign('HMAC', null, bytes('abc')));\
-             out.push(typeof crypto.subtle.importKey);"
+             out.push(crypto.subtle.sign('ECDSA', null, bytes('abc')));\
+             out.push(crypto.subtle.importKey('jwk', {{}}, 'HMAC', false, ['sign']));\
+             out.push(crypto.subtle.importKey('raw', bytes('abc'), 'PBKDF2', false, ['deriveBits']));"
         ),
     );
     assert_eq!(
@@ -71,8 +111,10 @@ fn an_unknown_algorithm_or_a_bad_input_rejects() {
         [
             "rejected NotSupportedError",
             "rejected TypeError",
+            "rejected TypeError",
             "rejected NotSupportedError",
-            "function"
+            "rejected NotSupportedError",
+            "rejected NotSupportedError"
         ]
     );
 }

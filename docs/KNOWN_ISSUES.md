@@ -303,10 +303,9 @@
   `Locale`, scientific notation (it formats as standard) or unit names. A named time zone other than
   UTC or `Etc/GMT±N` keeps the local clock's offset, so a page that asks for `America/New_York` on a
   machine set to UTC gets UTC times. | minor | D366 | open
-- **`crypto.subtle` only hashes.** `digest` with SHA-1, SHA-256, SHA-384 and SHA-512 works (D370), in
-  a secure context only, as in a browser; `encrypt`, `decrypt`, `sign`, `verify`, `importKey`,
-  `exportKey`, `generateKey` and the rest reject with `NotSupportedError`, so a page that signs a
-  token or decrypts a payload in the page cannot. | minor | D370 | open
+- **`crypto.subtle` only supports digests and raw HMAC keys.** In secure contexts, SHA-1, SHA-256,
+  SHA-384 and SHA-512 work for digests and HMAC signing and verification. Other algorithms, non-raw
+  imports, key generation and export still reject with `NotSupportedError`. | minor | D370, D436 | open
 - **`WebSocket` sends no cookies and offers no extensions.** A page's socket (D371) carries `Origin` and
   the page's subprotocols but no cookies, so a server that signs a socket in by cookie refuses it; no
   `permessage-deflate`; a page cannot send a message over 1 MiB, and one that large from the server
