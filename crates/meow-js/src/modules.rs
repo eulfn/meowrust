@@ -159,10 +159,54 @@ fn fetch_module(page: Option<&url::Url>, url: &str) -> Result<(String, usize), S
         // The reason first: QuickJS cuts a loading error at 256 bytes.
         let path = folder_path(page, &target)
             .ok_or_else(|| format!("outside the page's folder: {target}"))?;
-        let bytes = meow_net::read_file(&path.to_string_lossy()).map_err(|e| e.to_string())?;
+        let bytes = read_module_file(&path)?;
         return Ok((meow_net::decode(&bytes, None).0, bytes.len()));
     }
     super::fetch(page, url, None)
+}
+
+/// Read a module's file at `path`: the real path [`folder_path`] judged, which is what the loader
+/// opens rather than the URL's. A symlink swapped in at the final component after that judgement is
+/// refused, not followed: the path's own metadata is compared with the opened file's (device and
+/// inode), so a link cannot carry the read out of the page's folder. Anything but a regular file is
+/// refused, and the read is capped as every file read is.
+fn read_module_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let io = |e: std::io::Error| format!("{}: {e}", path.display());
+    let before = std::fs::symlink_metadata(path).map_err(io)?;
+    if before.file_type().is_symlink() {
+        return Err(format!(
+            "a symlink at the final path component: {}",
+            path.display()
+        ));
+    }
+    if !before.is_file() {
+        return Err(format!("not a regular file: {}", path.display()));
+    }
+    let file = std::fs::File::open(path).map_err(io)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let opened = file.metadata().map_err(io)?;
+        if (before.dev(), before.ino()) != (opened.dev(), opened.ino()) {
+            return Err(format!(
+                "the file changed while it was opened: {}",
+                path.display()
+            ));
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take(meow_net::MAX_BODY_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io)?;
+    if bytes.len() > meow_net::MAX_BODY_BYTES {
+        return Err(format!(
+            "over {} bytes: {}",
+            meow_net::MAX_BODY_BYTES,
+            path.display()
+        ));
+    }
+    Ok(bytes)
 }
 
 /// The specifiers of a module's static `import`/`export … from` statements, found by a scan that
@@ -513,5 +557,26 @@ mod tests {
         assert!(at("file:///m.js"));
         assert!(!at("file:///etc/m.js"));
         assert!(!at("file:///home/someone/m.js"));
+    }
+
+    /// A symlink swapped in at the final path component after the folder check judged the path is
+    /// refused, not followed: the read stays on the file the check saw. The link points inside the
+    /// folder, so only the open-time guard can refuse it.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_at_the_final_component_is_refused() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("meow-module-symlink-{}", std::process::id()));
+        let inner = dir.join("site");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("ok.js"), "export const o = 'ok';").unwrap();
+        let link = inner.join("link.js");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(inner.join("ok.js"), &link).unwrap();
+        let got = read_module_file(&link);
+        let _ = std::fs::remove_dir_all(&dir);
+        let why = got.expect_err("the loader followed a symlink at the final component");
+        assert!(why.contains("symlink"), "{why}");
     }
 }
