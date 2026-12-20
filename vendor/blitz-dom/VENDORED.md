@@ -96,4 +96,15 @@
   children that one call per child hinted. Devtools records and `maybe_record_node` are kept.
 - Verify: `crates/meow-shell/tests/inner_html_scale.rs`.
 
+## Third change: image requests are marked as images (`src/net.rs`, `src/document.rs`, `src/layout/damage.rs`)
+
+- Why: the requests an `<img>` and a CSS image make went out with no `Accept`, the same as a font's or
+  an iframe's, so the net provider could only guess which were images from the URL. A `data:` URL that
+  named some other media type, `data:text/plain,…` say, was never judged by the page's `img-src`.
+- The change: a new `net::image_request` sets `Accept: image/*,*/*;q=0.8` (the value meowrust's provider
+  already sent for an image-looking URL, so a server sees no change for those), and the two image
+  fetches, `load_image` in `document.rs` and the CSS image fetch in `layout/damage.rs`, wrap their request
+  in it, as a linked stylesheet's request is wrapped in `stylesheet_request`.
+- Verify: `crates/meow-shell/tests/image_request_kind.rs`.
+
 Nothing else upstream changed.
