@@ -241,7 +241,14 @@ pub fn queue_form_submit(
     if !form_action_allowed(doc, policy, &url) {
         return false;
     }
-    let post = own("formmethod", "method").is_some_and(|m| m.eq_ignore_ascii_case("post"));
+    // A form's method is GET unless it says `post`, as a browser reads it: `put`, `delete` or a typo is
+    // sent as GET, with the query built as for `method=get` (Forms send an unknown method as GET).
+    // `method=dialog` closes a dialog and navigates nowhere, as Blitz's own submit does.
+    let method = own("formmethod", "method");
+    if method.is_some_and(|m| m.eq_ignore_ascii_case("dialog")) {
+        return false;
+    }
+    let post = method.is_some_and(|m| m.eq_ignore_ascii_case("post"));
     let content_type = own("formenctype", "enctype")
         .unwrap_or(URLENCODED)
         .to_owned();
@@ -329,7 +336,14 @@ pub fn queue_file_form(
     if url.scheme() != "file" {
         return false;
     }
-    let post = own("formmethod", "method").is_some_and(|m| m.eq_ignore_ascii_case("post"));
+    // A form's method is GET unless it says `post`, as a browser reads it: `put`, `delete` or a typo is
+    // sent as GET, with the query built as for `method=get` (Forms send an unknown method as GET).
+    // `method=dialog` closes a dialog and navigates nowhere, as Blitz's own submit does.
+    let method = own("formmethod", "method");
+    if method.is_some_and(|m| m.eq_ignore_ascii_case("dialog")) {
+        return false;
+    }
+    let post = method.is_some_and(|m| m.eq_ignore_ascii_case("post"));
     let content_type = own("formenctype", "enctype")
         .unwrap_or(URLENCODED)
         .to_owned();
@@ -906,7 +920,8 @@ impl NavigationProvider for LinkNav {
                 new_tab,
             }
         } else {
-            // PUT, DELETE and the rest have no form to send (KNOWN_ISSUES).
+            // No form sends another method: a form's `put`, `delete` or unknown method arrives here
+            // as GET (Forms send an unknown method as GET), so this is a navigation nothing builds.
             eprintln!("meow-shell: ignoring {} {}", options.method, options.url);
             return;
         };
