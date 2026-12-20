@@ -17,7 +17,9 @@ use meow_cli::{MAX_DEPTH, nests_too_deep};
 const IMPLIED: usize = 3;
 
 /// The deepest element html5ever builds for `html`, the document node at 1 (`html` is 2, `body` 3),
-/// the measure `crates/meow-shell/tests/depth_scan.rs` compares its scan against.
+/// the measure `crates/meow-shell/tests/depth_scan.rs` compares its scan against. A template's
+/// contents are not in `children` — RcDom keeps them in `template_contents` — and they are the
+/// parser's stack too, so they are walked at the template's depth.
 fn built_depth(html: &str) -> usize {
     let dom = parse_document(RcDom::default(), ParseOpts::default()).one(html.to_string());
     let mut deepest = 0;
@@ -32,6 +34,15 @@ fn built_depth(html: &str) -> usize {
                 .iter()
                 .map(|child| (child.clone(), depth + 1)),
         );
+        if let NodeData::Element {
+            template_contents, ..
+        } = &node.data
+            && let Some(contents) = template_contents.borrow().as_ref()
+        {
+            // The contents node is a bare `Document`, not an element; its children nest one level
+            // inside the template.
+            stack.push((contents.clone(), depth));
+        }
     }
     deepest
 }
@@ -125,4 +136,51 @@ fn shapes_the_parser_keeps_shallow_are_not_refused() {
         );
         assert!(!nests_too_deep(&html), "{name} refused");
     }
+}
+
+/// A cell inside a template is not stray — the in-template insertion mode inserts it, and the next
+/// `<template>` nests inside that cell — so the shape nests two levels per repetition. The guard
+/// used to exempt every cell outside a table and counted one level per repetition.
+#[test]
+fn a_cell_inside_a_template_opens_a_level() {
+    let html = "<template><td>".repeat(MAX_DEPTH / 2 + 10);
+    assert!(
+        nests_too_deep(&html),
+        "a template cell nests two levels per repetition, the guard counted one"
+    );
+}
+
+/// `</body>` and `</html>` never pop the parser's stack — it only switches the insertion mode and
+/// goes on in body — so a div after one nests inside the previous one. The guard closed what it
+/// held open for them (the body, or the html and body), which put it below the parser by that much:
+/// at the cap's edge it admitted a page whose tree is past [`MAX_DEPTH`].
+#[test]
+fn an_ignored_body_or_html_end_tag_does_not_close_the_nest() {
+    for (name, html) in [
+        (
+            "body",
+            format!("<body>{}", "<div></body>".repeat(MAX_DEPTH + 1)),
+        ),
+        (
+            "html",
+            format!("<html><body>{}", "<div></html>".repeat(MAX_DEPTH + 1)),
+        ),
+    ] {
+        let built = built_depth(&html);
+        assert!(
+            built > MAX_DEPTH + IMPLIED,
+            "{name}: the parser depth {built} is not past the cap"
+        );
+        assert!(
+            nests_too_deep(&html),
+            "{name}: the parser nests {built} levels but the guard does not refuse"
+        );
+    }
+}
+
+/// The comparison above is only honest if the measured depth sees a template's contents: RcDom
+/// keeps them in `template_contents`, not `children`, and they are the parser's stack too.
+#[test]
+fn built_depth_counts_a_templates_contents() {
+    assert_eq!(built_depth(&"<template><td>".repeat(10)), IMPLIED + 20);
 }

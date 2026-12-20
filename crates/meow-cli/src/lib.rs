@@ -116,8 +116,9 @@ const CHUNK: usize = 64 << 10;
 /// nest, the `p` a list item closes, a table cell or row, the option/optgroup chain an `<option>` or
 /// `<optgroup>` pops, a select an `<input>`/`<select>` closes in default scope), then opens a level
 /// unless it is void or a tag the parser inserts nothing for (a repeated `<html>`/`<body>`, a cell
-/// outside a table, a `<select>` in default scope). An end tag closes the nearest open element of its
-/// name and everything above it.
+/// outside a table or a template, a `<select>` in default scope). An end tag closes the nearest open
+/// element of its name and everything above it, except `</body>`/`</html>`, which html5ever does not
+/// pop for.
 ///
 /// A markup model is not the tree, and this does not claim to agree with `crates/meow-shell/src/depth.rs`
 /// everywhere: it over-counts where the parser merges or drops an element and under-counts the implied
@@ -349,7 +350,11 @@ impl TokenSink for Nest {
                 // would count levels the parser's tree never gets.
                 let inserts_nothing = self.foreign.get() == 0
                     && (named(&["html", "body"], name) && self.is_open(name)
-                        || named(&["td", "th"], name) && !self.is_open("table")
+                        // A cell inside a template is not stray: the in-template insertion mode
+                        // inserts it, and the next element nests inside it.
+                        || named(&["td", "th"], name)
+                            && !self.is_open("table")
+                            && !self.is_open("template")
                         || name == "select" && self.select_in_default_scope());
                 // A void tag can close what the parser implies too (`<input>` ends a select), so
                 // every start tag goes through the rules, whether or not it opens a level.
@@ -365,7 +370,12 @@ impl TokenSink for Nest {
                 TokenSinkResult::Continue
             }
             TagKind::EndTag => {
-                self.close(&tag.name);
+                // html5ever never pops for `</body>`/`</html>`: it switches the insertion mode and
+                // reprocesses the next tag in body, so closing them here would drop levels the
+                // parser keeps and under-count the nesting that follows.
+                if !named(&["body", "html"], &tag.name) {
+                    self.close(&tag.name);
+                }
                 TokenSinkResult::Continue
             }
         }

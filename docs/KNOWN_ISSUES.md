@@ -440,3 +440,10 @@
   its map**; the aside copy is made only when a page loads the bad file, so a store corrupted after
   that load loses its contents. | minor | review-tidy | open
 
+- `Ctrl+Shift+B` removes the current page's bookmark here, where Firefox and Chrome reserve it for the
+  bookmarks toolbar/library: a user's habit silently deletes the bookmark with no undo (the title says
+  "Bookmark removed" for `TITLE_HOLD` only). `Ctrl+D` re-adds it but loses the original time; an undo or a
+  less habitual key is a follow-up. | minor | 02-later-9c8b011-75fc529 review | open, needs an undo or a key
+- An open `meow://bookmarks` tab keeps the list it was generated with: a bookmark removed in another tab
+  leaves that page stale until it is reloaded. | minor | 02-later-9c8b011-75fc529 review | open, needs the
+  open tab regenerated
