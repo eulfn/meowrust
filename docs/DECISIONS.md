@@ -4629,3 +4629,39 @@ unreachable step) and GREEN after; the two `connect_src` tests in `crates/meow-s
 passed 30 of 30 runs (`for i in $(seq 30)`) where they had failed 4 of 5; `events` and the whole
 `csp` file pass, plus `scripts/gate.sh` and `scripts/headless_window.sh`.
 Date: 2026-12-20.
+## D441: Saved cookies outlive the run
+
+Why: the cookie jar lived only in the shared agent's memory (`fn agent()` in meow-net), so every login was
+lost when the browser closed.
+
+How: `meow_net::set_cookie_dir(Option<PathBuf>)` names the folder that holds `cookies.tsv`. The shell's
+session owner calls it once at startup with the data home's `meowrust/cookies`, before the target's request
+(`store::use_profile_cookies`); a second, read-only instance keeps an in-memory jar and never writes over the
+owner's file (F6). The call loads the file into the shared jar and its acceptance order: an expired line and
+a session line are skipped, and each site gets at most the jar's own `MAX_COOKIES` and `MAX_COOKIE_BYTES`.
+After that, every response that sets a cookie in the shared jar marks it changed, and one writer thread saves
+500 ms after the burst: header line, then `domain \t path \t Set-Cookie string` per live persistent cookie in
+acceptance order, written to `cookies.tsv.tmp` (0600, folder 0700), synced and renamed over the old file.
+The shell's exit path calls `save_cookies_now` so the last window's change is kept. Session cookies and the
+accepted-certificate jar (D81, run only, T5) are never written. The jar keeps the string a cookie was filed
+with, and a `Max-Age` read back next week would expire later than it should, so the two places that file a
+response's own header string (`file_hop_cookies`, `keep_cookie_attributes`) first turn `Max-Age` into the
+absolute `Expires` it means, capped at 400 days (RFC 6265bis); ureq's own filing already stores an absolute
+date. A file that is over 8 MiB, not text, or not headed by `# meowrust cookies 1` is logged on stderr and
+nothing is loaded; the jar starts empty and the next save replaces it.
+
+Not covered: no load-only path for the read-only second instance; cookies expire in the file only when the
+next load skips them, not on a timer; `document.cookie` writes (D440, its own branch) file the page's string
+as given, so a `Max-Age` there should go through `absolute_expiry` once both land.
+
+Ceiling: the file read is capped at 8 MiB, each site at the jar's caps on load, a save is one pass over the
+acceptance order under the order and jar locks, and saves are debounced to at most one per 500 ms burst plus
+the exit save.
+
+Verify: `crates/meow-net/tests/cookie_persist.rs` was RED first (no `set_cookie_dir` or `save_cookies_now`)
+and GREEN after: a saved cookie is sent after a restart while an expired and a session line are not; a
+server's persistent cookie is written with an absolute `Expires` and its flags, a session cookie is not, the
+debounced writer saves without an explicit call, and no temporary file stays; a corrupt file starts an empty
+jar and is replaced on the next save; a file with 400 cookies for one site loads at most 180. A unit test
+holds `absolute_expiry`. `scripts/gate.sh` prints `GATE ok`.
+Date: 2026-12-20.

@@ -1,0 +1,232 @@
+//! Cookies kept across restarts (Saved cookies outlive the run): the shell points the network crate at
+//! the profile's cookie file once, the persistent cookies in it are loaded (expired ones dropped), and the
+//! jar's persistent cookies are written back atomically when they change, never its session cookies. A
+//! corrupt file means starting with an empty jar, never a crash.
+//!
+//! The jar and the cookie directory are process-wide, so this file is a binary of its own and its tests
+//! take one lock: each points the directory at a folder of its own and names its own cookies.
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+mod common;
+use common::TmpDir;
+
+type Seen = Arc<Mutex<Vec<String>>>;
+
+/// The file `set_cookie_dir`'s folder holds.
+const FILE: &str = "cookies.tsv";
+
+fn serialized() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Serves every request on `ip` with `respond(path)` and records each request head.
+fn serve_on(ip: &str, respond: impl Fn(&str) -> String + Send + 'static) -> (String, Seen) {
+    let listener = TcpListener::bind((ip, 0)).unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen: Seen = Arc::default();
+    let log = seen.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => raw.extend_from_slice(&buf[..n]),
+                }
+            }
+            let head = String::from_utf8_lossy(&raw).into_owned();
+            let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+            let response = respond(&path);
+            log.lock().unwrap().push(head);
+            stream.write_all(response.as_bytes()).ok();
+        }
+    });
+    (base, seen)
+}
+
+fn ok(extra_headers: &str) -> String {
+    format!("HTTP/1.1 200 OK\r\n{extra_headers}Content-Length: 2\r\nConnection: close\r\n\r\nok")
+}
+
+/// The `Cookie` header of the last request whose path starts with `path`, or `""`.
+fn cookie_sent(seen: &Seen, path: &str) -> String {
+    let seen = seen.lock().unwrap();
+    let head = seen
+        .iter()
+        .rev()
+        .find(|head| {
+            head.split_whitespace()
+                .nth(1)
+                .is_some_and(|p| p.starts_with(path))
+        })
+        .unwrap_or_else(|| panic!("{path} was not requested"));
+    head.lines()
+        .find(|line| line.to_ascii_lowercase().starts_with("cookie:"))
+        .map(|line| line["cookie:".len()..].trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// The cookie file as text, or `""` when there is none yet.
+fn saved(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join(FILE)).unwrap_or_default()
+}
+
+/// A persistent cookie in the file is sent after a restart; one whose expiry has passed is dropped on
+/// load, and a session cookie that found its way into the file is not loaded either.
+#[test]
+fn a_saved_cookie_is_sent_after_a_restart_and_an_expired_one_is_not() {
+    let _one = serialized();
+    let dir = TmpDir::new("cookie-load");
+    let (base, seen) = serve_on("127.0.0.1", |_| ok(""));
+    std::fs::write(
+        dir.join(FILE),
+        "# meowrust cookies 1\n\
+         127.0.0.1\t/load-case\tcl_keep=1; Path=/load-case; Expires=Thu, 01 Jan 2099 00:00:00 GMT\n\
+         127.0.0.1\t/load-case\tcl_stale=1; Path=/load-case; Expires=Sat, 01 Jan 2000 00:00:00 GMT\n\
+         127.0.0.1\t/load-case\tcl_session=1; Path=/load-case\n",
+    )
+    .unwrap();
+    meow_net::set_cookie_dir(Some(dir.to_path_buf()));
+    meow_net::fetch(&format!("{base}/load-case/me")).unwrap();
+    meow_net::set_cookie_dir(None);
+    let sent = cookie_sent(&seen, "/load-case/me");
+    assert!(
+        sent.contains("cl_keep=1"),
+        "the saved cookie was not loaded: {sent:?}"
+    );
+    assert!(
+        !sent.contains("cl_stale"),
+        "an expired cookie was loaded: {sent:?}"
+    );
+    assert!(
+        !sent.contains("cl_session"),
+        "a session cookie was loaded: {sent:?}"
+    );
+}
+
+/// A persistent cookie a server sets is written to the file, with its `Max-Age` turned into the absolute
+/// expiry it stands for, while a session cookie never is; the write goes through a temporary file that
+/// does not stay behind. Without an explicit save, the debounced writer still gets there.
+#[test]
+fn only_persistent_cookies_are_saved_and_the_save_is_debounced() {
+    let _one = serialized();
+    let dir = TmpDir::new("cookie-save");
+    let (base, _) = serve_on("127.0.0.1", |path| {
+        if path.starts_with("/save-case/login") {
+            ok("Set-Cookie: cs_keep=1; Path=/save-case; Max-Age=3600\r\n\
+                Set-Cookie: cs_session=1; Path=/save-case\r\n\
+                Set-Cookie: cs_flags=1; Path=/save-case; Max-Age=3600; HttpOnly; Secure\r\n")
+        } else {
+            ok("")
+        }
+    });
+    meow_net::set_cookie_dir(Some(dir.to_path_buf()));
+    meow_net::fetch(&format!("{base}/save-case/login")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !saved(&dir).contains("cs_keep=1") {
+        assert!(
+            Instant::now() < deadline,
+            "the debounced save never wrote the cookie"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    meow_net::save_cookies_now();
+    meow_net::set_cookie_dir(None);
+    let file = saved(&dir);
+    assert!(file.starts_with("# meowrust cookies 1\n"), "{file}");
+    let keep = file
+        .lines()
+        .find(|line| line.contains("cs_keep=1"))
+        .expect("the persistent cookie");
+    assert!(
+        keep.contains("Expires="),
+        "the expiry was not made absolute: {keep}"
+    );
+    assert!(
+        !keep.contains("Max-Age"),
+        "a relative Max-Age was saved: {keep}"
+    );
+    let flags = file
+        .lines()
+        .find(|line| line.contains("cs_flags=1"))
+        .expect("the flagged cookie");
+    assert!(
+        flags.contains("HttpOnly") && flags.contains("Secure"),
+        "{flags}"
+    );
+    assert!(
+        !file.contains("cs_session"),
+        "a session cookie was saved: {file}"
+    );
+    let left: Vec<_> = std::fs::read_dir(&*dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        left,
+        vec![FILE.to_owned()],
+        "a temporary file stayed behind"
+    );
+}
+
+/// A file that is not a cookie file — garbage, or another format — is logged and ignored: the jar starts
+/// empty, the browser keeps working, and the next save writes a good file over it.
+#[test]
+fn a_corrupt_file_starts_an_empty_jar_and_is_replaced_on_save() {
+    let _one = serialized();
+    let dir = TmpDir::new("cookie-corrupt");
+    std::fs::write(dir.join(FILE), b"\xff\xfe not a cookie file\n\0\0\0").unwrap();
+    let (base, seen) = serve_on("127.0.0.1", |path| {
+        if path.starts_with("/corrupt-case/login") {
+            ok("Set-Cookie: cc_keep=1; Path=/corrupt-case; Max-Age=3600\r\n")
+        } else {
+            ok("")
+        }
+    });
+    meow_net::set_cookie_dir(Some(dir.to_path_buf()));
+    meow_net::fetch(&format!("{base}/corrupt-case/login")).unwrap();
+    meow_net::fetch(&format!("{base}/corrupt-case/me")).unwrap();
+    meow_net::save_cookies_now();
+    meow_net::set_cookie_dir(None);
+    assert_eq!(cookie_sent(&seen, "/corrupt-case/me"), "cc_keep=1");
+    let file = saved(&dir);
+    assert!(file.starts_with("# meowrust cookies 1\n"), "{file:?}");
+    assert!(file.contains("cc_keep=1"), "{file:?}");
+}
+
+/// A file holding more cookies for one site than the jar keeps loads only the jar's cap of them, so a
+/// file cannot grow the jar past what a server could.
+#[test]
+fn a_file_cannot_load_more_than_the_jars_cap_for_one_site() {
+    let _one = serialized();
+    let dir = TmpDir::new("cookie-cap");
+    let (base, seen) = serve_on("127.0.0.3", |_| ok(""));
+    let mut text = String::from("# meowrust cookies 1\n");
+    for i in 0..400 {
+        text.push_str(&format!(
+            "127.0.0.3\t/\tcap{i}=1; Path=/; Expires=Thu, 01 Jan 2099 00:00:00 GMT\n"
+        ));
+    }
+    std::fs::write(dir.join(FILE), text).unwrap();
+    meow_net::set_cookie_dir(Some(dir.to_path_buf()));
+    meow_net::fetch(&format!("{base}/cap-case")).unwrap();
+    meow_net::set_cookie_dir(None);
+    let sent = cookie_sent(&seen, "/cap-case");
+    let count = sent
+        .split("; ")
+        .filter(|pair| pair.starts_with("cap"))
+        .count();
+    assert!(
+        count > 0 && count <= 180,
+        "{count} cookies loaded for one site"
+    );
+}

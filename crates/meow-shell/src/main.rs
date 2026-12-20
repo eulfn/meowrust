@@ -174,6 +174,12 @@ fn run(started: Instant) -> ExitCode {
     // unreadable one is an error naming it and no window is ever opened. A certificate failure is not
     // unreadable: `startup_page` builds the same interstitial a typed address gets, so the run renders
     // it and "Continue anyway" accepts the certificate the page shows.
+    // Saved cookies outlive the run: loaded before the target's request, so it already carries a saved
+    // login, and written back as they change. Only the session's owner keeps them: a second, read-only
+    // instance runs on an in-memory jar and never writes over the owner's file (F6).
+    if owner {
+        meow_shell::store::use_profile_cookies();
+    }
     let (target, page) = match target {
         None => (
             START_URL.to_owned(),
@@ -353,6 +359,8 @@ fn run(started: Instant) -> ExitCode {
     if let Some(in_flight) = quiet_before_exit(EXIT_WAIT) {
         eprintln!("meow-shell: exiting with {in_flight} requests still in flight");
     }
+    // A cookie change in the writer's last debounce window is saved before the process goes.
+    meow_net::save_cookies_now();
 
     let rendered_count = clock.frames.load(Ordering::Relaxed);
     if frames.is_some() {
