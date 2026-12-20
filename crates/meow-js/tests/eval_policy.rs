@@ -175,6 +175,17 @@ fn a_hostile_page_cannot_recover_a_constructor() {
     );
 }
 
+/// A page cannot lift the refusal: the switch lives in the prelude's closure, not on `__meow`, so a
+/// page that reaches the host object has no handle to call, and eval stays refused.
+#[test]
+fn a_page_cannot_lift_the_eval_refusal() {
+    let script = r#"
+      try { __meow.evalPolicy(false); } catch (e) { out.push('no-hook'); }
+      try { out.push(eval('1+1')); } catch (e) { out.push(e.name); }
+    "#;
+    assert_eq!(out(&run(script, Some(REFUSING)).0), "no-hook|EvalError");
+}
+
 /// `'unsafe-eval'` in the policy allows every path, exactly as no policy does.
 #[test]
 fn unsafe_eval_allows_every_path() {

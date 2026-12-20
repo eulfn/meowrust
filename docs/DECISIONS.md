@@ -4507,10 +4507,11 @@ How: `ScriptPolicy::allows_eval` reads `'unsafe-eval'` out of the `script-src` l
 it (CSP3 consults `script-src` alone), so a policy that names `'unsafe-eval'` only in an element
 list still refuses, which is the stricter reading. The token is its own `Source::UnsafeEval`, which
 matches no URL. QuickJS gives the embedder no eval hook, so the refusal is installed by replacing
-values: `set_script_policy` calls the prelude's `__meow.evalPolicy` before any page script runs
-(the policy arrives after the prelude is built, and a per-call check is impossible — `eval` must
-stay the engine's own direct eval when the policy allows it), and the prelude swaps `eval` and the
-global `Function` for refusing values and the `prototype.constructor` of the function, async
+values: the engine builds the prelude with the policy's own answer, before any page script runs —
+it first called the prelude's `__meow.evalPolicy`, but that host call could fail and leave eval
+open, and a page could reach it; a build argument cannot fail and is out of the page's reach — and
+the prelude swaps `eval` and the global `Function` for refusing values and the `prototype.constructor`
+of the function, async
 function, generator and async generator kinds for one (plain, so `new Function(...)` throws
 `EvalError` rather than the `TypeError` a constructed arrow raises). The global `Function` keeps the
 real `Function.prototype`, so a bundle that reads `Function.prototype.call`/`bind`, tests

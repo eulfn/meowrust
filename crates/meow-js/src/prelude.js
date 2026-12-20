@@ -1,7 +1,7 @@
 // The DOM surface over the native `n` functions (node ids in, node ids out). Wrappers are cached per id so
 // `getElementById("a") === getElementById("a")`. A native call on a dead id throws, which is the stale handle.
 // Events, timers and `__meow` (the host object the Rust side calls) live here too (D27).
-(function (n, g) {
+(function (n, g, evalPolicyRefused) {
   const cache = new Map(); // bounded: one entry per wrapped node id, and DOM_NODES (200 000) caps the node table.
   // D100: `customElements`' registry, name -> the page's class, and the `whenDefined` promises still waiting.
   // bounded: one entry per name a define() registered; a repeat throws, and MEMORY_LIMIT (64 MiB) ends a define loop.
@@ -317,10 +317,11 @@
   }
   // CSP3: a `script-src` list without `'unsafe-eval'` refuses every string-to-code path — `eval`, the
   // `Function` constructors of each function kind, and a timer given a string. QuickJS gives the
-  // embedder no eval hook, so `setEvalPolicy` (called by the engine once the policy is known, before
-  // any page script) swaps `eval` and the global `Function` for refusing values and each kind's
-  // `prototype.constructor` for one. The global `Function` keeps the real `Function.prototype`, so a
-  // bundle that reads `Function.prototype.call`/`bind` or writes to the prototype still loads.
+  // embedder no eval hook, so the engine tells this prelude at setup, before any page script, whether
+  // the policy allows eval; `refuseEval` then swaps `eval` and the global `Function` for refusing
+  // values and each kind's `prototype.constructor` for one. The global `Function` keeps the real
+  // `Function.prototype`, so a bundle that reads `Function.prototype.call`/`bind` or writes to the
+  // prototype still loads.
   // The real constructors stay in this closure: `realFunction` compiles the inline `on…=` handlers
   // below, which are inline script judged by `'unsafe-inline'`, not eval. No page path reaches them —
   // `Reflect.construct` constructs the value it is handed, and every `.constructor` a function,
@@ -351,8 +352,8 @@
     refusableKinds.push(Object.getPrototypeOf(kind).constructor);
   }
   let evalRefused = false;
-  const setEvalPolicy = (refused) => {
-    if (!refused || evalRefused) return;
+  const refuseEval = () => {
+    if (evalRefused) return;
     evalRefused = true;
     g.eval = evalRefusal;
     g.Function = functionRefusal;
@@ -366,6 +367,10 @@
       });
     }
   };
+  // The engine's answer arrives at setup, before any page script runs: `true` keeps the string-to-code
+  // paths refused, `false` leaves the engine's own eval in place. The switch stays in this closure —
+  // `__meow` carries no handle to it — so a page can only read the refusal, never lift it.
+  if (evalPolicyRefused) refuseEval();
   // An inline `onclick="..."` becomes a function once per (element, source). It is inline script: a
   // policy without 'unsafe-inline' (and a handler can carry no nonce) refuses it, so nothing compiles.
   const attrHandler = (el, type) => {
@@ -3864,9 +3869,6 @@
     value: {
       // D90: `window.matchMedia`'s lists hear a scheme flip here; the walk lives beside the lists.
       mediaSchemeChanged,
-      // The engine sets a `script-src` without `'unsafe-eval'` here, before any page script: the
-      // string-to-code paths refuse from then on.
-      evalPolicy: setEvalPolicy,
       // A throw the engine caught after JS unwound (a `<script>`'s): report it to the page, and say
       // whether a handler took it.
       error(init) {

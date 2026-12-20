@@ -1825,7 +1825,9 @@ fn due_offset(m: f64) -> Option<Duration> {
 impl Js {
     /// `persistent` is false for a document with no address of its own: its `localStorage` lives in the
     /// prelude's map for as long as the document does and never touches the disk
-    /// ([`store_file`]). An opaque origin is refused from the URL itself.
+    /// ([`store_file`]). An opaque origin is refused from the URL itself. A bare engine has no policy
+    /// that could allow eval, so the string-to-code paths refuse; the shell builds every page through
+    /// [`start_with_policy_and_name`], which passes the policy's own answer.
     pub fn new(doc: Doc, persistent: bool) -> Result<Js, String> {
         Self::named(
             doc,
@@ -1836,6 +1838,7 @@ impl Js {
             Rc::new("text/html".to_owned()),
             Rc::new(String::new()),
             None,
+            true,
         )
     }
 
@@ -1853,6 +1856,7 @@ impl Js {
         content_type: Rc<String>,
         last_modified: Rc<String>,
         loaded: Option<url::Url>,
+        eval_refused: bool,
     ) -> Result<Js, String> {
         let rt = Runtime::new().map_err(|e| e.to_string())?;
         rt.set_memory_limit(MEMORY_LIMIT);
@@ -1918,6 +1922,7 @@ impl Js {
                     loaded,
                     policy.clone(),
                     ready.clone(),
+                    eval_refused,
                 )
             })
             .map_err(|e| e.to_string())?;
@@ -2043,20 +2048,11 @@ impl Js {
     /// engine is built and before any script runs. The inline-handler answer lives on this engine, so
     /// building another page never changes it (b1f914c review 1). A handler is judged by
     /// `script-src-attr`, which is a different list from the one the page's `<script>` elements read.
+    /// The eval refusal is not installed here: the engine builds the prelude with the policy's answer
+    /// ([`Js::named`]), so there is no way for a refusal to fail to install and leave eval open.
     pub fn set_script_policy(&mut self, policy: meow_net::ScriptPolicy) {
         self.inline_handlers.set(policy.allows_inline_handler());
-        let eval_refused = !policy.allows_eval();
         *self.policy.borrow_mut() = policy;
-        // The eval refusal is installed here, before any page script runs: the prelude cannot know the
-        // policy at setup (it arrives now), and a per-call check is impossible — `eval` has to stay the
-        // engine's own direct eval when the policy allows it.
-        let installed: Option<()> = self.host("evalPolicy", |ctx| {
-            Ok(rquickjs::Value::new_bool(ctx.clone(), eval_refused))
-        });
-        debug_assert!(
-            installed.is_some(),
-            "the prelude installs the eval policy before any script runs"
-        );
     }
 
     /// A count that moves whenever a native that may have changed the document ran (P2-8), so the shell
@@ -3981,6 +3977,7 @@ fn install<'js>(
     loaded: Option<url::Url>,
     policy: Rc<RefCell<meow_net::ScriptPolicy>>,
     ready: Rc<Cell<ReadyState>>,
+    eval_refused: bool,
 ) -> rquickjs::Result<Installed> {
     let n = Object::new(ctx.clone())?;
     let budget: Rc<RefCell<DomBudget>> = Rc::default();
@@ -5977,7 +5974,7 @@ fn install<'js>(
         )?;
     }
     let prelude: Function = ctx.eval(PRELUDE)?;
-    prelude.call::<_, ()>((n, ctx.globals()))?;
+    prelude.call::<_, ()>((n, ctx.globals(), eval_refused))?;
     Ok((tree_changes, added, inline_handlers))
 }
 
@@ -6808,6 +6805,7 @@ pub fn prepare(
         Rc::new(content_type.to_owned()),
         Rc::new(last_modified.to_owned()),
         loaded,
+        !policy.cloned().unwrap_or_default().allows_eval(),
     ) {
         Err(e) => {
             to_stderr(&format!("meow-js: cannot start: {e}"));
@@ -7282,5 +7280,21 @@ mod tests {
                 "m={m:?} reads back {reads_back:?} ({d:?}): the timer would never be due"
             );
         }
+    }
+
+    #[test]
+    fn eval_is_refused_before_the_policy_is_installed() {
+        // 7f60b06 review Later 1: a failed `evalPolicy` host call used to leave eval allowed
+        // (fail-open). A fresh engine has not heard the page's policy yet, and the string-to-code
+        // paths must refuse until it does, so an engine whose install never happens is stricter,
+        // never looser.
+        let js = Js::new(PLACEHOLDER.with(|d| d.clone()), true).expect("engine");
+        let err = js
+            .eval_script("probe", "eval('1+1')", true)
+            .expect_err("eval ran before the policy was installed");
+        assert!(
+            err.contains("eval is refused by the page's Content-Security-Policy"),
+            "{err}"
+        );
     }
 }
