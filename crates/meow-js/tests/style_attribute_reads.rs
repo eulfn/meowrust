@@ -49,6 +49,49 @@ fn run_policed(script: &str, policy: &str) -> (BaseDocument, Vec<String>) {
     (doc, errs)
 }
 
+/// A fragment a page inserts is inline CSS like the parse path's markup, so the engine drops a
+/// `style=` attribute inside it at the write — the attribute never exists, not even for the rest of
+/// the same task — and the rest of the markup still lands. `innerHTML`, the `outerHTML` setter,
+/// `insertAdjacentHTML` and `document.write` all insert through that one fragment parse.
+#[test]
+fn an_inserted_fragment_drops_its_style_attribute_under_a_refusing_policy() {
+    for (policy, style) in [
+        ("style-src 'none'", "null"),
+        ("style-src 'unsafe-inline'", "width:123px"),
+    ] {
+        let (doc, errs) = run_policed(
+            "box.innerHTML = '<div id=k style=\"width:123px\" data-x=\"1\">x</div>';\
+             var k = document.getElementById('k');\
+             out.push(String(k.getAttribute('style')), k.getAttribute('data-x'), box.children.length);",
+            policy,
+        );
+        assert!(errs.is_empty(), "{policy}: {errs:?}");
+        assert_eq!(out(&doc), format!("{style}|1|1"), "{policy}");
+    }
+}
+
+/// The same rule for the other three routes into that parse: `insertAdjacentHTML`, the `outerHTML`
+/// setter and `document.write`. Each leaves its `style=` attribute out under a refusing policy and
+/// keeps its `data-` attribute.
+#[test]
+fn every_markup_route_drops_its_style_attribute_under_a_refusing_policy() {
+    let (doc, errs) = run_policed(
+        "box.insertAdjacentHTML('afterend', '<p id=a style=\"width:1px\" data-x=\"1\">a</p>');\
+         var t = document.createElement('p');\
+         t.id = 'b'; t.setAttribute('data-x', '2');\
+         box.appendChild(t);\
+         t.outerHTML = '<p id=c style=\"width:1px\" data-x=\"3\">c</p>';\
+         document.write('<p id=w style=\"width:1px\" data-x=\"4\">w</p>');\
+         for (var id of ['a', 'c', 'w']) {\
+           var n = document.getElementById(id);\
+           out.push(String(n.getAttribute('style')), n.getAttribute('data-x'));\
+         }",
+        "style-src 'none'",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(out(&doc), "null|1|null|3|null|4");
+}
+
 #[test]
 fn a_style_attribute_write_replaces_what_style_reads() {
     let (doc, errs) = run("out.push(box.style.color);

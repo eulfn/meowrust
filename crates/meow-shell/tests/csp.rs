@@ -280,6 +280,134 @@ fn a_style_property_write_survives_a_style_none_policy() {
     );
 }
 
+/// A fragment a page inserts is inline CSS like the markup the parser read at load, so
+/// `style-src-attr` judges a `style=` attribute inside it, and the rule the load path applies is the
+/// one here too: the attribute is dropped, the rest of the markup still lands. `innerHTML`, the
+/// `outerHTML` setter and `insertAdjacentHTML` all build their nodes through that one fragment parse.
+#[test]
+fn a_style_attribute_in_an_inserted_fragment_is_held_to_the_policy() {
+    let script = "<script>setTimeout(function () {\
+        document.getElementById('a').innerHTML = '<div id=k style=\"width:123px\">x</div>';\
+        document.getElementById('b').outerHTML = '<div id=b style=\"width:123px\">x</div>';\
+        document.getElementById('c').insertAdjacentHTML('afterend', '<div id=d style=\"width:123px\">x</div>');\
+      }, 0);</script>";
+    let body = format!("<div id=a>x</div><div id=b>x</div><div id=c>x</div>{script}");
+    for (policy, applied) in [
+        ("style-src 'none'", false),
+        ("style-src 'unsafe-inline'", true),
+    ] {
+        let (base, _served) = serve(
+            &format!("Content-Security-Policy: {policy}\r\n"),
+            body.clone(),
+            String::new(),
+        );
+        let mut doc = page(&format!("{base}/page"));
+        assert!(
+            doc.tick(Instant::now() + Duration::from_millis(10)),
+            "{policy}: the timer did not run"
+        );
+        doc.resolve_frame(Timestamp::from_duration(Duration::from_millis(16)));
+        for (id, route) in [
+            ("k", "innerHTML"),
+            ("b", "outerHTML"),
+            ("d", "insertAdjacentHTML"),
+        ] {
+            let got = width(&doc, id);
+            if applied {
+                assert_eq!(
+                    got, 123.0,
+                    "{policy}: {route}'s style attribute did not apply"
+                );
+            } else {
+                assert!(
+                    got > 200.0,
+                    "{policy}: {route} applied a style attribute the policy refuses: {got}px"
+                );
+            }
+        }
+    }
+}
+
+/// `document.write` inserts its markup through that same fragment parse (a write appends here, no
+/// implicit `document.open`), so a `style=` attribute it carries is judged the same way.
+#[test]
+fn a_style_attribute_in_a_written_fragment_is_held_to_the_policy() {
+    let script = "<script>setTimeout(function () {\
+        document.write('<div id=w style=\"width:123px\">x</div>');\
+      }, 0);</script>";
+    let body = format!("<p id=log>x</p>{script}");
+    for (policy, applied) in [
+        ("style-src 'none'", false),
+        ("style-src 'unsafe-inline'", true),
+    ] {
+        let (base, _served) = serve(
+            &format!("Content-Security-Policy: {policy}\r\n"),
+            body.clone(),
+            String::new(),
+        );
+        let mut doc = page(&format!("{base}/page"));
+        assert!(
+            doc.tick(Instant::now() + Duration::from_millis(10)),
+            "{policy}: the timer did not run"
+        );
+        doc.resolve_frame(Timestamp::from_duration(Duration::from_millis(16)));
+        let got = width(&doc, "w");
+        if applied {
+            assert_eq!(
+                got, 123.0,
+                "{policy}: the written style attribute did not apply"
+            );
+        } else {
+            assert!(
+                got > 200.0,
+                "{policy}: document.write applied a style attribute the policy refuses: {got}px"
+            );
+        }
+    }
+}
+
+/// The other attribute-level routes a review named carry no write in this DOM subset, so a page cannot
+/// reach the `style` attribute through them: `setAttributeNS`, `setAttributeNode`, `setNamedItem` and
+/// `createAttribute` are absent (a call is a `TypeError`) and `attributes` is a read-only snapshot.
+/// What does exist stays untouched by the policy: a non-style `setAttribute` writes, and a
+/// single-property CSSOM change still applies (the block and the attribute are what it polices).
+#[test]
+fn no_attribute_member_carries_a_style_write_past_the_policy() {
+    let script = "<script>setTimeout(function () {\
+        var el = document.getElementById('box');\
+        var out = [];\
+        out.push(typeof el.setAttributeNS, typeof el.setAttributeNode, typeof el.setNamedItem,\
+                 typeof document.createAttribute, typeof el.attributes.setNamedItem);\
+        try { el.attributes.setNamedItem(null); out.push('named-set'); }\
+        catch (e) { out.push('named:' + e.name); }\
+        el.setAttribute('data-x', 'v');\
+        el.style.width = '123px';\
+        out.push(el.getAttribute('data-x'));\
+        document.getElementById('out').textContent = out.join('|');\
+      }, 0);</script>";
+    let body = format!("<div id=box>x</div><p id=out></p>{script}");
+    let (base, _served) = serve(
+        "Content-Security-Policy: style-src 'none'\r\n",
+        body,
+        String::new(),
+    );
+    let mut doc = page(&format!("{base}/page"));
+    assert!(
+        doc.tick(Instant::now() + Duration::from_millis(10)),
+        "the timer did not run"
+    );
+    assert_eq!(
+        text(&doc, "out"),
+        "undefined|undefined|undefined|undefined|undefined|named:TypeError|v"
+    );
+    doc.resolve_frame(Timestamp::from_duration(Duration::from_millis(16)));
+    assert_eq!(
+        width(&doc, "box"),
+        123.0,
+        "a single-property CSSOM write was scrubbed"
+    );
+}
+
 /// A CSSOM clear is a real removal: `cssText = ''` and `removeProperty` must drop the parsed
 /// declaration, not leave the old style block in place. A modal that hides itself with an inline
 /// `display:none` and later clears `cssText` must show again.

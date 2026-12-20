@@ -4628,4 +4628,38 @@ was RED on the unfixed engine (10 of 300 consecutive delays fired, then the walk
 unreachable step) and GREEN after; the two `connect_src` tests in `crates/meow-shell/tests/csp.rs`
 passed 30 of 30 runs (`for i in $(seq 30)`) where they had failed 4 of 5; `events` and the whole
 `csp` file pass, plus `scripts/gate.sh` and `scripts/headless_window.sh`.
+## D432: a fragment's style attribute is judged when the markup lands, not at the next style pass
+
+Why: `style-src-attr` was checked in `setAttribute('style')` and in the `style.cssText` setter, and the
+load path dropped refused `style=` attributes from the parsed document. A fragment a page inserts after
+load — `innerHTML`, the `outerHTML` setter, `insertAdjacentHTML`, `document.write` — skipped both: it
+carried its `style=` attribute straight into the tree, so the rule held only because the shell re-scrubs
+every document whose tree a script changed before the next style pass. The engine itself left the
+attribute in place for the rest of the task, and a page could read it back (`getAttribute('style')`,
+`el.style`) although the policy had refused it.
+
+How: `setHtml` is the one funnel every one of those routes parses through, so it now holds the fragment
+to the page's `style-src-attr` at the write. When the policy refuses the attribute, `drop_style_attributes`
+walks the subtree the call just inserted and clears every `style` attribute in it — the load path's own
+rule (the attribute goes, the markup around it stands) — so the attribute never exists for the page to
+read, in the same task or a later one. The walk is iterative and runs over a subtree the call has just
+held to the node and depth caps, so nothing new is unbounded and no cap moved. String-to-code, script
+insertion and `style-src-elem` are judged where they already were.
+
+Already covered, and pinned as such: `setAttribute('style')` (`setAttr`) and `style.cssText`, and the
+attribute-level routes the review named do not exist in this DOM subset at all — `setAttributeNS`,
+`setAttributeNode`, `setNamedItem`, `Attr.value` and `createAttribute` are absent, so a page's call is a
+`TypeError`, and `el.attributes` is a read-only snapshot; a test states each of those and that a non-style
+`setAttribute` and a single-property CSSOM write still work. The shell's post-change scrub stays, as a
+second line before the style pass for a tree a script built by other means.
+
+Verify: `crates/meow-js/tests/style_attribute_reads.rs` was RED on the unfixed engine
+(`an_inserted_fragment_drops_its_style_attribute_under_a_refusing_policy` read `width:123px|1|1` where it
+wants `null|1|1`; `every_markup_route_drops_its_style_attribute_under_a_refusing_policy` read three
+`width:1px`s) and GREEN after. `crates/meow-shell/tests/csp.rs` adds
+`a_style_attribute_in_an_inserted_fragment_is_held_to_the_policy` (the three routes, `'none'` vs
+`'unsafe-inline'`), `a_style_attribute_in_a_written_fragment_is_held_to_the_policy` (`document.write`)
+and `no_attribute_member_carries_a_style_write_past_the_policy`; with the shell's scrub temporarily
+disabled the two fragment tests fail, which is how they pin it. `scripts/gate.sh` and
+`scripts/headless_window.sh` as usual.
 Date: 2026-12-20.
