@@ -1,7 +1,5 @@
-//! A page's share of the browser's module fetch threads. The browser-wide cap bounds the threads a
-//! page that keeps starting fetches (an `import()` loop, a reload) leaves behind; a page's own share
-//! stops one page from holding every slot, so another page's import still finds room. Its own test
-//! binary, because it fills the process's slots.
+//! A site's share of module fetch threads survives reloads while workers are still running.
+//! This test fills the process's slots, so it needs its own binary.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -119,7 +117,21 @@ fn a_hanging_page_cannot_take_every_module_fetch_slot_from_another_page() {
     drop(js);
     let held = module_threads() - before;
 
-    let answer = serve_module("export const v = 'ok';");
+    let (reload, error) = with_script_budget(Duration::from_millis(500), || {
+        run_page(
+            "<p id=o></p><script type=\"module\">import('/reload.js').catch(e => \
+             document.getElementById('o').textContent = e.message);</script>",
+            &hang,
+        )
+    });
+    drop(reload);
+    assert!(
+        error.contains("too many module fetches in flight for this site"),
+        "reload escaped the site's share: {error}"
+    );
+
+    // A different port on the same IP still belongs to the same site.
+    let answer = serve_module("export const v = 'ok';").replace("127.0.0.1", "localhost");
     let (js, log) = with_script_budget(Duration::from_millis(500), || {
         run_page(
             "<p id=o></p><script>function L(s) { document.getElementById('o').textContent = s; }</script>\

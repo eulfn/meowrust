@@ -4756,7 +4756,7 @@ document read `[secret]` — and GREEN after; `a_cross_site_navigation_starts_th
 (the cross-site reset and the same-site keep) still passes, and so does the rest of the 65-test file.
 Date: 2026-12-20.
 
-## D437: a page holds half the browser's module fetch threads
+## D437: a site holds half the browser's module fetch threads
 
 Why: `MAX_LIVE_MODULE_FETCHES` (16) was one count for the whole browser while `MAX_MODULES` and
 `MAX_MODULE_BYTES` were per page, so a page that kept starting module fetches its deadline abandoned
@@ -4765,12 +4765,11 @@ hold all 16 threads for the network timeout, and every other page's imports fail
 module fetches in flight in this browser".
 
 How:
-- Each page's `ModuleState` carries its own live count (`Arc<AtomicUsize>`, so a thread that
-  outlives its page still drops its slot when it ends). Both paths that start a fetch — the
-  prefetch's workers (`PREFETCH_THREADS` of them) and `PageLoader::load`'s one thread per missed
-  import — take a page slot first, at most `MAX_PAGE_MODULE_FETCHES` = 8 (half), and then a
-  browser-wide slot, still 16. A page at its share is refused before the browser count is touched,
-  with its own message, so while one page is the hoarder another still finds half the slots.
+- Pages with the same `meow_net::site_of` share a live count, including across tabs and reloads.
+  Hostless pages keep their own count. Workers hold the counter until they exit, even after the
+  page goes away. The site map holds weak references and drops expired entries on the next site lookup.
+- Both prefetch workers and `PageLoader::load` take a site slot first (at most
+  `MAX_SITE_MODULE_FETCHES` = 8), then a browser slot (still 16). Two sites can still fill the pool.
 - The module caps themselves were already the page's: `for_page` builds the state in `Js::new`, and
   the shell builds a document — and so an engine — for every navigation (`build_page_*`). A test
   now pins it: a page refuses its 513th module and the page built after it loads one again.
@@ -4779,7 +4778,8 @@ Verify: RED on staging first, GREEN after: `crates/meow-js/tests/module_fetch_sh
 `a_hanging_page_cannot_take_every_module_fetch_slot_from_another_page` (one page's 20 hanging timer
 imports held all 16 fetch threads and the second page's import failed with "too many module fetches
 in flight in this browser"; it now holds its 8 and the second page loads), which also pins that a
-single page alone still gets its 8. `crates/meow-js/tests/modules.rs`:
+single page alone still gets its 8. The reload check expects the site refusal while those workers
+are still alive. `crates/meow-js/tests/modules.rs`:
 `a_new_page_gets_its_own_module_count` (the 513th `data:` module is refused; the next page build
 loads one). The existing `module_threads.rs` (a page that reloads itself stays under the browser
 cap), `modules.rs`, `data_modules.rs` and `prefetch.rs` still pass. `scripts/gate.sh` and
