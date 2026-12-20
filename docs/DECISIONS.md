@@ -4374,3 +4374,38 @@ loopback server sees no `Cookie` header for `omit`, on `fetch()` and on a Reques
 `init` overrides, and the cookie an `omit` response set is never sent) and
 `a_requests_form_data_body_reads_as_the_multipart_fetch_sends` failed before the change and pass.
 Date: 2026-12-19.
+
+## D421: a `data:` module is the page's own body, judged as a classic `data:` script
+
+Why: an old reddit page's classic script does `import('data:text/javascript,…')`, and every such
+import failed with "could not load module" — the compat run of 2026-12-17 logged four of them. The
+loader knew `http(s)` and `file:` URLs only, and a `data:` URL was refused as another origin before
+anything was decoded, so a site that spells a module out as a data URL (a common bundler and
+polyfill shape) had every one of those imports fail.
+
+How: `modules::data_module` decodes the URL's body through meow-net's `decode_data_url` — percent
+encoded or `;base64` — in a function of its own, so a later change to the fetch path can grow without
+touching it. A URL that names `text/javascript`, `application/javascript`, or no type at all runs;
+anything else is refused before the body is decoded, and the error names the type. The body is read
+under the cap a fetched module's response is read under (`MAX_BODY_BYTES`), and its decoded size is
+counted into `MAX_MODULE_BYTES` and the load into `MAX_MODULES` like any other module's, so a
+`data:` module can neither exceed the cap nor go uncounted. A `data:` URL is not judged by origin:
+`modules::refusal` lets it through, and `modules::admits` holds it to
+`ScriptPolicy::allows_external` — the check a classic `<script src="data:…">` gets — so
+`script-src 'self'` refuses it, `script-src data:` admits it, and the importing module's nonce does
+not carry to it (stricter than `allows_module_import`, which is the way a policy the build cannot
+reason about should fail). A `data:` module's relative imports have no base to resolve against and
+still fail, and a `<script type="module" src="data:…">` element still goes through the shared script
+fetch, which does not load `data:` scripts. Nothing is fetched and no network is used.
+
+Verify: `crates/meow-js/tests/data_modules.rs` was RED on staging — every import resolved to
+"data:… is another origin, and cross-origin modules are not loaded" — and GREEN after:
+`a_dynamic_import_of_a_data_module_runs_and_its_export_reads` (percent-encoded body),
+`a_static_import_of_a_data_module_loads_it` (the prefetch queues it),
+`a_data_module_is_refused_under_a_script_src_that_does_not_name_data` (refused under `'self'`, loads
+under `data:`), `a_data_module_that_is_not_javascript_is_refused` (three non-JS types, page goes on),
+`an_over_cap_data_module_is_refused_and_the_page_goes_on` (through the hidden
+`with_data_module_cap` seam, since a test cannot spell out 32 MiB), and
+`a_base64_body_and_an_untyped_url_load`; two unit tests in `modules::tests` cover the type and body
+judgement and the relative import, and the fifteen tests of `tests/modules.rs` still pass.
+Date: 2026-12-20.

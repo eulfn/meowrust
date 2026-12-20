@@ -2,7 +2,9 @@
 //!
 //! A module and everything it imports come from the page's own origin (a `file:` page reads its own
 //! files): a cross-origin module would need CORS, which this build does not check, so it is refused,
-//! as a cross-origin `fetch()` is. Bare specifiers (`import "react"`) need an import map, which this
+//! as a cross-origin `fetch()` is. A `data:` URL is the page's own body carried in the import: it has
+//! no origin to reach, so it loads when it names a JavaScript type, held to the page's `script-src`
+//! as a classic `data:` script is. Bare specifiers (`import "react"`) need an import map, which this
 //! build does not read. Before the page's scripts run, the static imports of its modules are found by a
 //! light scan and fetched ahead, a level at a time and several at once, so linking a module graph does
 //! not wait on one round trip per file on the page's own thread; the prefetch stops waiting at its
@@ -28,6 +30,19 @@ pub(crate) const MAX_MODULES: usize = 512;
 
 /// Most bytes of module source one page may load.
 pub(crate) const MAX_MODULE_BYTES: usize = 32 << 20;
+
+thread_local! {
+    /// The body cap a `data:` module is read under: [`meow_net::MAX_BODY_BYTES`], or the value a test
+    /// set through [`with_data_module_cap`](crate::with_data_module_cap).
+    pub(crate) static BODY_CAP: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// The cap one module body is read under: the cap a fetched module's response is read under, or the
+/// cap a test set. [`prefetch`] and [`PageLoader`] read it where they start a fetch, so a test's
+/// value reaches the threads they start.
+fn body_cap() -> usize {
+    BODY_CAP.with(Cell::get).unwrap_or(meow_net::MAX_BODY_BYTES)
+}
 
 /// One fetched module: its text and the size of the body it came from, or why it could not be had.
 type Fetched = Result<(String, usize), String>;
@@ -103,6 +118,11 @@ pub(crate) fn allowed(page: Option<&url::Url>, url: &url::Url) -> bool {
 /// Why the page may not load a module from `url`, or `None` when it may: [`allowed`] with the words
 /// the import's error carries.
 pub(crate) fn refusal(page: Option<&url::Url>, url: &url::Url) -> Option<String> {
+    // A `data:` module is the page's own bytes, carried in the import: there is no origin to fetch
+    // from and nothing else to reach. Its type, the page's policy and the module caps judge it.
+    if url.scheme() == "data" {
+        return None;
+    }
     let ok = match page {
         Some(page) if page.scheme() == "file" && url.scheme() == "file" => {
             if in_folder(page, url) {
@@ -148,9 +168,47 @@ fn folder_path(page: &url::Url, url: &url::Url) -> Option<std::path::PathBuf> {
     inside.then_some(path)
 }
 
-/// A module's source for the page at `page`: a `file:` module from a `file:` page is judged again
-/// here and read from the real path the check judged; anything else is the shared script fetch.
-fn fetch_module(page: Option<&url::Url>, url: &str) -> Result<(String, usize), String> {
+/// A `data:` module: its source and the size of its body, or why it is not one. Only a JavaScript
+/// media type runs — `text/javascript`, `application/javascript`, or the URL naming no type at all,
+/// which is how a page writes out a body it already has; every other type is refused before the body
+/// is decoded, so a type this build will not run costs it nothing. The body is read through the
+/// shared decoder under the cap a fetched module's response is read under, so a `data:` module cannot
+/// carry more than one.
+fn data_module(url: &str, body_cap: usize) -> Result<(String, usize), String> {
+    let (meta, _) = url
+        .split_once(',')
+        .ok_or_else(|| "bad data: URL: no comma".to_owned())?;
+    let kind = meta
+        .strip_prefix("data:")
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(
+        kind.as_str(),
+        "" | "text/javascript" | "application/javascript"
+    ) {
+        return Err(format!("a data: module is not JavaScript: {kind}"));
+    }
+    let bytes = meow_net::decode_data_url(url, body_cap).map_err(|e| e.to_string())?;
+    Ok((meow_net::decode(&bytes, None).0, bytes.len()))
+}
+
+/// A module's source for the page at `page`: a `data:` module from its own URL, a `file:` module from
+/// a `file:` page judged again here and read from the real path the check judged; anything else is the
+/// shared script fetch.
+fn fetch_module(
+    page: Option<&url::Url>,
+    url: &str,
+    body_cap: usize,
+) -> Result<(String, usize), String> {
+    if url.starts_with("data:")
+        && let Ok(target) = url::Url::parse(url)
+    {
+        return data_module(target.as_str(), body_cap);
+    }
     if let Some(page) = page
         && page.scheme() == "file"
         && let Ok(target) = url::Url::parse(url)
@@ -290,6 +348,9 @@ pub(crate) fn prefetch(state: &Modules, roots: &[(String, String)], deadline: In
         let urls = Arc::new(std::mem::take(&mut level));
         let cursor = Arc::new(AtomicUsize::new(0));
         let (tx, rx) = channel::<(String, Fetched)>();
+        // Read here, on the page's thread: a test's cap is a thread-local, and the workers below
+        // start with the value the page had.
+        let body_cap = body_cap();
         for _ in 0..PREFETCH_THREADS.min(urls.len()) {
             // No slot, no thread: what the prefetch does not bring falls to the loader.
             let Some(slot) = crate::LiveSlot::take(&LIVE_MODULE_FETCHES, MAX_LIVE_MODULE_FETCHES)
@@ -305,7 +366,7 @@ pub(crate) fn prefetch(state: &Modules, roots: &[(String, String)], deadline: In
                     if Instant::now() >= deadline {
                         break;
                     }
-                    let got = fetch_module(page.as_ref(), url);
+                    let got = fetch_module(page.as_ref(), url, body_cap);
                     if tx.send((url.clone(), got)).is_err() {
                         break;
                     }
@@ -348,6 +409,16 @@ pub(crate) fn prefetch(state: &Modules, roots: &[(String, String)], deadline: In
     }
 }
 
+/// Whether the page's policy admits a module at `url`: a `data:` URL is judged as the classic script
+/// it is — `script-src` has to name it, and the importing module's nonce does not carry to it — while
+/// every other URL is a module import, which inherits its root's nonce (CSP3).
+fn admits(policy: &meow_net::ScriptPolicy, document: &str, url: &url::Url) -> bool {
+    if url.scheme() == "data" {
+        return policy.allows_external(document, url.as_str(), None);
+    }
+    policy.allows_module_import(document, url.as_str())
+}
+
 /// Add the allowed imports of the module `name` that have not been seen to `out`.
 fn queue_imports(
     page: Option<&url::Url>,
@@ -357,10 +428,11 @@ fn queue_imports(
     seen: &mut HashSet<String>,
     out: &mut Vec<String>,
 ) {
+    let document = page.map_or("", url::Url::as_str);
     for spec in static_imports(src) {
         if let Ok(url) = resolve(page, name, &spec)
             && allowed(page, &url)
-            && policy.allows_module_import(page.map_or("", url::Url::as_str), url.as_str())
+            && admits(policy, document, &url)
             && seen.insert(url.to_string())
         {
             out.push(url.to_string());
@@ -389,7 +461,7 @@ impl Resolver for PageResolver {
         }
         let document = page.as_ref().map_or("", url::Url::as_str);
         let policy = self.state.borrow().policy.clone();
-        if !policy.borrow().allows_module_import(document, url.as_str()) {
+        if !admits(&policy.borrow(), document, &url) {
             return Err(Error::new_resolving_message(
                 base,
                 name,
@@ -457,11 +529,13 @@ impl Loader for PageLoader {
                 };
                 let (tx, rx) = sync_channel(1);
                 let url = name.to_owned();
+                // Read here, on the page's thread, before the fetch's own thread starts.
+                let body_cap = body_cap();
                 let started = std::thread::Builder::new()
                     .name("meow-module".into())
                     .spawn(move || {
                         let _live = slot;
-                        tx.send(fetch_module(page.as_ref(), &url)).ok();
+                        tx.send(fetch_module(page.as_ref(), &url, body_cap)).ok();
                     });
                 let got = match started {
                     Err(_) => Err("could not start the module's fetch".to_owned()),
@@ -541,12 +615,57 @@ mod tests {
         let page = url::Url::from_file_path(inner.join("page.html")).unwrap();
         let link = url::Url::from_file_path(inner.join("link.js")).unwrap();
         let ok = url::Url::from_file_path(inner.join("ok.js")).unwrap();
-        let got = fetch_module(Some(&page), link.as_str());
-        let fine = fetch_module(Some(&page), ok.as_str());
+        let got = fetch_module(Some(&page), link.as_str(), meow_net::MAX_BODY_BYTES);
+        let fine = fetch_module(Some(&page), ok.as_str(), meow_net::MAX_BODY_BYTES);
         let _ = std::fs::remove_dir_all(&dir);
         let why = got.expect_err("the loader read a file outside the page's folder");
         assert!(why.starts_with("outside the page's folder"), "{why}");
         assert!(fine.is_ok_and(|(text, _)| text.contains("'ok'")));
+    }
+
+    /// A `data:` module is judged by its own type and body: the JavaScript types and a URL naming
+    /// none are its source, anything else is refused before the body is decoded.
+    #[test]
+    fn a_data_module_is_judged_by_its_type_and_its_body() {
+        let body = |url: &str| data_module(url, meow_net::MAX_BODY_BYTES);
+        assert_eq!(
+            body("data:text/javascript,export const v = 1").unwrap().0,
+            "export const v = 1"
+        );
+        assert_eq!(
+            body("data:application/javascript;charset=utf-8,%65xport const v = 1")
+                .unwrap()
+                .0,
+            "export const v = 1"
+        );
+        assert_eq!(
+            body("data:,export const v = 1").unwrap().0,
+            "export const v = 1"
+        );
+        assert_eq!(
+            body("data:text/javascript;base64,ZXhwb3J0IGNvbnN0IHYgPSAx")
+                .unwrap()
+                .0,
+            "export const v = 1"
+        );
+        assert!(body("data:text/plain,export const v = 1").is_err());
+        assert!(body("data:application/x-javascript,export const v = 1").is_err());
+        assert!(body("data:nocomma").is_err());
+    }
+
+    /// A `data:` module has no base of its own: a relative import inside it names nothing, and is
+    /// never resolved against the page.
+    #[test]
+    fn a_relative_import_inside_a_data_module_has_no_base() {
+        let page = url::Url::parse("http://a.test/app/page.html").unwrap();
+        assert!(
+            resolve(
+                Some(&page),
+                "data:text/javascript,import './x.js'",
+                "./x.js"
+            )
+            .is_err()
+        );
     }
 
     /// A page at the disk's root may import the root's own files, and nothing in a folder under it.

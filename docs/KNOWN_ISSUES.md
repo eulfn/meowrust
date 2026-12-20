@@ -98,8 +98,10 @@
   `XMLHttpRequest` is asynchronous (D125); its `responseType` takes `arraybuffer`, `blob` and
   `json` besides text, and `document` reads as text; a fetched body's bytes reach `arrayBuffer()`/`blob()`
   as sent, though `Blob` keeps its 1 MiB cap (D363); `indexedDB` is covered below (D375, D378); modules (D372) load only
-  from the page's own origin (a cross-origin one needs CORS, which is not checked) and bare specifiers
-  fail (no import maps), a static import the prefetch scan misses and every `import()` are fetched on
+  from the page's own origin (a cross-origin one needs CORS, which is not checked) or from a
+  `data:` URL carried in the import, which must name a JavaScript type and is judged by `script-src`
+  as a classic `data:` script is; bare specifiers fail (no import maps), a static import the
+  prefetch scan misses and every `import()` are fetched on
   the page's thread when QuickJS asks, `import.meta` carries no `url`, and a script element's `async`
   reads its attribute (a created script's is not `true` by default); classic scripts honour `async` and `defer` (D185), and every parsed script still runs — after
   the first paint now (F019), and `readyState` follows the page: `loading` while its scripts run,
