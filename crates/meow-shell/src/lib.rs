@@ -10,6 +10,7 @@ pub mod depth;
 pub mod exit;
 pub mod find;
 pub mod help;
+pub mod input_probe;
 pub mod interact;
 pub mod loading;
 pub mod nav;

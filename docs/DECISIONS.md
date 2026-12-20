@@ -4697,3 +4697,32 @@ and `no_attribute_member_carries_a_style_write_past_the_policy`; with the shell'
 disabled the two fragment tests fail, which is how they pin it. `scripts/gate.sh` and
 `scripts/headless_window.sh` as usual.
 Date: 2026-12-20.
+
+## D452: Real input reaches the page through winit
+
+Why: the wheel and key tests drive the document with Blitz's own events; nothing showed that winit's
+events, the ones a person's hand makes, get through the shell's `window_event` and blitz-shell's
+translation to the page (ALPHA item 6).
+
+How: `meow-shell --frames N --input-probe <page>` paints the page, lets its scripts run (the probe page
+`tests/fixtures/input_probe.html` focuses its `<input id=probe>`), and after the second frame feeds its
+own `window_event` the winit events of `input_probe::probe_events`: a `PointerMoved` to the window's
+middle (so the page under it has the hover a wheel scrolls), a `MouseWheel` of five lines down, and
+`KeyboardInput` presses and releases for m, e, o, w, built as winit builds them (`KeyEvent`'s fields
+are public in winit 0.31). They take every step real input takes: the shell's own key handling, then
+blitz-shell's. After the third frame it prints `input-probe: scrolled=<y> typed=<text>`
+(`input_probe::probe_report`). `scripts/headless_input.sh`, built on `headless_window.sh`, runs that
+under its own headless weston with `--frames 4` and fails unless the shell exits 0, prints exactly one
+probe line, `y` is above 0 and the input holds exactly `meow`. `--input-probe` without `--frames` is a
+usage error.
+
+Not covered: the run itself needs weston and a GPU, so it is not in the gate; the window-free parts are.
+
+Ceiling: a fixed handful of events, once per run; nothing a page can trigger.
+
+Verify: `crates/meow-shell/tests/input_probe.rs` (the probe's events move the pointer, turn the wheel
+down and spell `meow` in presses with text and releases without; the report reads the probe page's
+scroll and its focused input, `scrolled=0 typed=` at first and a scroll past 0 with `typed=meow` after
+the same input as Blitz events). Run on a machine with weston: `scripts/headless_input.sh` prints
+`headless_input: PROVED scrolled=<y> typed=meow …` and exits 0. `scripts/gate.sh` prints `GATE ok`.
+Date: 2026-12-20.
