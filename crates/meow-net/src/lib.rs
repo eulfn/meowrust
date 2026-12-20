@@ -2270,6 +2270,10 @@ struct Policy {
     /// leave for a URL. `None` when neither directive is named; a list that names only tokens this
     /// build cannot judge refuses every target, and so does an empty one.
     connect_sources: Option<Vec<Source>>,
+    /// The same for `script-src`, falling back to `default-src` — not `script-src-elem`, which CSP3
+    /// never consults for `eval`: whether a string-to-code path may run. `None` only when neither
+    /// directive is named; a list without `'unsafe-eval'` refuses every path.
+    eval_sources: Option<Vec<Source>>,
     /// The hash sources this policy names, with their decoded digests. A hash allows exactly the inline
     /// script whose text digests to it (CSP3).
     hashes: Vec<HashSource>,
@@ -2286,6 +2290,9 @@ enum Source {
     SameOrigin,
     /// `'unsafe-inline'`: an inline `<script>` (or an inline handler) counts as allowed.
     Inline,
+    /// `'unsafe-eval'`: a string-to-code path (`eval`, the `Function` constructors) may run. It
+    /// matches no URL; [`ScriptPolicy::allows_eval`] is what reads it.
+    UnsafeEval,
     /// `*`: any `http:`/`https:` URL (a `data:` or `blob:` script still needs its own source).
     AnyHttp,
     /// `'strict-dynamic'`: a modifier, not a source. When listed, CSP3 ignores the host, scheme,
@@ -2367,6 +2374,14 @@ impl ScriptPolicy {
         self.policies
             .iter()
             .all(|policy| policy.allows_inline_handler())
+    }
+
+    /// Whether a string-to-code path — `eval`, the `Function` constructors, a timer given a string —
+    /// may run under every policy. CSP3 grants it only with `'unsafe-eval'` in `script-src`, or in
+    /// `default-src` where that list stands in for it; `script-src-elem` and `script-src-attr` never
+    /// grant it. A policy that names neither list restricts nothing.
+    pub fn allows_eval(&self) -> bool {
+        self.policies.iter().all(|policy| policy.allows_eval())
     }
 
     /// Whether an inline `<script>` whose text is `text` runs under every policy: a nonce or a listed
@@ -2572,12 +2587,14 @@ impl Policy {
                 image_sources: None,
                 form_sources: None,
                 connect_sources: None,
+                eval_sources: None,
                 hashes: Vec::new(),
                 has_hash: false,
             };
         }
         let (sources, hashes, has_hash) = script_list(elem_raw.as_deref());
         let (attr_sources, _, attr_has_hash) = script_list(attr_raw.as_deref());
+        let (eval_sources, _, _) = script_list(script_raw.as_deref());
         Self {
             sources,
             attr_sources,
@@ -2587,6 +2604,7 @@ impl Policy {
             image_sources: image_raw.as_deref().map(url_sources),
             form_sources: form.as_deref().map(form_sources_of),
             connect_sources: connect_raw.as_deref().map(connect_sources),
+            eval_sources,
             hashes,
             has_hash,
         }
@@ -2608,6 +2626,14 @@ impl Policy {
                 .iter()
                 .any(|source| matches!(source, Source::Nonce(_)));
         !ignored && sources.contains(&Source::Inline)
+    }
+
+    /// Whether a string-to-code path may run under this policy: `'unsafe-eval'` in the `script-src`
+    /// list (or in `default-src` where it stands in for it), and nothing else.
+    fn allows_eval(&self) -> bool {
+        self.eval_sources
+            .as_ref()
+            .is_none_or(|sources| sources.contains(&Source::UnsafeEval))
     }
 
     /// Whether the document's inline `on…=` handlers run: CSP3 judges a handler by the
@@ -2927,6 +2953,7 @@ impl Source {
             "'none'" => return Some(Self::Nothing),
             "'self'" => return Some(Self::SameOrigin),
             "'unsafe-inline'" => return Some(Self::Inline),
+            "'unsafe-eval'" => return Some(Self::UnsafeEval),
             "'strict-dynamic'" => return Some(Self::StrictDynamic),
             "*" => return Some(Self::AnyHttp),
             _ => {}
@@ -3017,8 +3044,13 @@ impl Source {
     fn matches(&self, document: &Parts, url: &Parts) -> bool {
         match self {
             // A nonce and `'unsafe-inline'` are about inline scripts, not URLs, and `'strict-dynamic'`
-            // is a modifier the caller reads: none of them matches a URL by itself.
-            Self::Nothing | Self::Inline | Self::StrictDynamic | Self::Nonce(_) => false,
+            // is a modifier the caller reads: none of them matches a URL by itself. `'unsafe-eval'` is
+            // about string-to-code, which no URL is judged by.
+            Self::Nothing
+            | Self::Inline
+            | Self::UnsafeEval
+            | Self::StrictDynamic
+            | Self::Nonce(_) => false,
             Self::AnyHttp => matches!(url.scheme.as_deref(), Some("http" | "https")),
             // CSP3's scheme-part matching allows the secure upgrade: `http:` also matches `https:`,
             // the other way round never matches.

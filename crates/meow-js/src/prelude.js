@@ -315,6 +315,41 @@
     Object.defineProperty(Ev, k, { value: v, enumerable: true });
     Object.defineProperty(Ev.prototype, k, { value: v, enumerable: true });
   }
+  // CSP3: a `script-src` list without `'unsafe-eval'` refuses every string-to-code path — `eval`, the
+  // `Function` constructors of each function kind, and a timer given a string. QuickJS gives the
+  // embedder no eval hook, so `setEvalPolicy` (called by the engine once the policy is known, before
+  // any page script) swaps the two globals and each kind's `prototype.constructor` for one thrower.
+  // The real constructors stay in this closure: `realFunction` compiles the inline `on…=` handlers
+  // below, which are inline script judged by `'unsafe-inline'`, not eval. No page path reaches them —
+  // `Reflect.construct` constructs the value it is handed, and every `.constructor` a function,
+  // object, array or class exposes is the thrower.
+  const realFunction = Function;
+  // A plain `function`, not an arrow: `new Function(...)` constructs this value, and a constructed
+  // arrow throws TypeError before its body — an EvalError is what both forms must raise.
+  const evalRefusal = function () {
+    throw new EvalError("eval is refused by the page's Content-Security-Policy");
+  };
+  // bounded: four constructor objects, whatever the page does.
+  const refusableKinds = [realFunction];
+  for (const kind of [async function () {}, function* () {}, async function* () {}]) {
+    refusableKinds.push(Object.getPrototypeOf(kind).constructor);
+  }
+  let evalRefused = false;
+  const setEvalPolicy = (refused) => {
+    if (!refused || evalRefused) return;
+    evalRefused = true;
+    g.eval = evalRefusal;
+    g.Function = evalRefusal;
+    // A function kind's `prototype.constructor` is non-writable (as the spec makes it), so it is
+    // replaced rather than assigned; it is configurable, which is what lets this build take it away.
+    for (const kind of refusableKinds) {
+      Object.defineProperty(kind.prototype, "constructor", {
+        value: evalRefusal,
+        writable: true,
+        configurable: true,
+      });
+    }
+  };
   // An inline `onclick="..."` becomes a function once per (element, source). It is inline script: a
   // policy without 'unsafe-inline' (and a handler can carry no nonce) refuses it, so nothing compiles.
   const attrHandler = (el, type) => {
@@ -324,7 +359,7 @@
     const c = (el._ah ??= {})[type];
     if (c && c.src === src) return c.fn;
     let fn = null;
-    try { fn = new Function("event", src); } catch (e) { n.err("on" + type + " attribute", errText(e)); }
+    try { fn = realFunction("event", src); } catch (e) { n.err("on" + type + " attribute", errText(e)); }
     el._ah[type] = { src, fn };
     return fn;
   };
@@ -3490,18 +3525,25 @@
   let seq = 0;
   // bounded: fired and cleared entries leave; MAX_TIMERS_PER_TICK caps a tick, MEMORY_LIMIT the list.
   let timers = [];
-  const addTimer = (fn, delay, repeat, args) => {
-    if (typeof fn !== "function") return 0;
+  const addTimer = (fn, delay, repeat, args, name) => {
+    if (typeof fn !== "function") {
+      // A string is code: a policy without `'unsafe-eval'` refuses it and says so. This build never
+      // compiles one, so either way the timer runs nothing.
+      if (typeof fn === "string" && evalRefused) {
+        n.err(name, "a string timer is refused by the page's Content-Security-Policy");
+      }
+      return 0;
+    }
     delay = Math.max(Number(delay) || 0, 0);
     const t = { id: ++seq, fn, args, due: n.now() + delay, every: repeat ? Math.max(delay, 4) : 0 };
     timers.push(t);
     return t.id;
   };
   const clear = (id) => { timers = timers.filter((t) => t.id !== id); };
-  g.setTimeout = (fn, d, ...a) => addTimer(fn, d, false, a);
-  g.setInterval = (fn, d, ...a) => addTimer(fn, d, true, a);
+  g.setTimeout = (fn, d, ...a) => addTimer(fn, d, false, a, "setTimeout");
+  g.setInterval = (fn, d, ...a) => addTimer(fn, d, true, a, "setInterval");
   g.clearTimeout = g.clearInterval = g.cancelAnimationFrame = clear;
-  g.requestAnimationFrame = (fn) => addTimer((...a) => fn(n.now()), 16, false, []);
+  g.requestAnimationFrame = (fn) => addTimer((...a) => fn(n.now()), 16, false, [], "requestAnimationFrame");
   // A back-to-top button or a scroll-restoration script calls these; the shell applies the y offset
   // on the next tick and clamps it to the document there. `left` is ignored (one vertical viewport)
   // and `behavior` is accepted but scrolls at once.
@@ -3772,6 +3814,9 @@
     value: {
       // D90: `window.matchMedia`'s lists hear a scheme flip here; the walk lives beside the lists.
       mediaSchemeChanged,
+      // The engine sets a `script-src` without `'unsafe-eval'` here, before any page script: the
+      // string-to-code paths refuse from then on.
+      evalPolicy: setEvalPolicy,
       // A throw the engine caught after JS unwound (a `<script>`'s): report it to the page, and say
       // whether a handler took it.
       error(init) {

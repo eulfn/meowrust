@@ -4494,3 +4494,45 @@ the report's own cases still pass; the nav unit test `urls_name_every_tab_and_ma
 pinned the query in `Tabs::urls` and pins the stripped line now. `scripts/gate.sh` and
 `scripts/headless_window.sh` as usual.
 Date: 2026-12-20.
+
+## D424: `script-src` without `'unsafe-eval'` refuses every string-to-code path
+
+Why: `ScriptPolicy` parsed `'unsafe-eval'` as a token it could not judge, so `eval` and
+`new Function` ran under any policy — a page with a strict `script-src` could still hand a string to
+the engine, which is the sink CSP's `'unsafe-eval'` exists to close, and the directive was accepted
+and silently ignored.
+
+How: `ScriptPolicy::allows_eval` reads `'unsafe-eval'` out of the `script-src` list, or out of
+`default-src` where that list stands in for it; `script-src-elem` and `script-src-attr` never grant
+it (CSP3 consults `script-src` alone), so a policy that names `'unsafe-eval'` only in an element
+list still refuses, which is the stricter reading. The token is its own `Source::UnsafeEval`, which
+matches no URL. QuickJS gives the embedder no eval hook, so the refusal is installed by replacing
+values: `set_script_policy` calls the prelude's `__meow.evalPolicy` before any page script runs
+(the policy arrives after the prelude is built, and a per-call check is impossible — `eval` must
+stay the engine's own direct eval when the policy allows it), and the prelude swaps `eval`,
+`Function` and the `prototype.constructor` of the function, async function, generator and async
+generator kinds for one plain function that throws `EvalError` (plain, so `new Function(...)`
+throws `EvalError` rather than the `TypeError` a constructed arrow raises). The real constructors
+stay in the prelude's closure, where the inline-handler compiler uses one — an `on…=` attribute is
+inline script, judged by `'unsafe-inline'`, never by `'unsafe-eval'` — and no page path reaches
+them: `Reflect.construct` constructs the value it is handed, and every `.constructor` reachable from
+a function, an object, an array or a class is the thrower. A timer given a string still runs
+nothing (this build never compiled one) and now reports the refusal; with no policy or with
+`'unsafe-eval'` nothing changes. A worker is a separate realm the page can only send JSON to, so its
+own `eval` is not a way back into the page; the worker's own policy is not read, as KNOWN_ISSUES
+says.
+
+Verify: `crates/meow-js/tests/eval_policy.rs` was RED on staging first (every refusal test returned
+a value instead of `EvalError`) and GREEN after: `a_direct_eval_is_refused_without_unsafe_eval`,
+`an_indirect_eval_is_refused_without_unsafe_eval` (`(0, eval)` and `globalThis.eval`),
+`a_function_constructor_is_refused_without_unsafe_eval` (`Function(...)` and `new Function(...)`),
+`a_functions_constructor_property_is_refused_without_unsafe_eval`,
+`an_async_functions_constructor_is_refused_without_unsafe_eval`,
+`a_generators_constructor_is_refused_without_unsafe_eval`,
+`an_async_generators_constructor_is_refused_without_unsafe_eval`,
+`a_hostile_page_cannot_recover_a_constructor` (eight recovery routes, `Reflect.construct` and
+`Object.getPrototypeOf` included, each `EvalError`), and
+`a_string_timer_runs_nothing_and_an_inline_handler_still_runs` (two string timers reported and never
+run, a function timer still runs, an inline `onclick` still compiles);
+`unsafe_eval_allows_every_path` and `with_no_policy_every_path_works` hold the other side.
+Date: 2026-12-20.
