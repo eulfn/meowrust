@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use blitz_dom::{DocumentConfig, LocalName, Namespace, Node, NodeData, QualName, ns};
@@ -31,6 +31,15 @@ pub const DEFAULT_DIR: &str = concat!(
 );
 pub const WPT_REVISION: &str = "0f9391c";
 pub const EXPECTED_CASES: usize = 1973;
+
+/// The gate prints lines starting with SKIP CONFORMANCE when either suite is missing.
+pub fn skip_message(suite: &str, dir: &Path, env: &str) -> String {
+    format!(
+        "SKIP CONFORMANCE {suite}=0/0: {} absent (run bash scripts/fetch-conformance-ref.sh \
+         for WPT {WPT_REVISION} and tokenizer data, or set {env})",
+        dir.display()
+    )
+}
 
 /// markup5ever's `ns!` table has `svg` and `html` but not MathML.
 fn math_ns() -> Namespace {
@@ -479,6 +488,19 @@ pub fn baseline_reason(id: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conformance_fetch_pin_and_skip_message_agree() {
+        assert_eq!(WPT_REVISION.len(), 40);
+        assert!(WPT_REVISION.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        let script = include_str!("../../../scripts/fetch-conformance-ref.sh");
+        let pin = format!("readonly WPT_REVISION={WPT_REVISION}");
+        assert!(script.lines().any(|line| line == pin));
+        let message = skip_message("html5lib", &dat_dir(), ENV_DIR);
+        assert!(message.starts_with("SKIP CONFORMANCE html5lib=0/0"));
+        assert!(message.contains("bash scripts/fetch-conformance-ref.sh"));
+        assert!(message.contains(WPT_REVISION));
+    }
 
     #[test]
     fn dat_cases_count_and_first_case() {

@@ -71,3 +71,13 @@ Bookmarks, the visit history, the saved session and `localStorage` are per-user 
 ```sh
 rm -f "$HOME/.local/bin/meow-shell" "$HOME/.local/share/applications/meowrust.desktop"
 ```
+
+## Conformance data for source checkouts
+
+From the repository root, run `bash scripts/fetch-conformance-ref.sh` once with network access.
+It fetches the pinned WPT tree-construction cases into `ref/wpt` and the tokenizer cases into
+`ref/html5lib-tests`. Both are gitignored. Use `--replace` to move a mismatched checkout aside
+and fetch the pin. Run the command in the main checkout to share its data with linked worktrees.
+The gate uses the main checkout's `ref/` only when the worktree has no `ref/` of its own.
+Explicit `MEOW_HTML5LIB_DIR` and `MEOW_HTML5LIB_TOKENIZER_DIR` paths take precedence.
+Tests stay offline and the gate fails on `SKIP` by default.
