@@ -42,7 +42,7 @@ pub fn site_of(url: &str) -> Option<String> {
 fn collapse(s: &str) -> String {
     let mut out = String::new();
     for word in s.split(|c: char| c.is_whitespace() || c.is_control()) {
-        let word: String = word.chars().filter(|c| !is_bidi_control(*c)).collect();
+        let word: String = word.chars().filter(|c| !is_title_control(*c)).collect();
         if !word.is_empty() {
             if !out.is_empty() {
                 out.push(' ');
@@ -53,13 +53,12 @@ fn collapse(s: &str) -> String {
     out
 }
 
-/// The Unicode bidirectional controls: invisible, and a title can use them to reverse the order
-/// its text reads in — a name stored one way shown another. A one-line title has no direction to
-/// set, so they are dropped.
-fn is_bidi_control(c: char) -> bool {
+/// Strip direction controls and invisible separators, keeping U+200D for joined emoji.
+fn is_title_control(c: char) -> bool {
     matches!(
         c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{00AD}' | '\u{061C}' | '\u{200B}'..='\u{200C}' | '\u{200E}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
     )
 }
 

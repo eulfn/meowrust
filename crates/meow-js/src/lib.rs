@@ -2236,11 +2236,14 @@ impl Js {
         // Heavy pages run their scripts in slices: while parser scripts are still due, nothing of the
         // page's own runs between two of them — no timer, no added script — so the page sees the order
         // one uninterrupted run gives it. The tick after `load` runs what waited.
-        if self.scripts_running() {
-            return 0;
-        }
-        let ran = self.run_timers(now) + usize::from(self.media_scheme_changed());
-        self.run_added();
+        let loading = self.scripts_running();
+        let ran = if loading {
+            0
+        } else {
+            let ran = self.run_timers(now) + usize::from(self.media_scheme_changed());
+            self.run_added();
+            ran
+        };
         if let Err(e) = self.idb.borrow_mut().flush(false, now) {
             self.log_error(format!("meow-js: indexedDB: {e}"));
         }
@@ -2253,7 +2256,7 @@ impl Js {
             let mut storage = self.storage.borrow_mut();
             let result = storage.flush(false, now);
             let dropped = storage.take_dropped();
-            let events = if result.is_ok() {
+            let events = if !loading && result.is_ok() {
                 storage.poll(now)
             } else {
                 Vec::new()
@@ -7160,6 +7163,14 @@ mod tests {
             left > Duration::from_millis(100) && left < Duration::from_millis(250),
             "half an idle second left {left:?} of JS, not the quarter of a second per second a page earns"
         );
+    }
+
+    #[test]
+    fn due_offsets_reject_overflow_and_nonfinite_times() {
+        assert_eq!(due_offset(18_446_744_073_709_552.0), None);
+        assert_eq!(due_offset(f64::INFINITY), None);
+        assert_eq!(due_offset(f64::NAN), None);
+        assert_eq!(due_offset(4.9), Some(Duration::from_micros(4900)));
     }
 
     #[test]

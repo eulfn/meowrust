@@ -63,6 +63,36 @@ fn only_file(dir: &Path) -> String {
 }
 
 #[test]
+fn a_tick_flushes_batched_writes_between_parser_scripts() {
+    let dir = storage("slices");
+    let url = "https://a.example/";
+    let mut doc = page(
+        url,
+        "<script>localStorage.setItem('k', 'first'); localStorage.setItem('k', 'second');</script>\
+         <script>localStorage.clear();</script>",
+    );
+    let mut js = meow_js::prepare(
+        &doc,
+        Some(url),
+        None,
+        Default::default(),
+        "",
+        "UTF-8",
+        "text/html",
+        "",
+    )
+    .unwrap();
+    js.begin_scripts(&mut doc);
+    let (done, errors) = js.run_script_slice(&mut doc, Duration::ZERO);
+    assert!(!done && errors.is_empty(), "{errors:?}");
+    assert_eq!(only_file(&dir), r#"{"k":"first"}"#);
+    js.enter(&mut doc, |_| {
+        js.tick(Instant::now() + Duration::from_secs(2))
+    });
+    assert_eq!(only_file(&dir), r#"{"k":"second"}"#);
+}
+
+#[test]
 fn local_storage_persists_per_origin_across_documents() {
     let dir = storage("persist");
     let (doc, errs) = run(
