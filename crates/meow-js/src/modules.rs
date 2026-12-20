@@ -55,8 +55,32 @@ const PREFETCH_THREADS: usize = 6;
 /// that imports in a loop (or reloads itself) would otherwise pile threads up.
 const MAX_LIVE_MODULE_FETCHES: usize = 16;
 
+/// Most of those threads one page may hold: half, so a page whose fetches hang still leaves the
+/// other half for every other page.
+const MAX_PAGE_MODULE_FETCHES: usize = MAX_LIVE_MODULE_FETCHES / 2;
+
 /// Module fetch threads alive now, in every page.
 static LIVE_MODULE_FETCHES: AtomicUsize = AtomicUsize::new(0);
+
+/// One thread of a page's share of the module fetch threads: the thread owns its slot and drops it
+/// when it ends, so the page's count follows the threads that are really alive.
+struct PageSlot(Arc<AtomicUsize>);
+
+impl PageSlot {
+    fn take(live: &Arc<AtomicUsize>) -> Option<Self> {
+        live.try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n < MAX_PAGE_MODULE_FETCHES).then_some(n + 1)
+        })
+        .ok()
+        .map(|_| PageSlot(live.clone()))
+    }
+}
+
+impl Drop for PageSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// What the page's modules share with the engine: the page's address, the sources fetched ahead, and
 /// what has been loaded so far against the caps.
@@ -69,6 +93,8 @@ pub(crate) struct ModuleState {
     pub(crate) fetched: HashMap<String, Result<String, String>>,
     loaded: usize,
     bytes: usize,
+    /// The page's module fetch threads alive now, bounded by [`MAX_PAGE_MODULE_FETCHES`].
+    live: Arc<AtomicUsize>,
 }
 
 pub(crate) type Modules = Rc<RefCell<ModuleState>>;
@@ -373,6 +399,9 @@ pub(crate) fn prefetch(state: &Modules, roots: &[(String, String)], deadline: In
         let body_cap = body_cap();
         for _ in 0..PREFETCH_THREADS.min(urls.len()) {
             // No slot, no thread: what the prefetch does not bring falls to the loader.
+            let Some(page_slot) = PageSlot::take(&state.borrow().live) else {
+                break;
+            };
             let Some(slot) = crate::LiveSlot::take(&LIVE_MODULE_FETCHES, MAX_LIVE_MODULE_FETCHES)
             else {
                 break;
@@ -380,6 +409,7 @@ pub(crate) fn prefetch(state: &Modules, roots: &[(String, String)], deadline: In
             let (urls, cursor, tx, page) = (urls.clone(), cursor.clone(), tx.clone(), page.clone());
             let worker = move || {
                 let _live = slot;
+                let _page = page_slot;
                 loop {
                     let at = cursor.fetch_add(1, Ordering::Relaxed);
                     let Some(url) = urls.get(at) else { break };
@@ -532,13 +562,20 @@ impl Loader for PageLoader {
                     .deadline
                     .get()
                     .saturating_duration_since(Instant::now());
-                // A spent budget, or the browser's module fetch threads all busy, starts no thread.
+                // A spent budget, or the page's share (or the browser's threads) all busy, starts
+                // no thread.
                 if wait.is_zero() {
                     return Err(Error::new_loading_message(
                         name,
                         "the script budget is spent",
                     ));
                 }
+                let Some(page_slot) = PageSlot::take(&self.state.borrow().live) else {
+                    return Err(Error::new_loading_message(
+                        name,
+                        "too many module fetches in flight for this page",
+                    ));
+                };
                 let Some(slot) =
                     crate::LiveSlot::take(&LIVE_MODULE_FETCHES, MAX_LIVE_MODULE_FETCHES)
                 else {
@@ -555,6 +592,7 @@ impl Loader for PageLoader {
                     .name("meow-module".into())
                     .spawn(move || {
                         let _live = slot;
+                        let _page = page_slot;
                         tx.send(fetch_module(page.as_ref(), &url, body_cap)).ok();
                     });
                 let got = match started {
