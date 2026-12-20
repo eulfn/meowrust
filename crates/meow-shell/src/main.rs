@@ -17,8 +17,8 @@ use blitz_dom::Document;
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
 use blitz_traits::shell::ColorScheme;
 use meow_shell::chrome::{
-    AddressField, ChromeRenderer, StripAction, StripButton, TabStrip, address_caret_at,
-    address_row, chrome_inset, strip_action,
+    AddressField, ChromeRenderer, RowPress, StripAction, StripButton, TabStrip, address_caret_at,
+    address_row, chrome_inset, row_press, strip_action,
 };
 use meow_shell::crash;
 use meow_shell::exit::{EXIT_WAIT, quiet_before_exit};
@@ -1263,6 +1263,32 @@ impl Shell {
 
     /// A left press at (`x`, `y`) device pixels in the drawn address row: the address bar opens if it was
     /// closed, with the caret at the clicked character. `false` when the row is not under the press.
+    /// A left press at (`x`, `y`) device pixels on the stop button while the active tab loads: stop
+    /// the load, as Esc does. `false` when the button is not there or not under the press.
+    fn stop_press(&mut self, window_id: WindowId, x: f64, y: f64) -> bool {
+        if self.pending.is_none() {
+            return false;
+        }
+        let Some(view) = self.inner.windows.get(&window_id) else {
+            return false;
+        };
+        let renderer = &view.renderer;
+        let loading = renderer.state.loading_since.is_some();
+        let press = row_press(
+            &renderer.tabs,
+            renderer.state.scale,
+            renderer.width(),
+            loading,
+            x,
+            y,
+        );
+        if press != RowPress::Stop {
+            return false;
+        }
+        self.stop_load(window_id);
+        true
+    }
+
     fn address_press(&mut self, window_id: WindowId, x: f64, y: f64) -> bool {
         let Some(view) = self.inner.windows.get(&window_id) else {
             return false;
@@ -2397,6 +2423,11 @@ impl ApplicationHandler for Shell {
             // A left press in the address row focuses the field there; a left press on the page
             // while the address bar is open closes it and goes on to the page.
             if button == StripButton::Left {
+                // The stop button (The loading bar has a stop button) does what Esc does.
+                if self.stop_press(window_id, position.x, position.y) {
+                    self.swallow_release = true;
+                    return;
+                }
                 if self.address_press(window_id, position.x, position.y) {
                     self.swallow_release = true;
                     return;
