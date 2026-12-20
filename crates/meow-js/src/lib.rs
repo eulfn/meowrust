@@ -1945,7 +1945,14 @@ impl Js {
     /// `script-src-attr`, which is a different list from the one the page's `<script>` elements read.
     pub fn set_script_policy(&mut self, policy: meow_net::ScriptPolicy) {
         self.inline_handlers.set(policy.allows_inline_handler());
+        let eval_refused = !policy.allows_eval();
         *self.policy.borrow_mut() = policy;
+        // The eval refusal is installed here, before any page script runs: the prelude cannot know the
+        // policy at setup (it arrives now), and a per-call check is impossible — `eval` has to stay the
+        // engine's own direct eval when the policy allows it.
+        let _: Option<()> = self.host("evalPolicy", |ctx| {
+            Ok(rquickjs::Value::new_bool(ctx.clone(), eval_refused))
+        });
     }
 
     /// A count that moves whenever a native that may have changed the document ran (P2-8), so the shell
