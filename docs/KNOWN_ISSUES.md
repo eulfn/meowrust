@@ -364,9 +364,9 @@
   the certificate interstitial (D81) is the only way past a failure. | minor | audit-root-store | open,
   recorded in D166; `rustls-platform-verifier` and any revocation check are separate decisions
 - The cross-site `SameSite=Strict` withholding (D167) names every cookie the jar would send (D184
-  probes each directory of the request path). The jar lock cannot be held across `call()`, so the hop
-  removes the Strict cookies, sends, and puts them back; a same-site request that overlaps that window
-  on another thread could miss the Strict cookie. `SameSite=Lax` and `SameSite=None` are sent on every
+  probes each directory of the request path) and sends the hop from a jar of its own carrying all of
+  them but the Strict ones, so the shared jar is never mutated. `SameSite=Lax` and `SameSite=None`
+  are sent on every
   top-level navigation, as a browser sends `Lax` for a top-level GET. A move (Back/Forward) lands with
   no initiator, so a reload of that entry sends the Strict cookies even when the entry was first
   reached cross-site. | minor |
