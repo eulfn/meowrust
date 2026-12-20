@@ -1,4 +1,4 @@
-//! R28 and R29 without a display: each case spawns the real binary, so the exit code and the
+//! R28 and R29 without a display: startup cases spawn the real binary, so the exit code and the
 //! message on stderr are what a user sees. Nothing here needs a compositor, a GPU or the network
 //! beyond a loopback socket (`R19`).
 
@@ -301,4 +301,69 @@ fn a_non_numeric_frame_count_is_a_usage_error() {
     assert_returned_within_5s(elapsed);
     assert_eq!(exit_code(&output), 2, "stderr: {stderr}");
     assert!(stderr.contains("usage:"), "stderr: {stderr}");
+}
+
+#[test]
+fn window_present_result() {
+    use meow_shell::exit::WindowExit;
+
+    const CASE: &str = "MEOW_TEST_WINDOW_RESULT";
+    if let Ok(case) = std::env::var(CASE) {
+        let run = WindowExit::default();
+        let mut stops = 0;
+        let mut drawn = 0;
+        let html = "<body style='background:blue'>frame</body>";
+        let mut doc = meow_shell::build_document(html, "file:///page.html", None);
+        doc.viewport_mut().window_size = (640, 480);
+        doc.resolve_at_time_origin();
+        let present = |frame| match (case.as_str(), frame) {
+            ("present", 2) => Err("surface texture unavailable"),
+            _ => Ok(()),
+        };
+        for frame in 1..=2 {
+            let mut scene = anyrender::Scene::new();
+            blitz_paint::paint_scene(&mut scene, &mut doc, 1.0, 640, 480, 0, 0);
+            assert!(!scene.commands.is_empty());
+            if !run.after_present(present(frame), || stops += 1) {
+                break;
+            }
+            drawn += 1;
+        }
+        if case == "present" {
+            assert_eq!((drawn, stops), (1, 1));
+        } else {
+            assert_eq!((drawn, stops), (2, 0));
+        }
+        let result = match case.as_str() {
+            "lost" => Err("broken pipe".to_owned()),
+            _ => Ok(()),
+        };
+        let code = run.finish(result);
+        assert_eq!(code == std::process::ExitCode::SUCCESS, case == "ok");
+        std::process::exit(i32::from(code == std::process::ExitCode::FAILURE));
+    }
+
+    for (case, expected, message) in [
+        ("ok", 0, ""),
+        ("lost", 1, "meow-shell: compositor lost: broken pipe\n"),
+        (
+            "present",
+            1,
+            "meow-shell: present failed: surface texture unavailable\n",
+        ),
+    ] {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "window_present_result", "--nocapture"])
+            .env(CASE, case)
+            .output()
+            .unwrap();
+        assert_eq!(exit_code(&output), expected, "{case}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        let errors: Vec<_> = stderr
+            .lines()
+            .filter(|l| l.starts_with("meow-shell: "))
+            .collect();
+        assert_eq!(errors, message.lines().collect::<Vec<_>>());
+    }
 }

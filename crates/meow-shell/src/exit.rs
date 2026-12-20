@@ -5,6 +5,8 @@
 //! libEGL's finaliser while a worker thread was mid-rustls-handshake, with aws-lc-rs aborting inside its
 //! entropy setup. It is a signal, not a Rust panic, so the crash report of D54 never sees it.
 
+use std::process::ExitCode;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use meow_net::wait_until_quiet;
@@ -27,4 +29,41 @@ pub fn quiet_before_exit(deadline: Duration) -> Option<usize> {
         return None;
     }
     Some(meow_net::inflight())
+}
+
+/// A requested winit exit can return Ok even when the renderer failed.
+#[derive(Default)]
+pub struct WindowExit {
+    failure: OnceLock<&'static str>,
+}
+
+impl WindowExit {
+    /// Stop before counting a failed frame. Only the first failure requests shutdown.
+    pub fn after_present(&self, result: Result<(), &'static str>, stop: impl FnOnce()) -> bool {
+        if let Err(reason) = result
+            && self.failure.set(reason).is_ok()
+        {
+            stop();
+        }
+        self.failure.get().is_none()
+    }
+
+    /// Drain the network even when winit itself failed. Prefer the original frame error
+    /// if the compositor also disconnected while the window was closing.
+    pub fn finish(&self, result: Result<(), String>) -> ExitCode {
+        let pending = quiet_before_exit(EXIT_WAIT);
+        meow_net::save_cookies_now();
+        if let Some(reason) = self.failure.get() {
+            eprintln!("meow-shell: present failed: {reason}");
+            return ExitCode::FAILURE;
+        }
+        if let Err(error) = result {
+            eprintln!("meow-shell: compositor lost: {error}");
+            return ExitCode::FAILURE;
+        }
+        if let Some(in_flight) = pending {
+            eprintln!("meow-shell: exiting with {in_flight} requests still in flight");
+        }
+        ExitCode::SUCCESS
+    }
 }

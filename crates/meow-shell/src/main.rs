@@ -1,7 +1,7 @@
 //! `meow-shell <target> [--frames N]`: open a Blitz window, load one page through `meow-net`, then
 //! either render N frames and exit 0, or run until the window is closed.
 //!
-//! Exit codes follow `meow`: 0 ok, 1 the target is unreadable or the window cannot start, 2 usage.
+//! Exit codes follow `meow`: 0 ok, 1 the target is unreadable or the window fails, 2 usage.
 
 use std::future::Future;
 use std::pin::pin;
@@ -21,7 +21,7 @@ use meow_shell::chrome::{
     address_row, chrome_inset, row_press, strip_action,
 };
 use meow_shell::crash;
-use meow_shell::exit::{EXIT_WAIT, quiet_before_exit};
+use meow_shell::exit::WindowExit;
 use meow_shell::find::{find_after, select_match};
 use meow_shell::interact::{
     Activation, LinkNav, activate, focus_step, hovered_link, hovered_new_tab_link, page_wants_keys,
@@ -96,13 +96,8 @@ fn main() -> ExitCode {
 }
 
 fn run(started: Instant) -> ExitCode {
-    // R28/T35: every failure on the window path inside blitz-shell/anyrender_vello is a panic, not
-    // a `Result` (F008 §5 — a compositor that dies mid-run, plus six more `expect`/`unwrap` sites),
-    // and neither the probe nor the event-loop mapping can catch them. This hook is the backstop: it
-    // prints the payload as a `meow-shell: …` line and exits 1, so no path exits 101. Exiting from
-    // here skips unwinding, which also avoids the View-drop-after-loop segfault (F008 §8). The
-    // explicit probe and event-loop checks below stay: they give better messages for the common
-    // cases.
+    // The hook remains a backstop for dependency panics, including adapter selection.
+    // Frame and event-loop errors return through WindowExit.
     std::panic::set_hook(Box::new(|info| {
         let payload = info.payload();
         let message = payload
@@ -363,20 +358,10 @@ fn run(started: Instant) -> ExitCode {
     let ran = event_loop.run_app(Box::new(application));
     session.mark_clean();
     drop(session_lock);
-    if let Err(error) = ran {
-        eprintln!("meow-shell: {error}");
-        return ExitCode::from(1);
+    let status = clock.exit.finish(ran.map_err(|error| error.to_string()));
+    if status != ExitCode::SUCCESS {
+        return status;
     }
-
-    // F011 (1): a sub-resource or a page's `fetch()` can still be inside the network here (a TLS
-    // handshake, in the survey's crash). Tearing the process down under one aborts inside aws-lc-rs and
-    // is a signal, not a panic, so nothing else reports it. Give the network a bounded chance to go
-    // quiet, and say what was left when it does not.
-    if let Some(in_flight) = quiet_before_exit(EXIT_WAIT) {
-        eprintln!("meow-shell: exiting with {in_flight} requests still in flight");
-    }
-    // A cookie change in the writer's last debounce window is saved before the process goes.
-    meow_net::save_cookies_now();
 
     let rendered_count = clock.frames.load(Ordering::Relaxed);
     if frames.is_some() {
@@ -629,6 +614,7 @@ impl RefreshChain {
 /// to the first one in whole ms (0 until that frame is counted). `main` starts it at the process
 /// start and reads it after the loop; a page has no say in either number.
 struct FrameClock {
+    exit: WindowExit,
     started: Instant,
     frames: AtomicUsize,
     first_ms: AtomicU64,
@@ -638,6 +624,7 @@ impl FrameClock {
     fn new(started: Instant) -> Self {
         Self {
             started,
+            exit: WindowExit::default(),
             frames: AtomicUsize::new(0),
             first_ms: AtomicU64::new(0),
         }
@@ -2213,6 +2200,25 @@ impl Shell {
         true
     }
 
+    // Blitz also paints the first frame when the renderer signals ResumeReady.
+    fn dispatch_proxy(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.inner.proxy_wake_up(event_loop);
+        self.check_present(event_loop);
+    }
+
+    fn check_present(&mut self, event_loop: &dyn ActiveEventLoop) -> bool {
+        let result = self
+            .inner
+            .windows
+            .values()
+            .try_for_each(|view| view.renderer.inner().present_result());
+        self.clock.exit.after_present(result, || {
+            // Drop the Wayland surface while the event loop is still alive.
+            self.inner.windows.clear();
+            event_loop.exit();
+        })
+    }
+
     fn add_window(&mut self, window: WindowConfig<WindowRend>) {
         self.inner.add_window(window);
         // The View seeds its viewport from winit's theme (`Light` when the backend reports none); the
@@ -2322,7 +2328,7 @@ impl ApplicationHandler for Shell {
             // U1: a script's navigation (the one marked `Refuse`) does not cancel a load the user typed.
             if request.download == Download::Refuse && !page_may_navigate(self.typed_load_pending())
             {
-                return self.inner.proxy_wake_up(event_loop);
+                return self.dispatch_proxy(event_loop);
             }
             // F4's thread half: a page that keeps navigating to a server that never answers leaves one
             // fetch thread per wake alive until its fetch times out. At the cap the page's own
@@ -2332,7 +2338,7 @@ impl ApplicationHandler for Shell {
                 self.cap_noted = false;
             } else if request.download == Download::Refuse {
                 self.note_abandoned_cap();
-                return self.inner.proxy_wake_up(event_loop);
+                return self.dispatch_proxy(event_loop);
             }
             // A form whose target is `_blank` goes behind the active tab, the way a `target=_blank`
             // link does. Its body, scheme rules and history mark are the in-place submit's; only the
@@ -2340,7 +2346,7 @@ impl ApplicationHandler for Shell {
             if request.new_tab {
                 if !Self::background_tab_fits(self.tabs.is_full()) {
                     self.set_title(window_id, &Self::tab_limit_message());
-                    return self.inner.proxy_wake_up(event_loop);
+                    return self.dispatch_proxy(event_loop);
                 }
                 let post = request
                     .post
@@ -2366,7 +2372,7 @@ impl ApplicationHandler for Shell {
                     }
                     Next::Load(load) => self.start_load(window_id, load, Some(nav), false),
                 }
-                return self.inner.proxy_wake_up(event_loop);
+                return self.dispatch_proxy(event_loop);
             }
             let showing = self.showing_certificate();
             if let Some(control) = certificate_click(&request.url, showing.as_ref()) {
@@ -2376,16 +2382,16 @@ impl ApplicationHandler for Shell {
                         Some(pending) => {
                             self.tabs.tab_mut().nav.certificate_continue_next(&pending)
                         }
-                        None => return self.inner.proxy_wake_up(event_loop),
+                        None => return self.dispatch_proxy(event_loop),
                     },
                     // Nothing to go back to leaves the certificate page where it is.
                     meow_nav::CertControl::Back => match self.tabs.tab_mut().nav.back_next() {
                         Some(next) => next,
-                        None => return self.inner.proxy_wake_up(event_loop),
+                        None => return self.dispatch_proxy(event_loop),
                     },
                 };
                 self.apply_next(window_id, next);
-                return self.inner.proxy_wake_up(event_loop);
+                return self.dispatch_proxy(event_loop);
             }
             self.remember_scroll(window_id);
             let replace = request.replace;
@@ -2435,7 +2441,7 @@ impl ApplicationHandler for Shell {
                 // document. A marked request is such a move whatever URL it names; an unmarked one
                 // only when it is this page's address with another fragment.
                 None if self.fragment_navigation(window_id, &request.url, request.fragment) => {
-                    return self.inner.proxy_wake_up(event_loop);
+                    return self.dispatch_proxy(event_loop);
                 }
                 // `location.replace` loads in the current entry's place; every other GET pushes.
                 None if replace => self
@@ -2451,7 +2457,7 @@ impl ApplicationHandler for Shell {
             };
             self.apply_next(window_id, next);
         }
-        self.inner.proxy_wake_up(event_loop);
+        self.dispatch_proxy(event_loop);
     }
 
     fn window_event(
@@ -2613,6 +2619,9 @@ impl ApplicationHandler for Shell {
             _ => {}
         }
         self.inner.window_event(event_loop, window_id, event);
+        if redraw && !self.check_present(event_loop) {
+            return;
+        }
         // blitz-shell resets the view's inset on a resize; the room for the strip and the address row
         // is given back here.
         self.apply_page_inset(window_id);
