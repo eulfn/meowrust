@@ -2623,11 +2623,12 @@ is appended to `body`; a write never opens the document, so it appends. A `<scri
 rebuilt with `createElement` and moved in instead of being inserted as parsed, so it runs through the
 added-script queue like one the page appends and counts against MAX_ADDED_SCRIPTS.
 
-Verify: `crates/meow-js/tests/document_write.rs` was RED first (all five tests: `document.write` was
-not a function) and GREEN after: a write after the running script leaves the `<p>` as its next sibling
-and a later script reads it by id, a timer's write lands in `body`, a written `<script>` sets a global
-on the next tick, a 16 KiB + 1 write throws `RangeError` and the page continues, and 300 written
-scripts stop at the added-script cap (256 ran, the refusal is reported, the page continues).
+Verify: `crates/meow-js/tests/document_write.rs` was RED first (the five `write` tests: `document.write`
+was not a function) and GREEN after: a write after the running script leaves the `<p>` as its next
+sibling and a later script reads it by id, a timer's write lands in `body`, a written `<script>` sets a
+global on the next tick, a 16 KiB + 1 write throws `RangeError` and the page continues, and 300 written
+scripts stop at the added-script cap (256 ran, the refusal is reported, the page continues);
+`writeln_adds_the_newline_after_the_markup` covers the newline `writeln` adds after the markup.
 `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`. Date: 2026-12-17.
 ## D345: a revalidated copy is judged by the form-action of the URL it came from
 
