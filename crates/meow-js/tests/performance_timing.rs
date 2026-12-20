@@ -66,3 +66,25 @@ fn performance_names_a_time_origin_and_a_navigation_timing() {
         "the timing, the origin, a rising now, empty entries, inert marks that still return entries"
     );
 }
+
+/// `performance.now()` is coarsened to 100 µs steps, as browsers clamp theirs against
+/// fingerprinting, and never goes backwards: every read is a whole number of 100 µs steps.
+#[test]
+fn performance_now_reads_in_hundred_microsecond_steps() {
+    let (doc, errs) = run(
+        r#"<!doctype html><title>perf</title><body><p id=out></p><script>
+          var bad = '';
+          var last = 0;
+          for (var i = 0; i < 500; i++) {
+            var t = performance.now();
+            if (t < last) bad = 'backwards';
+            var steps = t * 10;
+            if (Math.abs(steps - Math.round(steps)) > 1e-9) bad = 'resolution ' + t;
+            last = t;
+          }
+          document.getElementById('out').textContent = bad || 'coarse';
+        </script></body>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "out"), "coarse");
+}

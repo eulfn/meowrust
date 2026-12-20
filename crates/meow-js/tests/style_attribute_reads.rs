@@ -29,6 +29,26 @@ fn out(doc: &BaseDocument) -> String {
     doc.get_node(n).unwrap().text_content()
 }
 
+/// [`run`] under a `Content-Security-Policy`, with a `#box` that authored no `style` attribute.
+fn run_policed(script: &str, policy: &str) -> (BaseDocument, Vec<String>) {
+    let html = format!(
+        r#"<!doctype html><body><div id=box></div><p id=out></p><script>
+        var box = document.getElementById('box');
+        var out = [];
+        {script}
+        document.getElementById('out').textContent = out.join('|');
+        </script></body>"#
+    );
+    let config = DocumentConfig {
+        html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+        ..DocumentConfig::default()
+    };
+    let mut doc = HtmlDocument::from_html(&html, config).into_inner();
+    let policy = meow_net::ScriptPolicy::parse(policy);
+    let (_js, errs) = meow_js::start_with_policy(&mut doc, None, Some(&policy));
+    (doc, errs)
+}
+
 #[test]
 fn a_style_attribute_write_replaces_what_style_reads() {
     let (doc, errs) = run("out.push(box.style.color);
@@ -66,4 +86,35 @@ fn a_style_property_written_after_the_attribute_reads_back() {
          out.push(box.style.width, box.style.height);");
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(out(&doc), "red|10px|5px");
+}
+
+/// A whole `style` block written after load — the attribute, or `style.cssText` — is inline CSS, so
+/// `style-src-attr` (falling back to `style-src`, then `default-src`) drops it the way the parser
+/// drops an authored `style=` at load.
+#[test]
+fn a_whole_style_write_under_a_policy_that_refuses_it_changes_nothing() {
+    let script = "box.setAttribute('style', 'width: 10px');
+        box.setAttribute('title', 't');
+        out.push(box.style.width, box.style.cssText, box.getAttribute('title'));
+        box.style.cssText = 'height: 4px';
+        out.push(box.style.height, box.style.cssText);";
+    let (doc, errs) = run_policed(script, "style-src-attr 'none'");
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(out(&doc), "||t||");
+
+    let (doc, errs) = run_policed(script, "style-src-attr 'unsafe-inline'");
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(out(&doc), "10px|width: 10px|t|4px|height: 4px");
+}
+
+/// One property written through the style object is CSSOM, not the declaration block: a browser does
+/// not police it, and neither does this build — only a whole-block write is judged.
+#[test]
+fn a_style_property_write_is_not_held_to_the_attribute_policy() {
+    let (doc, errs) = run_policed(
+        "box.style.width = '7px'; out.push(box.style.width);",
+        "style-src-attr 'none'",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(out(&doc), "7px");
 }

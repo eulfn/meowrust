@@ -40,10 +40,13 @@ pub fn crashes_dir() -> Option<PathBuf> {
 /// is the most recent state rather than a live view (there is no way to ask the window from a hook).
 static TAB_URLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// One line of the report's tab list: `[2*] https://example.com/`. `Tabs::urls` and the shell's
-/// first page both use it, so the report's two sources agree on the shape.
+/// One line of the report's tab list: `[2*] https://example.com/`. The query and the fragment are
+/// left out: a report is a file a user may hand to someone else, and a search, a token or a path
+/// there comes from what they typed or the site put in it. `Tabs::urls` and the shell's first page
+/// both use it, so the report's two sources agree on the shape.
 pub fn tab_line(index: usize, active: bool, url: &str) -> String {
-    format!("[{index}{}] {url}", if active { "*" } else { "" })
+    let bare = url.split(['?', '#']).next().unwrap_or(url);
+    format!("[{index}{}] {bare}", if active { "*" } else { "" })
 }
 
 /// Record the current tab URLs. Called on every title refresh; a failure to lock (a poisoned mutex,

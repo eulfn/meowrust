@@ -722,8 +722,10 @@
     },
     set(t, p, v) {
       if (p === "cssText") {
-        // CSSOM is not the inline style a policy scrubs: clear through the style natives and write each
-        // declaration there, as `stylePut` does, never through the `style` attribute.
+        // A whole declaration block is inline CSS, like the `style` attribute: the policy's
+        // `style-src-attr` judges it, and a refused write leaves the block as it was. A single
+        // property below is CSSOM, which no policy polices (a browser does not either).
+        if (!n.styleAttrAllowed()) return true;
         const old = styleLive(t);
         for (const k of [...old.keys()]) n.setStyle(t.id, k, "");
         t.cur = new Map();
@@ -1213,6 +1215,9 @@
           if (v != null) s.setAttribute(name, v);
         }
         s.textContent = k.textContent;
+        // A written script is parser-inserted: CSP3's `'strict-dynamic'` trusts scripts the page
+        // appended, not markup it wrote, so the engine marks it for the policy check.
+        n.writtenScript(idOf(s));
         moved.appendChild(s);
       } else {
         moved.appendChild(k);
@@ -1977,8 +1982,9 @@
     },
   });
   // `window.name` is the tab's, not the document's: the shell hands every document built in a tab the
-  // same cell, so a name a page writes survives navigation and reload, and a new tab starts with "".
-  // The native caps it (truncating rather than refusing) and charges no page budget for the write.
+  // same cell, so a name a page writes survives navigation and reload within its site, and a
+  // navigation to another site starts it over (the engine decides, where each document is born). The
+  // native caps it (truncating rather than refusing) and charges no page budget for the write.
   Object.defineProperty(g, "name", {
     get: () => n.windowName(),
     set: (v) => { n.setWindowName(String(v)); },

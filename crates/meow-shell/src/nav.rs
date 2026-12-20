@@ -3517,8 +3517,8 @@ mod tests {
 
     #[test]
     fn urls_name_every_tab_and_mark_the_active_one() {
-        // D54: the crash report's tab list, in the same `[n*]` shape as `list`, with the full URL
-        // and a placeholder for a tab that has not landed a page yet.
+        // The crash report's tab list, in the same `[n*]` shape as `list`, without the query or the
+        // fragment, and a placeholder for a tab that has not landed a page yet.
         let mut tabs = Tabs::new(Navigator::new(PathBuf::from("/")), "A".to_owned());
         let mut second = Navigator::new(PathBuf::from("/"));
         second.start("https://second.example/page?q=1");
@@ -3527,7 +3527,7 @@ mod tests {
             tabs.urls(),
             vec![
                 "[1*] (no page loaded yet)".to_owned(),
-                "[2] https://second.example/page?q=1".to_owned(),
+                "[2] https://second.example/page".to_owned(),
             ]
         );
 
@@ -3538,7 +3538,7 @@ mod tests {
             tabs.urls(),
             vec![
                 "[1] (no page loaded yet)".to_owned(),
-                "[2*] https://second.example/page?q=1".to_owned(),
+                "[2*] https://second.example/page".to_owned(),
             ]
         );
     }

@@ -780,6 +780,46 @@ fn a_strict_dynamic_page_may_add_its_own_script() {
     assert_eq!(seen.requests.load(Ordering::SeqCst), 1);
 }
 
+/// CSP3: `document.write` markup is parser-inserted, so `'strict-dynamic'` does not extend the
+/// page's trust to a `<script src>` it writes: the script runs only with the policy's nonce.
+#[test]
+fn a_written_script_is_parser_inserted_under_strict_dynamic() {
+    let policy = meow_net::ScriptPolicy::parse("script-src 'nonce-R' 'strict-dynamic' http:");
+    let (base, seen) = serve(Duration::ZERO);
+    let (doc, errors) = run_added_with_policy(
+        &format!(
+            "<p id=log></p><script nonce=R>{LOG}\
+             document.write('<script src=\"/7.js\"><\\/script>');</script>"
+        ),
+        &format!("{base}/page.html"),
+        &policy,
+    );
+    assert_eq!(log(&doc), "", "a written script ran without the nonce");
+    assert_eq!(
+        seen.requests.load(Ordering::SeqCst),
+        0,
+        "the refused written script was fetched"
+    );
+    assert!(
+        errors.iter().any(|e| e.contains("Content-Security-Policy")),
+        "the refusal was not reported: {errors:?}"
+    );
+
+    // The same write with the nonce runs, as a parser-inserted script with the right nonce does.
+    let (base, seen) = serve(Duration::ZERO);
+    let (doc, errors) = run_added_with_policy(
+        &format!(
+            "<p id=log></p><script nonce=R>{LOG}\
+             document.write('<script src=\"/7.js\" nonce=\"R\"><\\/script>');</script>"
+        ),
+        &format!("{base}/page.html"),
+        &policy,
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(log(&doc), "7;", "the nonced written script did not run");
+    assert_eq!(seen.requests.load(Ordering::SeqCst), 1);
+}
+
 /// HTML "prepare the script element" steps 10-11: an empty `type` is JavaScript, a non-empty `type` is
 /// used whole with `language` ignored, and `language` is the fallback only when `type` is absent. The
 /// type must be one of MIME Sniffing 4.6's 16 essence strings exactly, so a parameter makes the

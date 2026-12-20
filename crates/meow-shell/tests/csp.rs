@@ -218,15 +218,19 @@ fn a_style_a_script_adds_is_held_to_the_policy() {
     }
 }
 
-/// CSSOM is not inline CSS: `style.cssText` writes through the style natives, so a `style-src 'none'`
-/// policy does not scrub it (a browser does not block CSSOM), while a `style=` attribute still is.
+/// A whole `style` block is inline CSS: `style.cssText` is held to `style-src-attr` like a `style=`
+/// attribute, so `style-src 'none'` drops the write and `'unsafe-inline'` applies it. A
+/// single-property CSSOM write is not the block (see the next test), as a browser has it.
 #[test]
-fn a_css_text_write_survives_a_style_none_policy() {
+fn a_css_text_write_is_held_to_the_style_attribute_policy() {
     let script = "<script>setTimeout(function () {\
         document.getElementById('box').style.cssText = 'width:123px';\
       }, 0);</script>";
     let body = format!("<div id=box>x</div>{script}");
-    for policy in ["style-src 'none'", "style-src 'unsafe-inline'"] {
+    for (policy, applied) in [
+        ("style-src 'none'", false),
+        ("style-src 'unsafe-inline'", true),
+    ] {
         let (base, _served) = serve(
             &format!("Content-Security-Policy: {policy}\r\n"),
             body.clone(),
@@ -238,12 +242,42 @@ fn a_css_text_write_survives_a_style_none_policy() {
             "{policy}: the timer did not run"
         );
         doc.resolve_frame(Timestamp::from_duration(Duration::from_millis(16)));
-        assert_eq!(
-            width(&doc, "box"),
-            123.0,
-            "{policy}: a CSSOM cssText write was scrubbed like inline style"
-        );
+        let got = width(&doc, "box");
+        if applied {
+            assert_eq!(got, 123.0, "{policy}: the cssText write did not apply");
+        } else {
+            assert!(
+                got > 200.0,
+                "{policy}: a cssText write applied under a policy that refuses the attribute: {got}px"
+            );
+        }
     }
+}
+
+/// A single property is CSSOM, not the declaration block: `style.width = …` still applies under
+/// `style-src 'none'`, which polices the block and the attribute only.
+#[test]
+fn a_style_property_write_survives_a_style_none_policy() {
+    let script = "<script>setTimeout(function () {\
+        document.getElementById('box').style.width = '123px';\
+      }, 0);</script>";
+    let body = format!("<div id=box>x</div>{script}");
+    let (base, _served) = serve(
+        "Content-Security-Policy: style-src 'none'\r\n",
+        body,
+        String::new(),
+    );
+    let mut doc = page(&format!("{base}/page"));
+    assert!(
+        doc.tick(Instant::now() + Duration::from_millis(10)),
+        "the timer did not run"
+    );
+    doc.resolve_frame(Timestamp::from_duration(Duration::from_millis(16)));
+    assert_eq!(
+        width(&doc, "box"),
+        123.0,
+        "a single-property CSSOM write was scrubbed"
+    );
 }
 
 /// A CSSOM clear is a real removal: `cssText = ''` and `removeProperty` must drop the parsed

@@ -32,25 +32,20 @@ fn page(html: &str) -> (PageDoc, LinkNav) {
     (doc, links)
 }
 
-/// [`page`] with the tab's `window.name` cell: the shell hands the same cell to every document it
-/// builds in a tab, so the name a page writes is the one its next document is born with.
-fn named_page(html: &str, name: meow_shell::WindowName) -> (PageDoc, LinkNav) {
-    let mut doc = build_page_named(
-        html,
-        "http://example.com/dir/inline.html",
-        None,
-        None,
-        name,
-        "UTF-8",
-        None,
-        None,
-    );
+/// [`named_page`] at another address: the tab's cell, and a document from wherever `url` names.
+fn named_page_at(html: &str, url: &str, name: meow_shell::WindowName) -> (PageDoc, LinkNav) {
+    let mut doc = build_page_named(html, url, None, None, name, "UTF-8", None, None);
     let links = LinkNav::new(|| {});
     doc.set_navigation_provider(std::sync::Arc::new(links.clone()));
     doc.deliver_pending_navigation(&links);
     doc.viewport_mut().window_size = (800, 600);
     doc.resolve_frame(Timestamp::ZERO);
     (doc, links)
+}
+
+/// [`named_page`]: [`named_page_at`] the fixture's address.
+fn named_page(html: &str, name: meow_shell::WindowName) -> (PageDoc, LinkNav) {
+    named_page_at(html, "http://example.com/dir/inline.html", name)
 }
 
 fn fixture() -> (PageDoc, LinkNav) {
@@ -1128,6 +1123,42 @@ fn a_window_name_belongs_to_the_tab_and_the_next_document_is_born_with_it() {
             .map(|n| n.text_content())
             .unwrap_or_default(),
         "flow-2"
+    );
+}
+
+/// A name belongs to the site that wrote it, not to the tab for good: a navigation to another site
+/// starts it over (Firefox and Safari do the same), while one within the site keeps it.
+#[test]
+fn a_cross_site_navigation_starts_the_window_name_over() {
+    let name = new_window_name();
+    let (_doc, _) = named_page("<script>window.name = 'secret';</script>", name.clone());
+    let (doc, _) = named_page_at(
+        "<script>document.title = '[' + window.name + ']';</script>",
+        "http://other.test/next.html",
+        name,
+    );
+    assert_eq!(
+        doc.find_title_node()
+            .map(|n| n.text_content())
+            .unwrap_or_default(),
+        "[]",
+        "a cross-site navigation kept the name"
+    );
+
+    // Another origin of the same site is the same site: the name stays the tab's.
+    let name = new_window_name();
+    let (_doc, _) = named_page("<script>window.name = 'same-site';</script>", name.clone());
+    let (doc, _) = named_page_at(
+        "<script>document.title = window.name;</script>",
+        "http://www.example.com/x.html",
+        name,
+    );
+    assert_eq!(
+        doc.find_title_node()
+            .map(|n| n.text_content())
+            .unwrap_or_default(),
+        "same-site",
+        "a navigation within the site lost the name"
     );
 }
 

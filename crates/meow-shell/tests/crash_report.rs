@@ -241,3 +241,27 @@ fn one_report_is_bounded_whatever_a_page_put_in_it() {
     let text = report_text(&wide, None, None, "", "2026-12-10T19:34:12Z");
     assert!(text.contains("message: é"), "{}", &text[..80]);
 }
+
+/// A report is a file a user may paste into a bug report, so a tab's line leaves out the query and
+/// the fragment: a search or a token in them comes from what the user typed or the site put in it.
+#[test]
+fn a_tab_line_leaves_out_the_query_and_the_fragment() {
+    use meow_shell::crash::tab_line;
+
+    assert_eq!(
+        tab_line(2, true, "https://example.com/search?q=secret#results"),
+        "[2*] https://example.com/search"
+    );
+    assert_eq!(
+        tab_line(0, false, "https://example.com/a#frag"),
+        "[0] https://example.com/a"
+    );
+    assert_eq!(
+        tab_line(1, false, "https://example.com/a?x=1"),
+        "[1] https://example.com/a"
+    );
+    assert_eq!(
+        tab_line(3, false, "https://example.com/a"),
+        "[3] https://example.com/a"
+    );
+}
