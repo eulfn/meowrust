@@ -4171,20 +4171,46 @@
     },
   };
 
-  // `crypto.subtle`: `digest` hashes with SHA-1/256/384/512 through one native; every other method
-  // is here so a page's feature test finds it, and rejects with `NotSupportedError`. Like a
-  // browser's, it exists only in a secure context.
+  // `crypto.subtle`: `digest` hashes with SHA-1/256/384/512 through one native, and `importKey`,
+  // `sign` and `verify` do HMAC over the same four (a page's JWT check); every other method is here so
+  // a page's feature test finds it, and rejects with `NotSupportedError`. Like a browser's, it exists
+  // only in a secure context. An imported key's bytes live beside the object in a WeakMap: a page can
+  // write properties on the object it was handed, but the MAC always runs on what was imported, and
+  // `exportKey` still exports nothing (as before this opened).
   const subtleBytes = (data) => {
     if (data instanceof ArrayBuffer) return new Uint8Array(data);
     if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
     throw new TypeError("crypto.subtle: the data is not a BufferSource");
+  };
+  // bounded: the four hashes this build's natives carry, fixed here; a page cannot add a fifth.
+  const SHAS = ["SHA-1", "SHA-256", "SHA-384", "SHA-512"];
+  const algorithmName = (algorithm) =>
+    String(typeof algorithm === "object" && algorithm !== null ? algorithm.name : algorithm).toUpperCase();
+  // The hash an `HmacImportParams` names, in the spelling the native takes, or null for anything else
+  // — a name `digest` does not know, or a bare "HMAC" with no hash at all.
+  const hmacHash = (algorithm) => {
+    if (typeof algorithm !== "object" || algorithm === null) return null;
+    const hash = algorithm.hash;
+    const name = String(typeof hash === "object" && hash !== null ? hash.name : hash).toUpperCase();
+    return SHAS.includes(name) ? name : null;
+  };
+  const hmacKeys = new WeakMap();
+  // The imported key `key` must be, and must carry `usage`: an object that was never imported is not a
+  // CryptoKey, and a key imported for `verify` alone cannot sign.
+  const hmacKey = (key, usage) => {
+    const found = hmacKeys.get(key);
+    if (!found) throw new TypeError("crypto.subtle: the key is not a CryptoKey");
+    if (!found.usages.includes(usage)) {
+      throw new DOMException("The key does not support this operation", "InvalidAccessError");
+    }
+    return found;
   };
   const subtle = {
     digest(algorithm, data) {
       try {
         const name = String(typeof algorithm === "object" && algorithm !== null ? algorithm.name : algorithm)
           .toUpperCase();
-        if (!["SHA-1", "SHA-256", "SHA-384", "SHA-512"].includes(name)) {
+        if (!SHAS.includes(name)) {
           return Promise.reject(new DOMException("Unrecognized algorithm name", "NotSupportedError"));
         }
         const out = n.digest(name, Array.from(subtleBytes(data)));
@@ -4193,9 +4219,62 @@
         return Promise.reject(e);
       }
     },
+    importKey(format, keyData, algorithm, extractable, usages) {
+      try {
+        if (format !== "raw") {
+          return Promise.reject(new DOMException("Only raw keys are supported", "NotSupportedError"));
+        }
+        const hash = hmacHash(algorithm);
+        if (algorithmName(algorithm) !== "HMAC" || hash === null) {
+          return Promise.reject(new DOMException("Unrecognized algorithm name", "NotSupportedError"));
+        }
+        const wanted = Array.isArray(usages) ? usages.map(String) : [];
+        for (const use of wanted) {
+          if (use !== "sign" && use !== "verify") {
+            return Promise.reject(
+              new DOMException("'" + use + "' is not a key usage for HMAC", "SyntaxError"));
+          }
+        }
+        const key = {
+          type: "secret",
+          extractable: Boolean(extractable),
+          algorithm: { name: "HMAC", hash: { name: hash } },
+          usages: wanted,
+        };
+        hmacKeys.set(key, { hash, bytes: Array.from(subtleBytes(keyData)), usages: wanted });
+        return Promise.resolve(key);
+      } catch (e) {
+        return Promise.reject(e);
+      }
+    },
+    sign(algorithm, key, data) {
+      try {
+        if (algorithmName(algorithm) !== "HMAC") {
+          return Promise.reject(new DOMException("Unrecognized algorithm name", "NotSupportedError"));
+        }
+        const found = hmacKey(key, "sign");
+        const out = n.hmac(found.hash, found.bytes, Array.from(subtleBytes(data)));
+        return Promise.resolve(new Uint8Array(out).buffer);
+      } catch (e) {
+        return Promise.reject(e);
+      }
+    },
+    verify(algorithm, key, signature, data) {
+      try {
+        if (algorithmName(algorithm) !== "HMAC") {
+          return Promise.reject(new DOMException("Unrecognized algorithm name", "NotSupportedError"));
+        }
+        const found = hmacKey(key, "verify");
+        const ok = n.hmacVerify(
+          found.hash, found.bytes, Array.from(subtleBytes(data)), Array.from(subtleBytes(signature)));
+        return Promise.resolve(ok);
+      } catch (e) {
+        return Promise.reject(e);
+      }
+    },
   };
-  for (const m of ["encrypt", "decrypt", "sign", "verify", "generateKey", "deriveKey", "deriveBits",
-    "importKey", "exportKey", "wrapKey", "unwrapKey"]) {
+  for (const m of ["encrypt", "decrypt", "generateKey", "deriveKey", "deriveBits", "exportKey",
+    "wrapKey", "unwrapKey"]) {
     subtle[m] = () => Promise.reject(new DOMException("crypto.subtle." + m + " is not supported", "NotSupportedError"));
   }
   Object.defineProperty(g.crypto, "subtle", {

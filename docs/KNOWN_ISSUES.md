@@ -300,10 +300,12 @@
   `Locale`, scientific notation (it formats as standard) or unit names. A named time zone other than
   UTC or `Etc/GMT±N` keeps the local clock's offset, so a page that asks for `America/New_York` on a
   machine set to UTC gets UTC times. | minor | D366 | open
-- **`crypto.subtle` only hashes.** `digest` with SHA-1, SHA-256, SHA-384 and SHA-512 works (D370), in
-  a secure context only, as in a browser; `encrypt`, `decrypt`, `sign`, `verify`, `importKey`,
-  `exportKey`, `generateKey` and the rest reject with `NotSupportedError`, so a page that signs a
-  token or decrypts a payload in the page cannot. | minor | D370 | open
+- **`crypto.subtle` hashes and does HMAC.** `digest` with SHA-1, SHA-256, SHA-384 and SHA-512 works, and
+  `importKey('raw', …)` with `{name: 'HMAC', hash: …}`, `sign` and `verify` do HMAC over the same four
+  (a JWT's HS256 check), in a secure context only, as in a browser. `encrypt`, `decrypt`, `exportKey`,
+  `generateKey`, the RSA/ECDSA/AES/PBKDF2 algorithms and every non-raw key format reject with
+  `NotSupportedError`, so a page that decrypts a payload in the page, or checks an RS256/ES256
+  signature, cannot. | minor | D370, D436 | open
 - **`WebSocket` sends no cookies and offers no extensions.** A page's socket (D371) carries `Origin` and
   the page's subprotocols but no cookies, so a server that signs a socket in by cookie refuses it; no
   `permessage-deflate`; a page cannot send a message over 1 MiB, and one that large from the server

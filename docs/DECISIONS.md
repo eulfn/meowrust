@@ -4697,3 +4697,32 @@ and `no_attribute_member_carries_a_style_write_past_the_policy`; with the shell'
 disabled the two fragment tests fail, which is how they pin it. `scripts/gate.sh` and
 `scripts/headless_window.sh` as usual.
 Date: 2026-12-20.
+
+## D436: `crypto.subtle` signs HMAC, with the key's bytes beside its object
+
+Why: a page that checks a JWT's HS256 signature is the everyday case a page has for `crypto.subtle`,
+and `sign`, `verify` and `importKey` rejecting with `NotSupportedError` (the surface D370 left open)
+made it impossible — a page had to ship a pure-JS HMAC or refuse the token it was given. The surface
+this opens is exactly `importKey('raw', …)` with `{name: 'HMAC', hash: 'SHA-1'|'SHA-256'|'SHA-384'|
+'SHA-512'}`, `sign('HMAC', …)` and `verify('HMAC', …)`; RSA, ECDSA, AES and PBKDF2, every other key
+format, `encrypt`/`decrypt`, `exportKey` and `generateKey` still reject, and `subtle` still exists only
+in a secure context.
+
+How: the key's bytes live in a WeakMap beside the object the page is handed, never as a property on it,
+so a page writing properties on that object cannot change what the MAC runs over, and
+`extractable: true` still exports nothing because `exportKey` stays unsupported. `sign` and `verify`
+answer through `aws_lc_rs::hmac`, the same hash family `digest` uses, so no second implementation of
+SHA comes in; `verify` compares inside `hmac::verify`, which is constant time, so a page cannot learn
+the MAC a byte at a time from how long a false answer took. An `HmacImportParams` usage other than
+`sign`/`verify` is refused at `importKey` (a `SyntaxError`, as the spec has it), and a key used for an
+operation it was not imported for answers `InvalidAccessError`. Nothing is stored, persisted or
+unbounded: a MAC is as long as its hash, and the key bytes are charged to the page like any other value
+the page hands a native.
+
+Verify: `crates/meow-shell/tests/subtle_digest.rs` — `hmac_signs_the_rfc_4231_vectors` was RED on
+staging (all six signs rejected `NotSupportedError`) and GREEN after, byte for byte against RFC 4231
+test cases 1, 2, 3 and 7 for HS256 and HS512 (including a key shorter than the output and one longer
+than the block size); `verify_answers_true_for_the_mac_and_false_for_a_changed_byte_or_message` and
+`hmac_refuses_what_it_did_not_open` cover the rest. The digest tests still pass; the one assertion that
+`sign` was unsupported now says a `null` key is not a CryptoKey (`TypeError`).
+Date: 2026-12-20.

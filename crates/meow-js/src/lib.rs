@@ -5210,6 +5210,50 @@ fn install<'js>(
         };
         Ok::<_, Error>(digest(algorithm, &data).as_ref().to_vec())
     });
+    // `crypto.subtle.sign`/`verify`: HMAC over the same four hashes `digest` carries, so a page can
+    // check a JWT's HS256 signature. `verify` answers through `hmac::verify`, whose comparison is
+    // constant time, so a page cannot learn the MAC a byte at a time from how long a false answer took.
+    // The key is one the prelude imported; its bytes were charged to the page like any other value.
+    fn hmac_key<'js>(
+        c: &Ctx<'js>,
+        algorithm: &str,
+        key: &[u8],
+    ) -> rquickjs::Result<aws_lc_rs::hmac::Key> {
+        use aws_lc_rs::hmac::{
+            HMAC_SHA1_FOR_LEGACY_USE_ONLY, HMAC_SHA256, HMAC_SHA384, HMAC_SHA512,
+        };
+        let algorithm = match algorithm {
+            "SHA-1" => HMAC_SHA1_FOR_LEGACY_USE_ONLY,
+            "SHA-256" => HMAC_SHA256,
+            "SHA-384" => HMAC_SHA384,
+            "SHA-512" => HMAC_SHA512,
+            _ => {
+                return Err(rquickjs::Exception::throw_dom(
+                    c,
+                    "NotSupportedError",
+                    "Unrecognized algorithm name",
+                ));
+            }
+        };
+        Ok(aws_lc_rs::hmac::Key::new(algorithm, key))
+    }
+    native!("hmac", |c,
+                     _d,
+                     algorithm: String,
+                     key: Vec<u8>,
+                     data: Vec<u8>| {
+        let key = hmac_key(&c, &algorithm, &key)?;
+        Ok::<_, Error>(aws_lc_rs::hmac::sign(&key, &data).as_ref().to_vec())
+    });
+    native!("hmacVerify", |c,
+                           _d,
+                           algorithm: String,
+                           key: Vec<u8>,
+                           data: Vec<u8>,
+                           tag: Vec<u8>| {
+        let key = hmac_key(&c, &algorithm, &key)?;
+        Ok::<_, Error>(aws_lc_rs::hmac::verify(&key, &data, &tag).is_ok())
+    });
     n.set("storageQuota", STORAGE_QUOTA as f64)?;
     // The page's clock reads in whole 100 µs steps, as browsers coarsen theirs against timing
     // fingerprints. Truncation only ever holds the clock still, never moves it back, so `now()` stays
