@@ -1865,6 +1865,7 @@ dependencies = [
  "parley",
  "png",
  "rquickjs",
+ "rustix",
  "skrifa",
  "tiny-skia",
  "tungstenite",
