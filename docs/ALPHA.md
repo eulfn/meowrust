@@ -105,8 +105,9 @@ Ordered by how often an ordinary website runs into it. Each names the file or is
    `crates/meow-shell/tests/script_slices.rs`). Sliced loads have a separate 30 s execution allowance
    (D495), with a 2 s interrupt per script. The BBC News survey measured about 5 s of script execution
    before this change (`docs/findings/014-load-speed.md`).
-2. **One `innerHTML` (or `setText`) call cannot be interrupted** by the JS budget (KNOWN_ISSUES.md, J2); the parse
-   is linear now (`crates/meow-shell/tests/inner_html_scale.rs`), so the largest call the node budget admits is under a second.
+2. **One `setText` call cannot be interrupted** by the JS budget (KNOWN_ISSUES.md, J2); an `innerHTML` call now
+   stops at the budget and leaves its element untouched (D443, `crates/meow-js/tests/inner_html_budget.rs`), and its
+   parse is linear (`crates/meow-shell/tests/inner_html_scale.rs`).
 3. **The loading state is a thin bar and a stop button.** Navigation fetches on a worker, and Esc or the ×
    at the right end of the address row stops it (`crates/meow-shell/tests/loading.rs`, D453,
    `crates/meow-shell/tests/stop_button.rs`); a blue bar along the top grows while the active tab loads
