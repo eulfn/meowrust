@@ -267,6 +267,9 @@ fn run(started: Instant) -> ExitCode {
     // `localStorage` while it is parsed, and with no absolute data home storage is a no-op rather than
     // a write under the working directory.
     meow_shell::store::use_profile_storage();
+    // `document.cookie` reads and writes the jar the page's requests use; the same before-any-document
+    // rule, since a page's scripts read cookies while it is parsed.
+    meow_shell::store::use_cookie_jar();
     // The first tab's `window.name` cell: the document built here gets it, and `Tabs` keeps it, so a
     // load-time write and every later navigation in tab 1 share one name.
     let window_name = meow_shell::new_window_name();

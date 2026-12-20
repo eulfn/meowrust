@@ -4,6 +4,8 @@
 mod cache;
 mod cookie_persist;
 pub use cookie_persist::{COOKIE_FILE, save_cookies_now, set_cookie_dir};
+mod document_cookie;
+pub use document_cookie::{MAX_SCRIPT_COOKIE_BYTES, document_cookie, set_document_cookie};
 mod encoding;
 mod error;
 mod hsts;
@@ -3602,9 +3604,11 @@ fn restore_clobbered_cookies(
     }
 }
 
-/// File this response's `Secure` and `SameSite` cookies again. ureq hands a response's cookies to
-/// `cookie_store` through its `From<Cookie> for RawCookie`, which keeps only the name, value, domain,
-/// path and expiry: `Secure` and `SameSite` are dropped on the way into the jar, so the jar sends a
+/// File this response's `Secure`, `SameSite` and `HttpOnly` cookies again. ureq hands a response's
+/// cookies to `cookie_store` through its `From<Cookie> for RawCookie`, which keeps only the name, value,
+/// domain, path and expiry: `HttpOnly` is lost too, and `document.cookie` must hide exactly those
+/// cookies from the page and refuse a script's write over one (Script cookies use the real jar).
+/// `Secure` and `SameSite` are dropped on the way into the jar, so the jar sends a
 /// `Secure` cookie over http (S-c) and cannot tell a `SameSite=Strict` cookie from any other for the
 /// cross-site withholding in `send_once` (S-samesite). The jar's own `Cookie::parse` — the path
 /// [`restore_clobbered_cookies`] files with — keeps both, so a kept value is filed through it here: the
@@ -3624,7 +3628,10 @@ fn keep_cookie_attributes(agent: &ureq::Agent, headers: &ureq::http::HeaderMap, 
         let Ok(parsed) = cookie::Cookie::parse(value) else {
             continue;
         };
-        if parsed.secure() != Some(true) && parsed.same_site().is_none() {
+        if parsed.secure() != Some(true)
+            && parsed.same_site().is_none()
+            && parsed.http_only() != Some(true)
+        {
             continue;
         }
         let refused_suffix = claims_public_suffix(value, url);

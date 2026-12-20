@@ -1918,8 +1918,11 @@
     // last layout: null and empty before the first frame and outside the viewport.
     elementFromPoint(x, y) { return wrap(n.pointHit(Number(x), Number(y), false)[0] ?? null); },
     elementsFromPoint(x, y) { return n.pointHit(Number(x), Number(y), true).map(wrap); },
-    get cookie() { return ""; },
-    set cookie(_v) {},
+    // The real jar, through the provider the shell installs: the document's own cookies less the
+    // `HttpOnly` ones, and a write filed as a `Set-Cookie` from this address would be. An opaque
+    // document, or one with no jar handed to it, reads "" and writes nowhere.
+    get cookie() { return n.cookieGet(); },
+    set cookie(v) { n.cookieSet(String(v)); },
     // The page whose link led here; empty for a typed address, a bookmark, a history move or a
     // restored tab. The shell hands it in at build time — a script never chooses it.
     get referrer() { return n.referrer(); },

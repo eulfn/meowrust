@@ -5050,3 +5050,40 @@ exit. JavaScript provides no runtime timing guarantee.
 `crates/meow-shell/tests/subtle_digest.rs` covers RFC 4231 case 1 for SHA-256 and SHA-512, a changed
 tag, unsupported export and invalid key usage.
 Date: 2026-12-21.
+## D440: Script cookies use the real jar
+
+Why: `document.cookie` was a stub (the getter read `""`, a write was dropped), so a page's cookie-based
+login check, double-submit CSRF token or consent banner read an empty jar and could never set a cookie.
+
+How: the shell installs a `meow_js::CookieProvider` on the window thread at startup
+(`store::use_cookie_jar`, beside `use_profile_storage`), pointing at `meow_net::document_cookie` and
+`meow_net::set_document_cookie`. meow-js never reaches for the jar itself: with no provider (the debug
+tool, a test that did not ask) the getter reads `""` and a write goes nowhere. The document's loaded
+address names the cookies, as it names the requests that carry them. Only an http(s) document has cookies;
+`data:`, `file:`, `about:` and `blob:` documents read `""` and their writes are dropped. The read is the
+snapshot a request to the document's URL takes (`hop_cookie_snapshot`) with the jar's own sending rules
+applied (domain, path, `Secure` on https or loopback as `cookie_store` sends it), less every `HttpOnly`
+cookie, longest path first and otherwise in acceptance order. A write is filed into the jar that document's
+requests use as a `Set-Cookie` from its URL would be: snapshot, insert, then the public-suffix, prefix and
+`SameSite=None` drops, the clobber restore and the per-site cap. Two rules apply to a script alone: a write
+naming `HttpOnly` is dropped whole, and so is one whose key holds an `HttpOnly` cookie. For that to be
+readable, `keep_cookie_attributes` now refiles a response's `HttpOnly` cookies too, as it already did for
+`Secure` and `SameSite` ones (ureq's filing drops all three).
+
+Not covered: there are no frame documents, so "a cross-site frame" is tested as a document on the other
+site, which reads none of this site's cookies and cannot write into it with `Domain=`. There is no sandbox
+flag, so a sandboxed document is not told apart. A write over http with `Secure` is filed as a response's
+would be (the same rule set, no stricter).
+
+Ceiling: one write is at most `MAX_SCRIPT_COOKIE_BYTES` (8192) bytes, refused before parsing; each read and
+write takes the jar lock once for a snapshot bounded by the per-site cookie cap and `MAX_PATH_PROBES`; the
+per-site count and byte caps bound what a page can leave in the jar, and the script budget bounds how many
+writes it can make.
+
+Verify: `crates/meow-js/tests/document_cookie.rs` was RED first (no provider, no jar functions) and GREEN
+after: a page's write is read back and sent on its next fetch and a `Max-Age=0` write removes it; a server's
+`HttpOnly` cookie is hidden from the page, cannot be overwritten, and a script's `HttpOnly` write is
+dropped; another site reads none of this site's cookies; opaque documents read `""`; no provider means no
+jar. `crates/meow-shell/tests/document_cookie_jar.rs` shows the shell's page builder writes into the network
+jar once `use_cookie_jar` ran. `scripts/gate.sh` prints `GATE ok`.
+Date: 2026-12-20.

@@ -113,8 +113,8 @@
   `characterSet`/`contentType` (the response's encoding label, uppercased, and MIME type),
   `activeElement` (the focused element, else the body), `baseURI` (the document's `<base href>`
   resolved, or its own address),
-  `createEvent` and `location` (`cookie` is the stub its own entry
-  describes; `referrer` is the initiating page's URL, empty for a typed address, a bookmark, a history
+  `createEvent` and `location` (`cookie` reads and writes the page's own jar, less `HttpOnly` cookies;
+  `referrer` is the initiating page's URL, empty for a typed address, a bookmark, a history
   move or a restored tab); a node has `parentNode`/`parentElement`, `childNodes`/`children`, `firstChild`/`lastChild`,
   `firstElementChild`/`lastElementChild`, `nextSibling`/`previousSibling`/`nextElementSibling`/
   `previousElementSibling`, `nodeType`/`nodeName`/`tagName`, `textContent`/`innerText`/`innerHTML`, `cloneNode`
@@ -356,9 +356,9 @@
 - The cookie-overwrite fix (D159) restores the cookie a `Domain=` header replaced only when it can name
   that cookie's key: a host-only cookie and a `Domain=` cookie of the same name over the site's own host
   cannot both be held by `cookie_store`, so the host-only one cannot always be put back. ureq's
-  own store drops `HttpOnly` and `SameSite` when it files a response cookie; `Secure` and `SameSite` are
-  re-filed (D159, D167) so the Secure rule and the cross-site Strict withholding have the flag to read, and
-  `HttpOnly` is not, since nothing reads it. | minor | audit-cookie-overwrite (D159) | open, one line
+  own store drops `HttpOnly`, `Secure` and `SameSite` when it files a response cookie; all three are
+  re-filed (D159, D167, Script cookies use the real jar) so the Secure rule, the cross-site Strict
+  withholding and `document.cookie`'s `HttpOnly` rule have the flag to read. | minor | audit-cookie-overwrite (D159) | open, one line
   until `cookie_store` keys on the host-only flag
 - No certificate revocation is checked: rustls-webpki verifies the chain against the bundled roots and stops
   there, so no OCSP or CRL is consulted for a server or its chain, and a certificate revoked after it was
@@ -374,10 +374,6 @@
   reached cross-site. | minor |
   audit-samesite-strict (D167) | open, one line until the jar scopes cookies to a request
 - A cookie filed under a directory this request's path does not name is not in the pre-request snapshot, so a host-only `SameSite=Strict` cookie there is not withheld on a cross-site hop, and a `Domain=` cookie from this host would not have it restored. The old scan had the same hole for a cookie no other cookie named; the snapshot now probes only the request's default paths and a cookie's own `Path`, so the hole is explicit and the scan is bounded (033ffbc review 2), and since D209 it walks the jar's own acceptance order rather than every cookie — so a cookie another thread files into the shared jar between that order and the jar read is not in the snapshot either. | minor | cookie-snapshot-cost | open, by design
-- `document.cookie` is a stub: the prelude's getter always returns `""` and its setter drops the write, so a
-  page's cookie-based login (double-submit CSRF), consent banner or session check reads an empty jar and can
-  never set one. A parked task covers it (`held/lith-03-document-cookie`). | minor | audit-document-cookie |
-  open, parked
 - **Cross-origin `fetch()` and XHR (CORS, D373)**: another origin answers the page only when its
   `Access-Control-Allow-Origin` is `*` or the page's origin, and a request that is not a simple one is
   preflighted with `OPTIONS` first. No credentials ever go cross-origin: no cookies on any hop,
