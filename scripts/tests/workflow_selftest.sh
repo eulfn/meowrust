@@ -914,6 +914,52 @@ else
   bad "DECREF merge base: exit $rc, output: $(cat "$OUT")"
 fi
 
+# HERMES: `.hermes/` is this machine's planning space, never the repo's — a clone without the
+# checkout's local ignore can `git add -A` it into a commit again (it happened once). A throwaway git
+# tree with an `origin/staging` ref: the base passes, a commit adding `.hermes/plan.md` fails the gate
+# and names the path, and removing it passes again.
+HERMES_DIR=$TMP/hermes
+mkdir -p "$HERMES_DIR/crates/selftest-hermes/src"
+printf '[workspace]\nmembers = ["crates/selftest-hermes"]\nresolver = "2"\n' >"$HERMES_DIR/Cargo.toml"
+printf '[package]\nname = "selftest-hermes"\nversion = "0.1.0"\nedition = "2024"\n' \
+  >"$HERMES_DIR/crates/selftest-hermes/Cargo.toml"
+printf 'pub fn answer() -> u32 {\n    42\n}\n' >"$HERMES_DIR/crates/selftest-hermes/src/lib.rs"
+lock_tree "$HERMES_DIR"
+git -C "$HERMES_DIR" init -q
+git -C "$HERMES_DIR" add -A
+git -C "$HERMES_DIR" -c user.name=selftest -c user.email=selftest@users.noreply.github.com \
+  commit -qm "hermes: base"
+git -C "$HERMES_DIR" update-ref refs/remotes/origin/staging HEAD
+if run_gate "$HERMES_DIR"; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 0 ] && grep -qx 'HERMES ok' "$OUT"; then
+  ok "HERMES: a branch that adds no .hermes path passes"
+else
+  bad "HERMES base: exit $rc, output: $(cat "$OUT")"
+fi
+
+mkdir -p "$HERMES_DIR/.hermes"
+printf 'plan\n' >"$HERMES_DIR/.hermes/plan.md"
+git -C "$HERMES_DIR" add .hermes/plan.md
+git -C "$HERMES_DIR" -c user.name=selftest -c user.email=selftest@users.noreply.github.com \
+  commit -qm "hermes: a planning file"
+if run_gate "$HERMES_DIR"; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 1 ] && grep -qx 'HERMES fail: a branch may not add a path under .hermes/' "$OUT" \
+  && grep -qx '.hermes/plan.md' "$OUT"; then
+  ok "HERMES: an added .hermes/plan.md fails the gate and is named"
+else
+  bad "HERMES add: exit $rc, output: $(cat "$OUT")"
+fi
+
+git -C "$HERMES_DIR" rm -q .hermes/plan.md
+git -C "$HERMES_DIR" -c user.name=selftest -c user.email=selftest@users.noreply.github.com \
+  commit -qm "hermes: drop the planning file"
+if run_gate "$HERMES_DIR"; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 0 ] && grep -qx 'HERMES ok' "$OUT" && grep -qx 'GATE ok tests=0/0 perf=skipped' "$OUT"; then
+  ok "HERMES: the same branch with the file removed passes again"
+else
+  bad "HERMES removal: exit $rc, output: $(cat "$OUT")"
+fi
+
 if [ "$failed" -ne 0 ]; then
   echo "selftest: FAILED"
   exit 1

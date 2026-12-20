@@ -224,10 +224,11 @@ fn fetch_module(
 }
 
 /// Read a module's file at `path`: the real path [`folder_path`] judged, which is what the loader
-/// opens rather than the URL's. A symlink swapped in at the final component after that judgement is
-/// refused, not followed: the path's own metadata is compared with the opened file's (device and
-/// inode), so a link cannot carry the read out of the page's folder. Anything but a regular file is
-/// refused, and the read is capped as every file read is.
+/// opens rather than the URL's. A symlink or FIFO swapped in at the final component after that
+/// judgement is refused, not followed or waited on: the open is made without following a link and
+/// without blocking ([`open_no_follow`]), and the opened file's own metadata (a regular file, the
+/// same device and inode) is checked before anything is read ([`opened_regular`]). Anything but a
+/// regular file is refused, and the read is capped as every file read is.
 fn read_module_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let io = |e: std::io::Error| format!("{}: {e}", path.display());
@@ -241,18 +242,7 @@ fn read_module_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
     if !before.is_file() {
         return Err(format!("not a regular file: {}", path.display()));
     }
-    let file = std::fs::File::open(path).map_err(io)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let opened = file.metadata().map_err(io)?;
-        if (before.dev(), before.ino()) != (opened.dev(), opened.ino()) {
-            return Err(format!(
-                "the file changed while it was opened: {}",
-                path.display()
-            ));
-        }
-    }
+    let file = opened_regular(path, &before)?;
     let mut bytes = Vec::new();
     file.take(meow_net::MAX_BODY_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
@@ -265,6 +255,55 @@ fn read_module_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
         ));
     }
     Ok(bytes)
+}
+
+/// [`read_module_file`]'s open and check: the opened file must be the regular file `before`
+/// described — same device and inode — so a swap between the path's stat and this open is refused.
+fn opened_regular(
+    path: &std::path::Path,
+    before: &std::fs::Metadata,
+) -> Result<std::fs::File, String> {
+    let io = |e: std::io::Error| format!("{}: {e}", path.display());
+    let opened = open_no_follow(path).map_err(io)?;
+    let after = opened.metadata().map_err(io)?;
+    if !after.is_file() {
+        return Err(format!("not a regular file: {}", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
+            return Err(format!(
+                "the file changed while it was opened: {}",
+                path.display()
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = before;
+    Ok(opened)
+}
+
+/// Open `path` for reading. A local process can swap what sits at its last component after
+/// [`folder_path`] judged the path; the Unix open refuses that swap itself rather than relying on the
+/// stat that already ran: `O_NOFOLLOW` refuses a symlink at the final component, and `O_NONBLOCK`
+/// makes an open of a FIFO return instead of waiting for a writer. Neither changes a regular file's
+/// read, and [`opened_regular`] refuses what the open did reach.
+#[cfg(unix)]
+fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{Mode, OFlags, open};
+    open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map(std::fs::File::from)
+    .map_err(std::io::Error::from)
+}
+
+#[cfg(not(unix))]
+fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
 }
 
 /// The specifiers of a module's static `import`/`export … from` statements, found by a scan that
@@ -697,5 +736,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let why = got.expect_err("the loader followed a symlink at the final component");
         assert!(why.contains("symlink"), "{why}");
+    }
+
+    /// The open refuses a swap the stat could not: `before` describes a regular file, the path is a
+    /// symlink to the same inode by the time the open runs, so the device and inode comparison cannot
+    /// tell the two apart — only `O_NOFOLLOW` refuses the link itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_swapped_in_after_the_stat_is_refused_by_the_open() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("meow-module-swap-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("real.js");
+        let path = dir.join("m.js");
+        std::fs::write(&real, "export const o = 'ok';").unwrap();
+        std::fs::hard_link(&real, &path).unwrap();
+        let before = std::fs::symlink_metadata(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&real, &path).unwrap();
+        let got = opened_regular(&path, &before);
+        let _ = std::fs::remove_dir_all(&dir);
+        got.expect_err("the open followed the symlink swapped in after the stat");
+    }
+
+    /// A FIFO swapped in where the stat saw a regular file must not stall the open: a blocking open
+    /// of a pipe waits for a writer that no page can supply, which would hang the loader for ever.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_swapped_in_after_the_stat_does_not_block_the_open() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("meow-module-swap-fifo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.js");
+        std::fs::write(&path, "export const o = 'ok';").unwrap();
+        let before = std::fs::symlink_metadata(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .expect("mkfifo");
+        assert!(made.success(), "mkfifo failed: {made}");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let open_at = path.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(opened_regular(&open_at, &before));
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&dir);
+        let why = match got {
+            Err(_) => panic!("the open blocked on a FIFO"),
+            Ok(Ok(_)) => panic!("a FIFO was opened as a module file"),
+            Ok(Err(why)) => why,
+        };
+        assert!(why.contains("not a regular file"), "{why}");
     }
 }

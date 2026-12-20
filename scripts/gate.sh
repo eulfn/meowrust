@@ -445,6 +445,28 @@ else
   echo "DECREF skipped"
 fi
 
+# `.hermes/` is this machine's planning space, never the repo's: a clone without the checkout's local
+# ignore can `git add -A` it into a commit again (it happened once). A branch that adds any path under
+# `.hermes/` fails the gate, so the next clone cannot repeat it. Compared from the merge base like
+# DECREF: a path staging already carries is not blamed on this branch. Text only, no cargo; a tree
+# with no origin/staging (the workflow selftest's throwaway crates) has no branch to compare against.
+if git -C "$ROOT" rev-parse --verify -q origin/staging >/dev/null 2>&1; then
+  base=$(git -C "$ROOT" merge-base origin/staging HEAD 2>/dev/null || true)
+  if [ -z "$base" ]; then
+    echo "HERMES skipped"
+  else
+    added=$(git -C "$ROOT" diff --name-only --diff-filter=A "$base" -- .hermes || true)
+    if [ -n "$added" ]; then
+      printf '%s\n' "$added"
+      echo "HERMES fail: a branch may not add a path under .hermes/"
+      exit 1
+    fi
+    echo "HERMES ok"
+  fi
+else
+  echo "HERMES skipped"
+fi
+
 perf=skipped
 if [ "$PERF" = 1 ]; then
   # No load guard: the four judged wall times are taken with the 3x rule (R10) that this machine's
