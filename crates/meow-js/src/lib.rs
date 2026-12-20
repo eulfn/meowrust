@@ -299,6 +299,41 @@ fn read_storage(path: &Path, origin: &str) -> Option<String> {
     (stored == origin).then(|| items.to_owned())
 }
 
+fn keep_aside(path: &Path) -> std::io::Result<()> {
+    std::fs::rename(path, aside_path(path))?;
+    prune_asides(path);
+    Ok(())
+}
+
+type StoreEntries = Vec<(String, String)>;
+
+/// A short prefix can end mid-string, so bound the merge read by the on-disk quota
+/// plus one byte to detect truncation. Even clear() must preserve a broken file.
+fn storage_before_write(path: &Path, origin: &str) -> std::io::Result<Option<StoreEntries>> {
+    use std::io::{ErrorKind, Read};
+
+    let mut text = String::new();
+    let read = std::fs::File::open(path).and_then(|file| {
+        file.take(STORAGE_TOTAL_QUOTA as u64 + 1)
+            .read_to_string(&mut text)
+    });
+    match read {
+        Ok(size) => {
+            if size <= STORAGE_TOTAL_QUOTA
+                && let Some((stored, items)) = text.split_once('\n')
+                && let Some(entries) = json_entries(items)
+            {
+                return Ok((stored == origin).then_some(entries));
+            }
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) if !path.is_file() => return Err(e),
+        Err(_) => {}
+    }
+    keep_aside(path)?;
+    Ok(None)
+}
+
 /// One document's `localStorage`: the origin, its file, and the map the page reads and writes. The
 /// prelude used to keep this map and re-read, re-parse and re-write the whole file on every change; this
 /// owns it instead, so a change is a map update and one dirty bit. The file is written at most once a
@@ -516,12 +551,13 @@ impl Storage {
             return Ok(false);
         }
         let previous_flush = self.last_flush;
-        self.last_flush = Some(now);
         self.last_attempt = Some(now);
+        let file = storage_before_write(&path, &self.origin)?;
+        self.last_flush = Some(now);
         // clear() already emptied the map; what follows it is exactly what must be written, and
         // clearing the map again here would throw those new values away (D181 review blocker 2).
         if !self.cleared {
-            self.entries = self.merge_with_file(&path);
+            self.entries = self.merge_with_file(&path, file);
             self.bytes = self.entries.iter().map(|(k, v)| k.len() + v.len()).sum();
         }
         let contents = format!("{}\n{}", self.origin, json_object(&self.entries));
@@ -550,11 +586,8 @@ impl Storage {
     /// that would push the merged file past [`STORAGE_QUOTA`] or the all-origin total keeps the file's
     /// entry and is recorded in [`Storage::dropped`]; removals always apply. A file this origin cannot
     /// read or parse leaves the local map as it is.
-    fn merge_with_file(&mut self, path: &Path) -> Vec<(String, String)> {
-        let merged = read_storage(path, &self.origin)
-            .as_deref()
-            .and_then(json_entries)
-            .unwrap_or_else(|| self.entries.clone());
+    fn merge_with_file(&mut self, path: &Path, file: Option<StoreEntries>) -> StoreEntries {
+        let merged = file.unwrap_or_else(|| self.entries.clone());
         // Keep one entry per key, at its last write in the batch: an earlier write to the same key is
         // overwritten by that one anyway, and re-copying the store for each of them froze the window.
         let mut seen = HashSet::new();
@@ -5133,10 +5166,8 @@ fn install<'js>(
         // read and this call. Only the file that was read — same origin line, same bytes — is kept; one that
         // has since changed is left where it is. The keep is bounded (39c12b1 review): only the newest two
         // aside copies survive, so a store that keeps going corrupt cannot grow the profile without limit.
-        if store_read_unchanged(&path, &origin, &unparseable)
-            && std::fs::rename(&path, aside_path(&path)).is_ok()
-        {
-            prune_asides(&path);
+        if store_read_unchanged(&path, &origin, &unparseable) {
+            let _ = keep_aside(&path);
         }
         Ok::<_, Error>(())
     });
