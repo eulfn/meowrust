@@ -4629,3 +4629,33 @@ unreachable step) and GREEN after; the two `connect_src` tests in `crates/meow-s
 passed 30 of 30 runs (`for i in $(seq 30)`) where they had failed 4 of 5; `events` and the whole
 `csp` file pass, plus `scripts/gate.sh` and `scripts/headless_window.sh`.
 Date: 2026-12-20.
+
+## D437: a page holds half the browser's module fetch threads
+
+Why: `MAX_LIVE_MODULE_FETCHES` (16) was one count for the whole browser while `MAX_MODULES` and
+`MAX_MODULE_BYTES` were per page, so a page that kept starting module fetches its deadline abandoned
+— an `import()` loop against a server that never answers, or a page that reloads itself — could
+hold all 16 threads for the network timeout, and every other page's imports failed with "too many
+module fetches in flight in this browser".
+
+How:
+- Each page's `ModuleState` carries its own live count (`Arc<AtomicUsize>`, so a thread that
+  outlives its page still drops its slot when it ends). Both paths that start a fetch — the
+  prefetch's workers (`PREFETCH_THREADS` of them) and `PageLoader::load`'s one thread per missed
+  import — take a page slot first, at most `MAX_PAGE_MODULE_FETCHES` = 8 (half), and then a
+  browser-wide slot, still 16. A page at its share is refused before the browser count is touched,
+  with its own message, so while one page is the hoarder another still finds half the slots.
+- The module caps themselves were already the page's: `for_page` builds the state in `Js::new`, and
+  the shell builds a document — and so an engine — for every navigation (`build_page_*`). A test
+  now pins it: a page refuses its 513th module and the page built after it loads one again.
+
+Verify: RED on staging first, GREEN after: `crates/meow-js/tests/module_fetch_share.rs`:
+`a_hanging_page_cannot_take_every_module_fetch_slot_from_another_page` (one page's 20 hanging timer
+imports held all 16 fetch threads and the second page's import failed with "too many module fetches
+in flight in this browser"; it now holds its 8 and the second page loads), which also pins that a
+single page alone still gets its 8. `crates/meow-js/tests/modules.rs`:
+`a_new_page_gets_its_own_module_count` (the 513th `data:` module is refused; the next page build
+loads one). The existing `module_threads.rs` (a page that reloads itself stays under the browser
+cap), `modules.rs`, `data_modules.rs` and `prefetch.rs` still pass. `scripts/gate.sh` and
+`scripts/headless_window.sh` as usual.
+Date: 2026-12-20.

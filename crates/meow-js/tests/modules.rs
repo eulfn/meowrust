@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use blitz_dom::{BaseDocument, DocumentConfig};
 use blitz_html::HtmlDocument;
-use meow_js::start;
+use meow_js::{start, with_script_budget};
 
 /// Serves each path in `files` as JavaScript, and a 404 for anything else.
 fn serve(files: &[(&str, &str)]) -> String {
@@ -413,4 +413,34 @@ fn an_import_out_of_a_file_pages_folder_says_so() {
     std::fs::remove_dir_all(&dir).ok();
     assert!(got.contains("outside the page's folder"), "{got}");
     assert!(!got.contains("another origin"), "{got}");
+}
+
+/// The module caps are the page's: a page that has loaded its 512 modules refuses the next, and the
+/// page built after it (a navigation in the same tab) starts with its own count at zero.
+#[test]
+fn a_new_page_gets_its_own_module_count() {
+    let first = with_script_budget(Duration::from_secs(10), || {
+        run(
+            r#"<script type="module">let n = 0;
+               for (let i = 0; i < 513; i++) {
+                 try { await import('data:,export const v = ' + i); n++; }
+                 catch (e) { L(n + ':' + String(e.message || e)); break; }
+               }</script>"#,
+            "http://example.test/one.html",
+        )
+    });
+    assert!(
+        first.0.starts_with("512:"),
+        "the page loaded {:?} modules: {:?}",
+        first.0,
+        first.1
+    );
+    let second = with_script_budget(Duration::from_secs(10), || {
+        run(
+            r#"<script type="module">import('data:,export const v = 1')
+                 .then(() => L('ok'), (e) => L('failed: ' + (e && e.message)));</script>"#,
+            "http://example.test/two.html",
+        )
+    });
+    assert_eq!(second.0, "ok", "{:?}", second.1);
 }
