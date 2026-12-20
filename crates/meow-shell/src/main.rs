@@ -17,7 +17,8 @@ use blitz_dom::Document;
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
 use blitz_traits::shell::ColorScheme;
 use meow_shell::chrome::{
-    ChromeRenderer, StripAction, StripButton, TabStrip, page_inset, strip_action,
+    AddressField, ChromeRenderer, StripAction, StripButton, TabStrip, address_caret_at,
+    address_row, chrome_inset, strip_action,
 };
 use meow_shell::crash;
 use meow_shell::exit::{EXIT_WAIT, quiet_before_exit};
@@ -1185,7 +1186,7 @@ impl Shell {
         let Some(view) = self.inner.windows.get_mut(&window_id) else {
             return;
         };
-        let top = page_inset(&view.renderer.tabs, view.window.scale_factor());
+        let top = chrome_inset(&view.renderer.tabs, view.window.scale_factor());
         if view.safe_area_insets.top == top {
             return;
         }
@@ -1199,6 +1200,69 @@ impl Shell {
             );
         });
         view.request_redraw();
+    }
+
+    /// What the drawn address field shows (The address bar is a drawn field): the text being typed
+    /// and its caret while the address bar is open, the tab's address otherwise.
+    fn address_field(&self) -> AddressField {
+        match &self.entry {
+            Entry::Address(entry) => AddressField {
+                text: entry.text.clone(),
+                caret: Some(entry.at()),
+            },
+            _ => AddressField {
+                text: self
+                    .tabs
+                    .tab()
+                    .nav
+                    .current()
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
+                caret: None,
+            },
+        }
+    }
+
+    /// Keep the drawn address field on the address bar and the tab; a change is one more repaint.
+    fn sync_address(&mut self, window_id: WindowId) {
+        let field = self.address_field();
+        let Some(view) = self.inner.windows.get_mut(&window_id) else {
+            return;
+        };
+        if view.renderer.address.as_ref() != Some(&field) {
+            view.renderer.address = Some(field);
+            view.request_redraw();
+        }
+    }
+
+    /// A left press at (`x`, `y`) device pixels in the drawn address row: the address bar opens if it was
+    /// closed, with the caret at the clicked character. `false` when the row is not under the press.
+    fn address_press(&mut self, window_id: WindowId, x: f64, y: f64) -> bool {
+        let Some(view) = self.inner.windows.get(&window_id) else {
+            return false;
+        };
+        let renderer = &view.renderer;
+        let scale = renderer.state.scale;
+        let row = address_row(&renderer.tabs, scale, renderer.width());
+        if !row.contains(kurbo::Point::new(x, y)) {
+            return false;
+        }
+        if !matches!(self.entry, Entry::Address(_)) {
+            self.entry = Entry::address(self.tabs.tab().nav.current().map(|u| u.to_string()));
+        }
+        let renderer = &self
+            .inner
+            .windows
+            .get(&window_id)
+            .expect("checked above")
+            .renderer;
+        if let Entry::Address(entry) = &mut self.entry {
+            let caret = address_caret_at(&renderer.tabs, scale, renderer.width(), &entry.text, x);
+            entry.place_caret(caret);
+        }
+        self.refresh_title(window_id);
+        self.sync_address(window_id);
+        true
     }
 
     /// Close the active tab, as Ctrl+W does; the last one sets `quit`.
@@ -1253,6 +1317,9 @@ impl Shell {
     /// navigation is in flight, kept moving by a repaint every [`BAR_FRAME`], merged with whatever the
     /// loop already waits for. A background tab's load draws no bar, as it leaves the title alone.
     fn sync_chrome(&mut self, event_loop: &dyn ActiveEventLoop) {
+        if let Some(window_id) = self.inner.windows.keys().next().copied() {
+            self.sync_address(window_id);
+        }
         let since = self
             .pending
             .as_ref()
@@ -2301,6 +2368,24 @@ impl ApplicationHandler for Shell {
             } else {
                 StripButton::Middle
             };
+            // A left press in the address row focuses the field there; a left press on the page
+            // while the address bar is open closes it and goes on to the page.
+            if button == StripButton::Left {
+                if self.address_press(window_id, position.x, position.y) {
+                    self.swallow_release = true;
+                    return;
+                }
+                let below = self.inner.windows.get(&window_id).is_some_and(|view| {
+                    let renderer = &view.renderer;
+                    position.y
+                        >= address_row(&renderer.tabs, renderer.state.scale, renderer.width()).y1
+                });
+                if below && matches!(self.entry, Entry::Address(_)) {
+                    self.entry = Entry::None;
+                    self.refresh_title(window_id);
+                    self.sync_address(window_id);
+                }
+            }
             if let Some(action) = self.strip_press(window_id, position.x, position.y, button) {
                 self.swallow_release = true;
                 match action {
@@ -2415,7 +2500,8 @@ impl ApplicationHandler for Shell {
             _ => {}
         }
         self.inner.window_event(event_loop, window_id, event);
-        // blitz-shell resets the view's inset on a resize; the strip's room is given back here.
+        // blitz-shell resets the view's inset on a resize; the room for the strip and the address row
+        // is given back here.
         self.apply_page_inset(window_id);
         if !self.titled && self.inner.windows.contains_key(&window_id) {
             self.titled = true;

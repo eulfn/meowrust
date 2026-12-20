@@ -4664,3 +4664,36 @@ presses give the action their button names, and a press under the strip is the p
 drawn; closing a background tab keeps the active one. The existing `tab_strip.rs` tests pass unchanged.
 `scripts/gate.sh` prints `GATE ok`.
 Date: 2026-12-20.
+
+## D445: The address bar is a drawn field
+
+Why: the address bar lived only in the window title (D20): nothing in the window showed the address, and a
+click could not focus it or place the caret (ALPHA item 4).
+
+How: a 26 px row (`chrome::address_row`) is drawn under the tab strip, or at the top with one tab, and holds
+a field (`AddressField`: the text and, when focused, the caret's byte index). The page is given the strip's
+and the row's room through the same safe-area inset as the strip (`chrome::chrome_inset`, rounded up), so
+blitz-shell lays out, paints and maps pointers past it unchanged. Each turn the shell copies the field from
+the entry: the typed text and its caret while the address bar is open, the tab's address and no caret
+otherwise; a change is one repaint. A left press in the row opens the address bar on the tab's address if
+it was closed and puts the caret at the clicked character: parley lays the text out with the field's font
+and width, and `Cursor::from_point` picks the boundary nearest the press (`chrome::address_caret_at`), which
+`UrlEntry::place_caret` floors to a character boundary, ending any selection. The release is swallowed. A
+left press below the chrome while the address bar is open closes it and still goes to the page. The text is
+clipped to the field, capped at 2048 bytes for drawing, and the caret is drawn as a 1 px line at
+`chrome::address_caret_x`. `ChromeRenderer::address` is an `Option`: the shell sets it on its first turn,
+and a renderer left at `None` draws no row, so other users of the renderer paint as before.
+
+Not covered: no mouse selection or drag, no scrolling of long text to keep the caret in view, and the
+completion is still shown only in the title. The click path needs a window, and the row's look on a real
+screen is unchecked (the container this was written in has no GPU or weston).
+
+Ceiling: nothing is queued or grown; a press lays out at most 2048 bytes once, and each repaint does the same.
+
+Verify: `crates/meow-shell/tests/address_field.rs` was RED first (no `address_row`, `chrome_inset`,
+`address_caret_at`, `address_caret_x`, `paint_window_chrome` or `UrlEntry::place_caret`) and GREEN after:
+the row sits under the strip and the page under the row, with one and two tabs at scales 1, 1.5 and 2; a
+click left of, inside and past the text puts the caret at the start, at the clicked character and at the
+end; placing the caret ends a selection; the field draws its text, and a caret only when focused. The
+existing `tab_strip.rs` and `tab_strip_buttons.rs` tests pass unchanged. `scripts/gate.sh` prints `GATE ok`.
+Date: 2026-12-20.

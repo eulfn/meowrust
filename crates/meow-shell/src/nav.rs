@@ -2645,6 +2645,15 @@ impl UrlEntry {
     }
 
     /// The caret on a character boundary inside the text, whatever was stored.
+    /// A click in the drawn address field (The address bar is a drawn field): the caret goes to byte
+    /// offset `index`, moved back to the character boundary before it and kept inside the text, and any
+    /// selection ends, as a click in a text field does.
+    pub fn place_caret(&mut self, index: usize) {
+        self.caret = self.text.floor_char_boundary(index.min(self.text.len()));
+        self.selected = false;
+        self.anchor = None;
+    }
+
     pub fn at(&self) -> usize {
         self.text
             .floor_char_boundary(self.caret.min(self.text.len()))

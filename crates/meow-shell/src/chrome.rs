@@ -106,9 +106,160 @@ pub fn strip_height(strip: &TabStrip, scale: f64) -> f64 {
     }
 }
 
-/// How far down the page starts, in whole device pixels (The tab strip has its own room and buttons):
-/// the strip's height rounded up, so no row of the page slides under the strip, and nothing with fewer
-/// than two tabs. The shell gives this to the page as its top inset.
+/// The address row's height in CSS pixels (The address bar is a drawn field): always shown, under the
+/// tab strip when there is one.
+pub const ADDRESS_HEIGHT: f64 = 26.0;
+
+/// The address text's size in CSS pixels, and the field's margin inside the row and the text's inside
+/// the field.
+const ADDRESS_FONT: f32 = 13.0;
+const ADDRESS_PAD: f64 = 4.0;
+
+/// An address is cut to this many characters before it is shaped: a page can make its URL as long as
+/// it likes, and the field shows only its start.
+const ADDRESS_CHARS: usize = 2048;
+
+/// The row behind the field, and the field itself.
+const ADDRESS_ROW_COLOR: Color = Color::from_rgb8(0xe8, 0xea, 0xee);
+const FIELD_COLOR: Color = Color::from_rgb8(0xff, 0xff, 0xff);
+
+/// What the address field shows: the address (or what is being typed), and the caret's byte offset in
+/// it while the field has the focus.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AddressField {
+    pub text: String,
+    pub caret: Option<usize>,
+}
+
+/// The address row in device pixels: the window's width, right under the tab strip (at the top with one
+/// tab).
+pub fn address_row(strip: &TabStrip, scale: f64, width: u32) -> Rect {
+    let top = strip_height(strip, scale);
+    Rect::new(
+        0.0,
+        top,
+        f64::from(width),
+        top + ADDRESS_HEIGHT * usable(scale),
+    )
+}
+
+/// How far down the page starts, in whole device pixels: the strip and the address row, rounded up so no
+/// row of the page slides under them. The shell gives this to the page as its top inset.
+pub fn chrome_inset(strip: &TabStrip, scale: f64) -> u32 {
+    address_row(strip, scale, 0).y1.ceil() as u32
+}
+
+/// The white field inside the address row.
+fn field_box(row: Rect, scale: f64) -> Rect {
+    row.inset(-ADDRESS_PAD * usable(scale))
+}
+
+/// The address as it is drawn: its first [`ADDRESS_CHARS`] characters.
+fn drawn_address(text: &str) -> &str {
+    match text.char_indices().nth(ADDRESS_CHARS) {
+        Some((end, _)) => &text[..end],
+        None => text,
+    }
+}
+
+/// Lay `text` out on one line in the address font and hand the layout to `use_it`.
+fn with_address_layout<R>(
+    text: &str,
+    scale: f64,
+    use_it: impl FnOnce(&parley::Layout<[u8; 4]>) -> R,
+) -> R {
+    TEXT.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        let (fonts, layouts) =
+            cell.get_or_insert_with(|| (crate::page_font_ctx(), LayoutContext::new()));
+        let mut builder = layouts.ranged_builder(fonts, text, usable(scale) as f32, true);
+        builder.push_default(FontFamily::from(GenericFamily::SansSerif));
+        builder.push_default(parley::StyleProperty::FontSize(ADDRESS_FONT));
+        let mut layout = builder.build(text);
+        layout.break_all_lines(None);
+        use_it(&layout)
+    })
+}
+
+/// Where the address text starts, in device pixels.
+fn address_left(strip: &TabStrip, scale: f64, width: u32) -> f64 {
+    field_box(address_row(strip, scale, width), scale).x0 + ADDRESS_PAD * usable(scale)
+}
+
+/// The caret's byte offset for a click at `x` device pixels in the address field showing `text`: before
+/// the character whose left half is under the click, the start left of the text and the end past it.
+pub fn address_caret_at(strip: &TabStrip, scale: f64, width: u32, text: &str, x: f64) -> usize {
+    let drawn = drawn_address(text);
+    let left = address_left(strip, scale, width);
+    with_address_layout(drawn, scale, |layout| {
+        parley::Cursor::from_point(layout, (x - left) as f32, 0.0).index()
+    })
+    .min(drawn.len())
+}
+
+/// The x of the caret at byte offset `index` of `text`, in device pixels: the left edge of the
+/// character there.
+pub fn address_caret_x(strip: &TabStrip, scale: f64, width: u32, text: &str, index: usize) -> f64 {
+    let drawn = drawn_address(text);
+    let left = address_left(strip, scale, width);
+    let index = drawn.floor_char_boundary(index.min(drawn.len()));
+    with_address_layout(drawn, scale, |layout| {
+        let cursor = parley::Cursor::from_byte_index(layout, index, parley::Affinity::Downstream);
+        left + cursor.geometry(layout, 1.0).x0
+    })
+}
+
+/// Draw the address row and its field: the text, and the caret while the field has the focus.
+fn paint_address<P: PaintScene>(
+    scene: &mut P,
+    strip: &TabStrip,
+    field: &AddressField,
+    scale: f64,
+    width: u32,
+) {
+    let row = address_row(strip, scale, width);
+    fill(scene, ADDRESS_ROW_COLOR, row);
+    let inner = field_box(row, scale);
+    fill(scene, FIELD_COLOR, inner);
+    let drawn = drawn_address(&field.text);
+    let left = address_left(strip, scale, width);
+    scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &inner);
+    with_address_layout(drawn, scale, |layout| {
+        let top = inner.y0 + ((inner.height() - f64::from(layout.height())) / 2.0).max(0.0);
+        paint_layout(scene, layout, Affine::translate((left, top)));
+    });
+    scene.pop_layer();
+    if let Some(caret) = field.caret {
+        let x = address_caret_x(strip, scale, width, &field.text, caret).min(inner.x1);
+        let pad = 2.0 * usable(scale);
+        scene.stroke(
+            &kurbo::Stroke::new(usable(scale)),
+            Affine::IDENTITY,
+            TITLE_COLOR,
+            None,
+            &kurbo::Line::new((x, inner.y0 + pad), (x, inner.y1 - pad)),
+            AntiAliasing::Enabled,
+        );
+    }
+}
+
+/// Draw everything the shell owns over the page: the address row, then the tab strip and the loading
+/// bar ([`paint_frame`]). This is what the window renderer paints each frame.
+pub fn paint_window_chrome<P: PaintScene>(
+    scene: &mut P,
+    state: &ChromeState,
+    strip: &TabStrip,
+    field: &AddressField,
+    width: u32,
+    now: Instant,
+) {
+    paint_address(scene, strip, field, state.scale, width);
+    paint_frame(scene, state, strip, width, now);
+}
+
+/// The strip's share of the room above the page, in whole device pixels (The tab strip has its own room
+/// and buttons): its height rounded up, and nothing with fewer than two tabs. [`chrome_inset`] adds the
+/// address row under it.
 pub fn page_inset(strip: &TabStrip, scale: f64) -> u32 {
     strip_height(strip, scale).ceil() as u32
 }
@@ -347,39 +498,43 @@ fn paint_title<P: PaintScene>(scene: &mut P, label: &str, slot: Rect, scale: f64
         layout.break_all_lines(None);
         let left = slot.x0 + TAB_PAD * scale;
         let top = slot.y0 + ((slot.height() - f64::from(layout.height())) / 2.0).max(0.0);
-        let at = Affine::translate((left, top));
-        for line in layout.lines() {
-            for item in line.items() {
-                let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
-                    continue;
-                };
-                let run = glyph_run.run();
-                let coords: Vec<i16> = run
-                    .normalized_coords()
-                    .iter()
-                    .map(|coord| coord.to_bits())
-                    .collect();
-                scene.draw_glyphs(
-                    run.font(),
-                    run.font_size(),
-                    anyrender::GlyphPixelSnap::Hinted,
-                    &coords,
-                    kurbo::Vec2::default(),
-                    Fill::NonZero,
-                    TITLE_COLOR,
-                    1.0,
-                    at,
-                    None,
-                    glyph_run.positioned_glyphs().map(|glyph| anyrender::Glyph {
-                        id: glyph.id as _,
-                        x: glyph.x,
-                        y: glyph.y,
-                    }),
-                    AntiAliasing::Enabled,
-                );
-            }
-        }
+        paint_layout(scene, &layout, Affine::translate((left, top)));
     });
+}
+
+/// Draw a laid-out line of text at `at` in the strip's text colour.
+fn paint_layout<P: PaintScene>(scene: &mut P, layout: &parley::Layout<[u8; 4]>, at: Affine) {
+    for line in layout.lines() {
+        for item in line.items() {
+            let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
+                continue;
+            };
+            let run = glyph_run.run();
+            let coords: Vec<i16> = run
+                .normalized_coords()
+                .iter()
+                .map(|coord| coord.to_bits())
+                .collect();
+            scene.draw_glyphs(
+                run.font(),
+                run.font_size(),
+                anyrender::GlyphPixelSnap::Hinted,
+                &coords,
+                kurbo::Vec2::default(),
+                Fill::NonZero,
+                TITLE_COLOR,
+                1.0,
+                at,
+                None,
+                glyph_run.positioned_glyphs().map(|glyph| anyrender::Glyph {
+                    id: glyph.id as _,
+                    x: glyph.x,
+                    y: glyph.y,
+                }),
+                AntiAliasing::Enabled,
+            );
+        }
+    }
 }
 
 /// A window renderer that paints the page through `R`, then the shell's marks over it.
@@ -389,6 +544,9 @@ pub struct ChromeRenderer<R> {
     pub state: ChromeState,
     /// The tabs the strip shows; the shell keeps it current.
     pub tabs: TabStrip,
+    /// What the address field shows; the shell keeps it current. `None` draws no address row, as a
+    /// renderer without the shell's chrome (a test's, say) had before the row existed.
+    pub address: Option<AddressField>,
     width: u32,
 }
 
@@ -398,6 +556,7 @@ impl<R> ChromeRenderer<R> {
             inner,
             state: ChromeState::default(),
             tabs: TabStrip::default(),
+            address: None,
             width: 0,
         }
     }
@@ -473,12 +632,16 @@ impl<R: WindowRenderer + 'static> WindowRenderer for ChromeRenderer<R> {
             inner,
             state,
             tabs,
+            address,
             width,
         } = self;
         let now = Instant::now();
         inner.render(|scene| {
             draw_fn(scene);
-            paint_frame(scene, state, tabs, *width, now);
+            match address {
+                Some(field) => paint_window_chrome(scene, state, tabs, field, *width, now),
+                None => paint_frame(scene, state, tabs, *width, now),
+            }
         });
     }
 }
