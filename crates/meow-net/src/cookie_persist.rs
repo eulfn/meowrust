@@ -323,7 +323,8 @@ mod tests {
                 for j in 0..8 {
                     let name = format!("c{j}");
                     let raw = absolute_expiry(&format!("{name}={value}; Max-Age=3600"));
-                    jar.insert(ureq::Cookie::parse(raw, &target).unwrap(), &target).unwrap();
+                    jar.insert(ureq::Cookie::parse(raw, &target).unwrap(), &target)
+                        .unwrap();
                     order.push_back((domain.clone(), name, domain.clone(), "/".into()));
                 }
             }
@@ -349,7 +350,10 @@ mod tests {
         std::os::unix::fs::symlink(&target, dir.join(format!("{COOKIE_FILE}.tmp"))).unwrap();
         write_private(&dir, "saved").unwrap();
         assert_eq!(std::fs::read_to_string(target).unwrap(), "untouched");
-        assert_eq!(std::fs::read_to_string(dir.join(COOKIE_FILE)).unwrap(), "saved");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(COOKIE_FILE)).unwrap(),
+            "saved"
+        );
     }
 
     #[test]
