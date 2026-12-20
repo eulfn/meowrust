@@ -5282,9 +5282,6 @@ mod tests {
         );
     }
 
-    /// A name first loaded at a public address stays a public page's name for good: rebinding it to
-    /// 127.0.0.1 and opening it again at the top level (a page can `window.open` its own name) does
-    /// not make the first page's own-host requests local, so they are still judged and refused.
     /// A host a page's sub-resource request found at a public address is a public page's host for
     /// good, as one a top-level load found there is: the attacker's bytes can sit under that host in
     /// the HTTP cache (or a pooled connection) and come back as a top-level document with no lookup,
@@ -5325,6 +5322,9 @@ mod tests {
         );
     }
 
+    /// A name first loaded at a public address stays a public page's name for good: rebinding it to
+    /// 127.0.0.1 and opening it again at the top level (a page can `window.open` its own name) does
+    /// not make the first page's own-host requests local, so they are still judged and refused.
     #[test]
     fn a_host_first_seen_public_stays_judged_after_a_local_top_level_load() {
         use std::sync::atomic::Ordering;

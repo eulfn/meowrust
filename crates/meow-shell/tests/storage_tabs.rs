@@ -536,6 +536,14 @@ fn a_missing_or_unreadable_file_is_not_read_on_every_poll() {
     b.tick(now + Duration::from_secs(6));
     assert_eq!(text(&b, "o"), "k:1;", "the file's arrival was missed");
     std::fs::write(origin_file(dir.path()), "https://a.test\nnot a store").expect("write");
+    // Only a stamp that had stood still long enough vouches for an unreadable file (the test
+    // below): an old stamp here keeps the next polls from re-reading this one on every tick.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(origin_file(dir.path()))
+        .expect("open")
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(10))
+        .expect("mtime");
     b.tick(now + Duration::from_secs(7));
     let before = meow_js::storage_polls();
     for s in 8..13 {
@@ -557,5 +565,48 @@ fn a_missing_or_unreadable_file_is_not_read_on_every_poll() {
         text(&b, "o"),
         "k:1;k2:22;k:null;",
         "a write after the bad file was missed"
+    );
+}
+
+/// A corrupt store file replaced by a valid one with the same size and modification time is read
+/// again: the unreadable stamp only vouches for a file that had stood still long enough for a later
+/// write to move its time, so a replacement inside the file system's mtime granularity is not missed.
+#[test]
+fn a_corrupt_store_replaced_with_the_same_stamp_is_read_again() {
+    let dir = TmpDir::new("storage-corrupt-same-stamp");
+    meow_js::set_storage_dir(Some(dir.path().to_path_buf()));
+    let path = dir.path().join("https%3A%2F%2Fa.test.json");
+    let corrupt = "https://a.test\nnot a store";
+    let valid = "https://a.test\n{\"k\":\"123\"}";
+    assert_eq!(corrupt.len(), valid.len(), "the files must share a size");
+    let stamp = std::time::SystemTime::now();
+    let write_with_stamp = |contents: &str| {
+        std::fs::write(&path, contents).expect("write");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("open")
+            .set_modified(stamp)
+            .expect("mtime");
+    };
+    write_with_stamp(corrupt);
+    let mut b = meow_shell::build_page(
+        r#"<p id="o">none</p><script>
+          window.addEventListener("storage", function (e) {
+            document.getElementById("o").textContent = e.key + ":" + e.newValue;
+          });
+        </script>"#,
+        "https://a.test/",
+        None,
+    );
+    let now = Instant::now();
+    b.tick(now + Duration::from_secs(1));
+    assert_eq!(text(&b, "o"), "none", "a corrupt file fired an event");
+    write_with_stamp(valid);
+    b.tick(now + Duration::from_secs(2));
+    assert_eq!(
+        text(&b, "o"),
+        "k:123",
+        "a valid file with the corrupt one's stamp was missed"
     );
 }
