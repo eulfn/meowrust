@@ -2,6 +2,8 @@
 //! document's declared encoding (R22) — but no HTML and no stdout.
 
 mod cache;
+mod cookie_persist;
+pub use cookie_persist::{COOKIE_FILE, save_cookies_now, set_cookie_dir};
 mod encoding;
 mod error;
 mod hsts;
@@ -3524,7 +3526,8 @@ fn file_hop_cookies(into: &ureq::Agent, url: &str, headers: &ureq::http::HeaderM
         .iter()
         .filter_map(|value| value.to_str().ok())
     {
-        if let Ok(cookie) = ureq::Cookie::parse(value.to_owned(), &uri) {
+        // Saved cookies outlive the run: the jar keeps this string, so a `Max-Age` is made absolute.
+        if let Ok(cookie) = ureq::Cookie::parse(cookie_persist::absolute_expiry(value), &uri) {
             let _ = jar.insert(cookie, &uri);
         }
     }
@@ -3628,7 +3631,8 @@ fn keep_cookie_attributes(agent: &ureq::Agent, headers: &ureq::http::HeaderMap, 
         if refused_suffix || !prefixed_cookie_is_allowed(value) || insecure_none(value) {
             continue;
         }
-        if let Ok(cookie) = ureq::Cookie::parse(value.to_owned(), &uri) {
+        // Saved cookies outlive the run: the jar keeps this string, so a `Max-Age` is made absolute.
+        if let Ok(cookie) = ureq::Cookie::parse(cookie_persist::absolute_expiry(value), &uri) {
             let _ = jar.insert(cookie, &uri);
         }
     }
@@ -4219,6 +4223,12 @@ fn send_start(
         // refused or non-secure header cannot log the user out or replace another host's cookie.
         restore_clobbered_cookies(filing, resp.headers(), &current, &saved);
         cap_cookies(filing, resp.headers(), &current, order);
+        // Saved cookies outlive the run: a change to the shared jar is written back, debounced.
+        if order.is_some_and(|order| std::ptr::eq(order, &SHARED_COOKIE_ORDER))
+            && resp.headers().contains_key(ureq::http::header::SET_COOKIE)
+        {
+            cookie_persist::cookies_changed();
+        }
         let Some(location) = redirect_target(&resp) else {
             break resp;
         };

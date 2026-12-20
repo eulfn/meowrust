@@ -75,6 +75,14 @@ pub fn use_profile_storage() {
     tighten_profile();
 }
 
+/// Keep the profile's persistent cookies across runs (Saved cookies outlive the run): the data home's
+/// `meowrust/cookies` folder, or `None` when there is no absolute data home, which keeps the jar in
+/// memory for this run only. Called at startup by the session's owner, before any request is made, so the
+/// first page's request already carries the saved login.
+pub fn use_profile_cookies() {
+    meow_net::set_cookie_dir(data_home().map(|home| home.join("meowrust/cookies")));
+}
+
 /// Tighten what an older profile already owns (167ec67 review, after promotion 2): the 0600/0700 rule
 /// only reaches files written after it landed, and history is append-only — never rewritten — so a
 /// profile made before it keeps a 0644 `history.tsv` and 0755 directories, and every URL and page title
