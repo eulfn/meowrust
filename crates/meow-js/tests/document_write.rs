@@ -60,6 +60,18 @@ fn a_write_after_the_running_script_leaves_the_markup_after_it() {
 }
 
 #[test]
+fn writeln_adds_the_newline_after_the_markup() {
+    let (doc, _js) = start(
+        "<i id=out></i>\
+         <script>document.writeln('<p id=w>hi</p>');</script>\
+         <script>var w = document.getElementById('w');\
+           document.getElementById('out').textContent = w.textContent + '|' +\
+             (w.nextSibling && w.nextSibling.nodeType === 3 && w.nextSibling.data === '\\n');</script>",
+    );
+    assert_eq!(out(&doc), "hi|true");
+}
+
+#[test]
 fn a_timer_write_lands_in_body() {
     let (mut doc, js) = start(
         "<div id=after></div>\
