@@ -18,8 +18,9 @@
 //! refuse absurd markup without paying for the parse, and refuse it before the parse allocates. Its depth is
 //! the deepest the open-element stack gets: every start tag that is not void pushes one — `/>` included,
 //! because HTML ignores that slash and opens the element — and an end tag closes the nearest open element of
-//! its name, or is ignored when there is none, so an unmatched `</i>`, the tokenizer-dropped `</>`, and a
-//! `</div>` inside a raw-text element can never lower the count. A generic end tag stops at a *special*
+//! its name, or is ignored when there is none (`</body>` and `</html>` among them: the parser keeps those
+//! open), so an unmatched `</i>`, the tokenizer-dropped `</>`, and a `</div>` inside a raw-text element can
+//! never lower the count. A generic end tag stops at a *special*
 //! element on the way up, as the parser's own rule does: `<kbd><div></kbd>` leaves both open, so the ignored
 //! `</kbd>` cannot lower the count either. A formatting element (`<b>`, `<i>`, `<a>`,
 //! …) closed while another element is still open above it comes back one level down instead, because the
@@ -204,7 +205,8 @@ const SPECIAL: [&str; 82] = [
     "xmp",
 ];
 
-/// Table cells: in table mode the parser inserts `<tbody><tr>` around one (R3).
+/// Table cells: in table mode the parser inserts `<tbody><tr>` around one (R3); inside a template's
+/// contents the in-template mode inserts the cell alone and the next cell closes it.
 const CELLS: [&str; 2] = ["td", "th"];
 
 /// The table sections a row can be inserted into directly.
@@ -514,8 +516,11 @@ impl<'a> Open<'a> {
 /// A start tag as the parser sees it: the element itself, plus the levels it inserts around it in a table.
 /// In "in table" mode a `<td>` or `<th>` makes html5ever add `<tbody><tr>` and a `<tr>` adds `<tbody>`, so
 /// `"<table><td>"` builds four levels where the markup opens two (R3). The implied names go on the
-/// stack, so their own end tags close them and a `<td>` after `</td>` finds the row already open. Outside a
-/// table a cell is left at one level, the same over-count every stray tag gets.
+/// stack, so their own end tags close them and a `<td>` after `</td>` finds the row already open. A cell
+/// inside a template's contents finds no table, so no section or row is implied there: the next cell
+/// closes the open one and the parser keeps the cells siblings. Outside a table and a template a cell
+/// is left at one level, the same over-count every stray tag gets. A start tag matching a table or
+/// template cell closes the cell or row the parser's own end-tag rules would, even with no table open.
 fn push_start<'a>(open: &mut Open<'a>, name: &'a [u8]) {
     // U3: the end tags the parser implies for siblings. These start tags close the innermost element of
     // the same family (a `p` in button scope, an open `li`, `option`, `dt`/`dd`), and the element is the
@@ -566,7 +571,15 @@ fn push_start<'a>(open: &mut Open<'a>, name: &'a [u8]) {
     {
         open.pop();
     }
-    if open.tables.is_empty() {
+    // A cell's family can be open without a table: inside a template's contents the in-template
+    // insertion mode inserts the cell and the next cell closes it, so the parser keeps the cells
+    // siblings. The pop rules run with either open; the section and row implied around a cell are a
+    // table's own, so a template's cell gets no implied levels. Inside svg/math a cell or a
+    // "template" is a foreign element and nests (the parser's in-template mode never runs there), so
+    // the rules apply only outside foreign content.
+    let in_table = open.foreign == 0 && !open.tables.is_empty();
+    let in_template = open.foreign == 0 && open.last_index(b"template").is_some();
+    if !in_table && !in_template {
         open.push(name);
         return;
     }
@@ -577,7 +590,7 @@ fn push_start<'a>(open: &mut Open<'a>, name: &'a [u8]) {
         if open.top_is(&CELLS) {
             open.pop();
         }
-        if !open.top_is(&["tr"]) {
+        if in_table && !open.top_is(&["tr"]) {
             if !open.top_is(&ROWS) {
                 open.push(b"tbody");
             }
@@ -591,7 +604,7 @@ fn push_start<'a>(open: &mut Open<'a>, name: &'a [u8]) {
         if open.top_is(&["tr"]) {
             open.pop();
         }
-        if !open.top_is(&ROWS) {
+        if in_table && !open.top_is(&ROWS) {
             open.push(b"tbody");
         }
         open.push(name);
@@ -676,7 +689,11 @@ pub fn scan(html: &str) -> Scan {
                         };
                     }
                 }
-                if open.close(name) == Some(true) {
+                // `</body>` and `</html>` never pop the parser's stack: it switches to after body
+                // and reprocesses the next tag in body, so counting them as closes would hide the
+                // nesting that follows. The generic special-element stop can hide the close behind a
+                // special, but not behind an ordinary or formatting element.
+                if !named(&["body", "html"], name) && open.close(name) == Some(true) {
                     // `close` popped the element and everything above it; when it reports that the
                     // element must be reinvented, put it back inside the element above it. That push
                     // cannot raise the maximum, which the close has already set (S10, B3).
@@ -1086,6 +1103,45 @@ mod tests {
         // Outside a table a cell is a tag like any other: one level, the safe direction.
         assert_eq!(nesting_depth("<div><td><div>"), 3);
         assert_eq!(nesting_depth("<table><tr><td>a</td></tr></table><td>"), 4);
+    }
+
+    /// A cell inside a template's contents is not a stray tag: the in-template insertion mode
+    /// inserts it, and the next cell closes it, so unclosed cells stay one level. The same rules
+    /// run in a table; outside both a stray cell keeps its over-count.
+    #[test]
+    fn unclosed_cells_in_a_template_stay_siblings() {
+        assert_eq!(
+            nesting_depth(&format!("<template><tr>{}", "<td>x".repeat(10_000))),
+            3,
+            "cells the parser keeps as siblings stacked up"
+        );
+    }
+
+    /// A `template` inside svg is a foreign element, not an HTML template: its cells are foreign
+    /// elements and nest, so the template rule must not close them.
+    #[test]
+    fn a_foreign_template_does_not_close_its_cells() {
+        assert_eq!(
+            nesting_depth(&format!("<svg><template>{}", "<td>".repeat(3_000))),
+            3_002,
+            "foreign cells were closed as a template's siblings"
+        );
+    }
+
+    /// `</body>` and `</html>` never pop the parser's stack — it only switches the insertion mode
+    /// and goes on in body — so a span after one nests inside the previous one. A special element
+    /// above the body already stopped the scan's generic end tag; a formatting or ordinary one did
+    /// not, and the scan then closed the nest the parser keeps.
+    #[test]
+    fn an_ignored_body_or_html_end_tag_does_not_close_the_nest() {
+        assert_eq!(
+            nesting_depth(&format!("<body>{}", "<span></body>".repeat(3))),
+            4
+        );
+        assert_eq!(
+            nesting_depth(&format!("<html>{}", "<span></html>".repeat(3))),
+            4
+        );
     }
 
     #[test]

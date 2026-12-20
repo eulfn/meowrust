@@ -140,3 +140,16 @@ fn a_base64_body_and_an_untyped_url_load() {
     );
     assert_eq!(sorted(&got), ["b64", "bare"], "{errors:?}");
 }
+
+/// A charset parameter before `;base64` is not the type and does not stop the encoding flag: the
+/// essence is still JavaScript, the shape a page's inline module URL carries.
+#[test]
+fn a_charset_parameter_before_base64_loads() {
+    let (got, errors) = run(
+        r#"<script>import('data:text/javascript;charset=utf-8;base64,ZXhwb3J0IGNvbnN0IHYgPSAnY2hhcnNldCc7')
+             .then(m => L(m.v), e => L('refused: ' + e.message));</script>"#,
+        "http://a.test/page.html",
+        None,
+    );
+    assert_eq!(got, "charset", "{errors:?}");
+}

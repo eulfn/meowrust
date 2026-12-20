@@ -642,8 +642,9 @@ pub fn repair_root_absolute(url: &Url) -> Option<Url> {
 }
 
 /// Decodes `data:[<mediatype>][;base64],<data>` (RFC 2397): percent-decoding, then base64 if the
-/// media type ends in `;base64`. The decoded size is held to `limit`. Public because the shell's
-/// document loader reads a `data:` document through this same decoder, with the same cap.
+/// media type ends in `;base64`. The decoded size is held to `limit`, and the encoded length is
+/// checked against it first, so an oversized body is refused without being decoded. Public because
+/// the shell's document loader reads a `data:` document through this same decoder, with the same cap.
 pub fn decode_data_url(url: &str, limit: usize) -> Result<Vec<u8>, NetError> {
     // The error names a prefix of the URL, not the whole one: a data: URL carries its payload in it.
     let bad = |why: &str| {
@@ -652,20 +653,34 @@ pub fn decode_data_url(url: &str, limit: usize) -> Result<Vec<u8>, NetError> {
             format!("bad data: URL: {why}"),
         )
     };
+    let too_large = || NetError::BodyTooLarge {
+        url: url.chars().take(64).collect(),
+        limit,
+    };
     let rest = &url["data:".len()..];
     let rest = rest.split('#').next().unwrap_or(rest);
     let (meta, data) = rest.split_once(',').ok_or_else(|| bad("no comma"))?;
+    // Base64 turns four characters into at most three bytes; percent-decoding never grows a byte,
+    // so these are the sizes the decoders can produce. Refusing from them keeps a huge body from
+    // being copied only to be thrown away. The bound is strict: an escaped body whose decoded size
+    // would fit is refused too, which is the safe side.
+    let base64 = meta.to_ascii_lowercase().ends_with(";base64");
+    let bound = if base64 {
+        data.len() / 4 * 3
+    } else {
+        data.len()
+    };
+    if bound > limit {
+        return Err(too_large());
+    }
     let raw = percent_decode(data.as_bytes());
-    let bytes = if meta.to_ascii_lowercase().ends_with(";base64") {
+    let bytes = if base64 {
         base64_decode(&raw).ok_or_else(|| bad("invalid base64"))?
     } else {
         raw
     };
     if bytes.len() > limit {
-        return Err(NetError::BodyTooLarge {
-            url: url.chars().take(64).collect(),
-            limit,
-        });
+        return Err(too_large());
     }
     Ok(bytes)
 }
@@ -737,6 +752,38 @@ mod tests {
         assert_eq!(base64_decode(b"aGVsbG8=x"), None);
         assert_eq!(base64_decode(b"a"), None);
         assert_eq!(percent_decode(b"a%20b%zz%4"), b"a b%zz%4");
+    }
+
+    /// The body's limit is judged from its encoded length, before the decode: a body whose escapes
+    /// make it longer than the limit is refused even when the bytes it decodes to would fit, so a
+    /// huge `data:` URL is never copied whole just to be thrown away. The payload's own length is
+    /// the bound for percent-encoding and three quarters of it for base64.
+    #[test]
+    fn an_over_limit_data_body_is_refused_from_its_encoded_length() {
+        // Two bytes decode, six are encoded: over a limit of four that the decoded body fits.
+        assert!(matches!(
+            decode_data_url("data:,%41%42", 4),
+            Err(NetError::BodyTooLarge { .. })
+        ));
+        // A big percent body is refused off its length, not after decoding a megabyte of it.
+        let body = "%41".repeat(1 << 20);
+        assert!(matches!(
+            decode_data_url(&format!("data:,{body}"), 1 << 20),
+            Err(NetError::BodyTooLarge { .. })
+        ));
+        // Base64 decodes four characters to three bytes, so a body of four over a limit of two is
+        // refused before the decode.
+        assert!(matches!(
+            decode_data_url("data:;base64,QUJD", 2),
+            Err(NetError::BodyTooLarge { .. })
+        ));
+        // Whitespace is part of the encoded length too: a padded body over the limit is refused
+        // from its length even though it decodes to three bytes.
+        let padded = format!("data:;base64,{}{}", " ".repeat(100), "QUJD");
+        assert!(matches!(
+            decode_data_url(&padded, 10),
+            Err(NetError::BodyTooLarge { .. })
+        ));
     }
 
     /// The image shapes a browser sniffs out of bytes that name no type, and the ones that are not

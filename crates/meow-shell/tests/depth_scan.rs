@@ -304,3 +304,35 @@ fn every_closes_p_name_is_an_upper_bound() {
     }
     assert!(bad.is_empty(), "{bad:#?}");
 }
+
+/// The in-template insertion mode makes a template's cells siblings, so 9 000 unclosed ones are
+/// one level, not a page refused before the parse.
+#[test]
+fn unclosed_cells_in_a_template_are_not_refused() {
+    use meow_shell::depth::{TOO_DEEP, nesting_depth};
+    let html = format!("<template><tr>{}", "<td>x".repeat(9_000));
+    assert!(
+        nesting_depth(&html) < TOO_DEEP,
+        "the scan stacked a template's cells"
+    );
+}
+
+/// `</body>` and `</html>` never pop the parser's stack — it switches insertion mode and goes on
+/// in body — so a span after one nests inside the previous one. A special element above the body
+/// already stopped the scan's generic end tag; an ordinary one did not, and the scan then closed
+/// the nest the parser keeps, putting it below the tree it must bound.
+#[test]
+fn an_ignored_body_or_html_end_tag_does_not_lower_the_scan() {
+    for (name, html) in [
+        ("body", format!("<body>{}", "<span></body>".repeat(3_000))),
+        ("html", format!("<html>{}", "<span></html>".repeat(3_000))),
+    ] {
+        let scanned = meow_shell::depth::nesting_depth(&html);
+        let built = tree_depth(html, "span");
+        println!("{name}: scan {scanned}, built {built}");
+        assert!(
+            scanned + IMPLIED >= built,
+            "{name}: scan {scanned} (+{IMPLIED}) < built {built}: an ignored end tag closed the nest"
+        );
+    }
+}
