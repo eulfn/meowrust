@@ -32,7 +32,7 @@ use meow_shell::nav::{
     Action, CertPage, Download, Fetched, Navigator, Next, Page, Tabs, UrlEntry, certificate_click,
     fetch_page, key_action, mouse_action,
 };
-use meow_shell::page::{PageDoc, unload_document};
+use meow_shell::page::{FilePrompt, PageDoc, unload_document};
 use meow_shell::scheme;
 use meow_shell::screenshot;
 use meow_shell::session::Session;
@@ -518,6 +518,14 @@ enum Entry {
         query: UrlEntry,
         status: Option<String>,
     },
+    /// A path for a file input, typed here when no file chooser can answer (A file input asks the
+    /// user for its files). `doc` is the document the input belongs to, so a path typed after a
+    /// navigation never reaches another page's input; with `multiple`, `;` separates paths.
+    File {
+        prompt: FilePrompt,
+        doc: usize,
+        path: UrlEntry,
+    },
 }
 
 /// The title the window shows for whichever entry is open, from the entry, the tab's label and the
@@ -529,6 +537,17 @@ fn entry_title(entry: &Entry, tab: &str, find: &str) -> String {
     match entry {
         Entry::Address(entry) => entry.title(),
         Entry::Find { .. } => find.to_owned(),
+        Entry::File { prompt, path, .. } => {
+            let what = if prompt.multiple {
+                "files (; between paths)"
+            } else {
+                "a file"
+            };
+            format!(
+                "Choose {what}: {}  (Enter attaches, Esc leaves)",
+                path.shown()
+            )
+        }
         Entry::None => tab.to_owned(),
     }
 }
@@ -574,6 +593,7 @@ impl Entry {
                 edit(query);
                 *status = None;
             }
+            Entry::File { path, .. } => edit(path),
             Entry::None => {}
         }
     }
@@ -1678,6 +1698,64 @@ impl Shell {
     }
 
     /// Ctrl+F prompt, or the search status while find mode stays open after Enter.
+    /// A file input on the page found no chooser to ask: open the address field as its path prompt.
+    fn open_file_prompt(&mut self, window_id: WindowId) {
+        let Some(view) = self.inner.windows.get_mut(&window_id) else {
+            return;
+        };
+        let Some(page) = (&mut *view.doc as &mut dyn std::any::Any).downcast_mut::<PageDoc>()
+        else {
+            return;
+        };
+        let Some(prompt) = page.take_file_prompt() else {
+            return;
+        };
+        let doc = page.inner().id();
+        self.entry = Entry::File {
+            prompt,
+            doc,
+            path: UrlEntry::seed(String::new()),
+        };
+        self.refresh_title(window_id);
+    }
+
+    /// Enter in the file prompt: hand the typed path, or with `multiple` the `;`-separated paths, to
+    /// the input it was opened for, if the window still shows that document. A path that is not a
+    /// readable file is refused and the input keeps what it had.
+    fn attach_typed_files(
+        &mut self,
+        window_id: WindowId,
+        prompt: FilePrompt,
+        doc: usize,
+        text: &str,
+    ) {
+        // One path, or with `multiple` the `;`-separated ones.
+        let parts: Vec<&str> = if prompt.multiple {
+            text.split(';').collect()
+        } else {
+            vec![text]
+        };
+        let paths: Vec<std::path::PathBuf> = parts
+            .into_iter()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from)
+            .collect();
+        let Some(view) = self.inner.windows.get_mut(&window_id) else {
+            return;
+        };
+        let Some(page) = (&mut *view.doc as &mut dyn std::any::Any).downcast_mut::<PageDoc>()
+        else {
+            return;
+        };
+        if page.inner().id() != doc {
+            return;
+        }
+        if page.attach_files(prompt.input, &paths) {
+            view.request_redraw();
+        }
+    }
+
     fn find_title(&self) -> String {
         let Entry::Find { query, status } = &self.entry else {
             return String::new();
@@ -2046,6 +2124,7 @@ impl Shell {
                         }
                     }
                     Entry::Find { query, .. } => query.move_caret(to),
+                    Entry::File { path, .. } => path.move_caret(to),
                     Entry::None => {}
                 }
                 None
@@ -2062,6 +2141,7 @@ impl Shell {
                         }
                     }
                     Entry::Find { query, .. } => query.select_to(to),
+                    Entry::File { path, .. } => path.select_to(to),
                     Entry::None => {}
                 }
                 None
@@ -2074,6 +2154,7 @@ impl Shell {
                         entry.refresh(&self.store);
                     }
                     Entry::Find { query, .. } => query.select_all(),
+                    Entry::File { path, .. } => path.select_all(),
                     Entry::None => {}
                 }
                 None
@@ -2086,6 +2167,7 @@ impl Shell {
                 let text = match &self.entry {
                     Entry::Address(entry) => entry.selection().to_owned(),
                     Entry::Find { query, .. } => query.selection().to_owned(),
+                    Entry::File { path, .. } => path.selection().to_owned(),
                     Entry::None => String::new(),
                 };
                 // Nothing selected copies nothing, and leaves the clipboard as it was.
@@ -2104,6 +2186,14 @@ impl Shell {
             }
             Action::Submit if matches!(self.entry, Entry::Find { .. }) => {
                 self.run_find(window_id);
+                None
+            }
+            Action::Submit if matches!(self.entry, Entry::File { .. }) => {
+                if let Entry::File { prompt, doc, path } =
+                    std::mem::replace(&mut self.entry, Entry::None)
+                {
+                    self.attach_typed_files(window_id, prompt, doc, &path.text);
+                }
                 None
             }
             Action::Submit => {
@@ -2750,6 +2840,7 @@ impl ApplicationHandler for Shell {
         // blitz-shell resets the view's inset on a resize; the room for the strip and the address row
         // is given back here.
         self.apply_page_inset(window_id);
+        self.open_file_prompt(window_id);
         if !self.titled && self.inner.windows.contains_key(&window_id) {
             self.titled = true;
             self.refresh_title(window_id);
@@ -3139,6 +3230,39 @@ mod tests {
             entry_title(&entry, "Start", "find: needle (1/2)"),
             "find: needle (1/2)"
         );
+    }
+
+    /// The file prompt says what it wants in the title, with what has been typed so far, and an edit
+    /// reaches its text (A file input asks the user for its files).
+    #[test]
+    fn the_file_prompt_titles_and_edits_its_path() {
+        use blitz_traits::node_id::NodeId;
+        use meow_shell::page::FilePrompt;
+        use meow_shell::store::Store;
+        let mut entry = Entry::File {
+            prompt: FilePrompt {
+                input: NodeId::from_u64(7),
+                multiple: false,
+            },
+            doc: 1,
+            path: UrlEntry::seed(String::new()),
+        };
+        assert!(entry.is_open());
+        assert!(entry_title(&entry, "Start", "").starts_with("Choose a file: "));
+        entry.edit(&Store::default(), |path| path.paste("/tmp/a.txt"));
+        let Entry::File { path, .. } = &entry else {
+            unreachable!()
+        };
+        assert_eq!(path.text, "/tmp/a.txt");
+        let many = Entry::File {
+            prompt: FilePrompt {
+                input: NodeId::from_u64(7),
+                multiple: true,
+            },
+            doc: 1,
+            path: UrlEntry::seed(String::new()),
+        };
+        assert!(entry_title(&many, "Start", "").contains("; between paths"));
     }
 
     #[test]
