@@ -369,7 +369,10 @@ fn a_large_blob_reads_as_the_same_data_url_btoa_gives() {
     let (mut doc, js) = page(
         r#"<p id="o">waiting</p><script>
           var bytes = new Uint8Array(1 << 20);
-          for (var i = 0; i < bytes.length; i++) bytes[i] = (i * 7) & 255;
+          // The (i * 7) & 255 pattern has period 256: write it once, then double with native copies,
+          // so the setup is not a million JS steps against the script budget.
+          for (var i = 0; i < 256; i++) bytes[i] = (i * 7) & 255;
+          for (var n = 256; n < bytes.length; n *= 2) bytes.copyWithin(n, 0, n);
           var r = new FileReader();
           r.onload = function () {
             var bin = "";
