@@ -18,7 +18,7 @@ Researchers compare building on **Blitz** (blitz-dom/blitz-html, which already c
 and vello) against assembling our own stack from html5ever, stylo or lightningcss, taffy, parley, vello or
 wgpu, winit, and boa for JS. A spike builds Blitz outside the tree (`ref/`, gitignored) and measures it. The
 Architect then writes ARCHITECTURE.md and DECISIONS.md and rewrites M2–M5 for the chosen route.
-Plan file: `.hermes/plans/2026-12-10_meowrust-m1.md` (its T1–T8 are T14–T21 in docs/IMPLEMENTATION_PLAN.md).
+Plan file: `2026-12-10_meowrust-m1.md` (outside the repo) (its T1–T8 are T14–T21 in docs/IMPLEMENTATION_PLAN.md).
 Exit criteria (all on the committed tree):
 ```
 scripts/gate.sh --perf                                                    # exit 0, peak_kib not regressed
@@ -147,7 +147,7 @@ It described the retired /team two-lane workflow and is no longer maintained. Cu
 
 ### Milestones
 
-One milestone = one `/team` cycle, at most 8 tasks, in a fresh Hermes session. Never carry a milestone across
+One milestone = one `/team` cycle, at most 8 tasks, in a fresh session. Never carry a milestone across
 a compaction. Every milestone reports its numbers in docs/PROGRESS.md and its pass counts in the gate line.
 
 Each milestone's full body and exit criteria are kept verbatim in

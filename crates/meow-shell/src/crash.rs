@@ -85,7 +85,7 @@ fn clip(s: &str, max: usize) -> String {
     format!("{}... [cut, {} bytes]", &s[..end], s.len())
 }
 
-/// `2026-12-10T19:34:12Z` for `secs` since the Unix epoch: UTC, no dependency (`AGENTS.md`: a new
+/// `2026-12-10T19:34:12Z` for `secs` since the Unix epoch: UTC, no dependency (`CONTRIBUTING.md`: a new
 /// one needs a finding) and nothing locale- or timezone-dependent to get wrong.
 pub fn utc_stamp(secs: u64) -> String {
     let (days, rest) = (secs / 86_400, secs % 86_400);

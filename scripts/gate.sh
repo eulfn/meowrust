@@ -419,7 +419,7 @@ if [ -n "$unbounded" ]; then
 fi
 echo "BOUNDED ok"
 
-# A decision is named in a code comment by its title, not its number (AGENTS.md): docs/DECISIONS.md
+# A decision is named in a code comment by its title, not its number (CONTRIBUTING.md): docs/DECISIONS.md
 # entries get renumbered when branches merge and the old ones sit in docs/archive/, so a number
 # written into a comment goes stale. The references already on the tree stay; only a line this branch
 # adds to a crate's src/ may not carry one. Compared from the merge base, never the staging tip: a

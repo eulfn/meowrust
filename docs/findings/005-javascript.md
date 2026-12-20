@@ -8,7 +8,7 @@ Boa 0.22.0 embeds in-process as pure Rust (no C toolchain, no build.rs) and its 
 
 FINDINGS:
 
-Scope and method. All commands run 2026-12-10 in /home/eulfen/meowrust with rustc/cargo 1.99.0. Crate facts from `cargo info <crate>` (the R17/AGENTS.md-required command); release dates and dependency lists from the crates.io API (`.../crates/<name>/versions` and `.../<name>/<version>/dependencies`); API facts from source read in `ref/boa` (git commit 4c56bfec, cloned this session) and `ref/rquickjs` plus the published crate in the cargo registry; crate counts from `cargo tree` in scratch crates under `ref/` (gitignored; no tracked file touched). No engine was built — resolution and source reads only.
+Scope and method. All commands run 2026-12-10 in /home/eulfen/meowrust with rustc/cargo 1.99.0. Crate facts from `cargo info <crate>` (the R17/CONTRIBUTING.md-required command); release dates and dependency lists from the crates.io API (`.../crates/<name>/versions` and `.../<name>/<version>/dependencies`); API facts from source read in `ref/boa` (git commit 4c56bfec, cloned this session) and `ref/rquickjs` plus the published crate in the cargo registry; crate counts from `cargo tree` in scratch crates under `ref/` (gitignored; no tracked file touched). No engine was built — resolution and source reads only.
 
 1. BOA
 
@@ -66,7 +66,7 @@ Host API for exposing objects to scripts (real names, read in the source at comm
 - boa_engine / boa_runtime / boa_gc / boa_parser: "Unlicense OR MIT" (`cargo info`). The Unlicense is a public-domain-style dedication; MIT-compatible, permissive. [1]
 - rquickjs: MIT. v8: MIT. deno_core: MIT. [8][10][12]
 - mozjs / mozjs_sys: MPL-2.0 — file-level copyleft, the same category as the stylo/selectors/cssparser crates F004 analysed (permissive for our own separate files; modified MPL files must be published under MPL-2.0). [13][14]
-- Caveat on the premise: the brief calls this repo "MIT/Apache-2.0", but I found NO license field in the root or crate `Cargo.toml` files and NO LICENSE/COPYING file anywhere in the tracked tree (`find` and `grep` both empty). AGENTS.md does not state a project licence either. So the "our MIT/Apache-2.0" half of the comparison is not something I could confirm on disk; every candidate above is at least as permissive as MIT.
+- Caveat on the premise: the brief calls this repo "MIT/Apache-2.0", but I found NO license field in the root or crate `Cargo.toml` files and NO LICENSE/COPYING file anywhere in the tracked tree (`find` and `grep` both empty). CONTRIBUTING.md does not state a project licence either. So the "our MIT/Apache-2.0" half of the comparison is not something I could confirm on disk; every candidate above is at least as permissive as MIT.
 
 THE TWO FAILURE MODES, STATED EXPLICITLY
 

@@ -379,7 +379,7 @@ the deliberate gaps are listed in `docs/KNOWN_ISSUES.md`.
 D121 is held by another unmerged branch and D122-D124 are on staging, so this is D125.
 ## D141: the corpus probes get one child at a time and a deadline that fits a loaded machine
 
-Why: the merged `hermes/find-scroll-proof` gate failed on j5_8000 and j5_9000 with `status None after 15.0s`,
+Why: the merged `find-scroll-proof` gate failed on j5_8000 and j5_9000 with `status None after 15.0s`,
 while the same tests passed on the branch alone. The 15 s limit in `crates/meow-corpus/tests/js_corpus.rs`
 is wall-clock, the deepest probes spend about 10 s of CPU laying out 8-9k nested nodes in a debug build,
 and six probes in that binary run at once while cargo builds other crates. The failure was the harness's
@@ -596,7 +596,7 @@ branch's `Ctrl+Shift+T` binding and closed-URL stack.
 
 Rebase: staging had edited the same `Action::NewTab` arm and the same import block of `tests/tabs_forms.rs`.
 Both sides stand: staging's cap and its test imports/helpers, and the reopen arm, stack tests and `url::Url`
-import. No test was edited to pass. Number: D152 is taken by `hermes/portal-read-deadline`, so this is
+import. No test was edited to pass. Number: D152 is taken by `portal-read-deadline`, so this is
 D153. Date: 2026-12-12.
 ## D155: a page's inline-handler gate lives on its engine, not on the window thread
 
@@ -695,7 +695,7 @@ Tests first: `expired_entries_give_their_slots_back_to_new_hosts` ages a full ta
 `one_site_cannot_take_the_free_half_of_the_table` fills one site to 2049; both failed on staging (13 passed,
 2 failed, `hsts::tests`), the first with “a host visited after the junk expired was not learned” and the
 second with “one site took 2049 hosts while the table had room”. Number: D155 is taken by
-`hermes/followups-b1f914c`, so this is D156. Date: 2026-12-12.
+`followups-b1f914c`, so this is D156. Date: 2026-12-12.
 
 
 ## D157: an HSTS header from an accepted certificate is ignored
@@ -715,7 +715,7 @@ Verify: `crates/meow-shell/tests/hsts.rs` now checks that a header served over a
 does not make a later `http://` address reach the TLS server; the test failed before the fix and passes
 after it. The `hsts.rs` unit tests still cover observe, upgrade, expiry and both caps.
 
-Number: D154 is on `hermes/url-userinfo-secret` and D155 is now on staging, so this is D156.
+Number: D154 is on `url-userinfo-secret` and D155 is now on staging, so this is D156.
 Date: 2026-12-12.
 
 ## D160: the text cap measures text layout will see, and an error page clips what it quotes
@@ -768,7 +768,7 @@ the same name on its own host loses the second. A host-only cookie filed under a
 path that no other cookie names is not snapshotted. `HttpOnly` and `SameSite` are still dropped by the
 same ureq path, but nothing enforces them here, so only `Secure` is re-filed.
 
-Review: audit of the cookie jar (hermes/audit-cookie-overwrite). Date: 2026-12-12.
+Review: audit of the cookie jar (audit-cookie-overwrite). Date: 2026-12-12.
 ## D161: a cwd file whose name reads as a host does not shadow it
 
 Why: `parse_entry` let "a path that exists" win before the host reading. A download's name comes from
@@ -843,7 +843,7 @@ a script the page's own script adds whatever its URL (`allows_added_external`); 
 still needs the nonce. Hashes are never verified, so a hash-only policy still fails open, and `has_hash`
 only suppresses `'unsafe-inline'`. KNOWN_ISSUES keeps the rest.
 
-Review: audit of the script-src parse (hermes/audit-csp-parse). Date: 2026-12-12.
+Review: audit of the script-src parse (audit-csp-parse). Date: 2026-12-12.
 
 ## D164: blitz-dom's `file-input` feature stays off
 
@@ -865,7 +865,7 @@ Verify: `crates/meow-shell/tests/js_events.rs` adds
 `a_file_input_added_by_a_script_is_inert_when_activated`: `build_page` runs the retyping script,
 focus plus Enter and a pointer click then leave the document and the link queue alone. It was RED on
 the old feature set (`index out of bounds: the len is 0 but the index is 1` at `pointer.rs:785:69`)
-and GREEN after this change. Review: audit of a script-retyped file input (hermes/audit-file-input-crash).
+and GREEN after this change. Review: audit of a script-retyped file input (audit-file-input-crash).
 Date: 2026-12-12.
 ## D165: the text cap's inert-text exemption is enforced by a UA `!important` sheet
 
@@ -937,7 +937,7 @@ seeds a live entry, accepts the self-signed server, loads its `max-age=0`, and a
 Ceiling: `accept_certificate` itself still accepts a known HSTS host when a caller reaches it directly;
 only the shell's page and Continue are gated. The HSTS table is still run-only.
 
-Review: audit of the HSTS/certificate path (hermes/audit-hsts-cert-recourse). Date: 2026-12-12.
+Review: audit of the HSTS/certificate path (audit-hsts-cert-recourse). Date: 2026-12-12.
 
 ## D168: DOM names are capped at 1 KiB and charged to the text budget
 
@@ -975,7 +975,7 @@ Verify: `crates/meow-js/tests/events.rs` adds `a_throwing_interval_cannot_keep_u
 (200 ticks, `<= 64` entries, each `<= 4096` bytes) and `a_huge_console_line_is_cut_before_it_reaches_stderr`
 (one line `<= 4096` bytes through `write_line`). Both were RED before the change (`kept 200 errors`;
 `the line kept 1048598 bytes`) and GREEN after. Review: audit of unbounded JS error logging
-(hermes/audit-js-error-log). Date: 2026-12-13.
+(audit-js-error-log). Date: 2026-12-13.
 ## D170: a certificate exception is for the certificate it showed, not for whatever that server sends next
 
 Why: D81 keys the exception by host:port for the whole run, and the agent that serves an accepted
@@ -1354,7 +1354,7 @@ Verify: `crates/meow-js/tests/localstorage.rs::a_thousand_set_items_write_the_fi
 1,000 `setItem` calls in one script and counts `write_atomic` calls through a `#[doc(hidden)]` thread
 seam: at most two writes, and the last key is on disk. It was RED before (the calls exhausted the script
 budget rewriting the growing file) and GREEN after. Date: 2026-12-13. Review: audit of per-change
-storage writes (hermes/audit-js-storage-writes).
+storage writes (audit-js-storage-writes).
 ## D182: Enter on a scriptless page's link goes through `LinkNav`, and a navigation loop keeps one request
 
 Why: `PageDoc::activate` handed a focused link back as `Activation::Link` when the page had no engine,

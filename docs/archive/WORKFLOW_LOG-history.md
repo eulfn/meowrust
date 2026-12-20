@@ -136,7 +136,7 @@ test hang instead of failing an assertion — is recorded in KNOWN_ISSUES for M2
 
 ### The 8-task ceiling was broken
 The milestone was planned at 6 tasks, reached 8 with T7/T8 (found by measuring), and finished at 13 after the
-review and the user's decision. The ceiling in AGENTS.md is therefore either raised for review-driven fixes or
+review and the user's decision. The ceiling in CONTRIBUTING.md is therefore either raised for review-driven fixes or
 it is decoration. Recommended amendment for M1: count planned build tasks against the ceiling, and allow review
 fixes as a separate, unbounded-by-number phase as long as each one carries a check — because the alternative
 (stop at 8 with two known defects) is worse.

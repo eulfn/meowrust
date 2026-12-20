@@ -174,7 +174,7 @@ These are facts about the code, listed so nobody assumes the opposite from the t
 
 Versions below are quoted only from a finding file (R24); a row that names a decision (D4, D9) carries the same
 fact, with the finding it rests on named too. A dash means the version is not yet in a finding and must be
-recorded before the dependency enters `Cargo.toml` (R17, AGENTS.md).
+recorded before the dependency enters `Cargo.toml` (R17, CONTRIBUTING.md).
 
 | crate | version | license | finding | why |
 |---|---|---|---|---|

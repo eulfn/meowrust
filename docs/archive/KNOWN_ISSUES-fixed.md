@@ -37,7 +37,7 @@
   `icu_normalizer ^2.4.0` while `boa_engine 0.22.0` selects `~2.3.0`, so a crate depending on both fails
   `cargo generate-lockfile` (`failed to select a version for icu_normalizer`). Blitz (F003) and the assembled
   stack (F004) both build on Parley 0.14, so choosing Boa today means the DioxusLabs Boa git fork, an older
-  Parley, or waiting for a Boa release on ICU4X 2.4. | major | review of #4 (lith's Claude), reproduced by the
+  Parley, or waiting for a Boa release on ICU4X 2.4. | major | review of #4 (lith), reproduced by the
   Orchestrator | resolved by D13 (rquickjs 0.15.0 chosen; Boa rejected for this conflict)
 - `scripts/gate.sh --perf` is not portable across toolchains: on the M1 reviewer's laptop (nixpkgs rustc
   1.99.0, a different build) it reports `GATE fail tests=56/56 perf=regressed`, with `load/*` and
@@ -88,15 +88,15 @@
   meow-shell` cleared it and the suite then passed 75/75. A gate run taken before such a clean is untrustworthy,
   and the hazard returns whenever another worktree builds into this `target/`. The same hazard also breaks a branch
   that changes a *cross-crate* API: cargo's metadata hash for a workspace member does not include the worktree path,
-  so two worktrees sharing this directory write the same rlib name and whichever built last wins — `hermes/downloads`
+  so two worktrees sharing this directory write the same rlib name and whichever built last wins — `downloads`
   (which adds `Loaded.content_type` in meow-net, `LoadError::Download` and `pub mod download` in meow-nav, and
   `Navigator::with_downloads` in meow-shell) failed `cargo test --workspace` and `cargo clippy --all-targets` with
   `E0432 no download in the root`, `E0599 no with_downloads` and `E0425 cannot find function`, because the linked
   `libmeow_nav-4fea79ddafb0f2cf.rlib` had `/home/eulfen/meowrust-wt-oc/crates/meow-nav` embedded in it: it came from
-  the `hermes/mouse-nav` worktree, which has none of those items. `cargo clean -p meow-net -p meow-nav -p meow-shell`
+  the `mouse-nav` worktree, which has none of those items. `cargo clean -p meow-net -p meow-nav -p meow-shell`
   then a rebuild made both green; the source was never wrong (a build with only `meow-shell` cleaned just shifts the
   error to the next stale dependency). | minor | T24 Developer, confirmed
-  by the Orchestrator's green `scripts/gate.sh --perf` afterwards; rlib case by the hermes/downloads task | environmental:
+  by the Orchestrator's green `scripts/gate.sh --perf` afterwards; rlib case by the downloads task | environmental:
   use a per-worktree `CARGO_TARGET_DIR`, or `cargo clean -p …` (all workspace members that path-depend on an edited
   crate) when a test fails only inside the workspace run
 <!-- fixed by D94; the missing progress control is now part of the address-bar entry -->
@@ -148,7 +148,7 @@
   `tests/depth_html5lib.rs`; script-built DOM: fixed in D102 (`meow-shell/tests/script_depth.rs`) and D107
   (`meow-js/tests/tree_depth.rs`)
 <!-- an older copy of the next entry (which adds D209) -->
-- A cookie filed under a directory this request's path does not name is not in the pre-request snapshot, so a host-only `SameSite=Strict` cookie there is not withheld on a cross-site hop, and a `Domain=` cookie from this host would not have it restored. The old scan had the same hole for a cookie no other cookie named; the snapshot now probes only the request's default paths and a cookie's own `Path`, so the hole is explicit and the scan is bounded (033ffbc review 2). | minor | hermes/cookie-snapshot-cost | open, by design
+- A cookie filed under a directory this request's path does not name is not in the pre-request snapshot, so a host-only `SameSite=Strict` cookie there is not withheld on a cross-site hop, and a `Domain=` cookie from this host would not have it restored. The old scan had the same hole for a cookie no other cookie named; the snapshot now probes only the request's default paths and a cookie's own `Path`, so the hole is explicit and the scan is bounded (033ffbc review 2). | minor | cookie-snapshot-cost | open, by design
 <!-- fixed 2026-12-14 (D213, streamed, MAX_DOWNLOAD_BYTES 256 MiB) -->
 - A download over 32 MiB was refused like a page, and any download was held in memory whole: `download.rs`
   took its bytes from `meow_net::load_document`, whose body cap is `MAX_BODY_BYTES` (32 MiB, counted after gzip
@@ -168,7 +168,7 @@
   `SameSite=None`, a SAML relay state — was not served: the response's `Set-Cookie` is kept (D177), and
   the POST now carries the destination's `SameSite=None` cookies and only those (D193), so `Lax` and
   `Strict` still stay behind and a site that files `None` without a CSRF token is exposed to login CSRF
-  as in any browser. | minor | hermes/cross-site-post-cookies | fixed 2026-12-14 in D193
+  as in any browser. | minor | cross-site-post-cookies | fixed 2026-12-14 in D193
 - The session file had no size cap: `Session::load` read the whole file and kept every URL, and a launch
   saved back the tabs it did not re-open, so a page that navigated tabs to long URLs could make the file —
   and every launch's read of it — grow without bound (a tab's URL may be `MAX_URL_BYTES`, 2 MiB, and a

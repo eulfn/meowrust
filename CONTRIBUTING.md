@@ -42,7 +42,7 @@ through rquickjs; ureq + rustls). Functionality and performance first; visual po
   test to make it pass.
 - Branch from `origin/staging` in your own checkout. Heavy commands (gate, headless, full `cargo test`) run
   through the laptop's build lock; never set `CARGO_BUILD_JOBS`, `-j` or `CARGO_TARGET_DIR`.
-- Commit with a `users.noreply.github.com` email, the `GATE ok ...` line last, no AI attribution. Never push
+- Commit with a `users.noreply.github.com` email, the `GATE ok ...` line last, no attribution trailers. Never push
   or merge.
 - automerge gates finished branches and merges them into `staging`; a reviewer reviews each merge; `main`
   moves only to reviewed merges. Nothing reaches `main` by hand.

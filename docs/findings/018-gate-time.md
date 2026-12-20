@@ -27,7 +27,7 @@ and I could not split its build from its run (that is the one number this measur
 
 So after one crate is touched, a gate is **35 % build and 63 % running built test binaries** — clippy,
 fmt, conformance, fontique and the text checks together are 6.8 s. The suspicion from
-`hermes/it-one-binary-net` holds: running is the cost, not linking.
+`it-one-binary-net` holds: running is the cost, not linking.
 
 ## The run, binary by binary
 
@@ -99,7 +99,7 @@ Estimated from the numbers above; each needs its own measurement after it lands.
 1. **Merge the three wall-clock `meow-js` binaries into one.** `page_refill_hidden` (33.09 s),
    `page_refill` (14.15 s) and `script_budget` (20.29 s) are three processes whose tests mostly
    sleep; in one harness the eight threads overlap them and the wall time is the longest test, about
-   33 s — **expected save ≈ 35 s per gate**. This is the `it` pattern `hermes/it-one-binary-net`
+   33 s — **expected save ≈ 35 s per gate**. This is the `it` pattern `it-one-binary-net`
    proved (17 meow-net files → one binary, no test changed).
 2. **Cut the 8 s idles.** Each `sleep(8)` buys a refill that is then checked against 500 ms (visible)
    or 100 ms (hidden); 4 s of idle still earns about 1 s of JS, twice the threshold, and the hidden

@@ -9,7 +9,7 @@ Assembled-stack facts for F004: every crate in the brief resolves and is recorde
 
 FINDINGS:
 
-Scope and method. Everything below was run on 2026-12-10 in /home/eulfen/meowrust with rustc/cargo 1.99.0. Crate facts come from `cargo info <crate>` (the command R17/AGENTS.md requires), release dates and per-crate dependency lists from the crates.io API (`https://crates.io/api/v1/crates/<name>/versions` and `.../<name>/<version>/dependencies`), and the pin graph from real `cargo tree -d` runs in four scratch crates under `ref/` (gitignored, no tracked file touched). No engine crate was built — `cargo tree` resolves only.
+Scope and method. Everything below was run on 2026-12-10 in /home/eulfen/meowrust with rustc/cargo 1.99.0. Crate facts come from `cargo info <crate>` (the command R17/CONTRIBUTING.md requires), release dates and per-crate dependency lists from the crates.io API (`https://crates.io/api/v1/crates/<name>/versions` and `.../<name>/<version>/dependencies`), and the pin graph from real `cargo tree -d` runs in four scratch crates under `ref/` (gitignored, no tracked file touched). No engine crate was built — `cargo tree` resolves only.
 
 ## 1. Each crate's facts
 

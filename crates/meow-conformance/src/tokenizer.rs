@@ -96,7 +96,7 @@ impl Json {
 
 /// A strict, dependency-free reader for the subset of JSON the corpus uses. It exists because the
 /// corpus is the only JSON this crate ever reads and a parser dependency for one file format is a
-/// dependency the project would have to justify and pin (AGENTS.md).
+/// dependency the project would have to justify and pin (CONTRIBUTING.md).
 ///
 /// It holds the document as a `&str`, so a multi-byte character is one `chars().next()` from `at`.
 /// The bytes it scans come from `text.as_bytes()`: validating `&bytes[at..]` as UTF-8 for every raw

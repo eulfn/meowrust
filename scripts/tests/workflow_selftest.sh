@@ -845,7 +845,7 @@ else
   bad "docs_check: doc naming a missing test file should exit 1 and name it (rc=$rc): $(tr '\n' ' ' <"$OUT")"
 fi
 
-# DECREF: a decision is named in a code comment by its title, not its number (AGENTS.md) — numbers
+# DECREF: a decision is named in a code comment by its title, not its number (CONTRIBUTING.md) — numbers
 # change when branches merge. A throwaway git tree with an `origin/staging` ref: the base passes,
 # a commit adding `// see D999` fails the gate, and one naming a title passes again.
 DEC_DIR=$TMP/dec
