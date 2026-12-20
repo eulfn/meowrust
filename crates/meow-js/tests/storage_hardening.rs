@@ -16,7 +16,13 @@ use common::TmpDir;
 
 /// Run `html`'s scripts with `url` as the document URL (which is what decides the origin).
 fn run(url: &str, html: &str) -> (BaseDocument, Vec<String>) {
-    let mut doc = HtmlDocument::from_html(
+    let mut doc = document(url, html);
+    let errs = meow_js::run_document_scripts(&mut doc, Some(url));
+    (doc, errs)
+}
+
+fn document(url: &str, html: &str) -> BaseDocument {
+    HtmlDocument::from_html(
         html,
         DocumentConfig {
             base_url: Some(url.to_owned()),
@@ -24,9 +30,7 @@ fn run(url: &str, html: &str) -> (BaseDocument, Vec<String>) {
             ..DocumentConfig::default()
         },
     )
-    .into_inner();
-    let errs = meow_js::run_document_scripts(&mut doc, Some(url));
-    (doc, errs)
+    .into_inner()
 }
 
 fn text(doc: &BaseDocument, id: &str) -> String {
@@ -162,4 +166,55 @@ fn a_save_leaves_one_whole_file_and_no_temp() {
     let raw = std::fs::read_to_string(dir.join(&names[0])).unwrap();
     let (_, items) = raw.split_once('\n').expect("the first line is the origin");
     assert!(items.contains(r#""k":"v""#), "{items}");
+}
+
+#[test]
+fn a_loaded_page_keeps_corruption_found_at_save_time() {
+    let dir = storage("corrupt-at-save");
+    let url = "https://a.example/";
+    let name = "https%3A%2F%2Fa.example.json";
+    let path = dir.join(name);
+    let (_, errs) = run(url, "<script>localStorage.setItem('seed', 'v')</script>");
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(files(&dir), [name]);
+
+    let set = "localStorage.setItem('new', localStorage.getItem('seed') + localStorage.length)";
+    let clear = "localStorage.clear()";
+    for (suffix, bad, change, expected) in [
+        (".aside", &b"https://a.example\n{broken"[..], set, "v1"),
+        (".aside-1", &b"no header"[..], set, "v2"),
+        (".aside-2", &b"https://a.example\n\xff"[..], clear, "0"),
+    ] {
+        let mut doc = document(url, "<script>localStorage.getItem('seed')</script>");
+        let (js, errs) = meow_js::start(&mut doc, Some(url));
+        assert!(errs.is_empty(), "{errs:?}");
+        let js = js.unwrap();
+        std::fs::write(&path, bad).unwrap();
+        js.enter(&mut doc, |_| js.eval("write", change)).unwrap();
+        drop(js);
+        let aside = dir.join(format!("{name}{suffix}"));
+        assert_eq!(std::fs::read(aside).unwrap(), bad);
+        let (doc, errs) = run(
+            url,
+            "<p id=o></p><script>document.getElementById('o').textContent =
+             localStorage.getItem('new') || String(localStorage.length)</script>",
+        );
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(text(&doc, "o"), expected);
+    }
+    assert_eq!(files(&dir).len(), 3);
+    assert!(!dir.join(format!("{name}.aside")).exists());
+}
+
+#[test]
+fn missing_and_clean_stores_need_no_aside() {
+    let dir = storage("clean-save");
+    for size in [1, 8192, 2] {
+        let (_, errs) = run(
+            "https://a.example/",
+            &format!("<script>localStorage.setItem('k', 'x'.repeat({size}))</script>"),
+        );
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(files(&dir), ["https%3A%2F%2Fa.example.json"]);
+    }
 }

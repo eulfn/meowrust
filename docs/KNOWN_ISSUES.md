@@ -439,9 +439,6 @@
   and small caps in `font` are accepted and not applied; `em` and `%` sizes count from 10px, not the
   canvas element's own font size. The `hanging` baseline is placed at 80% of the ascent. Text past
   4096 characters is cut, and a font size past 2048px is drawn at 2048px.
-- The next storage write silently replaces a corrupt origin storage file **when the page already holds
-  its map**; the aside copy is made only when a page loads the bad file, so a store corrupted after
-  that load loses its contents. | minor | review-tidy | open
 
 - `Ctrl+Shift+B` removes the current page's bookmark here, where Firefox and Chrome reserve it for the
   bookmarks toolbar/library: a user's habit silently deletes the bookmark with no undo (the title says
