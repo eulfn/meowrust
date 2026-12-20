@@ -63,7 +63,10 @@ fn invisible_controls_are_not_shown_in_a_title() {
         let shown = display_title(&format!("a{control}b"), "https://h.test/");
         assert_eq!(shown, "ab", "U+{:04X} survived", control as u32);
     }
-    assert_eq!(display_title("👩\u{200D}💻", "https://h.test/"), "👩\u{200D}💻");
+    assert_eq!(
+        display_title("👩\u{200D}💻", "https://h.test/"),
+        "👩\u{200D}💻"
+    );
     assert_eq!(
         display_title("\u{202E} \u{2066}", "https://h.test/"),
         "h.test",

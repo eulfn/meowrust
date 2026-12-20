@@ -86,7 +86,9 @@ fn a_tick_flushes_batched_writes_between_parser_scripts() {
     let (done, errors) = js.run_script_slice(&mut doc, Duration::ZERO);
     assert!(!done && errors.is_empty(), "{errors:?}");
     assert_eq!(only_file(&dir), r#"{"k":"first"}"#);
-    js.enter(&mut doc, |_| js.tick(Instant::now() + Duration::from_secs(2)));
+    js.enter(&mut doc, |_| {
+        js.tick(Instant::now() + Duration::from_secs(2))
+    });
     assert_eq!(only_file(&dir), r#"{"k":"second"}"#);
 }
 
