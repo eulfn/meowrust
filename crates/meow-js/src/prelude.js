@@ -2149,11 +2149,10 @@
         n.storeAside(text);
       }
     };
-    const bytes = () => {
-      let total = 0;
-      for (const [k, v] of data) total += n.storeBytes(k) + n.storeBytes(v);
-      return total;
-    };
+    // sessionStorage's key and value bytes, kept as a running total so a write counts its own bytes
+    // and not the whole store.
+    let total = 0;
+    const itemBytes = (k, v) => n.storeBytes(k) + n.storeBytes(v);
     return {
       getItem: (k) => {
         load();
@@ -2176,14 +2175,10 @@
           if (!n.storeSet(k, v, true, true)) throw quota();
           return;
         }
-        const had = data.has(k);
-        const old = data.get(k);
+        const next = total - (data.has(k) ? itemBytes(k, data.get(k)) : 0) + itemBytes(k, v);
+        if (next > QUOTA) throw quota();
         data.set(k, v);
-        if (bytes() > QUOTA) {
-          if (had) data.set(k, old);
-          else data.delete(k);
-          throw quota();
-        }
+        total = next;
       },
       removeItem: (k) => {
         load();
@@ -2192,6 +2187,7 @@
           n.storeRemove(k, true);
           return;
         }
+        if (data.has(k)) total -= itemBytes(k, data.get(k));
         data.delete(k);
       },
       clear: () => {
@@ -2201,6 +2197,7 @@
           return;
         }
         data.clear();
+        total = 0;
       },
       key: (i) => {
         load();
@@ -3537,10 +3534,12 @@
   XMLHttpRequest.DONE = 4;
   g.XMLHttpRequest = XMLHttpRequest;
 
-  // --- timers: a list scanned for the earliest (due, seq); the shell calls tick() from its event loop ---
+  // --- timers: a map by id, scanned for the earliest (due, seq); the shell calls tick() from its event loop.
+  // A map, so clearing one is a removal and not a scan: a page that sets and clears ten thousand stays
+  // linear.
   let seq = 0;
-  // bounded: fired and cleared entries leave; MAX_TIMERS_PER_TICK caps a tick, MEMORY_LIMIT the list.
-  let timers = [];
+  // bounded: fired and cleared entries leave; MAX_TIMERS_PER_TICK caps a tick, MEMORY_LIMIT the map.
+  const timers = new Map();
   const addTimer = (fn, delay, repeat, args, name) => {
     if (typeof fn !== "function") {
       // A string is code: a policy without `'unsafe-eval'` refuses it and says so. This build never
@@ -3552,10 +3551,11 @@
     }
     delay = Math.max(Number(delay) || 0, 0);
     const t = { id: ++seq, fn, args, due: n.now() + delay, every: repeat ? Math.max(delay, 4) : 0 };
-    timers.push(t);
+    timers.set(t.id, t);
     return t.id;
   };
-  const clear = (id) => { timers = timers.filter((t) => t.id !== id); };
+  // Only the id itself clears, as the old strict comparison did: "5" is not timer 5.
+  const clear = (id) => { timers.delete(id); };
   g.setTimeout = (fn, d, ...a) => addTimer(fn, d, false, a, "setTimeout");
   g.setInterval = (fn, d, ...a) => addTimer(fn, d, true, a, "setInterval");
   g.clearTimeout = g.clearInterval = g.cancelAnimationFrame = clear;
@@ -3612,7 +3612,7 @@
       idle: true,
       timeoutAt: timeout > 0 ? n.now() + timeout : null,
     };
-    timers.push(t);
+    timers.set(t.id, t);
     return t.id;
   };
   g.cancelIdleCallback = clear;
@@ -3623,7 +3623,7 @@
   };
   const earliest = () => {
     let b = null;
-    for (const t of timers) if (!b || t.due < b.due || (t.due === b.due && t.id < b.id)) b = t;
+    for (const t of timers.values()) if (!b || t.due < b.due || (t.due === b.due && t.id < b.id)) b = t;
     return b;
   };
   // Runs timers due at `now`, at most MAX callbacks; only timers due at the start can fire, so a 0 ms
@@ -3655,8 +3655,25 @@
   // The tree-changing natives are wrapped at the prelude method level, so every scripted
   // appendChild, removeChild, insertBefore, setAttribute, removeAttribute, textContent and
   // innerHTML change funnels through moRecord below before a microtask delivers the records.
-  // bounded: disconnect() splices it out; MEMORY_LIMIT (64 MiB) ends a page that only ever observes.
-  const moObservers = [];
+  // bounded: disconnect() removes it; MEMORY_LIMIT (64 MiB) ends a page that only ever observes.
+  const moObservers = new Set();
+  // Who watches each node: node id -> the observing observers that registered on it. A change walks
+  // the changed node's ancestors once and looks each up here, instead of each observer walking them.
+  // Holds exactly the registrations of the observers in moObservers.
+  // bounded: one entry per (observing observer, target) pair; disconnect() takes its pairs out.
+  const moByTarget = new Map();
+  let moOrder = 0;
+  const moIndex = (o, id) => {
+    let set = moByTarget.get(id);
+    if (!set) moByTarget.set(id, (set = new Set()));
+    set.add(o);
+  };
+  const moUnindex = (o, id) => {
+    const set = moByTarget.get(id);
+    if (!set) return;
+    set.delete(o);
+    if (!set.size) moByTarget.delete(id);
+  };
   const moSchedule = (o) => {
     if (o.scheduled) return;
     o.scheduled = true;
@@ -3668,19 +3685,25 @@
     });
   };
   const moRecord = (type, id, extra) => {
-    if (id == null) return;
-    for (const o of moObservers) {
-      let opt = o.targets.get(id);
-      if (!opt) {
-        // A non-subtree observer only sees changes to the node itself.
-        let p = n.parent(id);
-        while (p != null) {
+    if (id == null || !moObservers.size) return;
+    // Each observer takes its nearest registration: on the node itself any, on an ancestor only a
+    // subtree one (a non-subtree observer only sees changes to the node itself).
+    const found = new Map();
+    for (let p = id; p != null; p = n.parent(p)) {
+      const set = moByTarget.get(p);
+      if (set) {
+        for (const o of set) {
+          if (found.has(o)) continue;
           const po = o.targets.get(p);
-          if (po && po.subtree) { opt = po; break; }
-          p = n.parent(p);
+          if (p === id || po.subtree) found.set(o, po);
         }
       }
-      if (!opt) continue;
+    }
+    if (!found.size) return;
+    // Records reach observers in the order they started observing, as the list kept them.
+    const hits = Array.from(found.keys()).sort((a, b) => a.order - b.order);
+    for (const o of hits) {
+      const opt = found.get(o);
       const want = type === "attributes" ? opt.attributes
         : type === "characterData" ? opt.characterData : opt.childList;
       if (!want) continue;
@@ -3702,11 +3725,19 @@
     observe(target, options) {
       if (!target || target._id == null) return;
       this.targets.set(target._id, options || {});
-      if (moObservers.indexOf(this) < 0) moObservers.push(this);
+      if (moObservers.has(this)) {
+        moIndex(this, target._id);
+        return;
+      }
+      // Observing again after disconnect() puts it last, as a push to the list did, with every target
+      // it kept.
+      moObservers.add(this);
+      this.order = ++moOrder;
+      for (const id of this.targets.keys()) moIndex(this, id);
     }
     disconnect() {
-      const i = moObservers.indexOf(this);
-      if (i >= 0) moObservers.splice(i, 1);
+      if (!moObservers.delete(this)) return;
+      for (const id of this.targets.keys()) moUnindex(this, id);
       // Records already queued before disconnect still deliver; later changes are ignored.
     }
     takeRecords() { return this.pending.splice(0); }
@@ -3957,10 +3988,12 @@
       tick(now) {
         let ran = 0;
         const began = n.now();
-        const start = timers.filter((t) => t.due <= now).sort((a, b) => a.due - b.due || a.id - b.id);
+        const start = [];
+        for (const t of timers.values()) if (t.due <= now) start.push(t);
+        start.sort((a, b) => a.due - b.due || a.id - b.id);
         for (const t of start) {
           if (ran >= MAX) break;
-          if (!timers.includes(t)) continue; // cleared by an earlier callback
+          if (timers.get(t.id) !== t) continue; // cleared by an earlier callback
           if (t.every) t.due = Math.max(n.now(), now) + t.every;
           else clear(t.id);
           ran++;
