@@ -740,7 +740,7 @@ impl BaseDocument {
             .insert(url.as_str().to_string(), vec![waiting]);
         self.net_provider.fetch(
             self.id(),
-            self.build_request(url),
+            crate::net::image_request(self.build_request(url)),
             ResourceHandler::boxed(
                 self.tx.clone(),
                 self.id(),

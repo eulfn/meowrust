@@ -4697,3 +4697,32 @@ and `no_attribute_member_carries_a_style_write_past_the_policy`; with the shell'
 disabled the two fragment tests fail, which is how they pin it. `scripts/gate.sh` and
 `scripts/headless_window.sh` as usual.
 Date: 2026-12-20.
+
+## D448: The image requests are marked as images
+
+Why: an `<img>` with a `data:` URL that was not `data:image/…` and did not sniff as an image was never
+checked against `img-src` (KNOWN_ISSUES): Blitz sent an image request with no `Accept`, like a font's or a
+frame's, so the provider could only guess from the URL, and a page under `img-src 'none'` still had
+`data:text/plain,…` or `data:application/octet-stream,…` image requests answered.
+
+How: the vendored blitz-dom marks the requests an `<img>` and a CSS image make with `Accept:
+image/*,*/*;q=0.8` (`net::image_request`, `vendor/blitz-dom/VENDORED.md`, third change), the value the
+provider already sent for an image-looking URL, so a server asked for a `.png` sees the same header as
+before and an extension-less image URL now gets an image `Accept` as a browser's would. The provider's
+`is_image_request` already treats an `Accept` that starts with `image/` as an image, so every URL such a
+request names, of any scheme or media type, faces `img-src` before a thread or a request is spent on it.
+A request without the mark (a font, an iframe, a stylesheet with its own `Accept`) is classified as
+before, so `img-src` still never refuses those.
+
+Not covered: `font-src` and `frame-src` are still not implemented (KNOWN_ISSUES).
+
+Ceiling: one header on each image request; nothing is queued or grown.
+
+Verify: `crates/meow-shell/tests/image_request_kind.rs`, through the real provider under a page policy:
+`img_src_none_refuses_every_image_data_url_whatever_it_names` (two `<img>` and a CSS background with
+`data:text/plain` and `data:application/octet-stream` URLs) and `only_image_requests_carry_the_image_mark`
+(the images carry an image `Accept`, an inlined `@font-face` font does not and is not refused) were RED on
+staging, where the images went through with no `Accept`, and are GREEN after;
+`img_src_data_allows_the_same_urls` passes on both. The existing `csp.rs` tests and meow-net's provider
+and CSP tests pass unchanged. `scripts/gate.sh` prints `GATE ok`.
+Date: 2026-12-20.
