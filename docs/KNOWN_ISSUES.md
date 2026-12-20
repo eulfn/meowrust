@@ -49,8 +49,10 @@
   all three and only their wall times differ (the numbers stay honest; the RSS column does not separate them).
   Splitting it needs a blitz-dom API that does not exist at this version. | minor | T24 Developer (documented in
   `scripts/bench.sh` and docs/PROGRESS.md) | open, M8 may want it
-- **The address bar is a title-bar entry mode, not a drawn field (D20).** Ctrl+L, type, Enter/Esc; no click-to-focus,
-  and the typed text lives only in the window title, with the caret drawn as `_` at the end or
+- **The address bar is a plain drawn field (D20, D445).** A row under the tab strip shows the tab's address, and
+  Ctrl+L or a click in it opens the entry, with the caret at the clicked character; a click on the page closes it
+  (`crates/meow-shell/tests/address_field.rs`; the click path itself needs a window and is untested headless). The
+  completion still lives only in the window title, which also shows the typed text with the caret as `_` at the end or
   `│` inside (the arrows, Ctrl+arrows by word, Home/End, Delete and Ctrl+Backspace edit at it, window-free in
   `crates/meow-shell/tests/address_caret.rs`). Shift with those keys selects a part, shown in brackets, which
   typing, a paste, Backspace or Delete replaces (D385, `crates/meow-shell/tests/address_select.rs`); Ctrl+C or
