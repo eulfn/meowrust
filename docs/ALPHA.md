@@ -116,8 +116,10 @@ Ordered by how often an ordinary website runs into it. Each names the file or is
    last tab, and a middle click closes a tab (D444, `crates/meow-shell/tests/tab_strip_buttons.rs`). There is
    no drag, and its look on a real screen has not been checked.
 6. **A wheel scroll is blitz-shell's**: the page hears it as a `wheel` it can cancel and then a `scroll`
-   (`crates/meow-shell/tests/wheel_event.rs`, `crates/meow-shell/tests/wheel_scroll.rs`), but no headless
-   test sends a real wheel or key event through winit.
+   (`crates/meow-shell/tests/wheel_event.rs`, `crates/meow-shell/tests/wheel_scroll.rs`).
+   `scripts/headless_input.sh` sends winit's own pointer, wheel and key events through the window under a
+   headless weston and fails unless the page scrolled and a focused `<input>` got the keys (D452); it is
+   run where weston and a GPU are, not in the gate.
 7. **Forms** drop PUT/DELETE, and a file input has no picker, so it always sends an empty file (KNOWN_ISSUES.md).
 8. **Find in page is logic-tested only** (`crates/meow-shell/tests/find_highlight.rs`): each match is selected,
    but the painted highlight and a real Ctrl+F key press into a window are untested headless.
