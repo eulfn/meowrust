@@ -1,0 +1,163 @@
+//! Tick costs: a page with ten thousand timers, observers or session keys costs time in
+//! proportion to what it does, not to that count squared. Each bound is generous for a debug build;
+//! the quadratic paths took many times longer.
+
+use std::time::{Duration, Instant};
+
+use blitz_dom::{BaseDocument, DocumentConfig};
+use blitz_html::HtmlDocument;
+
+fn doc(html: &str) -> BaseDocument {
+    HtmlDocument::from_html(
+        html,
+        DocumentConfig {
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner()
+}
+
+fn text(doc: &BaseDocument, id: &str) -> String {
+    doc.get_element_by_id(id)
+        .and_then(|n| doc.get_node(n))
+        .map(|n| n.text_content())
+        .unwrap_or_default()
+}
+
+/// Runs the page's scripts, then ticks until no timer is due; returns the time it all took.
+fn run_and_drain(html: &str) -> (BaseDocument, Duration) {
+    let mut doc = doc(html);
+    let began = Instant::now();
+    let (js, errors) = meow_js::start(&mut doc, None);
+    assert!(errors.is_empty(), "{errors:?}");
+    let js = js.expect("an engine");
+    let later = Instant::now() + Duration::from_secs(60);
+    for _ in 0..1_000 {
+        if js.enter(&mut doc, |_| js.tick(later)) == 0 {
+            break;
+        }
+    }
+    (doc, began.elapsed())
+}
+
+/// Clearing ten thousand timers one by one is ten thousand removals, not ten thousand scans.
+#[test]
+fn clearing_ten_thousand_timers_is_linear() {
+    let (doc, took) = run_and_drain(
+        "<p id=o></p><script>\
+         var ids = [], ran = 0;\
+         for (var i = 0; i < 10000; i++) ids.push(setTimeout(function () { ran++; }, 0));\
+         for (var i = 0; i < 9999; i++) clearTimeout(ids[i]);\
+         setTimeout(function () { document.getElementById('o').textContent = String(ran); }, 1);\
+         </script>",
+    );
+    assert_eq!(text(&doc, "o"), "1", "only the timer left uncleared ran");
+    assert!(took < Duration::from_secs(3), "took {took:?}");
+}
+
+/// Ten thousand due timers run a hundred a tick; each tick scans the list once instead of once per
+/// timer it runs.
+#[test]
+fn ten_thousand_due_timers_drain_in_linear_ticks() {
+    let (doc, took) = run_and_drain(
+        "<p id=o></p><script>\
+         var ran = 0, order = true, last = 0;\
+         for (var i = 1; i <= 10000; i++) (function (k) { setTimeout(function () {\
+           if (k !== last + 1) order = false; last = k; ran++;\
+           if (ran === 10000) document.getElementById('o').textContent = ran + ':' + order;\
+         }, 0); })(i);\
+         </script>",
+    );
+    assert_eq!(
+        text(&doc, "o"),
+        "10000:true",
+        "every timer ran, in the order set"
+    );
+    assert!(took < Duration::from_secs(10), "took {took:?}");
+}
+
+/// Ten thousand observers each watching their own node: a change deep in another subtree walks its
+/// ancestors once, not once per observer.
+#[test]
+fn ten_thousand_observers_cost_one_ancestor_walk_per_change() {
+    let (doc, took) = run_and_drain(
+        "<p id=o></p><div id=far></div><div id=deep></div><script>\
+         var far = document.getElementById('far'), seen = 0, near = 0;\
+         for (var i = 0; i < 10000; i++) {\
+           var c = document.createElement('i'); far.appendChild(c);\
+           new MutationObserver(function () { near++; }).observe(c, { childList: true });\
+         }\
+         var top = document.getElementById('deep'), node = top;\
+         for (var d = 0; d < 30; d++) { var k = document.createElement('div'); node.appendChild(k); node = k; }\
+         new MutationObserver(function (r) { seen += r.length;\
+           document.getElementById('o').textContent = seen + ':' + near; })\
+           .observe(top, { childList: true, subtree: true });\
+         for (var j = 0; j < 300; j++) node.appendChild(document.createElement('b'));\
+         </script>",
+    );
+    assert_eq!(
+        text(&doc, "o"),
+        "300:0",
+        "the subtree observer saw each change, the others none"
+    );
+    assert!(took < Duration::from_secs(10), "took {took:?}");
+}
+
+/// The nearest registration decides, as before: a non-subtree observer on an ancestor sees nothing,
+/// a subtree one above it does, and an observer that disconnected and observed again keeps working.
+#[test]
+fn observer_matching_is_unchanged() {
+    let (doc, _) = run_and_drain(
+        "<p id=o></p><div id=a><div id=b><div id=c></div></div></div><script>\
+         var a = document.getElementById('a'), b = document.getElementById('b'),\
+             c = document.getElementById('c'), log = [];\
+         var flat = new MutationObserver(function (r) { log.push('flat' + r.length); });\
+         flat.observe(b, { childList: true });\
+         var deep = new MutationObserver(function (r) { log.push('deep' + r.length); });\
+         deep.observe(a, { childList: true, subtree: true });\
+         var again = new MutationObserver(function (r) { log.push('again' + r.length); });\
+         again.observe(c, { childList: true }); again.disconnect(); again.observe(c, { childList: true });\
+         c.appendChild(document.createElement('i'));\
+         setTimeout(function () { document.getElementById('o').textContent = log.join(','); }, 1);\
+         </script>",
+    );
+    assert_eq!(text(&doc, "o"), "deep1,again1");
+}
+
+/// Ten thousand session keys: each write counts its own bytes against the quota, not the whole store.
+#[test]
+fn ten_thousand_session_writes_are_linear() {
+    let (doc, took) = run_and_drain(
+        "<p id=o></p><script>\
+         for (var i = 0; i < 10000; i++) sessionStorage.setItem('k' + i, 'v' + i);\
+         document.getElementById('o').textContent = String(sessionStorage.length);\
+         </script>",
+    );
+    assert_eq!(text(&doc, "o"), "10000");
+    assert!(took < Duration::from_secs(3), "took {took:?}");
+}
+
+/// The running total follows replacements, removals and clear: space a write frees can be used again,
+/// and the quota still refuses a write past it and leaves the store as it was.
+#[test]
+fn the_session_quota_counts_what_is_stored_now() {
+    let (doc, _) = run_and_drain(
+        "<p id=o></p><script>\
+         var big = new Array(2 * 1024 * 1024 + 1).join('x'), out = [];\
+         function tryset(k, v) { try { sessionStorage.setItem(k, v); return 'ok'; }\
+           catch (e) { return e.name; } }\
+         out.push(tryset('a', big));\
+         out.push(tryset('a', big));\
+         out.push(tryset('b', big));\
+         out.push(tryset('c', big));\
+         out.push(String(sessionStorage.getItem('c')));\
+         sessionStorage.removeItem('b');\
+         out.push(tryset('c', big));\
+         sessionStorage.clear();\
+         out.push(tryset('d', big)); out.push(tryset('e', big));\
+         document.getElementById('o').textContent = out.join(',');\
+         </script>",
+    );
+    assert_eq!(text(&doc, "o"), "ok,ok,ok,QuotaExceededError,null,ok,ok,ok");
+}
