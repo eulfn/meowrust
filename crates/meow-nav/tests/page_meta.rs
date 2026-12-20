@@ -52,14 +52,18 @@ fn empty_title_falls_back_to_the_site_then_url() {
 /// The Unicode bidirectional controls are invisible and can reverse how the text after them is
 /// shown; a title is one line of text in the window, so they are dropped rather than shown.
 #[test]
-fn bidi_controls_are_not_shown_in_a_title() {
-    let mut controls = vec!['\u{061C}', '\u{200E}', '\u{200F}'];
+fn invisible_controls_are_not_shown_in_a_title() {
+    let mut controls = vec!['\u{00AD}', '\u{061C}', '\u{FEFF}'];
+    controls.extend('\u{200B}'..='\u{200C}');
+    controls.extend('\u{200E}'..='\u{200F}');
+    controls.extend('\u{2060}'..='\u{2064}');
     controls.extend('\u{202A}'..='\u{202E}');
     controls.extend('\u{2066}'..='\u{2069}');
     for control in controls {
         let shown = display_title(&format!("a{control}b"), "https://h.test/");
         assert_eq!(shown, "ab", "U+{:04X} survived", control as u32);
     }
+    assert_eq!(display_title("👩\u{200D}💻", "https://h.test/"), "👩\u{200D}💻");
     assert_eq!(
         display_title("\u{202E} \u{2066}", "https://h.test/"),
         "h.test",

@@ -3262,7 +3262,10 @@ impl<D> Tabs<D> {
             .map(|url| meow_nav::display_title("", url.as_str()));
         let shown = match site {
             Some(site) if !tab.label.is_empty() && tab.label != site => {
-                format!("{} — {site}", shorten(&tab.label))
+                // Anchor the window's base direction even when the first strong letter is RTL.
+                let label = shorten(&tab.label);
+                let mark = if label.is_ascii() { "" } else { "\u{200E}" };
+                format!("{mark}{label} — {site}")
             }
             Some(site) => site,
             None => shorten(&tab.label),
@@ -3512,6 +3515,12 @@ mod tests {
         let title = tabs.title();
         assert!(title.ends_with("evil.test"), "{title}");
         assert!(title.contains("accounts.example"), "{title}");
+    }
+
+    #[test]
+    fn an_rtl_label_keeps_the_host_at_the_visual_end() {
+        let tabs = tabs_at(&[("https://evil.test/", "\u{05D0}x")], 0);
+        assert_eq!(tabs.title(), "\u{200E}\u{05D0}x — evil.test");
     }
 
     #[test]
