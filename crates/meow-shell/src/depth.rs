@@ -574,9 +574,12 @@ fn push_start<'a>(open: &mut Open<'a>, name: &'a [u8]) {
     // A cell's family can be open without a table: inside a template's contents the in-template
     // insertion mode inserts the cell and the next cell closes it, so the parser keeps the cells
     // siblings. The pop rules run with either open; the section and row implied around a cell are a
-    // table's own, so a template's cell gets no implied levels.
-    let in_table = !open.tables.is_empty();
-    if !in_table && open.last_index(b"template").is_none() {
+    // table's own, so a template's cell gets no implied levels. Inside svg/math a cell or a
+    // "template" is a foreign element and nests (the parser's in-template mode never runs there), so
+    // the rules apply only outside foreign content.
+    let in_table = open.foreign == 0 && !open.tables.is_empty();
+    let in_template = open.foreign == 0 && open.last_index(b"template").is_some();
+    if !in_table && !in_template {
         open.push(name);
         return;
     }
@@ -1111,6 +1114,17 @@ mod tests {
             nesting_depth(&format!("<template><tr>{}", "<td>x".repeat(10_000))),
             3,
             "cells the parser keeps as siblings stacked up"
+        );
+    }
+
+    /// A `template` inside svg is a foreign element, not an HTML template: its cells are foreign
+    /// elements and nest, so the template rule must not close them.
+    #[test]
+    fn a_foreign_template_does_not_close_its_cells() {
+        assert_eq!(
+            nesting_depth(&format!("<svg><template>{}", "<td>".repeat(3_000))),
+            3_002,
+            "foreign cells were closed as a template's siblings"
         );
     }
 
