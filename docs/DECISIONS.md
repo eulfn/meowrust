@@ -4926,4 +4926,31 @@ server's persistent cookie is written with an absolute `Expires` and its flags, 
 debounced writer saves without an explicit call, and no temporary file stays; a corrupt file starts an empty
 jar and is replaced on the next save; a file with 400 cookies for one site loads at most 180. A unit test
 holds `absolute_expiry`. `scripts/gate.sh` prints `GATE ok`.
+
+## D450: Forms send an unknown method as GET
+
+Why: KNOWN_ISSUES and ALPHA item 7 said a form with `method=put` or `delete` was logged and dropped,
+where a browser reads any method other than `post` and `dialog` as GET. Checked on staging first: both
+submit paths already sent those as GET (Blitz's own submit parses an unknown method as GET, and the
+shell's scripted submit only marks `post`), so the documents were stale. The check found a real gap
+beside it: a script's `requestSubmit()` or `submit()` on a `method=dialog` form queued a GET navigation,
+where Blitz's click path, like a browser, navigates nowhere.
+
+How: `queue_form_submit` (a script's submit) and `queue_file_form` (a `file:` form's submit) read the
+method once; `dialog` returns before anything is queued, `post` is a POST, and anything else is a GET
+whose query the shell builds from the form, dropping the action's own query, as for `method=get`. The
+shell's navigation sink still ignores a method other than GET and POST, now with a comment saying no
+form produces one. KNOWN_ISSUES and ALPHA item 7 say what happens.
+
+Not covered: a dialog form does not close its `<dialog>` or set `returnValue`; the dialog element
+itself has no behaviour in this engine yet.
+
+Ceiling: nothing new is queued or grown.
+
+Verify: `crates/meow-shell/tests/form_methods.rs`: `a_click_sends_put_delete_and_unknown_methods_as_get`
+and `a_script_sends_put_delete_and_unknown_methods_as_get` (`put`, `delete`, `PUT`, `Delete`, `patch`,
+`bogus`: each a GET to the action with `q=a+b` and without the action's own query) pass on staging and
+after, pinning the behaviour the documents now state; `a_dialog_form_navigates_nowhere` was RED on
+staging (the scripted submit queued `/save?q=a+b`) and is GREEN after. `scripts/gate.sh` prints
+`GATE ok`.
 Date: 2026-12-20.
