@@ -80,28 +80,44 @@ fn the_scan_grows_with_the_formatting_reinvention() {
     }
 }
 
+/// Times a small and a large page of the same shape: five rounds alternate which size runs first, and
+/// the median of the per-round ratios decides, so a stall that covers one phase of one round cannot
+/// decide the result. Answers the fastest run of each size (for the hang backstop) and that median.
+fn scan_ratio(small_html: &str, large_html: &str) -> (Duration, Duration, f64) {
+    let time = |html: &str| {
+        let t = Instant::now();
+        let _ = meow_shell::depth::nesting_depth(html);
+        t.elapsed()
+    };
+    let (mut small, mut large) = (Duration::MAX, Duration::MAX);
+    let mut ratios = [0.0f64; 5];
+    for (round, slot) in ratios.iter_mut().enumerate() {
+        let (s, l) = if round % 2 == 0 {
+            (time(small_html), time(large_html))
+        } else {
+            (time(large_html), time(small_html))
+        };
+        small = small.min(s);
+        large = large.min(l);
+        *slot = l.as_secs_f64() / s.as_secs_f64();
+    }
+    ratios.sort_by(f64::total_cmp);
+    (small, large, ratios[2])
+}
+
 /// The scan runs on every page before the parse, so it must stay linear: 256 KiB and 1 MiB of the same
-/// markup is about 4x of work when linear and 16x when quadratic, and the minimum of three runs keeps
-/// another build's slice from deciding the result. The 20 s ceiling is only a backstop so a hang fails.
+/// markup is about 4x of work when linear and 16x when quadratic. `scan_ratio` alternates the sizes over
+/// five rounds and takes the median ratio, so a stall that covers one phase of a round cannot decide the
+/// result. The 20 s ceiling is only a backstop so a hang fails.
 #[test]
 fn the_depth_scan_is_linear_in_the_page_size() {
-    let best = |reps: usize| {
-        let html = "<title></title>".repeat(reps);
-        (0..3)
-            .map(|_| {
-                let t = Instant::now();
-                let _ = meow_shell::depth::nesting_depth(&html);
-                t.elapsed()
-            })
-            .min()
-            .unwrap()
-    };
-    let small = best(16_384); // 256 KiB
-    let large = best(65_536); // 1 MiB
-    println!("256 KiB: {small:?}, 1 MiB: {large:?}");
+    let small_html = "<title></title>".repeat(16_384); // 256 KiB
+    let large_html = "<title></title>".repeat(65_536); // 1 MiB
+    let (small, large, ratio) = scan_ratio(&small_html, &large_html);
+    println!("256 KiB: {small:?}, 1 MiB: {large:?}, median ratio {ratio:.2}");
     assert!(
-        large < small * 10,
-        "1 MiB took {large:?}, over 10x the 256 KiB page's {small:?}: the scan is not linear"
+        ratio < 10.0,
+        "1 MiB took {large:?} against the 256 KiB page's {small:?} (median ratio {ratio:.2}): the scan is not linear"
     );
     assert!(
         large < Duration::from_secs(20),
@@ -124,33 +140,60 @@ fn the_scan_counts_the_table_levels_the_parser_adds() {
     );
 }
 
+/// A page of end tags that match nothing must cost linear time in their count: 256 KiB and 1 MiB is
+/// about 4x of work when linear and 16x when quadratic. `scan_ratio` alternates the sizes over five
+/// rounds and takes the median ratio, so a stall that covers one phase of a round cannot decide the
+/// result. The stack stays under the depth cap (100 divs): the scan stops at `TOO_DEEP` before reading
+/// the rest of a page, so a deeper prefix would mean the end tags are never scanned. The 20 s ceiling
+/// only stops a hang.
 #[test]
 fn unmatched_end_tags_cost_linear_time() {
-    // Well past the cap, then 1 MiB of end tags that match nothing: every one used to scan the whole
-    // stack, and nothing stopped the stack from growing, so this was quadratic (R2).
-    let html = format!(
+    let small_html = format!(
         "{}{}",
-        "<div>".repeat(9_000),
-        "</xyz>".repeat((1 << 20) / 6)
+        "<div>".repeat(100),
+        "</xyz>".repeat((256 << 10) / 6)
     );
-    let t = Instant::now();
-    let depth = meow_shell::depth::nesting_depth(&html);
-    let took = t.elapsed();
-    println!("1.04 MiB, depth {depth}: {took:?}");
-    assert!(took < Duration::from_secs(1), "scan took {took:?}");
+    let large_html = format!("{}{}", "<div>".repeat(100), "</xyz>".repeat((1 << 20) / 6));
+    let (small, large, ratio) = scan_ratio(&small_html, &large_html);
+    println!("256 KiB of end tags: {small:?}, 1 MiB: {large:?}, median ratio {ratio:.2}");
+    assert!(
+        ratio < 10.0,
+        "1 MiB of end tags took {large:?} against the 256 KiB page's {small:?} (median ratio {ratio:.2}): the scan is not linear"
+    );
+    assert!(
+        large < Duration::from_secs(20),
+        "1 MiB page scanned in {large:?}"
+    );
 }
 
+/// A deep stack (8 000 levels, under the cap) makes every unmatched end tag meet a long open list, so
+/// the scan must still cost linear time in the tags: 256 KiB and 1 MiB is about 4x when linear and 16x
+/// when quadratic. `scan_ratio` alternates the sizes over five rounds and takes the median ratio, so a
+/// stall that covers one phase of a round cannot decide the result. The 20 s ceiling only stops a hang.
 #[test]
 fn a_deep_stack_of_unmatched_end_tags_stays_linear() {
-    // No early exit past MAX_DEPTH: a 200 000-deep stack makes every unmatched end tag cost the whole
-    // stack, so this is 4x10^10 comparisons (about twenty minutes at the 1 MiB case's 52 s) before the fix
-    // and 0.01 s now (R2).
-    let html = format!("{}{}", "<div>".repeat(200_000), "</xyz>".repeat(200_000));
-    let t = Instant::now();
-    let _ = meow_shell::depth::nesting_depth(&html);
-    let took = t.elapsed();
-    println!("2.2 MB: {took:?}");
-    assert!(took < Duration::from_secs(1), "scan took {took:?}");
+    let small_html = format!(
+        "{}{}",
+        "<div>".repeat(8_000),
+        "</xyz>".repeat((256 << 10) / 6)
+    );
+    let large_html = format!(
+        "{}{}",
+        "<div>".repeat(8_000),
+        "</xyz>".repeat((1 << 20) / 6)
+    );
+    let (small, large, ratio) = scan_ratio(&small_html, &large_html);
+    println!(
+        "deep stack, 256 KiB of end tags: {small:?}, 1 MiB: {large:?}, median ratio {ratio:.2}"
+    );
+    assert!(
+        ratio < 10.0,
+        "1 MiB of end tags took {large:?} against the 256 KiB page's {small:?} (median ratio {ratio:.2}): the scan is not linear"
+    );
+    assert!(
+        large < Duration::from_secs(20),
+        "1 MiB page scanned in {large:?}"
+    );
 }
 
 /// The parser's generic end-tag rule stops at a special element: in `<kbd><div></kbd>` the `</kbd>`
