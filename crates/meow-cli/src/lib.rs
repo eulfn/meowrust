@@ -113,12 +113,12 @@ const CHUNK: usize = 64 << 10;
 /// and inside a CDATA section, the tokenizer emits no tags, so markup text there cannot pass for tags.
 ///
 /// Every other start tag first closes what the parser would end (the open member of a family it cannot
-/// nest, the `p` a list item closes, a table cell or row, the option/optgroup chain an `<option>` or
-/// `<optgroup>` pops, a select an `<input>`/`<select>` closes in default scope), then opens a level
-/// unless it is void or a tag the parser inserts nothing for (a repeated `<html>`/`<body>`, a cell
-/// outside a table or a template, a `<select>` in default scope). An end tag closes the nearest open
-/// element of its name and everything above it, except `</body>`/`</html>`, which html5ever does not
-/// pop for.
+/// nest, the `p` a list item closes, a cell or row in a table or a template, the option/optgroup chain
+/// an `<option>` or `<optgroup>` pops, a select an `<input>`/`<select>` closes in default scope), then
+/// opens a level unless it is void or a tag the parser inserts nothing for (a repeated
+/// `<html>`/`<body>`, a cell outside a table or a template, a `<select>` in default scope). An end tag
+/// closes the nearest open element of its name and everything above it, except `</body>`/`</html>`,
+/// which html5ever does not pop for.
 ///
 /// A markup model is not the tree, and this does not claim to agree with `crates/meow-shell/src/depth.rs`
 /// everywhere: it over-counts where the parser merges or drops an element and under-counts the implied
@@ -288,10 +288,12 @@ impl Nest {
             }
         }
         // Table cells: a new cell closes the cell on top, and a new row closes the cell and the row on
-        // top. Inside svg/math a cell is a foreign element and nests, so the table's rules apply only
-        // outside foreign content. Outside a table the parser ignores a stray cell, and this leaves it
+        // top. Inside a template's contents the in-template insertion mode inserts the cell too and
+        // the next cell closes it, so `<template><tr><td>a<td>b` keeps its cells siblings; inside
+        // svg/math a cell is a foreign element and nests, so the rules apply only outside foreign
+        // content. Outside a table and a template the parser ignores a stray cell, and this leaves it
         // at one level — the same over-count every stray tag gets.
-        if self.foreign.get() == 0 && self.is_open("table") {
+        if self.foreign.get() == 0 && (self.is_open("table") || self.is_open("template")) {
             if named(&["td", "th"], name) && self.top_is(&["td", "th"]) {
                 self.pop();
             } else if name == "tr" {

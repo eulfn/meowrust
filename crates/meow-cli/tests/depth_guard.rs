@@ -117,6 +117,10 @@ fn shapes_the_parser_keeps_shallow_are_not_refused() {
         ("repeated body", "<body>".repeat(9_000)),
         ("stray td", "<td>".repeat(9_000)),
         ("stray th", "<th>".repeat(9_000)),
+        (
+            "template cells",
+            format!("<template><tr>{}", "<td>x".repeat(9_000)),
+        ),
         ("nested select", "<select>".repeat(9_000)),
         (
             "option chain",
