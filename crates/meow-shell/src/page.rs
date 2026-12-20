@@ -192,28 +192,37 @@ impl PageDoc {
     /// is replaced by the refusal page, with this page's base and the viewport the window gave it, and
     /// the engine is dropped; no queued navigation of a refused page is kept.
     ///
-    /// A second call, and a page built by hand, do nothing.
+    /// All of them in one call: [`PageDoc::run_script_slice`] with no limit. A second call, and a page
+    /// built by hand, do nothing.
     pub fn run_scripts(&mut self) {
-        if !std::mem::take(&mut self.scripts_due) {
-            return;
+        self.run_script_slice(Duration::MAX);
+    }
+
+    /// Run the next of this document's due scripts until `slice` has passed (Heavy pages run their
+    /// scripts in slices), so a window can paint and take input before the rest: at least one script
+    /// runs, in document order, and `DOMContentLoaded` and `load` fire after the last. The tree is
+    /// measured again after every slice, as after the whole run, so a slice that took the tree past a
+    /// limit is replaced by the refusal page before any paint sees it, and its engine dropped. Answers
+    /// whether the page's scripts are now over: then `scripts_due` is cleared, the queued navigations
+    /// are taken and the unused budget given back, exactly as [`PageDoc::run_scripts`] does at its end.
+    /// A page with nothing due answers `true`.
+    pub fn run_script_slice(&mut self, slice: Duration) -> bool {
+        if !self.scripts_due {
+            return true;
         }
-        let errors = match self.js.as_mut() {
-            Some(js) => js.run_scripts(&mut self.html),
-            None => Vec::new(),
+        let (done, errors) = match self.js.as_mut() {
+            Some(js) => {
+                js.begin_scripts(&mut self.html);
+                js.run_script_slice(&mut self.html, slice)
+            }
+            None => (true, Vec::new()),
         };
         for e in &errors {
             let _ = meow_js::write_line(&mut std::io::stderr(), e);
         }
-        // S11/B2: a load-time script's navigation waited in the temporary queue the build installed;
-        // the window's own queue collects it from `pending_navigation` once it is in place.
-        let queued = self
-            .nav_queue
-            .take()
-            .map(|queue| queue.take())
-            .unwrap_or_default();
         // F1: scripts build DOM through natives that do not check depth, so the tree is measured again
-        // now they have run, before the first style pass. A page past a limit is replaced and its
-        // engine dropped.
+        // now they have run, before the next style pass. A page past a limit is replaced and its
+        // engine dropped, and its scripts are over.
         if let Some(page) = depth::over_limit(&depth::measure(&self.html)) {
             let config = self
                 .config
@@ -226,9 +235,29 @@ impl PageDoc {
             refusal.set_viewport(viewport);
             self.html = refusal;
             self.js = None;
-        } else {
-            self.pending_navigation = queued;
+            self.scripts_due = false;
+            // No queued navigation of a refused page is kept.
+            self.nav_queue = None;
+            self.give_back_budget();
+            return true;
         }
+        if !done {
+            return false;
+        }
+        self.scripts_due = false;
+        // S11/B2: a load-time script's navigation waited in the temporary queue the build installed;
+        // the window's own queue collects it from `pending_navigation` once it is in place.
+        self.pending_navigation = self
+            .nav_queue
+            .take()
+            .map(|queue| queue.take())
+            .unwrap_or_default();
+        self.give_back_budget();
+        true
+    }
+
+    /// The main document's unused node budget, given back once its scripts are over.
+    fn give_back_budget(&mut self) {
         if let Some(budget) = self.budget.take()
             && budget.taken
         {
@@ -248,7 +277,7 @@ impl PageDoc {
     /// run the scripts on its next turn. A page with nothing due, no engine or no external script, or
     /// one already fetching, is left as it is.
     pub fn prefetch_scripts(&mut self, wake: impl Fn() + Send + Sync + 'static) {
-        if !self.scripts_due {
+        if !self.scripts_due || self.js.as_ref().is_some_and(Js::scripts_running) {
             return;
         }
         if let Some(js) = self.js.as_mut() {
@@ -260,7 +289,11 @@ impl PageDoc {
     /// or every fetch [`PageDoc::prefetch_scripts`] started has ended (a page that never started one
     /// fetches in the run itself, as before, and answers `true`).
     pub fn scripts_ready(&self) -> bool {
-        !self.scripts_due || self.js.as_ref().is_none_or(Js::scripts_fetched)
+        !self.scripts_due
+            || self
+                .js
+                .as_ref()
+                .is_none_or(|js| js.scripts_running() || js.scripts_fetched())
     }
 
     /// Play the clicks the page's scripts asked for (`HTMLElement.prototype.click`), in order. The

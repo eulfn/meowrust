@@ -1019,11 +1019,17 @@ impl Shell {
                 && page.scripts_due()
                 && page.scripts_ready()
             {
-                active_label = Some(meow_shell::run_scripts_and_label(
+                // Heavy pages run their scripts in slices: one slice a turn, then the window paints
+                // what they built so far and takes input, and the wake below brings the next turn.
+                active_label = meow_shell::run_script_slice_and_label(
                     page,
                     &self.links,
                     &fallback,
-                ));
+                    meow_shell::SCRIPT_SLICE,
+                );
+                if active_label.is_none() {
+                    self.proxy.wake_up();
+                }
                 // What a script built is what the next frame shows.
                 view.request_redraw();
             }
@@ -1048,14 +1054,26 @@ impl Shell {
             if !page.scripts_due() {
                 return;
             }
-            let proxy = proxy.clone();
-            page.prefetch_scripts(move || proxy.wake_up());
+            let waker = proxy.clone();
+            page.prefetch_scripts(move || waker.wake_up());
             if !page.scripts_ready() {
                 return;
             }
             let fallback = nav.current().map(ToString::to_string).unwrap_or_default();
-            *label = meow_shell::run_scripts_and_label(page, &links, &fallback);
-            relabelled = true;
+            // A tab behind the active one runs in slices too, so its scripts never hold the window
+            // the user is looking at for longer than one slice a turn.
+            match meow_shell::run_script_slice_and_label(
+                page,
+                &links,
+                &fallback,
+                meow_shell::SCRIPT_SLICE,
+            ) {
+                Some(done) => {
+                    *label = done;
+                    relabelled = true;
+                }
+                None => proxy.wake_up(),
+            }
         });
         // F019 step 4: a background tab's page owes its visit once the parked scripts above have
         // set its final label.
