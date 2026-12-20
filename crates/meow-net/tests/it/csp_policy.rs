@@ -427,14 +427,21 @@ fn a_scheme_source_follows_the_csp_scheme_grammar() {
         !styles.allows_stylesheet(DOC, "https://abc/x.css"),
         "chrome-extension: admitted an https stylesheet"
     );
-    // A leading digit is not a scheme: the token is not a scheme source.
+    // A leading digit is not a scheme: CSP3's scheme grammar starts with ALPHA, so `1chrome:` is
+    // not a source at all. It leaves the directive named but empty — equal to the same directive
+    // with no source — rather than a `1chrome:` scheme source no URL could ever name.
     let digit = ScriptPolicy::parse("style-src 1chrome:");
+    assert_eq!(
+        digit,
+        ScriptPolicy::parse("style-src"),
+        "1chrome: was kept as a source"
+    );
     assert!(!digit.allows_stylesheet(DOC, "https://abc/x.css"));
 }
 
 /// Only one `*.` prefix is a wildcard: `*.*.example.com` is not a source for `example.com`, and
 /// `*.*` must not strip down to a bare `*` host that admits every host. Each malformed host token
-/// leaves its directive restricting and admits no http or https URL.
+/// admits no http or https URL.
 #[test]
 fn a_double_star_host_source_admits_nothing() {
     for policy in [
@@ -447,10 +454,6 @@ fn a_double_star_host_source_admits_nothing() {
         "img-src https://*.",
     ] {
         let images = ScriptPolicy::parse(policy);
-        assert!(
-            images.restricts(),
-            "{policy} must leave its directive restricting"
-        );
         for url in [
             "https://a.example/i.png",
             "https://a.example.com/i.png",

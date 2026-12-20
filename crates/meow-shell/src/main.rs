@@ -511,6 +511,16 @@ fn entry_title(entry: &Entry, tab: &str, find: &str) -> String {
     }
 }
 
+/// What the bookmark keys flash in the title for `TITLE_HOLD`: the state the page is in after the
+/// key, so Ctrl+D and Ctrl+Shift+B answer in the same words.
+fn bookmark_flash(bookmarked: bool) -> &'static str {
+    if bookmarked {
+        "Bookmarked"
+    } else {
+        "Bookmark removed"
+    }
+}
+
 impl Entry {
     /// Ctrl+L: the address bar in front of `current`, whatever was open before.
     fn address(current: Option<String>) -> Self {
@@ -1744,11 +1754,15 @@ impl Shell {
                 return true;
             }
             Action::Bookmark => {
+                // Ctrl+D: bookmark the current page and flash the state for TITLE_HOLD, as
+                // Ctrl+Shift+B does; a generated page has no address to keep.
                 if let Some(url) = self.tabs.tab().nav.current().map(|u| u.to_string())
                     && !url.starts_with("meow://")
                 {
                     let title = self.tabs.tab().label.clone();
                     self.store.bookmark(&url, &title);
+                    self.set_title(window_id, bookmark_flash(true));
+                    self.title_until = Some(Instant::now() + TITLE_HOLD);
                 }
                 return true;
             }
@@ -1760,7 +1774,7 @@ impl Shell {
                     return true;
                 };
                 if !url.starts_with("meow://") && self.store.unbookmark(&url) {
-                    self.set_title(window_id, "Bookmark removed");
+                    self.set_title(window_id, bookmark_flash(false));
                     self.title_until = Some(Instant::now() + TITLE_HOLD);
                 }
                 return true;
@@ -2504,7 +2518,7 @@ fn request_clipboard(event_loop: &dyn ActiveEventLoop) -> Option<AsyncRequestSer
 #[cfg(test)]
 mod tests {
     use super::{
-        Entry, RefreshChain, Shell, check_adapter, entry_title, frames_shortfall,
+        Entry, RefreshChain, Shell, bookmark_flash, check_adapter, entry_title, frames_shortfall,
         page_may_navigate, parse_args,
     };
     use meow_shell::nav::UrlEntry;
@@ -2717,5 +2731,13 @@ mod tests {
             entry_title(&entry, "the page's scripted title", ""),
             expected
         );
+    }
+
+    /// Ctrl+D and Ctrl+Shift+B flash the state the page is left in for `TITLE_HOLD`; the words come
+    /// from one place so the two keys cannot drift apart.
+    #[test]
+    fn both_bookmark_keys_flash_the_state_they_leave() {
+        assert_eq!(bookmark_flash(true), "Bookmarked");
+        assert_eq!(bookmark_flash(false), "Bookmark removed");
     }
 }

@@ -467,26 +467,31 @@ fn unbookmarking_one_url_keeps_the_other_and_the_page_drops_it() {
     assert!(html.contains("https://example.com/b"), "{html}");
 }
 
-/// A URL that is not bookmarked leaves the file exactly as it is: no rewrite and no backup.
+/// A URL that is not bookmarked leaves the file exactly as it is, damaged or not: no rewrite drops
+/// the lines the reader skips, and a `bookmarks.tsv.bak` that did not exist must not appear.
 #[test]
 fn unbookmarking_a_missing_url_leaves_the_file_byte_identical() {
     let home = Home::new();
-    let store = home.store();
-    store.bookmark("https://example.com/a", "A");
     let file = home.file("bookmarks.tsv");
-    let before = fs::read(&file).expect("the bookmarks file");
-
-    assert!(!store.unbookmark("https://example.com/missing"));
-
-    assert_eq!(
-        fs::read(&file).expect("the bookmarks file"),
-        before,
-        "a missing URL rewrote the file"
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let original = "https://a.test/\tA\t1700000000\t0\n\
+                    half\ta cell\n\
+                    https://b.test/\tB\t1700000001\t1\n";
+    fs::write(&file, original).unwrap();
+    assert!(
+        !home.file("bookmarks.tsv.bak").exists(),
+        "the test's home already holds a backup"
     );
+
+    let removed = home.store().unbookmark("https://missing.test/");
+
+    let saved = fs::read(&file).expect("the bookmarks file");
+    assert_eq!(saved, original.as_bytes(), "a missing URL rewrote the file");
     assert!(
         !home.file("bookmarks.tsv.bak").exists(),
         "a missing URL wrote a backup"
     );
+    assert!(!removed, "a missing URL reported a removal");
 }
 
 /// The rewrite drops every line the reader skips, so unbookmarking from a damaged file copies it
