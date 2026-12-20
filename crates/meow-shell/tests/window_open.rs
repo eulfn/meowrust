@@ -109,6 +109,53 @@ fn an_open_from_a_timer_after_the_click_opens_nothing() {
     assert_eq!(text(&doc, "out"), "null;");
 }
 
+/// A script's `el.click()` is not the user's press: the click the shell plays for it must not carry the
+/// activation mark, or a page opens a tab with no input of its own.
+#[test]
+fn a_script_click_from_a_timer_opens_no_tab() {
+    let (mut doc, links) = page(
+        "const b = document.getElementById('go');
+         b.addEventListener('click', () => { out(String(window.open('timer.html'))); });
+         setTimeout(() => b.click(), 0);",
+    );
+    doc.tick(std::time::Instant::now());
+    assert_eq!(text(&doc, "out"), "null;", "the timer's click never ran");
+    assert!(links.take().is_empty(), "a script click opened a tab");
+}
+
+#[test]
+fn a_script_click_at_load_opens_no_tab() {
+    let (mut doc, links) = page(
+        "const b = document.getElementById('go');
+         b.addEventListener('click', () => { out(String(window.open('load.html'))); });
+         b.click();",
+    );
+    doc.tick(std::time::Instant::now());
+    assert_eq!(text(&doc, "out"), "null;", "the load-time click never ran");
+    assert!(links.take().is_empty(), "a script click opened a tab");
+}
+
+#[test]
+fn a_pointer_click_on_the_same_button_still_opens_one_tab() {
+    let (mut doc, links) = page(
+        "const b = document.getElementById('go');
+         b.addEventListener('click', () => { out(String(window.open('next.html'))); });
+         b.click();",
+    );
+    doc.tick(std::time::Instant::now());
+    links.take();
+    click(&mut doc, "go");
+    let requests = links.take();
+    assert_eq!(
+        requests.len(),
+        1,
+        "a real click opened {} tabs",
+        requests.len()
+    );
+    assert_eq!(requests[0].url.as_str(), "http://example.com/dir/next.html");
+    assert!(requests[0].new_tab, "the page was replaced instead");
+}
+
 /// A held key repeats `keydown`, but only the first press is the user's: the repeats open nothing,
 /// so holding a key in a page that opens a tab on keydown opens one tab, not one per repeat.
 #[test]

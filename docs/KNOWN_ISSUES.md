@@ -455,3 +455,7 @@
   the module loader's open now refuses with `O_NOFOLLOW` and `O_NONBLOCK`. Only a local process can win
   it; a page cannot make a pipe. | minor | 02-later-139db6c-ec36252 review | open, needs the same flags
   in meow-net's file reader
+- An `el.click()` a page makes inside the user's own click handler is played after that handler returns, so
+  it no longer carries the user's activation and cannot open a tab; a browser would allow one there. The
+  stricter rule is accepted so a script-made click can never open a tab without a press of its own.
+  | minor | script-click-activation | open (by design)

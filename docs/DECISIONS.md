@@ -4536,3 +4536,30 @@ a value instead of `EvalError`) and GREEN after: `a_direct_eval_is_refused_witho
 run, a function timer still runs, an inline `onclick` still compiles);
 `unsafe_eval_allows_every_path` and `with_no_policy_every_path_works` hold the other side.
 Date: 2026-12-20.
+## D427: a script's click is not the user's press
+
+Why: `drain_clicks` plays `HTMLElement.prototype.click` as the pointer pair a user's click sends, through
+the same `handle_ui_event` path, and `Js::dispatch` set the activation mark for any click, mousedown,
+mouseup, key or submit. So `setTimeout(() => btn.click())` (or a load-time `btn.click()`) ran the
+button's `window.open` with the mark set and opened a background tab with no input from the user.
+
+How: `Js::dispatch` skips the mark while the click flag is set, and the shell sets that flag only around
+the pair it plays for a script click (`drain_clicks`). A real pointer click never sees it set: the flag
+lives only inside `drain_clicks`, which is not re-entrant and runs after the user's own dispatch has
+returned and cleared the mark. The other script-dispatched events were checked and set nothing: a script's
+`dispatchEvent` (any type) walks listeners in the prelude and never calls the engine's dispatch;
+`requestSubmit`'s submit event is that same walk and its navigation is queued as a script's (`submit()`
+queues too); `focus` dispatches nothing. The `submit` the engine synthesizes from a click (real or
+script-made) goes through `Js::dispatch`, so a script-made click on a submit button is covered as well.
+The activation a real click gets, and its one-open limit, are unchanged.
+
+Ceiling: nothing new is queued or looped; a script click still takes `MAX_PENDING_CLICKS`, one batch per
+tick and `MAX_SCRIPT_CLICKS_PER_SECOND`, and the mark still lives one dispatch and one tab open.
+
+Verify: `crates/meow-shell/tests/window_open.rs` was RED first — `a_script_click_from_a_timer_opens_no_tab`
+and `a_script_click_at_load_opens_no_tab` each opened a tab on staging — and GREEN after, with
+`a_pointer_click_on_the_same_button_still_opens_one_tab` opening exactly one; the existing
+`a_click_listener_opens_a_background_tab`, `a_load_time_open_opens_nothing`, `one_click_opens_one_tab`,
+`an_open_from_a_timer_after_the_click_opens_nothing` and `a_held_key_opens_one_tab_not_one_per_repeat`
+stay green. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`.
+Date: 2026-12-20.

@@ -2112,11 +2112,13 @@ impl Js {
     ) -> Outcome {
         // The user's own press is the one moment a page may open a tab (`window.open`), and only
         // once per press: the mark lives for this dispatch and the first open takes it.
-        // A held key's repeated keydowns are not new presses.
+        // A held key's repeated keydowns are not new presses, and neither is a click the shell plays
+        // for a script's `el.click()` (the click flag names that case).
         let repeat = init
             .iter()
             .any(|(name, v)| *name == "repeat" && matches!(v, Val::Bool(true)));
         let activates = !repeat
+            && self.click_flag.get().is_none()
             && matches!(
                 ty,
                 "click" | "dblclick" | "mousedown" | "mouseup" | "keydown" | "keyup" | "submit"
