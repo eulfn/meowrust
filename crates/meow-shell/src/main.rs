@@ -16,7 +16,9 @@ use anyrender_vello::{VelloWindowRenderer, wgpu};
 use blitz_dom::Document;
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
 use blitz_traits::shell::ColorScheme;
-use meow_shell::chrome::{ChromeRenderer, TabStrip, strip_height, tab_at};
+use meow_shell::chrome::{
+    ChromeRenderer, StripAction, StripButton, TabStrip, page_inset, strip_action,
+};
 use meow_shell::crash;
 use meow_shell::exit::{EXIT_WAIT, quiet_before_exit};
 use meow_shell::find::{find_after, select_match};
@@ -1155,15 +1157,96 @@ impl Shell {
         }
     }
 
-    /// Where a press at (`x`, `y`) device pixels lands on the drawn tab strip: `None` when the strip is
-    /// not under it (or not shown), `Some` with the tab whose slot holds it otherwise.
-    fn strip_press(&self, window_id: WindowId, x: f64, y: f64) -> Option<Option<usize>> {
+    /// What a press of `button` at (`x`, `y`) device pixels does on the drawn tab strip: `None` when the
+    /// strip is not under it (or not shown), so the press is the page's.
+    fn strip_press(
+        &self,
+        window_id: WindowId,
+        x: f64,
+        y: f64,
+        button: StripButton,
+    ) -> Option<StripAction> {
         let renderer = &self.inner.windows.get(&window_id)?.renderer;
-        let scale = renderer.state.scale;
-        if y < 0.0 || y >= strip_height(&renderer.tabs, scale) {
-            return None;
+        strip_action(
+            &renderer.tabs,
+            renderer.state.scale,
+            renderer.width(),
+            x,
+            y,
+            button,
+        )
+    }
+
+    /// Give the page the room the tab strip takes (The tab strip has its own room and buttons): the
+    /// strip's height as the view's top inset, so blitz-shell lays the page out under the strip, paints
+    /// it there and maps the pointer past it. blitz-shell resets the inset on a resize, so this runs
+    /// after every window event, and after the strip appears or goes.
+    fn apply_page_inset(&mut self, window_id: WindowId) {
+        let Some(view) = self.inner.windows.get_mut(&window_id) else {
+            return;
+        };
+        let top = page_inset(&view.renderer.tabs, view.window.scale_factor());
+        if view.safe_area_insets.top == top {
+            return;
         }
-        Some(tab_at(&renderer.tabs, scale, renderer.width(), x, y))
+        view.safe_area_insets.top = top;
+        let size = view.window.surface_size();
+        let insets = view.safe_area_insets;
+        view.with_viewport(|viewport| {
+            viewport.window_size = (
+                size.width.saturating_sub(insets.left + insets.right),
+                size.height.saturating_sub(insets.top + insets.bottom),
+            );
+        });
+        view.request_redraw();
+    }
+
+    /// Close the active tab, as Ctrl+W does; the last one sets `quit`.
+    fn close_active_tab(&mut self, window_id: WindowId) {
+        // F019: the tab being closed owes its visit first, under its own label.
+        self.record_pending_visit();
+        // Closing the active tab abandons its pending navigation (a navigation fetches on a worker
+        // thread, so a slow server cannot freeze the window).
+        self.cancel_current_load(window_id);
+        let windows = &mut self.inner.windows;
+        if self.tabs.close(|new| {
+            let mut old = swap_doc(windows, window_id, new);
+            // The closed tab's document is dropped here; say goodbye to it first (a document hears
+            // `beforeunload` then `unload` before the shell replaces or drops it).
+            unload_document(&mut *old);
+            old
+        }) {
+            self.refresh = None;
+            self.report_tabs();
+            // The neighbour that took the closed tab's place has its own zoom.
+            self.sync_viewport(window_id);
+            self.refresh_title(window_id);
+        } else {
+            self.quit = true;
+        }
+    }
+
+    /// Close tab `i` from the strip: the active tab through the Ctrl+W path, a tab behind it without
+    /// moving the window off the tab on screen. The closed page is unloaded and its owed visit kept.
+    fn close_tab_at(&mut self, window_id: WindowId, i: usize) {
+        if i == self.tabs.active() {
+            self.close_active_tab(window_id);
+            return;
+        }
+        let Some((mut doc, visit)) = self.tabs.close_background(i) else {
+            return;
+        };
+        unload_document(&mut *doc);
+        if let Some((visit, label)) = visit {
+            if visit.typed {
+                self.store.record_typed(&visit.url, &label);
+            } else {
+                self.store.record_visit(&visit.url, &label);
+            }
+        }
+        self.report_tabs();
+        self.session.save(&self.session_urls());
+        self.refresh_title(window_id);
     }
 
     /// Keep the drawn tab strip on the window's tabs, and show the loading bar while the active tab's
@@ -1189,6 +1272,14 @@ impl Shell {
         if strip_changed {
             view.renderer.tabs = strip;
         }
+        // The strip appearing or going moves the page by its height.
+        let window_id = view.window.id();
+        if strip_changed {
+            self.apply_page_inset(window_id);
+        }
+        let Some(view) = self.inner.windows.values_mut().next() else {
+            return;
+        };
         let state = &mut view.renderer.state;
         let changed = strip_changed || state.loading_since != since || state.scale != scale;
         state.loading_since = since;
@@ -1632,25 +1723,7 @@ impl Shell {
                 return true;
             }
             Action::CloseTab => {
-                // F019: the tab being closed owes its visit first, under its own label.
-                self.record_pending_visit();
-                // Closing the active tab abandons its pending navigation (D94).
-                self.cancel_current_load(window_id);
-                let windows = &mut self.inner.windows;
-                if self.tabs.close(|new| {
-                    let mut old = swap_doc(windows, window_id, new);
-                    // The closed tab's document is dropped here; say goodbye to it first (D220).
-                    unload_document(&mut *old);
-                    old
-                }) {
-                    self.refresh = None;
-                    self.report_tabs();
-                    // The neighbour that took the closed tab's place has its own zoom.
-                    self.sync_viewport(window_id);
-                    self.refresh_title(window_id);
-                } else {
-                    self.quit = true;
-                }
+                self.close_active_tab(window_id);
                 return true;
             }
             Action::NextTab | Action::PrevTab | Action::GotoTab(_) => {
@@ -2213,24 +2286,44 @@ impl ApplicationHandler for Shell {
         event: WindowEvent,
     ) {
         let redraw = matches!(&event, WindowEvent::RedrawRequested);
-        // A left press on the drawn tab strip is the strip's: it switches to the tab under it, and
-        // neither the press nor its release reaches the page the strip covers.
+        // A left or middle press on the drawn tab strip is the strip's: it switches to a tab, closes
+        // one (its close button, or a middle press), or opens one (the new-tab button), and neither the
+        // press nor its release reaches the page under the strip.
         if let WindowEvent::PointerButton {
             state: ElementState::Pressed,
-            button: ButtonSource::Mouse(MouseButton::Left),
+            button: ButtonSource::Mouse(mouse @ (MouseButton::Left | MouseButton::Middle)),
             position,
             ..
         } = &event
-            && let Some(hit) = self.strip_press(window_id, position.x, position.y)
         {
-            if let Some(i) = hit
-                && i != self.tabs.active()
-            {
-                self.switch_tab(window_id, i);
-                self.refresh_title(window_id);
+            let button = if *mouse == MouseButton::Left {
+                StripButton::Left
+            } else {
+                StripButton::Middle
+            };
+            if let Some(action) = self.strip_press(window_id, position.x, position.y, button) {
+                self.swallow_release = true;
+                match action {
+                    StripAction::Switch(i) if i != self.tabs.active() => {
+                        self.switch_tab(window_id, i);
+                        self.refresh_title(window_id);
+                    }
+                    StripAction::Close(i) => {
+                        self.close_tab_at(window_id, i);
+                    }
+                    // The same cap Ctrl+T keeps.
+                    StripAction::NewTab if self.tabs.is_full() => {
+                        self.set_title(window_id, &Self::tab_limit_message());
+                    }
+                    StripAction::NewTab => self.new_tab(window_id, None),
+                    StripAction::Switch(_) | StripAction::Nothing => {}
+                }
+                if self.quit {
+                    self.inner.windows.remove(&window_id);
+                    event_loop.exit();
+                }
+                return;
             }
-            self.swallow_release = true;
-            return;
         }
         match &event {
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
@@ -2322,6 +2415,8 @@ impl ApplicationHandler for Shell {
             _ => {}
         }
         self.inner.window_event(event_loop, window_id, event);
+        // blitz-shell resets the view's inset on a resize; the strip's room is given back here.
+        self.apply_page_inset(window_id);
         if !self.titled && self.inner.windows.contains_key(&window_id) {
             self.titled = true;
             self.refresh_title(window_id);

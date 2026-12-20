@@ -3208,6 +3208,32 @@ impl<D> Tabs<D> {
         true
     }
 
+    /// Close tab `i` when it is not the active one (The tab strip has its own room and buttons): the
+    /// window keeps showing the active tab, whose index moves down when the closed tab was before it.
+    /// Hands back the closed tab's document, for the caller to unload, and the visit it still owed
+    /// history with its label. Its URL is kept for Ctrl+Shift+T as [`Tabs::close`] keeps it. `None`, and
+    /// nothing done, for the active tab or an unknown one.
+    pub fn close_background(&mut self, i: usize) -> Option<(D, Option<(Visit, String)>)> {
+        if i == self.active || i >= self.tabs.len() {
+            return None;
+        }
+        let mut tab = self.tabs.remove(i);
+        if let Some(url) = tab.nav.restore_url().map(ToString::to_string) {
+            self.closed.push(url);
+            if self.closed.len() > CLOSED_TABS {
+                self.closed.remove(0);
+            }
+        }
+        if i < self.active {
+            self.active -= 1;
+        }
+        let visit = tab
+            .pending_visit
+            .take()
+            .map(|visit| (visit, tab.label.clone()));
+        tab.doc.map(|doc| (doc, visit))
+    }
+
     /// Ctrl+Shift+T: the newest restorable URL of a closed tab, or `None` when there is none. The
     /// caller opens a new active tab and loads the URL; only a tab that was actually closed goes back
     /// on the stack, so an empty stack is a no-op.

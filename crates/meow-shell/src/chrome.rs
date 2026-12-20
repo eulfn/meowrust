@@ -30,6 +30,13 @@ pub const STRIP_HEIGHT: f64 = 22.0;
 /// The widest a tab's slot gets, in CSS pixels; a window with few tabs does not stretch them.
 pub const MAX_TAB_WIDTH: f64 = 220.0;
 
+/// A tab's close button: a square this many CSS pixels wide at the right end of its slot, centred top to
+/// bottom, with [`TAB_PAD`]'s half as its margin from the slot's edge.
+pub const CLOSE_SIZE: f64 = 14.0;
+
+/// The new-tab button's width in CSS pixels; it follows the last tab and is as tall as the strip.
+pub const NEW_TAB_WIDTH: f64 = 22.0;
+
 /// The space between two slots and around a title, in CSS pixels.
 const TAB_GAP: f64 = 1.0;
 const TAB_PAD: f64 = 8.0;
@@ -99,8 +106,16 @@ pub fn strip_height(strip: &TabStrip, scale: f64) -> f64 {
     }
 }
 
+/// How far down the page starts, in whole device pixels (The tab strip has its own room and buttons):
+/// the strip's height rounded up, so no row of the page slides under the strip, and nothing with fewer
+/// than two tabs. The shell gives this to the page as its top inset.
+pub fn page_inset(strip: &TabStrip, scale: f64) -> u32 {
+    strip_height(strip, scale).ceil() as u32
+}
+
 /// Each tab's slot in device pixels, left to right, across a surface `width` wide. The tabs share the
-/// width evenly, none wider than [`MAX_TAB_WIDTH`]; there are none with fewer than two tabs.
+/// width evenly, after the new-tab button's room, none wider than [`MAX_TAB_WIDTH`]; there are none with
+/// fewer than two tabs.
 pub fn tab_slots(strip: &TabStrip, scale: f64, width: u32) -> Vec<Rect> {
     let height = strip_height(strip, scale);
     if height == 0.0 {
@@ -108,7 +123,8 @@ pub fn tab_slots(strip: &TabStrip, scale: f64, width: u32) -> Vec<Rect> {
     }
     let scale = usable(scale);
     let count = strip.labels.len() as f64;
-    let step = (f64::from(width) / count).min(MAX_TAB_WIDTH * scale);
+    let room = (f64::from(width) - NEW_TAB_WIDTH * scale).max(0.0);
+    let step = (room / count).min(MAX_TAB_WIDTH * scale);
     let gap = (TAB_GAP * scale).min(step / 2.0);
     (0..strip.labels.len())
         .map(|i| {
@@ -123,6 +139,79 @@ pub fn tab_at(strip: &TabStrip, scale: f64, width: u32, x: f64, y: f64) -> Optio
     tab_slots(strip, scale, width)
         .iter()
         .position(|slot| slot.contains(kurbo::Point::new(x, y)))
+}
+
+/// A tab's close button inside its `slot`, in device pixels: a [`CLOSE_SIZE`] square at the slot's right
+/// end, centred top to bottom, shrunk to the slot when the slot is narrower.
+pub fn close_box(slot: Rect, scale: f64) -> Rect {
+    let scale = usable(scale);
+    let size = (CLOSE_SIZE * scale).min(slot.width()).min(slot.height());
+    let margin = ((TAB_PAD / 2.0) * scale).min((slot.width() - size).max(0.0));
+    let x1 = slot.x1 - margin;
+    let y0 = slot.y0 + (slot.height() - size) / 2.0;
+    Rect::new(x1 - size, y0, x1, y0 + size)
+}
+
+/// The new-tab button, in device pixels: right after the last slot, as tall as the strip; `None` with
+/// fewer than two tabs, when there is no strip.
+pub fn new_tab_button(strip: &TabStrip, scale: f64, width: u32) -> Option<Rect> {
+    let slots = tab_slots(strip, scale, width);
+    let last = slots.last()?;
+    let x0 = last.x1 + TAB_GAP * usable(scale);
+    let x1 = (x0 + NEW_TAB_WIDTH * usable(scale)).min(f64::from(width));
+    Some(Rect::new(x0.min(x1), 0.0, x1, last.y1))
+}
+
+/// Which mouse button pressed on the strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripButton {
+    Left,
+    Middle,
+}
+
+/// What a press on the strip does. The shell acts on it and keeps the press from the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripAction {
+    /// Show this tab.
+    Switch(usize),
+    /// Close this tab.
+    Close(usize),
+    /// Open a new tab.
+    NewTab,
+    /// The strip took the press, and it does nothing.
+    Nothing,
+}
+
+/// What a press of `button` at (`x`, `y`) device pixels does on the strip, the one call the shell's
+/// window events go through: `None` when the strip is not under the point (or not shown), so the press
+/// is the page's. A left press switches to a tab, closes it from its close button, or opens one from
+/// the new-tab button; a middle press closes the tab under it, as in other browsers.
+pub fn strip_action(
+    strip: &TabStrip,
+    scale: f64,
+    width: u32,
+    x: f64,
+    y: f64,
+    button: StripButton,
+) -> Option<StripAction> {
+    if y < 0.0 || y >= strip_height(strip, scale) {
+        return None;
+    }
+    let point = kurbo::Point::new(x, y);
+    let slots = tab_slots(strip, scale, width);
+    if let Some(i) = slots.iter().position(|slot| slot.contains(point)) {
+        let on_close = close_box(slots[i], scale).contains(point);
+        return Some(match (button, on_close) {
+            (StripButton::Middle, _) | (StripButton::Left, true) => StripAction::Close(i),
+            (StripButton::Left, false) => StripAction::Switch(i),
+        });
+    }
+    let on_plus = new_tab_button(strip, scale, width).is_some_and(|plus| plus.contains(point));
+    Some(if on_plus && button == StripButton::Left {
+        StripAction::NewTab
+    } else {
+        StripAction::Nothing
+    })
 }
 
 /// Draw the loading bar alone, as with no tab strip; see [`paint_frame`].
@@ -182,9 +271,54 @@ fn paint_tabs<P: PaintScene>(scene: &mut P, strip: &TabStrip, scale: f64, width:
             TAB_COLOR
         };
         fill(scene, color, *slot);
-        scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, slot);
+        // The title stops where the close button starts, so the two never overlap.
+        let close = close_box(*slot, scale);
+        let title = Rect::new(slot.x0, slot.y0, close.x0.max(slot.x0), slot.y1);
+        scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &title);
         paint_title(scene, label, *slot, scale);
         scene.pop_layer();
+        paint_cross(scene, close, scale, true);
+    }
+    if let Some(plus) = new_tab_button(strip, scale, width) {
+        fill(scene, TAB_COLOR, plus);
+        let side = (CLOSE_SIZE * usable(scale))
+            .min(plus.width())
+            .min(plus.height());
+        let mark = Rect::from_center_size(plus.center(), (side, side));
+        paint_cross(scene, mark, scale, false);
+    }
+}
+
+/// Two strokes inside `area`: an × for a close button (`diagonal`), a + for the new-tab button. A
+/// quarter of the box is left clear on each side, so the mark reads at the strip's small size.
+fn paint_cross<P: PaintScene>(scene: &mut P, area: Rect, scale: f64, diagonal: bool) {
+    let inset = area.width().min(area.height()) / 4.0;
+    let inner = area.inset(-inset);
+    if inner.width() <= 0.0 || inner.height() <= 0.0 {
+        return;
+    }
+    let lines = if diagonal {
+        [
+            kurbo::Line::new((inner.x0, inner.y0), (inner.x1, inner.y1)),
+            kurbo::Line::new((inner.x0, inner.y1), (inner.x1, inner.y0)),
+        ]
+    } else {
+        let c = inner.center();
+        [
+            kurbo::Line::new((inner.x0, c.y), (inner.x1, c.y)),
+            kurbo::Line::new((c.x, inner.y0), (c.x, inner.y1)),
+        ]
+    };
+    let style = kurbo::Stroke::new(1.25 * usable(scale));
+    for line in &lines {
+        scene.stroke(
+            &style,
+            Affine::IDENTITY,
+            TITLE_COLOR,
+            None,
+            line,
+            AntiAliasing::Enabled,
+        );
     }
 }
 

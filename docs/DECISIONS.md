@@ -4629,3 +4629,38 @@ unreachable step) and GREEN after; the two `connect_src` tests in `crates/meow-s
 passed 30 of 30 runs (`for i in $(seq 30)`) where they had failed 4 of 5; `events` and the whole
 `csp` file pass, plus `scripts/gate.sh` and `scripts/headless_window.sh`.
 Date: 2026-12-20.
+## D444: The tab strip has its own room and buttons
+
+Why: with two or more tabs the strip (D358) was painted over the top 22 px of the page, so the page's own
+top edge was hidden under it, and it offered no close or new-tab buttons (ALPHA item 5).
+
+How: the page is given the strip's room through blitz-shell's own safe-area inset: the shell sets the
+view's `safe_area_insets.top` to `chrome::page_inset` (the strip's height in device pixels, rounded up; 0
+with one tab) and the viewport to the surface less the insets. blitz-shell then lays the page out in that
+height, paints it under the inset, and maps pointer positions past it (`pointer_coords` subtracts the
+inset), so nothing else in the shell changes. blitz-shell resets the inset on a resize, so
+`apply_page_inset` runs after every window event and when the strip appears or goes. In the strip, each
+slot gets a close button (`chrome::close_box`, a 14 px square at its right end, drawn as an ×; the title is
+clipped before it), and a new-tab button (`chrome::new_tab_button`, 22 px, a +) follows the last slot; the
+slots share the width left after it. `chrome::strip_action` is the one decision a press on the strip goes
+through: left on a tab switches, left on its close button or middle anywhere on a tab closes it, left on
+the new-tab button opens one, any other press on the strip does nothing, and a press under the strip is the
+page's. A tab behind the active one closes through the new `Tabs::close_background`, which keeps the window
+on the tab it shows, hands back the closed page to unload and its owed history visit, and keeps its URL for
+Ctrl+Shift+T as `Tabs::close` does; the active tab closes through the Ctrl+W path (`close_active_tab`), and
+the new-tab button keeps Ctrl+T's tab cap.
+
+Not covered: no drag, no close-on-hover styling, and the strip's look on a real screen is still unchecked
+(the container this was written in has no GPU or weston); `the_buttons_are_drawn` checks the strokes in a
+recorded scene.
+
+Ceiling: nothing new is queued or grown; a press is one walk over the slots, at most `MAX_OPEN_TABS`.
+
+Verify: `crates/meow-shell/tests/tab_strip_buttons.rs` was RED first (no `page_inset`, `close_box`,
+`new_tab_button`, `strip_action` or `close_background`) and GREEN after: one tab takes no room and has no
+buttons; two tabs move the page down by the strip's height at scales 1, 1.5 and 2; every button sits inside
+its slot, the strip and the window, with 3 tabs and with 12 in a narrow window; left, middle and off-button
+presses give the action their button names, and a press under the strip is the page's; each × and the + are
+drawn; closing a background tab keeps the active one. The existing `tab_strip.rs` tests pass unchanged.
+`scripts/gate.sh` prints `GATE ok`.
+Date: 2026-12-20.

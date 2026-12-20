@@ -107,9 +107,10 @@ Ordered by how often an ordinary website runs into it. Each names the file or is
 4. **The address bar is not a field.** Ctrl+L and the window title, with one completion and no dropdown
    (KNOWN_ISSUES.md); the caret moves and edits by character and word (Ctrl+V pastes at it) and Shift selects
    (Ctrl+C and Ctrl+X copy and cut), but there is no click-to-focus.
-5. **The tab strip is plain.** With two or more tabs, their titles are drawn in a strip over the top of the
-   page and a click switches (D358); there are no close or new-tab buttons, no drag, and the strip covers
-   the top 22 px of the page instead of moving it down. Its look on a real screen has not been checked.
+5. **The tab strip is plain.** With two or more tabs, their titles are drawn in a strip along the top and the
+   page starts under it; a click switches (D358), each tab has a close button, a new-tab button follows the
+   last tab, and a middle click closes a tab (D444, `crates/meow-shell/tests/tab_strip_buttons.rs`). There is
+   no drag, and its look on a real screen has not been checked.
 6. **A wheel scroll is blitz-shell's**: the page hears it as a `wheel` it can cancel and then a `scroll`
    (`crates/meow-shell/tests/wheel_event.rs`, `crates/meow-shell/tests/wheel_scroll.rs`), but no headless
    test sends a real wheel or key event through winit.
