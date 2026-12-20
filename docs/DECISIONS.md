@@ -4927,3 +4927,31 @@ debounced writer saves without an explicit call, and no temporary file stays; a 
 jar and is replaced on the next save; a file with 400 cookies for one site loads at most 180. A unit test
 holds `absolute_expiry`. `scripts/gate.sh` prints `GATE ok`.
 Date: 2026-12-20.
+
+## D453: The loading bar has a stop button
+
+Why: a load could be stopped only with Esc (D94); the loading state was a thin bar with nothing to
+click (ALPHA item 3).
+
+How: while the active tab loads, a × sits at the right end of the address row
+(`chrome::stop_button`, 18 px, inside the row's margin), and the address field ends before it so the
+address never runs under it. `chrome::row_press` is the one decision a left press in the row goes
+through, as `strip_action` is for the strip: on the × while loading it is `Stop`, anywhere else in the
+row `Field`, outside the row `Outside`. The window checks it before the address field's own press, and
+`Stop` runs `stop_load`, the path Esc takes, then swallows the release. With nothing loading the button
+is not drawn and the spot is the field's. It sits in the address row rather than on the 3 px bar, which
+is too thin to hit.
+
+Not covered: no hover or pressed styling, and the look on a real screen is unchecked (the container
+this was written in has no GPU or weston).
+
+Ceiling: nothing is queued or grown.
+
+Verify: `crates/meow-shell/tests/stop_button.rs` did not compile before (no `stop_button`, `row_press`
+or `RowPress`) and passes after: the button shows only while loading, inside the address row at its
+right end, with one and three tabs at scales 1, 1.5 and 2; a left press on it while loading is `Stop`,
+the same press with nothing loading and a press elsewhere in the row are `Field`, and a press above or
+below the row is `Outside`; the × is drawn while loading and not while idle. The existing `chrome.rs`,
+`loading.rs`, `address_field.rs` and `tab_strip_buttons.rs` tests pass unchanged. `scripts/gate.sh`
+prints `GATE ok`.
+Date: 2026-12-20.

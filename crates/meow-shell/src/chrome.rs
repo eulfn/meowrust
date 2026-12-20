@@ -154,6 +154,55 @@ fn field_box(row: Rect, scale: f64) -> Rect {
     row.inset(-ADDRESS_PAD * usable(scale))
 }
 
+/// The stop button's side in CSS pixels (The loading bar has a stop button).
+pub const STOP_SIZE: f64 = 18.0;
+
+/// The stop button in device pixels while a page loads: a square at the right end of the address
+/// row, inside its margin. `None` with nothing loading, so the row is all field then.
+pub fn stop_button(strip: &TabStrip, scale: f64, width: u32, loading: bool) -> Option<Rect> {
+    if !loading {
+        return None;
+    }
+    let scale = usable(scale);
+    let row = address_row(strip, scale, width);
+    let side = STOP_SIZE * scale;
+    let x1 = row.x1 - ADDRESS_PAD * scale;
+    let y0 = row.y0 + (row.height() - side) / 2.0;
+    let button = Rect::new(x1 - side, y0, x1, y0 + side);
+    (button.x0 > row.x0).then_some(button)
+}
+
+/// What a left press in the address row means (The loading bar has a stop button).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowPress {
+    /// The stop button while loading: stop the load, as Esc does.
+    Stop,
+    /// The field: focus it, with the caret where it was pressed.
+    Field,
+    /// Not in the address row at all: the strip's or the page's.
+    Outside,
+}
+
+/// The one decision a left press at (`x`, `y`) device pixels goes through in the address row.
+pub fn row_press(
+    strip: &TabStrip,
+    scale: f64,
+    width: u32,
+    loading: bool,
+    x: f64,
+    y: f64,
+) -> RowPress {
+    let point = kurbo::Point::new(x, y);
+    if !address_row(strip, scale, width).contains(point) {
+        return RowPress::Outside;
+    }
+    if stop_button(strip, scale, width, loading).is_some_and(|stop| stop.contains(point)) {
+        RowPress::Stop
+    } else {
+        RowPress::Field
+    }
+}
+
 /// The address as it is drawn: its first [`ADDRESS_CHARS`] characters.
 fn drawn_address(text: &str) -> &str {
     match text.char_indices().nth(ADDRESS_CHARS) {
@@ -216,10 +265,16 @@ fn paint_address<P: PaintScene>(
     field: &AddressField,
     scale: f64,
     width: u32,
+    loading: bool,
 ) {
     let row = address_row(strip, scale, width);
     fill(scene, ADDRESS_ROW_COLOR, row);
-    let inner = field_box(row, scale);
+    let stop = stop_button(strip, scale, width, loading);
+    let mut inner = field_box(row, scale);
+    if let Some(stop) = stop {
+        // The field ends before the stop button, so the address never runs under it.
+        inner.x1 = (stop.x0 - ADDRESS_PAD * usable(scale)).max(inner.x0);
+    }
     fill(scene, FIELD_COLOR, inner);
     let drawn = drawn_address(&field.text);
     let left = address_left(strip, scale, width);
@@ -241,6 +296,9 @@ fn paint_address<P: PaintScene>(
             AntiAliasing::Enabled,
         );
     }
+    if let Some(stop) = stop {
+        paint_cross(scene, stop, scale, true);
+    }
 }
 
 /// Draw everything the shell owns over the page: the address row, then the tab strip and the loading
@@ -253,7 +311,14 @@ pub fn paint_window_chrome<P: PaintScene>(
     width: u32,
     now: Instant,
 ) {
-    paint_address(scene, strip, field, state.scale, width);
+    paint_address(
+        scene,
+        strip,
+        field,
+        state.scale,
+        width,
+        state.loading_since.is_some(),
+    );
     paint_frame(scene, state, strip, width, now);
 }
 
