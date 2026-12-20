@@ -8,7 +8,7 @@ gate, and `members = ["crates/*"]` means a new crate needs no edit to the root m
 Date: 2026-12-09.
 
 ## D2: `scripts/gate.sh` is the only definition of done
-Alternatives rejected: cargo commands in AGENTS.md the reader has to remember; a Makefile (another tool
+Alternatives rejected: cargo commands in CONTRIBUTING.md the reader has to remember; a Makefile (another tool
 without adding anything).
 Why: one command that fails loudly beats a documented convention nobody runs. Every plan line from T3 on
 uses it as `check:`. T1 and T2 deviate on purpose: T1 writes the gate, so it is checked by
@@ -152,7 +152,7 @@ Alternatives rejected:
   aborts — exactly the "does not crash on bad pages" failure the alpha must not have.
 - **The DioxusLabs Boa git fork** (what Blitz's unpublished `blitz-vibey-script` pins) — not on crates.io
   (F003 §5); a moving fork with no release, which the "no dependency without a finding and a DECISIONS entry"
-  rule (AGENTS.md) does not admit.
+  rule (CONTRIBUTING.md) does not admit.
 - **v8 / deno_core** — a 41.7 MB cost: the default build downloads a prebuilt static lib (for this host,
   `librusty_v8_release_x86_64-unknown-linux-gnu.a.gz`, 41.7 MB compressed) with a `bindgen 0.72`
   build-dependency; a C++ toolchain (Chromium's gn+ninja, "over 600,000 lines of C++ … often 30 minutes") is
@@ -840,7 +840,7 @@ so they live in `meow-nav` (unit-tested there), and `meow-shell/src/nav.rs` only
 `page_html`. meow-net gained the plumbing the choice needs: `Loaded.content_type` (the response header, `None`
 for a file) and `load_document` (body, URL after redirects and header in one request). The top-level
 fetch therefore goes through meow-net rather than Blitz's `NetProvider` plus a channel, which cannot see
-headers at all; that is the same shape the unmerged `hermes/downloads` branch adds, so the two converge
+headers at all; that is the same shape the unmerged `downloads` branch adds, so the two converge
 instead of duplicating when they meet. Tests: five unit tests in `view` (classification by type and by name,
 header outranks name, the wrapper's shape, URL and body escaping) and five window-free integration tests in
 `crates/meow-shell/tests/image_docs.rs` — a PNG response and a `text/plain` response over loopback, a `.png`
@@ -1138,7 +1138,7 @@ text file at `$XDG_STATE_HOME/meowrust/crashes/<UTC time>.txt` (the `~/.local/st
 spec when the variable is unset; a relative `XDG_STATE_HOME` is ignored rather than written into), holding
 the version, the time, the panic's location, its message, every tab's current URL in the same `[2*] <url>`
 shape as the tab list, and the backtrace from `Backtrace::force_capture()`. The UTC stamp is computed in
-`utc_stamp` (a dozen lines of civil-from-days arithmetic) rather than by adding a date crate: `AGENTS.md`
+`utc_stamp` (a dozen lines of civil-from-days arithmetic) rather than by adding a date crate: `CONTRIBUTING.md`
 wants a finding for every new dependency and this needs one function. Two crashes in the same second do not
 overwrite each other — the second report gets `-<pid>` appended.
 
@@ -1562,7 +1562,7 @@ Date: 2026-12-10.
 Alternatives rejected: reading only `GTK_THEME` — it is unset on a KDE session (and on most sessions
 that are not GTK), so the browser would stay light on the very desktop where the portal does answer;
 adding a D-Bus crate (`zbus`, `ashpd`) just to read one setting — a whole async stack for a value the
-session already exposes, and a dependency this project would have to find and pin (R17/AGENTS.md);
+session already exposes, and a dependency this project would have to find and pin (R17/CONTRIBUTING.md);
 reading a "portal settings file" — xdg-desktop-portal keeps no portable file for this (nothing under
 `~/.config/xdg-desktop-portal` on the reference machine); and letting blitz-shell's winit `theme()`
 carry it — that is `Light` whenever the backend reports no theme (`window.rs:202`, `.unwrap_or(Theme::Light)`),
@@ -2180,7 +2180,7 @@ R7: a click on a `<label for=…>` took the label's own form owner, so a label i
 another posted the wrong form's fields to the right form's action; and the data set walked the whole document with
 two ancestor walks per named control, on every PointerUp inside a form and on every Enter.
 R8: `meow-net/tests/redirect_proxy.rs` keeps `unsafe { set_var }` to point `http_proxy` at its fake proxy before
-the process builds its first agent, against AGENTS.md's "no `unsafe` unless the task says so".
+the process builds its first agent, against CONTRIBUTING.md's "no `unsafe` unless the task says so".
 
 How: `crates/meow-shell/src/scheme.rs` passes `--timeout=1` in `PORTAL_ARGS`, so the probe answers in a second or
 leaves the light default. `crates/meow-shell/src/interact.rs` resolves a `<label>` to its `for` target or its first

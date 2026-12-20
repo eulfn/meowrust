@@ -127,7 +127,7 @@ Source: repo files under ref/blitz (git commit above) [9] and anyrender 0.16.0 s
 - Explicitly out of scope per README: webrtc, websockets, bluetooth, localstorage ("we don't want to support the
   entirety of browser features"). [9]
 - Conformance signal: the repo drives Web Platform Tests (wpt/WPT_COMMIT pins 77889c948cfaee768a59a901275acebc3f0ff3fe);
-  its own AGENTS.md says "WPT is the main correctness signal". [9]
+  its own CONTRIBUTING.md says "WPT is the main correctness signal". [9]
 
 6. LICENCE — Blitz is MIT OR Apache-2.0, NOT MPL-2.0. The only copyleft found is MPL-2.0 in Servo deps.
 - README.md line 111: "This project is dual licensed under the Apache 2.0 and MIT licenses." (the `stylo_taffy`
@@ -163,7 +163,7 @@ OPEN QUESTIONS:
 - Does a real build of blitz-dom+blitz-html succeed on this laptop, and how long does it take? Not attempted per
   the brief (T19 owns it). This decides R25.
 - JS: is vendoring `blitz-vibey-script` from git (pinned rev) acceptable under the "no dependency without a
-  finding and a DECISIONS.md entry" rule (AGENTS.md), given it is unpublished? That is the Architect's call.
+  finding and a DECISIONS.md entry" rule (CONTRIBUTING.md), given it is unpublished? That is the Architect's call.
 - Conformance numbers: what fraction of WPT Blitz passes today. The repo's status page (blitz.is/status/css) is
   the source; I could not fetch it to a number here.
 

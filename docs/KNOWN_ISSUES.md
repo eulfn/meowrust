@@ -346,14 +346,14 @@
   refuses every fetch. Frames, fonts and media are not held to the policy, and a linked stylesheet
   cannot present its element's nonce to the provider, which sees only the URL, so `style-src
   'nonce-…'` refuses it (fail-closed, CSP3 would admit it). CSP here is not a security boundary yet.
-  | minor | hermes/followups-6079b2b (S13 review 3), hermes/audit-csp-parse (D159) | open, one line
+  | minor | followups-6079b2b (S13 review 3), audit-csp-parse (D159) | open, one line
   each until a task closes them
 - The cookie-overwrite fix (D159) restores the cookie a `Domain=` header replaced only when it can name
   that cookie's key: a host-only cookie and a `Domain=` cookie of the same name over the site's own host
   cannot both be held by `cookie_store`, so the host-only one cannot always be put back. ureq's
   own store drops `HttpOnly` and `SameSite` when it files a response cookie; `Secure` and `SameSite` are
   re-filed (D159, D167) so the Secure rule and the cross-site Strict withholding have the flag to read, and
-  `HttpOnly` is not, since nothing reads it. | minor | hermes/audit-cookie-overwrite (D159) | open, one line
+  `HttpOnly` is not, since nothing reads it. | minor | audit-cookie-overwrite (D159) | open, one line
   until `cookie_store` keys on the host-only flag
 - No certificate revocation is checked: rustls-webpki verifies the chain against the bundled roots and stops
   there, so no OCSP or CRL is consulted for a server or its chain, and a certificate revoked after it was
@@ -367,8 +367,8 @@
   top-level navigation, as a browser sends `Lax` for a top-level GET. A move (Back/Forward) lands with
   no initiator, so a reload of that entry sends the Strict cookies even when the entry was first
   reached cross-site. | minor |
-  hermes/audit-samesite-strict (D167) | open, one line until the jar scopes cookies to a request
-- A cookie filed under a directory this request's path does not name is not in the pre-request snapshot, so a host-only `SameSite=Strict` cookie there is not withheld on a cross-site hop, and a `Domain=` cookie from this host would not have it restored. The old scan had the same hole for a cookie no other cookie named; the snapshot now probes only the request's default paths and a cookie's own `Path`, so the hole is explicit and the scan is bounded (033ffbc review 2), and since D209 it walks the jar's own acceptance order rather than every cookie — so a cookie another thread files into the shared jar between that order and the jar read is not in the snapshot either. | minor | hermes/cookie-snapshot-cost | open, by design
+  audit-samesite-strict (D167) | open, one line until the jar scopes cookies to a request
+- A cookie filed under a directory this request's path does not name is not in the pre-request snapshot, so a host-only `SameSite=Strict` cookie there is not withheld on a cross-site hop, and a `Domain=` cookie from this host would not have it restored. The old scan had the same hole for a cookie no other cookie named; the snapshot now probes only the request's default paths and a cookie's own `Path`, so the hole is explicit and the scan is bounded (033ffbc review 2), and since D209 it walks the jar's own acceptance order rather than every cookie — so a cookie another thread files into the shared jar between that order and the jar read is not in the snapshot either. | minor | cookie-snapshot-cost | open, by design
 - `document.cookie` is a stub: the prelude's getter always returns `""` and its setter drops the write, so a
   page's cookie-based login (double-submit CSRF), consent banner or session check reads an empty jar and can
   never set one. A parked task covers it (`held/lith-03-document-cookie`). | minor | audit-document-cookie |

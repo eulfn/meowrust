@@ -117,4 +117,4 @@ ref/                     reference source clones, gitignored, never inside src/
 - docs/WORKFLOW_LOG.md — the M0 pilot's record (2026-12-09), kept for its wall-clock noise numbers.
 - docs/archive/ — retired docs and the history moved out of the docs above.
 - docs/ALPHA.md — alpha exit criteria, feature status with tests, what is left before a tag.
-- AGENTS.md — conventions and the working agreement for anyone (or anything) changing code here.
+- CONTRIBUTING.md — conventions and the working agreement for anyone changing code here.

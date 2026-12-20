@@ -2237,7 +2237,7 @@ functions; the KNOWN_ISSUES bullet keeps staging's frames/fonts/media sentence a
 nonce-only `style-src` line, which is fail-closed. The `left_origin` hunk and the prelude's setters
 merged without conflict and are unchanged. No test was edited to pass.
 
-Number: the TMPDIR gate step was the highest on staging at D326, and `hermes/decision-merge-damage`
+Number: the TMPDIR gate step was the highest on staging at D326, and `decision-merge-damage`
 holds D327 for the paint entry and D328 for the TMPDIR entry's renumber, so this is D329.
 
 Verify: `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`, both on
@@ -3847,7 +3847,7 @@ frames and ends at the first turn on which none are due, right after `run_due_sc
 interactive run (no `--frames`) is unchanged. The scripts' fetch ends within the batch deadline, so
 the wait is bounded as the run was before D352.
 
-Verify: that test failed on hermes/window-script-prefetch, hermes/combined and the stack's tip, and
+Verify: that test failed on window-script-prefetch, combined and the stack's tip, and
 passes after (10 runs of 10); the rest of `window_path.rs` and `script_prefetch.rs` pass. Date:
 2026-12-19.
 

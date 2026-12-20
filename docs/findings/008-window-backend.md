@@ -315,7 +315,7 @@ The CPU window renderer is a **different crate** whose renderer is chosen by *it
 (`pixels_window_renderer` vs `softbuffer_window_renderer` — see `ref/blitz/apps/readme/Cargo.toml:21-22`), not
 by a blitz-shell feature.
 
-**Contradiction with R26, flagged.** `ref/blitz/AGENTS.md:20` says: "Headless machines: the default GPU
+**Contradiction with R26, flagged.** `ref/blitz/CONTRIBUTING.md:20` says: "Headless machines: the default GPU
 renderer has no adapter. Prefer rendering to an image ...; for a window use the softbuffer CPU renderer
 (`--no-default-features --features cpu-softbuffer`; the `cpu` just recipes use `cpu-pixels`, which still
 requires wgpu)." Two problems for T22: (a) `--features cpu-softbuffer` is an **app-level** feature of
