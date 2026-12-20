@@ -340,7 +340,8 @@
   handler assigned from script (`el.onclick = fn`) is not treated as inline script while an `on…=` attribute is
   (it needs `'unsafe-inline'`). `'strict-dynamic'` ignores host, scheme, `'self'` and `'unsafe-inline'`
   (D163) and admits a script the page's own script adds, without its own nonce (CSP3,
-  `allows_added_external`); a parser-inserted script still needs the nonce, and hash sources are never
+  `allows_added_external`); a parser-inserted script still needs the nonce — a `<script src>` that
+  `document.write` wrote included — and hash sources are never
   verified. A style or image list naming only `'unsafe-inline'` or a nonce keeps those tokens and so
   refuses every URL of that kind, while a form list drops them and so refuses every submit.
   `Content-Security-Policy-Report-Only` is ignored, as browsers ignore its enforcing half.

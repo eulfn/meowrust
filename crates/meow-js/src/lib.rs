@@ -99,14 +99,14 @@ fn truncate_window_name(name: &str) -> &str {
     &name[..name.floor_char_boundary(MAX_WINDOW_NAME_BYTES)]
 }
 
-/// A browsing context's `window.name` and the origin of the document that wrote it. The shell hands
-/// one cell to every document a tab builds, so the name outlives a navigation — but a page on one
-/// site must not leave a value the next site reads, so the origin travels beside the value and a
-/// cross-origin navigation starts the name over.
+/// A browsing context's `window.name` and the site of the document it belongs to. The shell hands
+/// one cell to every document a tab builds, so the name outlives a navigation within the site — but
+/// a page on one site must not leave a value the next site reads, so the site travels beside the
+/// value and a navigation to another site starts the name over.
 #[derive(Default)]
 pub struct WindowName {
     pub name: RefCell<String>,
-    pub origin: RefCell<Option<String>>,
+    pub site: RefCell<Option<String>>,
 }
 
 /// Largest buffer one random-source native call fills: the Web Crypto `getRandomValues` quota, so a
@@ -1515,16 +1515,30 @@ impl Drop for Js {
     }
 }
 
+/// One `<script>` taken out of [`Added`] for a run: the element, its source (`None`: not a classic
+/// script), the document's base URL, its number — which labels an inline one and says when the cap
+/// has been passed — and whether `document.write` wrote it.
+type TakenScript = (NodeId, Option<ScriptSource>, Option<url::Url>, usize, bool);
+
 /// The `<script>` elements the page made with `createElement` (M6). Only these run when inserted: a script
 /// parsed by `innerHTML` never runs, as in a browser. Each runs once, the first time a pass finds it in the
 /// document, in the order the page first inserted them, however often it is moved after that.
 #[derive(Default)]
 struct Added {
-    /// Made and not run yet, with the order of their first insertion (`None`: not inserted yet).
-    waiting: Vec<(NodeId, Option<u64>)>,
+    /// Made and not run yet, with the order of their first insertion.
+    waiting: Vec<Waiting>,
     inserted: u64,
     /// How many have been started, against [`MAX_ADDED_SCRIPTS`].
     started: usize,
+}
+
+/// A `<script>` the page made and has not run: when it was first inserted (`None`: not yet), and
+/// whether `document.write` wrote it. A written one is parser-inserted, so CSP3's `'strict-dynamic'`
+/// does not trust it without a nonce; one the page appended is trusted.
+struct Waiting {
+    id: NodeId,
+    order: Option<u64>,
+    written: bool,
 }
 
 /// An added script's `src` on its way: the element, its log label, and the channel the fetch answers on.
@@ -2501,8 +2515,8 @@ impl Js {
             if batch.is_empty() {
                 break;
             }
-            for (id, source, base, number) in batch {
-                self.run_one_added(id, source, base, number);
+            for (id, source, base, number, written) in batch {
+                self.run_one_added(id, source, base, number, written);
             }
             // Only a script that ran can have made and inserted another, so a pass that changed nothing
             // ends here and the next one waits for the next tree change.
@@ -2516,28 +2530,29 @@ impl Js {
     }
 
     /// Every waiting script that is in the document, taken out of the list in the order the page inserted
-    /// them, with its source (`None`: not a classic script), the document's base URL and its number, which
-    /// labels an inline one and says when the cap has been passed.
-    fn take_connected_added(&self) -> Vec<(NodeId, Option<ScriptSource>, Option<url::Url>, usize)> {
+    /// them, with its source (`None`: not a classic script), the document's base URL, its number, which
+    /// labels an inline one and says when the cap has been passed, and whether `document.write` wrote it.
+    fn take_connected_added(&self) -> Vec<TakenScript> {
         let d = self.shared.borrow();
         let mut added = self.added.borrow_mut();
-        let mut batch: Vec<(u64, NodeId)> = added
+        let mut batch: Vec<(u64, NodeId, bool)> = added
             .waiting
             .iter()
-            .filter_map(|&(id, order)| Some((order?, id)))
-            .filter(|&(_, id)| connected(&d, id))
+            .filter_map(|w| Some((w.order?, w.id, w.written)))
+            .filter(|&(_, id, _)| connected(&d, id))
             .collect();
         batch.sort_unstable();
         batch
             .into_iter()
-            .map(|(_, id)| {
-                added.waiting.retain(|&(waiting, _)| waiting != id);
+            .map(|(_, id, written)| {
+                added.waiting.retain(|w| w.id != id);
                 added.started += 1;
                 (
                     id,
                     d.get_node(id).and_then(classic_source),
                     Some(d.url().clone()),
                     added.started,
+                    written,
                 )
             })
             .collect()
@@ -2552,6 +2567,7 @@ impl Js {
         source: Option<ScriptSource>,
         base: Option<url::Url>,
         number: usize,
+        written: bool,
     ) {
         let Some(source) = source else {
             return;
@@ -2566,10 +2582,12 @@ impl Js {
             self.run_added_script(id, &label, Err(why), external);
             return;
         }
-        // S13: a script the page's policy refuses never runs — one the page adds is held to the added
-        // rule (which admits it under `'strict-dynamic'`, CSP3). A refused inline one is dropped
-        // silently (a browser fires nothing for it); a refused external one is a failed load, so it
-        // gets the `error` event that carries.
+        // S13: a script the page's policy refuses never runs. One the page appended is held to the
+        // added rule (which admits it under `'strict-dynamic'`, CSP3); one `document.write` wrote is
+        // parser-inserted, and that trust does not reach it, so it is judged as a parsed
+        // `<script src>` and needs the nonce. A refused inline one is dropped silently (a browser
+        // fires nothing for it); a refused external one is a failed load, so it gets the `error`
+        // event that carries.
         let nonce = self
             .shared
             .borrow()
@@ -2589,11 +2607,18 @@ impl Js {
                     base.as_ref(),
                     base.as_ref().and_then(|base| script_url(base, src)),
                 ) {
-                    (Some(base), Some(url)) => !self.policy.borrow().allows_added_external(
-                        base.as_str(),
-                        url.as_str(),
-                        nonce.as_deref(),
-                    ),
+                    (Some(base), Some(url)) => {
+                        let policy = self.policy.borrow();
+                        !if written {
+                            policy.allows_external(base.as_str(), url.as_str(), nonce.as_deref())
+                        } else {
+                            policy.allows_added_external(
+                                base.as_str(),
+                                url.as_str(),
+                                nonce.as_deref(),
+                            )
+                        }
+                    }
                     _ => false,
                 };
                 if refused {
@@ -3945,7 +3970,11 @@ fn install<'js>(
         if track && tag == "script" {
             let mut added = made.borrow_mut();
             if added.waiting.len() + added.started <= MAX_ADDED_SCRIPTS {
-                added.waiting.push((id, None));
+                added.waiting.push(Waiting {
+                    id,
+                    order: None,
+                    written: false,
+                });
             }
         }
         Ok(fid(id))
@@ -3985,10 +4014,29 @@ fn install<'js>(
         if html && track && local == "script" {
             let mut added = made_ns.borrow_mut();
             if added.waiting.len() + added.started <= MAX_ADDED_SCRIPTS {
-                added.waiting.push((id, None));
+                added.waiting.push(Waiting {
+                    id,
+                    order: None,
+                    written: false,
+                });
             }
         }
         Ok(fid(id))
+    });
+    // A `<script>` the engine rebuilds for `document.write` is parser-inserted, and CSP3's
+    // `'strict-dynamic'` does not trust parser-inserted scripts without a nonce. The prelude marks
+    // what it wrote so the CSP check can tell it from one the page appended itself.
+    let wrote = added.clone();
+    native!("writtenScript", |_c, _d, id: f64| {
+        if let Some(w) = wrote
+            .borrow_mut()
+            .waiting
+            .iter_mut()
+            .find(|w| fid(w.id) == id)
+        {
+            w.written = true;
+        }
+        Ok::<_, Error>(())
     });
     native!("tag", |c, d, id: f64| {
         let id = element(&c, d, id)?;
@@ -4219,11 +4267,18 @@ fn install<'js>(
                 .unwrap_or_default(),
         )
     });
+    let style_policy = policy.clone();
     native_write!("setAttr", |c, d, b, id: f64, name: String, v: String| {
         capped_name(&c, &name)?;
         b.capped_text(&c, v.len())?;
         b.text(&c, name.len())?;
         let id = element(&c, d, id)?;
+        // S13: a `style` attribute is inline CSS, held to the page's `style-src-attr` however it
+        // arrives — the parser drops the authored ones at load, and a whole-block write after load
+        // is dropped here. A single-property CSSOM write is not the block and is not judged.
+        if name.eq_ignore_ascii_case("style") && !style_policy.borrow().allows_style_attribute() {
+            return Ok(());
+        }
         d.mutate()
             .set_attribute(id, qn(&name.to_ascii_lowercase()), &v);
         Ok(())
@@ -4664,16 +4719,14 @@ fn install<'js>(
     // `window.name` is the tab's, not the document's: the prelude's accessor reads and writes this
     // cell, which the shell's tab shares with every document built in it. A plain native — writing
     // a name changes no document — so it charges no DOM budget; the cap is the whole cost, and a
-    // value past it is truncated instead of refused.
+    // value past it is truncated instead of refused. The site the name belongs to is recorded by
+    // `prepare`, where the next document is born.
     let read_name = window_name.clone();
     native!("windowName", |_c, _d| Ok::<_, Error>(
         read_name.name.borrow().clone()
     ));
-    // The write records which site made it beside the value: `start_with_policy_and_name` compares
-    // that origin with the next document's and clears the name when they differ.
-    native!("setWindowName", |_c, d, value: String| {
+    native!("setWindowName", |_c, _d, value: String| {
         *window_name.name.borrow_mut() = truncate_window_name(&value).to_owned();
-        *window_name.origin.borrow_mut() = Some(d.url().origin().ascii_serialization());
         Ok::<_, Error>(())
     });
     // The one string every request sends is the one `navigator.userAgent` reports (D52), read from
@@ -4686,6 +4739,13 @@ fn install<'js>(
     let allowed = inline_handlers.clone();
     native!("inlineHandlersAllowed", |_c, _d| Ok::<_, Error>(
         allowed.get()
+    ));
+    // A whole `style` declaration block — the attribute, or `style.cssText` — is inline CSS, held to
+    // the page's `style-src-attr` (falling back to `style-src`, then `default-src`). The prelude asks
+    // before it replaces the block; a single-property CSSOM write is not judged, as a browser has it.
+    let style_attr_policy = policy.clone();
+    native!("styleAttrAllowed", |_c, _d| Ok::<_, Error>(
+        style_attr_policy.borrow().allows_style_attribute()
     ));
     // `connect-src` (falling back to `default-src`): the prelude asks before every `fetch`, XHR and
     // beacon, so a refused target never reaches `fetchStart` — no thread, no request. The prelude hands
@@ -5090,9 +5150,14 @@ fn install<'js>(
         Ok::<_, Error>(digest(algorithm, &data).as_ref().to_vec())
     });
     n.set("storageQuota", STORAGE_QUOTA as f64)?;
+    // The page's clock reads in whole 100 µs steps, as browsers coarsen theirs against timing
+    // fingerprints. Truncation only ever holds the clock still, never moves it back, so `now()` stays
+    // monotonic for a page that measures a load with it.
     n.set(
         "now",
-        Function::new(ctx.clone(), move || t0.elapsed().as_secs_f64() * 1000.0)?,
+        Function::new(ctx.clone(), move || {
+            (t0.elapsed().as_micros() / 100) as f64 / 10.0
+        })?,
     )?;
     // Each handler/timer callback gets a fresh interrupt budget, still capped by the page's total.
     // Its own handle: the native below reads `deadline` too.
@@ -5744,10 +5809,10 @@ fn install<'js>(
 fn note_inserted(d: &BaseDocument, added: &RefCell<Added>, node: NodeId) {
     let mut added = added.borrow_mut();
     let mut next = added.inserted;
-    for (id, order) in &mut added.waiting {
-        if order.is_none() && within(d, node, *id) {
+    for entry in &mut added.waiting {
+        if entry.order.is_none() && within(d, node, entry.id) {
             next += 1;
-            *order = Some(next);
+            entry.order = Some(next);
         }
     }
     added.inserted = next;
@@ -6531,17 +6596,21 @@ pub fn prepare(
     // The address the document was loaded from, which `location` and `document.URL` report: blitz's
     // own document URL moves under a same-origin `<base href>`, so the bindings get this one.
     let loaded = base.and_then(|base| url::Url::parse(base).ok());
-    // A cross-origin navigation starts the name over: a page on one site must not leave a value the
-    // next site reads. Same-origin navigation and a reload keep it — a `file:`/`data:` reload is a
-    // navigation to an opaque origin, so it starts empty instead. A document with no address of
-    // its own — or one whose address does not parse — leaves it as it was. A document with an opaque
-    // origin (`file:`, `data:`) starts empty even against another one: they all serialise as "null",
-    // so the origin string alone would call two different files the same site.
-    let stored = window_name.origin.borrow().clone();
-    if let (Some(url), Some(stored)) = (loaded.as_ref(), stored)
-        && (url.origin().ascii_serialization() != stored || !url.origin().is_tuple())
-    {
-        window_name.name.borrow_mut().clear();
+    // A document's name belongs to its site: a navigation to another site starts the name over, so
+    // a value one site leaves is not read by the next (Firefox and Safari do the same), while a
+    // navigation within the site keeps it. A `file:` or `data:` document has an opaque origin and is
+    // no site at all, so it starts empty and leaves nothing for whatever comes next. A document with
+    // no address of its own — or one whose address does not parse — leaves it as it was.
+    if let Some(url) = loaded.as_ref() {
+        let site = url
+            .origin()
+            .is_tuple()
+            .then(|| meow_net::site_of(url.as_str()));
+        let mut stored = window_name.site.borrow_mut();
+        if site.is_none() || *stored != site {
+            window_name.name.borrow_mut().clear();
+        }
+        *stored = site;
     }
     if plan_scripts(doc, loaded.as_ref(), policy).is_empty() && !has_inline_handlers(doc) {
         return None;

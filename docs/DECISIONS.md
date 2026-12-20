@@ -4432,3 +4432,65 @@ the same inode took its place: RED, the open followed it; GREEN after) and
 `a_fifo_swapped_in_after_the_stat_does_not_block_the_open` (RED, the open blocked past the test's 5 s;
 GREEN after, refused as "not a regular file").
 Date: 2026-12-20.
+
+## D423: five runtime paths that skipped the rule their parse path keeps
+
+Why: a code audit found five small gaps, each one a runtime path that was looser than the parser's
+own: `document.write` scripts were trusted as page-added under `'strict-dynamic'`, `window.name` was
+keyed to an origin rather than a site, a `style` attribute written after load skipped
+`style-src-attr`, the page clock read to the nanosecond, and a crash report carried the query and
+fragment of every tab's URL.
+
+How:
+- A `<script src>` written by `document.write` is parser-inserted, so CSP3 does not extend the
+  page's `'strict-dynamic'` trust to it. The prelude marks the element it rebuilds
+  (`writtenScript`), `Added`'s queue carries the flag, and the CSP check uses `allows_external` (the
+  rule a parsed `<script src>` gets) instead of `allows_added_external` — a written script without
+  the nonce is refused and never fetched, while a script the page appends with `createElement` keeps
+  its trust, which is what `'strict-dynamic'` is for. `document.write` markup is still capped by the
+  `innerHTML` setter's 16 KiB and the added-script count.
+- `window.name` belongs to the site that wrote it, not to the tab for good: `WindowName` records
+  `meow_net::site_of` of the document at its start, and a navigation to another site — or to a
+  `file:`/`data:` document, which is no site at all — starts the name over. A navigation within the
+  site keeps it, so `https://www.example.com` still reads what `http://example.com` wrote, as
+  Firefox and Safari have it. The previous rule compared origins and so cleared within a site; a
+  cross-site navigation already cleared and still does.
+- A whole `style` block written after load — `setAttribute('style')`, or `style.cssText` — is inline
+  CSS and is now held to `style-src-attr` (falling back to `style-src`, then `default-src`) exactly
+  as the parser's own attributes are: a policy without `'unsafe-inline'` leaves the block as it was.
+  The shell's own post-parse pass (`refuse_inline_styles`) already deleted a refused `style`
+  attribute once a script had changed the tree, so a written attribute had no effect there; the
+  engine now refuses it at the write, and `cssText` — which that pass never touched — is refused
+  too. That reverses the CSSOM rule D275 set for a whole-block write; a single-property CSSOM write
+  (`el.style.width = …`) is not the block, is not policed, and keeps D275's rule.
+- `performance.now()` reads in whole 100 µs steps (the clock truncates to `as_micros() / 100`), as
+  browsers coarsen theirs against timing fingerprints; truncation only holds the clock still, so a
+  page that measures a load never sees it go backwards. The same clock backs `console.time`, event
+  timestamps and timer scheduling, so they read in the same steps.
+- A crash report's tab line drops the query and the fragment (`crash::tab_line`), since a report is a
+  file a user may hand to someone else and a search or a token in those parts came from what they
+  typed or the site put in it. Both sources of the tab list (the first page and `Tabs::urls`) go
+  through the one formatter.
+
+Verify: each test was RED on staging first and GREEN after.
+`crates/meow-js/tests/script_fetch.rs`: `a_written_script_is_parser_inserted_under_strict_dynamic`
+(without the nonce the log stayed empty, nothing was fetched and the refusal was reported; with
+`nonce="R"` the script ran — it ran without the nonce before the change), and the existing
+`a_strict_dynamic_page_may_add_its_own_script` still passes for a page-appended script.
+`crates/meow-shell/tests/js_events.rs`:
+`a_cross_site_navigation_starts_the_window_name_over` (the cross-site half already passed; the
+same-site half read "" and reads the name now), and the tab-cell tests still pass.
+`crates/meow-js/tests/style_attribute_reads.rs`:
+`a_whole_style_write_under_a_policy_that_refuses_it_changes_nothing` (the writes applied under
+`style-src-attr 'none'` before) and `a_style_property_write_is_not_held_to_the_attribute_policy`.
+`crates/meow-shell/tests/csp.rs` had `a_css_text_write_survives_a_style_none_policy`, which asserted
+the opposite; it is rewritten as `a_css_text_write_is_held_to_the_style_attribute_policy` (it failed
+on the new rule first) and `a_style_property_write_survives_a_style_none_policy` holds the boundary.
+`crates/meow-js/tests/performance_timing.rs`:
+`performance_now_reads_in_hundred_microsecond_steps` (the read was in nanoseconds before), and the
+navigation-timing test still passes on the coarser clock. `crates/meow-shell/tests/crash_report.rs`:
+`a_tab_line_leaves_out_the_query_and_the_fragment` (the line carried `?q=secret#results` before), and
+the report's own cases still pass; the nav unit test `urls_name_every_tab_and_mark_the_active_one`
+pinned the query in `Tabs::urls` and pins the stripped line now. `scripts/gate.sh` and
+`scripts/headless_window.sh` as usual.
+Date: 2026-12-20.
