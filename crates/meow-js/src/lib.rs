@@ -3343,6 +3343,30 @@ fn subtree_height(d: &BaseDocument, from: NodeId, limit: usize) -> usize {
     deepest
 }
 
+/// Clear every `style` attribute in the subtree at `from`: a fragment a page inserts is inline CSS
+/// like the markup the parser read at load, so the page's `style-src-attr` judges it, and the load
+/// path's rule applies — the attribute goes, the markup around it stays. Iterative, and the caller
+/// has already held the subtree to the node and depth caps, so it is bounded by a tree that exists.
+fn drop_style_attributes(d: &mut BaseDocument, from: NodeId) {
+    let mut styled = Vec::new();
+    let mut stack = vec![from];
+    while let Some(id) = stack.pop() {
+        let Some(node) = d.get_node(id) else { continue };
+        if node.attr(LocalName::from("style")).is_some() {
+            styled.push(id);
+        }
+        stack.extend(node.children.iter().copied());
+    }
+    if styled.is_empty() {
+        return;
+    }
+    let name = qn("style");
+    let mut m = d.mutate();
+    for id in styled {
+        m.clear_attribute(id, name.clone());
+    }
+}
+
 /// One thread counted in a browser-wide count until it is dropped: socket, worker and worker-fetch
 /// threads can wait on the network after their page let go of them, so their caps count the
 /// threads that are alive, not the handles a page still lists. The thread owns its slot, and drops
@@ -4115,6 +4139,7 @@ fn install<'js>(
         }
         Ok(())
     });
+    let html_style_policy = policy.clone();
     native_write!("setHtml", |c, d, b, id: f64, s: String| {
         b.html_text(&c, s.len())?;
         let id = element(&c, d, id)?;
@@ -4174,6 +4199,13 @@ fn install<'js>(
             // tree: a later call would build on top of them, and the page would never shrink.
             d.mutate().remove_and_drop_all_children(id);
             return Err(err);
+        }
+        // The fragment is inline CSS like the markup the parser read at load, so `style-src-attr`
+        // judges a `style=` attribute in it at the write, not at the next style pass: the attribute is
+        // dropped (the load path's own rule) and the rest of the markup stands. The subtree was just
+        // held to the node and depth caps above, so the walk is bounded by a tree that already exists.
+        if !html_style_policy.borrow().allows_style_attribute() {
+            drop_style_attributes(d, id);
         }
         Ok(())
     });
