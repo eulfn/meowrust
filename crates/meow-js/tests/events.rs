@@ -124,6 +124,37 @@ fn timers_fire_in_order_and_clear_cancels() {
     assert!(js.next_due().is_none(), "interval was cleared");
 }
 
+/// The loop ticks at the deadline the page reports, as the shell and `settle` do. The clock counts in
+/// whole 100 µs steps and a timer's due is one of them, so the deadline handed back must be at or past
+/// that due: a due reached only through a value the tick's own `now` lands below is a timer that never
+/// fires — a `setTimeout(f, 0)` that runs a page's `fetch` would never settle. 300 consecutive delays
+/// reach the steps an `Instant` round-trip used to come back just short of.
+#[test]
+fn a_timer_is_due_when_the_loop_ticks_at_the_deadline_it_reports() {
+    let (mut doc, js) = start(
+        "<p id=o></p><script>
+           var n = 0;
+           for (let k = 0; k < 300; k += 1) setTimeout(function () {
+             n += 1;
+             document.getElementById('o').textContent = String(n);
+           }, k);
+         </script>",
+    );
+    // bounded: 300 timers, one deadline each, and a page that stops scheduling ends the walk.
+    for _ in 0..2_000 {
+        if text(&doc, "o") == "300" {
+            break;
+        }
+        let Some(due) = js.next_due() else { break };
+        js.enter(&mut doc, |_| js.tick(due));
+    }
+    assert_eq!(
+        text(&doc, "o"),
+        "300",
+        "a timer at a page-clock step was never due at the deadline the engine reported"
+    );
+}
+
 #[test]
 fn a_runaway_interval_cannot_freeze_a_tick() {
     let (mut doc, js) = start(

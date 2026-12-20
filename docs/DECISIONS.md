@@ -4536,3 +4536,32 @@ a value instead of `EvalError`) and GREEN after: `a_direct_eval_is_refused_witho
 run, a function timer still runs, an inline `onclick` still compiles);
 `unsafe_eval_allows_every_path` and `with_no_policy_every_path_works` hold the other side.
 Date: 2026-12-20.
+
+## D428: a timer's due is reachable through the deadline the engine reports
+
+Why: the CSP `connect-src` tests hung for their 10 s deadline intermittently (`the request never
+settled`), on main, with low load and 0.3 s passing runs. Not the network: at the deadline the page's
+`#log` still read `idle`, `meow_net::inflight()` was 0, no thread was blocked, and a timer was still
+pending — the `setTimeout(fn, 0)` that wraps the page's `fetch` had never run, so the fetch was never
+started and its promise could never settle. The page clock counts in whole 100 µs steps, but the
+deadline came back through two lossy roundings: `next_due` turned the due into `f64` seconds, an
+`Instant`, and `run_timers` recomputed milliseconds from it, which lands *below* the recorded due for
+12 % of the steps (measured over 600 000 steps: 73 507 short, the first at 4.9 ms → 4.8999999999999995).
+The prelude's `t.due <= now` then never held, `next()` kept reporting the same due, and a loop that
+ticks at the reported deadline — `settle`, and the shell's own event loop — spun on a timer that could
+not fire.
+
+How: one quantisation, `page_ms(t0, now)`, is now the single reading behind the `now` a script sees,
+the `now` a timer's tick is judged by, and the deadline `next_due` hands back — so a due and the tick
+that must reach it are the same number, not two roundings of it. `next_due` builds the deadline from
+whole 100 µs steps, rounding up, so the deadline's own page time is at or past the due it came from; a
+non-finite delay (`setTimeout(f, Infinity)`) or one no `Instant` can hold is still no deadline at all,
+never a deadline in the past that would only spin the loop. No cap moved: the timer budget and
+`MAX_TIMERS_PER_TICK` are untouched.
+
+Verify: `crates/meow-js/tests/events.rs::a_timer_is_due_when_the_loop_ticks_at_the_deadline_it_reports`
+was RED on the unfixed engine (10 of 300 consecutive delays fired, then the walk stalled on an
+unreachable step) and GREEN after; the two `connect_src` tests in `crates/meow-shell/tests/csp.rs`
+passed 30 of 30 runs (`for i in $(seq 30)`) where they had failed 4 of 5; `events` and the whole
+`csp` file pass, plus `scripts/gate.sh` and `scripts/headless_window.sh`.
+Date: 2026-12-20.

@@ -1723,6 +1723,15 @@ fn valid_header(name: &str, value: &str) -> bool {
         && !value.contains(['\r', '\n', '\0'])
 }
 
+/// The page's clock in whole 100 µs steps since `t0`: the one quantisation behind the `now` a script
+/// reads, the `now` a timer's tick compares a due against, and the deadline [`Js::next_due`] hands
+/// back. One source matters rather than three roundings: a due value has to be reachable through its
+/// own deadline, or a timer at it is never due and a page that waits on it (`setTimeout(f, 0)` around
+/// a `fetch`, say) never settles.
+fn page_ms(t0: Instant, now: Instant) -> f64 {
+    (now.saturating_duration_since(t0).as_micros() / 100) as f64 / 10.0
+}
+
 impl Js {
     /// `persistent` is false for a document with no address of its own: its `localStorage` lives in the
     /// prelude's map for as long as the document does and never touches the disk
@@ -2272,7 +2281,7 @@ impl Js {
 
     /// [`Js::tick`] without running the scripts the callbacks added.
     fn run_timers(&self, now: Instant) -> usize {
-        let ms = now.saturating_duration_since(self.t0).as_secs_f64() * 1000.0;
+        let ms = page_ms(self.t0, now);
         self.host::<u32>("tick", |c| Ok(rquickjs::Value::new_number(c.clone(), ms)))
             .unwrap_or(0) as usize
     }
@@ -2282,9 +2291,16 @@ impl Js {
         let ms: Option<f64> = self
             .host::<Option<f64>>("next", |c| Ok(rquickjs::Value::new_undefined(c.clone())))
             .flatten();
-        // A page can pick any delay (`setTimeout(f, Infinity)`); one that no `Instant` can hold is never due,
-        // so it is no deadline at all rather than a panic in the event loop.
-        ms.and_then(|m| Duration::try_from_secs_f64(m.max(0.0) / 1000.0).ok())
+        // Up to the next whole step of the coarse clock, so the deadline's own page time is at or past
+        // the due it was built from (see `page_ms`). A delay no `Instant` can hold — a page can ask for
+        // `setTimeout(f, Infinity)`, and a due that is no number at all is no deadline either — is no
+        // deadline rather than a panic in the event loop; a deadline in the past would only spin it.
+        ms.filter(|m| m.is_finite())
+            .and_then(|m| {
+                let steps = (m.max(0.0) * 10.0).ceil();
+                (steps <= (u64::MAX / 100) as f64)
+                    .then(|| Duration::from_micros(steps as u64 * 100))
+            })
             .and_then(|d| self.t0.checked_add(d))
     }
 
@@ -5159,12 +5175,11 @@ fn install<'js>(
     n.set("storageQuota", STORAGE_QUOTA as f64)?;
     // The page's clock reads in whole 100 µs steps, as browsers coarsen theirs against timing
     // fingerprints. Truncation only ever holds the clock still, never moves it back, so `now()` stays
-    // monotonic for a page that measures a load with it.
+    // monotonic for a page that measures a load with it. It is `page_ms`, the same reading a timer's
+    // tick is judged by, so a due the page clock reports is always due at its own deadline.
     n.set(
         "now",
-        Function::new(ctx.clone(), move || {
-            (t0.elapsed().as_micros() / 100) as f64 / 10.0
-        })?,
+        Function::new(ctx.clone(), move || page_ms(t0, Instant::now()))?,
     )?;
     // Each handler/timer callback gets a fresh interrupt budget, still capped by the page's total.
     // Its own handle: the native below reads `deadline` too.
