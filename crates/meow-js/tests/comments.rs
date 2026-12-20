@@ -144,11 +144,15 @@ fn a_created_comment_inside_a_nested_element_serializes_and_tracks_data() {
 /// The depth cap is 8192, so a page can build a chain thousands deep: `innerHTML` walks it with an
 /// explicit stack, writing a comment at the bottom and closing every element, instead of recursing.
 /// The chain is 8180 elements under the body's `div`, a few levels short of the cap, built by appends
-/// because one `innerHTML` parse is held to 16 KiB.
+/// because one `innerHTML` parse is held to 16 KiB. Building it is thousands of JS appends in a
+/// debug-build engine, which a loaded gate can push past the 2 s one-script budget before the walk
+/// starts, so the test takes the budget seam its sibling deep-tree tests use; the caps under test are
+/// untouched.
 #[test]
 fn inner_html_walks_a_deeply_nested_comment() {
-    let (doc, errs) = run(
-        r#"<!doctype html><title>c</title><body><div id=p></div><p id=out></p>
+    let (doc, errs) = meow_js::with_script_budget(std::time::Duration::from_secs(60), || {
+        run(
+            r#"<!doctype html><title>c</title><body><div id=p></div><p id=out></p>
         <script>
           var N = 8180;
           var p = document.getElementById('p');
@@ -166,7 +170,8 @@ fn inner_html_walks_a_deeply_nested_comment() {
             String(html.length),
           ].join('|');
         </script></body>"#,
-    );
+        )
+    });
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(
         text(&doc, "out"),

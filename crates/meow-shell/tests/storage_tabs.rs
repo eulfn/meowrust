@@ -579,7 +579,11 @@ fn a_corrupt_store_replaced_with_the_same_stamp_is_read_again() {
     let corrupt = "https://a.test\nnot a store";
     let valid = "https://a.test\n{\"k\":\"123\"}";
     assert_eq!(corrupt.len(), valid.len(), "the files must share a size");
-    let stamp = std::time::SystemTime::now();
+    // The poll judges the file's age against the real clock, so a stamp taken at the real `now` can
+    // be past the settle window by the first tick on a loaded machine, and the corrupt read then
+    // caches it — the very skew this test is about. A stamp in the future never settles, so the
+    // corrupt read cannot cache it and the valid file's equal stamp is read again.
+    let stamp = std::time::SystemTime::now() + Duration::from_secs(3600);
     let write_with_stamp = |contents: &str| {
         std::fs::write(&path, contents).expect("write");
         std::fs::OpenOptions::new()

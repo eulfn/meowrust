@@ -21,3 +21,7 @@ skrifa.workspace = true
 [dev-dependencies]
 blitz-html.workspace = true
 tungstenite.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# The module loader's open: `O_NOFOLLOW` and `O_NONBLOCK` have no std spelling.
+rustix.workspace = true

@@ -4409,3 +4409,26 @@ under `data:`), `a_data_module_that_is_not_javascript_is_refused` (three non-JS 
 `a_base64_body_and_an_untyped_url_load`; two unit tests in `modules::tests` cover the type and body
 judgement and the relative import, and the fifteen tests of `tests/modules.rs` still pass.
 Date: 2026-12-20.
+
+## D422: a module file's open refuses a link or a pipe swapped in after the check
+
+Why: `read_module_file` stats the path its folder check judged, then opens it, and compares the opened
+file's device and inode with the stat's only after the open. A local process can replace the file with
+a symlink between the two: the inode check refuses a link to a different file, but a link to the same
+inode passes it, and a link to a FIFO blocks the open until a writer appears, so the loader's thread
+never returns and nothing a page does stops it. A page cannot make a link, so this is a local process's
+denial of service, but the open should refuse the swap rather than wait on it.
+
+How: the loader's open is its own function, `modules::open_no_follow`, made with `O_NOFOLLOW` and
+`O_NONBLOCK` through rustix. `O_NOFOLLOW` refuses a symlink at the final component (ELOOP) instead of
+following it; `O_NONBLOCK` makes an open of a FIFO return at once, so a swapped-in pipe cannot wait.
+The opened file's own metadata is still checked: it must be a regular file with the device and inode the
+stat saw. rustix is not a new package — winit's Wayland stack already pulls 1.1.6, the version in the
+lock file — and it is a unix-only dependency of meow-js. Neither flag changes a regular file's read.
+
+Verify: in `crates/meow-js/src/modules.rs`,
+`a_symlink_swapped_in_after_the_stat_is_refused_by_the_open` (the stat saw a regular file and a link to
+the same inode took its place: RED, the open followed it; GREEN after) and
+`a_fifo_swapped_in_after_the_stat_does_not_block_the_open` (RED, the open blocked past the test's 5 s;
+GREEN after, refused as "not a regular file").
+Date: 2026-12-20.
