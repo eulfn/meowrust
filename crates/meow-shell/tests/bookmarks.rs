@@ -442,6 +442,37 @@ fn a_byte_that_does_not_decode_is_backed_up_verbatim() {
     assert!(saved.contains("https://a.test/"), "{saved}");
 }
 
+#[test]
+fn removing_normalised_duplicates_updates_both_pages_and_keeps_the_first_backup() {
+    let home = Home::new();
+    let store = home.store();
+    let file = home.file("bookmarks.tsv");
+    let backup = home.file("bookmarks.tsv.bak");
+    let keep = "https://example.com/a?q=1\tOther\t2\t0\n";
+    let original = format!(
+        "https://EXAMPLE.com:443/a\tFirst\t1\t0\n{keep}https://example.com/a\tLast\t3\t0\n"
+    );
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, &original).unwrap();
+    let url = "https://example.com/a";
+    let link = format!("href=\"{url}\"");
+    assert!(store.bookmarks_page().contains("Ctrl+Shift+B"));
+    assert!(store.start_page().contains(&link));
+
+    assert!(store.unbookmark(url));
+    for page in [store.bookmarks_page(), store.start_page()] {
+        assert!(!page.contains(&link));
+        assert!(!page.contains("EXAMPLE.com"));
+        assert!(page.contains("https://example.com/a?q=1"));
+    }
+    assert_eq!(fs::read(&file).unwrap(), keep.as_bytes());
+    assert_eq!(fs::read(&backup).unwrap(), original.as_bytes());
+    assert!(!store.unbookmark(url));
+    assert_eq!(fs::read(&file).unwrap(), keep.as_bytes());
+    assert!(store.unbookmark("https://example.com/a?q=1"));
+    assert_eq!(fs::read(&backup).unwrap(), original.as_bytes());
+}
+
 /// Removing one bookmark keeps the other records and rewrites the file; the generated bookmarks
 /// page no longer lists the removed URL.
 #[test]
