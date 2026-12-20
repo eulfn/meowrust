@@ -450,11 +450,6 @@
 - An open `meow://bookmarks` tab keeps the list it was generated with: a bookmark removed in another tab
   leaves that page stale until it is reloaded. | minor | 02-later-9c8b011-75fc529 review | open, needs the
   open tab regenerated
-- `meow-net::read_file` checks `metadata(..).is_file()` before it opens a file, so a local process that
-  swaps a FIFO in between the check and the open still blocks the open until a writer appears — the race
-  the module loader's open now refuses with `O_NOFOLLOW` and `O_NONBLOCK`. Only a local process can win
-  it; a page cannot make a pipe. | minor | 02-later-139db6c-ec36252 review | open, needs the same flags
-  in meow-net's file reader
 - An `el.click()` a page makes inside the user's own click handler is played after that handler returns, so
   it no longer carries the user's activation and cannot open a tab; a browser would allow one there. The
   stricter rule is accepted so a script-made click can never open a tab without a press of its own.

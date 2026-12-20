@@ -5041,10 +5041,50 @@ pub fn read_file(path: &str) -> Result<Vec<u8>, NetError> {
     read_file_limited(path, MAX_BODY_BYTES)
 }
 
+/// Open `path` read-only without waiting on a FIFO: `O_NONBLOCK` makes the open of a pipe return at
+/// once, so a local process that swaps one in after [`read_file`]'s metadata check cannot hold the
+/// reader's thread for a writer that never comes. The caller checks the opened file's own metadata.
+/// A symlink at the final component is followed, because a typed `file:` URL names whatever the user
+/// chose; [`open_no_follow`] is the loader's open, which refuses one.
+#[cfg(unix)]
+pub fn open_nonblocking(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{Mode, OFlags, open};
+    open(path, OFlags::RDONLY | OFlags::NONBLOCK, Mode::empty())
+        .map(std::fs::File::from)
+        .map_err(std::io::Error::from)
+}
+
+#[cfg(not(unix))]
+pub fn open_nonblocking(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
+/// Open `path` read-only for the module loader: `O_NOFOLLOW` refuses a symlink at the final component
+/// — the loader's folder check judged a real path, and a link swapped in since must not carry the read
+/// elsewhere — and `O_NONBLOCK` keeps a FIFO from blocking the open. The opened file's own metadata is
+/// the caller's check. Only the last component is covered: a directory swapped in the middle of the
+/// path is still followed, and the folder check's canonicalize is the only guard there.
+#[cfg(unix)]
+pub fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{Mode, OFlags, open};
+    open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map(std::fs::File::from)
+    .map_err(std::io::Error::from)
+}
+
+#[cfg(not(unix))]
+pub fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
 /// Reads a regular file of at most `limit` bytes. Anything else (a directory, FIFO, `/dev/zero`,
-/// `/proc` entry that reports size 0) is refused: `metadata.is_file()` is checked before opening,
-/// so a writer-less FIFO cannot block the open, and the read itself stops at `limit + 1` bytes so
-/// the cap holds for files whose reported size lies.
+/// `/proc` entry that reports size 0) is refused: `metadata.is_file()` is checked before opening, and
+/// the open is non-blocking ([`open_nonblocking`]) so a FIFO swapped in after that check cannot block
+/// it; the read itself stops at `limit + 1` bytes so the cap holds for files whose reported size lies.
 fn read_file_limited(path: &str, limit: usize) -> Result<Vec<u8>, NetError> {
     use std::io::Read;
     let io = |source| NetError::Io {
@@ -5055,7 +5095,7 @@ fn read_file_limited(path: &str, limit: usize) -> Result<Vec<u8>, NetError> {
     if !std::fs::metadata(path).map_err(io)?.is_file() {
         return Err(not_regular());
     }
-    let file = std::fs::File::open(path).map_err(io)?;
+    let file = open_nonblocking(std::path::Path::new(path)).map_err(io)?;
     if !file.metadata().map_err(io)?.is_file() {
         return Err(not_regular());
     }
@@ -6520,5 +6560,38 @@ mod tests {
                 "the refusal does not name {name}: {refusal}"
             );
         }
+    }
+
+    /// A FIFO a local process swapped in after `read_file`'s metadata check must not stall the open:
+    /// `O_NONBLOCK` returns at once, and the caller's own `is_file` check then refuses it. A blocking
+    /// open waits for a writer no page can supply, holding the reader's thread for ever.
+    #[cfg(unix)]
+    #[test]
+    fn the_file_open_does_not_wait_on_a_fifo() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("meow-net-fifo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("page.html");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .expect("mkfifo");
+        assert!(made.success(), "mkfifo failed: {made}");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let open_at = path.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(open_nonblocking(&open_at));
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&dir);
+        let opened = match got {
+            Err(_) => panic!("the open blocked on a FIFO"),
+            Ok(opened) => opened.expect("the open of a FIFO failed"),
+        };
+        assert!(
+            !opened.metadata().is_ok_and(|meta| meta.is_file()),
+            "a FIFO was taken for the regular file"
+        );
     }
 }

@@ -950,7 +950,17 @@ else
   bad "HERMES add: exit $rc, output: $(cat "$OUT")"
 fi
 
-git -C "$HERMES_DIR" rm -q .hermes/plan.md
+# The branch is what it committed, not what the worktree shows now: deleting the committed file
+# without committing the delete leaves HEAD holding the add, and the gate still refuses it.
+rm -rf "$HERMES_DIR/.hermes"
+if run_gate "$HERMES_DIR"; then rc=0; else rc=$?; fi
+if [ "$rc" -eq 1 ] && grep -qx 'HERMES fail: a branch may not add a path under .hermes/' "$OUT"; then
+  ok "HERMES: an uncommitted delete does not hide the committed .hermes/plan.md"
+else
+  bad "HERMES worktree delete: exit $rc, output: $(cat "$OUT")"
+fi
+
+git -C "$HERMES_DIR" add -A
 git -C "$HERMES_DIR" -c user.name=selftest -c user.email=selftest@users.noreply.github.com \
   commit -qm "hermes: drop the planning file"
 if run_gate "$HERMES_DIR"; then rc=0; else rc=$?; fi

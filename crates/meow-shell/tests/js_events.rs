@@ -1162,6 +1162,31 @@ fn a_cross_site_navigation_starts_the_window_name_over() {
     );
 }
 
+/// A name belongs to the schemeful site: `http://example.com` is not the document that wrote it on
+/// `https://example.com`, so a network attacker who serves the http page of the same host (a captive
+/// portal, a MITM) cannot read the name the https page left in the tab.
+#[test]
+fn an_http_page_does_not_read_the_name_an_https_page_of_the_site_wrote() {
+    let name = new_window_name();
+    let (_doc, _) = named_page_at(
+        "<script>window.name = 'secret';</script>",
+        "https://example.com/dir/inline.html",
+        name.clone(),
+    );
+    let (doc, _) = named_page_at(
+        "<script>document.title = '[' + window.name + ']';</script>",
+        "http://example.com/next.html",
+        name,
+    );
+    assert_eq!(
+        doc.find_title_node()
+            .map(|n| n.text_content())
+            .unwrap_or_default(),
+        "[]",
+        "an http page of the same site read the name an https page wrote"
+    );
+}
+
 /// A page that never wrote a name reads the empty string, not `undefined`: a login flow's return
 /// path or a checkout step reads it back on every page.
 #[test]
