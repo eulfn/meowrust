@@ -521,6 +521,23 @@ fn an_absurd_timer_delay_does_not_panic_next_due() {
     }
 }
 
+/// A due time no `Duration` holds is no deadline: the multiply that turns whole coarse steps into
+/// microseconds overflows, and a checked multiply reports the overflow instead of wrapping into a
+/// deadline in the past (release) or panicking the event loop (debug). A page reaches it with a delay
+/// near `1.8e16` ms, where `f64` spacing is 4 ms and this one lands exactly on the overflow.
+#[test]
+fn a_timer_due_past_what_a_duration_holds_is_no_deadline() {
+    let (mut doc, js) = start(
+        "<script>var hit = 0; \
+         setTimeout(function () { hit++; }, 18446744073709552 - performance.now());</script>",
+    );
+    assert!(
+        js.next_due().is_none(),
+        "a deadline no Duration holds is no deadline, not a panic or a wrap"
+    );
+    assert_eq!(tick(&mut doc, &js, 100), 0, "nothing that far off fires");
+}
+
 #[test]
 fn a_script_reads_back_the_value_it_assigned_to_a_text_field() {
     let (doc, _js) = start(

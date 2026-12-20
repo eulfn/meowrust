@@ -1732,6 +1732,26 @@ fn page_ms(t0: Instant, now: Instant) -> f64 {
     (now.saturating_duration_since(t0).as_micros() / 100) as f64 / 10.0
 }
 
+/// Whole 100 µs steps at or past `m` page-ms; `None` when no `Duration` of whole microseconds holds
+/// it. A page can pass any delay, so the due time can be past what a `u64` of microseconds reaches:
+/// the checked multiply reports that instead of wrapping into a deadline 384 µs away (a loop that
+/// wakes at once for ever, at full CPU) or panicking on the overflow in a debug build (the whole
+/// browser). `as` saturates, so a due past `u64::MAX` steps is the same answer as the overflow.
+fn due_offset(m: f64) -> Option<Duration> {
+    if !m.is_finite() {
+        return None;
+    }
+    let mut steps = (m.max(0.0) * 10.0).ceil() as u64;
+    // `m * 10` can round down to the whole step just below `m` — a due a sub-ulp above `k / 10` —
+    // and that deadline reads back short, so its timer is never due while the loop wakes on it every
+    // turn. The product is at most one whole step low, so one step covers it; the add is checked, so a
+    // due at the very top of a `u64` is no deadline rather than a wrap.
+    if (steps as f64) / 10.0 < m {
+        steps = steps.checked_add(1)?;
+    }
+    steps.checked_mul(100).map(Duration::from_micros)
+}
+
 impl Js {
     /// `persistent` is false for a document with no address of its own: its `localStorage` lives in the
     /// prelude's map for as long as the document does and never touches the disk
@@ -2298,16 +2318,11 @@ impl Js {
             .host::<Option<f64>>("next", |c| Ok(rquickjs::Value::new_undefined(c.clone())))
             .flatten();
         // Up to the next whole step of the coarse clock, so the deadline's own page time is at or past
-        // the due it was built from (see `page_ms`). A delay no `Instant` can hold — a page can ask for
-        // `setTimeout(f, Infinity)`, and a due that is no number at all is no deadline either — is no
-        // deadline rather than a panic in the event loop; a deadline in the past would only spin it.
-        ms.filter(|m| m.is_finite())
-            .and_then(|m| {
-                let steps = (m.max(0.0) * 10.0).ceil();
-                (steps <= (u64::MAX / 100) as f64)
-                    .then(|| Duration::from_micros(steps as u64 * 100))
-            })
-            .and_then(|d| self.t0.checked_add(d))
+        // the due it was built from (see `page_ms`). A due no `Duration` or `Instant` can hold — a page
+        // can ask for `setTimeout(f, Infinity)`, and a due that is no number at all is no deadline
+        // either — is no deadline rather than a panic in the event loop; a deadline in the past would
+        // only spin it.
+        ms.and_then(due_offset).and_then(|d| self.t0.checked_add(d))
     }
 
     /// Adds a worker whose outbox already holds `messages` messages, as a worker that outran the
@@ -6858,8 +6873,8 @@ mod tests {
 
     use super::{
         DOM_NODES, DOM_TEXT_BYTES, DomBudget, Js, MAX_LOG_BYTES, MAX_STRING_BYTES, PAGE_BUDGET,
-        PLACEHOLDER, SCRIPT_BUDGET, console_line, cut_log, log_text, sanitize, start,
-        store_read_unchanged, tmp_path, write_line,
+        PLACEHOLDER, SCRIPT_BUDGET, console_line, cut_log, due_offset, log_text, page_ms, sanitize,
+        start, store_read_unchanged, tmp_path, write_line,
     };
 
     #[test]
@@ -7080,5 +7095,23 @@ mod tests {
         assert_eq!(a, Path::new("/d/x.example.com.tmp"));
         assert_ne!(a, Path::new("/d/x.example.tmp"), "another origin's file");
         assert_eq!(b, Path::new("/d/x.example.tmp.tmp"));
+    }
+
+    /// A deadline must read back at or past the due it was built from, or the timer is never due while
+    /// the event loop wakes on it every turn. `ceil(m * 10)` can land one step low when `m` sits a
+    /// sub-ulp above `k / 10` and the product rounds down to `k`: the nearest doubles above every tenth
+    /// of a millisecond in the first second must still cover the due.
+    #[test]
+    fn a_deadline_reads_back_at_or_past_the_due_it_was_built_from() {
+        let t0 = Instant::now();
+        for k in 0..10_000u32 {
+            let m = (f64::from(k) / 10.0).next_up();
+            let d = due_offset(m).expect("a due a second out is a deadline");
+            let reads_back = page_ms(t0, t0 + d);
+            assert!(
+                reads_back >= m,
+                "m={m:?} reads back {reads_back:?} ({d:?}): the timer would never be due"
+            );
+        }
     }
 }
