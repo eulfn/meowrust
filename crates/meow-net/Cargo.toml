@@ -16,3 +16,7 @@ encoding_rs.workspace = true
 blitz-traits.workspace = true
 psl.workspace = true
 tungstenite.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# The file and module reads open with `O_NOFOLLOW`/`O_NONBLOCK`, which std has no spelling for.
+rustix.workspace = true

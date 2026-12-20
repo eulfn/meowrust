@@ -99,14 +99,17 @@ fn truncate_window_name(name: &str) -> &str {
     &name[..name.floor_char_boundary(MAX_WINDOW_NAME_BYTES)]
 }
 
-/// A browsing context's `window.name` and the site of the document it belongs to. The shell hands
-/// one cell to every document a tab builds, so the name outlives a navigation within the site — but
-/// a page on one site must not leave a value the next site reads, so the site travels beside the
-/// value and a navigation to another site starts the name over.
+/// A browsing context's `window.name` and the schemeful site of the document it belongs to: its
+/// scheme beside the site ([`meow_net::site_of`]'s registrable domain). The shell hands one cell to
+/// every document a tab builds, so the name outlives a navigation within the schemeful site — but a
+/// page on one site must not leave a value the next site reads, so the site travels beside the value
+/// and a navigation to another schemeful site starts the name over. The scheme is part of the key:
+/// `http://example.com` must not read a name `https://example.com` wrote, where a network attacker's
+/// http page of the same host would get it.
 #[derive(Default)]
 pub struct WindowName {
     pub name: RefCell<String>,
-    pub site: RefCell<Option<String>>,
+    pub site: RefCell<Option<(String, String)>>,
 }
 
 /// Largest buffer one random-source native call fills: the Web Crypto `getRandomValues` quota, so a
@@ -6624,16 +6627,17 @@ pub fn prepare(
     // The address the document was loaded from, which `location` and `document.URL` report: blitz's
     // own document URL moves under a same-origin `<base href>`, so the bindings get this one.
     let loaded = base.and_then(|base| url::Url::parse(base).ok());
-    // A document's name belongs to its site: a navigation to another site starts the name over, so
-    // a value one site leaves is not read by the next (Firefox and Safari do the same), while a
-    // navigation within the site keeps it. A `file:` or `data:` document has an opaque origin and is
-    // no site at all, so it starts empty and leaves nothing for whatever comes next. A document with
-    // no address of its own — or one whose address does not parse — leaves it as it was.
+    // A document's name belongs to its schemeful site: a navigation to another one starts the name
+    // over, so a value one site leaves is not read by the next (Firefox and Safari do the same), while
+    // a navigation within the schemeful site keeps it. The scheme is part of it, so the http page of a
+    // host cannot read the name its https page wrote. A `file:` or `data:` document has an opaque
+    // origin and is no site at all, so it starts empty and leaves nothing for whatever comes next. A
+    // document with no address of its own — or one whose address does not parse — leaves it as it was.
     if let Some(url) = loaded.as_ref() {
         let site = url
             .origin()
             .is_tuple()
-            .then(|| meow_net::site_of(url.as_str()));
+            .then(|| (url.scheme().to_owned(), meow_net::site_of(url.as_str())));
         let mut stored = window_name.site.borrow_mut();
         if site.is_none() || *stored != site {
             window_name.name.borrow_mut().clear();

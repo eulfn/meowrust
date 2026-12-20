@@ -264,4 +264,9 @@ fn a_tab_line_leaves_out_the_query_and_the_fragment() {
         tab_line(3, false, "https://example.com/a"),
         "[3] https://example.com/a"
     );
+    // A password in the authority is data the user typed, and a report may be pasted in public.
+    assert_eq!(
+        tab_line(4, false, "https://user:pass@example.com/a?q=1#f"),
+        "[4] https://example.com/a"
+    );
 }

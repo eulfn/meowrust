@@ -4629,3 +4629,24 @@ unreachable step) and GREEN after; the two `connect_src` tests in `crates/meow-s
 passed 30 of 30 runs (`for i in $(seq 30)`) where they had failed 4 of 5; `events` and the whole
 `csp` file pass, plus `scripts/gate.sh` and `scripts/headless_window.sh`.
 Date: 2026-12-20.
+
+## D438: `window.name` belongs to its schemeful site
+
+Why: the name was reset when the document's site changed, and "site" here was the registrable domain
+(`site_of`), which ignores the scheme. A navigation from `https://example.com` to `http://example.com`
+— a downgrade a network attacker or a captive portal could make — kept the name, so a page that trusts
+`window.name` (a login flow's return path, a checkout step) read a value the https page wrote. The key
+was the origin when this rule was added, and the origin includes the scheme; moving it to the site
+dropped the scheme with it.
+
+How: the key is now the schemeful site — the URL's scheme beside `site_of`'s registrable domain — and
+the name is cleared when either changes, as before. A `file:` or `data:` document still has an opaque
+origin and is no site at all, so it starts empty; a document with no address of its own leaves the
+name as it was. The change is in `prepare`, the one place a document checks the cell against its own
+address.
+
+Verify: `crates/meow-shell/tests/js_events.rs`'s
+`an_http_page_does_not_read_the_name_an_https_page_of_the_site_wrote` was RED on staging — the http
+document read `[secret]` — and GREEN after; `a_cross_site_navigation_starts_the_window_name_over`
+(the cross-site reset and the same-site keep) still passes, and so does the rest of the 65-test file.
+Date: 2026-12-20.

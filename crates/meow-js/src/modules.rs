@@ -259,12 +259,15 @@ fn read_module_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
 
 /// [`read_module_file`]'s open and check: the opened file must be the regular file `before`
 /// described — same device and inode — so a swap between the path's stat and this open is refused.
+/// The open itself ([`meow_net::open_no_follow`]) does not follow a symlink at the final component and
+/// does not block on a FIFO; it covers the last component only, and the folder check's canonicalize
+/// is the guard for a directory swapped in the middle of the path.
 fn opened_regular(
     path: &std::path::Path,
     before: &std::fs::Metadata,
 ) -> Result<std::fs::File, String> {
     let io = |e: std::io::Error| format!("{}: {e}", path.display());
-    let opened = open_no_follow(path).map_err(io)?;
+    let opened = meow_net::open_no_follow(path).map_err(io)?;
     let after = opened.metadata().map_err(io)?;
     if !after.is_file() {
         return Err(format!("not a regular file: {}", path.display()));
@@ -282,28 +285,6 @@ fn opened_regular(
     #[cfg(not(unix))]
     let _ = before;
     Ok(opened)
-}
-
-/// Open `path` for reading. A local process can swap what sits at its last component after
-/// [`folder_path`] judged the path; the Unix open refuses that swap itself rather than relying on the
-/// stat that already ran: `O_NOFOLLOW` refuses a symlink at the final component, and `O_NONBLOCK`
-/// makes an open of a FIFO return instead of waiting for a writer. Neither changes a regular file's
-/// read, and [`opened_regular`] refuses what the open did reach.
-#[cfg(unix)]
-fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    use rustix::fs::{Mode, OFlags, open};
-    open(
-        path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-        Mode::empty(),
-    )
-    .map(std::fs::File::from)
-    .map_err(std::io::Error::from)
-}
-
-#[cfg(not(unix))]
-fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    std::fs::File::open(path)
 }
 
 /// The specifiers of a module's static `import`/`export … from` statements, found by a scan that
