@@ -149,6 +149,67 @@ fn gradients_and_drawing_another_canvas() {
 }
 
 #[test]
+fn conic_gradient_sweeps_clockwise_from_the_start_angle() {
+    assert_eq!(
+        out(r##"
+          var ctx = c.getContext("2d");
+          function draw(angle) {
+            var g = ctx.createConicGradient(angle, 75.5, 75.5);
+            g.addColorStop(0, "red");
+            g.addColorStop(0.5, "#00ff00");
+            g.addColorStop(0.99, "blue");
+            ctx.fillStyle = g;
+            ctx.fillRect(0, 0, 150, 150);
+          }
+          draw(0);
+          var near = ctx.getImageData(76, 5, 1, 1).data;
+          var samples = [px(ctx, 75, 5), near[0] > 250 && near[1] < 5,
+                         px(ctx, 75, 145), px(ctx, 74, 5)];
+          draw(Math.PI / 2);
+          samples.push(px(ctx, 145, 75), px(ctx, 75, 5) !== samples[0]);
+          out(samples.join(" | "));
+        "##),
+        "255,0,0,255 | true | 0,255,0,255 | 0,0,255,255 | 255,0,0,255 | true"
+    );
+}
+
+#[test]
+fn conic_single_stop_and_nonfinite_centres() {
+    assert_eq!(
+        out(r#"
+          var ctx = c.getContext("2d");
+          function draw(x, y, color) {
+            var g = ctx.createConicGradient(0, x, y);
+            g.addColorStop(0.4, color);
+            ctx.fillStyle = g;
+            ctx.fillRect(0, 0, 10, 10);
+          }
+          draw(5, 5, "blue");
+          draw(NaN, 5, "red");
+          draw(5, Infinity, "red");
+          out([px(ctx, 0, 0), px(ctx, 9, 9)].join(" | "));
+        "#),
+        "0,0,255,255 | 0,0,255,255"
+    );
+}
+
+#[test]
+fn radial_gradient_clamps_outside_the_circle() {
+    assert_eq!(
+        out(r#"
+          var ctx = c.getContext("2d");
+          var g = ctx.createRadialGradient(5.5, 5.5, 0, 5.5, 5.5, 4);
+          g.addColorStop(0, "red");
+          g.addColorStop(1, "blue");
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, 12, 12);
+          out([px(ctx, 5, 5), px(ctx, 10, 5)].join(" | "));
+        "#),
+        "255,0,0,255 | 0,0,255,255"
+    );
+}
+
+#[test]
 fn resizing_clears_the_bitmap_and_the_state() {
     assert_eq!(
         out(r##"
