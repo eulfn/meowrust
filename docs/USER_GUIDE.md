@@ -64,8 +64,10 @@ the command line was wrong (for example a misspelled option).
 There is one window, no menus and no toolbar. What a browser usually draws in two places is drawn in the
 window title:
 
-- **The address is the title.** With nothing being typed the title says `[active/total] Page title - meow`,
-  for example `[2/3] Rust (programming language) - meow`.
+- **The address is the title.** With nothing being typed the title says `[active/total] Page title — site`,
+  for example `[2/3] Rust (programming language) — rust-lang.org`; a page whose title is empty shows the
+  site alone, and a local file shows its file name in place of the site. The site is always the last thing
+  the title says, so a page cannot make its title end with another site's name.
 - **While a page loads** the title says `Loading <address> …`; you can keep using the window, and **Esc**
   stops the load and leaves you on the page you were on.
 - **While you type an address** the title is the address editor: `Go to: example.com_  (Enter loads, Esc

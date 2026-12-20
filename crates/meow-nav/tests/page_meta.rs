@@ -1,4 +1,4 @@
-use meow_nav::{Refresh, TITLE_MAX, Url, display_title, parse_refresh};
+use meow_nav::{Refresh, TITLE_MAX, Url, display_title, parse_refresh, site_of};
 use std::time::Duration;
 
 fn base() -> Url {
@@ -34,18 +34,51 @@ fn long_title_is_cut_with_ellipsis() {
 }
 
 #[test]
-fn empty_title_falls_back_to_host_then_url() {
+fn empty_title_falls_back_to_the_site_then_url() {
     assert_eq!(
         display_title(" \n ", "https://www.example.org:8080/x?y"),
         "www.example.org"
     );
     assert_eq!(
         display_title("", "file:///tmp/a.html"),
-        "file:///tmp/a.html"
+        "a.html",
+        "a local page has no host; its file name names it"
     );
     assert_eq!(display_title("", "not a url"), "not a url");
     let long = format!("file:///{}", "z".repeat(300));
     assert_eq!(display_title("", &long).chars().count(), TITLE_MAX);
+}
+
+/// The Unicode bidirectional controls are invisible and can reverse how the text after them is
+/// shown; a title is one line of text in the window, so they are dropped rather than shown.
+#[test]
+fn bidi_controls_are_not_shown_in_a_title() {
+    let mut controls = vec!['\u{061C}', '\u{200E}', '\u{200F}'];
+    controls.extend('\u{202A}'..='\u{202E}');
+    controls.extend('\u{2066}'..='\u{2069}');
+    for control in controls {
+        let shown = display_title(&format!("a{control}b"), "https://h.test/");
+        assert_eq!(shown, "ab", "U+{:04X} survived", control as u32);
+    }
+    assert_eq!(
+        display_title("\u{202E} \u{2066}", "https://h.test/"),
+        "h.test",
+        "a title of nothing but controls falls back to the site"
+    );
+}
+
+/// The site is what the window title can end with: a web page's host, a local page's file name,
+/// and nothing when the URL has neither.
+#[test]
+fn a_site_is_the_host_or_the_file_name() {
+    assert_eq!(
+        site_of("https://www.example.org:8080/x?y"),
+        Some("www.example.org".to_owned())
+    );
+    assert_eq!(site_of("file:///tmp/a.html"), Some("a.html".to_owned()));
+    assert_eq!(site_of("meow://start"), Some("start".to_owned()));
+    assert_eq!(site_of("data:text/html,x"), None);
+    assert_eq!(site_of("not a url"), None);
 }
 
 fn r(secs: u64, url: &str) -> Option<Refresh> {

@@ -13,7 +13,7 @@ use std::path::Path;
 use url::Host;
 
 pub use error_page::{CERT_BACK, CERT_CONTINUE, CertControl, cert_control, error_page_html};
-pub use page_meta::{REFRESH_MAX_SECS, Refresh, TITLE_MAX, display_title, parse_refresh};
+pub use page_meta::{REFRESH_MAX_SECS, Refresh, TITLE_MAX, display_title, parse_refresh, site_of};
 pub use url::Url;
 
 /// The URL without its userinfo. ureq, not meowrust, turns a request URL's userinfo into an

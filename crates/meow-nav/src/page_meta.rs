@@ -11,30 +11,56 @@ pub const REFRESH_MAX_SECS: u64 = 3600;
 
 /// The title to show for a page: `raw` (the `<title>` text) with every run of whitespace and
 /// control characters collapsed to one space, trimmed, cut to [`TITLE_MAX`] characters with `…`.
-/// Empty after that: the host name of `url`, else `url` itself, cut the same way. It is text, never
-/// markup: a title of `<b>x</b>` stays those literal characters.
+/// Empty after that: the site of `url` — its host, or the file name of a `file:` page — else `url`
+/// itself, cut the same way. It is text, never markup: a title of `<b>x</b>` stays those literal
+/// characters.
 pub fn display_title(raw: &str, url: &str) -> String {
     let clean = collapse(raw);
     if !clean.is_empty() {
         return cut(clean);
     }
-    let host = Url::parse(url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_owned));
-    cut(collapse(host.as_deref().unwrap_or(url)))
+    cut(collapse(&site_of(url).unwrap_or_else(|| url.to_owned())))
+}
+
+/// The site a URL is filed under: its host, the last path segment for a `file:` URL (a local page
+/// has no host), and `None` when the URL has neither.
+pub fn site_of(url: &str) -> Option<String> {
+    let url = Url::parse(url).ok()?;
+    if let Some(host) = url.host_str() {
+        return Some(host.to_owned());
+    }
+    if url.scheme() == "file" {
+        return url
+            .path_segments()
+            .and_then(|mut segments| segments.next_back())
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+    }
+    None
 }
 
 fn collapse(s: &str) -> String {
     let mut out = String::new();
     for word in s.split(|c: char| c.is_whitespace() || c.is_control()) {
+        let word: String = word.chars().filter(|c| !is_bidi_control(*c)).collect();
         if !word.is_empty() {
             if !out.is_empty() {
                 out.push(' ');
             }
-            out.push_str(word);
+            out.push_str(&word);
         }
     }
     out
+}
+
+/// The Unicode bidirectional controls: invisible, and a title can use them to reverse the order
+/// its text reads in — a name stored one way shown another. A one-line title has no direction to
+/// set, so they are dropped.
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 fn cut(s: String) -> String {

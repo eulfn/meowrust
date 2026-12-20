@@ -4599,6 +4599,40 @@ and `a_script_click_at_load_opens_no_tab` each opened a tab on staging — and G
 `a_click_listener_opens_a_background_tab`, `a_load_time_open_opens_nothing`, `one_click_opens_one_tab`,
 `an_open_from_a_timer_after_the_click_opens_nothing` and `a_held_key_opens_one_tab_not_one_per_repeat`
 stay green. `scripts/gate.sh` prints `GATE ok` and `scripts/headless_window.sh` prints `PROVED`.
+
+## D425: the window title names the site last
+
+Why: the window title is the window's only site indicator, and it was the page's `document.title`
+alone — a page could set `document.title = 'https://accounts.example.com'` and the window read as
+that other site. `collapse` also left the Unicode bidirectional controls in the title, so a page
+could have its title shown in an order it was not written in.
+
+How:
+- `page_meta::collapse` drops U+061C, U+200E, U+200F, U+202A–U+202E and U+2066–U+2069 as characters
+  (not as a space): they set a direction a one-line title has no use for, and only reverse how the
+  text after them reads.
+- The window title is `<title> — <site>`, with `[active/total]` in front when more than one tab is
+  open: the site is last, so the page's title cannot be the final word. `page_meta::site_of` names
+  the site — the URL's host, or the file name for a `file:` page, which has no host — and the
+  empty-title fallback of `display_title` uses it, so an untitled page shows the site alone and a
+  local page its file name instead of the whole URL. A title that is only the site is not repeated.
+  The `next: <tabs>` preview is gone from the window title: it would have to sit between the title
+  and the site, and another page's title is not a trusted last word. The `[active/total]` counter
+  stays because the window has no drawn tab strip (both are described in `docs/USER_GUIDE.md`).
+
+Verify: RED on staging first, GREEN after: `crates/meow-nav/tests/page_meta.rs`:
+`bidi_controls_are_not_shown_in_a_title` (U+061C survived before) and
+`empty_title_falls_back_to_the_site_then_url` (a `file:` fallback was the whole URL);
+`crates/meow-shell/src/nav.rs`: `the_title_ends_with_the_site_of_the_active_tab`,
+`a_title_that_names_another_site_does_not_end_the_window_title` (it read
+`[1/1] https://accounts.example - meow` before), `an_empty_title_shows_the_site_alone` and
+`a_local_page_names_its_file`. `a_site_is_the_host_or_the_file_name` pins the helper `site_of` that
+landed with the fix. `crates/meow-shell/tests/tabs_forms.rs` drives a scripted `document.title`
+through `page_label` to `Tabs::title` in
+`a_scripts_title_cannot_move_the_site_out_of_the_window_title` and
+`a_scripts_title_with_a_bidi_control_is_flattened_for_the_window`, and the old
+`[1/3] A - meow | next: B, C` assertions became `[1/3] A — nav_a.html` — the format change itself.
+`scripts/gate.sh` and `scripts/headless_window.sh` as usual.
 Date: 2026-12-20.
 
 ## D428: a timer's due is reachable through the deadline the engine reports
