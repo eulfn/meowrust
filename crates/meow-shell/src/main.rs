@@ -2713,8 +2713,8 @@ mod tests {
     #[test]
     fn no_entry_shows_the_tab_label() {
         assert_eq!(
-            entry_title(&Entry::None, "[1/1] Start - meow", ""),
-            "[1/1] Start - meow"
+            entry_title(&Entry::None, "Start — start", ""),
+            "Start — start"
         );
     }
 

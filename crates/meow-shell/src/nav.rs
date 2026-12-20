@@ -3215,24 +3215,28 @@ impl<D> Tabs<D> {
         self.closed.pop()
     }
 
-    /// `[2/3] <label> - meow | next: <label>, <label>` — the next two tabs after the active one,
-    /// wrapping around. Each label is at most 24 characters so a long URL cannot swallow the bar.
+    /// `<title> — <site>`: the active tab's label and the site it is on, with `[active/total]` in
+    /// front when there is more than one tab. The site is last because the page chooses the title —
+    /// `document.title = 'https://accounts.example.com'` on evil.test must still end in
+    /// `evil.test` — and a title that says nothing shows the site alone.
     pub fn title(&self) -> String {
-        let mut title = format!(
-            "[{}/{}] {} - meow",
-            self.active + 1,
-            self.tabs.len(),
-            shorten(&self.tab().label)
-        );
-        let next = (1..self.tabs.len())
-            .map(|offset| shorten(&self.tabs[(self.active + offset) % self.tabs.len()].label))
-            .take(2)
-            .collect::<Vec<_>>();
-        if !next.is_empty() {
-            title.push_str(" | next: ");
-            title.push_str(&next.join(", "));
+        let tab = self.tab();
+        let site = tab
+            .nav
+            .current()
+            .map(|url| meow_nav::display_title("", url.as_str()));
+        let shown = match site {
+            Some(site) if !tab.label.is_empty() && tab.label != site => {
+                format!("{} — {site}", shorten(&tab.label))
+            }
+            Some(site) => site,
+            None => shorten(&tab.label),
+        };
+        if self.tabs.len() > 1 {
+            format!("[{}/{}] {shown}", self.active + 1, self.tabs.len())
+        } else {
+            shown
         }
-        title
     }
 
     /// The active tab's page zoom (1.0 = 100%).
@@ -3441,38 +3445,70 @@ mod tests {
         tabs
     }
 
-    #[test]
-    fn title_lists_the_current_and_next_two_tabs() {
-        let tabs = tabs(&["A", "Current", "C", "D"], 1);
-        assert_eq!(tabs.title(), "[2/4] Current - meow | next: C, D");
+    /// Tabs whose pages have landed at `(url, label)`, the active one by index.
+    fn tabs_at(pages: &[(&str, &str)], active: usize) -> Tabs<()> {
+        let mut nav = Navigator::new(PathBuf::from("/"));
+        nav.start(pages[0].0);
+        let mut tabs = Tabs::new(nav, pages[0].1.to_owned());
+        for (url, label) in &pages[1..] {
+            let mut nav = Navigator::new(PathBuf::from("/"));
+            nav.start(url);
+            tabs.open(nav, (), (*label).to_owned());
+        }
+        for i in 1..=active {
+            tabs.switch(i, |doc| doc);
+        }
+        tabs
     }
 
     #[test]
-    fn title_wraps_around_to_the_first_tabs() {
-        let tabs = tabs(&["A", "B", "C", "D"], 3);
-        assert_eq!(tabs.title(), "[4/4] D - meow | next: A, B");
+    fn the_title_ends_with_the_site_of_the_active_tab() {
+        let tabs = tabs_at(&[("https://a.test/", "A"), ("http://evil.test/", "B")], 1);
+        assert_eq!(tabs.title(), "[2/2] B — evil.test");
+    }
+
+    /// The window title is the site indicator: a page chooses its own title, so the host is the
+    /// last word however the title is written.
+    #[test]
+    fn a_title_that_names_another_site_does_not_end_the_window_title() {
+        let url = "http://evil.test/";
+        let label = meow_nav::display_title("https://accounts.example.com", url);
+        let tabs = tabs_at(&[(url, label.as_str())], 0);
+        let title = tabs.title();
+        assert!(title.ends_with("evil.test"), "{title}");
+        assert!(title.contains("accounts.example"), "{title}");
     }
 
     #[test]
-    fn title_shows_only_one_next_tab_when_there_is_one() {
-        let tabs = tabs(&["A", "B"], 0);
-        assert_eq!(tabs.title(), "[1/2] A - meow | next: B");
+    fn an_empty_title_shows_the_site_alone() {
+        let url = "http://evil.test/";
+        let label = meow_nav::display_title("", url);
+        let tabs = tabs_at(&[(url, label.as_str())], 0);
+        assert_eq!(tabs.title(), "evil.test");
     }
 
     #[test]
-    fn title_with_one_tab_has_no_next_suffix() {
-        let tabs = tabs(&["Only"], 0);
-        assert_eq!(tabs.title(), "[1/1] Only - meow");
+    fn a_local_page_names_its_file() {
+        let url = "file:///tmp/a.html";
+        let label = meow_nav::display_title("", url);
+        assert_eq!(tabs_at(&[(url, label.as_str())], 0).title(), "a.html");
+        assert_eq!(tabs_at(&[(url, "Doc")], 0).title(), "Doc — a.html");
+    }
+
+    #[test]
+    fn a_fresh_tab_with_no_page_has_no_site() {
+        let tabs: Tabs<()> = Tabs::new(Navigator::new(PathBuf::from("/")), "Start".to_owned());
+        assert_eq!(tabs.title(), "Start");
     }
 
     #[test]
     fn long_titles_are_cut_to_24_characters() {
         let long = "x".repeat(40);
-        let tabs = tabs(&[&long, "B"], 0);
-        assert_eq!(
-            tabs.title(),
-            format!("[1/2] {} - meow | next: B", "x".repeat(24))
+        let tabs = tabs_at(
+            &[("https://a.test/", long.as_str()), ("https://b.test/", "B")],
+            0,
         );
+        assert_eq!(tabs.title(), format!("[1/2] {} — a.test", "x".repeat(24)));
         assert_eq!(tabs.list(), format!("[1*] {} | [2] B", "x".repeat(24)));
     }
 

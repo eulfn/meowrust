@@ -39,13 +39,13 @@ fn tabs_open_switch_and_close() {
     // `swap` models the View: it holds one document, `view`.
     let mut view = "doc-a".to_owned();
     let mut tabs: Tabs<String> = Tabs::new(nav_at("nav_a.html"), "A".into());
-    assert_eq!(tabs.title(), "[1/1] A - meow");
+    assert_eq!(tabs.title(), "A — nav_a.html");
     assert!(!tabs.close(|d| d), "closing the last tab asks to quit");
 
     let b = tabs.open(nav_at("nav_b.html"), "doc-b".into(), "B".into());
     let c = tabs.open(nav_at("links.html"), "doc-c".into(), "C".into());
     assert_eq!((b, c, tabs.len(), tabs.active()), (1, 2, 3, 0));
-    assert_eq!(tabs.title(), "[1/3] A - meow | next: B, C");
+    assert_eq!(tabs.title(), "[1/3] A — nav_a.html");
 
     // switching moves the documents, and nothing is lost or reloaded
     let mut go = |tabs: &mut Tabs<String>, i| {
@@ -53,7 +53,7 @@ fn tabs_open_switch_and_close() {
         view.clone()
     };
     assert_eq!(go(&mut tabs, 2), "doc-c");
-    assert_eq!(tabs.title(), "[3/3] C - meow | next: A, B");
+    assert_eq!(tabs.title(), "[3/3] C — links.html");
     assert_eq!(
         go(&mut tabs, 2),
         "doc-c",
@@ -83,7 +83,7 @@ fn tabs_open_switch_and_close() {
     assert_eq!(go(&mut tabs, 1), "doc-b");
     assert!(tabs.close(|new| std::mem::replace(&mut view, new)));
     assert_eq!((view.as_str(), tabs.len(), tabs.active()), ("doc-c", 2, 1));
-    assert_eq!(tabs.title(), "[2/2] C - meow | next: A");
+    assert_eq!(tabs.title(), "[2/2] C — links.html");
     assert!(tabs.close(|new| std::mem::replace(&mut view, new)));
     assert_eq!((view.as_str(), tabs.len(), tabs.active()), ("doc-a", 1, 0));
 }
@@ -1100,4 +1100,44 @@ fn a_scripts_title_becomes_the_tab_label_and_the_history_title() {
         "the history entry carries the title the script set"
     );
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The window title is the site indicator: a page on evil.test sets its title to another site's
+/// URL, and the title the window shows still ends in evil.test, the page it is really on.
+#[test]
+fn a_scripts_title_cannot_move_the_site_out_of_the_window_title() {
+    let url = "http://evil.test/";
+    let html = "<!doctype html><title>markup</title>\
+                <script>document.title = 'https://accounts.example.com';</script>";
+    let mut page = build_page_unscripted(html, url, None);
+    let links = LinkNav::new(|| {});
+    let label = run_scripts_and_label(&mut page, &links, url);
+    assert_eq!(label, "https://accounts.example.com");
+
+    let mut nav = Navigator::new(std::env::current_dir().unwrap());
+    nav.start(url);
+    let tabs: Tabs<()> = Tabs::new(nav, label);
+    let title = tabs.title();
+    assert!(title.ends_with("evil.test"), "{title}");
+    assert!(title.contains("accounts.example"), "{title}");
+}
+
+/// A bidi control in a scripted title cannot reverse what the window shows: it is dropped from
+/// the label the window title is built from.
+#[test]
+fn a_scripts_title_with_a_bidi_control_is_flattened_for_the_window() {
+    let url = "http://evil.test/";
+    let html = "<!doctype html><title>markup</title>\
+                <script>document.title = 'a\\u202Eb';</script>";
+    let mut page = build_page_unscripted(html, url, None);
+    let links = LinkNav::new(|| {});
+    let label = run_scripts_and_label(&mut page, &links, url);
+    assert_eq!(label, "ab");
+
+    let mut nav = Navigator::new(std::env::current_dir().unwrap());
+    nav.start(url);
+    let title: Tabs<()> = Tabs::new(nav, label);
+    let title = title.title();
+    assert!(!title.contains('\u{202E}'), "{title:?}");
+    assert!(title.ends_with("evil.test"), "{title}");
 }
