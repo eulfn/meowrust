@@ -3625,6 +3625,23 @@ pub fn with_script_budget<T>(budget: Duration, f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// Run `f` with the `data:` module body cap set to `bytes` instead of [`meow_net::MAX_BODY_BYTES`].
+/// A test proving an over-cap `data:` module is refused cannot write 32 MiB of module into a page.
+/// This is a test seam, not a setting; every other caller keeps the cap.
+#[doc(hidden)]
+pub fn with_data_module_cap<T>(bytes: usize, f: impl FnOnce() -> T) -> T {
+    /// Puts the previous cap back even when `f` panics.
+    struct Restore(Option<usize>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            modules::BODY_CAP.with(|cell| cell.set(self.0));
+        }
+    }
+    let previous = modules::BODY_CAP.with(|cell| cell.replace(Some(bytes)));
+    let _restore = Restore(previous);
+    f()
+}
+
 /// Run `f` with the refill crediting `scale` idle seconds per real second. The page budget gives a
 /// quarter of a second of JS back per idle second, so a test that watches a spent page come back has
 /// to sit out seconds it cannot pay for in a gate; a faster clock buys the same credit for less wall
