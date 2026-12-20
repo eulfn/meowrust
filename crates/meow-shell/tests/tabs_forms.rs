@@ -1122,6 +1122,27 @@ fn a_scripts_title_cannot_move_the_site_out_of_the_window_title() {
     assert!(title.contains("accounts.example"), "{title}");
 }
 
+/// A title that starts with a strong right-to-left character cannot set the line's direction: a
+/// window manager that guesses direction from the first strong character would draw the site at the
+/// visual left, so the label is wrapped in an isolate and reads left-to-right. A title with no
+/// character outside ASCII is left exactly as it was.
+#[test]
+fn a_right_to_left_title_is_isolated_so_the_site_reads_last() {
+    let url = "http://evil.test/";
+    let mut nav = Navigator::new(std::env::current_dir().unwrap());
+    nav.start(url);
+    let tabs: Tabs<()> = Tabs::new(nav, "\u{05D0}x".to_owned());
+    let title = tabs.title();
+    assert_eq!(title.chars().next(), Some('\u{2066}'), "{title:?}");
+    assert!(title.ends_with('\u{2069}'), "{title:?}");
+    assert!(title.contains("evil.test"), "{title:?}");
+
+    let mut nav = Navigator::new(std::env::current_dir().unwrap());
+    nav.start(url);
+    let plain: Tabs<()> = Tabs::new(nav, "A".to_owned());
+    assert_eq!(plain.title(), "A — evil.test", "an ASCII title is unchanged");
+}
+
 /// A bidi control in a scripted title cannot reverse what the window shows: it is dropped from
 /// the label the window title is built from.
 #[test]

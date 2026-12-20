@@ -67,6 +67,26 @@ fn bidi_controls_are_not_shown_in_a_title() {
     );
 }
 
+/// Invisible format characters that are not bidi controls are dropped too: a zero-width space, a
+/// soft hyphen or a word joiner can make two different pages' titles look the same, and a one-line
+/// title has no use for them. The zero-width joiner stays, because an emoji sequence needs it.
+#[test]
+fn invisible_format_characters_are_not_shown_in_a_title() {
+    let hidden = [
+        '\u{200B}', '\u{200C}', '\u{FEFF}', '\u{2060}', '\u{2061}', '\u{2062}', '\u{2063}',
+        '\u{2064}', '\u{00AD}',
+    ];
+    for c in hidden {
+        let shown = display_title(&format!("a{c}b"), "https://h.test/");
+        assert_eq!(shown, "ab", "U+{:04X} survived", c as u32);
+    }
+    assert_eq!(
+        display_title("\u{1F468}\u{200D}\u{1F469}", "https://h.test/"),
+        "\u{1F468}\u{200D}\u{1F469}",
+        "the zero-width joiner is kept: an emoji sequence needs it"
+    );
+}
+
 /// The site is what the window title can end with: a web page's host, a local page's file name,
 /// and nothing when the URL has neither.
 #[test]
