@@ -5575,6 +5575,8 @@ mid-way retargets it, both ends of the range hold, the page hears its `scroll` e
 `scrollend`, an idle page asks for no frames, and a script's move ends a running glide) and the curve's
 unit tests in `crates/meow-shell/src/smooth_scroll.rs`, all driven by a clock the test advances;
 `wheel_scroll.rs`, `wheel_event.rs` and `js_events.rs` stay green.
+Date: 2026-12-21.
+
 ## D515: a removed node's recorded title, style and form work leaves the mutator
 
 Why: the vendored blitz-dom mutator queues `<title>`, `<style>` and form-control nodes while they enter the
@@ -5593,7 +5595,9 @@ cookie, storage or trust rule changes; `vendor/blitz-dom/VENDORED.md` records th
 Verify: `crates/meow-js/tests/inner_html_budget.rs::a_cut_parse_with_recorded_nodes_leaves_nothing_stale`
 was RED first on the old vendor (`invalid SlotMap key used` at `mutator.rs:1205`) and is GREEN, including
 ten repeated runs; the element keeps its old child, the tree size, window title and stylesheet count stay
-unchanged. Date: 2026-12-21.
+unchanged.
+Date: 2026-12-21.
+
 ## D506: A move or a reload keeps how its history entry was reached for `SameSite=Strict`
 
 Why: a history entry did not record the page that started the navigation that reached it, so a
@@ -5613,6 +5617,8 @@ by the private-network rule, as a typed load is not. No cap moves and no cookie 
 navigation could not reach is sent.
 
 Verify: `crates/meow-nav/tests/history.rs` was RED first (`an_entry_keeps_how_it_was_reached_across_moves_and_a_reload`, `a_replaced_entry_takes_the_replacing_pages_initiator`: the methods and field did not exist) and `crates/meow-shell/tests/navigation.rs::a_reload_after_a_move_judges_the_strict_cookie_by_how_its_entry_was_reached` was RED with the old shell and net code (the move to `b.test` sent the Strict cookie) and GREEN after: the link sets the Strict cookie on `b.test`, Back then Forward and a reload carry no `Cookie` on `b.test`, the reload's `document.referrer` is empty, and a reload after a typed load of `b.test` still sends the cookie. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and the `history` and `navigation` test files are clean.
+Date: 2026-12-21.
+
 ## D512: The gate fetches the conformance data it needs
 
 Why: a fresh checkout could not be green. The conformance step reads the gitignored `ref/wpt` and
@@ -5637,6 +5643,8 @@ fetched both suites; with the proxy pointed at a closed port it printed `GATE fa
 fetch failed (offline?)`; with `MEOW_ALLOW_SKIP=1` it fetched nothing. A second run of the fetch script
 printed "already at" for both. With the data in place, the gate printed `CONFORMANCE ok html5lib=1161/1973`
 and `CONFORMANCE ok html5lib-tokenizer=6793/6824`.
+Date: 2026-12-21.
+
 ## D513: Scripts and fragment navigations glide too
 
 Why: after D511 only the scroll keys glided. A page's own `scrollTo({ behavior: 'smooth' })`, its
@@ -5689,6 +5697,8 @@ Verify: `huge_padding_text` and `huge_offsets_grid` in `crates/meow-corpus/tests
 (`tests/corpus/huge-padding-text.html`, `tests/corpus/huge-offsets-grid.html`) were RED first in a
 debug build (the parley `layout_max_advance` assert and the taffy `rect.left <= 0.0` assert) and GREEN
 after; the rest of the corpus and the layout tests stay green.
+Date: 2026-12-21.
+
 ## D496: The address bar suggests as you type
 
 Why: an address or title can match several visits and bookmarks. The drawn address field has room to
@@ -5787,6 +5797,8 @@ Verify: `crates/meow-net/tests/cookie_persist.rs` gained two tests, both RED on 
 of the jar) and GREEN after; the rest of that file, `crates/meow-js/tests/document_cookie.rs` and
 `crates/meow-shell/tests/document_cookie_jar.rs` stay green, with `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings`.
+Date: 2026-12-21.
+
 ## D501: Bad pages are hunted, not only listed
 
 Why: the proof for "does not crash on bad pages" was a list — 25 markup cases and the hand-written JS
@@ -5841,6 +5853,8 @@ bounded call, so a planted file is not allocated whole.
 Verify: `crates/meow-js/tests/storage_hardening.rs` pins the oversized and unreadable cases (the
 latter skipped as root), one aside copy across a second write, and a parseable store loading its
 entries with no aside; `storage_disk.rs` keeps its aside and prune cases green.
+Date: 2026-12-22.
+
 ## D523: a panic in a script slice clears the load flag, and a style write means what the mirror reads back
 
 Why: a review of the sliced-load and CSSOM-priority work found three things. A panic through
@@ -5866,6 +5880,8 @@ after (the load allowance runs all three scripts and the events);
 was RED first (the mirror reported `red !important` while Blitz kept `blue`) and GREEN after (resolved
 color red, background rgb(1, 2, 3)); and
 `a_whitespace_only_value_removes_the_declaration_from_the_mirror` was RED first and GREEN after.
+Date: 2026-12-22.
+
 ## D522: A cookie file with an unknown header is set aside before it is replaced
 
 Why: An older build, or a rollback past the v2 cookie format, reads a `# meowrust cookies 2` file as
@@ -5893,6 +5909,8 @@ when it is absent; the window's failure message says "Cannot restore bookmark". 
 Verify: `crates/meow-shell/tests/bookmarks.rs::restore_reports_failure_when_the_full_file_drops_the_restored_record`
 was RED first (restore returned true) and GREEN after; the rest of that file stays green, with
 `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
+Date: 2026-12-22.
+
 ## D526: A worker script's redirect is judged by worker-src
 
 Why: a dedicated worker's script was fetched with the page's `fetch()` route, which holds every hop
