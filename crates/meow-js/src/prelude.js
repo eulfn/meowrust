@@ -6616,7 +6616,6 @@
   // A style as the native's list: a colour, or a gradient with its stops sorted by offset.
   const styleList = (style) => {
     if (style instanceof CanvasGradient) {
-      if (style._kind === 4 && !fin(...style._coords)) return [];
       const stops = style._stops.slice().sort((a, b) => a[0] - b[0]);
       if (!stops.length) return [0, 0, 0, 0, 0];
       return [style._kind, ...style._coords, stops.length, ...stops.flatMap(([o, c]) => [o, ...c])];
@@ -7107,7 +7106,9 @@
       return new CanvasPattern(kind, src._id, index, NODE_TOKEN);
     }
     createConicGradient(startAngle, x, y) {
-      return new CanvasGradient(4, [Number(startAngle), Number(x), Number(y)]);
+      const c = [startAngle, x, y].map(Number);
+      if (!fin(...c)) throw new TypeError("a gradient's start angle and centre must be finite");
+      return new CanvasGradient(4, c);
     }
     // Images.
     drawImage(src, ...a) {

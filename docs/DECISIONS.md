@@ -5109,3 +5109,26 @@ the hop and the loopback server took the request) and GREEN after: a public page
 loopback address behind a proxy is refused with the public-page wording and the loopback server logs no
 request. The hop, accepted-host, mixed-content and navigation tests stay green.
 Date: 2026-12-21.
+
+## D489: a conic gradient starts at three o'clock, as the spec says, and refuses a non-finite angle
+
+Why: `createConicGradient` mapped the shader's x axis to twelve o'clock, so every sweep sat a quarter
+turn away from what the canvas spec says (zero at three o'clock, angles turning clockwise on screen),
+and a test pinned the wrong behaviour. A non-finite start angle or centre built a gradient that
+`styleList` dropped for conic only, so a page's mistake drew nothing where `createLinearGradient` and
+`createRadialGradient` throw.
+
+How: the sweep transform is a plain rotation, `Transform::from_row(cos, sin, -sin, cos, x, y)` — the
+shader's x axis is the start ray and its sweep turns that way with y down, so the page's angle maps
+straight through. `createConicGradient` throws `TypeError` on a non-finite or missing argument, as the
+other gradient constructors do, and the conic-only guard in `styleList` is gone; the native still
+refuses a non-finite transform, so a style whose coordinates are changed after construction fails
+closed and draws nothing.
+
+Verify: `crates/meow-js/tests/canvas.rs` was RED on staging first (right of centre at angle 0 was
+`126,129,0` and straight down was the green stop; `createConicGradient(NaN, 0, 0)` threw nothing) and
+GREEN after: at angle 0 the right side is red-dominant and straight down is between red and green; at a
+quarter-turn start angle the red ray is straight down and the right side is no longer red; a NaN angle,
+an infinite centre and a missing argument each throw `TypeError` while a valid single-stop gradient
+still paints.
+Date: 2026-12-21.
