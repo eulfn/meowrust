@@ -1336,6 +1336,19 @@ impl<'doc> DocumentMutator<'doc> {
             // ancestor chain, IME disable on blur of a focused input).
             doc.clear_interaction_state_for_removed_node(node_id);
 
+            // Drop the recordings this node left for flush(): a cut parse (An innerHTML call stops
+            // at the budget) drops its half-built fragment inside the mutator that queued it, and
+            // flush() must not look up a removed slot.
+            self.style_nodes.remove(&node_id);
+            self.form_nodes.remove(&node_id);
+            if self.title_node == Some(node_id) {
+                self.title_node = None;
+            }
+            #[cfg(feature = "autofocus")]
+            if self.node_to_autofocus == Some(node_id) {
+                self.node_to_autofocus = None;
+            }
+
             let node = &mut doc.nodes[node_id];
 
             // Clear the text selection if one of its endpoints references this node.
