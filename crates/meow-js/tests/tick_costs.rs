@@ -56,25 +56,39 @@ fn clearing_ten_thousand_timers_is_linear() {
     assert!(took < Duration::from_secs(3), "took {took:?}");
 }
 
-/// Ten thousand due timers run a hundred a tick; each tick scans the list once instead of once per
-/// timer it runs.
+/// Two thousand due timers run a hundred a tick; each tick scans the list once instead of once per
+/// timer it runs. Counted as map entries visited rather than wall time so a loaded machine cannot
+/// push the script past its budget.
 #[test]
-fn ten_thousand_due_timers_drain_in_linear_ticks() {
-    let (doc, took) = run_and_drain(
-        "<p id=o></p><script>\
-         var ran = 0, order = true, last = 0;\
-         for (var i = 1; i <= 10000; i++) (function (k) { setTimeout(function () {\
+fn due_timers_drain_in_linear_scans() {
+    let (doc, _) = run_and_drain(
+        "<p id=o></p><p id=s></p><script>\
+         var ran = 0, order = true, last = 0, scans = 0;\
+         for (var i = 1; i <= 2000; i++) (function (k) { setTimeout(function () {\
            if (k !== last + 1) order = false; last = k; ran++;\
-           if (ran === 10000) document.getElementById('o').textContent = ran + ':' + order;\
+           if (ran === 2000) {\
+             document.getElementById('o').textContent = ran + ':' + order;\
+             document.getElementById('s').textContent = String(scans);\
+           }\
          }, 0); })(i);\
+         var values = Map.prototype.values;\
+         Map.prototype.values = function () {\
+           var it = values.call(this);\
+           return { next: function () { var r = it.next(); if (!r.done) scans++; return r; },\
+                    [Symbol.iterator]: function () { return this; } };\
+         };\
          </script>",
     );
     assert_eq!(
         text(&doc, "o"),
-        "10000:true",
+        "2000:true",
         "every timer ran, in the order set"
     );
-    assert!(took < Duration::from_secs(10), "took {took:?}");
+    let scans: usize = text(&doc, "s").parse().unwrap_or(usize::MAX);
+    assert!(
+        (2000..=30_000).contains(&scans),
+        "scanned {scans} entries; one pass per tick is about 21 000"
+    );
 }
 
 /// With a hundred observers on unrelated nodes, each change visits a known intermediate ancestor once.
@@ -131,17 +145,30 @@ fn observer_matching_is_unchanged() {
     assert_eq!(text(&doc, "o"), "deep1,again1");
 }
 
-/// Ten thousand session keys: each write counts its own bytes against the quota, not the whole store.
+/// Session keys: each write counts its own bytes against the quota without a pass over the store.
+/// Counted as map entries visited, since a loaded machine can push the script past its budget.
 #[test]
-fn ten_thousand_session_writes_are_linear() {
-    let (doc, took) = run_and_drain(
+fn session_writes_do_not_scan_the_store() {
+    let (doc, _) = run_and_drain(
         "<p id=o></p><script>\
-         for (var i = 0; i < 10000; i++) sessionStorage.setItem('k' + i, 'v' + i);\
-         document.getElementById('o').textContent = String(sessionStorage.length);\
+         var scans = 0, keys = 2000;\
+         var each = Map.prototype[Symbol.iterator], values = Map.prototype.values;\
+         var wrap = function (orig) {\
+           return function () {\
+             var it = orig.call(this);\
+             return { next: function () { var r = it.next(); if (!r.done) scans++; return r; },\
+                      [Symbol.iterator]: function () { return this; } };\
+           };\
+         };\
+         Map.prototype[Symbol.iterator] = wrap(each);\
+         Map.prototype.values = wrap(values);\
+         for (var i = 0; i < keys; i++) sessionStorage.setItem('k' + i, 'v' + i);\
+         Map.prototype[Symbol.iterator] = each;\
+         Map.prototype.values = values;\
+         document.getElementById('o').textContent = sessionStorage.length + ':' + scans;\
          </script>",
     );
-    assert_eq!(text(&doc, "o"), "10000");
-    assert!(took < Duration::from_secs(3), "took {took:?}");
+    assert_eq!(text(&doc, "o"), "2000:0", "no write walks the store");
 }
 
 /// The running total follows replacements, removals and clear: space a write frees can be used again,
@@ -150,7 +177,7 @@ fn ten_thousand_session_writes_are_linear() {
 fn the_session_quota_counts_what_is_stored_now() {
     let (doc, _) = run_and_drain(
         "<p id=o></p><script>\
-         var big = new Array(2 * 1024 * 1024 + 1).join('x'), out = [];\
+         var big = 'x'.repeat(2 * 1024 * 1024), out = [];\
          function tryset(k, v) { try { sessionStorage.setItem(k, v); return 'ok'; }\
            catch (e) { return e.name; } }\
          out.push(tryset('a', big));\
