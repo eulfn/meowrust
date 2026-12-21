@@ -5432,3 +5432,46 @@ and `an_http_response_cannot_replace_an_https_secure_cookie` prove nothing else 
 `a_secure_cookie_from_a_plain_http_response_is_ignored` and `https_and_loopback_http_are_secure_channels`
 in `crates/meow-net/src/lib.rs` hold the unit path and the channel table.
 Date: 2026-12-21.
+## D451: A file input asks the user for its files
+
+Why: `<input type=file>` had no picker (ALPHA item 7), so every upload form sent the empty file a
+browser sends with nothing chosen (D355), and no file could reach a server.
+
+How: a user's click on a file input, on a `<label>` bound to one, or Enter or Space on a focused one,
+when no listener prevented the click, asks the chooser (`file_picker::choose`). In a window that is
+blitz-shell's `open_file_dialog`: rfd 0.17's xdg-desktop-portal `FileChooser` over D-Bus, with zenity as
+rfd's own fallback, both already in the build. `multiple` lets more than one file be chosen; `accept`
+becomes a filter of extensions (`.pdf` as is, a known media type as its extensions, `image/*`,
+`audio/*` and `video/*` as their common ones; a token the table does not know adds nothing, and an
+`accept` with nothing known is any file). The chosen files are kept by the shell, keyed by document and
+input (`interact::set_chosen_files`); `form_data` sends one entry per file, and multipart sends each with
+its name and the media type its extension stands for (`application/octet-stream` when unknown). When
+neither the portal (a session bus with its service installed) nor zenity is there, the window asks for a
+path in the address field ("Choose a file:", `;` between paths with `multiple`) and hands it to
+`PageDoc::attach_files`, which takes only regular files, and only for the document the prompt was opened
+on. Chosen files replace the input's; a cancel keeps them. `input` and `change` then fire at the input.
+
+The page never names a file and never sees where one lives: a script's `click()` on the input or its
+label opens nothing (no user activation; the prelude already refused the input's own `click()`), a
+`value` the page writes is never read for a file input, and what the page reads as `value` is
+`C:\fakepath\` and the first file's name, the string every browser reports, chosen over the bare name
+for compatibility with pages that strip that prefix. At most 64 files and 64 MiB together are taken from
+one choice; the rest is left out with a line on stderr.
+
+Not covered: `input.files` and `File` objects for scripts; a script writing `value = ""` does not clear
+the choice; `getAttribute('value')` shows the fake path, where a browser shows the markup's attribute; the
+dialog blocks the event loop while it is open, as Blitz's own file-input code does; drag and drop.
+
+Ceiling: one entry per file input the user chose for, each at most 64 paths, dropped with the document.
+
+Verify: `crates/meow-shell/tests/file_picker.rs` (a chooser hook stands in for the dialog) did not compile
+before (no `file_picker`, `take_file_prompt` or `attach_files`) and passes after: a click asks once with
+the `accept` extensions and the form sends `photo.png` as `image/png` with its bytes and no directory;
+`multiple` sends both files and a single input only the first; a script's click on the input or its
+label never asks, and a page-written `value` names no file; the page reads `C:\fakepath\report.pdf` in
+`change`, after `input`; a cancel keeps the last choice; with no chooser the prompt is asked for once, a
+folder and a missing path are refused, and a typed file is sent; `accept` maps to extensions. A unit test
+in `main.rs` covers the prompt's title and editing. The existing `file_fields.rs`, `post_forms.rs` and
+`file_forms.rs` tests pass unchanged. `scripts/gate.sh` prints `GATE ok`. The real dialog is checked by
+hand on a desktop.
+Date: 2026-12-20.

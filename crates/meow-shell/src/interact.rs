@@ -2,7 +2,8 @@
 //! `LinkNav::take` on the event loop and applies `scroll_for_key` to the document.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -44,6 +45,33 @@ thread_local! {
     /// that rewrites the link still gets the tab (review of 048ecee, "the mark compares URLs"), while
     /// a listener's own script navigation carries the script mark and never takes this one.
     static BLANK_CLICK: Cell<bool> = const { Cell::new(false) };
+    /// The files the user chose for each file input, keyed by (document id, input), on the window
+    /// thread that owns the documents (A file input asks the user for its files). Only the picker and
+    /// the address-field prompt write here; a page has no way in, so it can never name a file.
+    // bounded: one entry per file input the user chose for, each at most `MAX_CHOSEN_FILES` paths;
+    // a document's entries leave with it (`forget_chosen_files`).
+    static CHOSEN_FILES: RefCell<HashMap<(usize, NodeId), Vec<PathBuf>>> = RefCell::new(HashMap::new());
+}
+
+/// Keep `files` as what the file input `input` of document `doc_id` sends.
+pub fn set_chosen_files(doc_id: usize, input: NodeId, files: Vec<PathBuf>) {
+    CHOSEN_FILES.with(|chosen| chosen.borrow_mut().insert((doc_id, input), files));
+}
+
+/// The files the user chose for `input`, if any.
+pub fn chosen_files(doc_id: usize, input: NodeId) -> Vec<PathBuf> {
+    CHOSEN_FILES.with(|chosen| {
+        chosen
+            .borrow()
+            .get(&(doc_id, input))
+            .cloned()
+            .unwrap_or_default()
+    })
+}
+
+/// Drop every choice made in document `doc_id`, when it goes.
+pub fn forget_chosen_files(doc_id: usize) {
+    CHOSEN_FILES.with(|chosen| chosen.borrow_mut().retain(|(doc, _), _| *doc != doc_id));
 }
 
 /// Dispatch `click` as the click of a `target=_blank` link: the one navigation Blitz's default action
@@ -541,7 +569,7 @@ fn form_controls(doc: &BaseDocument, form: NodeId) -> (Vec<NodeId>, HashSet<Node
 /// The successful controls of one form, in tree order, as name/value entries (D70). Disabled
 /// controls, datalist descendants, object elements (listed but not submittable; the entry list skips
 /// them, HTML "constructing the entry list"), unchecked checkboxes and radios, unclicked submit
-/// controls are left out; a file input contributes an empty file; a select contributes its selected options. This is the
+/// controls are left out; a file input contributes its chosen files or an empty file; a select contributes its selected options. This is the
 /// browser's form data set, of which Blitz's private `construct_entry_list` implements all but the
 /// selects and the submit controls.
 fn form_entries(
@@ -653,10 +681,18 @@ fn form_data(
                 // A reset control and a plain button have no default action that submits, so a click
                 // on one sends nothing through this arm.
                 "button" | "reset" => {}
-                // No file can be chosen yet (blitz-dom's picker is off), so a named file input is
-                // the "no selected files" entry: an empty File, which multipart sends as
-                // `filename=""` and the other encodings as an empty value.
-                "file" => push(name, EntryValue::EmptyFile),
+                // The files the user chose through the picker, one entry each; with none, the "no
+                // selected files" entry: an empty File, which multipart sends as `filename=""` and
+                // the other encodings as an empty value. The page's `value` never names a file.
+                "file" => {
+                    let files = chosen_files(doc.id(), id);
+                    if files.is_empty() {
+                        push(name, EntryValue::EmptyFile);
+                    }
+                    for file in files {
+                        push(name, EntryValue::File(file));
+                    }
+                }
                 "hidden" if name.eq_ignore_ascii_case("_charset_") => push(name, text("UTF-8")),
                 _ => push(
                     name,
@@ -974,12 +1010,20 @@ pub fn encode_form(content_type: &str, entries: &FormData) -> (String, Vec<u8>) 
                     )
                     .as_bytes(),
                 ),
-                EntryValue::EmptyFile => file_part(&mut body, &boundary, &name, "", &[]),
+                EntryValue::EmptyFile => file_part(
+                    &mut body,
+                    &boundary,
+                    &name,
+                    "",
+                    "application/octet-stream",
+                    &[],
+                ),
                 EntryValue::File(path) => {
                     // A file that cannot be read now (moved, unreadable) still sends its name with an
                     // empty body rather than dropping the field the server expects.
                     let bytes = std::fs::read(path).unwrap_or_default();
-                    file_part(&mut body, &boundary, &name, &file_name(path), &bytes);
+                    let media = crate::file_picker::media_type_for(path);
+                    file_part(&mut body, &boundary, &name, &file_name(path), media, &bytes);
                 }
             }
         }
@@ -1024,13 +1068,21 @@ fn file_name(path: &std::path::Path) -> String {
         .unwrap_or_default()
 }
 
-/// One multipart file part. The type is `application/octet-stream`, the default the HTML standard gives
-/// an empty File, and what a server reads as "bytes, look at them yourself".
-fn file_part(body: &mut Vec<u8>, boundary: &str, name: &str, filename: &str, bytes: &[u8]) {
+/// One multipart file part, sent as `media`: the chosen file's type from its extension, or
+/// `application/octet-stream`, the default the HTML standard gives an empty File and what a server
+/// reads as "bytes, look at them yourself".
+fn file_part(
+    body: &mut Vec<u8>,
+    boundary: &str,
+    name: &str,
+    filename: &str,
+    media: &str,
+    bytes: &[u8],
+) {
     body.extend_from_slice(
         format!(
             "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{}\"\r\n\
-             Content-Type: application/octet-stream\r\n\r\n",
+             Content-Type: {media}\r\n\r\n",
             part_name(filename)
         )
         .as_bytes(),

@@ -79,7 +79,7 @@
   on a `file://` page with a `file:` action GETs that file with its query (Blitz drops it, the shell queues it: `queue_file_form`,
   `tests/file_forms.rs`) and a POST to `file:` is refused with a page, a `put`, `delete` or unknown `method` is sent as GET as a browser does (D450,
   `tests/form_methods.rs`), and a file input sends the empty file a
-  browser sends with nothing chosen (D355), since no file can be chosen yet. The data set itself is the shell's (D70), so `<select>`, `<textarea>`,
+  browser sends with nothing chosen (D355) until the user picks files through its picker (D451, `tests/file_picker.rs`). The data set itself is the shell's (D70), so `<select>`, `<textarea>`,
   hidden inputs, a control that names the form with `form=`,
   the clicked submit control — a `<button>`'s value is its `value` attribute or empty, and only an `<input type=submit>`
   falls back to `Submit` — and a clicked `<input type=image>`'s coordinates are sent, and a click on a `<label>` submits
