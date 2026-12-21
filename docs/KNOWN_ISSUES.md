@@ -32,9 +32,10 @@
   `trim_matches`
 - Blitz window creation and renderer setup still contain panic sites (F008 §5). The shell builds
   its own event loop and probes the adapter before opening a window. During a run, the vendored
-  Vello renderer exposes failed presents and the shell reports them through the same exit path as
-  compositor loss. The surface API groups timeout and occlusion with other acquisition failures,
-  so these can also end the run. | major | F008 §5/§8, M1 review issue #5 | partially resolved
+  Vello renderer skips a frame when the surface hands out no texture (a timeout while the window is
+  hidden, minimised or on another workspace; occlusion; a resize); a failed draw into that texture
+  or a lost device still ends the run through the same exit path as compositor loss. | major | F008
+  §5/§8, M1 review issue #5 | partially resolved
 - When the compositor dies mid-run, winit's own backend prints unprefixed lines to stderr before `meow-shell`'s
   error: killing weston under `--frames 1000000` gives `Io error: Broken pipe (os error 32)` twice, then
   an event-loop error (now reported as `meow-shell: compositor lost: Exit Failure: 1`), exit 1. R28 is met (a named error, non-zero exit, no panic, no abort) but the

@@ -155,6 +155,39 @@ impl From<anyrender::RendererConfig> for VelloRendererOptions {
     }
 }
 
+/// The step of a frame whose failure decides whether the run ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameStep {
+    /// The surface handed out no texture this frame: a timeout, an occluded or out-of-date surface, or a
+    /// validation error from an acquire. The surface API's own advice is to skip the frame and try again.
+    SurfaceUnavailable,
+    /// Drawing the scene into the surface texture failed.
+    RenderFailed,
+    /// The device poll failed: the device is lost.
+    PollFailed,
+}
+
+/// The reason a frame step ends the run, or `None` when the step only skips the frame. A missing
+/// surface texture is the transient case: a timeout while the window is hidden, another workspace or
+/// a resize, an occluded surface, or an acquire the surface reports as out of date. Ending the run
+/// there would close the browser on a state the next frame recovers from; the surface API's advice is
+/// to skip the frame and try again.
+pub fn frame_outcome(step: FrameStep) -> Option<&'static str> {
+    match step {
+        FrameStep::SurfaceUnavailable => None,
+        FrameStep::RenderFailed => Some("failed to render to texture"),
+        FrameStep::PollFailed => Some("device poll failed"),
+    }
+}
+
+/// Records what a frame step means for the run: a fatal step stores the error the shell exits on, and
+/// a frame-only step leaves `present` alone so the next frame tries again.
+fn record_outcome(present: &mut Result<(), &'static str>, step: FrameStep) {
+    if let Some(reason) = frame_outcome(step) {
+        *present = Err(reason);
+    }
+}
+
 pub struct VelloWindowRenderer {
     // The fields MUST be in this order, so that the surface is dropped before the window
     // Window is cached even when suspended so that it can be reused when the app is resumed after being suspended
@@ -470,7 +503,7 @@ impl WindowRenderer for VelloWindowRenderer {
         timer.record_time("cmd");
 
         let Ok(texture_view) = render_surface.target_texture_view() else {
-            self.present_result = Err("surface texture unavailable");
+            record_outcome(&mut self.present_result, FrameStep::SurfaceUnavailable);
             render_surface.clear_surface_texture();
             self.scene.reset();
             return;
@@ -496,7 +529,7 @@ impl WindowRenderer for VelloWindowRenderer {
             )
             .is_err()
         {
-            self.present_result = Err("failed to render to texture");
+            record_outcome(&mut self.present_result, FrameStep::RenderFailed);
             self.scene.reset();
             return;
         }
@@ -505,7 +538,7 @@ impl WindowRenderer for VelloWindowRenderer {
         drop(texture_view);
 
         if render_surface.maybe_blit_and_present().is_err() {
-            self.present_result = Err("surface texture unavailable");
+            record_outcome(&mut self.present_result, FrameStep::SurfaceUnavailable);
             self.scene.reset();
             return;
         }
@@ -516,7 +549,7 @@ impl WindowRenderer for VelloWindowRenderer {
             .poll(wgpu::PollType::wait_indefinitely())
             .is_err()
         {
-            self.present_result = Err("device poll failed");
+            record_outcome(&mut self.present_result, FrameStep::PollFailed);
         }
 
         timer.record_time("wait");
