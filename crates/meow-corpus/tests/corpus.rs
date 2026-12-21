@@ -199,3 +199,42 @@ fn absolute_offset_beyond_f32_is_clamped() {
             .to_vec(),
     );
 }
+
+/// The five clamp extremes on one property, over blocks that hold inline content: the text-layout
+/// clamp ("Huge CSS lengths are clamped before layout") covers text indent, font size, letter
+/// spacing, word spacing and line height, so each of these pages must lay out without a panic and
+/// finish bounded.
+fn huge_length_page(property: &str) -> Vec<u8> {
+    let mut page = format!("<style>p {{ {property}: 1e308px; }}</style>");
+    for value in ["1e308px", "-1e308px", "1e39px", "1e300%", "calc(1e308px)"] {
+        page.push_str(&format!(
+            "<p style=\"{property}:{value}\"><b>x</b><span style=\"display:inline-block\">y</span> text</p>"
+        ));
+    }
+    page.into_bytes()
+}
+
+#[test]
+fn huge_text_indent_is_clamped() {
+    survive("huge_text_indent", huge_length_page("text-indent"));
+}
+
+#[test]
+fn huge_letter_spacing_is_clamped() {
+    survive("huge_letter_spacing", huge_length_page("letter-spacing"));
+}
+
+#[test]
+fn huge_word_spacing_is_clamped() {
+    survive("huge_word_spacing", huge_length_page("word-spacing"));
+}
+
+#[test]
+fn huge_font_size_is_clamped() {
+    survive("huge_font_size", huge_length_page("font-size"));
+}
+
+#[test]
+fn huge_line_height_is_clamped() {
+    survive("huge_line_height", huge_length_page("line-height"));
+}

@@ -6437,3 +6437,27 @@ Verify: `crates/meow-js/tests/window_identity.rs`:
 `cannot read property '__tcfapiLocator' of undefined` error) and GREEN after;
 `a_strict_page_may_assign_frames` passes both ways and guards the replaceable setter; the existing
 `parent`/`top`/`opener`/`length` assertions stay green. Date: 2026-12-22.
+## D551: The crash hunt leaves no case file and crosses the clamp
+
+Why: `run_page` wrote each fuzz case to the pid-named `page_file()` under `CARGO_TARGET_TMPDIR` and
+never removed it, so every run added one file to `target/tmp`. And the grammar kept its numbers
+within +-1e8, so the clamped huge-length path ("Huge CSS lengths are clamped before layout") was
+never exercised by the hunt; the text-length family (text-indent, letter-spacing, word-spacing,
+font-size, line-height) was guarded only by the two hand-written clamp pages.
+
+How: `run_page_exclusive` removes the case file when the case passed and keeps it when it failed or
+crashed so the page can be pasted; `failure` holds the pass criteria once for both the property
+check and that cleanup. `stylesheet` and `layout_mix` draw the five clamp extremes (`1e308px`,
+`-1e308px`, `1e39px`, `1e300%`, `calc(1e308px)`) onto width, height, margin, font-size, line-height,
+text-indent, letter-spacing, word-spacing and grid-row, and every generated page carries a fixed
+piece with each extreme on each property, so the clamp is hit on every gate run. `corpus.rs` gains
+fixed generated pages for huge text-indent, letter-spacing, word-spacing, font-size and line-height.
+No cap moved and the clamp itself is unchanged; the widened hunt found no crash.
+
+Verify: `fuzz_pages.rs::a_passing_case_leaves_no_case_file_behind` was RED first (the passing case
+left `fuzz_pages_case.<pid>.html` behind) and GREEN after; `fuzz_pages.rs` stays green with the
+default 12-case run, and `corpus.rs::huge_text_indent_is_clamped`,
+`huge_letter_spacing_is_clamped`, `huge_word_spacing_is_clamped`, `huge_font_size_is_clamped` and
+`huge_line_height_is_clamped` pass with `cargo fmt --all --check` and `cargo clippy --workspace
+--all-targets -- -D warnings`.
+Date: 2026-12-22.
