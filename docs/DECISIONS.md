@@ -5109,3 +5109,30 @@ the hop and the loopback server took the request) and GREEN after: a public page
 loopback address behind a proxy is refused with the public-page wording and the loopback server logs no
 request. The hop, accepted-host, mixed-content and navigation tests stay green.
 Date: 2026-12-21.
+
+## D492: The input probe reports five steps, one report per step
+
+Why: `--input-probe` fed winit's own pointer move, one wheel turn and three letters through the shell's
+`window_event`, which left every "no real key press" row of docs/ALPHA.md open: the address bar's Enter, F1,
+Ctrl+F and a key that scrolls. Typing into a field that a page script focused exercises no chord, no prompt
+and no load, so the probe proved the keys reached the page and nothing about what the shell did with them.
+
+How: the probe now runs five steps, one per frame, each sending its events through the shell's own
+`window_event` and printing one line the frame after (the address step's line three frames after Enter):
+a pointer move, a wheel turn and m-e-o-w; a click on the page and PageDown; Ctrl+F, `meow` and Enter; Esc and
+F1; Ctrl+L, a typed address and Enter. The click comes before PageDown so the focused `<input>` does not take
+the key, and Esc comes before F1 so the find prompt is closed. Ctrl+L seeds the entry with the page's own URL
+and selects it, so the step sends one ArrowRight to collapse that selection to its end and types a query
+(`?probe=1`) rather than a whole address: the URL the load lands on is the page's file with a query only that
+entry could have produced. Typing `meow://bookmarks` was tried first and came back "Cannot load page" — an
+internal page is a key, not an address — so the probe proves the typed-address path on a page that loads.
+`scripts/headless_input.sh` reads all five lines, one each, and fails unless the wheel and PageDown moved the
+viewport past each other, the input holds the typed word, find found its one match, F1's title is the help
+page and the address line's URL and title are what that load must give.
+
+Verify: `cargo test --workspace --test input_probe` was RED on staging first (the new tests could not compile
+with no report builders) and GREEN after with 6 tests; `bash scripts/headless_input.sh` under its own headless
+weston prints `PROVED scrolled=100 page-down=616.6 find='find: meow (1/1)' f1='Help — input_probe.html'
+url=file:///…/input_probe.html?probe=1 title='input probe — input_probe.html'` on the Intel Iris Xe Vulkan
+adapter, exit 0.
+Date: 2026-12-21.

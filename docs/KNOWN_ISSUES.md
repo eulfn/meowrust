@@ -57,8 +57,8 @@
   Ctrl+Insert copies a selection and Ctrl+X or Shift+Delete cuts it (D386, `crates/meow-shell/tests/address_copy.rs`;
   the clipboard write itself needs a window and is untested headless). There is no mouse selection. Ctrl+V and Shift+Insert paste the
   clipboard's first non-blank line at the end (control and bidi-override characters dropped, the entry capped at
-  `MAX_ENTRY_BYTES`, 8 KiB); `UrlEntry::paste` is tested window-free, the clipboard read itself needs a window. The key paths are unit-tested
-  but a real key press into the window is untested headless. It completes from history and bookmarks (D84) with one
+  `MAX_ENTRY_BYTES`, 8 KiB); `UrlEntry::paste` is tested window-free, the clipboard read itself needs a window. The key paths are unit-tested, and
+  `scripts/headless_input.sh` presses Ctrl+L, types an address onto the page's own and Enter through the window and checks the URL it loads (D492). It completes from history and bookmarks (D84) with one
   best match, shown in the title; there is no list to cycle through (no widget to draw it in), no frecency beyond
   recency, and the completion is never spliced into the text. While a page loads the title says so, a thin bar grows along the top of the window (D357), and Esc or the stop button at the right end of the address row stops it (D453).
   | minor | M3 A2 | open

@@ -2243,39 +2243,68 @@ impl Shell {
 
     /// One step of `--input-probe`, after frame `rendered` was painted. Frame 1 is the parsed page;
     /// its scripts (which focus the probe input) run before frame 2, after which the probe's events
-    /// go through this window's own `window_event`, the path a person's input takes; frame 3 shows
-    /// what they did, and the report is printed. Each step asks for the next frame, since nothing
-    /// else on a still page would.
+    /// go through this window's own `window_event`, the path a person's input takes. Each line prints
+    /// the frame after the events it reports, and each step asks for the next frame, since nothing
+    /// else on a still page would:
+    ///
+    /// frame 2 the pointer move, the wheel turn and the typed word; 3 the click on the page and
+    /// PageDown; 4 Ctrl+F, the find word and Enter; 5 Esc and F1; 6 Ctrl+L, a query typed onto the
+    /// address and Enter; 9 the page the address bar's load landed on.
     fn run_input_probe(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         window_id: WindowId,
         rendered: usize,
     ) {
-        if rendered == 2 {
+        use meow_shell::input_probe as probe;
+        if rendered > probe::PROBE_LAST_FRAME {
+            return;
+        }
+        let at = {
             let Some(view) = self.inner.windows.get(&window_id) else {
                 return;
             };
             let size = view.window.surface_size();
-            let at = winit::dpi::PhysicalPosition::new(
+            winit::dpi::PhysicalPosition::new(
                 f64::from(size.width) / 2.0,
                 f64::from(size.height) / 2.0,
-            );
-            for event in meow_shell::input_probe::probe_events(at) {
-                self.window_event(event_loop, window_id, event);
+            )
+        };
+        if let Some(view) = self.inner.windows.get(&window_id) {
+            let doc = view.doc.inner();
+            match rendered {
+                3 => println!("{}", probe::probe_report(&doc)),
+                4 => println!("{}", probe::page_down_report(&doc)),
+                9 => println!(
+                    "{}",
+                    probe::address_report(
+                        self.tabs.tab().nav.current().map(|url| url.as_str()),
+                        &self.tabs.title()
+                    )
+                ),
+                _ => {}
             }
         }
-        if rendered == 3
-            && let Some(view) = self.inner.windows.get(&window_id)
-        {
-            println!(
-                "{}",
-                meow_shell::input_probe::probe_report(&view.doc.inner())
-            );
+        match rendered {
+            5 => println!("{}", probe::find_report(&self.find_title())),
+            6 => println!("{}", probe::title_report(&self.tabs.title())),
+            _ => {}
         }
-        if rendered <= 3
-            && let Some(view) = self.inner.windows.get_mut(&window_id)
-        {
+        let events = match rendered {
+            2 => probe::probe_events(at),
+            3 => probe::page_click(at)
+                .into_iter()
+                .chain(probe::page_down())
+                .collect(),
+            4 => probe::find_keys(),
+            5 => probe::escape().into_iter().chain(probe::f1()).collect(),
+            6 => probe::address_keys(),
+            _ => Vec::new(),
+        };
+        for event in events {
+            self.window_event(event_loop, window_id, event);
+        }
+        if let Some(view) = self.inner.windows.get_mut(&window_id) {
             view.request_redraw();
         }
     }

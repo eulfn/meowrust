@@ -1,23 +1,35 @@
 #!/usr/bin/env bash
-# D452: prove that real input reaches a page through winit, with no interactive session. Like
+# Proves that real input reaches a page through winit, with no interactive session. Like
 # headless_window.sh it starts its own headless weston (`--backend=headless --renderer=gl`) in its own
-# XDG_RUNTIME_DIR, then runs `meow-shell --frames 4 --input-probe` on tests/fixtures/input_probe.html.
+# XDG_RUNTIME_DIR, then runs `meow-shell --frames 9 --input-probe` on tests/fixtures/input_probe.html.
 # After the page has painted and its script has focused `<input id=probe>`, the shell feeds its own
-# `window_event` a pointer move, a wheel turn down and the keys m-e-o-w, the winit events a person
-# would make, and prints `input-probe: scrolled=<y> typed=<text>` a frame later.
+# `window_event` the winit events a person would make, in five steps, and prints one line after each:
 #
-# It fails loudly unless the shell exits 0, prints exactly one probe line, the viewport scrolled
-# (y > 0), and the input holds exactly `meow`. Exit codes: 0 the proof held; the shell's own code when
-# the run fails; 1 for a failed check or a timeout; 3 when weston is not on PATH.
+#   1. a pointer move, a wheel turn down and the keys m-e-o-w:
+#      `input-probe: scrolled=<y> typed=<text>`;
+#   2. a click on the page (the field loses the focus) and a PageDown:
+#      `input-probe: page-down scrolled=<y>`, past the wheel's own;
+#   3. Ctrl+F, `meow`, Enter: `input-probe: find-status <title>`;
+#   4. F1: `input-probe: f1-title <title>`, the help page;
+#   5. Ctrl+L, `?probe=1` typed onto the page's own address, Enter:
+#      `input-probe: address url=<url> title=<title>`.
+#
+# It fails loudly unless the shell exits 0, prints all five lines once each, and every one says what
+# its step must have done. Exit codes: 0 the proof held; the shell's own code when the run fails; 1
+# for a failed check or a timeout; 3 when weston is not on PATH.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd -- "$SCRIPT_DIR/.." && pwd)
 cd "$ROOT"
 
-FRAMES=4
+FRAMES=9
 PAGE=tests/fixtures/input_probe.html
 WANT_TEXT=meow
+WANT_FIND="find: meow (1/1)"
+WANT_F1="Help — "
+WANT_URL="file://$ROOT/$PAGE?probe=1"
+WANT_TITLE="input probe — "
 TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/target}
 SHELL_BIN=$TARGET_DIR/debug/meow-shell
 
@@ -43,9 +55,10 @@ fi
 
 # 2. Its own runtime dir and its own weston. Never touch another script's or the user's
 #    XDG_RUNTIME_DIR, and never `pkill weston` — only the PID started here is killed (trap below).
-#    A short, fixed `/tmp/mw.XXXXXX` prefix, not `$TMPDIR`: a deep TMPDIR (a nix-shell, say) makes
-#    the socket path exceed the 108-byte `sun_path` limit and weston refuses to start.
-RUNTIME_DIR=$(mktemp -d /tmp/mw.XXXXXX)
+#    Under ./target, not /tmp (which is RAM on this laptop) and not a deep TMPDIR (a nix-shell, say),
+#    whose socket path would exceed the 108-byte `sun_path` limit and make weston refuse to start.
+mkdir -p "$TARGET_DIR"
+RUNTIME_DIR=$(mktemp -d "$TARGET_DIR/mw.XXXXXX")
 SOCKET="mw-$$"
 SOCKET_PATH=$RUNTIME_DIR/$SOCKET
 WESTON_LOG=$RUNTIME_DIR/weston.log
@@ -128,12 +141,24 @@ if [ "$rendered" != "$FRAMES" ]; then
   fail "rendered $rendered frames, expected $FRAMES"
 fi
 
-# 6. The probe's own line: exactly one, a scroll past 0, and the keys typed into the input.
+# 6. The probe's own lines: one per step, each saying what its step must have done.
 probe_lines=$(grep -cE '^input-probe: ' "$STDOUT_LOG" || true)
-if [ "$probe_lines" -ne 1 ]; then
-  fail "expected exactly one 'input-probe: ' line, got $probe_lines"
+if [ "$probe_lines" -ne 5 ]; then
+  fail "expected exactly five 'input-probe: ' lines, got $probe_lines"
 fi
-probe_line=$(grep -E '^input-probe: ' "$STDOUT_LOG")
+
+# one_line RE WHAT: the single line matching RE, or a failure naming WHAT.
+one_line() {
+  local count
+  count=$(grep -cE "$1" "$STDOUT_LOG" || true)
+  if [ "$count" -ne 1 ]; then
+    fail "expected exactly one $2 line, got $count"
+  fi
+  grep -E "$1" "$STDOUT_LOG"
+}
+
+# 6a. The pointer and the wheel moved the page and the keys typed the word.
+probe_line=$(one_line '^input-probe: scrolled=[^ ]+ typed=.*$' 'pointer/wheel/typed')
 scrolled=$(sed -nE 's/^input-probe: scrolled=([^ ]+) typed=.*$/\1/p' <<<"$probe_line")
 typed=$(sed -nE 's/^input-probe: scrolled=[^ ]+ typed=(.*)$/\1/p' <<<"$probe_line")
 if ! awk -v y="$scrolled" 'BEGIN { exit !(y + 0 > 0) }'; then
@@ -143,7 +168,41 @@ if [ "$typed" != "$WANT_TEXT" ]; then
   fail "the input holds '$typed', expected '$WANT_TEXT': $probe_line"
 fi
 
-# 6. Name the adapter and reject a software/CPU device, so llvmpipe passing as the Intel GPU is
+# 6b. PageDown scrolled further than the wheel: the click took the focus off the field.
+down_line=$(one_line '^input-probe: page-down scrolled=[^ ]+$' 'page-down')
+down=$(sed -nE 's/^input-probe: page-down scrolled=([^ ]+)$/\1/p' <<<"$down_line")
+if ! awk -v a="$scrolled" -v b="$down" 'BEGIN { exit !(b + 0 > a + 0) }'; then
+  fail "PageDown did not scroll past the wheel ($scrolled -> $down): $down_line"
+fi
+
+# 6c. Find found the one word and named it.
+find_line=$(one_line '^input-probe: find-status .+$' 'find-status')
+find_status=${find_line#input-probe: find-status }
+if [ "$find_status" != "$WANT_FIND" ]; then
+  fail "the find status is '$find_status', expected '$WANT_FIND': $find_line"
+fi
+
+# 6d. F1 showed the generated help page, whose title names it.
+f1_line=$(one_line '^input-probe: f1-title .+$' 'f1-title')
+f1_title=${f1_line#input-probe: f1-title }
+case $f1_title in
+  "$WANT_F1"*) ;;
+  *) fail "the title after F1 is '$f1_title', expected it to start '$WANT_F1': $f1_line" ;;
+esac
+
+# 6e. Ctrl+L, the address and Enter loaded the page, and the tab kept its address.
+address_line=$(one_line '^input-probe: address url=[^ ]+ title=.*$' 'address')
+url=$(sed -nE 's/^input-probe: address url=([^ ]+) title=.*$/\1/p' <<<"$address_line")
+title=${address_line##* title=}
+if [ "$url" != "$WANT_URL" ]; then
+  fail "the tab's URL is '$url', expected '$WANT_URL': $address_line"
+fi
+case $title in
+  "$WANT_TITLE"*) ;;
+  *) fail "the title after the address load is '$title', expected it to start '$WANT_TITLE': $address_line" ;;
+esac
+
+# 7. Name the adapter and reject a software/CPU device, so llvmpipe passing as the Intel GPU is
 #    impossible. The device type is the last field of the `adapter: <name> <backend> <type>` line.
 adapter_lines=$(grep -cE '^adapter: ' "$STDOUT_LOG" || true)
 if [ "$adapter_lines" -ne 1 ]; then
@@ -155,5 +214,5 @@ if [ "$device_type" = "Cpu" ]; then
   fail "adapter is a software/CPU device: $adapter_line"
 fi
 
-say "PROVED scrolled=$scrolled typed=$typed adapter='$adapter_line'"
+say "PROVED scrolled=$scrolled page-down=$down find='$find_status' f1='$f1_title' url=$url title='$title' adapter='$adapter_line'"
 exit 0
