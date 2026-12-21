@@ -6138,7 +6138,8 @@ Not covered, and recorded in KNOWN_ISSUES: the scroll keys' instant path (`PageD
 restore and find) and moves blitz-dom makes on its own still fire no `scrollend`; CSS `scroll-behavior` is
 still not read (stylo 0.25 does not parse it for servo, so a vendored accessor would read only `auto`).
 
-Ceiling: one event per moved box per frame and one `scrollend` per glide; the element-scroll queue of D534.
+Ceiling: one `scroll` per moved box per frame and one `scrollend` per glide; for a script's scrolls, one of
+each per box per tick (a box holds one pending scroll, and the shell starts them all on one clock).
 
 Verify: `crates/meow-shell/tests/scroll_events.rs` (5 tests: a box glide's events, an instant box scroll, an
 instant window scroll, a pixel wheel over a box and over the page, two smooth box `scrollBy`s adding up) was
