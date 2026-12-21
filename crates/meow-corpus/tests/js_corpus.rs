@@ -48,9 +48,19 @@ fn html(case: &str) -> String {
         ),
         // J4: ten scripts that never return; the 2 s budget is per script.
         "j4" => script("for (;;) {}").repeat(10),
-        // J5: JS-built nesting. 300 is under the debug-build stack limit, 2000 is over it.
+        // J5: JS-built nesting.
         "j5_300" => script(&nest(300)),
-        "j5_2000" => script(&nest(2000)),
+        "j5_depth_cap" => script(&format!(
+            "setTimeout(function () {{ document.body.id = 'depth-timer-ran'; }}, 0);\n\
+             {}\n\
+             var last = piece(192); p.appendChild(last[0]); p = last[1];\n\
+             var over = document.createElement('div'); over.id = 'over-depth-limit';\n\
+             try {{ p.appendChild(over); }} catch (error) {{\n\
+                 if (!(error instanceof RangeError)) throw error;\n\
+                 p.id = 'at-depth-limit';\n\
+             }}",
+            nest_pieces(8000)
+        )),
         // P2-17: script depth at and past the limit (`meow_shell::depth::MAX_DEPTH`, D107). 8000 is under it
         // and must build and lay out; 9000 is over it, so the script's own insertion throws and the page
         // still finishes.
@@ -109,6 +119,24 @@ fn child() {
         .spawn(move || {
             let started = Instant::now();
             let mut doc = meow_shell::build_page(&page, "probe.html", None);
+            if case == "j5_depth_cap" {
+                use meow_shell::depth::{IMPLIED, MAX_DEPTH, measure};
+
+                assert!(
+                    doc.query_selector("#over-depth-limit").unwrap().is_none(),
+                    "the script attached a node past the depth limit"
+                );
+                assert!(
+                    doc.query_selector("#at-depth-limit").unwrap().is_some(),
+                    "the last allowed level stayed attached after the next append threw RangeError"
+                );
+                assert_eq!(measure(&doc).depth, MAX_DEPTH + IMPLIED);
+                doc.tick(Instant::now() + Duration::from_millis(20));
+                assert!(
+                    doc.query_selector("#depth-timer-ran").unwrap().is_some(),
+                    "the timer scheduled before the insertion attempt ran"
+                );
+            }
             println!("PROBE_BUILT secs={:.2}", started.elapsed().as_secs_f64());
             let mut viewport = doc.viewport().clone();
             viewport.window_size = (800, 600);
@@ -268,9 +296,8 @@ fn j5_js_built_nesting_under_the_stack_limit_survives() {
 }
 
 #[test]
-fn j5_2000_deep_js_nesting_does_not_crash() {
-    // It aborted on the old 8 MiB probe stack; the shell's 256 MiB stack is what the browser has.
-    let o = run("j5_2000");
+fn j5_script_built_nesting_past_the_depth_limit_is_refused() {
+    let o = run("j5_depth_cap");
     assert!(o.finished(), "{}", o.describe());
 }
 
