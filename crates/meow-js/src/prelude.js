@@ -5086,7 +5086,17 @@
         parts.push({ type: "infinity", value: "∞" });
       } else {
         let a = Math.abs(x);
-        if (o.style === "percent") a *= 100;
+        const exponentStep = o.notation === "scientific" ? 1 : o.notation === "engineering" ? 3 : 0;
+        let exponent = 0;
+        if (exponentStep && a !== 0) {
+          const [coefficient, power] = a.toExponential().split("e");
+          // Scaling the exponent keeps even the largest finite percentages finite.
+          const scaledPower = Number(power) + (o.style === "percent" ? 2 : 0);
+          exponent = Math.floor(scaledPower / exponentStep) * exponentStep;
+          a = Number(coefficient + "e" + (scaledPower - exponent));
+        } else if (!exponentStep && o.style === "percent") {
+          a *= 100;
+        }
         let suffix = "";
         let d = o;
         if (o.notation === "compact") {
@@ -5095,7 +5105,11 @@
           }
           d = a < 100 ? Object.assign({}, o, { maxSig: 2 }) : Object.assign({}, o, { maxFD: 0, minFD: 0 });
         }
-        const [int, frac] = digits(a, d);
+        let [int, frac] = digits(a, d);
+        if (exponentStep && Number(int) >= 10 ** exponentStep) {
+          exponent += exponentStep;
+          [int, frac] = digits(1, d);
+        }
         const ints = o.useGrouping ? group(int).split(",") : [int];
         ints.forEach((g, i) => {
           if (i) parts.push({ type: "group", value: "," });
@@ -5106,6 +5120,11 @@
           parts.push({ type: "fraction", value: frac });
         }
         if (suffix) parts.push({ type: "compact", value: suffix });
+        if (exponentStep) {
+          parts.push({ type: "exponentSeparator", value: "E" });
+          if (exponent < 0) parts.push({ type: "exponentMinusSign", value: "-" });
+          parts.push({ type: "exponentInteger", value: String(Math.abs(exponent)) });
+        }
       }
       if (o.style === "percent") parts.push({ type: "percentSign", value: "%" });
       return parts;

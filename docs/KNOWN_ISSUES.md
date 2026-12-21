@@ -292,12 +292,13 @@
   an actual resize or scroll into view. | minor | js-observers | open, intentional stubs pinned by
   `crates/meow-js/tests/observers.rs`
 - **`Intl` formats in US English only.** QuickJS has no `Intl`; the prelude's (D366) has `NumberFormat`
-  (decimal, percent, currency with a fixed symbol table, compact K/M/B/T, significant digits),
+  (decimal, percent, currency with a fixed symbol table, scientific and engineering notation,
+  compact K/M/B/T, significant digits),
   `DateTimeFormat` (the field options, `dateStyle`/`timeStyle`, `formatToParts`), `PluralRules`
   (English cardinal and ordinal), `Collator` (accents and case after the letters, `numeric`),
   `RelativeTimeFormat` and `ListFormat`, and `toLocaleString`/`localeCompare` answer through them.
   Every locale resolves to `en-US` and formats as it; there is no `Segmenter`, `DisplayNames`,
-  `Locale`, scientific notation (it formats as standard) or unit names. A named time zone other than
+  `Locale` or unit names. A named time zone other than
   UTC or `Etc/GMT±N` keeps the local clock's offset, so a page that asks for `America/New_York` on a
   machine set to UTC gets UTC times. | minor | D366 | open
 - **`crypto.subtle` only supports digests and raw HMAC keys.** In secure contexts, SHA-1, SHA-256,
