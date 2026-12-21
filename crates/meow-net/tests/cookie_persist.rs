@@ -268,6 +268,35 @@ fn a_second_unknown_header_file_keeps_the_first_backup() {
     );
 }
 
+/// `.bak` already holds one other-version file; the next one goes to a slot of its own, so neither
+/// file's cookies are destroyed by the save that follows.
+#[test]
+fn a_second_other_version_file_is_set_aside_beside_the_first_backup() {
+    let _one = serialized();
+    let dir = TmpDir::new("cookie-second-backup-slot");
+    let first = "# meowrust cookies 8\n\
+                 127.0.0.1\t/\tfirst=1; Path=/; Expires=Thu, 01 Jan 2099 00:00:00 GMT\n";
+    let second = "# meowrust cookies 9\n\
+                  127.0.0.1\t/\tsecond=1; Path=/; Expires=Thu, 01 Jan 2099 00:00:00 GMT\n";
+    let bak = dir.join(format!("{FILE}.bak"));
+    std::fs::write(&bak, first).unwrap();
+    std::fs::write(dir.join(FILE), second).unwrap();
+    meow_net::set_cookie_dir(Some(dir.to_path_buf()));
+    meow_net::save_cookies_now();
+    meow_net::set_cookie_dir(None);
+    assert_eq!(
+        std::fs::read_to_string(&bak).unwrap(),
+        first,
+        "the second file replaced the first backup"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join(format!("{FILE}.bak-1"))).unwrap_or_default(),
+        second,
+        "the second other-version file was destroyed by the next save"
+    );
+    assert!(saved(&dir).starts_with("# meowrust cookies 2\n"));
+}
+
 /// A `document.cookie` write with a `Max-Age` is saved the way a response's is — made absolute by the
 /// write and marked dirty by the write itself, never by the exit save — so a restart keeps it. The
 /// debounced writer is the only save here: nothing calls `save_cookies_now`.

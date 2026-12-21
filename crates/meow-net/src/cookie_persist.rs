@@ -32,6 +32,23 @@ const HEADER_PREFIX: &str = "# meowrust cookies ";
 /// file is treated as corrupt rather than read in part.
 const MAX_COOKIE_FILE_BYTES: u64 = 8 << 20;
 
+/// How many other-version cookie files are kept beside the live one: `cookies.tsv.bak` first, then
+/// `cookies.tsv.bak-1` up to this many copies. Past it another file is only logged, so a run of them
+/// cannot grow the data home without bound.
+const KEPT_BACKUPS: u32 = 3;
+
+/// A free backup slot for `path`'s cookie file, oldest generation first: `cookies.tsv.bak`, then
+/// `cookies.tsv.bak-1` … so a second other-version file never replaces the first backup. `None` when
+/// all [`KEPT_BACKUPS`] slots are taken.
+fn free_backup(path: &Path) -> Option<PathBuf> {
+    (0..KEPT_BACKUPS)
+        .map(|generation| match generation {
+            0 => path.with_file_name(format!("{COOKIE_FILE}.bak")),
+            n => path.with_file_name(format!("{COOKIE_FILE}.bak-{n}")),
+        })
+        .find(|slot| !slot.exists())
+}
+
 /// How long a change waits before it is written, so a page that sets twenty cookies in a burst costs one
 /// write, not twenty.
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
@@ -241,26 +258,27 @@ fn load_cookies(agent: &ureq::Agent, order: &Mutex<VecDeque<CookieKey>>, path: &
         _ => {
             // A file from another version of the cookie format is set aside before it is replaced,
             // so its cookies survive for recovery. An empty, truncated or non-cookie file is not
-            // worth the one `.bak` slot, and an existing backup already holds real cookies.
+            // worth a backup slot; an occupied slot is never overwritten.
             let other_version = text
                 .lines()
                 .next()
                 .is_some_and(|line| line.starts_with(HEADER_PREFIX));
-            let backup = path.with_file_name(format!("{COOKIE_FILE}.bak"));
-            if other_version && !backup.exists() {
-                if let Err(err) = std::fs::rename(path, &backup) {
-                    eprintln!(
-                        "meow-net: could not set cookie file {} aside as {}: {err}",
-                        path.display(),
-                        backup.display()
-                    );
+            if other_version {
+                match free_backup(path) {
+                    Some(backup) => {
+                        if let Err(err) = std::fs::rename(path, &backup) {
+                            eprintln!(
+                                "meow-net: could not set cookie file {} aside as {}: {err}",
+                                path.display(),
+                                backup.display()
+                            );
+                        }
+                    }
+                    None => eprintln!(
+                        "meow-net: cookie file {} is from another version, and {KEPT_BACKUPS} backups are already kept",
+                        path.display()
+                    ),
                 }
-            } else if other_version {
-                eprintln!(
-                    "meow-net: cookie file {} is from another version, but {} is already kept",
-                    path.display(),
-                    backup.display()
-                );
             }
             eprintln!(
                 "meow-net: cookie file {} is not a cookie file; starting with no saved cookies",

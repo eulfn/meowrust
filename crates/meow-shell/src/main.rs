@@ -2174,8 +2174,7 @@ impl Shell {
                     // The rewrite failed, so the record is still in the file: do not offer to undo it.
                     "Cannot remove bookmark"
                 } else if self.removed.as_ref().is_some_and(|(page, _)| *page == url) {
-                    let entry = self.removed.take().map(|(_, entry)| entry);
-                    if entry.is_some_and(|entry| self.store.restore(entry)) {
+                    if self.store.restore_removed(&mut self.removed, &url) {
                         "Bookmark restored"
                     } else {
                         "Cannot restore bookmark"
