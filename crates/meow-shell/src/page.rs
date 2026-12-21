@@ -413,11 +413,20 @@ impl PageDoc {
             .map(|js| js.take_box_scrolls())
             .unwrap_or_default();
         for request in boxes {
-            if request.smooth {
+            if request.by {
+                let (x, y) = self.box_target(request.node);
+                let (x, y) = (x + request.x, y + request.y);
+                self.glide_box(request.node, x, y, true, Instant::now());
+            } else if request.smooth {
                 self.glide_box(request.node, request.x, request.y, true, Instant::now());
             } else {
-                // The native already moved the box: an instant scroll ends its glide where it landed.
+                // The native already moved the box: an instant scroll ends its glide where it landed,
+                // and the page hears the move and its end at once (Scroll events reach the page).
                 self.box_glides.retain(|(id, _)| *id != request.node);
+                if request.moved {
+                    self.box_event(request.node, "scroll");
+                    self.box_event(request.node, "scrollend");
+                }
             }
         }
         let Some(request) = self.js.as_mut().and_then(|js| js.take_scroll()) else {
@@ -439,9 +448,12 @@ impl PageDoc {
         if smooth {
             self.glide_to(target, Instant::now());
         } else {
-            // An instant move ends any glide where it lands.
+            // An instant move ends any glide where it lands, and ends at once: its `scrollend` follows
+            // its `scroll` (Scroll events reach the page).
             self.glide = None;
-            self.scroll_to(target);
+            if self.scroll_to(target) {
+                self.viewport_scroll_ended();
+            }
         }
     }
 
@@ -759,6 +771,9 @@ impl PageDoc {
         }
         let glides = std::mem::take(&mut self.box_glides);
         let mut moved = false;
+        // The page hears one `scroll` at each box a sample moved and one `scrollend` at each box whose
+        // glide ended, after the samples (Scroll events reach the page).
+        let mut events = Vec::new();
         let mut keep = Vec::with_capacity(glides.len());
         {
             let mut doc = self.inner_mut();
@@ -771,10 +786,16 @@ impl PageDoc {
                 let x = glide.x.offset_at(now, max.x);
                 let y = glide.y.offset_at(now, max.y);
                 doc.scroll_to(id, x, y, blitz_dom::ScrollBehavior::Instant);
-                moved |= doc
+                let this = doc
                     .get_node(id)
                     .is_some_and(|n| *n.scroll_offset() != before);
-                if !(glide.x.done(now) && glide.y.done(now)) {
+                moved |= this;
+                if this {
+                    events.push((id, "scroll"));
+                }
+                if glide.x.done(now) && glide.y.done(now) {
+                    events.push((id, "scrollend"));
+                } else {
                     keep.push((id, glide));
                 }
             }
@@ -785,7 +806,30 @@ impl PageDoc {
         // A box glide started while this one ran (none can, but the order is kept) goes after.
         keep.append(&mut self.box_glides);
         self.box_glides = keep;
+        for (id, ty) in events {
+            self.box_event(id, ty);
+        }
         moved
+    }
+
+    /// One `scroll` or `scrollend` at element `id`, which does not bubble (Scroll events reach the page).
+    fn box_event(&mut self, id: NodeId, ty: &str) {
+        self.with_js(|page| {
+            if let Some(js) = &page.js {
+                js.enter(&mut page.html, |_| {
+                    js.dispatch(ty, false, &[id], &[]);
+                });
+            }
+        });
+    }
+
+    /// One `scrollend` at the document and window, for a viewport move that ended as it happened.
+    fn viewport_scroll_ended(&mut self) {
+        self.with_js(|page| {
+            if let Some(js) = &page.js {
+                js.enter(&mut page.html, |_| js.scroll_ended());
+            }
+        });
     }
 
     /// Glide element `id`'s own box to `(x, y)`, or send its running glide there from where the box
@@ -1118,11 +1162,7 @@ impl PageDoc {
             let lines = matches!(wheel.delta, BlitzWheelDelta::Lines(..));
             let before = self.inner().viewport_scroll().y;
             let hovered = self.inner().get_hover_node_id();
-            let boxes = if lines {
-                self.box_offsets_from(hovered)
-            } else {
-                Vec::new()
-            };
+            let boxes = self.box_offsets_from(hovered);
             // blitz-dom scrolls for a wheel as it handles it; the page hears the move as a `scroll`.
             if self.js.is_some() {
                 self.drive(|d| d.handle_ui_event(event));
@@ -1132,8 +1172,24 @@ impl PageDoc {
             }
             if lines {
                 self.glide_wheel(before, &boxes);
+                self.report_scroll();
+            } else {
+                // A pixel wheel moves at once: each box and the viewport it moved hear a `scroll` and,
+                // since this move is whole, a `scrollend` (Scroll events reach the page).
+                for (id, was) in boxes {
+                    let now = self
+                        .inner()
+                        .get_node(id)
+                        .map_or(was, |n| (n.scroll_offset().x, n.scroll_offset().y));
+                    if now != was {
+                        self.box_event(id, "scroll");
+                        self.box_event(id, "scrollend");
+                    }
+                }
+                if self.report_scroll() {
+                    self.viewport_scroll_ended();
+                }
             }
-            self.report_scroll();
             return;
         }
         if self.js.is_some() {

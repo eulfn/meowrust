@@ -65,12 +65,12 @@
   glide on the loop's frame clock and retarget mid-way (`crates/meow-shell/tests/smooth_scroll.rs`,
   `crates/meow-shell/tests/box_scroll.rs`). A key with focus inside a scroll box glides the innermost box that can
   still move that way, and `scrollIntoView` scrolls the innermost box around the element as well as the page.
-  `'instant'`, `'auto'`, the two-number form, `scrollTop`/`scrollLeft` and a wheel in pixels (a trackpad) jump. Only
-  the viewport's glide ends with a `scrollend`: an element's own `scroll` and `scrollend` are still not fired, as
-  before. An element's `scrollBy({ behavior: 'smooth' })` counts from where the box stands, not from where a running
-  glide is going. A clicked fragment link adds no history entry and fires no `hashchange`. CSS
-  `scroll-behavior: smooth` is not read: stylo 0.25 does not parse it for servo. An instant scroll fires no
-  `scrollend`.
+  `'instant'`, `'auto'`, the two-number form, `scrollTop`/`scrollLeft` and a wheel in pixels (a trackpad) jump. The
+  page hears `scroll` while the viewport or a box moves and one `scrollend` when it stops, at the document or at the
+  box (D535, `crates/meow-shell/tests/scroll_events.rs`); a scroll key's instant path (`PageDoc::scroll`, used by
+  history restore and find) and a move blitz-dom makes on its own still fire no `scrollend`. A clicked fragment link
+  adds no history entry and fires no `hashchange`. CSS `scroll-behavior: smooth` is not read: stylo 0.25 does not
+  parse it for servo.
 - **The address bar is a plain drawn field (D20, D445).** A row under the tab strip shows the tab's address, and
   Ctrl+L or a click in it opens the entry, with the caret at the clicked character; a click on the page closes it
   (`crates/meow-shell/tests/address_field.rs`; the click path itself needs a window and is untested headless). The
