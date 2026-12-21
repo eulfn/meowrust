@@ -58,10 +58,11 @@ fn target_tmp() -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
 }
 
-/// The child's page file. One name: cases run one at a time ([`ONE_CASE`]) and the child reads it
-/// before the parent returns.
+/// The child's page file. Cases run one at a time ([`ONE_CASE`]) and the child reads it before the
+/// parent returns; the name carries this process's pid so two runs against one target dir cannot
+/// overwrite each other's failing page.
 fn page_file() -> PathBuf {
-    target_tmp().join("fuzz_pages_case.html")
+    target_tmp().join(format!("fuzz_pages_case.{}.html", std::process::id()))
 }
 
 /// Peak resident memory of this process in KiB (`VmHWM`), 0 if unreadable.
@@ -222,11 +223,36 @@ fn config() -> Config {
         rng_seed: RngSeed::Fixed(read("MEOW_FUZZ_SEED").unwrap_or(DEFAULT_SEED)),
         // Nothing is written next to the tests: a failure prints its page instead.
         failure_persistence: None,
-        // Shrinking runs real pages, so it is bounded by both counts.
-        max_shrink_iters: 60,
+        // Shrinking runs real pages, so it is bounded by both counts. A layout that hangs costs the
+        // full case deadline on each iteration, so ten keeps a hung shrink inside a few minutes
+        // instead of an hour.
+        max_shrink_iters: 10,
         max_shrink_time: 30_000,
         ..Config::default()
     }
+}
+
+/// Two runs of this binary against one target dir must not overwrite each other's case page: the
+/// name carries this process's pid.
+#[test]
+fn the_case_file_name_is_this_process_own() {
+    let name = page_file()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(
+        name.contains(&std::process::id().to_string()),
+        "case page name has no pid: {name}"
+    );
+}
+
+/// A shrink step that hangs costs the full case deadline, so the iteration count stays small
+/// enough to bound a hung gate.
+#[test]
+fn shrinking_is_capped_at_ten_iterations() {
+    let iters = config().max_shrink_iters;
+    assert!(iters <= 10, "shrink iterations: {iters}");
 }
 
 #[test]
