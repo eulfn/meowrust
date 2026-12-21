@@ -229,7 +229,7 @@ fn two_spellings_of_one_address_save_once_and_one_removal_empties_the_file() {
         "the newest title replaces the old one"
     );
 
-    assert!(store.unbookmark("https://example.com/a"));
+    assert!(store.unbookmark("https://example.com/a").is_some());
     assert!(rows(&file).is_empty(), "{:?}", rows(&file));
 }
 
@@ -505,7 +505,7 @@ fn removing_normalised_duplicates_updates_both_pages() {
     assert!(store.bookmarks_page().contains("Ctrl+Shift+B"));
     assert!(store.start_page().contains(&link));
 
-    assert!(store.unbookmark(url));
+    assert!(store.unbookmark(url).is_some());
     for page in [store.bookmarks_page(), store.start_page()] {
         assert!(!page.contains(&link));
         assert!(!page.contains("EXAMPLE.com"));
@@ -516,9 +516,9 @@ fn removing_normalised_duplicates_updates_both_pages() {
         !backup.exists(),
         "a removal from a clean file wrote a backup"
     );
-    assert!(!store.unbookmark(url));
+    assert!(store.unbookmark(url).is_none());
     assert_eq!(fs::read(&file).unwrap(), keep.as_bytes());
-    assert!(store.unbookmark("https://example.com/a?q=1"));
+    assert!(store.unbookmark("https://example.com/a?q=1").is_some());
     assert!(
         !backup.exists(),
         "a removal from a clean file wrote a backup"
@@ -535,7 +535,7 @@ fn unbookmarking_one_url_keeps_the_other_and_the_page_drops_it() {
     store.bookmark("https://example.com/b", "B");
 
     assert!(
-        store.unbookmark("https://example.com/a"),
+        store.unbookmark("https://example.com/a").is_some(),
         "a bookmark was not removed"
     );
 
@@ -574,7 +574,7 @@ fn unbookmarking_a_missing_url_leaves_the_file_byte_identical() {
         !home.file("bookmarks.tsv.bak").exists(),
         "a missing URL wrote a backup"
     );
-    assert!(!removed, "a missing URL reported a removal");
+    assert!(removed.is_none(), "a missing URL reported a removal");
 }
 
 /// The rewrite drops every line the reader skips, so unbookmarking from a damaged file copies it
@@ -591,7 +591,7 @@ fn unbookmarking_from_a_damaged_file_backs_it_up_first() {
                     https://b.test/\tB\t1700000001\t1\n";
     fs::write(&file, original).unwrap();
 
-    assert!(home.store().unbookmark("https://a.test/"));
+    assert!(home.store().unbookmark("https://a.test/").is_some());
 
     let urls: Vec<String> = rows(&file).into_iter().map(|row| row[0].clone()).collect();
     assert_eq!(urls, ["https://b.test/"], "only the removed bookmark went");
@@ -616,7 +616,10 @@ fn a_removal_from_a_clean_file_leaves_the_backup_for_the_damaged_rewrite_after_i
     let backup = home.file("bookmarks.tsv.bak");
     store.bookmark("https://a.test/", "A");
     store.bookmark("https://b.test/", "B");
-    assert!(store.unbookmark("https://a.test/"), "no bookmark removed");
+    assert!(
+        store.unbookmark("https://a.test/").is_some(),
+        "no bookmark removed"
+    );
 
     let mut edited = fs::read(&file).expect("the bookmarks file");
     edited.extend_from_slice(b"half\ta cell\n");
@@ -632,4 +635,77 @@ fn a_removal_from_a_clean_file_leaves_the_backup_for_the_damaged_rewrite_after_i
     let urls: Vec<String> = rows(&file).into_iter().map(|row| row[0].clone()).collect();
     assert_eq!(urls.len(), 2, "{urls:?}");
     assert!(urls.iter().any(|url| url == "https://c.test/"), "{urls:?}");
+}
+
+/// Ctrl+Shift+B's undo, in the store: a removal hands back the record it took — the URL as saved, the
+/// title and the time the line had — and `restore` writes that same line back at the place its time
+/// names, so the file the undo leaves is the file the removal found. The record it puts back can be
+/// removed again, with the same answer.
+#[test]
+fn a_removal_hands_back_its_record_and_restore_puts_the_line_back_in_its_place() {
+    let home = Home::new();
+    let file = home.file("bookmarks.tsv");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let original = "https://a.test/\tA\t1700000000\t0\n\
+                    https://b.test/\tB\t1700000001\t0\n\
+                    https://c.test/\tC\t1700000003\t0\n";
+    fs::write(&file, original).unwrap();
+
+    let removed = home
+        .store()
+        .unbookmark("https://b.test/")
+        .expect("no record removed");
+    assert_eq!(removed.url, "https://b.test/");
+    assert_eq!(removed.title, "B");
+    assert_eq!(removed.time, "1700000001");
+    let urls = || {
+        rows(&file)
+            .into_iter()
+            .map(|row| row[0].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(urls(), ["https://a.test/", "https://c.test/"]);
+
+    assert!(home.store().restore(removed.clone()), "the restore failed");
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        original.as_bytes(),
+        "the undo did not leave the file the removal found"
+    );
+
+    let again = home
+        .store()
+        .unbookmark("https://b.test/")
+        .expect("the restored record cannot be removed");
+    assert_eq!(again, removed);
+}
+
+/// A data home the rewrite cannot write hands back nothing and leaves the record where it was, so the
+/// window fills no undo slot with a record the file still holds; `is_bookmarked` tells that failed
+/// removal apart from one that found nothing.
+#[test]
+fn a_read_only_data_home_removes_nothing_and_leaves_nothing_to_restore() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let home = Home::new();
+    let store = home.store();
+    store.bookmark("https://a.test/", "A");
+    let file = home.file("bookmarks.tsv");
+    let before = fs::read(&file).unwrap();
+    let dir = file.parent().unwrap().to_path_buf();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+
+    let removed = store.unbookmark("https://a.test/");
+
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(removed.is_none(), "a read-only home reported a removal");
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        before,
+        "a read-only home rewrote the file"
+    );
+    assert!(
+        store.is_bookmarked("https://a.test/"),
+        "the record is gone from a read-only home"
+    );
 }

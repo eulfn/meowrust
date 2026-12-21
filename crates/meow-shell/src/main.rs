@@ -37,7 +37,9 @@ use meow_shell::page::{FilePrompt, PageDoc, unload_document};
 use meow_shell::scheme;
 use meow_shell::screenshot;
 use meow_shell::session::Session;
-use meow_shell::store::{BOOKMARKS_URL, HELP_URL, HISTORY_URL, START_URL, Store};
+use meow_shell::store::{
+    BOOKMARKS_URL, Entry as StoreEntry, HELP_URL, HISTORY_URL, START_URL, Store,
+};
 use meow_shell::{
     EarlyRedraw, build_document, build_page_with_referrer_unscripted, page_label, page_refresh,
 };
@@ -682,6 +684,11 @@ struct Shell {
     links: LinkNav,
     /// Bookmarks and visit logs under $XDG_DATA_HOME/meowrust.
     store: Store,
+    /// Ctrl+Shift+B's undo slot: the page URL the last removal this run was made from, and the record
+    /// it took, so a second press on that same page puts it back with its own time. A removal the
+    /// rewrite could not make fills nothing, a later removal that succeeds replaces what the slot
+    /// holds, and Ctrl+D clears it.
+    removed: Option<(String, StoreEntry)>,
     /// The open tabs' URLs, kept current so a restart or a crash reopens them (T3).
     session: Session,
     /// A navigation fetching on its own thread (D94); the window stays responsive while it runs.
@@ -802,6 +809,7 @@ impl Shell {
             mods: ModifiersState::empty(),
             links,
             store: Store::new(),
+            removed: None,
             session: Session::new(),
             pending: None,
             restoring: None,
@@ -2132,7 +2140,9 @@ impl Shell {
             }
             Action::Bookmark => {
                 // Ctrl+D: bookmark the current page and flash the state for TITLE_HOLD, as
-                // Ctrl+Shift+B does; a generated page has no address to keep.
+                // Ctrl+Shift+B does; a generated page has no address to keep. The key also ends
+                // Ctrl+Shift+B's undo: what that slot holds is not offered again.
+                self.removed = None;
                 if let Some(url) = self.tabs.tab().nav.current().map(|u| u.to_string())
                     && !url.starts_with("meow://")
                 {
@@ -2147,8 +2157,23 @@ impl Shell {
                 let Some(url) = self.tabs.tab().nav.current().map(|u| u.to_string()) else {
                     return true;
                 };
-                let message = if !url.starts_with("meow://") && self.store.unbookmark(&url) {
+                let message = if url.starts_with("meow://") {
+                    "No bookmark removed"
+                } else if let Some(removed) = self.store.unbookmark(&url) {
+                    // The key is its own undo: the record it just took can go back with its own time
+                    // while the page it names is still open.
+                    self.removed = Some((url, removed));
                     bookmark_flash(false)
+                } else if self.store.is_bookmarked(&url) {
+                    // The rewrite failed, so the record is still in the file: do not offer to undo it.
+                    "Cannot remove bookmark"
+                } else if self.removed.as_ref().is_some_and(|(page, _)| *page == url) {
+                    let entry = self.removed.take().map(|(_, entry)| entry);
+                    if entry.is_some_and(|entry| self.store.restore(entry)) {
+                        "Bookmark restored"
+                    } else {
+                        "Cannot remove bookmark"
+                    }
                 } else {
                     "No bookmark removed"
                 };
