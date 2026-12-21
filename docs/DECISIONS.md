@@ -6415,3 +6415,25 @@ Verify: `crates/meow-js/tests/modules.rs` —
 lost the reason) and GREEN after; the whole `modules` test file passes, with `cargo fmt --all --check`
 and `cargo clippy --workspace --all-targets -- -D warnings`.
 Date: 2026-12-22.
+## D549: a window is its own frames, so a CMP's frame walk ends at the page
+
+Why: the bbc-news row of the newest compatibility survey logged
+`meow-js: added #1:1: Error: cannot read property '__tcfapiLocator' of undefined`. The page's CMP
+walks the window's frame chain (`window.frames.__tcfapiLocator`) and this build defined `parent`,
+`top`, `opener`, `frameElement`, `closed` and `length` but not `frames`, so the first step was
+`undefined`.
+
+How: the prelude defines `frames` beside them as the same replaceable self-reference
+(`window.frames === window`, the standard's WindowProxy alias). A window here holds no child
+frames, so `window.frames.length` is 0 and `window.frames[0]` is undefined through the existing
+`length` accessor and property lookup; reading a missing member (`__tcfapiLocator`) is undefined
+instead of throwing, and a strict-mode script that assigns `window.frames` replaces the accessor as
+one that assigns `window.top` does.
+
+Ceiling: unchanged. One property on the global object; no loop, cap, budget or timeout moves.
+
+Verify: `crates/meow-js/tests/window_identity.rs`:
+`a_window_is_its_own_frames_and_a_missing_child_reads_undefined` was RED first (the same
+`cannot read property '__tcfapiLocator' of undefined` error) and GREEN after;
+`a_strict_page_may_assign_frames` passes both ways and guards the replaceable setter; the existing
+`parent`/`top`/`opener`/`length` assertions stay green. Date: 2026-12-22.
