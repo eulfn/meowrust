@@ -290,9 +290,128 @@ fn a_second_other_version_file_is_set_aside_beside_the_first_backup() {
         "the second file replaced the first backup"
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join(format!("{FILE}.bak-1"))).unwrap_or_default(),
+        std::fs::read_to_string(dir.join(format!("{FILE}.bak.1"))).unwrap_or_default(),
         second,
         "the second other-version file was destroyed by the next save"
+    );
+    assert!(saved(&dir).starts_with("# meowrust cookies 2\n"));
+}
+
+/// A third other-version file takes the next numbered slot, `.bak.2`, keeping both earlier backups
+/// intact.
+#[test]
+fn a_third_other_version_file_is_set_aside_as_bak_2() {
+    let _one = serialized();
+    let dir = TmpDir::new("cookie-third-backup-slot");
+    let first = "# meowrust cookies 7\n\
+                 127.0.0.1\t/\tfirst=1; Path=/; Expires=Thu, 01 Jan 2099 00:00:00 GMT\n";
+    let second = "# meowrust cookies 8\n\
+                  127.0.0.1\t/\tsecond=1; Path=/; Expires=Thu, 01 Jan 2099 00:00:00 GMT\n";
+    let third = "# meowrust cookies 9\n\
+                 127.0.0.1\t/\tthird=1; Path=/; Expires=Thu, 01 Jan 2099 00:00:00 GMT\n";
+    let bak = dir.join(format!("{FILE}.bak"));
+    let bak1 = dir.join(format!("{FILE}.bak.1"));
+    let bak2 = dir.join(format!("{FILE}.bak.2"));
+    std::fs::write(&bak, first).unwrap();
+    std::fs::write(&bak1, second).unwrap();
+    std::fs::write(dir.join(FILE), third).unwrap();
+    meow_net::set_cookie_dir(Some(dir.to_path_buf()));
+    meow_net::save_cookies_now();
+    meow_net::set_cookie_dir(None);
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), first);
+    assert_eq!(std::fs::read_to_string(&bak1).unwrap(), second);
+    assert_eq!(
+        std::fs::read_to_string(&bak2).unwrap_or_default(),
+        third,
+        "the third other-version file was destroyed by the next save"
+    );
+    assert!(saved(&dir).starts_with("# meowrust cookies 2\n"));
+}
+
+/// Past the backup cap no existing backup is replaced or deleted and the live file is left where it
+/// is, with a line on stderr saying so. The load runs in a child process so its stderr can be read.
+#[test]
+fn past_the_backup_cap_no_backup_is_replaced_or_removed_and_a_line_is_logged() {
+    let _one = serialized();
+    let dir = TmpDir::new("cookie-backup-cap");
+    let first = "# meowrust cookies 7\n\
+                 127.0.0.1\t/\tfirst=1; Path=/; Expires=Thu, 01 Jan 2099 00:00:00 GMT\n";
+    let second = "# meowrust cookies 8\n\
+                  127.0.0.1\t/\tsecond=1; Path=/; Expires=Thu, 01 Jan 2099 00:00:00 GMT\n";
+    let third = "# meowrust cookies 9\n\
+                 127.0.0.1\t/\tthird=1; Path=/; Expires=Thu, 01 Jan 2099 00:00:00 GMT\n";
+    let latest = "# meowrust cookies 10\n\
+                  127.0.0.1\t/\tlatest=1; Path=/; Expires=Thu, 01 Jan 2099 00:00:00 GMT\n";
+    let bak = dir.join(format!("{FILE}.bak"));
+    let bak1 = dir.join(format!("{FILE}.bak.1"));
+    let bak2 = dir.join(format!("{FILE}.bak.2"));
+    std::fs::write(&bak, first).unwrap();
+    std::fs::write(&bak1, second).unwrap();
+    std::fs::write(&bak2, third).unwrap();
+    std::fs::write(dir.join(FILE), latest).unwrap();
+    if let Some(path) = std::env::var_os("MEOW_COOKIE_BACKUP_CAP_DIR") {
+        meow_net::set_cookie_dir(Some(std::path::PathBuf::from(path)));
+        meow_net::set_cookie_dir(None);
+        return;
+    }
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "past_the_backup_cap_no_backup_is_replaced_or_removed_and_a_line_is_logged",
+            "--nocapture",
+        ])
+        .env("MEOW_COOKIE_BACKUP_CAP_DIR", dir.as_os_str())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(child.status.success(), "the child load failed: {child:?}");
+    let log = String::from_utf8_lossy(&child.stderr);
+    assert!(
+        log.contains("backups are already kept"),
+        "nothing was logged past the cap: {log:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), first);
+    assert_eq!(std::fs::read_to_string(&bak1).unwrap(), second);
+    assert_eq!(std::fs::read_to_string(&bak2).unwrap(), third);
+    assert_eq!(
+        std::fs::read_to_string(dir.join(FILE)).unwrap(),
+        latest,
+        "the live file was moved or replaced past the cap"
+    );
+    let names: Vec<_> = std::fs::read_dir(&*dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names.len(), 4, "an extra file was left behind: {names:?}");
+}
+
+/// A file with this build's header is read normally and no backup appears beside it.
+#[test]
+fn a_current_header_load_creates_no_backup() {
+    let _one = serialized();
+    let dir = TmpDir::new("cookie-current-header");
+    let current = "# meowrust cookies 2\n\
+                   current.test\t/current-header-case\tcurrent=1; Path=/current-header-case; Expires=Thu, 01 Jan 2099 00:00:00 GMT\n";
+    std::fs::write(dir.join(FILE), current).unwrap();
+    meow_net::set_cookie_dir(Some(dir.to_path_buf()));
+    let jar = meow_net::document_cookie("http://current.test/current-header-case/page");
+    meow_net::save_cookies_now();
+    meow_net::set_cookie_dir(None);
+    assert!(
+        jar.contains("current=1"),
+        "the current-header cookie was not loaded: {jar:?}"
+    );
+    let names: Vec<_> = std::fs::read_dir(&*dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        vec![FILE.to_owned()],
+        "a current-header load wrote a backup"
     );
     assert!(saved(&dir).starts_with("# meowrust cookies 2\n"));
 }
