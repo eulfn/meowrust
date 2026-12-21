@@ -5818,3 +5818,22 @@ out. Both are now regressions that run un-ignored in `corpus.rs` (`padding_beyon
 3.5 s with 2 tests (`child` and the property), and `corpus.rs` keeps its file cases and its generated
 cases green.
 Date: 2026-12-21.
+
+## D520: An unreadable or oversized store is kept aside
+
+Why: a planted or foreign `localStorage` file can be over the total quota or unreadable by the
+process. `storage_before_write` refused such a file on every flush, so every `setItem` of that
+origin threw and each tick re-read up to the quota again until the user deleted the file.
+
+How: `read_store_bytes` reads at most the quota plus one byte and reports a longer file as
+`InvalidData`. `storage_before_write` renames an over-quota or permission-denied file to its
+existing `.aside` generation and answers `Ok(None)` — an empty store, since the refused bytes
+cannot be compared — so the write lands. The quota itself does not move, only that origin's file
+is touched, a file that parses is compared and never kept aside, and a transient read error is
+still refused so the next tick retries it. The first-touch `read_storage` reads through the same
+bounded call, so a planted file is not allocated whole.
+
+Verify: `crates/meow-js/tests/storage_hardening.rs` pins the oversized and unreadable cases (the
+latter skipped as root), one aside copy across a second write, and a parseable store loading its
+entries with no aside; `storage_disk.rs` keeps its aside and prune cases green.
+Date: 2026-12-22.
