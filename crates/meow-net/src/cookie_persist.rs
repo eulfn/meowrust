@@ -367,4 +367,43 @@ mod tests {
         let huge = absolute_expiry("c=3; Max-Age=999999999999999");
         assert!(huge.contains("Expires="), "{huge}");
     }
+
+    /// A script's `document.cookie` write is saved the way a response's cookie is: the `Max-Age` it named
+    /// is the absolute `Expires` the file needs, so a fresh jar loads the line back, and the write itself
+    /// asks the debounced writer, so a crash before exit does not lose it.
+    #[test]
+    fn a_script_write_is_saved_through_the_debounced_writer_and_loads_back() {
+        let dir = common::TmpDir::new("cookie-script");
+        let url = "http://script-persist.test/script/page.html";
+        set_cookie_dir(Some(dir.to_path_buf()));
+        crate::set_document_cookie(url, "sp_x=1; Max-Age=3600; Path=/script");
+        let file = dir.join(COOKIE_FILE);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !std::fs::read_to_string(&file)
+            .unwrap_or_default()
+            .contains("sp_x=1")
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the debounced writer never saved the script's cookie"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        set_cookie_dir(None);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            !text.contains("Max-Age"),
+            "the saved line keeps a relative age: {text:?}"
+        );
+        let fresh = build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT);
+        let order = Mutex::new(VecDeque::new());
+        load_cookies(&fresh, &order, &file);
+        let jar = fresh.cookie_jar_lock();
+        let loaded = jar.get("script-persist.test", "/script", "sp_x");
+        assert_eq!(
+            loaded.map(|cookie| cookie.value().to_owned()),
+            Some("1".to_owned()),
+            "a fresh jar did not load the script's cookie back: {text:?}"
+        );
+    }
 }
