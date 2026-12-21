@@ -4004,6 +4004,10 @@
       },
       // The viewport's CSS size changed (the window, or the tab's zoom): one `resize` at the window,
       // which a browser fires there alone, not bubbling and not cancelable.
+      // A glide the shell ran reached its end: one `scrollend` at the document and the window.
+      scrollEnded() {
+        walk(new Ev("scrollend", { cancelable: false, bubbles: false, target: document }), [document, g]);
+      },
       resized() {
         walk(new Ev("resize", { cancelable: false, bubbles: false, target: g }), [g]);
       },

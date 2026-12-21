@@ -49,6 +49,15 @@
   all three and only their wall times differ (the numbers stay honest; the RSS column does not separate them).
   Splitting it needs a blitz-dom API that does not exist at this version. | minor | T24 Developer (documented in
   `scripts/bench.sh` and docs/PROGRESS.md) | open, M8 may want it
+- **Smooth scrolling covers the viewport's scroll keys only (D511).** The arrows, PageUp/PageDown, Space and
+  Shift+Space and Home/End glide on the loop's frame clock, retarget mid-way and end with one `scrollend`
+  (`crates/meow-shell/tests/smooth_scroll.rs`). Still immediate: `window.scrollTo`/`scrollBy` with
+  `behavior: 'smooth'`, which `window_scroll_to_and_by_move_the_viewport_and_fire_one_event_per_move` in
+  `crates/meow-shell/tests/js_events.rs` pins as an instant move (a script's move ends a running glide where it
+  lands); the wheel (line and pixel deltas alike, blitz-shell's); a clicked `#fragment` link; `scrollIntoView`
+  with `behavior: 'smooth'`; and an element's own scroll container, which has no animator of its own. CSS
+  `scroll-behavior: smooth` is not read: stylo 0.25 does not parse it for servo. An instant scroll fires no
+  `scrollend`.
 - **The address bar is a plain drawn field (D20, D445).** A row under the tab strip shows the tab's address, and
   Ctrl+L or a click in it opens the entry, with the caret at the clicked character; a click on the page closes it
   (`crates/meow-shell/tests/address_field.rs`; the click path itself needs a window and is untested headless). The
@@ -137,7 +146,8 @@
   URL-valued `href`/`src` on the tags that have them;
   `scrollIntoView` aligns the element to the viewport with `block: "start"` (default), `"center"`,
   `"end"` (also selected by `false`), or `"nearest"`. It ignores `inline`, scrolls immediately
-  with `behavior: "smooth"`, and skips elements without a box. An element's own
+  with `behavior: "smooth"` (D511 glides only the viewport's scroll keys), and skips
+  elements without a box. An element's own
   `scrollTop`/`scrollLeft`/`scrollTo`/`scrollBy` read and move its box's offset from the last layout,
   clamped to what it can scroll, at once and with no `scroll` event (the document element's are the
   window's); `document.elementFromPoint`/`elementsFromPoint` hit-test the last layout, so after a DOM
