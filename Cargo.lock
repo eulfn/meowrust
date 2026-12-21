@@ -1840,6 +1840,7 @@ dependencies = [
  "blitz-html",
  "meow-net",
  "meow-shell",
+ "proptest",
 ]
 
 [[package]]
