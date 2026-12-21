@@ -146,6 +146,17 @@ fn a_file_records_its_origin_and_is_not_read_for_another() {
         "0/true",
         "a file naming another origin is not read"
     );
+
+    let (_, errs) = run(
+        "https://a.example/",
+        "<script>localStorage.setItem('new', 'value');</script>",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let aside = dir.join(format!("{}.aside", names[0]));
+    assert_eq!(
+        std::fs::read_to_string(aside).unwrap(),
+        format!("https://b.example\n{items}")
+    );
 }
 
 /// A save goes through a temp file that is renamed into place, so only the finished file is left.
