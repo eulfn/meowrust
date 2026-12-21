@@ -2317,6 +2317,14 @@ impl Js {
         });
     }
 
+    /// A glide the shell ran has ended: one `scrollend` event at the document and window, once, after
+    /// the last `scroll` of the glide.
+    pub fn scroll_ended(&self) {
+        let _: Option<()> = self.host("scrollEnded", |ctx| {
+            Ok(rquickjs::Value::new_undefined(ctx.clone()))
+        });
+    }
+
     /// The viewport's CSS size changed (a window resize or a zoom): one `resize` event at the window.
     /// Folding several changes into one event is the shell's business.
     pub fn resized(&self) {

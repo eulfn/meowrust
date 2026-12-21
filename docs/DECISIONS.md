@@ -5529,3 +5529,34 @@ budget finished") and GREEN after, 10 runs in a row: with a script budget a tent
 the call throws in under half that time, the element keeps its old child, the tree has exactly the nodes it
 had, and the next write with a fresh budget lands. `scripts/gate.sh` prints `GATE ok`.
 Date: 2026-12-20.
+
+## D511: Smooth scrolling is the shell's
+
+Why: every scroll the shell made jumped: a scroll key moved the viewport a whole page in one frame
+(ALPHA.md "Missing for daily use" item 6).
+
+How: `smooth_scroll::ScrollAnimator` is one glide of the viewport's y offset, an ease-out cubic over
+150 ms sampled on the event loop's frame clock. Its first sample is taken at the request, so a key shows
+on the next paint, and the last sample lands exactly on the target. `PageDoc::scroll_smooth` (the scroll
+keys) and `PageDoc::glide_to` start a glide, or retarget the running one from where it stands, so a held
+key never queues; the target is held to the scroll range first, and every sample is clamped to it again.
+`advance_scroll` takes a sample, fires the page's `scroll` when the offset moved, and fires one
+`scrollend` at the document and window when the glide ends. `about_to_wait` takes a sample every turn
+and wakes the loop one frame later only while a glide runs (`next_scroll_frame`), so an idle page asks
+for no frames. A script's `scrollTo`/`scrollBy` stays an instant move, `behavior: 'smooth'` included,
+because `window_scroll_to_and_by_move_the_viewport_and_fire_one_event_per_move` (`js_events.rs`) pins
+it so; that move ends a running glide where it lands.
+
+Not covered, and recorded in KNOWN_ISSUES: a script's `behavior: 'smooth'`, the wheel (still
+blitz-shell's), fragment links and `scrollIntoView`, element scroll containers, and CSS
+`scroll-behavior: smooth`, which stylo 0.25 does not parse for servo.
+
+Ceiling: one animator per document and nothing queued; a glide ends 150 ms after its last request, and
+the loop wakes at most once a frame while it runs.
+
+Verify: `crates/meow-shell/tests/smooth_scroll.rs` (a glide ends exactly on its target, a second key
+mid-way retargets it, both ends of the range hold, the page hears its `scroll` events and then one
+`scrollend`, an idle page asks for no frames, and a script's move ends a running glide) and the curve's
+unit tests in `crates/meow-shell/src/smooth_scroll.rs`, all driven by a clock the test advances;
+`wheel_scroll.rs`, `wheel_event.rs` and `js_events.rs` stay green.
+Date: 2026-12-21.

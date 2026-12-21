@@ -2319,7 +2319,9 @@ impl Shell {
             let doc = page.inner();
             f64::from(doc.viewport().window_size.1) / doc.viewport().scale_f64()
         };
-        page.scroll(scroll, height);
+        // Smooth scrolling is the shell's: the key starts (or retargets) a glide, whose first frame
+        // is applied now and the rest on the loop's frame clock (`about_to_wait`).
+        page.scroll_smooth(scroll, height, Instant::now());
         view.request_redraw();
         true
     }
@@ -2942,7 +2944,16 @@ impl ApplicationHandler for Shell {
         if let Some(view) = self.inner.windows.values_mut().next()
             && let Some(page) = (&mut *view.doc as &mut dyn std::any::Any).downcast_mut::<PageDoc>()
         {
-            timers = Some((page.tick(std::time::Instant::now()), page.next_timer()));
+            let now = std::time::Instant::now();
+            // A running glide takes this turn's sample and asks for the next frame; an idle page
+            // asks for none (Smooth scrolling is the shell's).
+            let glided = page.advance_scroll(now);
+            let ticked = page.tick(now);
+            let due = [page.next_timer(), page.next_scroll_frame(now)]
+                .into_iter()
+                .flatten()
+                .min();
+            timers = Some((glided || ticked, due));
         }
         let refresh_due = self.refresh.as_ref().map(|(t, _)| *t);
         if let Some(due) = refresh_due {

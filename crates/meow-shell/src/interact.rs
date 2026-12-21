@@ -20,7 +20,7 @@ use winit::keyboard::KeyCode;
 use crate::nav::{Download, MAX_URL_BYTES};
 
 /// Line step of the arrow keys, in CSS px.
-const LINE_PX: f64 = 40.0;
+pub(crate) const LINE_PX: f64 = 40.0;
 
 /// The default form encoding; a form's `enctype` overrides it.
 const URLENCODED: &str = "application/x-www-form-urlencoded";
