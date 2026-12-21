@@ -6247,7 +6247,8 @@ fn fetch_keys(
         .iter()
         .filter_map(|(id, _, source, _)| match source {
             ScriptSource::External { src, integrity, .. }
-                if module_refusal(doc, base, *id, src).is_none() =>
+                if module_refusal(doc, base, *id, src).is_none()
+                    && data_module_src(doc, base, *id, src).is_none() =>
             {
                 Some((
                     src.clone(),
@@ -6284,6 +6285,22 @@ fn module_refusal(
     }
     let target = base.and_then(|base| script_url(base, src))?;
     modules::refusal(base, &target)
+}
+
+/// The `data:` URL a module script's `src` names, or `None` for every other script. Nothing is
+/// fetched for it: its body is in the URL, decoded by the module loader's own `data:` rule (A module
+/// script's data: src runs). A classic script's `data:` src is left to the fetch, which refuses it.
+fn data_module_src(
+    doc: &BaseDocument,
+    base: Option<&url::Url>,
+    id: NodeId,
+    src: &str,
+) -> Option<String> {
+    if !doc.get_node(id).is_some_and(is_module) {
+        return None;
+    }
+    let target = base.and_then(|base| script_url(base, src))?;
+    (target.scheme() == "data").then(|| target.to_string())
 }
 
 /// Whether a module script's `src` lies on another http(s) origin: its fetch is a CORS request, and
@@ -6511,9 +6528,30 @@ fn collect(
     let mut fetched: Vec<Option<Result<String, String>>> = planned.iter().map(|_| None).collect();
     // Each external script's place in `planned`, by its place among the external scripts.
     let mut places: Vec<usize> = Vec::new();
+    // A `data:` module script's body counts against the same caps a fetched script's does.
+    let (mut data_scripts, mut data_bytes) = (0usize, 0usize);
     for (index, (id, _, source, _)) in planned.iter().enumerate() {
         if let ScriptSource::External { src, .. } = source {
-            if let Some(why) = module_refusal(doc, base, *id, src) {
+            if let Some(url) = data_module_src(doc, base, *id, src) {
+                data_scripts += 1;
+                fetched[index] = Some(if keys.len() + data_scripts > MAX_EXTERNAL_SCRIPTS {
+                    Err(format!(
+                        "too many external scripts (over {MAX_EXTERNAL_SCRIPTS})"
+                    ))
+                } else {
+                    modules::data_script(&url).and_then(|(text, bytes)| {
+                        data_bytes += bytes;
+                        if data_bytes > MAX_EXTERNAL_BYTES {
+                            Err(format!(
+                                "script bodies over {} MiB",
+                                MAX_EXTERNAL_BYTES >> 20
+                            ))
+                        } else {
+                            Ok(text)
+                        }
+                    })
+                });
+            } else if let Some(why) = module_refusal(doc, base, *id, src) {
                 fetched[index] = Some(Err(why));
             } else {
                 places.push(index);

@@ -273,6 +273,12 @@ fn data_module(url: &str, body_cap: usize) -> Result<(String, usize), String> {
     Ok((meow_net::decode(&bytes, None).0, bytes.len()))
 }
 
+/// A module `<script>` whose `src` is a `data:` URL: its source and body size, decoded exactly as the
+/// same URL is as an import, under the same cap and the same media-type rule.
+pub(crate) fn data_script(url: &str) -> Result<(String, usize), String> {
+    data_module(url, body_cap())
+}
+
 /// A module's source for the page at `page`: a `data:` module from its own URL, a `file:` module from
 /// a `file:` page judged again here and read from the real path the check judged, a module on another
 /// origin through a CORS request whose answer decides it; anything else is the shared script fetch.
