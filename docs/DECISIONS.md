@@ -6145,3 +6145,23 @@ instant window scroll, a pixel wheel over a box and over the page, two smooth bo
 RED first, all 5, and GREEN after; `smooth_scroll.rs`, `box_scroll.rs`, `wheel_event.rs`, `wheel_scroll.rs`,
 `find_scroll.rs`, `js_events.rs` and `interaction.rs` stay green.
 Date: 2026-12-21.
+
+## D540: A box holds one pending scroll
+
+Why: every element scroll a script made pushed an entry the shell took only at its next tick, with no bound
+(review of 09d3a40): a loop of `el.scrollTop = 1` grew a `Vec` outside QuickJS's memory limit for as long as
+its script budget ran, and every entry then cost the shell work and events of its own (review of 47f2fb7).
+
+How: `queue_box_scroll` in `crates/meow-js/src/lib.rs` is the only way in. A box has one entry: a new offset
+replaces it, a smooth `scrollBy` adds to it (from the box's own end when the waiting offset is past it, from
+where the box stands when the waiting scroll was instant), and `moved` stays set once an instant scroll moved
+the box. At most 64 boxes wait (`MAX_PENDING_BOX_SCROLLS`); past that a smooth scroll moves its box at once,
+and an instant one has moved it already.
+
+Ceiling: distances waiting together are added before the shell holds them to the box, so a step back at the
+start and one forward cancel out where a browser would take the second alone. Boxes past the 64th in one tick
+fire no scroll events, and a glide such a box has running is not ended.
+
+Verify: `crates/meow-js/tests/box_scroll_queue.rs` (5 tests, all RED on the old queue: 2000 entries for one
+box, 81 for 80); `box_scroll.rs`, `scroll_events.rs`, `smooth_scroll.rs` and `js_events.rs` stay green.
+Date: 2026-12-22.
