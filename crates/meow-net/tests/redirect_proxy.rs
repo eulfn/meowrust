@@ -18,7 +18,7 @@ static SEEN: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
 /// How many times `svc.example/r` was asked; the first answer is a redirect, later ones its own page.
 static HOPPED: AtomicUsize = AtomicUsize::new(0);
 
-// The `Set-Cookie` headers the cookie-overwrite cases (a-c) answer with. Names are unique to their test
+// The `Set-Cookie` headers the cookie-overwrite cases (a-b) answer with. Names are unique to their test
 // because the jar is process-wide.
 const SET_A: &str = "Set-Cookie: ovr_a=apex; Path=/\r\n";
 const SET_A_ATTACK: &str = "Set-Cookie: ovr_a=sub; Domain=example.com; Path=/\r\n";
@@ -27,8 +27,11 @@ const SET_B1_ATTACK: &str = "Set-Cookie: __Host-ovrb1=evil; Domain=127.0.0.1; Pa
 const SET_B2: &str = "Set-Cookie: __Host-ovrb2=real; Secure; Path=/\r\n";
 const SET_B2_ATTACK: &str =
     "Set-Cookie: __Host-ovrb2=evil; Domain=127.0.0.1; Path=/; Max-Age=0\r\n";
-const SET_C: &str = "Set-Cookie: ovr_c=secure; Secure; Path=/\r\n";
-const SET_C_ATTACK: &str = "Set-Cookie: ovr_c=evil; Path=/\r\n";
+
+// The "leave secure cookies alone" case (RFC 6265bis 5.4) needs a `Secure` cookie the jar already
+// holds; a response over a plain public channel can no longer plant one (5.6, ignored whole), so it
+// lives in `tests/it/cookies.rs`, where an https response files the cookie and an http response tries
+// to replace it.
 
 /// The loopback port a redirect hop aims at, and how many requests that server took. The proxy
 /// forwards to it the way a real one does, so a request the browser sent is a request this machine
@@ -167,11 +170,6 @@ fn handle(mut s: TcpStream) {
         ("127.0.0.1", "/b1/attack") => resp("200 OK", SET_B1_ATTACK, "<p>x"),
         ("127.0.0.1", "/b2/set") => resp("200 OK", SET_B2, "<p>x"),
         ("127.0.0.1", "/b2/attack") => resp("200 OK", SET_B2_ATTACK, "<p>x"),
-        // Case (c): a secure cookie, then the same site over http setting a non-secure one of the same
-        // name. If the http one wins it is sent (it is not Secure); if the Secure one is kept, nothing
-        // is sent over http.
-        ("example.com", "/c/set") => resp("200 OK", SET_C, "<p>x"),
-        ("example.com", "/c/attack") => resp("200 OK", SET_C_ATTACK, "<p>x"),
         _ => resp("200 OK", "", "<p>ok"),
     };
     let _ = s.write_all(out.as_bytes());
@@ -396,21 +394,5 @@ fn a_refused_host_prefix_cookie_with_max_age_zero_does_not_log_the_user_out() {
     assert!(
         !c.contains("__Host-ovrb2=evil"),
         "the refused __Host- cookie was planted: {c}"
-    );
-}
-
-/// "Leave secure cookies alone" (6265bis 5.4): a response over http must not overwrite a `Secure` cookie.
-/// `cookie_store` has no such check. If the http response wins, its non-secure `ovr_c=evil` is the cookie
-/// sent over http; if the `Secure` one is kept, nothing is sent over http at all.
-#[test]
-fn an_http_response_cannot_overwrite_a_secure_cookie() {
-    proxy();
-    meow_net::load_document("http://example.com/c/set").unwrap();
-    meow_net::load_document("http://example.com/c/attack").unwrap();
-    meow_net::load_document("http://example.com/c/me").unwrap();
-    let c = cookie_sent("example.com", "/c/me");
-    assert!(
-        !c.contains("ovr_c=evil"),
-        "an http response overwrote a Secure cookie: {c}"
     );
 }

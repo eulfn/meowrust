@@ -17,11 +17,21 @@ fn serve(respond: impl Fn(&str) -> String + Send + 'static) -> (String, Seen) {
     serve_on("127.0.0.1", respond)
 }
 
-/// [`serve`] on another loopback address. The jar is process-wide and the cookie cap is per site, so a test
-/// that floods the jar uses a host of its own (`127.0.0.2`) and leaves the other tests' cookies alone.
-fn serve_on(ip: &str, respond: impl Fn(&str) -> String + Send + 'static) -> (String, Seen) {
+/// [`serve`] with the URL naming `host` while the listener binds `ip`: `0.0.0.0` reaches this machine
+/// like `127.0.0.1` does, but is not a loopback address, so it is a plain channel for the cookie rules.
+fn serve_on(ip: &'static str, respond: impl Fn(&str) -> String + Send + 'static) -> (String, Seen) {
+    serve_on_as(ip, ip, respond)
+}
+
+/// [`serve_on`] with the URL naming `host` instead of the address the listener binds.
+fn serve_on_as(
+    ip: &'static str,
+    host: &str,
+    respond: impl Fn(&str) -> String + Send + 'static,
+) -> (String, Seen) {
     let listener = TcpListener::bind((ip, 0)).unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://{host}:{port}");
     let seen: Seen = Arc::default();
     let log = seen.clone();
     thread::spawn(move || {
@@ -56,6 +66,15 @@ fn serve_tls(
     ip: &'static str,
     respond: impl Fn(&str) -> String + Send + 'static,
 ) -> (String, u16, Seen) {
+    serve_tls_as(ip, ip, respond)
+}
+
+/// [`serve_tls`] with the URL naming `host` while the listener binds `ip` (see [`serve_on_as`]).
+fn serve_tls_as(
+    ip: &'static str,
+    host: &str,
+    respond: impl Fn(&str) -> String + Send + 'static,
+) -> (String, u16, Seen) {
     let cert = rustls::pki_types::CertificateDer::from(&include_bytes!("../fixtures/cert.der")[..]);
     let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
         &include_bytes!("../fixtures/key.der")[..],
@@ -69,8 +88,8 @@ fn serve_tls(
     .with_single_cert(vec![cert], key)
     .expect("the fixture certificate and key");
     let config = Arc::new(config);
-    let listener = TcpListener::bind(format!("{ip}:0")).expect("bind loopback");
-    let addr = listener.local_addr().expect("the loopback address");
+    let listener = TcpListener::bind((ip, 0)).expect("bind loopback");
+    let port = listener.local_addr().expect("the loopback address").port();
     let seen: Seen = Arc::default();
     let log = seen.clone();
     thread::spawn(move || {
@@ -96,11 +115,12 @@ fn serve_tls(
             let _ = tls.flush();
         }
     });
-    (format!("https://{addr}"), addr.port(), seen)
+    (format!("https://{host}:{port}"), port, seen)
 }
 
-/// Accept the fixture certificate for `host:port`, the way the user's "Continue anyway" does (D170).
-fn accept_fixture(host: &str, port: u16, base: &str) {
+/// Accept the fixture certificate for `host:port`, the way the user's "Continue anyway" does;
+/// returns the fingerprint, so another port of the same host can be given the same exception.
+fn accept_fixture(host: &str, port: u16, base: &str) -> [u8; 32] {
     let refused =
         meow_net::load_document(&format!("{base}/probe")).expect_err("a self-signed cert");
     let fingerprint = meow_net::certificate_failure(&refused)
@@ -108,6 +128,7 @@ fn accept_fixture(host: &str, port: u16, base: &str) {
         .fingerprint
         .expect("the certificate the failure showed");
     meow_net::accept_certificate(host, port, &fingerprint);
+    fingerprint
 }
 
 /// A `Set-Cookie` header line, built from its parts so a name and value are never written as one
@@ -440,6 +461,101 @@ fn a_same_site_none_cookie_without_secure_is_refused() {
     assert!(
         sent.iter().any(|c| c == "nsec_lax=1"),
         "a SameSite=Lax cookie without Secure was refused: {sent:?}"
+    );
+}
+
+/// RFC 6265bis 5.6 ignores a `Secure` cookie that arrives over a channel that is not a secure context.
+/// A plain http response naming `Secure` leaves nothing behind, so the host's later https request
+/// carries no cookie: a planted one would ride that request (cookie fixation). `0.0.0.0` reaches this
+/// machine but is not a loopback address, so the response is over a plain channel. Both requests must
+/// share one jar: an accepted server has a jar of its own, so the plain port gets the same certificate
+/// exception; the test is the channel rule, not the jar split.
+#[test]
+fn an_http_response_cannot_plant_a_secure_cookie_for_its_hosts_https_requests() {
+    let (plain, _) = serve_on_as("127.0.0.1", "0.0.0.0", |path| match path {
+        "/set" => ok(&set_cookie("sp_plant", "1", "; Secure; Path=/")),
+        _ => ok(""),
+    });
+    let (tls, tls_port, seen) = serve_tls_as("127.0.0.1", "0.0.0.0", |_| ok(""));
+    let fingerprint = accept_fixture("0.0.0.0", tls_port, &tls);
+    let plain_port: u16 = plain.rsplit(':').next().unwrap().parse().unwrap();
+    meow_net::accept_certificate("0.0.0.0", plain_port, &fingerprint);
+
+    meow_net::load_document(&format!("{plain}/set")).expect("the plain http response");
+    meow_net::load_document(&format!("{tls}/check")).expect("the following https request");
+    let sent = cookies_sent(&seen, "/check");
+    assert!(
+        sent.is_empty(),
+        "a plain http response planted a Secure cookie the https request carried: {sent:?}"
+    );
+}
+
+/// The identical response over https is a secure channel: the `Secure` cookie is filed and the next
+/// https request to that host carries it. This pins that the channel rule drops only the plain channel.
+#[test]
+fn an_https_response_keeps_its_secure_cookie() {
+    let (tls, port, seen) = serve_tls_as("127.0.0.1", "0.0.0.0", |path| match path {
+        "/set" => ok(&set_cookie("sp_https", "1", "; Secure; Path=/ok")),
+        _ => ok(""),
+    });
+    accept_fixture("0.0.0.0", port, &tls);
+    meow_net::load_document(&format!("{tls}/set")).expect("the https response");
+    meow_net::load_document(&format!("{tls}/ok/me")).expect("the https request");
+    let sent = cookies_sent(&seen, "/ok/me");
+    assert!(
+        sent.iter().any(|c| c == "sp_https=1"),
+        "an https response's Secure cookie was not stored and sent: {sent:?}"
+    );
+}
+
+/// Loopback http is a secure context — a browser keeps `Secure` cookies for a local app served over
+/// http, and the jar sends them there — so the header an http loopback response sets is filed, and the
+/// next request to that host carries it. A dropped cookie could not be sent.
+#[test]
+fn an_http_loopback_response_keeps_its_secure_cookie() {
+    let (base, seen) = serve_on("127.0.0.30", |path| match path {
+        "/set" => ok(&set_cookie("lop_secure", "1", "; Secure; Path=/")),
+        _ => ok(""),
+    });
+    meow_net::load_document(&format!("{base}/set")).expect("the http load");
+    meow_net::load_document(&format!("{base}/me")).expect("the second http load");
+    let sent = cookies_sent(&seen, "/me");
+    assert!(
+        sent.iter().any(|c| c == "lop_secure=1"),
+        "an http loopback response's Secure cookie was dropped: {sent:?}"
+    );
+}
+
+/// "Leave secure cookies alone" (RFC 6265bis 5.4) still holds beside the channel rule: a plain http
+/// response that overwrites a `Secure` cookie an https response filed must leave the jar's own value
+/// in place, or a hostile page logs the user out. Both ports share the accepted server's jar (see
+/// above), so the http response really does reach the cookie's key.
+#[test]
+fn an_http_response_cannot_replace_an_https_secure_cookie() {
+    let (plain, _) = serve_on_as("127.0.0.1", "0.0.0.0", |path| match path {
+        "/cl/attack" => ok(&set_cookie("sp_clobber", "evil", "; Path=/cl")),
+        _ => ok(""),
+    });
+    let (tls, tls_port, seen) = serve_tls_as("127.0.0.1", "0.0.0.0", |path| match path {
+        "/cl/set" => ok(&set_cookie("sp_clobber", "real", "; Secure; Path=/cl")),
+        _ => ok(""),
+    });
+    let fingerprint = accept_fixture("0.0.0.0", tls_port, &tls);
+    let plain_port: u16 = plain.rsplit(':').next().unwrap().parse().unwrap();
+    meow_net::accept_certificate("0.0.0.0", plain_port, &fingerprint);
+
+    meow_net::load_document(&format!("{tls}/cl/set"))
+        .expect("the https load that files the cookie");
+    meow_net::load_document(&format!("{plain}/cl/attack")).expect("the overwriting http response");
+    meow_net::load_document(&format!("{tls}/cl/me")).expect("the https check load");
+    let sent = cookies_sent(&seen, "/cl/me");
+    assert!(
+        sent.iter().any(|c| c == "sp_clobber=real"),
+        "an http response replaced an https Secure cookie: {sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|c| c == "sp_clobber=evil"),
+        "the overwriting value was kept: {sent:?}"
     );
 }
 
