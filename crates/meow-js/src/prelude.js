@@ -6209,6 +6209,7 @@
     close() {
       this._closed = true;
       this._rec.conns.delete(this);
+      idbResume(this._rec);
     }
   }
   // Every database this document opened, by name.
@@ -6312,7 +6313,7 @@
             records: s.records.map(([k, v]) => ({ k: idbDecode(k, []), v: idbDecode(v, []) })),
           });
         }
-        IDB_DATABASES.set(d.name, { name: d.name, version: d.version, stores, conns: new Set() });
+        IDB_DATABASES.set(d.name, { name: d.name, version: d.version, stores, conns: new Set(), waiting: [] });
       }
     } catch (_) {
       // Parsed but the wrong shape is still a file the page could not read: keep it aside.
@@ -6334,13 +6335,21 @@
     }));
     return n.idbSave(dbs.length ? JSON.stringify({ v: 1, dbs }) : "");
   };
-  // Tells the other open connections of `rec` that its version is changing; one that does not close
-  // is not waited for (no `blocked`).
+  // Tells the other open connections of `rec` that its version is changing; one that does not
+  // close holds the open in `blocked` until the last connection closes (see `idbResume`).
   const versionChange = (rec, oldVersion, newVersion, except) => {
     for (const db of [...rec.conns]) {
       if (db === except || db._closed) continue;
       idbFire(db, "versionchange", new IDBVersionChangeEvent("versionchange", { oldVersion, newVersion }));
     }
+  };
+  // Runs the first open that was blocked, once the database has no open connection left. The
+  // attempt is a timer of its own, so a close inside an event handler cannot re-enter the upgrade
+  // that fired it. A page that opens a higher version while keeping a connection open only queues
+  // one attempt per request, bounded by the page's heap.
+  const idbResume = (rec) => {
+    if (rec.conns.size || !rec.waiting.length) return;
+    addTimer(rec.waiting.shift(), 0, false, []);
   };
   class IDBFactory {
     open(name, version) {
@@ -6350,7 +6359,7 @@
         if (!Number.isInteger(version) || version < 1) throw new TypeError("a version is a whole number from 1");
       }
       const req = new IDBOpenDBRequest();
-      addTimer(() => {
+      const attempt = () => {
         idbLoad();
         let rec = IDB_DATABASES.get(name);
         const fresh = !rec;
@@ -6361,20 +6370,30 @@
           return;
         }
         if (!rec) {
-          rec = { name, version: 0, stores: new Map(), conns: new Set() };
+          rec = { name, version: 0, stores: new Map(), conns: new Set(), waiting: [] };
           IDB_DATABASES.set(name, rec);
         }
         const want = version === undefined ? Math.max(rec.version, 1) : version;
         const db = new IDBDatabase(rec);
-        rec.conns.add(db);
         if (want === rec.version) {
+          rec.conns.add(db);
           req.readyState = "done";
           req.result = db;
           idbFire(req, "success");
           return;
         }
         const oldVersion = rec.version;
-        versionChange(rec, oldVersion, want, db);
+        versionChange(rec, oldVersion, want, null);
+        if (rec.conns.size) {
+          idbFire(req, "blocked", new IDBVersionChangeEvent("blocked", { oldVersion, newVersion: want }));
+          // A handler may have closed the last connection inside the event: then nothing is in
+          // the way and the upgrade runs now, without waiting for a resume.
+          if (rec.conns.size) {
+            rec.waiting.push(attempt);
+            return;
+          }
+        }
+        rec.conns.add(db);
         const tx = new IDBTransaction(db, [], "versionchange");
         rec.version = want;
         db._upgrade = tx;
@@ -6392,7 +6411,8 @@
           idbFire(req, "error", new Ev("error", { bubbles: true, cancelable: true }));
         };
         idbFire(req, "upgradeneeded", new IDBVersionChangeEvent("upgradeneeded", { oldVersion, newVersion: want }));
-      }, 0, false, []);
+      };
+      addTimer(attempt, 0, false, []);
       return req;
     }
     deleteDatabase(name) {
@@ -6405,6 +6425,7 @@
         if (rec) {
           versionChange(rec, oldVersion, null, null);
           for (const db of rec.conns) db._closed = true;
+          rec.waiting.length = 0;
           IDB_DATABASES.delete(name);
           idbSave();
         }

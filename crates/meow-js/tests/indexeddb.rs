@@ -179,6 +179,91 @@ fn versions_reopen_upgrade_refuse_an_older_one_and_delete() {
     assert_eq!(got, "1->2 one+two VersionError 0");
 }
 
+/// A version change waits for the database's other open connections: each hears `versionchange`,
+/// the opening request hears `blocked` while one is still open and nothing is upgraded yet, and
+/// closing the last one runs `upgradeneeded` then `success` and stores the new version.
+#[test]
+fn a_version_change_waits_for_another_connection_to_close() {
+    let got = run(r#"
+      var log = [];
+      var first = indexedDB.open("blocked", 1);
+      first.onupgradeneeded = function () { first.result.createObjectStore("one"); };
+      first.onsuccess = function () {
+        var keep = first.result;
+        keep.onversionchange = function (e) { log.push("vc " + e.oldVersion + "->" + e.newVersion + " " + keep.version); };
+        var second = indexedDB.open("blocked", 2);
+        second.onblocked = function (e) {
+          log.push("blocked " + e.oldVersion + "->" + e.newVersion + " " + keep.version);
+          keep.close();
+        };
+        second.onupgradeneeded = function (e) { log.push("upgrade " + e.oldVersion + "->" + e.newVersion); second.result.createObjectStore("two"); };
+        second.onsuccess = function () {
+          log.push("success " + second.result.version + " " + Array.from(second.result.objectStoreNames).join("+"));
+          out(log.join(" | "));
+        };
+      };
+    "#);
+    assert_eq!(
+        got,
+        "vc 1->2 1 | blocked 1->2 1 | upgrade 1->2 | success 2 one+two"
+    );
+}
+
+/// An open with no other connection of the database behaves as before: no `blocked`, and the
+/// upgrade runs at once.
+#[test]
+fn a_lone_open_at_a_higher_version_hears_no_blocked() {
+    let got = run(r#"
+      var saw = "none";
+      var req = indexedDB.open("solo", 2);
+      req.onblocked = function () { saw = "blocked"; };
+      req.onupgradeneeded = function () { req.result.createObjectStore("kv"); };
+      req.onsuccess = function () { out(saw + " " + req.result.version); };
+    "#);
+    assert_eq!(got, "none 2");
+}
+
+/// A connection that closes inside its `versionchange` handler leaves none open, so the upgrade
+/// runs without the request ever hearing `blocked`.
+#[test]
+fn closing_inside_versionchange_lets_the_upgrade_run() {
+    let got = run(r#"
+      var log = [];
+      var a = indexedDB.open("eager", 1);
+      a.onupgradeneeded = function () { a.result.createObjectStore("kv"); };
+      a.onsuccess = function () {
+        var keep = a.result;
+        keep.onversionchange = function () { log.push("vc"); keep.close(); };
+        var b = indexedDB.open("eager", 2);
+        b.onblocked = function () { log.push("blocked"); };
+        b.onupgradeneeded = function () { log.push("upgrade"); };
+        b.onsuccess = function () { out(log.join(",")); };
+      };
+    "#);
+    assert_eq!(got, "vc,upgrade");
+}
+
+/// An open left blocked by a connection that never closes holds its request pending without
+/// stopping the page's timers or upgrading the database behind the open connection's back.
+#[test]
+fn a_blocked_open_leaves_the_tick_running() {
+    let got = run(r#"
+      var log = [];
+      var a = indexedDB.open("held", 1);
+      a.onupgradeneeded = function () { a.result.createObjectStore("kv"); };
+      a.onsuccess = function () {
+        var keep = a.result;
+        var b = indexedDB.open("held", 2);
+        b.onblocked = function () {
+          log.push("blocked");
+          setTimeout(function () { log.push("tick " + keep.version + " " + b.readyState); out(log.join(",")); }, 0);
+        };
+        b.onupgradeneeded = function () { log.push("upgrade"); };
+      };
+    "#);
+    assert_eq!(got, "blocked,tick 1 pending");
+}
+
 #[test]
 fn keys_compare_in_the_specs_order_and_bad_keys_are_refused() {
     let got = run(r#"

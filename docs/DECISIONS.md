@@ -6350,3 +6350,31 @@ were RED first (the title printed all 4000 characters) and GREEN after; `address
 `address_select`, `address_accept` and `address_suggest` pass, with `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings`.
 Date: 2026-12-22.
+
+## D557: A version change waits for the database's other connections
+
+Why: `indexedDB.open(name, higher)` upgraded at once while other connections of the same database
+were still open. They heard `versionchange`, but the new version and schema landed over a live
+connection and the opening request never heard `blocked` (KNOWN_ISSUES), so a page holding a
+connection could not learn it had to close it first.
+
+How: the open's timer body is an `attempt` closure. When the wanted version is above the stored
+one it fires `versionchange` on every other open connection; if any is still open it fires
+`blocked` on the request, queues `attempt` on the record's `waiting` list and returns with the
+request pending. `IDBDatabase.close()` calls `idbResume`, which schedules the first queued attempt
+on a timer once the connection set is empty, and a close inside a `versionchange` or `blocked`
+handler leaves no connection, so that attempt runs the upgrade at once with no second `blocked`.
+The new connection joins `conns` only when the upgrade starts, so a blocked request cannot block
+itself, and the version, schema and rollback path are unchanged. Nothing spins while blocked: one
+queued closure per blocked request, bounded by the page's heap, the request stays pending, and
+`indexedDB.deleteDatabase` drops the queue with the record. The per-site 16 MiB and all-site
+64 MiB quotas and the one-second save batching are untouched, and an open at the current version
+or on a database with no other connection behaves as before.
+
+Verify: `crates/meow-js/tests/indexeddb.rs` — `a_version_change_waits_for_another_connection_to_close`
+was RED first (the log had no `blocked`: `vc 1->2 1 | upgrade 1->2 | success 2 one+two`) and GREEN
+after; `a_lone_open_at_a_higher_version_hears_no_blocked`,
+`closing_inside_versionchange_lets_the_upgrade_run` and `a_blocked_open_leaves_the_tick_running`
+(blocked request stays pending, the next timer tick still runs, the version is still 1) pass, with
+the six existing tests (10 tests in the file), `cargo fmt --all --check` and
+`cargo clippy --workspace --all-targets -- -D warnings`. Date: 2026-12-22.
