@@ -83,6 +83,17 @@ pub fn use_profile_cookies() {
     meow_net::set_cookie_dir(data_home().map(|home| home.join("meowrust/cookies")));
 }
 
+/// Hand `document.cookie` the network crate's cookie jar (Script cookies use the real jar): the jar a
+/// page's own requests use, so a script reads what its requests carry, less the `HttpOnly` cookies,
+/// and a write is filed as that page's server would file it. Called on the window thread at startup,
+/// before any document is built, beside [`use_profile_storage`].
+pub fn use_cookie_jar() {
+    meow_js::set_cookie_provider(Some(meow_js::CookieProvider {
+        read: meow_net::document_cookie,
+        write: meow_net::set_document_cookie,
+    }));
+}
+
 /// Tighten what an older profile already owns (167ec67 review, after promotion 2): the 0600/0700 rule
 /// only reaches files written after it landed, and history is append-only — never rewritten — so a
 /// profile made before it keeps a 0644 `history.tsv` and 0755 directories, and every URL and page title
