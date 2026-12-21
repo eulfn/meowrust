@@ -109,13 +109,17 @@ fn handle(mut s: TcpStream) {
             "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{}/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             HOP_TARGET.load(Ordering::SeqCst)
         ),
-        ("evil.co.uk", "/hop") => {
-            let set = "toss_hop=1; Domain=co.uk; Path=/";
+        ("evil.co.uk" | "attacker.github.io", "/hop") => {
+            let suffix = host.split_once('.').unwrap().1;
             resp(
                 "302 Found",
-                &format!("Location: http://evil.co.uk/land\r\nSet-Cookie: {set}\r\n"),
+                &format!("Location: /middle\r\nSet-Cookie: toss_hop=1; Domain={suffix}; Path=/\r\nSet-Cookie: ordinary_hop=1; Path=/\r\n"),
                 "",
             )
+        }
+        ("evil.co.uk", "/middle") => resp("302 Found", "Location: http://bank.co.uk/b\r\n", ""),
+        ("attacker.github.io", "/middle") => {
+            resp("302 Found", "Location: http://victim.github.io/b\r\n", "")
         }
         // A space before `=` in the attribute name: the jar's own parser trims it, a hand-rolled
         // one does not, so the drop has to read the cookie the same way the jar stored it (R1).
@@ -224,10 +228,18 @@ fn s3_control_direct_public_suffix_cookie_is_dropped() {
 #[test]
 fn s3_hop_a_redirect_cannot_toss_a_public_suffix_cookie() {
     proxy();
-    meow_net::load_document("http://evil.co.uk/hop").unwrap();
-    meow_net::load_document("http://bank.co.uk/b").unwrap();
-    let c = cookie_sent("bank.co.uk", "/b");
-    assert!(!c.contains("toss_hop"), "bank.co.uk received: {c}");
+    for (source, target) in [
+        ("evil.co.uk", "bank.co.uk"),
+        ("attacker.github.io", "victim.github.io"),
+    ] {
+        meow_net::load_document(&format!("http://{source}/hop")).unwrap();
+        let middle = cookie_sent(source, "/middle");
+        assert!(middle.contains("ordinary_hop=1"), "{source} received: {middle}");
+        assert!(!middle.contains("toss_hop"), "{source} received: {middle}");
+        let final_cookie = cookie_sent(target, "/b");
+        assert!(!final_cookie.contains("toss_hop"), "{target} received: {final_cookie}");
+        assert!(!meow_net::document_cookie(&format!("http://{source}/")).contains("toss_hop"));
+    }
 }
 
 #[test]

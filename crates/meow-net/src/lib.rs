@@ -4655,7 +4655,8 @@ fn request(
                     request = request.header("If-Modified-Since", last_modified.as_str());
                 }
             }
-            let config = request.config().http_status_as_error(false);
+            // See “Validate cookies on every redirect hop”: send must see each response.
+            let config = request.config().max_redirects(0).http_status_as_error(false);
             // A request whose body may be streamed to a file runs under the download budget instead: the
             // agent's `timeout_global` would cut a 256 MiB file at about 8 MiB/s, so it is cleared for
             // this request and a total body budget takes its place. Only the body gets that budget: the
@@ -4689,6 +4690,7 @@ fn request(
             };
             request
                 .config()
+                .max_redirects(0)
                 .http_status_as_error(false)
                 .build()
                 .send(body)

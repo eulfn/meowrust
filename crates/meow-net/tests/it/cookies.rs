@@ -189,6 +189,18 @@ fn a_cookie_set_by_a_redirect_is_sent_on_the_next_hop() {
 }
 
 #[test]
+fn a_redirect_chain_stops_at_the_hop_limit() {
+    let (base, seen) = serve(|path| {
+        let hop: usize = path.trim_start_matches('/').parse().unwrap();
+        let next = hop + 1;
+        format!("HTTP/1.1 302 Found\r\nLocation: /{next}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    });
+    let err = meow_net::fetch(&format!("{base}/0")).unwrap_err();
+    assert!(err.to_string().contains("too many redirects (more than 20)"));
+    assert_eq!(seen.lock().unwrap().len(), 21);
+}
+
+#[test]
 fn a_form_post_carries_the_cookie() {
     let (base, seen) = serve(|path| match path {
         "/login" => ok("Set-Cookie: sid_post=xyz; Path=/\r\n"),
