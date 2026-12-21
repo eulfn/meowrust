@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use blitz_dom::{BaseDocument, DocumentConfig};
 use blitz_html::HtmlDocument;
-use meow_js::{Js, WindowName, prepare, start_with_policy_and_name};
+use meow_js::{Js, WindowName, prepare, start_with_policy_and_name, with_idle_scale};
 
 const URL: &str = "http://example.com/prepared";
 
@@ -86,21 +86,26 @@ fn start_with_policy_and_name_still_runs_the_scripts() {
 #[test]
 fn a_run_after_prepare_cannot_spend_more_than_the_page_budget() {
     // The page budget starts when the engine is made (F019 section 3): spending it before the
-    // scripts run must cut them, not hand `run_scripts` a fresh burst.
+    // scripts run must cut them, not hand `run_scripts` a fresh burst. Idle time between the spin
+    // ending and `run_scripts` starting earns a little of the budget back (FR4), and under CPU load
+    // that gap is long enough to run the page's tiny script: switch the refill off so the spent
+    // budget is what decides the test.
     let mut doc = page();
-    meow_js::with_page_budget(Duration::from_millis(300), || {
-        let mut js = prepare_js(&doc);
-        assert!(
-            js.eval("spin", "while(true){}").is_err(),
-            "the page budget was not spent"
-        );
+    with_idle_scale(0.0, || {
+        meow_js::with_page_budget(Duration::from_millis(300), || {
+            let mut js = prepare_js(&doc);
+            assert!(
+                js.eval("spin", "while(true){}").is_err(),
+                "the page budget was not spent"
+            );
 
-        let errors = js.run_scripts(&mut doc);
-        assert!(
-            !errors.is_empty(),
-            "the script ran after the page budget was spent"
-        );
-        assert_eq!(title(&doc), "markup", "the script ran after the budget");
-        assert_eq!(log(&doc), "", "the script ran after the budget");
+            let errors = js.run_scripts(&mut doc);
+            assert!(
+                !errors.is_empty(),
+                "the script ran after the page budget was spent"
+            );
+            assert_eq!(title(&doc), "markup", "the script ran after the budget");
+            assert_eq!(log(&doc), "", "the script ran after the budget");
+        });
     });
 }
