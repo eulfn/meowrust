@@ -471,6 +471,29 @@ fn an_entry_keeps_how_it_was_reached_across_moves_and_a_reload() {
     assert_eq!(h.peek_initiator(1), None);
 }
 
+/// The initiator follows the entry's own URL rule: a stored value never keeps the authority's
+/// userinfo. Only the same-site check reads it today, and a credential must not sit in a value that
+/// could later be persisted or shown.
+#[test]
+fn a_stored_initiator_never_keeps_userinfo() {
+    let mut h = History::new();
+    h.push_reached(
+        u("https://b.test/"),
+        Reached::Get,
+        Some("https://user:***@a.test/start?x=1".to_string()),
+    );
+    assert_eq!(h.initiator(), Some("https://a.test/start?x=1"));
+    // `replace` stores it the same way.
+    h.replace(
+        u("https://b.test/next"),
+        Some("https://u@c.test/".to_string()),
+    );
+    assert_eq!(h.initiator(), Some("https://c.test/"));
+    // A value that is not a URL has no authority to strip: it is kept as it was.
+    h.replace(u("https://b.test/again"), Some("typed".to_string()));
+    assert_eq!(h.initiator(), Some("typed"));
+}
+
 #[test]
 fn a_replaced_entry_takes_the_replacing_pages_initiator() {
     let mut h = History::new();

@@ -599,9 +599,12 @@ impl LayoutPassState<'_> {
             each_line: text_indent.each_line,
             hanging: text_indent.hanging,
         };
-        // Percentage indents do not contribute to intrinsic widths.
+        // Percentage indents do not contribute to intrinsic widths. The indent goes to parley like
+        // every other length: clamped to the layout range (Huge CSS lengths are clamped before layout).
         inline_layout.layout.set_text_indent(
-            text_indent.length.resolve(CSSPixelLength::new(0.0)).px() * scale,
+            stylo_taffy::convert::layout_px(
+                text_indent.length.resolve(CSSPixelLength::new(0.0)).px() * scale,
+            ),
             indent_options,
         );
 
@@ -763,13 +766,18 @@ impl LayoutPassState<'_> {
             return LayoutOutput::from_outer_size(clamped_size);
         }
 
-        let resolved_text_indent = text_indent
-            .length
-            .resolve(CSSPixelLength::new(width.max(0.0)))
-            .px();
+        // A huge length (Huge CSS lengths are clamped before layout) must not reach parley as an
+        // infinity, and the indent is clamped like the width is.
+        let resolved_text_indent = stylo_taffy::convert::layout_px(
+            text_indent
+                .length
+                .resolve(CSSPixelLength::new(width.max(0.0)))
+                .px()
+                * scale,
+        );
         inline_layout
             .layout
-            .set_text_indent(resolved_text_indent * scale, indent_options);
+            .set_text_indent(resolved_text_indent, indent_options);
 
         // Content sized to fit exactly (e.g. shrink-to-fit) can end up a few ulps wider than
         // `width`: the width goes through round trips in CSS px, and the line breaker sums

@@ -352,6 +352,45 @@ fn same(a: [f32; 4], b: [f32; 4]) -> bool {
     a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 0.5)
 }
 
+/// Every length that reaches layout is held to stylo_taffy's 2^25 px clamp (Huge CSS lengths are
+/// clamped before layout). These five page-controlled text lengths reached parley without it: an
+/// inline-block's box came out at `f32::MAX` (3.4e38, text-indent, letter-spacing, line-height) or
+/// 1e34 (font-size), which no later paint, scroll or hit-test arithmetic can hold.
+#[test]
+fn a_pages_huge_text_lengths_stay_inside_the_layout_clamp() {
+    // A box is a clamped length plus one glyph advance and line rounding, so twice the clamp is the
+    // bound; a value that skipped the clamp lands at 3.4e38 or 1e34, far outside it.
+    const BOUND: f32 = 2.0 * 33_554_432.0;
+    for (what, html) in [
+        (
+            "text-indent",
+            r#"<span id=t style="display:inline-block;text-indent:1e308px">x</span>"#,
+        ),
+        (
+            "letter-spacing",
+            r#"<span id=t style="display:inline-block;letter-spacing:1e308px">x</span>"#,
+        ),
+        (
+            "word-spacing",
+            r#"<span id=t style="display:inline-block;white-space:nowrap;word-spacing:1e308px">x y</span>"#,
+        ),
+        (
+            "font-size",
+            r#"<span id=t style="display:inline-block;font-size:1e308px">x</span>"#,
+        ),
+        (
+            "line-height",
+            r#"<span id=t style="display:inline-block;line-height:1e308px">x</span>"#,
+        ),
+    ] {
+        let got = measure(html).unwrap();
+        assert!(
+            got.iter().all(|v| v.is_finite() && v.abs() <= BOUND),
+            "{what}: {got:?} is outside twice the 2^25 px layout clamp"
+        );
+    }
+}
+
 #[test]
 fn layout_matches_the_hand_derived_boxes() {
     assert_eq!(

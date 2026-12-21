@@ -130,4 +130,15 @@
   vendored stylo_taffy applies to every length it hands taffy (`vendor/stylo_taffy/VENDORED.md`).
 - Verify: `huge_padding_text` and `huge_offsets_grid` in `crates/meow-corpus/tests/corpus.rs`.
 
+## Sixth change: the text style's own lengths are clamped (`src/layout/inline/layout.rs`, `src/text/parley/stylo_to_parley.rs`)
+
+- Why: the fifth change clamped the width the line breaker is given, but the text indent handed to
+  parley and a `TextStyle`'s font size, letter-spacing, word-spacing and absolute line-height went
+  through as computed. A page's `text-indent:1e308px` or `letter-spacing:1e308px` gave an
+  inline-block a `f32::MAX` box and `font-size:1e308px` about 1e34, where every other length is held
+  to +/-2^25 px.
+- The change: the resolved text indent (the sizing pass and the layout pass) and those four style
+  lengths pass through `stylo_taffy::convert::layout_px`, the same clamp.
+- Verify: `crates/meow-css-smoke/tests/layout.rs::a_pages_huge_text_lengths_stay_inside_the_layout_clamp`.
+
 Nothing else upstream changed.

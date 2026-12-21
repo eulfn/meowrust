@@ -5986,3 +5986,33 @@ was RED first (`typeof CryptoKey` was `"function"` on `http://example.com/` and 
 (the test supplied the model's 3 tabs to a `drop_at` that took no count) and GREEN after; the rest of
 both files stay green.
 Date: 2026-12-22.
+
+## D533: A stored initiator drops its userinfo, and a page's text-style lengths are clamped
+
+Why: a review of the history-initiator and huge-length work found two followups. A history entry kept
+the initiator exactly as the load named it, credentials and all, while the entry's own URL drops its
+userinfo because a credential must not sit in a stored URL. Only the same-site check reads the value
+today, but one that could later be persisted or shown must not carry a password. Separately the huge
+length clamp (Huge CSS lengths are clamped before layout) reached only the width given to parley's
+line breaker: a page's `text-indent`, `font-size`, `letter-spacing`, `word-spacing` and absolute
+`line-height` still went to parley unclamped, so an inline-block with `text-indent:1e308px` or
+`letter-spacing:1e308px` came out `f32::MAX` (3.4e38) wide and `font-size:1e308px` about 1e34,
+sizes the rest of the engine holds no arithmetic for.
+
+How: `History::replace` and `History::push_reached` store the initiator through `stored_initiator`,
+which parses it and drops the authority's userinfo — the entry's own URL rule — while a text that is
+not a URL has no authority to strip and is kept as it was; the same-site check reads the same site
+it read before. In the vendored blitz-dom, both places that hand parley a text indent and the style
+conversion's font size, letter-spacing, word-spacing and absolute line-height pass through
+`stylo_taffy::convert::layout_px` (+/-2^25 px, NaN to 0), the clamp every other length already
+uses, so values inside the range are untouched and no cap moves.
+
+Ceiling: nothing grows; both changes only narrow or drop what a page controls.
+
+Verify: `crates/meow-nav/tests/history.rs::a_stored_initiator_never_keeps_userinfo` was RED first
+(`https://user:***@a.test/start?x=1` was stored as given) and GREEN after;
+`crates/meow-css-smoke/tests/layout.rs::a_pages_huge_text_lengths_stay_inside_the_layout_clamp` was
+RED first (`text-indent: [0.0, 0.0, 3.4028235e38, 19.0]`) and GREEN after, and the smoke set stays
+green; `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and the
+`history`, `layout`, `corpus` and `navigation` test files are clean.
+Date: 2026-12-22.

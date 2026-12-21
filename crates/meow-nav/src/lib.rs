@@ -240,6 +240,15 @@ pub enum Reached {
     Post,
 }
 
+/// The initiator as stored: the entry's own URL rule, so no credential sits in a value a reload
+/// reads back. A text that is not a URL has no authority to strip and is kept as it was.
+fn stored_initiator(initiator: Option<String>) -> Option<String> {
+    initiator.map(|text| match Url::parse(&text) {
+        Ok(url) => without_userinfo(url).to_string(),
+        Err(_) => text,
+    })
+}
+
 /// One visited page: its URL, how it was reached, and the vertical scroll offset the viewport was
 /// left at, in CSS px (`0.0` for a page reached by an ordinary navigation, which starts at the top).
 /// The offset lives in memory only: it is neither written to the session file nor sent in a request.
@@ -295,7 +304,7 @@ impl History {
             url,
             reached: Reached::Get,
             scroll: 0.0,
-            initiator,
+            initiator: stored_initiator(initiator),
         };
     }
 
@@ -318,7 +327,7 @@ impl History {
             url,
             reached,
             scroll: 0.0,
-            initiator,
+            initiator: stored_initiator(initiator),
         });
         // F4: the oldest entries are dropped past the cap, and the position moves with them, so the entry
         // just pushed stays the current one.
