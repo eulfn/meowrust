@@ -70,8 +70,7 @@ fn cross_site_then_typed(
         }
     });
     meow_net::load_document(&format!("{base}{set_path}")).unwrap();
-    meow_net::load_document_from(Some("http://attacker.example/page"), &format!("{base}{to}"))
-        .unwrap();
+    meow_net::load_document_from(Some("http://127.0.0.99/page"), &format!("{base}{to}")).unwrap();
     let cross = cookies_sent(&seen, to);
     meow_net::load_document(&format!("{base}{to}")).unwrap();
     let typed = cookies_sent(&seen, to);
