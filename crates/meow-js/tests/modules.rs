@@ -82,6 +82,113 @@ fn run(html: &str, url: &str) -> (String, Vec<String>) {
 }
 
 #[test]
+fn import_maps_resolve_exact_prefix_and_scoped_specifiers() {
+    let base = serve(&[
+        ("/app.js", "export default 'app';"),
+        ("/lib/util.js", "export default 'util';"),
+        ("/specific/util.js", "export default 'specific';"),
+        ("/scoped.js", "export default 'scoped';"),
+        ("/area/main.js", "import v from 'app'; L(v);"),
+    ]);
+    let (got, errors) = run(
+        r#"<script type="importmap">{
+             "imports": {"app": "/app.js", "lib/": "/lib/", "lib/deep/": "/specific/"},
+             "scopes": {"/area/": {"app": "/scoped.js"}}
+           }</script>
+           <script type="module">
+             import app from 'app'; import util from 'lib/util.js';
+             import deep from 'lib/deep/util.js'; L(app + ':' + util + ':' + deep);
+           </script>
+           <script type="module" src="/area/main.js"></script>"#,
+        &format!("{base}/page.html"),
+    );
+    assert_eq!(got, "app:util:specific,scoped", "{errors:?}");
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn import_maps_are_inline_and_only_the_first_before_modules_counts() {
+    let base = serve(&[("/app.js", "export default 'first';")]);
+    let page = format!("{base}/page.html");
+    let (got, errors) = run(
+        r#"<script type="importmap">{"imports":{"app":"/app.js"}}</script>
+           <script type="importmap">{"imports":{"app":"/wrong.js"}}</script>
+           <script type="module">import app from 'app'; L(app);</script>"#,
+        &page,
+    );
+    assert_eq!(got, "first", "{errors:?}");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("import map"), "{errors:?}");
+
+    let (got, errors) = run(
+        r#"<script type="module">L('started');</script>
+           <script type="importmap">{"imports":{"app":"/app.js"}}</script>
+           <script type="module">import 'app'; L('unexpected');</script>"#,
+        &page,
+    );
+    assert_eq!(got, "started", "{errors:?}");
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .any(|line| line.contains("import map ignored")),
+        "{errors:?}"
+    );
+    assert!(
+        errors.iter().any(|line| line.contains(
+            "the bare specifier 'app' needs an import map, which this build does not read"
+        )),
+        "{errors:?}"
+    );
+
+    for map in [
+        r#"<script type="importmap">{</script>"#,
+        r#"<script type="importmap" src="/app.js">{}</script>"#,
+    ] {
+        let (got, errors) = run(
+            &format!("{map}<script type=module>L('ok');</script>"),
+            &page,
+        );
+        assert_eq!(got, "ok", "{errors:?}");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("import map"), "{errors:?}");
+    }
+}
+
+#[test]
+fn mapped_imports_go_through_the_same_origin_and_script_policy_checks() {
+    let base = serve(&[
+        ("/ok/app.js", "export default 'ok';"),
+        ("/blocked.js", "export default 'blocked';"),
+    ]);
+    let other = serve(&[("/away.js", "L('unexpected');")]);
+    let page = format!("{base}/page.html");
+    let (got, errors) = run(
+        &format!(
+            r#"<script type="importmap">{{"imports":{{"away":"{other}/away.js"}}}}</script>
+               <script type="module">import 'away';</script>"#
+        ),
+        &page,
+    );
+    assert!(got.is_empty(), "{got}");
+    assert!(errors.join("\n").contains(&other), "{errors:?}");
+
+    let html = r#"<script type="importmap">{"imports":{"app":"/ok/app.js","blocked":"/blocked.js"}}</script>
+        <script type="module" nonce="R">
+            import('app').then(m => L(m.default), () => L('app refused'));
+            import('blocked').then(m => L(m.default), () => L('blocked refused'));
+        </script>"#;
+    assert_eq!(
+        run_with_policy(
+            html,
+            &page,
+            &format!("script-src 'unsafe-inline' {base}/ok/")
+        ),
+        "blocked refused,ok"
+    );
+}
+
+#[test]
 fn a_module_runs_after_the_parser_scripts_in_document_order() {
     let base = serve(&[("/m.js", "L('external module');")]);
     let (got, errors) = run(
