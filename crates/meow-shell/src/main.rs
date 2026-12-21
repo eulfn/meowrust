@@ -2706,7 +2706,7 @@ impl ApplicationHandler for Shell {
                 } => {
                     let drag = self.tab_drag.take().unwrap();
                     if let Some((from, to)) =
-                        drag.drop_at(kurbo::Point::new(position.x, position.y))
+                        drag.drop_at(kurbo::Point::new(position.x, position.y), self.tabs.len())
                     {
                         let previous_active = self.tabs.active();
                         self.tabs.reorder(from, to);

@@ -4214,7 +4214,13 @@
       Object.freeze(this);
     }
   }
-  g.CryptoKey = CryptoKey;
+  Object.defineProperty(CryptoKey.prototype, Symbol.toStringTag, { value: "CryptoKey" });
+  // [SecureContext], like crypto.subtle: an insecure page does not see the interface.
+  Object.defineProperty(g, "CryptoKey", {
+    get: () => (g.isSecureContext ? CryptoKey : undefined),
+    enumerable: true,
+    configurable: true,
+  });
   const hmacKeys = new WeakMap(); // One padded block per live key, on the page's heap.
   const hmac = (algorithm, key, data, usage) => {
     if (algorithmName(algorithm) !== "HMAC") {

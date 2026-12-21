@@ -199,3 +199,17 @@ fn subtle_exists_only_in_a_secure_context() {
     let local = run("http://localhost/", "out.push(typeof crypto.subtle);");
     assert_eq!(local, ["object"]);
 }
+
+/// `CryptoKey` is [SecureContext] like `crypto.subtle`: an insecure page cannot even see the
+/// interface, and a key from a secure page names itself in `Object.prototype.toString`.
+#[test]
+fn crypto_key_is_a_secure_context_interface_with_its_own_tag() {
+    let insecure = run("http://example.com/", "out.push(typeof CryptoKey);");
+    assert_eq!(insecure, ["undefined"]);
+    let tagged = run(
+        "https://example.com/",
+        "out.push(crypto.subtle.importKey('raw', new Uint8Array(16), {name: 'HMAC', hash: 'SHA-256'}, false, ['sign'])\
+         .then(k => Object.prototype.toString.call(k)));",
+    );
+    assert_eq!(tagged, ["[object CryptoKey]"]);
+}
