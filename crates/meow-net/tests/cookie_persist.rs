@@ -223,6 +223,51 @@ fn a_file_with_an_unknown_header_is_set_aside_before_the_save_replaces_it() {
     assert!(saved(&dir).starts_with("# meowrust cookies 2\n"));
 }
 
+/// An empty (truncated) cookie file is not another build's cookies, so it is logged and replaced on
+/// the next save without taking the `.bak` that holds another build's real cookies with it.
+#[test]
+fn an_empty_cookie_file_does_not_replace_an_existing_backup() {
+    let _one = serialized();
+    let dir = TmpDir::new("cookie-empty-keeps-backup");
+    let backup = "# meowrust cookies 9\n\
+                  127.0.0.1\t/\tkept=1; Path=/; Expires=Thu, 01 Jan 2099 00:00:00 GMT\n";
+    let bak = dir.join(format!("{FILE}.bak"));
+    std::fs::write(&bak, backup).unwrap();
+    std::fs::write(dir.join(FILE), "").unwrap();
+    meow_net::set_cookie_dir(Some(dir.to_path_buf()));
+    meow_net::save_cookies_now();
+    meow_net::set_cookie_dir(None);
+    assert_eq!(
+        std::fs::read_to_string(&bak).unwrap(),
+        backup,
+        "an empty cookie file overwrote the backup"
+    );
+    assert!(saved(&dir).starts_with("# meowrust cookies 2\n"));
+}
+
+/// A second file with an unknown header never replaces the first backup: that slot holds real saved
+/// cookies, and on a full disk nothing is gained by losing them.
+#[test]
+fn a_second_unknown_header_file_keeps_the_first_backup() {
+    let _one = serialized();
+    let dir = TmpDir::new("cookie-second-backup");
+    let first = "# meowrust cookies 8\n\
+                 127.0.0.1\t/\tfirst=1; Path=/; Expires=Thu, 01 Jan 2099 00:00:00 GMT\n";
+    let second = "# meowrust cookies 9\n\
+                  127.0.0.1\t/\tsecond=1; Path=/; Expires=Thu, 01 Jan 2099 00:00:00 GMT\n";
+    let bak = dir.join(format!("{FILE}.bak"));
+    std::fs::write(&bak, first).unwrap();
+    std::fs::write(dir.join(FILE), second).unwrap();
+    meow_net::set_cookie_dir(Some(dir.to_path_buf()));
+    meow_net::save_cookies_now();
+    meow_net::set_cookie_dir(None);
+    assert_eq!(
+        std::fs::read_to_string(&bak).unwrap(),
+        first,
+        "a second unknown-header file overwrote the backup"
+    );
+}
+
 /// A `document.cookie` write with a `Max-Age` is saved the way a response's is — made absolute by the
 /// write and marked dirty by the write itself, never by the exit save — so a restart keeps it. The
 /// debounced writer is the only save here: nothing calls `save_cookies_now`.

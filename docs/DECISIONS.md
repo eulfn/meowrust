@@ -5882,17 +5882,24 @@ Date: 2026-12-22.
 
 ## D522: A cookie file with an unknown header is set aside before it is replaced
 
-Why: An older build, or a rollback past the v2 cookie format, reads a `# meowrust cookies 2` file as
-"not a cookie file", starts with an empty jar, and its next save writes over the user's saved cookies.
+Why: A later build that reads a future cookie format (a `# meowrust cookies 3` file, say) sees a header
+it does not know, treats it as "not a cookie file", starts with an empty jar, and its next save writes
+over the saved cookies. (Builds already shipped have no rename and still overwrite; the set-aside only
+helps when a build reads a format newer than its own.)
 
-How: `load_cookies` renames a file with an unknown header to `cookies.tsv.bak` before returning, so the
-next save writes a fresh file and the original text survives for recovery. A rename failure is logged.
+How: `load_cookies` checks the first line: when it starts with `# meowrust cookies ` and no
+`cookies.tsv.bak` exists yet, the file is renamed to `cookies.tsv.bak` before returning, so the next
+save writes a fresh file and the original text survives for recovery. An empty, truncated or otherwise
+non-cookie file is not renamed, and an existing `.bak` is never replaced. A rename failure is logged.
 
-Not covered: an existing `cookies.tsv.bak` is replaced by a later unknown-header file; a file over
-`MAX_COOKIE_FILE_BYTES` or not UTF-8 is still only logged and replaced on the next save.
+Not covered: a second other-version file while `cookies.tsv.bak` is occupied is logged and replaced;
+a file over `MAX_COOKIE_FILE_BYTES` or not UTF-8 is still only logged and replaced on the next save.
 
 Verify: `crates/meow-net/tests/cookie_persist.rs::a_file_with_an_unknown_header_is_set_aside_before_the_save_replaces_it`
 was RED first and GREEN after; the rest of that file and the crate's unit tests stay green.
+`an_empty_cookie_file_does_not_replace_an_existing_backup` and
+`a_second_unknown_header_file_keeps_the_first_backup` were RED first and GREEN after the backup slot
+was made non-destructive.
 Date: 2026-12-22.
 
 ## D527: A restored bookmark the capped writer drops is a failed restore
@@ -5931,4 +5938,30 @@ was RED first (under `worker-src <the server>/allow/`, `/allow/w.js` answered 30
 and the worker ran it, posting `up`) and is GREEN after (the page sees the worker's error and the
 second hop is never requested); `a_worker_script_redirect_cannot_leave_the_pages_origin` pins the
 origin rule; the rest of the workers test file stays green.
+Date: 2026-12-22.
+
+## D529: Review leftovers are data-loss fixes: full restore refused, cookie backup kept, cell match, trailing !important
+
+Why: the review of four approved tasks found non-blocking data loss. A cookie file that was empty,
+truncated or not a cookie file was renamed over an existing `cookies.tsv.bak`, destroying another
+version's real cookies. `Store::restore` into a full bookmarks file let the capped writer drop the
+oldest saved record while returning true when the restored one survived in the middle. `unbookmark`
+and `is_bookmarked` compared the raw text while `bookmark` saves tabs, CR and LF folded to spaces, so
+a saved non-URL record could not be found. And `stylePut` left a trailing space after `!important` in
+the value, which Blitz's parse refused while the mirror reported the declaration.
+
+How: `load_cookies` sets a file aside only when its first line starts with `# meowrust cookies ` and
+`cookies.tsv.bak` does not exist; an existing backup is never replaced. `Store::restore` computes the
+row count and byte size after inserting and refuses without writing when the result would exceed
+`BOOKMARKS_MAX` rows or `BOOKMARKS_MAX_BYTES`, so no saved bookmark is dropped. `Store::unbookmark` and
+`Store::is_bookmarked` pass the URL through `cell` before parsing and matching. The `!important`
+regular expression in `stylePut` allows trailing whitespace. No cap moved, no policy loosened.
+
+Verify: `crates/meow-shell/tests/bookmarks.rs::an_unparseable_record_with_a_tab_is_found_after_its_cells_are_normalised`
+and `restore_into_a_full_file_keeps_every_saved_bookmark` were RED first and GREEN after;
+`crates/meow-net/tests/cookie_persist.rs::an_empty_cookie_file_does_not_replace_an_existing_backup`
+and `a_second_unknown_header_file_keeps_the_first_backup` were RED first and GREEN after;
+`crates/meow-js/tests/style_declaration.rs::a_trailing_important_with_space_after_it_is_split_before_blitz_parses_it`
+was RED first and GREEN after; the three files stay green, with `cargo fmt --all --check` and
+`cargo clippy --workspace --all-targets -- -D warnings`.
 Date: 2026-12-22.

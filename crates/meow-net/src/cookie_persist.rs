@@ -24,6 +24,8 @@ pub const COOKIE_FILE: &str = "cookies.tsv";
 /// The first line written to a cookie file.
 const HEADER: &str = "# meowrust cookies 2";
 const LEGACY_HEADER: &str = "# meowrust cookies 1";
+/// What every version of the cookie file's header line starts with.
+const HEADER_PREFIX: &str = "# meowrust cookies ";
 
 /// The largest cookie file that is read at all. The jar's per-site caps bound what one site can save
 /// (180 cookies, 32 KiB), and this bounds how many sites a file can hand the jar at start-up; a bigger
@@ -216,8 +218,10 @@ fn write_private(dir: &Path, text: &str) -> std::io::Result<()> {
 /// Load `path` into `agent`'s jar and `order`: each live persistent cookie is filed under its own key,
 /// a site past the jar's count or byte cap gets no more, and an expired or session line is skipped. A
 /// missing file is nothing to load; one that is over [`MAX_COOKIE_FILE_BYTES`], not UTF-8 or has an
-/// unknown header is logged and nothing is loaded, an unknown header first renaming it to
-/// [`COOKIE_FILE`]`.bak` so the next save cannot overwrite another build's cookies.
+/// unknown header is logged and nothing is loaded. A file whose header is another version of the
+/// cookie format (`# meowrust cookies <n>`) is first renamed to [`COOKIE_FILE`]`.bak` when that slot
+/// is free, so a later build's cookies survive for recovery; an empty or non-cookie file is left to
+/// be replaced, and an existing `.bak` is never overwritten.
 fn load_cookies(agent: &ureq::Agent, order: &Mutex<VecDeque<CookieKey>>, path: &Path) {
     let text = match read_limited(path) {
         Ok(Some(text)) => text,
@@ -235,12 +239,25 @@ fn load_cookies(agent: &ureq::Agent, order: &Mutex<VecDeque<CookieKey>>, path: &
         Some(HEADER) => false,
         Some(LEGACY_HEADER) => true,
         _ => {
-            // A cookie file with an unknown header is set aside before it is replaced, so an older or
-            // newer build's cookies are not lost to the next save.
+            // A file from another version of the cookie format is set aside before it is replaced,
+            // so its cookies survive for recovery. An empty, truncated or non-cookie file is not
+            // worth the one `.bak` slot, and an existing backup already holds real cookies.
+            let other_version = text
+                .lines()
+                .next()
+                .is_some_and(|line| line.starts_with(HEADER_PREFIX));
             let backup = path.with_file_name(format!("{COOKIE_FILE}.bak"));
-            if let Err(err) = std::fs::rename(path, &backup) {
+            if other_version && !backup.exists() {
+                if let Err(err) = std::fs::rename(path, &backup) {
+                    eprintln!(
+                        "meow-net: could not set cookie file {} aside as {}: {err}",
+                        path.display(),
+                        backup.display()
+                    );
+                }
+            } else if other_version {
                 eprintln!(
-                    "meow-net: could not set cookie file {} aside as {}: {err}",
+                    "meow-net: cookie file {} is from another version, but {} is already kept",
                     path.display(),
                     backup.display()
                 );
