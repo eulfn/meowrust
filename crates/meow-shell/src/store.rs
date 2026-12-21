@@ -494,6 +494,21 @@ impl Store {
         self.write_bookmarks(records) && self.is_bookmarked(&url)
     }
 
+    /// Ctrl+Shift+B's undo: put back the record `slot` holds for `url`, and clear the slot only
+    /// when the restore lands. A refused restore (the file is full) keeps the record, so the key
+    /// can try again once a bookmark is freed.
+    pub fn restore_removed(&self, slot: &mut Option<(String, Entry)>, url: &str) -> bool {
+        let Some((_, entry)) = slot.as_ref().filter(|(page, _)| page.as_str() == url) else {
+            return false;
+        };
+        if self.restore(entry.clone()) {
+            *slot = None;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Whether a record for `url` is in the file now, by the same match [`Store::unbookmark`] uses
     /// (tab, CR and LF folded to spaces as [`Store::bookmark`] saves them).
     /// `unbookmark` answers `None` both for a URL it did not find and for a rewrite that failed; this

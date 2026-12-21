@@ -5986,3 +5986,26 @@ was RED first (`typeof CryptoKey` was `"function"` on `http://example.com/` and 
 (the test supplied the model's 3 tabs to a `drop_at` that took no count) and GREEN after; the rest of
 both files stay green.
 Date: 2026-12-22.
+
+## D531: A second other-version cookie file is set aside, and a refused restore keeps the undo record
+
+Why: two non-blocking review items were data loss. With `cookies.tsv.bak` already holding one
+other-version cookie file, the next other-version file was only logged, so the save that followed
+replaced it and that build's cookies were gone. Ctrl+Shift+B's undo took the removed record out of
+its slot before `Store::restore` answered, so a restore refused because the bookmarks file was full
+destroyed the only remaining copy of the bookmark and the key could not try again after a slot was
+freed.
+
+How: `free_backup` hands the next free slot — `cookies.tsv.bak`, then `cookies.tsv.bak-1` up to three
+copies — so an occupied backup is never replaced and a run of other-version files cannot grow the
+data home without bound; with every slot taken the file is still only logged. `Store::restore_removed`
+restores through `Store::restore` and clears the undo slot only when the restore lands, and the
+window asks it instead of taking the record first. No cap moved and no policy loosened.
+
+Verify: `crates/meow-net/tests/cookie_persist.rs::a_second_other_version_file_is_set_aside_beside_the_first_backup`
+was RED first (the save replaced the second file and no `.bak-1` existed) and GREEN after;
+`crates/meow-shell/tests/bookmarks.rs::a_refused_restore_keeps_the_undo_record` was RED first (the
+window took the slot before `restore`, and the restorer did not exist yet) and GREEN after; those
+files (10 and 32 passed) stay green, with `cargo fmt --all --check` and
+`cargo clippy --workspace --all-targets -- -D warnings`.
+Date: 2026-12-22.

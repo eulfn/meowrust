@@ -789,6 +789,35 @@ fn restore_into_a_full_file_keeps_every_saved_bookmark() {
     assert_eq!(rows(&file).len(), meow_shell::store::BOOKMARKS_MAX);
 }
 
+/// Ctrl+Shift+B's undo keeps the removed record when the restore is refused (a full file), so the
+/// key can try again once a bookmark has been freed.
+#[test]
+fn a_refused_restore_keeps_the_undo_record() {
+    let home = Home::new();
+    let file = home.file("bookmarks.tsv");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let mut text = String::new();
+    for i in 0..meow_shell::store::BOOKMARKS_MAX {
+        text.push_str(&format!(
+            "https://b{i}.test/\tB{i}\t{}\t0\n",
+            1_700_000_000 + i
+        ));
+    }
+    fs::write(&file, &text).unwrap();
+    let store = home.store();
+    let old = meow_shell::store::Entry {
+        url: "https://old.test/".to_owned(),
+        title: "Old".to_owned(),
+        time: "1700000001".to_owned(),
+    };
+    let mut slot = Some(("https://old.test/".to_owned(), old));
+    assert!(
+        !store.restore_removed(&mut slot, "https://old.test/"),
+        "restore claimed success when the full file had no room"
+    );
+    assert!(slot.is_some(), "a refused restore dropped the undo record");
+}
+
 /// A data home the rewrite cannot write hands back nothing and leaves the record where it was, so the
 /// window fills no undo slot with a record the file still holds; `is_bookmarked` tells that failed
 /// removal apart from one that found nothing.
