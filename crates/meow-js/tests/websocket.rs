@@ -184,7 +184,9 @@ fn the_handshake_shares_fetch_cookies_and_respects_the_page_site() {
         .unwrap();
     });
     let (mut doc, js) = page(
-        &format!("<p id=o></p><script>{LOG} fetch('/chat').then(r => r.text()).then(c => L('fetch:' + c));</script>"),
+        &format!(
+            "<p id=o></p><script>{LOG} fetch('/chat').then(r => r.text()).then(c => L('fetch:' + c));</script>"
+        ),
         &fetch_url,
     );
     let fetched = settle_until(&mut doc, &js, "fetch:");
