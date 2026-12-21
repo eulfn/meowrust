@@ -8,7 +8,8 @@ This guide is written for someone who is not a programmer. You need to type two 
 browser; after that it is one command to start it.
 
 Everything here was checked against the code (`crates/meow-shell`, `crates/meow-nav`, `crates/meow-net`,
-`crates/meow-js`) on 2026-12-15. Where the code and an older document disagreed, the code won.
+`crates/meow-js`) on 2026-12-15, and the parts on the window, addresses, tabs, cookies and forms again on
+2026-12-22. Where the code and an older document disagreed, the code won.
 
 ## Build it (once)
 
@@ -61,23 +62,24 @@ the command line was wrong (for example a misspelled option).
 
 ## The window
 
-There is one window, no menus and no toolbar. What a browser usually draws in two places is drawn in the
-window title:
+There is one window and no menus. Along the top are:
 
-- **The address is the title.** With nothing being typed the title says `[active/total] Page title — site`,
-  for example `[2/3] Rust (programming language) — rust-lang.org`; a page whose title is empty shows the
-  site alone, and a local file shows its file name in place of the site. The site is always the last thing
-  the title says, so a page cannot make its title end with another site's name.
-- **While a page loads** the title says `Loading <address> …`; you can keep using the window, and **Esc**
-  stops the load and leaves you on the page you were on.
-- **While you type an address** the title is the address editor: `Go to: example.com_  (Enter loads, Esc
-  cancels)`. A match from your history or bookmarks is shown beside it with an arrow: `Go to: exam_  →
-  https://example.com/one  — Example One`.
+- **The tab strip**, once two or more tabs are open: click a tab to switch, its × to close it, the + after the
+  last one for a new tab; middle-click closes a tab, and dragging one moves it. The page starts under it.
+- **The address row**: the address of the page you are on. Click it or press Ctrl+L to type. While a page
+  loads, a thin bar grows along the top and a stop button appears at the right end of this row.
+
+The window title says `[active/total] Page title — site`, for example `[2/3] Rust (programming language) —
+rust-lang.org`; a page whose title is empty shows the site alone, and a local file shows its file name in
+place of the site. The site is always the last thing the title says, so a page cannot make its title end with
+another site's name.
+
+- **While a page loads** the title says `Loading <address> …`; you can keep using the window, and **Esc** or
+  the stop button stops the load and leaves you on the page you were on.
 - **While you search the page** the title shows the search and its result: `find: rust (2/17)`.
 
-Tabs have no visible strip; the `[active/total]` at the start of the title is the only permanent sign that
-there is more than one, and every tab change prints a `tabs:` line to the terminal you started the browser
-from (`[1*] Hacker News  [2] Rust` — the star is the tab you are looking at).
+Every tab change also prints a `tabs:` line to the terminal you started the browser from (`[1*] Hacker News
+[2] Rust` — the star is the tab you are looking at).
 
 ## Keyboard
 
@@ -86,9 +88,9 @@ from (`[1*] Hacker News  [2] Rust` — the star is the tab you are looking at).
 | Keys | What it does |
 |---|---|
 | Ctrl+L | Start typing an address; the current address is selected, so your first keystroke replaces it |
-| Enter | Load what is in the address (or the match shown beside it — see "Finishing an address") |
-| ↓ | Accept the match shown in the title, so that Enter loads it |
-| Esc | Stop typing and go back to the page |
+| Enter | Load the highlighted match, or what you typed when none is highlighted |
+| ↓ / ↑ | Move through the matches under the address |
+| Esc | Close the list of matches; again: stop typing and go back to the page |
 | Backspace | Delete the character before the cursor |
 | Delete | Delete the character after the cursor |
 | Ctrl+Backspace | Delete the word before the cursor |
@@ -96,12 +98,14 @@ from (`[1*] Hacker News  [2] Rust` — the star is the tab you are looking at).
 | Ctrl+← / Ctrl+→ | Move the cursor one word (the parts between `/`, `.`, `-` and the like) |
 | Home / End | Move the cursor to the start or the end |
 | Ctrl+A | Select the whole address |
+| Shift with the cursor keys | Select a part |
+| Ctrl+C / Ctrl+X | Copy / cut the selected part |
 | Ctrl+V or Shift+Insert | Paste the first non-blank line of the clipboard |
 | printable keys | Type |
 
-Typing and pasting go in at the cursor. The title shows the cursor as `_` at the end of the address and as
-`│` anywhere else. The same keys work in the find prompt (Ctrl+F). There is no mouse focus: the address lives in the
-window title, which a click cannot reach.
+Typing and pasting go in at the cursor, or replace the selection. With the mouse, click to place the cursor,
+drag to select, and double-click to select a word. The same keys work in the find prompt (Ctrl+F), which is
+shown in the window title.
 
 ### On a page
 
@@ -115,6 +119,7 @@ window title, which a click cannot reach.
 | Ctrl+F | Search the page (see below) |
 | Ctrl+A | Select all of the page's text |
 | Ctrl+D | Bookmark the page |
+| Ctrl+Shift+B | Remove the page's bookmark; again on the same page puts it back |
 | Ctrl+B | Show the bookmarks page |
 | Ctrl+H | Show the history page |
 | Ctrl+Shift+D | Switch the colour scheme (dark/light) for the rest of the run |
@@ -186,18 +191,14 @@ What happens to what you type, in this order:
   `rust` — becomes a web search.
 - A scheme it does not know, like `ftp://host/`, is an error page.
 
-### Finishing an address: the match in the title
+### Matches from your history and bookmarks
 
-While you type, the browser looks in your history and bookmarks and shows the best match beside the
-address. **Enter does not always load it**, and this is deliberate: page titles and page addresses are
-chosen by the page, so a hostile page must not be able to make Enter take you somewhere you did not type.
+While you type, up to six matching addresses from your history and bookmarks are listed under the address.
+They come from your own files; nothing you type is sent anywhere until you press Enter.
 
-- Enter loads the match only when it is a **prefix of what you typed** — of its address or of its host name
-  (`exam` matches `https://example.test/…`) — **and** the browser learned that address from you: you typed
-  it before, or you bookmarked it.
-- Any other match (a title match, a match in the middle of an address) is shown with `(↓ accepts, Esc
-  cancels)`. Press **↓** to accept it; Enter then loads it. Any further typing cancels the acceptance.
-- If you press Enter on a match you did not accept, you go exactly to what you typed.
+- **Enter loads exactly what you typed** unless you highlighted a match. Page titles and addresses are chosen
+  by the page, so a match is never taken for you.
+- Press **↓** to highlight a match and Enter to load it, or click it.
 
 ## What the browser does with pages
 
@@ -209,21 +210,21 @@ chosen by the page, so a hostile page must not be able to make Enter take you so
   shown as text too, so a PDF or a JSON reply appears as its raw content rather than as a document or a page.
   A response with *no* content type falls back to the file name: images and `.txt`/`.md` by extension, and
   everything else is parsed as HTML.
-- **JavaScript** is an embedded QuickJS engine: inline and external scripts run in document order before
-  the first paint, and scripts a script adds run too. It has a DOM subset, events, timers,
+- **JavaScript** is an embedded QuickJS engine: inline and external scripts run in document order, in
+  short turns after the page is first painted, and scripts a script adds run too. It has a DOM subset, events, timers,
   `requestAnimationFrame`, `fetch` and `XMLHttpRequest` (another site only when it allows the page, by CORS, and never with your
   cookies), `history.pushState`,
   `localStorage` and `sessionStorage` (per site, capped), `indexedDB` (per site, capped), `URL`, `matchMedia`,
   `getComputedStyle` (partial), `MutationObserver`, `IntersectionObserver`, `navigator`, background scripts
   (`Worker`, with `fetch` and `XMLHttpRequest` to their own site) and `<canvas>` 2D drawing (shapes, images,
-  gradients and text). A script is cut off after 2 seconds, a page's
-  scripts after 5 seconds in total, and a page's script memory is capped at 64 MiB.
+  gradients and text). A script is cut off after 2 seconds, a loading
+  page's scripts after 30 seconds in total, and a page's script memory is capped at 64 MiB.
 - **Forms** work on `http` and `https` pages, with GET and POST (also `multipart/form-data`). On a local
   `file://` page a GET form works and a POST form shows a page saying why it was not sent. After a form has
   been submitted, Back, Forward and Reload show "This page was the result of a form submit" instead of
   sending it again.
-- **Cookies** are kept per site, for the run: logging in works, and a site's cookies are sent back to that
-  site only. Nothing is written to disk, so closing the browser logs you out.
+- **Cookies** are kept per site, and a site's cookies are sent back to that site only. A cookie the site gave
+  an expiry date is saved with your profile, so such a login lasts across restarts; the others end with the run.
 - **Downloads**: clicking a link that leads to a file (a PDF, an archive) saves it in `~/Downloads` and
   shows a "Downloaded" page naming the file. A file a *page* starts by itself is never saved: the page names
   it and offers a link for you to click. Downloaded files are not recorded in history.
@@ -264,20 +265,18 @@ for the rest of the run and loads the page; nothing is saved, so the next start 
 Real gaps, roughly in the order you will meet them:
 
 - **Heavy pages paint first, then run their scripts.** A page appears as soon as it is parsed and laid
-  out; its JavaScript then runs on the next turn, up to 5 seconds per page, and a news site's scripts can
-  hold the window for seconds after the page is on screen (F019).
-- **A plain tab strip and no drawn address bar.** With two or more tabs a strip of their titles is drawn
-  over the top of the page, and a click picks a tab; it has no close buttons and covers the top of the
-  page. The address is typed in the title (no mouse, no cursor movement).
+  out; its JavaScript then runs in short turns with your clicks and keys handled in between, so a news site
+  can still change on screen for some seconds (D442). One single long script can hold the window for up to 2 seconds.
+- **A plain window.** The tab strip and address row are bare, and a very long address does not scroll to keep the
+  cursor in view.
 - **Not every page looks right.** Layout, fonts and CSS come from Blitz and are younger than the browsers
   you are used to.
-- **JavaScript is a subset**: modules load only from the page's own site, `window.open` only opens a background
+- **JavaScript is a subset**: modules load from another site only when it allows the page, `window.open` only opens a background
   tab when you click, mouse movement reaches the page at most about 60 times a second, and
   `fetch`/`XMLHttpRequest` reach another site only when it allows the page (CORS), without cookies, and a
   public page cannot reach your own machine or local network.
-- **Nothing is kept on disk but history, bookmarks, the session and `localStorage`**: cookies and the page
-  cache last for the run, so closing the browser logs you out and the next start downloads every page again.
-- **Forms**: PUT and DELETE forms are dropped and a file input sends no file.
+- **The page cache lasts for the run**, so the next start downloads every page again.
+- **Forms**: a file input opens your desktop's file chooser; without one, type the file's path in the address row.
 - **No printing**, no download manager or progress display.
 
 ## Reporting a bug
