@@ -975,3 +975,89 @@ fn an_unjudgeable_attr_list_refuses_handlers() {
     assert!(handler("script-src 'unsafe-inline'"));
     assert!(!handler("script-src 'none'"));
 }
+
+/// `font-src` holds the fonts a page's stylesheets name, falling back to `default-src`: `'none'` in
+/// either refuses every font, a listed host admits only its own, and a policy that names only
+/// `font-src` is carried — it restricts, and it still says nothing about scripts or images.
+#[test]
+fn font_src_restricts_fonts_and_only_fonts() {
+    for policy in ["font-src 'none'", "default-src 'none'"] {
+        let parsed = ScriptPolicy::parse(policy);
+        assert!(parsed.restricts(), "{policy} was dropped");
+        assert!(
+            !parsed.allows_font(DOC, "https://site.example/f.woff2"),
+            "{policy} admitted a font"
+        );
+    }
+    let listed = ScriptPolicy::parse("font-src https://fonts.example/");
+    assert!(
+        listed.allows_font(DOC, "https://fonts.example/f.woff2"),
+        "a listed host was refused"
+    );
+    assert!(
+        !listed.allows_font(DOC, "https://other.example/f.woff2"),
+        "another host was admitted"
+    );
+    assert!(
+        listed.allows_external(DOC, "https://anywhere.test/a.js", None),
+        "a font-src-only policy restricted a script"
+    );
+    assert!(
+        listed.allows_image(DOC, "https://anywhere.test/i.png"),
+        "a font-src-only policy restricted an image"
+    );
+    assert!(
+        ScriptPolicy::parse("font-src 'self'").allows_font(DOC, "https://site.example/f.woff2"),
+        "'self' refused the document's own font"
+    );
+    assert!(
+        !ScriptPolicy::parse("font-src 'report-sample'")
+            .allows_font(DOC, "https://site.example/f.woff2"),
+        "an unjudgeable font-src admitted a font"
+    );
+    assert!(
+        ScriptPolicy::parse("").allows_font(DOC, "https://anywhere.test/f.woff2"),
+        "a page with no header refused its font"
+    );
+}
+
+/// `worker-src` holds the script a worker starts from, falling back to `child-src` and then
+/// `default-src`: `worker-src` wins when it is named, a `worker-src`-only policy is carried, and a
+/// list left with no judgeable source refuses every worker.
+#[test]
+fn worker_src_restricts_workers_through_its_fallbacks() {
+    for policy in [
+        "worker-src 'none'",
+        "child-src 'none'",
+        "default-src 'none'",
+    ] {
+        let parsed = ScriptPolicy::parse(policy);
+        assert!(parsed.restricts(), "{policy} was dropped");
+        assert!(
+            !parsed.allows_worker(DOC, "https://site.example/w.js"),
+            "{policy} admitted a worker"
+        );
+    }
+    let named = ScriptPolicy::parse("worker-src 'self'; child-src 'none'");
+    assert!(
+        named.allows_worker(DOC, "https://site.example/w.js"),
+        "worker-src did not win over child-src"
+    );
+    assert!(
+        !named.allows_worker(DOC, "https://other.test/w.js"),
+        "another origin's worker was admitted"
+    );
+    let only = ScriptPolicy::parse("worker-src 'none'");
+    assert!(
+        only.allows_external(DOC, "https://site.example/a.js", None),
+        "a worker-src-only policy restricted a script"
+    );
+    assert!(
+        !ScriptPolicy::parse("worker-src /w/").allows_worker(DOC, "https://site.example/w.js"),
+        "an unjudgeable worker-src admitted a worker"
+    );
+    assert!(
+        ScriptPolicy::parse("").allows_worker(DOC, "https://site.example/w.js"),
+        "a page with no header refused its worker"
+    );
+}

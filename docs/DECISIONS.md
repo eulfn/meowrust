@@ -5193,3 +5193,35 @@ quarter-turn start angle the red ray is straight down and the right side is no l
 an infinite centre and a missing argument each throw `TypeError` while a valid single-stop gradient
 still paints.
 Date: 2026-12-21.
+
+## D502: A font and a worker are held to the page's CSP, and a policy naming only them is kept
+
+`ScriptPolicy::parse` kept a policy only when it named a directive this build judged, and `font-src`
+and `worker-src` were not judged: a page under `font-src 'none'` or `worker-src 'none'` fetched the
+font and started the worker anyway, and the header was dropped whole, so nothing else in it held
+either. That is looser than the policy the page sent, where the rules demand fail closed.
+
+How: `font-src` is parsed, falling back to `default-src`, and judged in the provider before a font's
+request goes out and again on every redirect hop, as `img-src` and `style-src` are. The kind is read
+from the request, not guessed from a URL: `vendor/blitz-dom`'s `font_request` stamps an `@font-face`
+fetch with `font/*,*/*;q=0.8`, the way `image_request` and `stylesheet_request` stamp theirs, so a
+CDN's extension-less path and a `data:` face are fonts by their mark. `worker-src` is parsed, falling
+back to `child-src` and then `default-src`, and `workerStart` consults it before a thread or a
+runtime is made; the page's `script-src` list still holds the worker as it did. The keep list in
+`ScriptPolicy::parse` now counts both, so a policy naming only `font-src` or `worker-src` restricts
+its kind instead of being dropped.
+
+Nothing looser: an unparseable list is still an empty source list and refuses every font or worker of
+that kind, and no cap moves — a font body is still `MAX_BODY_BYTES`, workers still stop at
+`MAX_WORKERS`, and the image and body budgets are untouched.
+
+Verify: `crates/meow-net/tests/it/csp_policy.rs` and `csp_kinds.rs` hold a font to `font-src 'none'`,
+`default-src 'none'`, a listed host and a `font-src`-only policy, and a worker to `worker-src 'none'`,
+`child-src 'none'`, `default-src 'none'` and `'self'`; `crates/meow-net/tests/it/provider.rs` proves a
+font redirect to a host `font-src` does not list is refused before its request while the listed host
+is asked, and that a font is fetched under `img-src 'none'`;
+`crates/meow-shell/tests/csp.rs` proves the font server takes no request under `font-src 'none'` where
+a page without the header fetches the same font, and `crates/meow-js/tests/workers.rs` proves
+`new Worker` throws a `SecurityError` and no script is fetched under `worker-src 'none'`, where
+`'self'` admits it.
+Date: 2026-12-21.

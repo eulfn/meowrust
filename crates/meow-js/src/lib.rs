@@ -5502,9 +5502,10 @@ fn install<'js>(
             )
         });
     }
-    // Dedicated workers: the script must be the page's own origin and allowed by its policy;
-    // each worker is a thread and a runtime, at most `worker::MAX_WORKERS` at once. A refusal comes
-    // back as the [name, message] of the `DOMException` the prelude throws.
+    // Dedicated workers: the script must be the page's own origin, and allowed by its `worker-src`
+    // (falling back to `child-src`, then `default-src`) and by the `script-src` list the page already
+    // holds it to; each worker is a thread and a runtime, at most `worker::MAX_WORKERS` at once. A
+    // refusal comes back as the [name, message] of the `DOMException` the prelude throws.
     {
         let workers = workers.clone();
         let policy = policy.clone();
@@ -5519,6 +5520,12 @@ fn install<'js>(
                     "SecurityError",
                     "a worker's script must be the page's own origin",
                 );
+            }
+            if !policy
+                .borrow()
+                .allows_worker(base.as_str(), target.as_str())
+            {
+                return refuse("SecurityError", "blocked by Content-Security-Policy");
             }
             if !policy
                 .borrow()

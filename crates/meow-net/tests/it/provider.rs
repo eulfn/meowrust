@@ -30,6 +30,18 @@ fn run(provider: &MeowNetProvider, url: &str) -> Result<(String, Bytes), (String
         .expect("handler never called")
 }
 
+/// [`run`] for a request Blitz stamps as a font: the `Accept` it sends for an `@font-face`.
+fn run_font(provider: &MeowNetProvider, url: &str) -> Result<(String, Bytes), (String, String)> {
+    let (tx, rx) = channel();
+    let mut request = Request::get(Url::parse(url).unwrap());
+    request
+        .headers
+        .insert("accept", "font/*,*/*;q=0.8".parse().unwrap());
+    provider.fetch(0, request, Box::new(Probe(tx)));
+    rx.recv_timeout(Duration::from_secs(10))
+        .expect("handler never called")
+}
+
 /// Answers every request on a loopback socket: `/ok` is a stylesheet, anything else is a 404.
 fn serve(body: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -308,6 +320,89 @@ fn an_image_redirect_is_judged_again_on_each_hop() {
         asked_rx.recv_timeout(Duration::from_millis(300)).is_err(),
         "the redirect target was asked"
     );
+}
+
+/// A font a stylesheet names is judged by `font-src` on every hop: the page's own font host is asked,
+/// then the redirect's target — another host the page's policy does not list — is refused before its
+/// request, so a redirect cannot carry the font to a host the page could not have named.
+#[test]
+fn a_font_redirect_is_judged_again_on_each_hop() {
+    let other = TcpListener::bind("127.0.0.1:0").unwrap();
+    let other_base = format!("http://{}", other.local_addr().unwrap());
+    let (asked_tx, asked_rx) = channel();
+    thread::spawn(move || {
+        for stream in other.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            asked_tx.send(()).ok();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .ok();
+        }
+    });
+    let fonts = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", fonts.local_addr().unwrap());
+    let location = format!("{other_base}/f.woff2");
+    let (first_tx, first_rx) = channel();
+    thread::spawn(move || {
+        for stream in fonts.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            first_tx.send(()).ok();
+            let resp = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(resp.as_bytes()).ok();
+        }
+    });
+    let provider = MeowNetProvider::with_policy(
+        &format!("{base}/page"),
+        Some(ScriptPolicy::parse("font-src 'self'")),
+    );
+    let (_, why) = run_font(&provider, &format!("{base}/f.woff2")).unwrap_err();
+    assert!(why.contains("font-src"), "{why}");
+    assert!(
+        first_rx.recv_timeout(Duration::from_millis(300)).is_ok(),
+        "the page's own font host was never asked"
+    );
+    assert!(
+        asked_rx.recv_timeout(Duration::from_millis(300)).is_err(),
+        "the redirect target was asked"
+    );
+}
+
+/// A font host the page lists in `font-src` is fetched even under `img-src 'none'`: the kind is read
+/// from the `Accept` Blitz stamped on the request, not guessed from the URL, so an image list never
+/// reaches a font.
+#[test]
+fn a_listed_font_host_is_fetched_under_img_src_none() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nwOF")
+                .ok();
+        }
+    });
+    let provider = MeowNetProvider::with_policy(
+        &format!("{base}/page"),
+        Some(ScriptPolicy::parse("img-src 'none'; font-src 'self'")),
+    );
+    let (_, body) = run_font(&provider, &format!("{base}/f.woff2")).unwrap();
+    assert_eq!(&body[..], b"wOF");
+
+    let refused = MeowNetProvider::with_policy(
+        &format!("{base}/page"),
+        Some(ScriptPolicy::parse("font-src 'none'")),
+    );
+    let (_, why) = run_font(&refused, &format!("{base}/f.woff2")).unwrap_err();
+    assert!(why.contains("font-src"), "{why}");
 }
 
 /// A `data:` URL that names no media type of its own is judged by what its payload sniffs as: a

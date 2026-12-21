@@ -67,7 +67,8 @@ pub struct MeowNetProvider {
     /// The document's URL: sub-resources on its site use the cookie jar, others do not (D30).
     doc_url: Option<String>,
     /// The response's `Content-Security-Policy`, when it carried one: `img-src` holds the images the
-    /// document names, so a tracking pixel under `img-src 'none'` is refused before the request.
+    /// document names, `style-src` its linked stylesheets and `font-src` the fonts they name, so a
+    /// tracking pixel, a foreign sheet or a font under a `'none'` list is refused before the request.
     policy: Option<ScriptPolicy>,
     /// The concurrency cap for this document's requests.
     slots: Arc<Slots>,
@@ -88,8 +89,9 @@ impl MeowNetProvider {
         }
     }
 
-    /// [`new_for`](Self::new_for) under the document's `Content-Security-Policy`: `img-src` (falling
-    /// back to `default-src`) then decides which images the document may fetch.
+    /// [`new_for`](Self::new_for) under the document's `Content-Security-Policy`: `img-src`, `style-src`
+    /// and `font-src` (each falling back to `default-src`) then decide which images, linked
+    /// stylesheets and fonts the document may fetch.
     pub fn with_policy(doc_url: &str, policy: Option<ScriptPolicy>) -> Self {
         Self {
             policy,
@@ -133,6 +135,9 @@ impl NetProvider for MeowNetProvider {
         // `style-src`: a refused stylesheet is answered here too — the other site never learns the
         // page's address and no thread or request is spent on it.
         let sheet = self.policy.is_some() && is_stylesheet_request(&request, &url);
+        // `font-src`: a font a stylesheet names is answered here as an image is, so a site the
+        // page's policy refuses never learns the page asked for its font.
+        let font = self.policy.is_some() && is_font_request(&request, &url);
         if let Some(policy) = self.policy.as_ref()
             && image
             && !policy.allows_image(self.doc_url.as_deref().unwrap_or_default(), &url)
@@ -147,10 +152,18 @@ impl NetProvider for MeowNetProvider {
             fail(handler, url, "refused by the page's style-src".into());
             return;
         }
-        // The policy travels with the image or stylesheet request so every redirect hop can be judged
-        // too.
+        if let Some(policy) = self.policy.as_ref()
+            && font
+            && !policy.allows_font(self.doc_url.as_deref().unwrap_or_default(), &url)
+        {
+            fail(handler, url, "refused by the page's font-src".into());
+            return;
+        }
+        // The policy travels with the image, stylesheet or font request so every redirect hop can be
+        // judged too.
         let image_policy = self.policy.clone().filter(|_| image);
         let style_policy = self.policy.clone().filter(|_| sheet);
+        let font_policy = self.policy.clone().filter(|_| font);
         let slots = Arc::clone(&self.slots);
         let image_pixels = Arc::clone(&self.image_pixels);
         let image_budget = self.image_budget;
@@ -166,6 +179,13 @@ impl NetProvider for MeowNetProvider {
                 let Ok(handler) = rx.recv() else { return };
                 // Held until the handler has the bytes, so the cap covers the body in memory too.
                 let _slot = Slots::acquire(&slots);
+                // The policies are borrowed here, inside the thread that owns them, so every redirect
+                // hop below is judged by the page's own `img-src`, `style-src` or `font-src`.
+                let hops = Hops {
+                    image: image_policy.as_ref(),
+                    style: style_policy.as_ref(),
+                    font: font_policy.as_ref(),
+                };
                 // The URL the page named is what gets fetched, so a path proxy keeps its request. A
                 // stylesheet's root-path absolute URL — `url(/https://static.files.bbci.co.uk/…/x.woff2)`
                 // — reaches BBC's server as `https://www.bbc.com/https://static…` and 404s there, so a
@@ -179,8 +199,7 @@ impl NetProvider for MeowNetProvider {
                     limit,
                     allow_file,
                     doc_url.as_deref(),
-                    image_policy.as_ref(),
-                    style_policy.as_ref(),
+                    hops,
                 );
                 if matches!(result, Err(NetError::Status { status: 404, .. }))
                     && let Some(inner) = repair_root_absolute(&request.url)
@@ -191,8 +210,7 @@ impl NetProvider for MeowNetProvider {
                         limit,
                         allow_file,
                         doc_url.as_deref(),
-                        image_policy.as_ref(),
-                        style_policy.as_ref(),
+                        hops,
                     );
                 }
                 match result {
@@ -443,6 +461,19 @@ fn is_stylesheet_request(request: &Request, url: &str) -> bool {
     request_accept(request, url) == STYLESHEET_ACCEPT
 }
 
+/// The `Accept` vendor/blitz-dom stamps on a request for an `@font-face`'s font
+/// (`font_request`): Fetch's default for a request with the "font" destination, and the only thing
+/// that tells a font apart from an image, a stylesheet or any other sub-resource at the provider. A
+/// font whose URL names no extension (a CDN's `/abc`), or a `data:font/…` face, is a font here
+/// because Blitz marked it, not because the URL looks like one.
+const FONT_ACCEPT: &str = "font/*,*/*;q=0.8";
+
+/// Whether a sub-resource request is a font a stylesheet names: Blitz marks one with
+/// [`FONT_ACCEPT`], read through the same `request_accept` the request is sent with.
+fn is_font_request(request: &Request, url: &str) -> bool {
+    request_accept(request, url) == FONT_ACCEPT
+}
+
 /// Whether a `data:` URL that declares no image type carries an image, decided by the payload's
 /// first bytes the way a browser sniffs a response. Blitz's image decoder sniffs the bytes, not the
 /// declared media type, so a `text/plain` PNG still renders as an image and must face `img-src`. An
@@ -549,17 +580,26 @@ fn request_accept<'a>(request: &'a Request, url: &'a str) -> &'a str {
     }
 }
 
+/// The page's policies for the sub-resource kinds whose every redirect hop is judged: `img-src`,
+/// `style-src` and `font-src`. A `None` is a page that named no directive of that kind, or a request
+/// of another kind.
+#[derive(Clone, Copy, Default)]
+struct Hops<'a> {
+    image: Option<&'a ScriptPolicy>,
+    style: Option<&'a ScriptPolicy>,
+    font: Option<&'a ScriptPolicy>,
+}
+
 /// Returns the URL the bytes came from (the final one after redirects) and the bytes. An image request
-/// carries the page's `img-src` policy, and a linked stylesheet its `style-src`, judged on every
-/// redirect hop.
+/// carries the page's `img-src` policy, a linked stylesheet its `style-src`, and a font its
+/// `font-src`, judged on every redirect hop.
 fn fetch_one(
     request: &Request,
     url: &Url,
     limit: usize,
     allow_file: bool,
     doc_url: Option<&str>,
-    image_policy: Option<&ScriptPolicy>,
-    style_policy: Option<&ScriptPolicy>,
+    hops: Hops<'_>,
 ) -> Result<(String, Vec<u8>), NetError> {
     // shortcut: only GET with no body or abort signal (the one header read is `Accept`, which Blitz
     // sets for the kinds it knows); forms and fetch() arrive in M5.
@@ -579,18 +619,24 @@ fn fetch_one(
                 Some(doc) => crate::Route::for_document(doc),
                 None => crate::Route::isolated(),
             };
-            if let Some(policy) = image_policy
+            if let Some(policy) = hops.image
                 && let Some(doc) = doc_url
             {
                 // An image is judged by `img-src` on every hop, so a redirect cannot carry it to a
                 // URL the page could not have named.
                 route = crate::Route::for_image(doc, policy);
-            } else if let Some(policy) = style_policy
+            } else if let Some(policy) = hops.style
                 && let Some(doc) = doc_url
             {
                 // A linked stylesheet is judged by `style-src` on every hop in the same way; Blitz's
                 // stylesheet `Accept` is neither an image's nor `*/*`, so a request is one or the other.
                 route = crate::Route::for_stylesheet(doc, policy);
+            } else if let Some(policy) = hops.font
+                && let Some(doc) = doc_url
+            {
+                // A font is judged by `font-src` on every hop in the same way, so a redirect cannot
+                // carry it to a URL the page could not have named.
+                route = crate::Route::for_font(doc, policy);
             }
             let accept = request_accept(request, url.as_str());
             crate::get_final(
