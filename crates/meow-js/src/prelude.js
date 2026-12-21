@@ -1173,12 +1173,13 @@
     // `<canvas>` answers its 2D context (the canvas block at the end); every other element and kind
     // answers null, as a browser does for a context it cannot give.
     getContext(type) { return canvasContext(this, type); }
-    // Scroll the viewport immediately using the existing layout. Inline alignment is ignored.
+    // Scroll the viewport using the existing layout: at once, or as the shell's glide for
+    // `behavior: 'smooth'`. Inline alignment is ignored.
     scrollIntoView(arg) {
       const block = typeof arg === "object" && arg !== null
         ? String(arg.block ?? "start")
         : arg === false ? "end" : "start";
-      n.scrollIntoView(this._id, block);
+      n.scrollIntoView(this._id, block, typeof arg === "object" && arg !== null && arg.behavior === "smooth");
     }
     // An element's own scroll offset, from the last layout. The document element stands for the
     // viewport, as the page's scrolling element, so its offset is the window's.
@@ -1204,8 +1205,9 @@
         left = Number(x);
         top = Number(y);
       }
-      if (this === document.documentElement) g.scrollTo(left, top);
-      else n.scrollElement(this._id, left, top);
+      if (this === document.documentElement) {
+        g.scrollTo(typeof x === "object" && x !== null ? { top, behavior: x.behavior } : left, top);
+      } else n.scrollElement(this._id, left, top);
     }
     scroll(x, y) { this.scrollTo(x, y); }
     scrollBy(x, y) {
@@ -3586,8 +3588,7 @@
   g.clearTimeout = g.clearInterval = g.cancelAnimationFrame = clear;
   g.requestAnimationFrame = (fn) => addTimer((...a) => fn(n.now()), 16, false, [], "requestAnimationFrame");
   // A back-to-top button or a scroll-restoration script calls these; the shell applies the y offset
-  // on the next tick and clamps it to the document there. `left` is ignored (one vertical viewport)
-  // and `behavior` is accepted but scrolls at once.
+  // on the next tick and clamps it to the document there. `left` is ignored (one vertical viewport).
   // A coordinate the page named: a missing or unparsable one is 0 (a browser's "normalize none"), but a
   // number is passed as it is — NaN and ±Infinity included, so the native refuses them rather than a
   // `|| 0` quietly turning `scrollTo(0, NaN)` into a scroll to the top.
@@ -3595,8 +3596,11 @@
     const raw = typeof arg === "object" && arg !== null ? arg.top : y;
     return typeof raw === "number" ? raw : Number(raw) || 0;
   };
-  g.scrollTo = (x, y) => n.scroll(true, wantedY(x, y));
-  g.scrollBy = (x, y) => n.scroll(false, wantedY(x, y));
+  // `behavior: 'smooth'` in the options form asks the shell to glide there (Smooth scrolling is the
+  // shell's); 'instant', 'auto' and the two-number form jump.
+  const smooth = (arg) => typeof arg === "object" && arg !== null && arg.behavior === "smooth";
+  g.scrollTo = (x, y) => n.scroll(true, wantedY(x, y), smooth(x));
+  g.scrollBy = (x, y) => n.scroll(false, wantedY(x, y), smooth(x));
   // `window.scrollY` and `window.pageYOffset`: the shell's offset as of the start of the current
   // script, so a script that scrolls and reads it in the same task still sees the old number, as in a
   // browser. Both read the same value and neither has a setter: an assignment from a page changes

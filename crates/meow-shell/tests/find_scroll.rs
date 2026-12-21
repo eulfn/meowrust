@@ -127,7 +127,7 @@ fn scroll_into_view_honors_block_alignment() {
     for (setup, arg, expected) in [
         (
             0.0,
-            "{block:'center', inline:'center', behavior:'smooth'}",
+            "{block:'center', inline:'center', behavior:'instant'}",
             370.0,
         ),
         (300.0, "{block:'nearest'}", 300.0),

@@ -147,3 +147,98 @@ fn a_script_scroll_ends_a_running_glide() {
         "the glide outlived the script's move"
     );
 }
+
+/// A page whose timers ask for scrolls, laid out like the window's.
+fn timed_page(script: &str) -> PageDoc {
+    let html = format!(
+        "<!doctype html><body style=\"margin:0\"><p id=log></p><div style=\"height:4000px\"></div>\
+         <p id=far style=\"height:20px\">far</p><div style=\"height:2000px\"></div><script>\
+         function note(s) {{ var l = document.getElementById('log'); l.textContent += s; }}\
+         addEventListener('scroll', function () {{ note('s'); }});\
+         addEventListener('scrollend', function () {{ note('e'); }});\
+         {script}</script></body>"
+    );
+    let mut doc = build_page(&html, "http://example.com/script-smooth.html", None);
+    let links = LinkNav::new(|| {});
+    doc.set_navigation_provider(std::sync::Arc::new(links.clone()));
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(Timestamp::ZERO);
+    doc
+}
+
+/// `scrollTo({ behavior: 'smooth' })` glides there and ends with one `scrollend`; 'instant' jumps.
+#[test]
+fn a_smooth_script_scroll_to_glides_and_an_instant_one_jumps() {
+    let mut doc = timed_page(
+        "setTimeout(function () { scrollTo({ top: 1000, behavior: 'smooth' }); }, 0);\
+         setTimeout(function () { scrollTo({ top: 200, behavior: 'instant' }); }, 5000);",
+    );
+    doc.tick(Instant::now());
+    let t = Instant::now();
+    assert!(
+        doc.next_scroll_frame(t).is_some(),
+        "a smooth scrollTo did not glide"
+    );
+    assert!(y(&doc) > 0.0 && y(&doc) < 1000.0, "{}", y(&doc));
+    run_frames(&mut doc, t);
+    assert_eq!(y(&doc), 1000.0);
+    assert!(log(&doc).ends_with("se"), "{}", log(&doc));
+
+    doc.tick(Instant::now() + Duration::from_secs(6));
+    assert_eq!(y(&doc), 200.0, "an instant scrollTo did not jump");
+    assert!(doc.next_scroll_frame(Instant::now()).is_none());
+}
+
+/// Two smooth `scrollBy`s in a row add up: the second counts from where the first is going.
+#[test]
+fn smooth_scroll_bys_add_up_from_the_running_target() {
+    let mut doc = timed_page(
+        "setTimeout(function () { scrollBy({ top: 300, behavior: 'smooth' }); }, 0);\
+         setTimeout(function () { scrollBy({ top: 300, behavior: 'smooth' }); }, 1);",
+    );
+    doc.tick(Instant::now());
+    doc.tick(Instant::now() + Duration::from_millis(5));
+    run_frames(&mut doc, Instant::now() + Duration::from_millis(5));
+    assert_eq!(y(&doc), 600.0);
+}
+
+/// `scrollIntoView({ behavior: 'smooth' })` glides to the element; without it, it jumps at once.
+#[test]
+fn a_smooth_scroll_into_view_glides_to_the_element() {
+    let mut doc = timed_page(
+        "setTimeout(function () { document.getElementById('far').scrollIntoView({ behavior: 'smooth' }); }, 0);",
+    );
+    let far = doc.get_element_by_id("far").expect("far");
+    doc.tick(Instant::now());
+    let t = Instant::now();
+    assert!(
+        doc.next_scroll_frame(t).is_some(),
+        "a smooth scrollIntoView did not glide"
+    );
+    run_frames(&mut doc, t);
+    let top = doc.get_client_bounding_rect(far).expect("a box").y;
+    assert!(top.abs() < 1.0, "the element ended {top} px from the top");
+    assert_eq!(log(&doc).matches('e').count(), 1, "{}", log(&doc));
+
+    let mut doc = timed_page(
+        "setTimeout(function () { document.getElementById('far').scrollIntoView(); }, 0);",
+    );
+    doc.tick(Instant::now());
+    assert!(
+        doc.next_scroll_frame(Instant::now()).is_none(),
+        "a plain scrollIntoView glided"
+    );
+    assert!(y(&doc) > 3000.0, "{}", y(&doc));
+}
+
+/// A fragment navigation (`location.hash`, or the address bar's `#far` on the page on screen) glides.
+#[test]
+fn a_fragment_navigation_glides() {
+    let mut doc = timed_page("");
+    let url = meow_nav::Url::parse("http://example.com/script-smooth.html#far").unwrap();
+    let t = Instant::now();
+    assert!(doc.glide_to_fragment(&url, true, t));
+    assert!(doc.next_scroll_frame(t).is_some(), "the fragment jumped");
+    run_frames(&mut doc, t);
+    assert!(y(&doc) > 3000.0, "{}", y(&doc));
+}

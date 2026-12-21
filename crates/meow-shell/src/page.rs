@@ -407,14 +407,26 @@ impl PageDoc {
         let Some(request) = self.js.as_mut().and_then(|js| js.take_scroll()) else {
             return;
         };
-        // A script's move is instant, `behavior: 'smooth'` included (KNOWN_ISSUES): it ends any glide
-        // where it lands.
-        self.glide = None;
+        let smooth = self.js.as_mut().is_some_and(|js| js.take_scroll_smooth());
+        // A smooth `By` counts from where a running glide is going, so two of them add up.
+        let from = if smooth {
+            self.glide
+                .as_ref()
+                .map_or_else(|| self.inner().viewport_scroll().y, ScrollAnimator::target)
+        } else {
+            self.inner().viewport_scroll().y
+        };
         let target = match request {
             ScrollRequest::To(y) => y,
-            ScrollRequest::By(dy) => self.inner().viewport_scroll().y + dy,
+            ScrollRequest::By(dy) => from + dy,
         };
-        self.scroll_to(target);
+        if smooth {
+            self.glide_to(target, Instant::now());
+        } else {
+            // An instant move ends any glide where it lands.
+            self.glide = None;
+            self.scroll_to(target);
+        }
     }
 
     /// D129: tell this page's engine whether it is the active tab, so a background tab's idle
@@ -703,6 +715,34 @@ impl PageDoc {
             });
         }
         moved
+    }
+
+    /// Put a jump another path already made (`before` to `after`) back where it started, and glide
+    /// it instead: a fragment navigation, which blitz-dom applies at once. Nothing has heard the jump yet, so the page hears only the glide's own events.
+    pub fn glide_from(&mut self, before: f64, after: f64, now: Instant) -> bool {
+        {
+            let mut doc = self.inner_mut();
+            crate::interact::scroll_to(&mut doc, before);
+        }
+        self.glide_to(after, now)
+    }
+
+    /// A same-document fragment navigation the window routes here (`interact::scroll_to_fragment`): a
+    /// script's `location.hash`, or the page's own address with another fragment, glided rather than
+    /// jumped; `false` for a URL that is not one, which then loads as usual.
+    pub fn glide_to_fragment(&mut self, url: &url::Url, marked: bool, now: Instant) -> bool {
+        let before = self.inner().viewport_scroll().y;
+        let done = {
+            let mut doc = self.inner_mut();
+            crate::interact::scroll_to_fragment(&mut doc, url, marked)
+        };
+        if done {
+            let after = self.inner().viewport_scroll().y;
+            if after != before {
+                self.glide_from(before, after, now);
+            }
+        }
+        done
     }
 
     /// When the loop should take the running glide's next sample; `None` when no glide runs, so an
