@@ -2,7 +2,9 @@
 //! update. The socket runs on a thread of its own and the event loop's poller hands its events to
 //! the page, as `fetch()` does. Window-free, against a loopback server built on the same library.
 
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,72 +17,90 @@ use tungstenite::protocol::CloseFrame;
 use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::{Message, accept_hdr};
 
-/// What the server saw of one connection: its `Origin` and `Sec-WebSocket-Protocol` headers.
+/// Headers observed by the stub during the opening handshake.
 struct Seen {
     origin: String,
     protocol: String,
+    cookie: Option<String>,
 }
 
 /// A loopback server for one connection at a time: it answers the subprotocol the page asked for,
 /// echoes text and binary, answers "binary" with three bytes and then "binary-sent", and closes with
 /// 4000 "bye" when asked "close-me".
 fn serve() -> (String, Receiver<Seen>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("ws://{}", listener.local_addr().unwrap());
+    serve_on("127.0.0.1", None)
+}
+
+fn serve_on(ip: &str, tls: Option<Arc<rustls::ServerConfig>>) -> (String, Receiver<Seen>) {
+    let listener = TcpListener::bind((ip, 0)).unwrap();
+    let scheme = if tls.is_some() { "wss" } else { "ws" };
+    let base = format!("{scheme}://{}", listener.local_addr().unwrap());
     let (tx, rx) = channel();
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { return };
             let tx = tx.clone();
+            let tls = tls.clone();
             thread::spawn(move || {
-                let mut seen = Seen {
-                    origin: String::new(),
-                    protocol: String::new(),
-                };
-                let callback = |req: &Request, mut resp: Response| {
-                    let header = |name: &str| {
-                        req.headers()
-                            .get(name)
-                            .and_then(|v| v.to_str().ok())
-                            .unwrap_or("")
-                            .to_owned()
-                    };
-                    seen.origin = header("origin");
-                    seen.protocol = header("sec-websocket-protocol");
-                    if let Some(first) = seen.protocol.split(',').next().filter(|p| !p.is_empty()) {
-                        resp.headers_mut()
-                            .insert("sec-websocket-protocol", first.trim().parse().unwrap());
-                    }
-                    Ok(resp)
-                };
-                let Ok(mut ws) = accept_hdr(stream, callback) else {
-                    return;
-                };
-                tx.send(seen).ok();
-                loop {
-                    match ws.read() {
-                        Ok(Message::Text(t)) if t.as_str() == "binary" => {
-                            ws.send(Message::Binary(vec![1u8, 2, 3].into())).ok();
-                            ws.send(Message::Text("binary-sent".into())).ok();
-                        }
-                        Ok(Message::Text(t)) if t.as_str() == "close-me" => {
-                            ws.close(Some(CloseFrame {
-                                code: CloseCode::from(4000),
-                                reason: "bye".into(),
-                            }))
-                            .ok();
-                        }
-                        Ok(m @ (Message::Text(_) | Message::Binary(_))) => {
-                            ws.send(m).ok();
-                        }
-                        Ok(_) => {}
-                        Err(_) => return,
-                    }
+                if let Some(config) = tls {
+                    let conn = rustls::ServerConnection::new(config).unwrap();
+                    handle_socket(rustls::StreamOwned::new(conn, stream), tx);
+                } else {
+                    handle_socket(stream, tx);
                 }
             });
         }
     });
     (base, rx)
+}
+
+fn handle_socket(stream: impl Read + Write, tx: std::sync::mpsc::Sender<Seen>) {
+    let mut seen = Seen {
+        origin: String::new(),
+        protocol: String::new(),
+        cookie: None,
+    };
+    let callback = |req: &Request, mut resp: Response| {
+        let header = |name: &str| {
+            req.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_owned()
+        };
+        seen.cookie = req.headers().get("cookie").map(|_| header("cookie"));
+        seen.origin = header("origin");
+        seen.protocol = header("sec-websocket-protocol");
+        if let Some(first) = seen.protocol.split(',').next().filter(|p| !p.is_empty()) {
+            resp.headers_mut()
+                .insert("sec-websocket-protocol", first.trim().parse().unwrap());
+        }
+        Ok(resp)
+    };
+    let Ok(mut ws) = accept_hdr(stream, callback) else {
+        return;
+    };
+    tx.send(seen).ok();
+    loop {
+        match ws.read() {
+            Ok(Message::Text(t)) if t.as_str() == "binary" => {
+                ws.send(Message::Binary(vec![1u8, 2, 3].into())).ok();
+                ws.send(Message::Text("binary-sent".into())).ok();
+            }
+            Ok(Message::Text(t)) if t.as_str() == "close-me" => {
+                ws.close(Some(CloseFrame {
+                    code: CloseCode::from(4000),
+                    reason: "bye".into(),
+                }))
+                .ok();
+            }
+            Ok(m @ (Message::Text(_) | Message::Binary(_))) => {
+                ws.send(m).ok();
+            }
+            Ok(_) => {}
+            Err(_) => return,
+        }
+    }
 }
 
 /// A page at `url` with its scripts already run, plus its engine.
@@ -119,6 +139,102 @@ fn settle_until(doc: &mut BaseDocument, js: &Js, done: &str) -> String {
 }
 
 const LOG: &str = "var log = []; function L(s) { log.push(s); document.getElementById('o').textContent = log.join('|'); }";
+
+fn socket_cookie(base: &str, page_url: &str, seen: &Receiver<Seen>) -> Option<String> {
+    let (_doc, _js) = page(
+        &format!("<script>var ws = new WebSocket('{base}/chat');</script>"),
+        page_url,
+    );
+    seen.recv_timeout(Duration::from_secs(5))
+        .expect("the handshake")
+        .cookie
+}
+
+#[test]
+fn the_handshake_shares_fetch_cookies_and_respects_the_page_site() {
+    let ip = "127.0.0.2";
+    let (base, seen) = serve_on(ip, None);
+    let http = base.replacen("ws://", "http://", 1);
+    assert_eq!(socket_cookie(&base, &http, &seen), None);
+
+    meow_net::set_document_cookie(&http, "socket_sid=plain; Path=/chat; SameSite=Strict");
+    meow_net::set_document_cookie(&http, "elsewhere=1; Path=/other");
+
+    let listener = TcpListener::bind((ip, 0)).unwrap();
+    let fetch_url = format!("http://{}/chat", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut cookie = String::new();
+        for line in BufReader::new(&mut stream).lines() {
+            let line = line.unwrap();
+            if line.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("cookie")
+            {
+                cookie = value.trim().to_owned();
+            }
+        }
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{cookie}",
+            cookie.len()
+        )
+        .unwrap();
+    });
+    let (mut doc, js) = page(
+        &format!(
+            "<p id=o></p><script>{LOG} fetch('/chat').then(r => r.text()).then(c => L('fetch:' + c));</script>"
+        ),
+        &fetch_url,
+    );
+    let fetched = settle_until(&mut doc, &js, "fetch:");
+    assert_eq!(fetched, "fetch:socket_sid=plain");
+
+    let https = http.replacen("http://", "https://", 1);
+    meow_net::set_document_cookie(&https, "socket_secure=1; Secure; Path=/");
+    assert_eq!(meow_net::document_cookie(&https), "socket_secure=1");
+    assert_eq!(
+        socket_cookie(&base, &http, &seen).as_deref(),
+        fetched.strip_prefix("fetch:"),
+    );
+    assert_eq!(socket_cookie(&base, "http://127.0.0.1/", &seen), None);
+}
+
+#[test]
+fn a_secure_handshake_sends_secure_cookies() {
+    let cert = rustls::pki_types::CertificateDer::from(
+        &include_bytes!("../../meow-net/tests/fixtures/cert.der")[..],
+    );
+    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(
+        &include_bytes!("../../meow-net/tests/fixtures/key.der")[..],
+    );
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![cert], key.into())
+    .unwrap();
+    let ip = "127.0.0.3";
+    let (base, seen) = serve_on(ip, Some(Arc::new(config)));
+    let https = base.replacen("wss://", "https://", 1);
+    let err = meow_net::load_document(&https).expect_err("self-signed fixture");
+    let fingerprint = meow_net::certificate_failure(&err)
+        .unwrap()
+        .fingerprint
+        .unwrap();
+    let port = url::Url::parse(&https).unwrap().port().unwrap();
+    meow_net::accept_certificate(ip, port, &fingerprint);
+    meow_net::set_document_cookie(&https, "socket_secure=1; Secure; Path=/");
+
+    assert_eq!(
+        socket_cookie(&base, &https, &seen).as_deref(),
+        Some("socket_secure=1"),
+    );
+}
 
 #[test]
 fn a_socket_opens_exchanges_text_and_binary_and_closes() {

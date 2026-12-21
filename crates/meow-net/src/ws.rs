@@ -5,7 +5,7 @@
 //! What the connection refuses before any byte leaves: a scheme other than `ws`/`wss`, a `ws:` socket
 //! from an `https` page (mixed content), and a socket from a public page to this machine or the
 //! local network (each resolved address is checked, so a name that resolves to one is refused too).
-//! A `ws:` socket to a host on the HSTS list goes out as `wss:`. No cookies are sent.
+//! A `ws:` socket to a host on the HSTS list goes out as `wss:`.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
@@ -159,6 +159,18 @@ pub fn ws_connect(doc_url: &str, url: &str, protocols: &[String]) -> Result<WsSo
     }
     if let Ok(value) = crate::USER_AGENT.parse() {
         headers.insert("user-agent", value);
+    }
+    // WebSocket handshakes use the first-party cookie jar.
+    if crate::site::same_site(Some(doc_url), target.as_str()) {
+        let cookie_url = target.as_str().replacen("ws", "http", 1);
+        if let Ok(uri) = cookie_url.parse::<ureq::http::Uri>() {
+            let cookies = crate::document_cookie::request_cookies(&cookie_url, &uri, tls, true);
+            if !cookies.is_empty()
+                && let Ok(value) = cookies.parse()
+            {
+                headers.insert("cookie", value);
+            }
+        }
     }
     if !protocols.is_empty()
         && let Ok(value) = protocols.join(", ").parse()
