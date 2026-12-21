@@ -151,4 +151,13 @@
   changes: the scroll still happens there, and a link elsewhere is still a navigation.
 - Verify: `crates/meow-shell/tests/smooth_scroll.rs::a_clicked_fragment_link_glides`.
 
+## Eighth change: a box's scroll range can be read (`src/scrolling.rs`)
+
+- Why: the shell glides an element's own scroll box (D534) and has to hold each glide to what the box
+  can scroll, as Blitz holds its own scrolls, but the range (`node_scroll_range`, `overflow: hidden`
+  counted only for a script's scroll) was crate-private.
+- The change: `BaseDocument::node_scroll_bounds(node, include_hidden)` returns that range. Nothing
+  else changes.
+- Verify: `crates/meow-shell/tests/box_scroll.rs`.
+
 Nothing else upstream changed.

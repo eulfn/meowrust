@@ -51,15 +51,6 @@
   all three and only their wall times differ (the numbers stay honest; the RSS column does not separate them).
   Splitting it needs a blitz-dom API that does not exist at this version. | minor | T24 Developer (documented in
   `scripts/bench.sh` and docs/PROGRESS.md) | open, M8 may want it
-- **Smooth scrolling covers the viewport's scroll keys only (D511).** The arrows, PageUp/PageDown, Space and
-  Shift+Space and Home/End glide on the loop's frame clock, retarget mid-way and end with one `scrollend`
-  (`crates/meow-shell/tests/smooth_scroll.rs`). Still immediate: `window.scrollTo`/`scrollBy` with
-  `behavior: 'smooth'`, which `window_scroll_to_and_by_move_the_viewport_and_fire_one_event_per_move` in
-  `crates/meow-shell/tests/js_events.rs` pins as an instant move (a script's move ends a running glide where it
-  lands); the wheel (line and pixel deltas alike, blitz-shell's); a clicked `#fragment` link; `scrollIntoView`
-  with `behavior: 'smooth'`; and an element's own scroll container, which has no animator of its own. CSS
-  `scroll-behavior: smooth` is not read: stylo 0.25 does not parse it for servo. An instant scroll fires no
-  `scrollend`.
 - **The address bar is a drawn field (D20, D445, D496).** Ctrl+L or a click focuses it. Shift with the
   caret keys and mouse dragging select text, and double-click selects a word. Typing and pasting replace
   the selection. The dropdown shows up to six matches from local history and bookmarks. Up and Down move
@@ -68,16 +59,18 @@
   still need a window to verify. Long addresses do not scroll to keep the caret in view. While a page
   loads, a thin bar grows along the top (D357), and the stop button at the right end of the address row
   stops the load (D453).
-- **Smooth scrolling covers the viewport's keys, scripts and fragment navigations (D511, D513, D517).** The scroll
-  keys, `window.scrollTo`/`scrollBy` and `element.scrollIntoView` with `behavior: 'smooth'`, a fragment navigation
-  the window routes (a script's `location.hash`, or the page's address with another fragment) and a clicked or
-  Enter-activated `#fragment` link glide on the loop's frame clock, retarget mid-way and end with one `scrollend`
-  (`crates/meow-shell/tests/smooth_scroll.rs`); `'instant'`, `'auto'` and the two-number form jump. A clicked
-  fragment link adds no history entry and fires no `hashchange`. Still immediate: the wheel (line and pixel
-  deltas alike, blitz-shell's);
-  and an element's own scroll container, which has no animator of its own (`scrollIntoView` glides only the
-  viewport). CSS `scroll-behavior: smooth` is not read: stylo 0.25 does not parse it for servo. An instant
-  scroll fires no `scrollend`.
+- **Smooth scrolling covers keys, scripts, fragments, line wheels and scroll boxes (D511, D513, D517, D534).**
+  The scroll keys, `scrollTo`/`scrollBy`/`scrollIntoView` with `behavior: 'smooth'` on the window or an element, a
+  fragment navigation the window routes, a clicked or Enter-activated `#fragment` link and a wheel turned in lines
+  glide on the loop's frame clock and retarget mid-way (`crates/meow-shell/tests/smooth_scroll.rs`,
+  `crates/meow-shell/tests/box_scroll.rs`). A key with focus inside a scroll box glides the innermost box that can
+  still move that way, and `scrollIntoView` scrolls the innermost box around the element as well as the page.
+  `'instant'`, `'auto'`, the two-number form, `scrollTop`/`scrollLeft` and a wheel in pixels (a trackpad) jump. Only
+  the viewport's glide ends with a `scrollend`: an element's own `scroll` and `scrollend` are still not fired, as
+  before. An element's `scrollBy({ behavior: 'smooth' })` counts from where the box stands, not from where a running
+  glide is going. A clicked fragment link adds no history entry and fires no `hashchange`. CSS
+  `scroll-behavior: smooth` is not read: stylo 0.25 does not parse it for servo. An instant scroll fires no
+  `scrollend`.
 - **The address bar is a plain drawn field (D20, D445).** A row under the tab strip shows the tab's address, and
   Ctrl+L or a click in it opens the entry, with the caret at the clicked character; a click on the page closes it
   (`crates/meow-shell/tests/address_field.rs`; the click path itself needs a window and is untested headless). The
