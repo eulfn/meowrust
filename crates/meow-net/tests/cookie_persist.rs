@@ -203,6 +203,70 @@ fn a_corrupt_file_starts_an_empty_jar_and_is_replaced_on_save() {
     assert!(file.contains("cc_keep=1"), "{file:?}");
 }
 
+/// A `document.cookie` write with a `Max-Age` is saved the way a response's is — made absolute by the
+/// write and marked dirty by the write itself, never by the exit save — so a restart keeps it. The
+/// debounced writer is the only save here: nothing calls `save_cookies_now`.
+#[test]
+fn a_script_cookie_write_with_a_max_age_is_saved_for_the_next_run() {
+    let _one = serialized();
+    let dir = TmpDir::new("script-cookie-save");
+    meow_net::set_cookie_dir(Some(dir.to_path_buf()));
+    meow_net::set_document_cookie(
+        "http://127.0.0.1/sc-save/page",
+        "sc_keep=1; Path=/sc-save; Max-Age=3600",
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !saved(&dir).contains("sc_keep=1") {
+        assert!(
+            Instant::now() < deadline,
+            "a script write was never saved: {:?}",
+            saved(&dir)
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    meow_net::set_cookie_dir(None);
+    let file = saved(&dir);
+    let line = file
+        .lines()
+        .find(|line| line.contains("sc_keep=1"))
+        .expect("the script cookie's line");
+    assert!(
+        line.starts_with("127.0.0.1\t/sc-save\tsc_keep=1"),
+        "the line is not the jar's key and string: {line:?}"
+    );
+    assert!(
+        line.contains("Expires="),
+        "the Max-Age was saved relative, and the load skips a line with no expiry: {line:?}"
+    );
+    assert!(!line.contains("Max-Age"), "{line:?}");
+}
+
+/// A script may only mark a cookie `Secure` from a secure origin (6265bis 5.6): an http document's
+/// `Secure` write never reaches the jar, while an https document's does. The jar is read over https so
+/// a filed cookie would show, not be hidden by the read's own `Secure` rule.
+#[test]
+fn a_script_cannot_mark_a_cookie_secure_from_an_insecure_origin() {
+    let _one = serialized();
+    meow_net::set_cookie_dir(None);
+    meow_net::set_document_cookie(
+        "http://example.invalid/sc-secure/page",
+        "sc_plain_origin=1; Path=/sc-secure; Secure",
+    );
+    meow_net::set_document_cookie(
+        "https://example.invalid/sc-secure/page",
+        "sc_secure_origin=1; Path=/sc-secure; Secure",
+    );
+    let jar = meow_net::document_cookie("https://example.invalid/sc-secure/page");
+    assert!(
+        !jar.contains("sc_plain_origin"),
+        "an http document filed a Secure cookie: {jar:?}"
+    );
+    assert!(
+        jar.contains("sc_secure_origin"),
+        "an https document's Secure write was dropped: {jar:?}"
+    );
+}
+
 /// A file holding more cookies for one site than the jar keeps loads only the jar's cap of them, so a
 /// file cannot grow the jar past what a server could.
 #[test]
