@@ -138,6 +138,9 @@ impl NetProvider for MeowNetProvider {
         // `font-src`: a font a stylesheet names is answered here as an image is, so a site the
         // page's policy refuses never learns the page asked for its font.
         let font = self.policy.is_some() && is_font_request(&request, &url);
+        // `frame-src`: a refused `<iframe>` document is answered here too — the other site never
+        // learns the page's address and no thread or request is spent on it.
+        let frame = self.policy.is_some() && is_frame_request(&request, &url);
         if let Some(policy) = self.policy.as_ref()
             && image
             && !policy.allows_image(self.doc_url.as_deref().unwrap_or_default(), &url)
@@ -159,11 +162,19 @@ impl NetProvider for MeowNetProvider {
             fail(handler, url, "refused by the page's font-src".into());
             return;
         }
-        // The policy travels with the image, stylesheet or font request so every redirect hop can be
-        // judged too.
+        if let Some(policy) = self.policy.as_ref()
+            && frame
+            && !policy.allows_frame(self.doc_url.as_deref().unwrap_or_default(), &url)
+        {
+            fail(handler, url, "refused by the page's frame-src".into());
+            return;
+        }
+        // The policy travels with the image, stylesheet, font or frame request so every redirect hop
+        // can be judged too.
         let image_policy = self.policy.clone().filter(|_| image);
         let style_policy = self.policy.clone().filter(|_| sheet);
         let font_policy = self.policy.clone().filter(|_| font);
+        let frame_policy = self.policy.clone().filter(|_| frame);
         let slots = Arc::clone(&self.slots);
         let image_pixels = Arc::clone(&self.image_pixels);
         let image_budget = self.image_budget;
@@ -180,11 +191,13 @@ impl NetProvider for MeowNetProvider {
                 // Held until the handler has the bytes, so the cap covers the body in memory too.
                 let _slot = Slots::acquire(&slots);
                 // The policies are borrowed here, inside the thread that owns them, so every redirect
-                // hop below is judged by the page's own `img-src`, `style-src` or `font-src`.
+                // hop below is judged by the page's own `img-src`, `style-src`, `font-src` or
+                // `frame-src`.
                 let hops = Hops {
                     image: image_policy.as_ref(),
                     style: style_policy.as_ref(),
                     font: font_policy.as_ref(),
+                    frame: frame_policy.as_ref(),
                 };
                 // The URL the page named is what gets fetched, so a path proxy keeps its request. A
                 // stylesheet's root-path absolute URL — `url(/https://static.files.bbci.co.uk/…/x.woff2)`
@@ -474,6 +487,19 @@ fn is_font_request(request: &Request, url: &str) -> bool {
     request_accept(request, url) == FONT_ACCEPT
 }
 
+/// The `Accept` vendor/blitz-dom stamps on an `<iframe>`'s document request (`frame_request`):
+/// Fetch's default for a request with the "frame" destination, and the only thing that tells a frame
+/// apart from an image, a font, a stylesheet or another sub-resource at the provider. A frame served
+/// from a path with no extension is a frame here because Blitz marked it, not because the URL looks
+/// like one.
+const FRAME_ACCEPT: &str = "text/html,*/*;q=0.8";
+
+/// Whether a sub-resource request is an `<iframe>`'s document: Blitz marks one with [`FRAME_ACCEPT`],
+/// read through the same `request_accept` the request is sent with.
+fn is_frame_request(request: &Request, url: &str) -> bool {
+    request_accept(request, url) == FRAME_ACCEPT
+}
+
 /// Whether a `data:` URL that declares no image type carries an image, decided by the payload's
 /// first bytes the way a browser sniffs a response. Blitz's image decoder sniffs the bytes, not the
 /// declared media type, so a `text/plain` PNG still renders as an image and must face `img-src`. An
@@ -581,18 +607,19 @@ fn request_accept<'a>(request: &'a Request, url: &'a str) -> &'a str {
 }
 
 /// The page's policies for the sub-resource kinds whose every redirect hop is judged: `img-src`,
-/// `style-src` and `font-src`. A `None` is a page that named no directive of that kind, or a request
-/// of another kind.
+/// `style-src`, `font-src` and `frame-src`. A `None` is a page that named no directive of that kind,
+/// or a request of another kind.
 #[derive(Clone, Copy, Default)]
 struct Hops<'a> {
     image: Option<&'a ScriptPolicy>,
     style: Option<&'a ScriptPolicy>,
     font: Option<&'a ScriptPolicy>,
+    frame: Option<&'a ScriptPolicy>,
 }
 
 /// Returns the URL the bytes came from (the final one after redirects) and the bytes. An image request
-/// carries the page's `img-src` policy, a linked stylesheet its `style-src`, and a font its
-/// `font-src`, judged on every redirect hop.
+/// carries the page's `img-src` policy, a linked stylesheet its `style-src`, a font its `font-src` and
+/// a frame its `frame-src`, judged on every redirect hop.
 fn fetch_one(
     request: &Request,
     url: &Url,
@@ -637,6 +664,12 @@ fn fetch_one(
                 // A font is judged by `font-src` on every hop in the same way, so a redirect cannot
                 // carry it to a URL the page could not have named.
                 route = crate::Route::for_font(doc, policy);
+            } else if let Some(policy) = hops.frame
+                && let Some(doc) = doc_url
+            {
+                // A frame is judged by `frame-src` on every hop in the same way, so a redirect cannot
+                // carry it to a URL the page could not have named.
+                route = crate::Route::for_frame(doc, policy);
             }
             let accept = request_accept(request, url.as_str());
             crate::get_final(

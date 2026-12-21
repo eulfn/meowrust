@@ -354,7 +354,8 @@
   `default-src`), `<style>` blocks and linked stylesheets (`style-src-elem`), `style=` attributes
   (`style-src-attr`), each style list falling back to `style-src` then `default-src`, images
   (`img-src`), fonts (`font-src`, falling back to `default-src`), form actions
-  (`form-action`), a worker's script (`worker-src`, falling back to `child-src` then `default-src`)
+  (`form-action`), a worker's script (`worker-src`, falling back to `child-src` then `default-src`),
+  an `<iframe src>` document (`frame-src`, falling back to `child-src` then `default-src`)
   and fetch, XHR and
   beacon (`connect-src`). A directive naming only tokens the parser rejects (a path,
   `'report-sample'`) is an empty source list and restricts everything, as CSP3's is; `*.example.com`
@@ -370,7 +371,7 @@
   `Content-Security-Policy-Report-Only` is ignored, as browsers ignore its enforcing half.
   `connect-src` is fail-closed as a browser is: a list naming no fetchable source
   refuses every fetch. A font list naming only `'unsafe-inline'` or a nonce refuses every font, as an
-  image list does. Frames and media are not held to the policy, and a linked stylesheet
+  image list does. Media is not held to the policy, and a linked stylesheet
   cannot present its element's nonce to the provider, which sees only the URL, so `style-src
   'nonce-…'` refuses it (fail-closed, CSP3 would admit it). CSP here is not a security boundary yet.
   | minor | followups-6079b2b (S13 review 3), audit-csp-parse (D159) | open, one line

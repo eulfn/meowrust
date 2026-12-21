@@ -160,4 +160,13 @@
   else changes.
 - Verify: `crates/meow-shell/tests/box_scroll.rs`.
 
+## Ninth change: iframe requests are marked as frames (`src/net.rs`, `src/iframe.rs`)
+
+- Why: an `<iframe src>` document was fetched with `stamped_request` and no `Accept`, so the net
+  provider could not tell it from any other sub-resource and never judged it by the page's
+  `frame-src` — a frame loaded under `frame-src 'none'`, to any origin or a `data:` document.
+- The change: a new `net::frame_request` sets `Accept: text/html,*/*;q=0.8`, and `start_iframe_load`
+  in `src/iframe.rs` wraps its request in it. Nothing else upstream changed.
+- Verify: `crates/meow-net/tests/it/csp_kinds.rs`, `crates/meow-shell/tests/csp.rs`.
+
 Nothing else upstream changed.
