@@ -99,6 +99,11 @@ impl IdbDisk {
                         kept.display()
                     ));
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    // Gone already: another tab saved an empty set and removed it, or someone
+                    // deleted it. Nothing is left to keep, so the new save goes ahead.
+                    self.damaged = None;
+                }
                 Err(e) => {
                     self.pending = Some((path, origin, text));
                     return Err(e);
@@ -120,11 +125,88 @@ impl IdbDisk {
     }
 }
 
-/// Renames a file the page could not read to `<file>.bad`.
+/// Renames a file the page could not read to `<file>.bad`. When `<file>.bad` is already there,
+/// another tab saved the same damaged file first: its copy is the damaged bytes, so the live file
+/// is left for this save to replace rather than renamed over it.
 fn keep_damaged(path: &Path) -> std::io::Result<PathBuf> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".bad");
     let kept = path.with_file_name(name);
+    if kept.exists() {
+        return Ok(kept);
+    }
     std::fs::rename(path, &kept)?;
     Ok(kept)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_common::TmpDir;
+    use std::time::Instant;
+
+    /// A damaged file that is gone before the save (another tab saved an empty set and removed it, or
+    /// someone deleted it) does not block the save: the new file is written.
+    #[test]
+    fn a_damaged_file_already_gone_does_not_block_the_save() {
+        let dir = TmpDir::new("idb-damaged-gone");
+        let file = dir.join("x.json");
+        let mut disk = IdbDisk::default();
+        disk.mark_damaged(file.clone());
+        disk.stage(
+            file.clone(),
+            "http://a.test".to_owned(),
+            "{\"v\":1,\"dbs\":[]}".to_owned(),
+        );
+        disk.flush(true, Instant::now())
+            .expect("the save after a deleted damaged file");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "http://a.test\n{\"v\":1,\"dbs\":[]}",
+            "the save after the deleted damaged file was lost"
+        );
+    }
+
+    /// Two tabs that loaded the same damaged file: the first saves it aside as `.bad`; the second's
+    /// save must not rename its file over that `.bad`, which would destroy the only copy of the
+    /// damaged bytes.
+    #[test]
+    fn a_second_tabs_save_does_not_overwrite_the_kept_damaged_bytes() {
+        let dir = TmpDir::new("idb-two-tabs");
+        let file = dir.join("x.json");
+        let origin = "http://a.test";
+        let damaged = format!("{origin}\n{{ not json");
+        std::fs::write(&file, &damaged).unwrap();
+
+        let mut first = IdbDisk::default();
+        first.mark_damaged(file.clone());
+        first.stage(
+            file.clone(),
+            origin.to_owned(),
+            "{\"v\":1,\"dbs\":[1]}".to_owned(),
+        );
+        first.flush(true, Instant::now()).unwrap();
+
+        let mut second = IdbDisk::default();
+        second.mark_damaged(file.clone());
+        second.stage(
+            file.clone(),
+            origin.to_owned(),
+            "{\"v\":1,\"dbs\":[2]}".to_owned(),
+        );
+        second.flush(true, Instant::now()).unwrap();
+
+        let mut bad = file.file_name().unwrap().to_os_string();
+        bad.push(".bad");
+        let kept = file.with_file_name(bad);
+        assert_eq!(
+            std::fs::read_to_string(&kept).unwrap(),
+            damaged,
+            "the second tab's save overwrote the kept damaged bytes"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            format!("{origin}\n{{\"v\":1,\"dbs\":[2]}}")
+        );
+    }
 }

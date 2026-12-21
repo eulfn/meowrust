@@ -6145,3 +6145,32 @@ instant window scroll, a pixel wheel over a box and over the page, two smooth bo
 RED first, all 5, and GREEN after; `smooth_scroll.rs`, `box_scroll.rs`, `wheel_event.rs`, `wheel_scroll.rs`,
 `find_scroll.rs`, `js_events.rs` and `interaction.rs` stay green.
 Date: 2026-12-21.
+
+## D542: Review fixes: the browser's own encoders, a failed module answer, and a damaged database file
+
+Why: review of the module, storage and pixel tasks listed items that were not blocking the merge but
+were a crash, a security hole or data loss. `installEncodingCrypto` put `TextEncoder`, `TextDecoder`
+and `btoa` on the page-writable global, so a page that replaced one changed what the browser's own
+`Blob`, form and WebSocket code wrote. A cross-origin module answer that allowed the page
+(`Access-Control-Allow-Origin: *`) was run whatever its status, so a 404 or 500 body ran as code.
+A damaged database file whose `keep_damaged` failed with "not found" re-queued the save for ever, and
+a second tab renamed its file over the single `<file>.bad` copy of the damaged bytes. A file whose
+body parsed but had the wrong shape threw inside the load loop without marking it damaged, so the
+next save overwrote it with no copy kept.
+
+How: the prelude keeps its own `TextEncoder`, `TextDecoder` and `btoa`, taken from the globals it has
+just installed, inside the closure, so later page writes do not reach them. `fetch_cors_bytes` refuses
+any status outside 200..300 and names the URL. `IdbDisk::flush` treats "not found" from `keep_damaged`
+as nothing left to keep and saves; `keep_damaged` leaves an existing `<file>.bad` alone, so a second
+tab's save does not destroy the first tab's kept copy. `idbLoad` parses and decodes in one `try`, and
+any throw calls `idbLoaded(false)`, which keeps the file aside on the next save. No cap moved and no
+policy loosened: a page's override still cannot change the browser's bytes, and a failed answer still
+cannot run.
+
+Verify: `base64_crypto.rs` (5 tests, including a page replacing `window.TextEncoder` and
+`new Blob(["meow"]).size` still 4), `modules.rs` (25 tests, including a cross-origin 404 with CORS that
+does not run and names its URL), `indexeddb_disk.rs` (8 tests, including a wrong-shape body kept as
+`<file>.bad`) and the `idb_disk` unit tests (2 tests: a deleted damaged file does not block the save,
+a second tab does not overwrite the kept damaged bytes) were RED first and GREEN after, with
+`cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
+Date: 2026-12-22.

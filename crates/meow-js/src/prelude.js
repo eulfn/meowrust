@@ -4195,6 +4195,9 @@
   g.history = history;
 
   installEncodingCrypto(n, g, DOMException);
+  // The browser's own encoders, kept in this closure: a page may replace or delete the globals, and
+  // that must not change what the browser does with its own bytes (Blob, forms, WebSocket close).
+  const { TextEncoder, TextDecoder, btoa } = g;
 
   // Digest and raw HMAC share the native SHA implementation.
   const subtleBytes = (data) => {
@@ -6298,19 +6301,25 @@
     const text = n.idbLoad();
     if (!text) return;
     let saved;
-    try { saved = JSON.parse(text); } catch (_) { n.idbLoaded(false); return; }
-    n.idbLoaded(true);
-    for (const d of saved.dbs || []) {
-      const stores = new Map();
-      for (const s of d.stores) {
-        stores.set(s.name, {
-          name: s.name, keyPath: s.keyPath, autoIncrement: s.autoIncrement, current: s.current,
-          indexes: new Map(s.indexes.map((x) => [x.name, x])),
-          records: s.records.map(([k, v]) => ({ k: idbDecode(k, []), v: idbDecode(v, []) })),
-        });
+    try {
+      saved = JSON.parse(text);
+      for (const d of saved.dbs || []) {
+        const stores = new Map();
+        for (const s of d.stores) {
+          stores.set(s.name, {
+            name: s.name, keyPath: s.keyPath, autoIncrement: s.autoIncrement, current: s.current,
+            indexes: new Map(s.indexes.map((x) => [x.name, x])),
+            records: s.records.map(([k, v]) => ({ k: idbDecode(k, []), v: idbDecode(v, []) })),
+          });
+        }
+        IDB_DATABASES.set(d.name, { name: d.name, version: d.version, stores, conns: new Set() });
       }
-      IDB_DATABASES.set(d.name, { name: d.name, version: d.version, stores, conns: new Set() });
+    } catch (_) {
+      // Parsed but the wrong shape is still a file the page could not read: keep it aside.
+      n.idbLoaded(false);
+      return;
     }
+    n.idbLoaded(true);
   };
   // The whole set as the file's text ("" for none); answers the native's refusal, or null.
   const idbSave = () => {

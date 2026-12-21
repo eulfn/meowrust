@@ -232,3 +232,28 @@ fn a_second_save_does_not_keep_the_damaged_bytes_twice() {
         .count();
     assert_eq!(copies, 1);
 }
+
+/// A file whose body parses as JSON but has the wrong shape is still a file the page could not
+/// read: it is kept as `<file>.bad` before the next save replaces it.
+#[test]
+fn a_wrong_shape_file_is_kept_before_the_next_save() {
+    let dir = storage("wrong-shape");
+    assert_eq!(run("http://a.test/one.html", WRITE), "saved");
+    let file = idb_file(&dir);
+    let origin = std::fs::read_to_string(&file)
+        .unwrap()
+        .split_once('\n')
+        .unwrap()
+        .0
+        .to_owned();
+    let damaged = format!("{origin}\n{{\"dbs\":[{{\"stores\":1}}]}}");
+    std::fs::write(&file, &damaged).unwrap();
+
+    assert_eq!(run("http://a.test/two.html", WRITE), "saved");
+    assert_eq!(
+        std::fs::read_to_string(kept(&file)).unwrap(),
+        damaged,
+        "the bytes the page could not read were not kept"
+    );
+    assert_eq!(run("http://a.test/three.html", READ), SAVED);
+}
