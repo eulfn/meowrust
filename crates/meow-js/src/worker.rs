@@ -230,15 +230,16 @@ fn javascript_type(headers: &[(String, String)]) -> bool {
         })
 }
 
-/// Fetches a worker's script (or one it imports) as the page's own same-origin request.
-fn load(doc_url: &str, url: &str) -> Result<String, String> {
+/// Fetches a worker's script (or one it imports) as the page's own same-origin request, with every hop
+/// judged by the page's `worker-src`.
+fn load(doc_url: &str, url: &str, policy: &meow_net::ScriptPolicy) -> Result<String, String> {
     let request = meow_net::PageRequest {
         url,
         method: "GET",
         headers: &[],
         body: None,
     };
-    let response = meow_net::fetch_page(doc_url, request).map_err(|e| e.to_string())?;
+    let response = meow_net::fetch_worker(doc_url, request, policy).map_err(|e| e.to_string())?;
     if !(200..300).contains(&response.status) {
         return Err(format!("{url}: status {}", response.status));
     }
@@ -264,7 +265,7 @@ fn run(
     outbox: &SyncSender<FromWorker>,
     stop: &Arc<AtomicBool>,
 ) {
-    let source = match load(doc_url, script_url) {
+    let source = match load(doc_url, script_url, policy) {
         Ok(source) => source,
         Err(why) => {
             outbox.send(FromWorker::Error(why)).ok();
@@ -355,7 +356,7 @@ fn run(
         n.set("userAgent", meow_net::USER_AGENT)?;
         n.set("maxTimers", MAX_WORKER_TIMERS as f64)?;
         let (pending, base) = (fetches.clone(), script_url.to_owned());
-        let (page, policy) = (doc_url.to_owned(), policy.clone());
+        let (page, fetch_policy) = (doc_url.to_owned(), policy.clone());
         n.set(
             "fetchStart",
             Function::new(
@@ -370,7 +371,7 @@ fn run(
                             "too many fetches in flight (limit {MAX_WORKER_FETCHES})"
                         ));
                     }
-                    match start_fetch(&page, &policy, &base, &url, &method, &headers, body) {
+                    match start_fetch(&page, &fetch_policy, &base, &url, &method, &headers, body) {
                         Ok(rx) => {
                             pending.borrow_mut().push((id, rx));
                             None
@@ -380,7 +381,7 @@ fn run(
                 },
             )?,
         )?;
-        let (doc, base) = (doc_url.to_owned(), script_url.to_owned());
+        let (doc, base, policy) = (doc_url.to_owned(), script_url.to_owned(), policy.clone());
         n.set(
             "importScript",
             Function::new(ctx.clone(), move |c: Ctx<'_>, url: String| {
@@ -395,7 +396,7 @@ fn run(
                         "importScripts: only same-origin scripts can be imported",
                     ));
                 }
-                let source = load(&doc, target.as_str())
+                let source = load(&doc, target.as_str(), &policy)
                     .map_err(|why| rquickjs::Exception::throw_message(&c, &why))?;
                 let mut opts = rquickjs::context::EvalOptions::default();
                 opts.strict = false;

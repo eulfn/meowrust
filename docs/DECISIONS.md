@@ -5877,3 +5877,27 @@ Not covered: an existing `cookies.tsv.bak` is replaced by a later unknown-header
 Verify: `crates/meow-net/tests/cookie_persist.rs::a_file_with_an_unknown_header_is_set_aside_before_the_save_replaces_it`
 was RED first and GREEN after; the rest of that file and the crate's unit tests stay green.
 Date: 2026-12-22.
+
+## D526: A worker script's redirect is judged by worker-src
+
+Why: a dedicated worker's script was fetched with the page's `fetch()` route, which holds every hop
+to the page's origin but was never given the page's `worker-src` (falling back to `child-src`, then
+`default-src`): the rule was applied once at `new Worker(url)`, so a same-origin script that answered
+302 to another same-origin path the policy refused was fetched and run. The same gap was closed for
+`img-src`, `style-src`, `font-src` and `form-action`; `worker-src` was left out, and a worker's
+`importScripts` went through the same unchecked fetch.
+
+How: `Route` gains a `worker_policy`, and `meow_net::fetch_worker` sends a worker's script through
+`Route::for_worker` with `same_origin` set: every hop is judged by `allows_worker` before its
+request goes out, as the other per-hop policies are, and a cached copy is judged at the URL its
+bytes came from. A redirect the policy refuses is never sent. The page-origin rule already held on
+every hop through the same route's origin check. `worker::load` uses it for the script and for
+`importScripts`, which keeps the worker's script and imports under the same policy (stricter, never
+looser). The directive itself, its fallbacks and `worker-src` behaviour at `new Worker` are unchanged.
+
+Verify: `crates/meow-js/tests/workers.rs::a_worker_script_redirect_is_judged_by_worker_src_on_every_hop`
+was RED first (under `worker-src <the server>/allow/`, `/allow/w.js` answered 302 to `/other/x.js`
+and the worker ran it, posting `up`) and is GREEN after (the page sees the worker's error and the
+second hop is never requested); `a_worker_script_redirect_cannot_leave_the_pages_origin` pins the
+origin rule; the rest of the workers test file stays green.
+Date: 2026-12-22.
