@@ -92,7 +92,9 @@ type CookieKey = (String, String, String, String);
 
 /// The order the shared agent's jar accepted cookies in, and the same for the agent that serves an
 /// accepted host (D81). Both jars outlive a request, so a cap applied per response needs to know which
-/// cookie went in first; each entry is dropped by the trim that removes its cookie.
+/// cookie went in first; each entry is dropped by the trim that removes its cookie. Every insert into
+/// either jar must go through [`cap_cookies`]: the cross-site hop snapshot walks the jar through this
+/// order, so a cookie the order does not name is silently left out of the hop's cookies.
 static SHARED_COOKIE_ORDER: Mutex<VecDeque<CookieKey>> = Mutex::new(VecDeque::new());
 static ACCEPTED_COOKIE_ORDER: Mutex<VecDeque<CookieKey>> = Mutex::new(VecDeque::new());
 
