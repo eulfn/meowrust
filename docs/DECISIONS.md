@@ -5285,3 +5285,26 @@ instant scroll to the viewport's scrollable range.
 
 Verify: `crates/meow-shell/tests/find_scroll.rs` checks the offsets for all four modes, the
 default for an options object, and the legacy `false` argument through the JavaScript entry point.
+## D488: A title keeps its zero-width non-joiner
+
+Why: the title filter stripped U+200B..=U+200C from a page's title, so a Persian or Indic title lost
+the zero-width non-joiner that spells its letters and read as a different word. U+200D was already
+kept for joined emoji; U+200C is the same kind of character — it shapes a letter, it does not reorder
+or hide text the way a bidi control does.
+
+How: only U+200B out of that range is stripped. The filter still drops U+00AD, U+061C,
+U+200E..=U+200F, U+202A..=U+202E, U+2060..=U+2064, U+2066..=U+2069 and U+FEFF.
+
+Not covered: U+200C is zero-width, so a Latin title can still be made to look like another word with
+it (the kept U+200D has the same property); the window title is display-only text and a page's title
+was never a security boundary. The other zero-width and bidi characters listed are still dropped.
+
+Ceiling: no loop or allocation beyond the existing per-character filter, and the title is cut at
+`TITLE_MAX` characters either way, so a page cannot grow the title past that.
+
+Verify: `crates/meow-nav/tests/page_meta.rs` was RED first (the Persian title came back without its
+U+200C bytes) and GREEN after: `a_zero_width_non_joiner_is_part_of_the_title` holds a Persian title
+to its exact bytes, keeps U+200D, and still sees U+200B, U+202E and U+FEFF dropped;
+`invisible_controls_are_not_shown_in_a_title` no longer claims U+200C is dropped. `cargo fmt --all
+--check` and `cargo clippy --workspace --all-targets -- -D warnings` are clean.
+Date: 2026-12-21.

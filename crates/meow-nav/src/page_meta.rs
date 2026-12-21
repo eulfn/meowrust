@@ -53,11 +53,13 @@ fn collapse(s: &str) -> String {
     out
 }
 
-/// Strip direction controls and invisible separators, keeping U+200D for joined emoji.
+/// Strip U+200B, direction controls and the other invisible separators, keeping U+200C (the
+/// zero-width non-joiner spells a letter in Persian and the Indic scripts) and U+200D for joined
+/// emoji.
 fn is_title_control(c: char) -> bool {
     matches!(
         c,
-        '\u{00AD}' | '\u{061C}' | '\u{200B}'..='\u{200C}' | '\u{200E}'..='\u{200F}'
+        '\u{00AD}' | '\u{061C}' | '\u{200B}' | '\u{200E}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
     )
 }
