@@ -125,7 +125,11 @@ fn a_match_in_a_paragraph_whose_sibling_span_a_script_freed_does_not_panic() {
 #[test]
 fn scroll_into_view_honors_block_alignment() {
     for (setup, arg, expected) in [
-        (0.0, "{block:'center', inline:'center', behavior:'smooth'}", 370.0),
+        (
+            0.0,
+            "{block:'center', inline:'center', behavior:'smooth'}",
+            370.0,
+        ),
         (300.0, "{block:'nearest'}", 300.0),
         (0.0, "{block:'nearest'}", 240.0),
         (600.0, "{block:'nearest'}", 500.0),
