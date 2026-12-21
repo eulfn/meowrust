@@ -196,7 +196,10 @@ fn a_redirect_chain_stops_at_the_hop_limit() {
         format!("HTTP/1.1 302 Found\r\nLocation: /{next}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
     });
     let err = meow_net::fetch(&format!("{base}/0")).unwrap_err();
-    assert!(err.to_string().contains("too many redirects (more than 20)"));
+    assert!(
+        err.to_string()
+            .contains("too many redirects (more than 20)")
+    );
     assert_eq!(seen.lock().unwrap().len(), 21);
 }
 

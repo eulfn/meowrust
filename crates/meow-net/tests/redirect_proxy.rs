@@ -113,7 +113,9 @@ fn handle(mut s: TcpStream) {
             let suffix = host.split_once('.').unwrap().1;
             resp(
                 "302 Found",
-                &format!("Location: /middle\r\nSet-Cookie: toss_hop=1; Domain={suffix}; Path=/\r\nSet-Cookie: ordinary_hop=1; Path=/\r\n"),
+                &format!(
+                    "Location: /middle\r\nSet-Cookie: toss_hop=1; Domain={suffix}; Path=/\r\nSet-Cookie: ordinary_hop=1; Path=/\r\n"
+                ),
                 "",
             )
         }
@@ -234,10 +236,16 @@ fn s3_hop_a_redirect_cannot_toss_a_public_suffix_cookie() {
     ] {
         meow_net::load_document(&format!("http://{source}/hop")).unwrap();
         let middle = cookie_sent(source, "/middle");
-        assert!(middle.contains("ordinary_hop=1"), "{source} received: {middle}");
+        assert!(
+            middle.contains("ordinary_hop=1"),
+            "{source} received: {middle}"
+        );
         assert!(!middle.contains("toss_hop"), "{source} received: {middle}");
         let final_cookie = cookie_sent(target, "/b");
-        assert!(!final_cookie.contains("toss_hop"), "{target} received: {final_cookie}");
+        assert!(
+            !final_cookie.contains("toss_hop"),
+            "{target} received: {final_cookie}"
+        );
         assert!(!meow_net::document_cookie(&format!("http://{source}/")).contains("toss_hop"));
     }
 }
