@@ -286,6 +286,81 @@ fn an_unreadable_store_is_kept_aside_and_the_write_lands() {
     );
 }
 
+/// The planted file is kept aside once. Later writes read the live store this module wrote and
+/// leave the kept copy alone, so one origin cannot pile up aside copies of the same foreign file.
+#[test]
+fn a_second_write_reuses_the_live_store_and_keeps_one_aside() {
+    let dir = storage("planted-second-write");
+    let name = "https%3A%2F%2Fa.example.json";
+    let path = dir.join(name);
+    let planted = vec![b'x'; TOTAL_CAP as usize + 1];
+    std::fs::write(&path, &planted).unwrap();
+    let (_, errs) = run(
+        "https://a.example/",
+        r#"<p id="o"></p><script>localStorage.setItem("k", "v");</script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        std::fs::read(dir.join(format!("{name}.aside"))).unwrap(),
+        planted
+    );
+
+    let (doc, errs) = run(
+        "https://a.example/",
+        r#"<p id="o"></p><script>
+         var r = "ok";
+         try { localStorage.setItem("k2", "v2"); } catch (e) { r = e.name; }
+         document.getElementById("o").textContent = r + "/" + localStorage.getItem("k") + "/" + localStorage.getItem("k2");
+         </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "ok/v/v2");
+    assert_eq!(
+        files(&dir),
+        vec![name.to_owned(), format!("{name}.aside"),],
+        "a second write made another aside"
+    );
+    assert_eq!(
+        std::fs::read(dir.join(format!("{name}.aside"))).unwrap(),
+        planted,
+        "the kept copy changed"
+    );
+    let live = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        live.contains(r#""k":"v""#) && live.contains(r#""k2":"v2""#),
+        "both writes must be in the live store: {live}"
+    );
+}
+
+/// A store this module can parse is loaded as it is and never kept aside: the aside path is only
+/// for files that could not have been this module's.
+#[test]
+fn a_parseable_store_still_loads_its_entries_without_an_aside() {
+    let dir = storage("parseable-no-aside");
+    let name = "https%3A%2F%2Fa.example.json";
+    let path = dir.join(name);
+    std::fs::write(&path, "https://a.example\n{\"old\":\"kept\"}").unwrap();
+    let (doc, errs) = run(
+        "https://a.example/",
+        r#"<p id="o"></p><script>
+         localStorage.setItem("new", "v");
+         document.getElementById("o").textContent = localStorage.getItem("old") + "/" + localStorage.getItem("new");
+         </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "kept/v");
+    assert_eq!(
+        files(&dir),
+        vec![name.to_owned()],
+        "a good file was kept aside"
+    );
+    let live = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        live.contains(r#""old":"kept""#) && live.contains(r#""new":"v""#),
+        "the good entries must survive the write: {live}"
+    );
+}
+
 #[test]
 fn missing_and_clean_stores_need_no_aside() {
     let dir = storage("clean-save");
