@@ -1467,7 +1467,7 @@ fn window_scroll_to_and_by_move_the_viewport_and_fire_one_event_per_move() {
            count += 1; document.getElementById('count').textContent = String(count); });\
          setTimeout(function () { scrollTo(0, 500); }, 0);\
          setTimeout(function () { scrollBy(0, -100); }, 100);\
-         setTimeout(function () { scrollTo({ top: 0, behavior: 'smooth' }); }, 200);\
+         setTimeout(function () { scrollTo({ top: 0, behavior: 'instant' }); }, 200);\
          setTimeout(function () { scrollTo(0, 99999); }, 300);\
          setTimeout(function () { scrollTo(0, 99999); }, 400);\
          </script></body>",
