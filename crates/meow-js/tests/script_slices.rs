@@ -159,31 +159,34 @@ fn parser_scripts_and_load_events_finish_past_the_page_budget() {
     });
 }
 
-/// A hidden tab earns no load allowance: its finite slices are charged to the page budget like any
-/// other call, so a page of scripts cannot hold a parked tab for 30 s of each turn of the shell.
+/// A hidden tab's sliced load still draws on the load allowance: the shell slices a parked tab's
+/// scripts on purpose so the tab is ready before the user switches to it, and the 30 s total is spread
+/// over slices like a visible tab's, never spent on one turn.
 #[test]
-fn a_hidden_tabs_sliced_load_stops_at_the_page_budget() {
+fn a_hidden_tabs_sliced_load_finishes_past_the_page_budget() {
     let mut doc = document(&PAGE.replace("+ 40", "+ 120"));
     meow_js::with_page_budget(Duration::from_millis(300), || {
         let mut js = prepare_js(&doc);
         js.set_visible(false);
         js.begin_scripts(&mut doc);
         let mut errors = Vec::new();
-        for _ in 0..4 {
-            let (done, e) = js.run_script_slice(&mut doc, Duration::from_millis(1));
+        let mut done = false;
+        for _ in 0..50 {
+            let (d, e) = js.run_script_slice(&mut doc, Duration::from_millis(1));
             errors.extend(e);
-            if done {
+            if d {
+                done = true;
                 break;
             }
         }
-        assert!(log(&doc).starts_with("1:loading;"), "{:?}", log(&doc));
+        assert!(done, "the slices did not finish the load: {:?}", log(&doc));
         assert!(
-            !log(&doc).contains("3:"),
-            "a hidden tab ran past the page budget: {:?}",
+            log(&doc).contains("3:"),
+            "script 3 never ran: {:?}",
             log(&doc)
         );
         assert!(
-            errors.iter().any(|e| e.contains("script budget exceeded")),
+            !errors.iter().any(|e| e.contains("script budget exceeded")),
             "{errors:?}"
         );
     });
