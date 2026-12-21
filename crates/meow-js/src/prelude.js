@@ -4242,6 +4242,23 @@
     return name;
   };
   const sha = (name, bytes) => n.digest(name, Array.from(bytes));
+  const CRYPTO_KEY_TOKEN = {};
+  class CryptoKey {
+    constructor(token, extractable, usages, hash, length) {
+      if (token !== CRYPTO_KEY_TOKEN) throw new TypeError("Illegal constructor");
+      Object.defineProperties(this, {
+        type: { value: "secret", enumerable: true },
+        extractable: { value: !!extractable, enumerable: true },
+        usages: { value: Object.freeze(usages), enumerable: true },
+        algorithm: {
+          value: Object.freeze({ name: "HMAC", hash: Object.freeze({ name: hash }), length }),
+          enumerable: true,
+        },
+      });
+      Object.freeze(this);
+    }
+  }
+  g.CryptoKey = CryptoKey;
   const hmacKeys = new WeakMap(); // One padded block per live key, on the page's heap.
   const hmac = (algorithm, key, data, usage) => {
     if (algorithmName(algorithm) !== "HMAC") {
@@ -4263,10 +4280,15 @@
       return new Uint8Array(sha(hashName(algorithm), subtleBytes(data))).buffer;
     },
     async importKey(format, data, algorithm, extractable, usages) {
+      if (typeof algorithm === "string") throw new TypeError("Expected key import parameters");
       if (format !== "raw" || algorithmName(algorithm) !== "HMAC") {
         throw new DOMException("Unsupported key format or algorithm", "NotSupportedError");
       }
-      const hash = hashName(algorithm.hash);
+      const hashAlgorithm = algorithm.hash;
+      if (hashAlgorithm == null || (typeof hashAlgorithm === "object" && hashAlgorithm.name === undefined)) {
+        throw new TypeError("Expected a hash algorithm");
+      }
+      const hash = hashName(hashAlgorithm);
       const uses = [];
       for (const usage of usages) {
         if (usage !== "sign" && usage !== "verify") {
@@ -4276,13 +4298,14 @@
       }
       if (!uses.length) throw new DOMException("Missing HMAC key usages", "SyntaxError");
       const bytes = subtleBytes(data);
-      if (!bytes.length) throw new DOMException("Empty HMAC key", "DataError");
+      const bitLength = bytes.length * 8;
+      const requestedLength = algorithm.length;
+      if (!bitLength || (requestedLength !== undefined && Number(requestedLength) !== bitLength)) {
+        throw new DOMException("Invalid HMAC key length", "DataError");
+      }
       const block = new Uint8Array(hash === "SHA-384" || hash === "SHA-512" ? 128 : 64);
       block.set(bytes.length > block.length ? sha(hash, bytes) : bytes);
-      const key = Object.freeze({
-        type: "secret", extractable: !!extractable, usages: Object.freeze(uses),
-        algorithm: Object.freeze({ name: "HMAC", hash: Object.freeze({ name: hash }), length: bytes.length * 8 }),
-      });
+      const key = new CryptoKey(CRYPTO_KEY_TOKEN, extractable, uses, hash, bitLength);
       hmacKeys.set(key, block);
       return key;
     },
