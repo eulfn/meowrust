@@ -5252,3 +5252,23 @@ weston prints `PROVED scrolled=100 page-down=616.6 find='find: meow (1/1)' f1='H
 url=file:///…/input_probe.html?probe=1 title='input probe — input_probe.html'` on the Intel Iris Xe Vulkan
 adapter, exit 0.
 Date: 2026-12-21.
+
+## D495: Heavy pages run their scripts to the end
+
+Why: BBC News spent about 5 s executing scripts and the shared page budget interrupted two of
+its largest bundles (finding 014). The window now paints and takes input between script slices,
+so the ordinary page budget can stop cutting off a load that needs several turns.
+
+How: finite slices charge their calls to a separate 30 s load allowance through
+`DOMContentLoaded` and `load`. That gives six times the observed BBC execution time while bounding
+queues of individually short scripts. Each call still has the 2 s interrupt guard. The allowance
+carries across slices without idle refill. Classic and module evaluation, their microtasks, error
+and lifecycle dispatch, and added-script passes use the load allowance when called inside a finite
+slice. The callback deadline refresh uses the deadline of whichever allowance supplied the call.
+The one-call runner, between-turn and post-load calls (including timer and event dispatch), page
+idle refill, and the module-prefetch deadline retain their existing budget rules. Script ordering,
+the six-at-a-time fetch, and tree checks after each window slice stay as before.
+
+Not covered: a new BBC News measurement, or yielding within a single script. A slice can still
+occupy a turn for the duration of the script it started.
+Date: 2026-12-21.

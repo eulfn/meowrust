@@ -29,8 +29,12 @@ const PAGE: &str = r#"<!doctype html><title>t</title><body><p id=log></p>
     </body>"#;
 
 fn page() -> BaseDocument {
+    document(PAGE)
+}
+
+fn document(html: &str) -> BaseDocument {
     HtmlDocument::from_html(
-        PAGE,
+        html,
         DocumentConfig {
             base_url: Some(URL.to_owned()),
             html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
@@ -133,5 +137,49 @@ fn a_long_slice_runs_everything_and_run_scripts_is_unchanged() {
     assert_eq!(
         log(&doc),
         "1:loading;2:loading;3:loading;dcl:interactive;load:complete;"
+    );
+}
+
+#[test]
+fn parser_scripts_and_load_events_finish_past_the_page_budget() {
+    let mut doc = document(&PAGE.replace("+ 40", "+ 120"));
+    meow_js::with_page_budget(Duration::from_millis(300), || {
+        let mut js = prepare_js(&doc);
+        js.begin_scripts(&mut doc);
+        for expected in [
+            "1:loading;",
+            "1:loading;2:loading;",
+            "1:loading;2:loading;3:loading;dcl:interactive;load:complete;",
+        ] {
+            let (done, errors) = js.run_script_slice(&mut doc, Duration::from_millis(1));
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_eq!(log(&doc), expected);
+            assert_eq!(done, expected.ends_with("load:complete;"));
+        }
+    });
+}
+
+#[test]
+fn a_sliced_load_interrupts_one_runaway_script_and_continues() {
+    let mut doc = document(&PAGE.replace(
+        r#"busy(); note("1:" + document.readyState);"#,
+        "while (true) {}",
+    ));
+    let mut js = prepare_js(&doc);
+    js.begin_scripts(&mut doc);
+
+    let (done, errors) = meow_js::with_script_budget(Duration::from_millis(100), || {
+        js.run_script_slice(&mut doc, Duration::from_millis(1))
+    });
+    assert!(!done);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("script budget exceeded"), "{errors:?}");
+
+    let (done, errors) = js.run_script_slice(&mut doc, Duration::from_secs(1));
+    assert!(done);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        log(&doc),
+        "2:loading;3:loading;dcl:interactive;load:complete;"
     );
 }
