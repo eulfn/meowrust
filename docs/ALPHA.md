@@ -122,14 +122,14 @@ Ordered by how often an ordinary website runs into it. Each names the file or is
    tab, and dropping it in the strip selects it. The strip’s look on a real screen has not been checked.
 6. **A wheel scroll is blitz-shell's**: the page hears it as a `wheel` it can cancel and then a `scroll`
    (`crates/meow-shell/tests/wheel_event.rs`, `crates/meow-shell/tests/wheel_scroll.rs`).
-7. **Forms**: a file input has no picker, so it always sends an empty file (KNOWN_ISSUES.md). A `put`, `delete`
-   or unknown `method` is sent as GET, as a browser does, and `method=dialog` navigates nowhere (D450,
-   `crates/meow-shell/tests/form_methods.rs`).
    `scripts/headless_input.sh` sends winit's own pointer, wheel and key events through the window under a
    headless weston — a wheel and a PageDown that scroll, keys into a focused `<input>`, Ctrl+F with `meow` and
    Enter, Esc and F1, then Ctrl+L, an address typed onto the page's own and Enter — and fails unless every
    line says what its step must have done (D492, D452); it is run where weston and a GPU are, not in the gate.
-7. **Forms** drop PUT/DELETE, and a file input has no picker, so it always sends an empty file (KNOWN_ISSUES.md).
+7. **Forms**: a file input asks the desktop's file chooser for its files, or for a typed path in the address field
+   when there is none (D451, `crates/meow-shell/tests/file_picker.rs`); the real dialog is checked by hand, not
+   headless. A `put`, `delete` or unknown `method` is sent as GET, as a browser does, and `method=dialog`
+   navigates nowhere (D450, `crates/meow-shell/tests/form_methods.rs`).
 8. **Find in page is logic-tested only** (`crates/meow-shell/tests/find_highlight.rs`): each match is selected,
    but the painted highlight is untested headless; Ctrl+F itself is pressed there (D492).
 9. **The conformance suite needs a gitignored clone** (`ref/wpt`); without it the gate fails (D119) unless

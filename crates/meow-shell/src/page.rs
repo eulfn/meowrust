@@ -5,11 +5,12 @@
 
 use std::cell::Cell;
 use std::ops::{Deref, DerefMut};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use blitz_dom::{
     BaseDocument, DocGuard, DocGuardMut, Document, DocumentConfig, EventDriver, EventHandler,
-    LocalName, node::SpecialElementData, traversal::AncestorTraverser,
+    LocalName, QualName, node::SpecialElementData, ns, traversal::AncestorTraverser,
 };
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{
@@ -22,6 +23,7 @@ use meow_js::{Js, ScrollRequest, Val};
 
 use crate::MainBudget;
 use crate::depth;
+use crate::file_picker::{self, PickRequest, Picked};
 use crate::interact::{
     Activation, LinkNav, NavRequest, Planned, Scroll, apply_scroll, blank_click,
     clear_form_snapshot, click_submit_actions, enter_form, enter_submit_action,
@@ -52,6 +54,9 @@ thread_local! {
     /// are then held back, as Pointer Events requires, and the `pointerup` clears it. The click
     /// still fires.
     static MOUSE_HELD_BACK: Cell<bool> = const { Cell::new(false) };
+    /// The target of the click being handled, set when the page's listeners let it go through: its
+    /// default action may open a file input's picker (A file input asks the user for its files).
+    static CLICK_THROUGH: Cell<Option<NodeId>> = const { Cell::new(None) };
 }
 
 pub struct PageDoc {
@@ -103,6 +108,18 @@ pub struct PageDoc {
     /// handled now goes to the page: moves closer than [`MOVE_GAP`] are dropped, as a browser
     /// coalesces them to its frames, and a move's `mousemove` follows its `pointermove`.
     moves: Cell<(Option<Timestamp>, bool)>,
+    /// A file input whose picker found no chooser to ask: the window asks for a path in the address
+    /// field and hands it to [`PageDoc::attach_files`].
+    file_prompt: Option<FilePrompt>,
+}
+
+/// A file input waiting for a path typed in the address field, when no chooser can answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FilePrompt {
+    /// The input the path is for.
+    pub input: NodeId,
+    /// It has `multiple`: the field may name more than one file.
+    pub multiple: bool,
 }
 
 /// The shortest gap between two pointer moves the page hears: one a frame at 60 Hz. A pointer
@@ -127,6 +144,7 @@ impl PageDoc {
             scroll_reported: 0.0,
             css_size: None,
             moves: Cell::new((None, false)),
+            file_prompt: None,
         }
     }
 
@@ -468,6 +486,7 @@ impl PageDoc {
     /// the rest or the navigation. Bounded by the page budget like any other script: a page that has
     /// spent it has no time left to run a handler.
     pub fn unload(&mut self) {
+        crate::interact::forget_chosen_files(self.inner().id());
         let Some(js) = &self.js else { return };
         // Not through `with_js`: the document is being replaced or dropped, so it plays no queued
         // click (that would only navigate a dying page) and skips the depth re-measure — whatever a
@@ -715,6 +734,34 @@ impl Document for PageDoc {
     }
 
     fn handle_ui_event(&mut self, event: UiEvent) {
+        // A click the user made, not one a script's `click()` plays (`drain_clicks` sets `clicking`):
+        // only that one may open a file input's picker (A file input asks the user for its files).
+        let user_click = matches!(&event.data, UiEventData::PointerUp(_)) && !self.clicking;
+        CLICK_THROUGH.with(|slot| slot.set(None));
+        self.handle_ui_event_inner(event);
+        if user_click {
+            let target = if self.js.is_some() {
+                CLICK_THROUGH.with(Cell::take)
+            } else {
+                self.inner().get_hover_node_id()
+            };
+            if let Some(input) = target.and_then(|id| file_input_for_click(&self.inner(), id)) {
+                self.pick_files(input);
+            }
+        }
+    }
+
+    fn poll(&mut self, task_context: Option<std::task::Context<'_>>) -> bool {
+        // Events queued by the document itself (focus, input) still reach the page's listeners.
+        if self.js.is_some() && self.html.has_pending_events() {
+            self.drive(|d| d.flush_pending_events());
+        }
+        self.html.poll(task_context)
+    }
+}
+
+impl PageDoc {
+    fn handle_ui_event_inner(&mut self, event: UiEvent) {
         // D70: two events can submit a form, and the form's data set has to be read before either
         // reaches Blitz: the click, which blitz-dom dispatches on PointerUp (the PointerDown before
         // it has already put the pointer's node in hover, and a synthetic click sends both), and
@@ -803,13 +850,131 @@ impl Document for PageDoc {
         }
     }
 
-    fn poll(&mut self, task_context: Option<std::task::Context<'_>>) -> bool {
-        // Events queued by the document itself (focus, input) still reach the page's listeners.
-        if self.js.is_some() && self.html.has_pending_events() {
-            self.drive(|d| d.flush_pending_events());
+    /// The default action of a user's click on a file input: ask the chooser for files. Chosen files
+    /// replace the input's; a cancel keeps them; with no chooser the window is asked to prompt for a
+    /// path ([`PageDoc::take_file_prompt`]).
+    fn pick_files(&mut self, input: NodeId) {
+        let Some(request) = pick_request(&self.inner(), input) else {
+            return;
+        };
+        let shell = self.inner().shell_provider.clone();
+        match file_picker::choose(&*shell, &request) {
+            Picked::Files(paths) => {
+                if let Some(files) = file_picker::usable(&paths, request.multiple) {
+                    self.attach(input, files);
+                }
+            }
+            Picked::Cancelled => {}
+            Picked::NoPicker => {
+                self.file_prompt = Some(FilePrompt {
+                    input,
+                    multiple: request.multiple,
+                });
+            }
         }
-        self.html.poll(task_context)
     }
+
+    /// The file input waiting for a path typed in the address field, once: the window opens the
+    /// prompt and the next call answers `None`.
+    pub fn take_file_prompt(&mut self) -> Option<FilePrompt> {
+        self.file_prompt.take()
+    }
+
+    /// Give the file input `input` the files at `paths`, typed in the address field when no chooser
+    /// could answer: the same rules as a chooser's answer (regular files only, one without
+    /// `multiple`, within the caps). False, leaving the input as it was, when none can be used or the
+    /// node is no longer a file input.
+    pub fn attach_files(&mut self, input: NodeId, paths: &[PathBuf]) -> bool {
+        let Some(request) = pick_request(&self.inner(), input) else {
+            return false;
+        };
+        let Some(files) = file_picker::usable(paths, request.multiple) else {
+            return false;
+        };
+        self.attach(input, files);
+        true
+    }
+
+    /// Keep `files` as what `input` sends, show the page the first one's name behind `C:\fakepath\`
+    /// as the input's `value`, and fire `input` and `change` at it, as a browser does once the user
+    /// has chosen.
+    fn attach(&mut self, input: NodeId, files: Vec<PathBuf>) {
+        let doc_id = self.inner().id();
+        let shown = files.first().map(|first| file_picker::fake_path(first));
+        crate::interact::set_chosen_files(doc_id, input, files);
+        if let Some(shown) = shown {
+            let mut doc = self.inner_mut();
+            doc.mutate().set_attribute(
+                input,
+                QualName::new(None, ns!(), LocalName::from("value")),
+                &shown,
+            );
+        }
+        if self.js.is_none() {
+            return;
+        }
+        let chain: Vec<NodeId> = {
+            let doc = self.inner();
+            // Elements only: `dispatch` adds the document and the window itself for a bubbling event.
+            std::iter::once(input)
+                .chain(AncestorTraverser::new(&doc, input))
+                .filter(|id| doc.get_node(*id).is_some_and(|node| node.is_element()))
+                .collect()
+        };
+        self.with_js(|page| {
+            let Some(js) = &page.js else { return };
+            js.enter(&mut page.html, |_| {
+                js.dispatch("input", true, &chain, &[]);
+                js.dispatch("change", true, &chain, &[]);
+            });
+        });
+    }
+}
+
+/// The file input a click on `target` opens the picker of: `target` or the first ancestor that is
+/// an enabled `<input type=file>`, or the file input a `<label>` on that walk is bound to. The walk
+/// stops at the first input or label it meets, so a click inside another control opens nothing.
+fn file_input_for_click(doc: &BaseDocument, target: NodeId) -> Option<NodeId> {
+    for id in std::iter::once(target).chain(AncestorTraverser::new(doc, target)) {
+        let element = doc.get_node(id)?.element_data()?;
+        match &*element.name.local {
+            "input" => return is_file_input(doc, id).then_some(id),
+            "label" => {
+                let bound = doc.label_bound_input_element(id)?.id;
+                return is_file_input(doc, bound).then_some(bound);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether `id` is an `<input type=file>` that is not disabled.
+fn is_file_input(doc: &BaseDocument, id: NodeId) -> bool {
+    doc.get_node(id)
+        .and_then(|node| node.element_data())
+        .is_some_and(|element| {
+            &*element.name.local == "input"
+                && element
+                    .attr(LocalName::from("type"))
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("file"))
+                && element.attr(LocalName::from("disabled")).is_none()
+        })
+}
+
+/// What a file input asks the chooser for: its `multiple`, and the extensions its `accept` names.
+/// `None` when `input` is not an enabled file input.
+fn pick_request(doc: &BaseDocument, input: NodeId) -> Option<PickRequest> {
+    if !is_file_input(doc, input) {
+        return None;
+    }
+    let element = doc.get_node(input)?.element_data()?;
+    Some(PickRequest {
+        multiple: element.attr(LocalName::from("multiple")).is_some(),
+        extensions: file_picker::accept_extensions(
+            element.attr(LocalName::from("accept")).unwrap_or_default(),
+        ),
+    })
 }
 
 struct JsHandler<'a> {
@@ -1263,6 +1428,7 @@ impl EventHandler for JsHandler<'_> {
             state.prevent_default();
         }
         if ty == "click" && !prevented {
+            CLICK_THROUGH.with(|slot| slot.set(Some(chain[0])));
             let inner = doc.inner();
             BEFORE_TOGGLE.with(|slot| {
                 slot.set(

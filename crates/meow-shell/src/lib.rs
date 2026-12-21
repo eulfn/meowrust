@@ -9,6 +9,7 @@ pub mod chrome;
 pub mod crash;
 pub mod depth;
 pub mod exit;
+pub mod file_picker;
 pub mod find;
 pub mod help;
 pub mod input_probe;
