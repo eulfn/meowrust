@@ -677,12 +677,17 @@
     const o = new Map();
     for (const d of (n.getAttr(id, "style") || "").split(";")) {
       const i = d.indexOf(":");
-      if (i > 0) o.set(d.slice(0, i).trim().toLowerCase(), d.slice(i + 1).trim());
+      // Attribute reads keep the raw value, including any priority text.
+      if (i > 0) o.set(d.slice(0, i).trim().toLowerCase(), { value: d.slice(i + 1).trim(), priority: "" });
     }
     return o;
   };
   const styleLive = (t) => (t.cur ??= styleDecls(t.id));
-  const stylePut = (t, k, v) => { n.setStyle(t.id, k, v); styleLive(t).set(k, v); };
+  const stylePut = (t, k, value, priority = "") => {
+    n.setStyle(t.id, k, value);
+    if (value === "") styleLive(t).delete(k);
+    else styleLive(t).set(k, { value, priority });
+  };
   // The CSS properties a declaration answers `in` for and lists in `for…in`, camelCase as a browser's
   // CSSStyleDeclaration lists them (shorthands and longhands, no vendor prefixes, so a prefix probe
   // such as `"webkitTransform" in style` takes the standard path). Code that builds a wrapper from
@@ -755,26 +760,36 @@
   const styleHandler = {
     get(t, p) {
       if (typeof p !== "string") return undefined;
-      if (p === "cssText") return [...styleLive(t)].map(([k, v]) => k + ": " + v).join("; ");
+      if (p === "cssText") {
+        return [...styleLive(t)]
+          .map(([k, { value, priority }]) => k + ": " + value + (priority ? " !important" : ""))
+          .join("; ");
+      }
       if (p === "length") return styleLive(t).size;
       if (p === "item") return (i) => styleItem(t, i);
       if (p === "parentRule") return null;
-      // No declaration here carries a priority the reads keep: `!important` is not split off.
-      if (p === "getPropertyPriority") return () => "";
+      if (p === "getPropertyPriority") return (k) => styleLive(t).get(String(k).toLowerCase())?.priority ?? "";
       if (styleIndex.test(p)) return Number(p) < styleLive(t).size ? styleItem(t, p) : undefined;
-      if (p === "cssFloat") return styleLive(t).get("float") ?? "";
-      if (p === "setProperty") return (k, v) => stylePut(t, String(k).toLowerCase(), String(v));
+      if (p === "cssFloat") return styleLive(t).get("float")?.value ?? "";
+      if (p === "setProperty") {
+        return (k, v, priority) => {
+          v = String(v);
+          priority = v === "" ? "" : String(priority ?? "");
+          if (priority && !/^important$/i.test(priority)) return;
+          stylePut(t, String(k).toLowerCase(), v, priority ? "important" : "");
+        };
+      }
       if (p === "removeProperty") {
         return (k) => {
           k = String(k).toLowerCase();
-          const old = styleLive(t).get(k) ?? "";
+          const old = styleLive(t).get(k)?.value ?? "";
           n.setStyle(t.id, k, "");
           styleLive(t).delete(k);
           return old;
         };
       }
-      if (p === "getPropertyValue") return (k) => styleLive(t).get(String(k).toLowerCase()) ?? "";
-      return styleLive(t).get(kebab(p)) ?? "";
+      if (p === "getPropertyValue") return (k) => styleLive(t).get(String(k).toLowerCase())?.value ?? "";
+      return styleLive(t).get(kebab(p))?.value ?? "";
     },
     set(t, p, v) {
       if (p === "cssText") {
@@ -788,7 +803,11 @@
         for (const d of String(v).split(";")) {
           const i = d.indexOf(":");
           if (i <= 0) continue;
-          stylePut(t, d.slice(0, i).trim().toLowerCase(), d.slice(i + 1).trim());
+          const value = d.slice(i + 1).trim();
+          const important = /!\s*important$/i.exec(value);
+          stylePut(t, d.slice(0, i).trim().toLowerCase(),
+            important ? value.slice(0, important.index).trimEnd() : value,
+            important ? "important" : "");
         }
       } else if (p === "cssFloat") stylePut(t, "float", String(v));
       else stylePut(t, kebab(String(p)), String(v));
