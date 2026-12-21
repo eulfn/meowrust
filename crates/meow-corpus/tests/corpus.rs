@@ -94,6 +94,8 @@ file_cases! {
     script_noise => "script-noise.html",
     extreme_numbers => "extreme-numbers.html",
     layout_modes => "layout-modes.html",
+    huge_padding_text => "huge-padding-text.html",
+    huge_offsets_grid => "huge-offsets-grid.html",
 }
 
 // Nesting depths: the window runs parse, style and layout on a 256 MiB stack, and the corpus

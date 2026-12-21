@@ -775,7 +775,8 @@ impl LayoutPassState<'_> {
         // `width`: the width goes through round trips in CSS px, and the line breaker sums
         // advances in a different order to `calculate_content_widths`. Give the line breaker a
         // few ulps of slack in that case so that the content doesn't wrap.
-        let device_width = width * scale;
+        // A huge length (Clamp huge CSS lengths before layout) must not reach parley as an infinity.
+        let device_width = stylo_taffy::convert::layout_px(width * scale);
         let max_advance = {
             let max_content_width = inline_layout.layout.calculate_content_widths().max;
             let fit_width = device_width.max(max_content_width);

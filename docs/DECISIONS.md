@@ -5570,8 +5570,6 @@ mid-way retargets it, both ends of the range hold, the page hears its `scroll` e
 `scrollend`, an idle page asks for no frames, and a script's move ends a running glide) and the curve's
 unit tests in `crates/meow-shell/src/smooth_scroll.rs`, all driven by a clock the test advances;
 `wheel_scroll.rs`, `wheel_event.rs` and `js_events.rs` stay green.
-Date: 2026-12-21.
-
 ## D515: a removed node's recorded title, style and form work leaves the mutator
 
 Why: the vendored blitz-dom mutator queues `<title>`, `<style>` and form-control nodes while they enter the
@@ -5634,4 +5632,28 @@ fetched both suites; with the proxy pointed at a closed port it printed `GATE fa
 fetch failed (offline?)`; with `MEOW_ALLOW_SKIP=1` it fetched nothing. A second run of the fetch script
 printed "already at" for both. With the data in place, the gate printed `CONFORMANCE ok html5lib=1161/1973`
 and `CONFORMANCE ok html5lib-tokenizer=6793/6824`.
+Date: 2026-12-21.
+
+## D510: Huge CSS lengths are clamped before layout
+
+Why: a CSS length far outside what layout holds stopped debug builds in third-party debug asserts:
+`padding:1e308px` tripped parley 0.14.0's line-break assert, and a grid or absolute page with a huge
+offset or a `1000000%` margin tripped taffy 0.16.1's `ScrollableOverflow` assert. A release build laid
+out garbage for the same pages, so a hostile page could make the window unusable in either build.
+
+How: one shared clamp where computed values cross into layout. stylo_taffy 0.3.0-beta.7 is vendored
+(`vendor/stylo_taffy/VENDORED.md`), and its conversion passes every length through `layout_px`
+(+/-2^25 px, the range browsers lay out in; NaN becomes 0) and every percentage through
+`layout_fraction` (+/-1,000,000%). That covers sizes, margins, paddings, borders, insets, gaps,
+flex bases, grid tracks, `fit-content()` arguments and resolved `calc()` values. The text-layout
+input, the width blitz-dom hands parley's line breaker, uses the same `layout_px`
+(`vendor/blitz-dom/VENDORED.md`, fifth change). Values inside the range are untouched, so no
+ordinary page lays out differently.
+
+Ceiling: nothing grows. The clamp only narrows values, and no existing cap moves.
+
+Verify: `huge_padding_text` and `huge_offsets_grid` in `crates/meow-corpus/tests/corpus.rs`
+(`tests/corpus/huge-padding-text.html`, `tests/corpus/huge-offsets-grid.html`) were RED first in a
+debug build (the parley `layout_max_advance` assert and the taffy `rect.left <= 0.0` assert) and GREEN
+after; the rest of the corpus and the layout tests stay green.
 Date: 2026-12-21.

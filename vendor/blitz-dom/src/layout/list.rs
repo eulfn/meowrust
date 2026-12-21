@@ -111,7 +111,7 @@ fn node_list_item_child(
 
             let mut layout = parley::Layout::new();
             builder.build_into(&mut layout);
-            let width = layout.calculate_content_widths().max;
+            let width = stylo_taffy::convert::layout_px(layout.calculate_content_widths().max);
             layout.break_all_lines(Some(width));
 
             ListItemLayoutPosition::Outside(Box::new(layout))
