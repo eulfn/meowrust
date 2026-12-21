@@ -2049,6 +2049,9 @@
   Object.defineProperties(g, {
     parent: replaceable("parent", () => g),
     top: replaceable("top", () => g),
+    // `frames` is the WindowProxy alias of the window itself, so the chain a CMP walks
+    // (`window.frames.__tcfapiLocator`) ends at a window with no child frames instead of throwing.
+    frames: replaceable("frames", () => g),
     opener: replaceable("opener", () => null),
     frameElement: replaceable("frameElement", () => null),
     closed: replaceable("closed", () => false),

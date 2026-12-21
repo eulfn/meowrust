@@ -1,5 +1,5 @@
-//! The window's own identity: `parent`, `top`, `opener`, `frameElement`, `closed` and `length`. This
-//! build has no frames, so every window is a top-level one that nothing opened.
+//! The window's own identity: `parent`, `top`, `opener`, `frameElement`, `closed`, `length` and
+//! `frames`. This build has no frames, so every window is a top-level one that nothing opened.
 
 use blitz_dom::{BaseDocument, DocumentConfig};
 use blitz_html::HtmlDocument;
@@ -42,6 +42,34 @@ fn the_frame_busting_check_finds_the_top_window() {
         </script>"#);
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(title(&doc), "top");
+}
+
+/// A page's CMP walks the window's frame chain (`window.frames.__tcfapiLocator`): with no child
+/// frames, `frames` is the window itself, so the read is `undefined` rather than a throw.
+#[test]
+fn a_window_is_its_own_frames_and_a_missing_child_reads_undefined() {
+    let (doc, errs) = run(r#"<!doctype html><title>x</title><body><script>
+          const locator = window.frames.__tcfapiLocator;
+          document.title = [
+            window.frames === window, frames === self, window.frames.length === 0,
+            window.frames[0] === undefined, locator === undefined,
+          ].join(',');
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(title(&doc), "true,true,true,true,true");
+}
+
+/// A strict-mode page that assigns `window.frames` replaces it, as one that assigns `window.top`
+/// does, instead of throwing.
+#[test]
+fn a_strict_page_may_assign_frames() {
+    let (doc, errs) = run(r#"<!doctype html><title>x</title><body><script>
+          "use strict";
+          window.frames = 5;
+          document.title = String(window.frames);
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(title(&doc), "5");
 }
 
 /// A strict-mode page that clears `window.opener`, as a link opener does for safety, replaces it
