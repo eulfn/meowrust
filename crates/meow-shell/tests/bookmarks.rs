@@ -443,7 +443,7 @@ fn a_byte_that_does_not_decode_is_backed_up_verbatim() {
 }
 
 #[test]
-fn removing_normalised_duplicates_updates_both_pages_and_keeps_the_first_backup() {
+fn removing_normalised_duplicates_updates_both_pages() {
     let home = Home::new();
     let store = home.store();
     let file = home.file("bookmarks.tsv");
@@ -466,11 +466,17 @@ fn removing_normalised_duplicates_updates_both_pages_and_keeps_the_first_backup(
         assert!(page.contains("https://example.com/a?q=1"));
     }
     assert_eq!(fs::read(&file).unwrap(), keep.as_bytes());
-    assert_eq!(fs::read(&backup).unwrap(), original.as_bytes());
+    assert!(
+        !backup.exists(),
+        "a removal from a clean file wrote a backup"
+    );
     assert!(!store.unbookmark(url));
     assert_eq!(fs::read(&file).unwrap(), keep.as_bytes());
     assert!(store.unbookmark("https://example.com/a?q=1"));
-    assert_eq!(fs::read(&backup).unwrap(), original.as_bytes());
+    assert!(
+        !backup.exists(),
+        "a removal from a clean file wrote a backup"
+    );
 }
 
 /// Removing one bookmark keeps the other records and rewrites the file; the generated bookmarks
@@ -551,4 +557,33 @@ fn unbookmarking_from_a_damaged_file_backs_it_up_first() {
     );
     let mode = fs::metadata(&backup).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "the backup is not private");
+}
+
+/// A removal from a clean file must not spend the one `.bak` slot: the file it would copy aside is
+/// fine, so the first damaged rewrite after it — a hand edit, a crash, another tool — still keeps the
+/// lines it drops. A removal that wrote one left those lines with no copy anywhere.
+#[test]
+fn a_removal_from_a_clean_file_leaves_the_backup_for_the_damaged_rewrite_after_it() {
+    let home = Home::new();
+    let store = home.store();
+    let file = home.file("bookmarks.tsv");
+    let backup = home.file("bookmarks.tsv.bak");
+    store.bookmark("https://a.test/", "A");
+    store.bookmark("https://b.test/", "B");
+    assert!(store.unbookmark("https://a.test/"), "no bookmark removed");
+
+    let mut edited = fs::read(&file).expect("the bookmarks file");
+    edited.extend_from_slice(b"half\ta cell\n");
+    fs::write(&file, &edited).unwrap();
+    store.bookmark("https://c.test/", "C");
+
+    let saved = fs::read(&backup).expect("the damaged rewrite wrote no backup");
+    assert!(
+        String::from_utf8_lossy(&saved).contains("half\ta cell"),
+        "the backup does not hold the line the rewrite dropped: {:?}",
+        String::from_utf8_lossy(&saved)
+    );
+    let urls: Vec<String> = rows(&file).into_iter().map(|row| row[0].clone()).collect();
+    assert_eq!(urls.len(), 2, "{urls:?}");
+    assert!(urls.iter().any(|url| url == "https://c.test/"), "{urls:?}");
 }
