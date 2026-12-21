@@ -1154,14 +1154,12 @@
     // `<canvas>` answers its 2D context (the canvas block at the end); every other element and kind
     // answers null, as a browser does for a context it cannot give.
     getContext(type) { return canvasContext(this, type); }
-    // `scrollIntoView` (KNOWN_ISSUES): the element's top goes to the viewport top, `false` or
-    // `{block: "end"}` puts its bottom at the bottom, and `behavior` is accepted (it scrolls at
-    // once). A node with no box does nothing; the shell's native reads the layout it already has.
+    // Scroll the viewport immediately using the existing layout. Inline alignment is ignored.
     scrollIntoView(arg) {
-      const end = typeof arg === "object" && arg !== null
-        ? String(arg.block) === "end"
-        : arg === false;
-      n.scrollIntoView(this._id, end);
+      const block = typeof arg === "object" && arg !== null
+        ? String(arg.block ?? "start")
+        : arg === false ? "end" : "start";
+      n.scrollIntoView(this._id, block);
     }
     // An element's own scroll offset, from the last layout. The document element stands for the
     // viewport, as the page's scrolling element, so its offset is the window's.

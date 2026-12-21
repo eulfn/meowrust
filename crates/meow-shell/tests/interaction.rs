@@ -423,7 +423,7 @@ fn page_top(doc: &HtmlDocument, id: blitz_dom::NodeId) -> f64 {
 }
 
 /// `Element.scrollIntoView`'s geometry, the function the native calls: the top goes to the viewport
-/// top, `block_end` puts the bottom at the bottom, a boxless element is a no-op, and an element
+/// top, `end` puts the bottom at the bottom, a boxless element is a no-op, and an element
 /// already in view is still aligned.
 #[test]
 fn scroll_into_view_aligns_the_element_and_skips_a_boxless_one() {
@@ -438,14 +438,14 @@ fn scroll_into_view_aligns_the_element_and_skips_a_boxless_one() {
         .height;
     assert!(below_top > 600.0, "the target starts below the fold");
 
-    meow_js::scroll_into_view(&mut doc, below, false);
+    meow_js::scroll_into_view(&mut doc, below, "start");
     assert!(
         (doc.viewport_scroll().y - below_top).abs() < 1.0,
         "start alignment put the viewport at {} instead of {below_top}",
         doc.viewport_scroll().y
     );
 
-    meow_js::scroll_into_view(&mut doc, below, true);
+    meow_js::scroll_into_view(&mut doc, below, "end");
     let wanted = below_top + below_height - 600.0;
     assert!(
         (doc.viewport_scroll().y - wanted).abs() < 1.0,
@@ -454,14 +454,14 @@ fn scroll_into_view_aligns_the_element_and_skips_a_boxless_one() {
     );
 
     let before = doc.viewport_scroll().y;
-    meow_js::scroll_into_view(&mut doc, hidden, false);
+    meow_js::scroll_into_view(&mut doc, hidden, "start");
     assert_eq!(
         doc.viewport_scroll().y,
         before,
         "a display:none element moved the page"
     );
 
-    meow_js::scroll_into_view(&mut doc, top, false);
+    meow_js::scroll_into_view(&mut doc, top, "start");
     let top_line = page_top(&doc, top);
     assert!(
         (doc.viewport_scroll().y - top_line).abs() < 1.0,

@@ -133,9 +133,9 @@
   or any element with a `tabindex`, `-1` included — takes the focus, and a `disabled` control, one
   inside a `disabled` `<fieldset>`, and a detached node are refused; `blur()` clears it), and
   URL-valued `href`/`src` on the tags that have them;
-  `scrollIntoView` puts the element's top at the viewport top (or, with `false`/`{block: "end"}`, its
-  bottom at the bottom;
-  `behavior: "smooth"` scrolls at once, and a `display:none` element does nothing); an element's own
+  `scrollIntoView` aligns the element to the viewport with `block: "start"` (default), `"center"`,
+  `"end"` (also selected by `false`), or `"nearest"`. It ignores `inline`, scrolls immediately
+  with `behavior: "smooth"`, and skips elements without a box. An element's own
   `scrollTop`/`scrollLeft`/`scrollTo`/`scrollBy` read and move its box's offset from the last layout,
   clamped to what it can scroll, at once and with no `scroll` event (the document element's are the
   window's); `document.elementFromPoint`/`elementsFromPoint` hit-test the last layout, so after a DOM

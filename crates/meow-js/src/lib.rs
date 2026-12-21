@@ -2991,14 +2991,13 @@ pub fn layout_links_live(doc: &BaseDocument, node: NodeId) -> bool {
     true
 }
 
-/// Scroll the viewport so `node`'s top sits at the viewport top (`block_end` false) or its bottom at
-/// the viewport bottom (`true`); `Element.scrollIntoView` asks for exactly this. The rect is the one
+/// Scroll the viewport to align `node` in the requested block mode. The rect is the one
 /// the layout already has, so no style or layout pass runs, and a node with no box (`display:none`, or
 /// not in the document) leaves the scroll where it was. A node whose cached layout links a script has
 /// invalidated is refused rather than handed to Blitz's panicking walk; a non-atomic inline scrolls
 /// its paragraph, because its own fragments are read from a cached text layout the same script can
 /// leave naming a freed element.
-pub fn scroll_into_view(doc: &mut BaseDocument, node: NodeId, block_end: bool) {
+pub fn scroll_into_view(doc: &mut BaseDocument, node: NodeId, block: &str) {
     let Some(found) = doc.get_node(node) else {
         return;
     };
@@ -3021,7 +3020,6 @@ pub fn scroll_into_view(doc: &mut BaseDocument, node: NodeId, block_end: bool) {
     } else {
         node
     };
-    let scroll = doc.viewport_scroll().y;
     let Some(rect) = doc.get_client_bounding_rect(target) else {
         return;
     };
@@ -3030,15 +3028,19 @@ pub fn scroll_into_view(doc: &mut BaseDocument, node: NodeId, block_end: bool) {
     if rect.width <= 0.0 && rect.height <= 0.0 {
         return;
     }
-    let top = rect.y + scroll;
     let viewport_h = f64::from(doc.viewport().window_size.1) / doc.viewport().scale_f64();
-    let wanted = if block_end {
-        (top + rect.height - viewport_h).max(0.0)
-    } else {
-        top
+    let start = rect.y;
+    let end = start + rect.height - viewport_h;
+    let delta = match block {
+        "center" => start + (rect.height - viewport_h) / 2.0,
+        "end" => end,
+        "nearest" if start > 0.0 && end > 0.0 => start.min(end),
+        "nearest" if start < 0.0 && end < 0.0 => start.max(end),
+        "nearest" => 0.0,
+        _ => start,
     };
     // `scroll_viewport_by`'s y is inverted, as `interact::apply_scroll` and `scroll_to` write it.
-    let delta = (wanted - scroll).clamp(-1e9, 1e9);
+    let delta = delta.clamp(-1e9, 1e9);
     if delta != 0.0 {
         doc.scroll_viewport_by(0.0, -delta);
         doc.shell_provider.request_redraw();
@@ -4555,9 +4557,9 @@ fn install<'js>(
     });
     // `Element.scrollIntoView`: the box the layout already has, then a viewport scroll, the same read
     // `find.rs::match_y` and the shell's scroll keys use. No style or layout pass runs.
-    native!("scrollIntoView", |c, d, id: f64, block_end: bool| {
+    native!("scrollIntoView", |c, d, id: f64, block: String| {
         let id = node(&c, d, id)?;
-        scroll_into_view(d, id, block_end);
+        scroll_into_view(d, id, &block);
         Ok::<_, Error>(())
     });
     native_write!("setTitle", |c, d, b, s: String| {

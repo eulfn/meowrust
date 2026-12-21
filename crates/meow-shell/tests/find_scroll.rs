@@ -121,3 +121,34 @@ fn a_match_in_a_paragraph_whose_sibling_span_a_script_freed_does_not_panic() {
     let step = find_step(&page.inner(), "needle", 0.0).expect("a step");
     assert_eq!(step.index, Some(1), "{step:?}");
 }
+
+#[test]
+fn scroll_into_view_honors_block_alignment() {
+    for (setup, arg, expected) in [
+        (0.0, "{block:'center', inline:'center', behavior:'smooth'}", 370.0),
+        (300.0, "{block:'nearest'}", 300.0),
+        (0.0, "{block:'nearest'}", 240.0),
+        (600.0, "{block:'nearest'}", 500.0),
+        (0.0, "{block:'start'}", 500.0),
+        (0.0, "{inline:'end'}", 500.0),
+        (0.0, "{block:'end'}", 240.0),
+        (0.0, "false", 240.0),
+    ] {
+        let mut page = page(&format!(
+            "<body style='margin:0'><div style='height:500px'></div>\
+             <div id='target' style='height:40px'></div><div style='height:800px'></div>\
+             <script>setTimeout(function () {{\
+               document.getElementById('target').scrollIntoView({arg});\
+             }}, 0);</script>"
+        ));
+        page.viewport_mut().window_size = (320, 300);
+        page.resolve_frame(Timestamp::ZERO);
+        page.scroll_viewport_by(0.0, -setup);
+        page.tick(Instant::now());
+        let actual = page.viewport_scroll().y;
+        assert!(
+            (actual - expected).abs() < 0.5,
+            "{setup} {arg}: {actual} != {expected}"
+        );
+    }
+}
