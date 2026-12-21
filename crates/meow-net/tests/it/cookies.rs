@@ -193,7 +193,9 @@ fn a_redirect_chain_stops_at_the_hop_limit() {
     let (base, seen) = serve(|path| {
         let hop: usize = path.trim_start_matches('/').parse().unwrap();
         let next = hop + 1;
-        format!("HTTP/1.1 302 Found\r\nLocation: /{next}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: /{next}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
     });
     let err = meow_net::fetch(&format!("{base}/0")).unwrap_err();
     assert!(
