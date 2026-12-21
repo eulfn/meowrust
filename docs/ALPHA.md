@@ -122,11 +122,11 @@ Ordered by how often an ordinary website runs into it. Each names the file or is
    last tab, and a middle click closes a tab (D444, `crates/meow-shell/tests/tab_strip_buttons.rs`). Dragging past half a slot moves the
    tab, and dropping it in the strip selects it. The strip’s look on a real screen has not been checked.
 6. **Smooth scrolling is partly the shell's**: the scroll keys, a script's `scrollTo`/`scrollBy`/`scrollIntoView`
-   with `behavior: 'smooth'` and a fragment navigation glide on the loop's frame clock and end with one
-   `scrollend` (D511, D513, `crates/meow-shell/tests/smooth_scroll.rs`). A wheel scroll is still blitz-shell's
-   and immediate: the page hears it as a `wheel` it can cancel and then a `scroll`
-   (`crates/meow-shell/tests/wheel_event.rs`, `crates/meow-shell/tests/wheel_scroll.rs`); a clicked
-   `#fragment` link and element scroll containers jump too (KNOWN_ISSUES.md).
+   with `behavior: 'smooth'`, a fragment navigation and a clicked `#fragment` link glide on the loop's frame
+   clock and end with one `scrollend` (D511, D513, D517, `crates/meow-shell/tests/smooth_scroll.rs`). A wheel
+   scroll is still blitz-shell's and immediate: the page hears it as a `wheel` it can cancel and then a
+   `scroll` (`crates/meow-shell/tests/wheel_event.rs`, `crates/meow-shell/tests/wheel_scroll.rs`); element
+   scroll containers jump too (KNOWN_ISSUES.md).
    `scripts/headless_input.sh` sends winit's own pointer, wheel and key events through the window under a
    headless weston — a wheel and a PageDown that scroll, keys into a focused `<input>`, Ctrl+F with `meow` and
    Enter, Esc and F1, then Ctrl+L, an address typed onto the page's own and Enter — and fails unless every

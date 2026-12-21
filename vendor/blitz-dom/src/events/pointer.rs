@@ -756,7 +756,10 @@ fn handle_click_inner(
                             // perform in-page fragment navigation (scrolling) instead of a
                             // full navigation.
                             if url.fragment().is_some() && doc.url.is_same_document(&url) {
-                                doc.scroll_to_fragment(url.fragment().unwrap_or_default());
+                                // Meowrust: recorded, so the shell can glide the move.
+                                if doc.scroll_to_fragment(url.fragment().unwrap_or_default()) {
+                                    doc.fragment_clicked = true;
+                                }
                             } else {
                                 doc.navigation_provider.navigate_to(NavigationOptions::new(
                                     url,
