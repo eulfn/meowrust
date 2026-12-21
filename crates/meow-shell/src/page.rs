@@ -30,7 +30,7 @@ use crate::interact::{
     Activation, LinkNav, NavRequest, Planned, Scroll, apply_scroll, blank_click,
     clear_form_snapshot, click_submit_actions, enter_form, enter_submit_action,
     form_action_allowed, implicit_submission_blocked, new_tab_link_at, plan_activation,
-    queue_enter_submit, queue_file_form, queue_form_submit, scroll_to, snapshot_form,
+    queue_enter_submit, queue_file_form, queue_form_submit, scroll_to_xy, snapshot_form,
     submit_click_default, submit_image, toggles,
 };
 use crate::nav::CertPage;
@@ -101,11 +101,11 @@ pub struct PageDoc {
     budget: Option<MainBudget>,
     /// The viewport offset the page's last `scroll` event reported, so a move made outside the
     /// shell's own scroll (a wheel, which blitz-dom applies, or a fling it animates) is reported once.
-    scroll_reported: f64,
+    scroll_reported: (f64, f64),
     /// The viewport's running glide, if one runs (Smooth scrolling is the shell's).
-    glide: Option<ScrollAnimator>,
+    glide: Option<Glide>,
     /// The running glides of element scroll containers, one per box (Box scrolls glide).
-    box_glides: Vec<(NodeId, BoxGlide)>,
+    box_glides: Vec<(NodeId, Glide)>,
     /// The viewport's size in CSS pixels as the page last heard it: `resize` fires when it differs.
     /// `None` until the first tick, which only records it, so a page hears no resize for the size it
     /// was built with.
@@ -147,7 +147,7 @@ impl PageDoc {
             scripts_due: false,
             nav_queue: None,
             budget: None,
-            scroll_reported: 0.0,
+            scroll_reported: (0.0, 0.0),
             glide: None,
             box_glides: Vec::new(),
             css_size: None,
@@ -438,24 +438,25 @@ impl PageDoc {
         };
         let smooth = self.js.as_mut().is_some_and(|js| js.take_scroll_smooth());
         // A smooth `By` counts from where a running glide is going, so two of them add up.
-        let from = if smooth {
-            self.glide
-                .as_ref()
-                .map_or_else(|| self.inner().viewport_scroll().y, ScrollAnimator::target)
+        let here = self.inner().viewport_scroll();
+        let (from_x, from_y) = if smooth {
+            self.glide.as_ref().map_or((here.x, here.y), |glide| {
+                (glide.x.target(), glide.y.target())
+            })
         } else {
-            self.inner().viewport_scroll().y
+            (here.x, here.y)
         };
-        let target = match request {
-            ScrollRequest::To(y) => y,
-            ScrollRequest::By(dy) => from + dy,
+        let (target_x, target_y) = match request {
+            ScrollRequest::To(x, y) => (x, y),
+            ScrollRequest::By(dx, dy) => (from_x + dx, from_y + dy),
         };
         if smooth {
-            self.glide_to(target, now);
+            self.glide_to(target_x, target_y, now);
         } else {
             // An instant move ends any glide where it lands, and ends at once: its `scrollend` follows
             // its `scroll` (Scroll events reach the page).
             self.glide = None;
-            if self.scroll_to(target) {
+            if self.scroll_to_xy(target_x, target_y) {
                 self.viewport_scroll_ended();
             }
         }
@@ -648,12 +649,12 @@ impl PageDoc {
 
     /// The `scroll` event a browser fires at the document and window once the viewport moved; false
     /// and no event when it did not (the key was pressed at the top or the bottom).
-    fn scrolled(&mut self, before: f64) -> bool {
-        let y = self.inner().viewport_scroll().y;
-        if y == before {
+    fn scrolled(&mut self, before: (f64, f64)) -> bool {
+        let at = self.inner().viewport_scroll();
+        if (at.x, at.y) == before {
             return false;
         }
-        self.fire_scroll(y);
+        self.fire_scroll(at.y);
         true
     }
 
@@ -661,16 +662,17 @@ impl PageDoc {
     /// as it handles the event, or a fling it animates between frames. One `scroll` event when the
     /// offset differs from the one last reported; false and no event when it does not.
     pub fn report_scroll(&mut self) -> bool {
-        let y = self.inner().viewport_scroll().y;
-        if y == self.scroll_reported {
+        let at = self.inner().viewport_scroll();
+        if (at.x, at.y) == self.scroll_reported {
             return false;
         }
-        self.fire_scroll(y);
+        self.fire_scroll(at.y);
         true
     }
 
     fn fire_scroll(&mut self, y: f64) {
-        self.scroll_reported = y;
+        let at = self.inner().viewport_scroll();
+        self.scroll_reported = (at.x, at.y);
         self.with_js(|page| {
             if let Some(js) = &page.js {
                 // The natives write through the shared document, which `enter` swaps in; outside it they
@@ -684,12 +686,12 @@ impl PageDoc {
     /// bottom), so the caller can repaint without a no-op. The state helper `scroll_to` is the same
     /// for an absolute offset below.
     pub fn scroll(&mut self, step: Scroll, viewport_h: f64) -> bool {
-        let before = self.inner().viewport_scroll().y;
+        let here = self.inner().viewport_scroll();
         {
             let mut doc = self.inner_mut();
             apply_scroll(&mut doc, step, viewport_h);
         }
-        self.scrolled(before)
+        self.scrolled((here.x, here.y))
     }
 
     /// Glide the viewport by `step` from where it is, or from where a running glide is going, so a
@@ -712,33 +714,42 @@ impl PageDoc {
             };
             return self.glide_box(id, x, target, false, now);
         }
-        let from = self
-            .glide
-            .as_ref()
-            .map_or_else(|| self.inner().viewport_scroll().y, ScrollAnimator::target);
+        let here = self.inner().viewport_scroll();
+        let (from_x, from_y) = self.glide.as_ref().map_or((here.x, here.y), |glide| {
+            (glide.x.target(), glide.y.target())
+        });
         let target = match step {
-            Scroll::Lines(n) => from + f64::from(n) * crate::interact::LINE_PX,
-            Scroll::Pages(n) => from + f64::from(n) * viewport_h * 0.9,
+            Scroll::Lines(n) => from_y + f64::from(n) * crate::interact::LINE_PX,
+            Scroll::Pages(n) => from_y + f64::from(n) * viewport_h * 0.9,
             Scroll::Top => 0.0,
             Scroll::Bottom => f64::MAX,
         };
-        self.glide_to(target, now)
+        self.glide_to(from_x, target, now)
     }
 
-    /// Start a glide to `target`, or send the running one there from where it stands, and take its
+    /// Start a glide to `(x, y)`, or send the running one there from where it stands, and take its
     /// first sample at `now`. The target is held to the scroll range first, so a glide toward the end
-    /// of the page ends there and not at a coordinate past it.
-    pub fn glide_to(&mut self, target: f64, now: Instant) -> bool {
-        let max = self.max_scroll();
-        let target = target.clamp(0.0, max);
-        let here = self.inner().viewport_scroll().y;
+    /// of the page ends there and not at a coordinate past it. Both axes run on one clock, as a box's
+    /// glide does.
+    pub fn glide_to(&mut self, x: f64, y: f64, now: Instant) -> bool {
+        let (max_x, max_y) = self.max_scroll();
+        let (to_x, to_y) = (x.clamp(0.0, max_x), y.clamp(0.0, max_y));
+        let here = self.inner().viewport_scroll();
         // Nothing to glide to (a key at the end it points past): no glide, so no `scrollend` either.
-        if self.glide.is_none() && target == here {
+        if self.glide.is_none() && to_x == here.x && to_y == here.y {
             return false;
         }
         match &mut self.glide {
-            Some(glide) => glide.retarget(here, target, now),
-            None => self.glide = Some(ScrollAnimator::new(here, target, now)),
+            Some(glide) => {
+                glide.x.retarget(here.x, to_x, now);
+                glide.y.retarget(here.y, to_y, now);
+            }
+            None => {
+                self.glide = Some(Glide {
+                    x: ScrollAnimator::new(here.x, to_x, now),
+                    y: ScrollAnimator::new(here.y, to_y, now),
+                })
+            }
         }
         self.advance_scroll(now)
     }
@@ -751,10 +762,11 @@ impl PageDoc {
         let Some(glide) = self.glide.clone() else {
             return boxes;
         };
-        let max = self.max_scroll();
-        let y = glide.offset_at(now, max);
-        let ended = glide.done(now);
-        let moved = self.scroll_to(y);
+        let (max_x, max_y) = self.max_scroll();
+        let x = glide.x.offset_at(now, max_x);
+        let y = glide.y.offset_at(now, max_y);
+        let ended = glide.x.done(now) && glide.y.done(now);
+        let moved = self.scroll_to_xy(x, y);
         if ended {
             self.glide = None;
             self.with_js(|page| {
@@ -863,7 +875,7 @@ impl PageDoc {
             None if to_x == here.x && to_y == here.y => return false,
             None => self.box_glides.push((
                 id,
-                BoxGlide {
+                Glide {
                     x: ScrollAnimator::new(here.x, to_x, now),
                     y: ScrollAnimator::new(here.y, to_y, now),
                 },
@@ -935,29 +947,30 @@ impl PageDoc {
         found
     }
 
-    /// Put a jump another path already made (`before` to `after`) back where it started, and glide
-    /// it instead: a fragment navigation, which blitz-dom applies at once. Nothing has heard the jump yet, so the page hears only the glide's own events.
-    pub fn glide_from(&mut self, before: f64, after: f64, now: Instant) -> bool {
+    /// Put a jump another path already made (`before` to `after`, both axes) back where it started,
+    /// and glide it instead: a fragment navigation, which blitz-dom applies at once. Nothing has heard
+    /// the jump yet, so the page hears only the glide's own events.
+    pub fn glide_from(&mut self, before: (f64, f64), after: (f64, f64), now: Instant) -> bool {
         {
             let mut doc = self.inner_mut();
-            crate::interact::scroll_to(&mut doc, before);
+            scroll_to_xy(&mut doc, before.0, before.1);
         }
-        self.glide_to(after, now)
+        self.glide_to(after.0, after.1, now)
     }
 
     /// A same-document fragment navigation the window routes here (`interact::scroll_to_fragment`): a
     /// script's `location.hash`, or the page's own address with another fragment, glided rather than
     /// jumped; `false` for a URL that is not one, which then loads as usual.
     pub fn glide_to_fragment(&mut self, url: &url::Url, marked: bool, now: Instant) -> bool {
-        let before = self.inner().viewport_scroll().y;
+        let before = self.inner().viewport_scroll();
         let done = {
             let mut doc = self.inner_mut();
             crate::interact::scroll_to_fragment(&mut doc, url, marked)
         };
         if done {
-            let after = self.inner().viewport_scroll().y;
-            if after != before {
-                self.glide_from(before, after, now);
+            let after = self.inner().viewport_scroll();
+            if (after.x, after.y) != (before.x, before.y) {
+                self.glide_from((before.x, before.y), (after.x, after.y), now);
             }
         }
         done
@@ -966,7 +979,7 @@ impl PageDoc {
     /// Turn a line wheel's jumps into glides (Box scrolls glide): each box in `boxes` and the viewport
     /// that blitz-dom moved goes back where it stood, and glides the same distance from where a running
     /// glide of its own is going, so notches in a row add up.
-    fn glide_wheel(&mut self, before: f64, boxes: &[(NodeId, (f64, f64))]) {
+    fn glide_wheel(&mut self, before: (f64, f64), boxes: &[(NodeId, (f64, f64))]) {
         let now = Instant::now();
         for &(id, (bx, by)) in boxes {
             let (ax, ay) = self
@@ -981,42 +994,65 @@ impl PageDoc {
                 .scroll_to(id, bx, by, blitz_dom::ScrollBehavior::Instant);
             self.glide_box(id, tx + (ax - bx), ty + (ay - by), false, now);
         }
-        let after = self.inner().viewport_scroll().y;
-        if after != before {
-            let from = self.glide.as_ref().map_or(before, ScrollAnimator::target);
-            self.glide_from(before, from + (after - before), now);
+        let after = self.inner().viewport_scroll();
+        if (after.x, after.y) != before {
+            let (from_x, from_y) = self
+                .glide
+                .as_ref()
+                .map_or(before, |glide| (glide.x.target(), glide.y.target()));
+            self.glide_from(
+                before,
+                (from_x + (after.x - before.0), from_y + (after.y - before.1)),
+                now,
+            );
         }
     }
 
     /// When the loop should take the running glide's next sample; `None` when no glide runs, so an
-    /// idle page asks for no frames.
+    /// idle page asks for no frames. Every animator's frame is asked for, so an axis that ends first
+    /// cannot hold the other back.
     pub fn next_scroll_frame(&self, now: Instant) -> Option<Instant> {
         self.glide
             .iter()
-            .chain(self.box_glides.iter().map(|(_, glide)| &glide.y))
+            .flat_map(|glide| [&glide.x, &glide.y])
+            .chain(
+                self.box_glides
+                    .iter()
+                    .flat_map(|(_, glide)| [&glide.x, &glide.y]),
+            )
             .map(|glide| glide.next_frame(now))
             .min()
     }
 
-    /// The largest y offset the viewport can take: Blitz's own clamp, asked by a move to the end and
-    /// back, so the answer is the one every scroll here is held to.
-    fn max_scroll(&mut self) -> f64 {
+    /// The largest `(x, y)` offset the viewport can take: Blitz's own clamp, asked by a move to the
+    /// end of each axis and back, so the answers are the ones every scroll here is held to.
+    fn max_scroll(&mut self) -> (f64, f64) {
         let mut doc = self.inner_mut();
-        let y = doc.viewport_scroll().y;
+        let here = doc.viewport_scroll();
+        doc.scroll_viewport_by(-meow_js::MAX_SCROLL_OFFSET, 0.0);
+        let max_x = doc.viewport_scroll().x;
+        doc.scroll_viewport_by(max_x - here.x, 0.0);
         doc.scroll_viewport_by(0.0, -meow_js::MAX_SCROLL_OFFSET);
-        let max = doc.viewport_scroll().y;
-        doc.scroll_viewport_by(0.0, max - y);
-        max
+        let max_y = doc.viewport_scroll().y;
+        doc.scroll_viewport_by(0.0, max_y - here.y);
+        (max_x, max_y)
     }
 
-    /// Scroll the viewport so its top sits at `offset`; false when the offset did not move.
-    pub fn scroll_to(&mut self, offset: f64) -> bool {
-        let before = self.inner().viewport_scroll().y;
+    /// Scroll the viewport so its top-left corner sits at `(x, y)`; false when the offset did not move.
+    pub fn scroll_to_xy(&mut self, x: f64, y: f64) -> bool {
+        let here = self.inner().viewport_scroll();
         {
             let mut doc = self.inner_mut();
-            scroll_to(&mut doc, offset);
+            scroll_to_xy(&mut doc, x, y);
         }
-        self.scrolled(before)
+        self.scrolled((here.x, here.y))
+    }
+
+    /// Scroll the viewport so its top sits at `offset`, keeping the sideways offset where it stands;
+    /// false when the offset did not move.
+    pub fn scroll_to(&mut self, offset: f64) -> bool {
+        let x = self.inner().viewport_scroll().x;
+        self.scroll_to_xy(x, offset)
     }
 
     /// When the event loop should next wake: the next timer, a [`FETCH_POLL`] from now while a
@@ -1089,9 +1125,10 @@ impl DerefMut for PageDoc {
     }
 }
 
-/// One element scroll container's running glide (Box scrolls glide): both axes on one clock.
+/// A scroll container's running glide (Box scrolls glide): one animator per axis on one clock. The
+/// viewport's glide is the same pair, so x and y are sampled and retargeted together.
 #[derive(Debug, Clone)]
-struct BoxGlide {
+struct Glide {
     x: ScrollAnimator,
     y: ScrollAnimator,
 }
@@ -1110,15 +1147,15 @@ impl Document for PageDoc {
         // only that one may open a file input's picker (A file input asks the user for its files).
         let user_click = matches!(&event.data, UiEventData::PointerUp(_)) && !self.clicking;
         CLICK_THROUGH.with(|slot| slot.set(None));
-        let before = self.inner().viewport_scroll().y;
+        let before = self.inner().viewport_scroll();
         self.inner_mut().take_fragment_click();
         self.handle_ui_event_inner(event);
         // Clicked fragment links glide: Blitz jumped to the link's target while it handled the
         // click (Enter on a focused link is the same click), and the jump becomes a glide from here.
         if self.inner_mut().take_fragment_click() {
-            let after = self.inner().viewport_scroll().y;
-            if after != before {
-                self.glide_from(before, after, Instant::now());
+            let after = self.inner().viewport_scroll();
+            if (after.x, after.y) != (before.x, before.y) {
+                self.glide_from((before.x, before.y), (after.x, after.y), Instant::now());
             }
         }
         if user_click {
@@ -1169,7 +1206,8 @@ impl PageDoc {
             // it handles it, after the page's cancelable `wheel`, so a line turn's jump is put back
             // and glided before anything hears it.
             let lines = matches!(wheel.delta, BlitzWheelDelta::Lines(..));
-            let before = self.inner().viewport_scroll().y;
+            let at = self.inner().viewport_scroll();
+            let before = (at.x, at.y);
             let hovered = self.inner().get_hover_node_id();
             let boxes = self.box_offsets_from(hovered);
             // blitz-dom scrolls for a wheel as it handles it; the page hears the move as a `scroll`.

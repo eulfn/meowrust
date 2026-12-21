@@ -1495,10 +1495,10 @@ type PendingForms = Rc<RefCell<Vec<(NodeId, Option<NodeId>)>>>;
 /// only the shell can clamp it to the document.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScrollRequest {
-    /// Put the viewport top at this y offset.
-    To(f64),
+    /// Put the viewport top left at this `(x, y)` offset.
+    To(f64, f64),
     /// Move the viewport by this many pixels from where it is.
-    By(f64),
+    By(f64, f64),
 }
 
 /// An element's own scroll the page asked for (Box scrolls glide): to `(x, y)`, already clamped to
@@ -3176,19 +3176,42 @@ pub fn layout_links_live(doc: &BaseDocument, node: NodeId) -> bool {
     true
 }
 
-/// Scroll the viewport to align `node` in the requested block mode. The rect is the one
+/// Scroll the viewport to align `node` in the requested block mode, and sideways in the nearest
+/// alignment (a page's `scrollIntoView` default). The rect is the one
 /// the layout already has, so no style or layout pass runs, and a node with no box (`display:none`, or
 /// not in the document) leaves the scroll where it was. A node whose cached layout links a script has
 /// invalidated is refused rather than handed to Blitz's panicking walk; a non-atomic inline scrolls
 /// its paragraph, because its own fragments are read from a cached text layout the same script can
 /// leave naming a freed element.
 pub fn scroll_into_view(doc: &mut BaseDocument, node: NodeId, block: &str) {
-    let Some(delta) = scroll_into_view_delta(doc, node, block) else {
+    let dy = scroll_into_view_delta(doc, node, block);
+    let dx = scroll_into_view_x_delta(doc, node);
+    if dx.is_none() && dy.is_none() {
         return;
-    };
-    // `scroll_viewport_by`'s y is inverted, as `interact::apply_scroll` and `scroll_to` write it.
-    doc.scroll_viewport_by(0.0, -delta);
+    }
+    // `scroll_viewport_by`'s offsets are inverted, as `interact::apply_scroll` and `scroll_to` write
+    // them. Both axes are written in one move, as the viewport's glide carries both.
+    doc.scroll_viewport_by(-dx.unwrap_or(0.0), -dy.unwrap_or(0.0));
     doc.shell_provider.request_redraw();
+}
+
+/// How far `scroll_into_view` would move the viewport sideways for `node`: its box brought into the
+/// window in the nearest alignment (`inline` is not read yet), already held to +/-1e9; `None` when
+/// it would not move it (no box, not in the document, or already in view).
+fn scroll_into_view_x_delta(doc: &BaseDocument, node: NodeId) -> Option<f64> {
+    let (_, rect) = into_view_box(doc, node)?;
+    let viewport_w = f64::from(doc.viewport().window_size.0) / doc.viewport().scale_f64();
+    let start = rect.x;
+    let end = start + rect.width - viewport_w;
+    let delta = if start > 0.0 && end > 0.0 {
+        start.min(end)
+    } else if start < 0.0 && end < 0.0 {
+        start.max(end)
+    } else {
+        0.0
+    };
+    let delta = delta.clamp(-1e9, 1e9);
+    (delta != 0.0).then_some(delta)
 }
 
 /// How far `scroll_into_view` would move the viewport down for `node` and `block`, already held to
@@ -5019,14 +5042,22 @@ fn install<'js>(
                 return Ok::<_, Error>(());
             }
             // `behavior: 'smooth'`: the move is the shell's to glide, queued like a smooth `scrollBy`.
-            if let Some(delta) = scroll_into_view_delta_shifted(d, id, &block, shift) {
+            // Both axes are aimed: the viewport's glide carries x as well as y.
+            let dx = scroll_into_view_x_delta(d, id);
+            let dy = scroll_into_view_delta_shifted(d, id, &block, shift);
+            if dx.is_some() || dy.is_some() {
+                let (dx, dy) = (dx.unwrap_or(0.0), dy.unwrap_or(0.0));
                 let mut slot = into_view_scrolls.borrow_mut();
                 slot.1 = true;
-                let clamp = |y: f64| y.clamp(-MAX_SCROLL_OFFSET, MAX_SCROLL_OFFSET);
+                let clamp = |v: f64| v.clamp(-MAX_SCROLL_OFFSET, MAX_SCROLL_OFFSET);
                 slot.0 = Some(match slot.0 {
-                    Some(ScrollRequest::To(y)) => ScrollRequest::To(clamp(y + delta)),
-                    Some(ScrollRequest::By(dy)) => ScrollRequest::By(clamp(dy + delta)),
-                    None => ScrollRequest::By(delta),
+                    Some(ScrollRequest::To(x, y)) => {
+                        ScrollRequest::To(clamp(x + dx), clamp(y + dy))
+                    }
+                    Some(ScrollRequest::By(mx, my)) => {
+                        ScrollRequest::By(clamp(mx + dx), clamp(my + dy))
+                    }
+                    None => ScrollRequest::By(dx, dy),
                 });
             }
             Ok::<_, Error>(())
@@ -5562,24 +5593,30 @@ fn install<'js>(
     // forever. A non-finite request is dropped before it reaches the slot, and every coalesced sum is
     // held to the same ±1e9 the shell clamps to, so two finite requests cannot reach an infinity
     // either.
-    native!("scroll", |_c, _d, absolute: bool, y: f64, smooth: bool| {
-        if !y.is_finite() {
+    native!("scroll", |_c,
+                       _d,
+                       absolute: bool,
+                       x: f64,
+                       y: f64,
+                       smooth: bool| {
+        if !x.is_finite() || !y.is_finite() {
             return Ok::<_, Error>(());
         }
-        let y = y.clamp(-MAX_SCROLL_OFFSET, MAX_SCROLL_OFFSET);
+        let clamp = |v: f64| v.clamp(-MAX_SCROLL_OFFSET, MAX_SCROLL_OFFSET);
+        let (x, y) = (clamp(x), clamp(y));
         let mut slot = queued_scrolls.borrow_mut();
         // The last request's `behavior` is the move's, as the last one's offset is.
         slot.1 = smooth;
         let slot = &mut slot.0;
         *slot = Some(match (*slot, absolute) {
-            (Some(ScrollRequest::To(y0)), false) => {
-                ScrollRequest::To((y0 + y).clamp(-MAX_SCROLL_OFFSET, MAX_SCROLL_OFFSET))
+            (Some(ScrollRequest::To(x0, y0)), false) => {
+                ScrollRequest::To(clamp(x0 + x), clamp(y0 + y))
             }
-            (Some(ScrollRequest::By(d0)), false) => {
-                ScrollRequest::By((d0 + y).clamp(-MAX_SCROLL_OFFSET, MAX_SCROLL_OFFSET))
+            (Some(ScrollRequest::By(dx0, dy0)), false) => {
+                ScrollRequest::By(clamp(dx0 + x), clamp(dy0 + y))
             }
-            (_, true) => ScrollRequest::To(y),
-            (None, false) => ScrollRequest::By(y),
+            (_, true) => ScrollRequest::To(x, y),
+            (None, false) => ScrollRequest::By(x, y),
         });
         Ok::<_, Error>(())
     });
