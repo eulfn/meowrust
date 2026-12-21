@@ -328,8 +328,9 @@ fn a_third_other_version_file_is_set_aside_as_bak_2() {
     assert!(saved(&dir).starts_with("# meowrust cookies 2\n"));
 }
 
-/// Past the backup cap no existing backup is replaced or deleted and the live file is left where it
-/// is, with a line on stderr saying so. The load runs in a child process so its stderr can be read.
+/// Past the backup cap no existing backup is replaced or deleted, the live file is left where it
+/// is — even an explicit save does not overwrite it this run — and a line is logged on stderr. The
+/// load runs in a child process so its stderr can be read.
 #[test]
 fn past_the_backup_cap_no_backup_is_replaced_or_removed_and_a_line_is_logged() {
     let _one = serialized();
@@ -351,6 +352,7 @@ fn past_the_backup_cap_no_backup_is_replaced_or_removed_and_a_line_is_logged() {
     std::fs::write(dir.join(FILE), latest).unwrap();
     if let Some(path) = std::env::var_os("MEOW_COOKIE_BACKUP_CAP_DIR") {
         meow_net::set_cookie_dir(Some(std::path::PathBuf::from(path)));
+        meow_net::save_cookies_now();
         meow_net::set_cookie_dir(None);
         return;
     }
@@ -385,6 +387,40 @@ fn past_the_backup_cap_no_backup_is_replaced_or_removed_and_a_line_is_logged() {
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(names.len(), 4, "an extra file was left behind: {names:?}");
+}
+
+/// A `.bak-1` an older build left counts as the second slot: the next other-version file takes
+/// `.bak.2`, so a profile holding backups from both builds stays within the three kept.
+#[test]
+fn a_backup_named_by_an_older_build_counts_as_a_slot() {
+    let _one = serialized();
+    let dir = TmpDir::new("cookie-legacy-backup-slot");
+    let first = "# meowrust cookies 7\n\
+                 127.0.0.1\t/\tfirst=1; Path=/; Expires=Thu, 01 Jan 2099 00:00:00 GMT\n";
+    let second = "# meowrust cookies 8\n\
+                  127.0.0.1\t/\tsecond=1; Path=/; Expires=Thu, 01 Jan 2099 00:00:00 GMT\n";
+    let third = "# meowrust cookies 9\n\
+                 127.0.0.1\t/\tthird=1; Path=/; Expires=Thu, 01 Jan 2099 00:00:00 GMT\n";
+    let bak = dir.join(format!("{FILE}.bak"));
+    let old_bak1 = dir.join(format!("{FILE}.bak-1"));
+    let bak2 = dir.join(format!("{FILE}.bak.2"));
+    std::fs::write(&bak, first).unwrap();
+    std::fs::write(&old_bak1, second).unwrap();
+    std::fs::write(dir.join(FILE), third).unwrap();
+    meow_net::set_cookie_dir(Some(dir.to_path_buf()));
+    meow_net::save_cookies_now();
+    meow_net::set_cookie_dir(None);
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), first);
+    assert_eq!(std::fs::read_to_string(&old_bak1).unwrap(), second);
+    assert_eq!(
+        std::fs::read_to_string(&bak2).unwrap_or_default(),
+        third,
+        "the other-version file did not take the free slot beside the old build's backup"
+    );
+    assert!(
+        !dir.join(format!("{FILE}.bak.1")).exists(),
+        "a fourth backup was written beside the old build's"
+    );
 }
 
 /// A file with this build's header is read normally and no backup appears beside it.

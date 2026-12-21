@@ -39,14 +39,24 @@ const KEPT_BACKUPS: u32 = 3;
 
 /// A free backup slot for `path`'s cookie file, oldest generation first: `cookies.tsv.bak`, then
 /// `cookies.tsv.bak.1`, `.bak.2` … so a second other-version file never replaces the first backup.
-/// `None` when all [`KEPT_BACKUPS`] slots are taken.
+/// A `cookies.tsv.bak-<n>` an older build wrote counts as the same slot, so backups from both builds
+/// together stay within [`KEPT_BACKUPS`]. `None` when all [`KEPT_BACKUPS`] slots are taken.
 fn free_backup(path: &Path) -> Option<PathBuf> {
-    (0..KEPT_BACKUPS)
-        .map(|generation| match generation {
-            0 => path.with_file_name(format!("{COOKIE_FILE}.bak")),
-            n => path.with_file_name(format!("{COOKIE_FILE}.bak.{n}")),
-        })
-        .find(|slot| !slot.exists())
+    for generation in 0..KEPT_BACKUPS {
+        let (slot, older) = if generation == 0 {
+            let slot = path.with_file_name(format!("{COOKIE_FILE}.bak"));
+            (slot.clone(), slot)
+        } else {
+            (
+                path.with_file_name(format!("{COOKIE_FILE}.bak.{generation}")),
+                path.with_file_name(format!("{COOKIE_FILE}.bak-{generation}")),
+            )
+        };
+        if !slot.exists() && !older.exists() {
+            return Some(slot);
+        }
+    }
+    None
 }
 
 /// How long a change waits before it is written, so a page that sets twenty cookies in a burst costs one
@@ -61,11 +71,15 @@ const MAX_AGE_CAP: Duration = Duration::from_secs(400 * 24 * 60 * 60);
 struct Persist {
     dir: Option<PathBuf>,
     dirty: bool,
+    /// Another version's cookie file is still in place because every backup slot was taken, so this
+    /// run must not write over it: skipping the save keeps that build's cookies for recovery.
+    refused: bool,
 }
 
 static PERSIST: Mutex<Persist> = Mutex::new(Persist {
     dir: None,
     dirty: false,
+    refused: false,
 });
 static CHANGED: Condvar = Condvar::new();
 static SAVER: OnceLock<()> = OnceLock::new();
@@ -74,10 +88,12 @@ static SAVER: OnceLock<()> = OnceLock::new();
 /// `None`. The shell calls this once at startup, before any request: the file there is loaded into the
 /// jar now, expired cookies dropped and each site held to the jar's cap, and from then on a change is
 /// written back. A missing file is an empty jar; an unreadable or corrupt one is logged and the jar
-/// starts empty, and the next save replaces it.
+/// starts empty, and the next save replaces it. A file from another version of the cookie format that
+/// finds every backup slot taken is left in place and this run saves nothing over it.
 pub fn set_cookie_dir(dir: Option<PathBuf>) {
+    let mut refused = false;
     if let Some(dir) = &dir {
-        load_cookies(agent(), &SHARED_COOKIE_ORDER, &dir.join(COOKIE_FILE));
+        refused = load_cookies(agent(), &SHARED_COOKIE_ORDER, &dir.join(COOKIE_FILE));
         SAVER.get_or_init(|| {
             let _ = std::thread::Builder::new()
                 .name("meow-cookie-save".into())
@@ -87,15 +103,21 @@ pub fn set_cookie_dir(dir: Option<PathBuf>) {
     let mut persist = PERSIST.lock().unwrap_or_else(|e| e.into_inner());
     persist.dir = dir;
     persist.dirty = false;
+    persist.refused = refused;
 }
 
-/// Write the jar's persistent cookies now, if a folder is set: the shell's exit path, so a change in the
-/// last half second is not lost.
+/// Write the jar's persistent cookies now, if a folder is set: the shell's exit path, so a change in
+/// the last half second is not lost. Nothing is written while [`Persist::refused`] holds, so the
+/// other version's file the load left in place is not replaced.
 pub fn save_cookies_now() {
     let dir = {
         let mut persist = PERSIST.lock().unwrap_or_else(|e| e.into_inner());
         persist.dirty = false;
-        persist.dir.clone()
+        if persist.refused {
+            None
+        } else {
+            persist.dir.clone()
+        }
     };
     if let Some(dir) = dir {
         save_cookies(agent(), &SHARED_COOKIE_ORDER, &dir);
@@ -239,16 +261,17 @@ fn write_private(dir: &Path, text: &str) -> std::io::Result<()> {
 /// cookie format (`# meowrust cookies <n>`) is first renamed to the next free slot beside it —
 /// [`COOKIE_FILE`]`.bak`, `.bak.1`, `.bak.2` — so a later build's cookies survive for recovery; an
 /// empty or non-cookie file is left to be replaced, and an existing backup is never overwritten.
-fn load_cookies(agent: &ureq::Agent, order: &Mutex<VecDeque<CookieKey>>, path: &Path) {
+/// Returns whether another version's file was left in place because every backup slot was taken.
+fn load_cookies(agent: &ureq::Agent, order: &Mutex<VecDeque<CookieKey>>, path: &Path) -> bool {
     let text = match read_limited(path) {
         Ok(Some(text)) => text,
-        Ok(None) => return,
+        Ok(None) => return false,
         Err(why) => {
             eprintln!(
                 "meow-net: cookie file {} {why}; starting with no saved cookies",
                 path.display()
             );
-            return;
+            return false;
         }
     };
     let mut lines = text.lines();
@@ -263,6 +286,7 @@ fn load_cookies(agent: &ureq::Agent, order: &Mutex<VecDeque<CookieKey>>, path: &
                 .lines()
                 .next()
                 .is_some_and(|line| line.starts_with(HEADER_PREFIX));
+            let mut left = false;
             if other_version {
                 match free_backup(path) {
                     Some(backup) => {
@@ -274,17 +298,20 @@ fn load_cookies(agent: &ureq::Agent, order: &Mutex<VecDeque<CookieKey>>, path: &
                             );
                         }
                     }
-                    None => eprintln!(
-                        "meow-net: cookie file {} is from another version, and {KEPT_BACKUPS} backups are already kept",
-                        path.display()
-                    ),
+                    None => {
+                        left = true;
+                        eprintln!(
+                            "meow-net: cookie file {} is from another version, and {KEPT_BACKUPS} backups are already kept",
+                            path.display()
+                        );
+                    }
                 }
             }
             eprintln!(
                 "meow-net: cookie file {} is not a cookie file; starting with no saved cookies",
                 path.display()
             );
-            return;
+            return left;
         }
     };
     let now = cookie::time::OffsetDateTime::now_utc();
@@ -338,6 +365,7 @@ fn load_cookies(agent: &ureq::Agent, order: &Mutex<VecDeque<CookieKey>>, path: &
         order.retain(|seen| seen.1 != key.1 || seen.2 != key.2 || seen.3 != key.3);
         order.push_back(key);
     }
+    false
 }
 
 /// The file at `path` as text: `None` when it does not exist, an error string when it cannot be read,

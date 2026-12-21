@@ -6350,3 +6350,26 @@ were RED first (the title printed all 4000 characters) and GREEN after; `address
 `address_select`, `address_accept` and `address_suggest` pass, with `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings`.
 Date: 2026-12-22.
+
+## D550: A cookie file past the backup cap is not written over, and an older build's backup counts as a slot
+
+Why: a review of the numbered cookie backups found two leftovers. With `cookies.tsv.bak`, `.bak.1`
+and `.bak.2` all taken, another version's file was only logged and left in place, but the next save
+— debounced or on exit — renamed the new file over it, so that build's cookies were lost; and the
+`cookies.tsv.bak-1`/`.bak-2` files an earlier build wrote were ignored, so one profile could hold
+five backups beside the three kept.
+
+How: `load_cookies` reports whether it left another version's file in place past the cap, and
+`set_cookie_dir` keeps that in the persist state; `save_cookies_now` then writes nothing for the rest
+of the run, so the file survives for recovery. `free_backup` counts a `cookies.tsv.bak-<n>` beside
+the dotted slot of the same generation as taken, so backups from both builds stay within
+`KEPT_BACKUPS`.
+
+Ceiling: nothing raised. The save is skipped rather than allowed to overwrite, the profile holds no
+more backups than before, and the file that would have been replaced stays as it was.
+
+Verify: `crates/meow-net/tests/cookie_persist.rs::past_the_backup_cap_no_backup_is_replaced_or_removed_and_a_line_is_logged`
+now saves in its child before closing and was RED first (the live file became `# meowrust cookies 2`)
+and GREEN after; `a_backup_named_by_an_older_build_counts_as_a_slot` was RED first (`.bak.1` was
+written beside `.bak-1`) and GREEN after. The rest of the file stays green.
+Date: 2026-12-22.
