@@ -54,8 +54,14 @@ fn digest_hashes_bytes_with_the_sha_family() {
 }
 
 #[test]
-fn hmac_matches_rfc_4231_case_1() {
+fn hmac_matches_case_1_of_rfc_2202_and_rfc_4231() {
     for (hash, mac) in [
+        ("SHA-1", "b617318655057264e28bc0b6fb378c8ef146be00"),
+        (
+            "SHA-384",
+            "afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59c\
+             faea9ea9076ede7f4af152e8b2fa9cb6",
+        ),
         (
             "SHA-256",
             "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7",
@@ -72,9 +78,13 @@ fn hmac_matches_rfc_4231_case_1() {
                 "{HEX}
                  const s = crypto.subtle, data = bytes('Hi There');
                  const raw = new Uint8Array(20).fill(0x0b);
-                 const alg = {{name: 'HMAC', hash: '{hash}'}};
+                 const alg = {{name: 'HMAC', hash: '{hash}', length: 160}};
                  const key = s.importKey('raw', raw, alg, true, ['sign', 'verify']);
                  raw.fill(0);
+                 out.push(key.then(k => [
+                     k instanceof CryptoKey, k.type, k.extractable, k.usages.join(','),
+                     k.algorithm.name, k.algorithm.hash.name, k.algorithm.length
+                 ].join('/')));
                  const tag = Uint8Array.from('{mac}'.match(/../g), x => parseInt(x, 16));
                  const bad = tag.slice();
                  bad[0] ^= 1;
@@ -85,9 +95,11 @@ fn hmac_matches_rfc_4231_case_1() {
                  out.push(s.importKey('raw', raw, alg, false, ['encrypt']));"
             ),
         );
+        let metadata = format!("true/secret/true/sign,verify/HMAC/{hash}/160");
         assert_eq!(
             got,
             [
+                metadata.as_str(),
                 mac,
                 "true",
                 "false",
@@ -96,6 +108,61 @@ fn hmac_matches_rfc_4231_case_1() {
             ]
         );
     }
+}
+
+#[test]
+fn hmac_hashes_oversized_keys_as_in_rfc_4231_case_6() {
+    let got = run(
+        "https://example.com/",
+        &format!(
+            "{HEX}
+             const s = crypto.subtle;
+             const raw = new Uint8Array(131).fill(0xaa);
+             const data = bytes('Test Using Larger Than Block-Size Key - Hash Key First');
+             for (const hash of ['SHA-256', 'SHA-384']) {{
+                 out.push(s.importKey('raw', raw, {{name: 'HMAC', hash}}, false, ['sign'])
+                     .then(k => s.sign('HMAC', k, data)).then(hex));
+             }}"
+        ),
+    );
+    assert_eq!(
+        got,
+        [
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
+            "4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c6\
+             0c2ef6ab4030fe8296248df163f44952",
+        ]
+    );
+}
+
+#[test]
+fn hmac_import_rejects_invalid_parameters() {
+    let got = run(
+        "https://example.com/",
+        "
+         try { new CryptoKey(); out.push('constructed'); } catch (e) { out.push(e.name); }
+         for (const algorithm of [
+             'HMAC', {name: 'HMAC'}, {name: 'HMAC', hash: {}}, {name: 'HMAC', hash: 'MD5'},
+             ...[0, -8, 15, 16.5, 32].map(length => ({name: 'HMAC', hash: 'SHA-256', length}))
+         ]) {
+             out.push(crypto.subtle.importKey('raw', new Uint8Array(3), algorithm, false, ['sign']));
+         }",
+    );
+    assert_eq!(
+        got,
+        [
+            "TypeError",
+            "rejected TypeError",
+            "rejected TypeError",
+            "rejected TypeError",
+            "rejected NotSupportedError",
+            "rejected DataError",
+            "rejected DataError",
+            "rejected DataError",
+            "rejected DataError",
+            "rejected DataError",
+        ]
+    );
 }
 
 #[test]
@@ -108,8 +175,8 @@ fn an_unknown_algorithm_or_a_bad_input_rejects() {
              out.push(crypto.subtle.digest('SHA-256', 'abc').then(hex));\
              out.push(crypto.subtle.sign('HMAC', null, bytes('abc')));\
              out.push(crypto.subtle.sign('ECDSA', null, bytes('abc')));\
-             out.push(crypto.subtle.importKey('jwk', {{}}, 'HMAC', false, ['sign']));\
-             out.push(crypto.subtle.importKey('raw', bytes('abc'), 'PBKDF2', false, ['deriveBits']));"
+             out.push(crypto.subtle.importKey('jwk', {{}}, {{name: 'HMAC', hash: 'SHA-256'}}, false, ['sign']));\
+             out.push(crypto.subtle.importKey('raw', bytes('abc'), {{name: 'PBKDF2'}}, false, ['deriveBits']));"
         ),
     );
     assert_eq!(
