@@ -5432,3 +5432,26 @@ and `an_http_response_cannot_replace_an_https_secure_cookie` prove nothing else 
 `a_secure_cookie_from_a_plain_http_response_is_ignored` and `https_and_loopback_http_are_secure_channels`
 in `crates/meow-net/src/lib.rs` hold the unit path and the channel table.
 Date: 2026-12-21.
+
+## D509: A module script's data: src runs
+
+Why: `<script type="module" src="data:text/javascript,…">` was refused with "data scripts are not loaded
+from this page", though the same URL as an import ran. `collect` sent every external `src` through the
+script fetch, which reads only http(s) and a file page's own files; the module loader already decodes a
+`data:` module (`modules::data_module`) and `modules::refusal` allows one.
+
+How: `collect` fills such a script's slot from the module loader's `data:` decode
+(`modules::data_script`, the same media-type rule and the same body cap as a `data:` import), and
+`fetch_keys` leaves it out, so the prefetch neither starts nor waits on a fetch for it. Its body counts
+against `MAX_EXTERNAL_SCRIPTS` and `MAX_EXTERNAL_BYTES` with the fetched ones. The page's `script-src`
+still judges it in `plan_scripts` (`allowed_by_policy`), so a policy without `data:` refuses it as it
+refuses a `data:` import. A classic script's `data:` src stays refused, by the fetch as before.
+
+Ceiling: nothing new can grow. The body is bounded by the existing per-body cap and the existing
+per-page script caps, and no fetch is started.
+
+Verify: `crates/meow-js/tests/data_module_script.rs` was RED first (4 of 5 failed: the module did not
+run, its import did not run, the policy case with `data:` did not run, and a `text/plain` body gave the
+fetch's refusal rather than "not JavaScript") and GREEN after; `crates/meow-js/tests/data_modules.rs`
+stays green.
+Date: 2026-12-21.
