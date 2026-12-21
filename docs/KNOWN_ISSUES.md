@@ -304,9 +304,7 @@
 - **`crypto.subtle` only supports digests and raw HMAC keys.** In secure contexts, SHA-1, SHA-256,
   SHA-384 and SHA-512 work for digests and HMAC signing and verification. Other algorithms, non-raw
   imports, key generation and export still reject with `NotSupportedError`. | minor | D370, D436 | open
-- **`WebSocket` sends no cookies and offers no extensions.** A page's socket (D371) carries `Origin` and
-  the page's subprotocols but no cookies, so a server that signs a socket in by cookie refuses it; no
-  `permessage-deflate`; a page cannot send a message over 1 MiB, and one that large from the server
+- **`WebSocket` offers no extensions.** There is no `permessage-deflate`; a page cannot send a message over 1 MiB, and one that large from the server
   closes the socket with 1009; a send that would leave more than 16 MiB unsent fails the socket (an error and an
   unclean 1006 close, D388); at most 16 sockets a page; only an HTTP `CONNECT` proxy from the environment is used (no
   SOCKS); a background tab's socket events wait until the tab is active again, and the event loop

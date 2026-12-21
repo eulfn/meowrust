@@ -63,27 +63,36 @@ fn path_matches(cookie_path: &str, request_path: &str) -> bool {
 /// longer paths first and otherwise in the order the jar accepted them (RFC 6265 5.4). It is what a
 /// request to `doc_url` carries less every `HttpOnly` cookie. An opaque document reads `""`.
 pub fn document_cookie(doc_url: &str) -> String {
-    let Some((agent, order)) = document_jar(doc_url) else {
-        return String::new();
-    };
     let Ok(uri) = doc_url.parse::<ureq::http::Uri>() else {
         return String::new();
     };
-    let Some(host) = host_of(doc_url) else {
+    request_cookies(doc_url, &uri, secure_context(&uri), false)
+}
+
+/// Select cookies from the request's jar, using its stored domain and path keys.
+pub(super) fn request_cookies(
+    url: &str,
+    uri: &ureq::http::Uri,
+    secure: bool,
+    include_http_only: bool,
+) -> String {
+    let Some((agent, order)) = document_jar(url) else {
         return String::new();
     };
-    let secure = secure_context(&uri);
+    let Some(host) = host_of(url) else {
+        return String::new();
+    };
     let request_path = if uri.path().is_empty() {
         "/"
     } else {
         uri.path()
     };
     let mut pairs: Vec<(usize, String)> = Vec::new();
-    for ((name, domain, path), raw) in hop_cookie_snapshot(&agent, doc_url, Some(order)) {
+    for ((name, domain, path), raw) in hop_cookie_snapshot(&agent, url, Some(order)) {
         let Ok(parsed) = cookie::Cookie::parse(raw.as_str()) else {
             continue;
         };
-        if parsed.http_only() == Some(true) {
+        if !include_http_only && parsed.http_only() == Some(true) {
             continue;
         }
         if parsed.secure() == Some(true) && !secure {

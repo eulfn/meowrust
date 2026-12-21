@@ -5087,3 +5087,12 @@ dropped; another site reads none of this site's cookies; opaque documents read `
 jar. `crates/meow-shell/tests/document_cookie_jar.rs` shows the shell's page builder writes into the network
 jar once `use_cookie_jar` ran. `scripts/gate.sh` prints `GATE ok`.
 Date: 2026-12-20.
+
+
+## D481: WebSocket handshakes use the first-party cookie jar
+
+Use the same site comparison as fetch. A cross-site handshake carries no cookies, including
+`SameSite=Strict`. A same-site handshake reads the jar a fetch to the socket host and port would
+use, including the separate jar for a host with an accepted certificate. Host, path and expiry
+restrict the matching cookies, and the handshake can carry `HttpOnly` cookies. Only `wss:` can
+carry `Secure` cookies, evaluated after the HSTS upgrade. Omit the header when no cookies match.
