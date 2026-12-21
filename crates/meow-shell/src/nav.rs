@@ -3172,6 +3172,13 @@ impl<D> Tabs<D> {
         (self.active + self.tabs.len() - 1) % self.tabs.len()
     }
 
+    /// Move a tab while keeping the current document attached to its tab.
+    pub fn reorder(&mut self, from: usize, to: usize) {
+        if from < self.tabs.len() && to < self.tabs.len() {
+            crate::chrome::move_tab(&mut self.tabs, &mut self.active, from, to);
+        }
+    }
+
     /// Make tab `i` active. `swap` puts the given document in the window and returns the one it
     /// replaced, which is kept for the tab being left. False (nothing done) for the active or an
     /// unknown tab.
