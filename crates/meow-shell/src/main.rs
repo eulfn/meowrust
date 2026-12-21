@@ -17,8 +17,9 @@ use blitz_dom::Document;
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
 use blitz_traits::shell::ColorScheme;
 use meow_shell::chrome::{
-    AddressField, ChromeRenderer, RowPress, StripAction, StripButton, TabDrag, TabStrip,
-    address_caret_at, address_row, chrome_inset, row_press, strip_action,
+    AddressDropdown, AddressField, AddressSelection, ChromeRenderer, RowPress, StripAction,
+    StripButton, TabDrag, TabStrip, address_caret_at, address_row, chrome_inset, row_press,
+    strip_action,
 };
 use meow_shell::crash;
 use meow_shell::exit::WindowExit;
@@ -581,14 +582,10 @@ impl Entry {
         !matches!(self, Entry::None)
     }
 
-    /// Edit whichever entry is open; the address bar's completion is recomputed from the store after
-    /// every edit (T4), and a find status line is stale once its query changes.
-    fn edit(&mut self, store: &Store, edit: impl FnOnce(&mut UrlEntry)) {
+    /// A find status line is stale once its query changes.
+    fn edit(&mut self, edit: impl FnOnce(&mut UrlEntry)) {
         match self {
-            Entry::Address(entry) => {
-                edit(entry);
-                entry.refresh(store);
-            }
+            Entry::Address(entry) => edit(entry),
             Entry::Find { query, status } => {
                 edit(query);
                 *status = None;
@@ -679,6 +676,8 @@ struct Shell {
     /// The typed entry that is open, at most one (N5): the address bar (Ctrl+L) or the find prompt
     /// (Ctrl+F). `Entry::None` when the keys belong to the page.
     entry: Entry,
+    dropdown: AddressDropdown,
+    address_selection: AddressSelection,
     mods: ModifiersState,
     links: LinkNav,
     /// Bookmarks and visit logs under $XDG_DATA_HOME/meowrust.
@@ -696,6 +695,7 @@ struct Shell {
     /// release must not reach the page.
     swallow_release: bool,
     tab_drag: Option<TabDrag>,
+    dismissed_button: Option<MouseButton>,
     /// Ctrl+V or Shift+Insert in the address bar or find asked for the clipboard; `window_event` sends
     /// the request, since only it holds the event loop.
     paste_wanted: bool,
@@ -797,6 +797,8 @@ impl Shell {
             proxy,
             tabs,
             entry: Entry::None,
+            dropdown: AddressDropdown::default(),
+            address_selection: AddressSelection::default(),
             mods: ModifiersState::empty(),
             links,
             store: Store::new(),
@@ -806,6 +808,7 @@ impl Shell {
             restore_warning: None,
             swallow_release: false,
             tab_drag: None,
+            dismissed_button: None,
             paste_wanted: false,
             copy_wanted: None,
             find_at: None,
@@ -831,6 +834,8 @@ impl Shell {
     /// Swap the window's document for `page` and show its URL in the title. Successful web pages
     /// are visits; the two generated internal pages are not.
     fn show(&mut self, window_id: WindowId, page: Page, typed: bool) {
+        self.dropdown.dismiss();
+        self.address_selection = AddressSelection::default();
         // F019: the page being replaced still owes its visit; its label is final unless its scripts
         // never ran, and then the markup's title is all the store will get.
         self.record_pending_visit();
@@ -973,6 +978,7 @@ impl Shell {
         drop(doc);
         if done {
             view.request_redraw();
+            self.dropdown.dismiss();
         }
         done
     }
@@ -1152,6 +1158,8 @@ impl Shell {
 
     /// Show a page that needed no network, or start a GET/POST on its own thread (D94).
     fn apply_next(&mut self, window_id: WindowId, next: Next) {
+        self.dropdown.dismiss();
+        self.address_selection = AddressSelection::default();
         let typed = std::mem::take(&mut self.typed);
         match next {
             Next::Page(page) => self.show(window_id, page, typed),
@@ -1305,17 +1313,26 @@ impl Shell {
     /// Keep the drawn address field on the address bar and the tab; a change is one more repaint.
     fn sync_address(&mut self, window_id: WindowId) {
         let field = self.address_field();
+        let selection = match &self.entry {
+            Entry::Address(entry) => entry.range(),
+            _ => None,
+        };
+        self.dropdown
+            .update(field.caret.map(|_| field.text.as_str()), &self.store);
         let Some(view) = self.inner.windows.get_mut(&window_id) else {
             return;
         };
-        if view.renderer.address.as_ref() != Some(&field) {
+        if view.renderer.address.as_ref() != Some(&field)
+            || view.renderer.dropdown != self.dropdown
+            || view.renderer.address_selection != selection
+        {
             view.renderer.address = Some(field);
+            view.renderer.dropdown = self.dropdown.clone();
+            view.renderer.address_selection = selection;
             view.request_redraw();
         }
     }
 
-    /// A left press at (`x`, `y`) device pixels in the drawn address row: the address bar opens if it was
-    /// closed, with the caret at the clicked character. `false` when the row is not under the press.
     /// A left press at (`x`, `y`) device pixels on the stop button while the active tab loads: stop
     /// the load, as Esc does. `false` when the button is not there or not under the press.
     fn stop_press(&mut self, window_id: WindowId, x: f64, y: f64) -> bool {
@@ -1363,15 +1380,53 @@ impl Shell {
             .renderer;
         if let Entry::Address(entry) = &mut self.entry {
             let caret = address_caret_at(&renderer.tabs, scale, renderer.width(), &entry.text, x);
-            entry.place_caret(caret);
+            self.address_selection.press(entry, caret, Instant::now());
         }
         self.refresh_title(window_id);
         self.sync_address(window_id);
         true
     }
 
+    fn address_drag(&mut self, window_id: WindowId, x: f64) -> bool {
+        let Some(view) = self.inner.windows.get(&window_id) else {
+            return false;
+        };
+        let Entry::Address(entry) = &mut self.entry else {
+            return false;
+        };
+        let renderer = &view.renderer;
+        let caret = address_caret_at(
+            &renderer.tabs,
+            renderer.state.scale,
+            renderer.width(),
+            &entry.text,
+            x,
+        );
+        if !self.address_selection.drag(entry, caret) {
+            return false;
+        }
+        self.refresh_title(window_id);
+        self.sync_address(window_id);
+        true
+    }
+
+    fn open_address(&mut self, window_id: WindowId, input: &str) {
+        self.entry = Entry::None;
+        self.typed = true;
+        let next = if matches!(input.trim(), "about:help" | HELP_URL) {
+            Next::Page(help_page_for_window())
+        } else {
+            self.remember_scroll(window_id);
+            self.tabs.tab_mut().nav.enter_next(input)
+        };
+        self.apply_next(window_id, next);
+        self.sync_address(window_id);
+    }
+
     /// Close the active tab, as Ctrl+W does; the last one sets `quit`.
     fn close_active_tab(&mut self, window_id: WindowId) {
+        self.dropdown.dismiss();
+        self.address_selection = AddressSelection::default();
         // F019: the tab being closed owes its visit first, under its own label.
         self.record_pending_visit();
         // Closing the active tab abandons its pending navigation (a navigation fetches on a worker
@@ -1863,6 +1918,8 @@ impl Shell {
 
     /// Show tab `i`: its document goes into the view, the one it replaces is kept for its tab.
     fn switch_tab(&mut self, window_id: WindowId, i: usize) {
+        self.dropdown.dismiss();
+        self.address_selection = AddressSelection::default();
         // F019: the tab being left owes its visit, recorded under its own label before another tab
         // becomes active — a switch is not a reason to lose it or to file it under the new title.
         self.record_pending_visit();
@@ -1896,9 +1953,10 @@ impl Shell {
         if !self.entry.is_open() {
             return;
         }
-        self.entry.edit(&self.store, |entry| entry.paste(clip));
+        self.entry.edit(|entry| entry.paste(clip));
         let title = self.window_title();
         self.set_title(window_id, &title);
+        self.sync_address(window_id);
     }
 
     /// Returns true when the key was ours and must not reach the page.
@@ -1920,6 +1978,16 @@ impl Shell {
             code,
             text,
         );
+        if matches!(self.entry, Entry::Address(_)) {
+            self.address_selection = AddressSelection::default();
+            let plain = !(self.mods.control_key()
+                || self.mods.alt_key()
+                || self.mods.shift_key()
+                || self.mods.meta_key());
+            if self.dropdown.key(code, plain) {
+                return true;
+            }
+        }
         let next = match action {
             Action::NewTab => {
                 if self.tabs.is_full() {
@@ -2053,6 +2121,7 @@ impl Shell {
             Action::Pass => return self.activation_or_scroll(window_id, code),
             Action::Swallow => None,
             Action::Focus => {
+                self.dropdown = AddressDropdown::default();
                 self.entry = Entry::address(self.tabs.tab().nav.current().map(|u| u.to_string()));
                 None
             }
@@ -2097,32 +2166,24 @@ impl Shell {
             }
             Action::ShowHelp => Some(Next::Page(help_page_for_window())),
             Action::Type(t) => {
-                self.entry.edit(&self.store, |entry| entry.type_str(&t));
+                self.entry.edit(|entry| entry.type_str(&t));
                 None
             }
             Action::Backspace => {
-                self.entry.edit(&self.store, UrlEntry::backspace);
+                self.entry.edit(UrlEntry::backspace);
                 None
             }
             Action::DeleteForward => {
-                self.entry.edit(&self.store, UrlEntry::delete_forward);
+                self.entry.edit(UrlEntry::delete_forward);
                 None
             }
             Action::DeleteWord => {
-                self.entry.edit(&self.store, UrlEntry::delete_word);
+                self.entry.edit(UrlEntry::delete_word);
                 None
             }
             Action::Move(to) => {
-                // A caret move changes no text, so a find status line stays valid; a move that ends
-                // an address's selection makes its completion worth asking for again.
                 match &mut self.entry {
-                    Entry::Address(entry) => {
-                        let was = entry.selected;
-                        entry.move_caret(to);
-                        if was {
-                            entry.refresh(&self.store);
-                        }
-                    }
+                    Entry::Address(entry) => entry.move_caret(to),
                     Entry::Find { query, .. } => query.move_caret(to),
                     Entry::File { path, .. } => path.move_caret(to),
                     Entry::None => {}
@@ -2130,16 +2191,8 @@ impl Shell {
                 None
             }
             Action::Select(to) => {
-                // Like a caret move, a Shift selection changes no text; leaving an all-selected
-                // address makes its completion worth asking for again.
                 match &mut self.entry {
-                    Entry::Address(entry) => {
-                        let was = entry.selected;
-                        entry.select_to(to);
-                        if was {
-                            entry.refresh(&self.store);
-                        }
-                    }
+                    Entry::Address(entry) => entry.select_to(to),
                     Entry::Find { query, .. } => query.select_to(to),
                     Entry::File { path, .. } => path.select_to(to),
                     Entry::None => {}
@@ -2147,12 +2200,8 @@ impl Shell {
                 None
             }
             Action::SelectAll => {
-                // Selecting all changes no text, so a find status line stays valid.
                 match &mut self.entry {
-                    Entry::Address(entry) => {
-                        entry.select_all();
-                        entry.refresh(&self.store);
-                    }
+                    Entry::Address(entry) => entry.select_all(),
                     Entry::Find { query, .. } => query.select_all(),
                     Entry::File { path, .. } => path.select_all(),
                     Entry::None => {}
@@ -2176,7 +2225,7 @@ impl Shell {
             }
             Action::Cut => {
                 let mut taken = String::new();
-                self.entry.edit(&self.store, |entry| taken = entry.cut());
+                self.entry.edit(|entry| taken = entry.cut());
                 self.copy_wanted = (!taken.is_empty()).then_some(taken);
                 None
             }
@@ -2197,31 +2246,13 @@ impl Shell {
                 None
             }
             Action::Submit => {
-                // Both sides: the entry's completion (T4) travels on the async navigation this branch
-                // added, and the address the user typed is marked so its record may complete later.
-                let input = match std::mem::replace(&mut self.entry, Entry::None) {
-                    Entry::Address(entry) => entry.accept(),
-                    _ => String::new(),
-                };
-                // T4: this is the user's own address, so its record may complete for Enter later.
-                self.typed = true;
-                // D108: `about:help` is the help page, not a URL to fetch.
-                if matches!(input.trim(), "about:help" | HELP_URL) {
-                    Some(Next::Page(help_page_for_window()))
-                } else {
-                    self.remember_scroll(window_id);
-                    Some(self.tabs.tab_mut().nav.enter_next(&input))
+                if let Entry::Address(entry) = &self.entry {
+                    let input = self.dropdown.input(&entry.text).to_owned();
+                    self.open_address(window_id, &input);
                 }
+                return true;
             }
-            Action::AcceptHint => {
-                // T4: ↓ accepts the completion on screen; the title says so from now on.
-                if let Entry::Address(entry) = &mut self.entry {
-                    entry.accept_hint();
-                    let title = entry.title();
-                    self.set_title(window_id, &title);
-                }
-                None
-            }
+            Action::AcceptHint => None,
             Action::Back => {
                 self.remember_scroll(window_id);
                 self.tabs.tab_mut().nav.back_next()
@@ -2677,6 +2708,47 @@ impl ApplicationHandler for Shell {
                 _ => {}
             }
         }
+        if let WindowEvent::PointerMoved { position, .. } = &event
+            && self.address_selection.is_dragging()
+            && self.address_drag(window_id, position.x)
+        {
+            return;
+        }
+        let mut dismissed = false;
+        if let WindowEvent::PointerButton {
+            state: ElementState::Pressed,
+            button: ButtonSource::Mouse(mouse),
+            position,
+            ..
+        } = &event
+        {
+            if *mouse == MouseButton::Left {
+                let url = self
+                    .inner
+                    .windows
+                    .get(&window_id)
+                    .and_then(|view| {
+                        let renderer = &view.renderer;
+                        self.dropdown.hit(
+                            &renderer.tabs,
+                            renderer.state.scale,
+                            renderer.width(),
+                            position.x,
+                            position.y,
+                        )
+                    })
+                    .map(str::to_owned);
+                if let Some(url) = url {
+                    self.swallow_release = true;
+                    self.open_address(window_id, &url);
+                    return;
+                }
+            }
+            dismissed = self.dropdown.dismiss();
+            if dismissed {
+                self.sync_address(window_id);
+            }
+        }
         // A left or middle press on the drawn tab strip is the strip's: it switches to a tab, closes
         // one (its close button, or a middle press), or opens one (the new-tab button), and neither the
         // press nor its release reaches the page under the strip.
@@ -2712,6 +2784,7 @@ impl ApplicationHandler for Shell {
                 });
                 if below && matches!(self.entry, Entry::Address(_)) {
                     self.entry = Entry::None;
+                    self.address_selection = AddressSelection::default();
                     self.refresh_title(window_id);
                     self.sync_address(window_id);
                 }
@@ -2746,13 +2819,38 @@ impl ApplicationHandler for Shell {
                 return;
             }
         }
+        if dismissed {
+            if let WindowEvent::PointerButton {
+                button: ButtonSource::Mouse(mouse),
+                ..
+            } = &event
+            {
+                self.dismissed_button = Some(*mouse);
+            }
+            return;
+        }
         match &event {
+            WindowEvent::Focused(false) if matches!(self.entry, Entry::Address(_)) => {
+                self.entry = Entry::None;
+                self.address_selection = AddressSelection::default();
+                self.refresh_title(window_id);
+                self.sync_address(window_id);
+            }
+            WindowEvent::PointerButton {
+                state: ElementState::Released,
+                button: ButtonSource::Mouse(button),
+                ..
+            } if self.dismissed_button == Some(*button) => {
+                self.dismissed_button = None;
+                return;
+            }
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::KeyboardInput { event: key, .. } => {
                 // Released keys of ours (or any key while editing) must not reach the page either.
                 let ours = if key.state.is_pressed() {
                     let text = key.text.as_deref();
                     let ours = self.key(window_id, key.physical_key, text);
+                    self.sync_address(window_id);
                     if std::mem::take(&mut self.paste_wanted) {
                         // The same winit clipboard read blitz-shell makes for a text field's paste,
                         // but answered to the entry: blitz-shell would hand it to the page.
@@ -2805,6 +2903,9 @@ impl ApplicationHandler for Shell {
                 // navigation the click queues.
                 let any = matches!(button, MouseButton::Middle) || self.mods.control_key();
                 if *state == ElementState::Released {
+                    if *button == MouseButton::Left {
+                        self.address_selection.release();
+                    }
                     if std::mem::take(&mut self.swallow_release) {
                         return;
                     }
@@ -3249,7 +3350,6 @@ mod tests {
     fn the_file_prompt_titles_and_edits_its_path() {
         use blitz_traits::node_id::NodeId;
         use meow_shell::page::FilePrompt;
-        use meow_shell::store::Store;
         let mut entry = Entry::File {
             prompt: FilePrompt {
                 input: NodeId::from_u64(7),
@@ -3260,7 +3360,7 @@ mod tests {
         };
         assert!(entry.is_open());
         assert!(entry_title(&entry, "Start", "").starts_with("Choose a file: "));
-        entry.edit(&Store::default(), |path| path.paste("/tmp/a.txt"));
+        entry.edit(|path| path.paste("/tmp/a.txt"));
         let Entry::File { path, .. } = &entry else {
             unreachable!()
         };

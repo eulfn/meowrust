@@ -17,6 +17,10 @@ use anyrender::{
 use kurbo::{Affine, Rect};
 use parley::{FontContext, FontFamily, GenericFamily, LayoutContext, PositionedLayoutItem};
 use peniko::{Color, Fill};
+use winit::keyboard::KeyCode;
+
+use crate::nav::{UrlEntry, flat};
+use crate::store::{Store, Suggestion};
 
 /// The bar's height in CSS pixels; the window's scale factor turns it into device pixels.
 pub const BAR_HEIGHT: f64 = 3.0;
@@ -129,6 +133,152 @@ const FIELD_COLOR: Color = Color::from_rgb8(0xff, 0xff, 0xff);
 pub struct AddressField {
     pub text: String,
     pub caret: Option<usize>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct AddressDropdown {
+    typed: Option<String>,
+    rows: Vec<Suggestion>,
+    highlighted: Option<usize>,
+}
+
+impl AddressDropdown {
+    pub fn update(&mut self, typed: Option<&str>, store: &Store) {
+        if self.typed.as_deref() != typed {
+            self.typed = typed.map(str::to_owned);
+            self.rows = typed.map_or_else(Vec::new, |text| store.suggestions(text, 6));
+            self.highlighted = None;
+        }
+    }
+
+    pub fn dismiss(&mut self) -> bool {
+        let visible = !self.rows.is_empty();
+        self.rows.clear();
+        self.highlighted = None;
+        visible
+    }
+
+    /// True when the dropdown owns the key. A second Escape falls through to the field.
+    pub fn key(&mut self, code: KeyCode, plain: bool) -> bool {
+        match code {
+            KeyCode::Escape => self.dismiss(),
+            KeyCode::ArrowUp | KeyCode::ArrowDown if plain => {
+                self.step(code == KeyCode::ArrowUp);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn step(&mut self, up: bool) {
+        if up {
+            self.highlighted = self.highlighted.and_then(|row| row.checked_sub(1));
+        } else if !self.rows.is_empty() {
+            let row = self.highlighted.map_or(0, |row| row + 1);
+            self.highlighted = Some(row.min(self.rows.len() - 1));
+        }
+    }
+
+    pub fn input<'a>(&'a self, typed: &'a str) -> &'a str {
+        self.highlighted
+            .map_or(typed, |row| self.rows[row].entry.url.as_str())
+    }
+
+    fn row(strip: &TabStrip, scale: f64, width: u32, index: usize) -> Rect {
+        let address = address_row(strip, scale, width);
+        let top = address.y1 + index as f64 * address.height();
+        Rect::new(
+            address.x0,
+            top,
+            address.x1,
+            address.y1 + (index + 1) as f64 * address.height(),
+        )
+    }
+
+    pub fn hit(&self, strip: &TabStrip, scale: f64, width: u32, x: f64, y: f64) -> Option<&str> {
+        self.rows
+            .iter()
+            .enumerate()
+            .find_map(|(index, suggestion)| {
+                let row = Self::row(strip, scale, width, index);
+                (x >= row.x0 && x < row.x1 && y >= row.y0 && y < row.y1)
+                    .then_some(suggestion.entry.url.as_str())
+            })
+    }
+
+    fn paint<P: PaintScene>(&self, scene: &mut P, strip: &TabStrip, scale: f64, width: u32) {
+        let pad = ADDRESS_PAD * usable(scale);
+        for (index, suggestion) in self.rows.iter().enumerate() {
+            let row = Self::row(strip, scale, width, index);
+            let background = if self.highlighted == Some(index) {
+                SELECTION_COLOR
+            } else {
+                ADDRESS_ROW_COLOR
+            };
+            fill(scene, background, row);
+            let entry = &suggestion.entry;
+            let split = if entry.title.is_empty() {
+                row.x0
+            } else {
+                row.x1 * 0.4
+            };
+            for (text, left, right) in [(&entry.title, row.x0, split), (&entry.url, split, row.x1)]
+            {
+                if right - left <= 2.0 * pad {
+                    continue;
+                }
+                let clip = Rect::new(left + pad, row.y0, right - pad, row.y1);
+                scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &clip);
+                with_address_layout(&flat(text, ADDRESS_CHARS), scale, |layout| {
+                    let top = row.y0 + (row.height() - f64::from(layout.height())) / 2.0;
+                    paint_layout(scene, layout, Affine::translate((clip.x0, top)));
+                });
+                scene.pop_layer();
+            }
+        }
+    }
+}
+
+const SELECTION_COLOR: Color = Color::from_rgb8(0xbf, 0xdb, 0xfe);
+
+#[derive(Default)]
+pub struct AddressSelection {
+    anchor: Option<usize>,
+    last_press: Option<(usize, Instant)>,
+}
+
+impl AddressSelection {
+    pub fn press(&mut self, entry: &mut UrlEntry, caret: usize, now: Instant) {
+        if self.last_press.take().is_some_and(|(at, then)| {
+            at == caret && now.duration_since(then) <= Duration::from_millis(500)
+        }) {
+            entry.select_word_at(caret);
+            self.anchor = None;
+        } else {
+            entry.place_caret(caret);
+            self.anchor = Some(entry.at());
+            self.last_press = Some((caret, now));
+        }
+    }
+
+    pub fn drag(&mut self, entry: &mut UrlEntry, caret: usize) -> bool {
+        let Some(anchor) = self.anchor else {
+            return false;
+        };
+        if caret != anchor {
+            self.last_press = None;
+        }
+        entry.select_range(anchor, caret);
+        true
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.anchor.is_some()
+    }
+
+    pub fn release(&mut self) {
+        self.anchor = None;
+    }
 }
 
 /// The address row in device pixels: the window's width, right under the tab strip (at the top with one
@@ -266,6 +416,7 @@ fn paint_address<P: PaintScene>(
     scale: f64,
     width: u32,
     loading: bool,
+    selection: Option<(usize, usize)>,
 ) {
     let row = address_row(strip, scale, width);
     fill(scene, ADDRESS_ROW_COLOR, row);
@@ -279,6 +430,15 @@ fn paint_address<P: PaintScene>(
     let drawn = drawn_address(&field.text);
     let left = address_left(strip, scale, width);
     scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &inner);
+    if let Some((from, to)) = selection {
+        let x = |index| address_caret_x(strip, scale, width, &field.text, index);
+        let (start, end) = (x(from), x(to));
+        fill(
+            scene,
+            SELECTION_COLOR,
+            Rect::new(start.min(end), inner.y0, start.max(end), inner.y1),
+        );
+    }
     with_address_layout(drawn, scale, |layout| {
         let top = inner.y0 + ((inner.height() - f64::from(layout.height())) / 2.0).max(0.0);
         paint_layout(scene, layout, Affine::translate((left, top)));
@@ -318,6 +478,7 @@ pub fn paint_window_chrome<P: PaintScene>(
         state.scale,
         width,
         state.loading_since.is_some(),
+        None,
     );
     paint_frame(scene, state, strip, width, now);
 }
@@ -689,6 +850,8 @@ pub struct ChromeRenderer<R> {
     /// What the address field shows; the shell keeps it current. `None` draws no address row, as a
     /// renderer without the shell's chrome (a test's, say) had before the row existed.
     pub address: Option<AddressField>,
+    pub dropdown: AddressDropdown,
+    pub address_selection: Option<(usize, usize)>,
     width: u32,
 }
 
@@ -699,6 +862,8 @@ impl<R> ChromeRenderer<R> {
             state: ChromeState::default(),
             tabs: TabStrip::default(),
             address: None,
+            dropdown: AddressDropdown::default(),
+            address_selection: None,
             width: 0,
         }
     }
@@ -775,15 +940,26 @@ impl<R: WindowRenderer + 'static> WindowRenderer for ChromeRenderer<R> {
             state,
             tabs,
             address,
+            dropdown,
+            address_selection,
             width,
         } = self;
         let now = Instant::now();
         inner.render(|scene| {
             draw_fn(scene);
-            match address {
-                Some(field) => paint_window_chrome(scene, state, tabs, field, *width, now),
-                None => paint_frame(scene, state, tabs, *width, now),
+            if let Some(field) = address {
+                paint_address(
+                    scene,
+                    tabs,
+                    field,
+                    state.scale,
+                    *width,
+                    state.loading_since.is_some(),
+                    *address_selection,
+                );
             }
+            paint_frame(scene, state, tabs, *width, now);
+            dropdown.paint(scene, tabs, state.scale, *width);
         });
     }
 }

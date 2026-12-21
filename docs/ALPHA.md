@@ -112,11 +112,11 @@ Ordered by how often an ordinary website runs into it. Each names the file or is
    at the right end of the address row stops it (`crates/meow-shell/tests/loading.rs`, D453,
    `crates/meow-shell/tests/stop_button.rs`); a blue bar along the top grows while the active tab loads
    (D357, `crates/meow-shell/tests/chrome.rs`). The look of both on a real screen has not been checked.
-4. **The address bar is a plain field.** A drawn row under the tab strip shows the address; Ctrl+L or a click
-   focuses it with the caret where it was clicked, and a click on the page leaves it (D445,
-   `crates/meow-shell/tests/address_field.rs`). The caret moves and edits by character and word (Ctrl+V pastes at
-   it) and Shift selects (Ctrl+C and Ctrl+X copy and cut); there is one completion, in the window title, no
-   dropdown and no mouse selection (KNOWN_ISSUES.md), and its look on a real screen has not been checked.
+4. **The address bar suggests from local history and bookmarks.** Ctrl+L or a click focuses the drawn field.
+   Drag or Shift-select to mark text, or double-click to select a word. Ctrl+C, Ctrl+X and Ctrl+V use that
+   selection. The dropdown shows up to six matches. Up and Down move the highlight, Enter opens the
+   highlighted match or the typed text, and clicking a match opens it directly (D496,
+   `crates/meow-shell/tests/address_dropdown.rs`). The look on a real screen has not been checked.
 5. **The tab strip is plain.** With two or more tabs, their titles are drawn in a strip along the top and the
    page starts under it; a click switches (D358), each tab has a close button, a new-tab button follows the
    last tab, and a middle click closes a tab (D444, `crates/meow-shell/tests/tab_strip_buttons.rs`). Dragging past half a slot moves the
