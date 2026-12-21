@@ -126,18 +126,22 @@ pub(crate) fn absolute_expiry(set_cookie: &str) -> String {
     parsed.to_string()
 }
 
-/// Write every live persistent cookie in `agent`'s jar, in acceptance order, to `dir`'s cookie file: a
+/// Write the newest live persistent cookies that fit, in acceptance order, to `dir`'s cookie file: a
 /// temporary file written in full and renamed over the old one, owner-only, so a crash mid-write leaves
 /// the last good file. A failure costs one stderr line, never the browser.
 fn save_cookies(agent: &ureq::Agent, order: &Mutex<VecDeque<CookieKey>>, dir: &Path) {
-    let mut text = String::from(HEADER);
-    text.push('\n');
+    // The exit flush and the debounced writer share one temporary file.
+    static SAVE: Mutex<()> = Mutex::new(());
+    let _save = SAVE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut text = format!("{HEADER}\n");
+    let mut remaining = MAX_COOKIE_FILE_BYTES as usize - text.len();
+    let mut lines = Vec::new();
     {
         // The order before the jar, as everywhere else that holds both.
         let order = order.lock().unwrap_or_else(|e| e.into_inner());
         let jar = agent.cookie_jar_lock();
         let mut seen: HashSet<(&str, &str, &str)> = HashSet::new();
-        for key in order.iter() {
+        for key in order.iter().rev() {
             if !seen.insert((key.1.as_str(), key.2.as_str(), key.3.as_str())) {
                 continue;
             }
@@ -157,9 +161,15 @@ fn save_cookies(agent: &ureq::Agent, order: &Mutex<VecDeque<CookieKey>>, dir: &P
             {
                 continue;
             }
-            text.push_str(&format!("{}\t{}\t{raw}\n", key.2, key.3));
+            let line = format!("{}\t{}\t{raw}\n", key.2, key.3);
+            if line.len() > remaining {
+                break;
+            }
+            remaining -= line.len();
+            lines.push(line);
         }
     }
+    text.extend(lines.into_iter().rev());
     if let Err(err) = write_private(dir, &text) {
         eprintln!(
             "meow-net: could not save cookies in {}: {err}",
@@ -178,15 +188,20 @@ fn write_private(dir: &Path, text: &str) -> std::io::Result<()> {
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
     let temp = dir.join(format!("{COOKIE_FILE}.tmp"));
+    if let Err(err) = std::fs::remove_file(&temp)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(err);
+    }
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
+    let mut file = options.open(&temp)?;
     let result = (|| {
-        let mut file = options.open(&temp)?;
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
         std::fs::rename(&temp, dir.join(COOKIE_FILE))
@@ -286,8 +301,60 @@ fn read_limited(path: &Path) -> Result<Option<String>, String> {
 }
 
 #[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+#[cfg(test)]
 mod tests {
-    use super::absolute_expiry;
+    use super::*;
+    use crate::{CONNECT_TIMEOUT, TOTAL_TIMEOUT, build_agent};
+
+    #[test]
+    fn oversized_jar_keeps_the_newest_cookies_across_restart() {
+        let dir = common::TmpDir::new("cookie-limit");
+        let agent = build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT);
+        let mut order = VecDeque::new();
+        let value = "x".repeat(4000);
+        {
+            let mut jar = agent.cookie_jar_lock();
+            for i in 0..270 {
+                let domain = format!("site{i}.com");
+                let target = restore_uri(&domain, "/").unwrap();
+                for j in 0..8 {
+                    let name = format!("c{j}");
+                    let raw = absolute_expiry(&format!("{name}={value}; Max-Age=3600"));
+                    jar.insert(ureq::Cookie::parse(raw, &target).unwrap(), &target)
+                        .unwrap();
+                    order.push_back((domain.clone(), name, domain.clone(), "/".into()));
+                }
+            }
+        }
+        save_cookies(&agent, &Mutex::new(order), &dir);
+        let file = dir.join(COOKIE_FILE);
+        assert!(file.metadata().unwrap().len() <= MAX_COOKIE_FILE_BYTES);
+        let restored = build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT);
+        let order = Mutex::new(VecDeque::new());
+        load_cookies(&restored, &order, &file);
+        assert_eq!(order.lock().unwrap().back().unwrap().1, "c7");
+        let jar = restored.cookie_jar_lock();
+        assert!(jar.get("site0.com", "/", "c0").is_none());
+        assert_eq!(jar.get("site269.com", "/", "c7").unwrap().value(), value);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_replaces_a_temp_symlink_without_writing_through_it() {
+        let dir = common::TmpDir::new("cookie-link");
+        let target = dir.join("target");
+        std::fs::write(&target, "untouched").unwrap();
+        std::os::unix::fs::symlink(&target, dir.join(format!("{COOKIE_FILE}.tmp"))).unwrap();
+        write_private(&dir, "saved").unwrap();
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "untouched");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(COOKIE_FILE)).unwrap(),
+            "saved"
+        );
+    }
 
     #[test]
     fn a_max_age_becomes_an_absolute_expiry_and_nothing_else_changes() {
