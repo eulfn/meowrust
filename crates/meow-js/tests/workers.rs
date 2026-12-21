@@ -158,6 +158,73 @@ fn a_worker_has_timers_listeners_and_import_scripts() {
 }
 
 #[test]
+fn a_worker_has_base64_text_encoding_and_crypto() {
+    let base = serve(&[(
+        "/globals.js",
+        r#"const encoder = new TextEncoder();
+        const decoder = new TextDecoder();
+        const bytes = new Uint8Array(16);
+        const bom = encoder.encode("\uFEFFmeow");
+        postMessage({
+          token: atob("bWVv \ndw=="),
+          latin1: btoa("\xff"),
+          ascii: decoder.decode(encoder.encode("meow")),
+          unicode: decoder.decode(encoder.encode("猫🐈")),
+          bom: decoder.decode(bom),
+          keptBOM: new TextDecoder("utf8", { ignoreBOM: true }).decode(bom),
+          sameArray: crypto.getRandomValues(bytes) === bytes,
+          bytes: Array.from(bytes),
+          uuid: crypto.randomUUID()
+        });"#,
+    )]);
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          new Worker("/globals.js").onmessage = function (e) {
+            var r = e.data;
+            document.getElementById("o").textContent = [
+              r.token === "meow", r.latin1 === "/w==", r.ascii === "meow", r.unicode === "猫🐈",
+              r.bom === "meow", r.keptBOM === "\uFEFFmeow", r.sameArray,
+              r.bytes.length === 16 && r.bytes.some(function (b) { return b !== 0; }),
+              /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(r.uuid)
+            ].join(" ");
+          };
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+    let want = "true true true true true true true true true";
+    assert_eq!(until(&mut doc, &js, want), want);
+}
+
+#[test]
+fn a_worker_reports_global_argument_errors_and_keeps_running() {
+    let base = serve(&[(
+        "/errors.js",
+        r#"const names = [];
+        for (const attempt of [
+          () => atob("!"),
+          () => crypto.getRandomValues(new Float32Array(1)),
+          () => new TextDecoder("latin1"),
+          () => new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array([255])),
+          () => crypto.getRandomValues(new Uint16Array(32769))
+        ]) {
+          try { attempt(); names.push("accepted"); }
+          catch (e) { names.push(e.name); }
+        }
+        onmessage = () => postMessage(names.join(" ") + " " + atob("b2s="));"#,
+    )]);
+    let (mut doc, js) = page(
+        r#"<p id="o">waiting</p><script>
+          var w = new Worker("/errors.js");
+          w.onmessage = function (e) { document.getElementById("o").textContent = e.data; };
+          w.postMessage(null);
+        </script>"#,
+        &format!("{base}/page.html"),
+    );
+    let want = "InvalidCharacterError TypeError RangeError TypeError QuotaExceededError ok";
+    assert_eq!(until(&mut doc, &js, want), want);
+}
+
+#[test]
 fn a_throwing_or_missing_worker_script_fires_error_on_the_worker() {
     let base = serve(&[("/bad.js", "throw new Error('boom');")]);
     let (mut doc, js) = page(

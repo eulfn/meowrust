@@ -403,8 +403,10 @@ fn run(
                 c.eval_with_options::<(), _>(source, opts)
             })?,
         )?;
+        n.set("random", Function::new(ctx.clone(), super::random_bytes)?)?;
+        let install_encoding_crypto: Function = ctx.eval(super::ENCODING_CRYPTO)?;
         let setup: Function = ctx.eval(WORKER_PRELUDE)?;
-        let hooks: Object = setup.call((n, ctx.globals()))?;
+        let hooks: Object = setup.call((n, ctx.globals(), install_encoding_crypto))?;
         ctx.globals().set("__meowWorker", hooks)?;
         Ok(())
     });
@@ -494,8 +496,15 @@ fn run(
 
 /// The worker's global scope, over the natives `run` installs: `self`, `postMessage`, `onmessage` and
 /// message listeners, `close`, `importScripts`, timers, `console`, `location` and `navigator`.
-const WORKER_PRELUDE: &str = r#"(function (n, g) {
+const WORKER_PRELUDE: &str = r#"(function (n, g, installEncodingCrypto) {
   "use strict";
+  g.DOMException = class DOMException extends Error {
+    constructor(message, name = "Error") {
+      super(message);
+      this.name = String(name);
+    }
+  };
+  installEncodingCrypto(n, g, g.DOMException);
   const listeners = { message: [] };
   g.self = g;
   g.onmessage = null;

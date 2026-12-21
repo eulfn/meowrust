@@ -1418,6 +1418,7 @@ impl DomBudget {
     }
 }
 
+const ENCODING_CRYPTO: &str = include_str!("encoding_crypto.js");
 const PRELUDE: &str = include_str!("prelude.js");
 
 type Doc = Rc<RefCell<BaseDocument>>;
@@ -3332,6 +3333,21 @@ fn capped_selector(ctx: &Ctx<'_>, s: &str) -> rquickjs::Result<()> {
 fn os_random(buf: &mut [u8]) -> std::io::Result<()> {
     use std::io::Read;
     std::fs::File::open("/dev/urandom")?.read_exact(buf)
+}
+
+fn random_bytes(c: Ctx<'_>, count: f64) -> rquickjs::Result<Vec<u8>> {
+    let len = count.max(0.0) as usize;
+    if len > RANDOM_MAX {
+        return Err(rquickjs::Exception::throw_dom(
+            &c,
+            "QuotaExceededError",
+            "The quota has been exceeded.",
+        ));
+    }
+    let mut buf = vec![0u8; len];
+    os_random(&mut buf)
+        .map_err(|e| rquickjs::Exception::throw_message(&c, &format!("random: {e}")))?;
+    Ok(buf)
 }
 
 fn qn(name: &str) -> QualName {
@@ -5327,20 +5343,7 @@ fn install<'js>(
     // The bytes behind `crypto.getRandomValues` and `crypto.randomUUID`: `/dev/urandom` through std,
     // no dependency. The Web Crypto spec caps one call at [`RANDOM_MAX`] bytes with a
     // `QuotaExceededError`; the read is a native call, so it runs under the interrupt budget above.
-    native!("random", |c, _d, count: f64| {
-        let len = count.max(0.0) as usize;
-        if len > RANDOM_MAX {
-            return Err(rquickjs::Exception::throw_dom(
-                &c,
-                "QuotaExceededError",
-                "The quota has been exceeded.",
-            ));
-        }
-        let mut buf = vec![0u8; len];
-        os_random(&mut buf)
-            .map_err(|e| rquickjs::Exception::throw_message(&c, &format!("random: {e}")))?;
-        Ok::<_, Error>(buf)
-    });
+    native!("random", |c, _d, count: f64| random_bytes(c, count));
     // `crypto.subtle.digest`: the SHA family the TLS stack already carries, over the bytes the page
     // handed in. The prelude names the algorithm in its canonical spelling and rejects any other
     // before it gets here; the hash runs under the interrupt budget like any native.
@@ -6018,7 +6021,8 @@ fn install<'js>(
         )?;
     }
     let prelude: Function = ctx.eval(PRELUDE)?;
-    prelude.call::<_, ()>((n, ctx.globals(), eval_refused))?;
+    let install_encoding_crypto: Function = ctx.eval(ENCODING_CRYPTO)?;
+    prelude.call::<_, ()>((n, ctx.globals(), eval_refused, install_encoding_crypto))?;
     Ok((tree_changes, added, inline_handlers))
 }
 
