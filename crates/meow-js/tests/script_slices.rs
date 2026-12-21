@@ -178,5 +178,8 @@ fn a_sliced_load_interrupts_one_runaway_script_and_continues() {
     let (done, errors) = js.run_script_slice(&mut doc, Duration::from_secs(1));
     assert!(done);
     assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!(log(&doc), "2:loading;3:loading;dcl:interactive;load:complete;");
+    assert_eq!(
+        log(&doc),
+        "2:loading;3:loading;dcl:interactive;load:complete;"
+    );
 }
