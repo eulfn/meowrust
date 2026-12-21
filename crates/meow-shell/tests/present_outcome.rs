@@ -87,6 +87,26 @@ fn a_hidden_window_whose_acquire_times_out_never_ends_the_run() {
     );
 }
 
+/// A resize, a suspend or a resume starts the surface over: the fast failures counted before it
+/// belong to the old surface, so the count must not carry them into the new one and end the run
+/// after a switch that recovers.
+#[test]
+fn a_resize_or_resume_starts_the_fast_failure_count_over() {
+    let mut watch = PresentWatch::default();
+    for _ in 1..SURFACE_UNAVAILABLE_LIMIT {
+        assert_eq!(
+            watch.step(FrameStep::SurfaceUnavailable, Duration::ZERO),
+            None
+        );
+    }
+    watch.reset();
+    assert_eq!(
+        watch.step(FrameStep::SurfaceUnavailable, Duration::ZERO),
+        None,
+        "a fast failure after the surface changed counted the ones before it"
+    );
+}
+
 /// A slow acquire leaves the fast-failure count where it was: it neither adds to it nor clears it,
 /// so a surface that fails fast between hidden-window timeouts still reaches the limit.
 #[test]

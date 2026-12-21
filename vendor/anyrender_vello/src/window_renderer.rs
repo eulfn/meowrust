@@ -227,6 +227,13 @@ impl PresentWatch {
     pub fn presented(&mut self) {
         self.unavailable = 0;
     }
+
+    /// Start the count over: the surface was resized, suspended or resumed, so the fast failures
+    /// counted before belong to a surface that is gone. Without this, a switch that recovers can
+    /// end the run on the old count.
+    pub fn reset(&mut self) {
+        self.unavailable = 0;
+    }
 }
 
 /// Records what a frame step means for the run: a fatal step stores the error the shell exits on, and
@@ -370,6 +377,7 @@ impl WindowRenderer for VelloWindowRenderer {
 
         let (sender, receiver) = oneshot::channel();
         self.render_state = RenderState::Pending { receiver };
+        self.watch.reset();
         self.window_handle = Some(window_handle.clone());
 
         let surface = self
@@ -508,6 +516,7 @@ impl WindowRenderer for VelloWindowRenderer {
                     let device_handle = active.render_surface.device_handle.clone();
                     self.wgpu_context.device_pool.push(device_handle);
                     self.render_state = RenderState::Active(active);
+                    self.watch.reset();
                     true
                 }
                 _ => false,
@@ -523,12 +532,14 @@ impl WindowRenderer for VelloWindowRenderer {
             }
         }
         self.render_state = RenderState::Suspended;
+        self.watch.reset();
     }
 
     fn set_size(&mut self, width: u32, height: u32) {
         if let RenderState::Active(active) = &mut self.render_state {
             active.render_surface.resize(width, height);
         };
+        self.watch.reset();
     }
 
     fn render<F: FnOnce(&mut Self::ScenePainter<'_>)>(&mut self, draw_fn: F) {
