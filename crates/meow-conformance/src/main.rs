@@ -6,7 +6,7 @@
 use std::process::ExitCode;
 
 use meow_conformance::tokenizer::{ENV_DIR as TOKENIZER_ENV_DIR, tokenizer_dir};
-use meow_conformance::{ENV_DIR, dat_dir};
+use meow_conformance::{ENV_DIR, dat_dir, skip_message};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
@@ -29,10 +29,7 @@ fn main() -> ExitCode {
     let dir = dat_dir();
     let skipped = !dir.is_dir();
     if skipped {
-        println!(
-            "SKIP CONFORMANCE html5lib=0/0: {} absent (set {ENV_DIR} to the WPT resources dir)",
-            dir.display()
-        );
+        println!("{}", skip_message("html5lib", &dir, ENV_DIR));
     } else if let Some(id) = value_of("--show") {
         return report(meow_conformance::show(&id));
     } else if flag("--causes") {
@@ -76,9 +73,8 @@ fn main() -> ExitCode {
     let tokenizer_dir = tokenizer_dir();
     if !tokenizer_dir.is_dir() {
         println!(
-            "SKIP CONFORMANCE html5lib-tokenizer=0/0: {} absent (set {TOKENIZER_ENV_DIR} to the \
-             html5lib-tests tokenizer dir)",
-            tokenizer_dir.display()
+            "{}",
+            skip_message("html5lib-tokenizer", &tokenizer_dir, TOKENIZER_ENV_DIR)
         );
     } else {
         match meow_conformance::tokenizer::check() {

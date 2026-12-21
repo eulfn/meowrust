@@ -311,7 +311,6 @@ if { [[ ${#CARGO_ARGS[@]} -eq 1 && ${CARGO_ARGS[0]} == --workspace ]] || [ "$CRA
     if [ "${MEOW_ALLOW_SKIP:-}" != 1 ]; then
       echo "CONFORMANCE fail: a suite was skipped because its data is absent"
       grep '^SKIP CONFORMANCE' "$TMP/conformance.log"
-      echo "clone ref/ here, point MEOW_HTML5LIB_DIR and MEOW_HTML5LIB_TOKENIZER_DIR at the data, or set MEOW_ALLOW_SKIP=1"
       exit 1
     fi
     echo "GATE note: conformance skipped (MEOW_ALLOW_SKIP=1)"
