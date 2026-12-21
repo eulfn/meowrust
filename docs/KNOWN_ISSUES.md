@@ -201,11 +201,7 @@
   document, and a written `<script>` runs like an appended one under `MAX_ADDED_SCRIPTS`. Absent: a
   rendered shadow tree —
   `attachShadow`/`shadowRoot` exist so a component's `connectedCallback` runs and can fill its root,
-  but nothing in that root is styled or laid out. blitz-dom's selected-text read stays
-  quadratic in one hostile shape: it scans every inline box of a root for each object-replacement
-  character the selection covers, inside one native call the script deadline cannot interrupt, so one
-  `toString()` or Ctrl+C over a big page with many inline boxes pays it; `rangeCount`/`isCollapsed` no
-  longer reach that path.
+  but nothing in that root is styled or laid out.
   Events: `click dblclick mousedown mouseup keydown keyup input focus blur change submit`, `pointerdown`/`pointerup`
   (a `PointerEvent` for the one mouse pointer, fired before `mousedown`/`mouseup`; cancelling `pointerdown`
   holds back the press's `mousedown` and `mouseup` but not its `click`; no `pointerover`,

@@ -169,4 +169,15 @@
   in `src/iframe.rs` wraps its request in it. Nothing else upstream changed.
 - Verify: `crates/meow-net/tests/it/csp_kinds.rs`, `crates/meow-shell/tests/csp.rs`.
 
+## Tenth change: the selected-text inline-box check is a lookup (`src/text/parley/inline.rs`, `src/layout/inline/build.rs`)
+
+- Why: `get_selected_text` filtered every selected character through `TextLayout::is_inline_box_char`,
+  which scanned the whole `boxes` vector for each U+FFFC, so a page with tens of thousands of inline
+  boxes paid n² inside one native call the script deadline cannot interrupt (`toString` or Ctrl+C).
+- The change: `TextLayout` keeps a sorted `Vec<usize>` of the in-flow inline boxes' `text_index`,
+  built once per layout by `index_inline_boxes` right after the boxes are pushed in
+  `build_inline_layout_into`, and `is_inline_box_char` binary-searches it. `boxes` and its order and
+  the returned text are unchanged.
+- Verify: `crates/meow-shell/tests/selection.rs::selected_text_over_many_inline_boxes_is_not_quadratic`.
+
 Nothing else upstream changed.

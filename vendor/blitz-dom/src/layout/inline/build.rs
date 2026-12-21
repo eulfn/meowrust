@@ -100,6 +100,7 @@ pub(crate) fn build_inline_layout_into(
     boxes.clear();
 
     build_inline_children(&mut builder, boxes, nodes, root_node);
+    text_layout.index_inline_boxes();
 
     let (text, offset_map) = builder.build_into(&mut text_layout.layout);
     text_layout.text = text;

@@ -6256,3 +6256,19 @@ GREEN after; `crates/meow-shell/tests/file_fields.rs::files_over_the_cap_togethe
 was RED first (both 40 MiB files in the body, 80 MiB for a 64 MiB cap) and GREEN after, and the other
 4 tests in the file stay green.
 Date: 2026-12-22.
+
+## D539: Selected text finds inline box characters through a per-layout sorted index
+
+Why: `get_selected_text` filtered every selected character through `TextLayout::is_inline_box_char`,
+which scanned the whole `boxes` vector for each U+FFFC, so a page with tens of thousands of inline
+boxes paid n² inside one native call the script deadline cannot interrupt: one `toString()` or Ctrl+C
+over a big page took seconds.
+
+What: `TextLayout` keeps a sorted `Vec<usize>` of the in-flow inline boxes' `text_index`, built once
+per layout by `index_inline_boxes` right after the boxes are pushed in `build_inline_layout_into`;
+`is_inline_box_char` binary-searches it. `boxes` and its order, `boxes_in_document_order`, the caps
+and the returned text are unchanged.
+
+Test first: `crates/meow-shell/tests/selection.rs::selected_text_over_many_inline_boxes_is_not_quadratic`
+was RED first (40 000 inline boxes took 3.3 s against a 1 s bound) and GREEN after (56 ms), the
+selected text equal to the small page's. The rest of `selection.rs` stays green. Date: 2026-12-22.

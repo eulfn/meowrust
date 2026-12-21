@@ -23,6 +23,9 @@ pub struct TextLayout {
     pub content_widths: Option<ContentWidths>,
     pub layout: parley::layout::Layout<TextBrush>,
     pub(crate) boxes: Vec<InlineLayoutBox>,
+    /// Sorted byte indices in `text` of the in-flow inline boxes, built once by
+    /// [`Self::index_inline_boxes`] so a per-character check is a lookup, not a scan of `boxes`.
+    inline_box_text_indices: Vec<usize>,
     /// Block-axis offset (in CSS px) of the line boxes from the top of the container's content
     /// box, as applied by `align-content`.
     pub block_offset: f32,
@@ -56,9 +59,21 @@ impl TextLayout {
             .get(byte_index..)
             .is_some_and(|rest| rest.starts_with(INLINE_BOX_CHAR))
             && self
-                .boxes
+                .inline_box_text_indices
+                .binary_search(&byte_index)
+                .is_ok()
+    }
+
+    /// Builds the sorted lookup [`Self::is_inline_box_char`] reads, once after `boxes` is filled.
+    pub(crate) fn index_inline_boxes(&mut self) {
+        self.inline_box_text_indices.clear();
+        self.inline_box_text_indices.extend(
+            self.boxes
                 .iter()
-                .any(|b| b.text_index == byte_index && b.kind == InlineLayoutBoxKind::Inline)
+                .filter(|b| b.kind == InlineLayoutBoxKind::Inline)
+                .map(|b| b.text_index),
+        );
+        self.inline_box_text_indices.sort_unstable();
     }
 
     /// The byte index in `text` of the U+FFFC character that stands in for `node_id`, if it is
