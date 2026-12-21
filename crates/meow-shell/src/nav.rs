@@ -2712,6 +2712,31 @@ impl UrlEntry {
         self.anchor = None;
     }
 
+    pub fn select_range(&mut self, anchor: usize, caret: usize) {
+        self.place_caret(anchor);
+        let anchor = self.at();
+        self.place_caret(caret);
+        self.anchor = (anchor != self.at()).then_some(anchor);
+    }
+
+    pub fn select_word_at(&mut self, index: usize) {
+        self.place_caret(index);
+        let at = self.at();
+        let mut after = self.text[at..].chars();
+        let end = match after.next() {
+            Some(c) if wordy(c) => at + c.len_utf8()
+                + after.take_while(|c| wordy(*c)).map(char::len_utf8).sum::<usize>(),
+            Some(c) => {
+                self.select_range(at, at + c.len_utf8());
+                return;
+            }
+            None => at,
+        };
+        let start = at - self.text[..at]
+            .chars().rev().take_while(|c| wordy(*c)).map(char::len_utf8).sum::<usize>();
+        self.select_range(start, end);
+    }
+
     pub fn at(&self) -> usize {
         self.text
             .floor_char_boundary(self.caret.min(self.text.len()))
@@ -2719,7 +2744,7 @@ impl UrlEntry {
 
     /// The selected part's byte range: the whole text while all selected, the span between the
     /// anchor and the caret after Shift moves, and `None` when nothing is selected.
-    fn range(&self) -> Option<(usize, usize)> {
+    pub fn range(&self) -> Option<(usize, usize)> {
         if self.selected {
             return Some((0, self.text.len()));
         }
@@ -2983,7 +3008,7 @@ impl UrlEntry {
 /// `s` with every control character and every run of spaces collapsed to one space, cut to `cap`
 /// characters with an ellipsis: a title is the page's to choose, and the window title is not a place a
 /// newline or an escape sequence may reach (T4; the S9 lesson).
-fn flat(s: &str, cap: usize) -> String {
+pub(crate) fn flat(s: &str, cap: usize) -> String {
     let mut out = String::with_capacity(s.len().min(cap) + 1);
     let mut space = false;
     for c in s.chars() {

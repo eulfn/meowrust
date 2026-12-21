@@ -316,7 +316,7 @@ pub enum Known {
     Page,
 }
 
-/// The best completion for what has been typed, and where it came from: the ranking is the store's
+/// A completion for what has been typed, and where it came from: the ranking is the store's
 /// (a page may be shown for a title match), and [`Known`] is what [`crate::nav::UrlEntry::accept`]
 /// decides with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -609,18 +609,20 @@ impl Store {
         all[start..].iter().rev().cloned().collect()
     }
 
-    /// The best completion for what has been typed (T4): history and bookmarks, ranked by where the
-    /// text matches — a URL that starts with it, then a title that does, then either containing it —
-    /// and within a rank a bookmark before a visit-record and the newer record before the older.
-    ///
-    /// Reads this data home's two files and nothing else: the suggestion cannot send a request, so
-    /// typing in the address bar cannot put anything on the network.
+    /// The first ranked suggestion for what has been typed.
     pub fn complete(&self, typed: &str) -> Option<Suggestion> {
+        self.suggestions(typed, 1).into_iter().next()
+    }
+
+    /// Up to `limit` distinct URLs, ranked by URL prefix, title prefix, then substring.
+    /// Within a rank, bookmarks precede visits and newer records precede older ones.
+    ///
+    /// Reads only the two files in this data home. Typing never touches the network.
+    pub fn suggestions(&self, typed: &str, limit: usize) -> Vec<Suggestion> {
         let typed = typed.trim().to_lowercase();
-        if typed.is_empty() {
-            return None;
+        if typed.is_empty() || limit == 0 {
+            return Vec::new();
         }
-        let mut best: Option<(u8, u8, std::cmp::Reverse<u64>, Suggestion)> = None;
         // Bookmarks first only as the tie-break rank; the history is read newest-first.
         let all = self.read_flagged(HISTORY_FILE);
         let start = all.len().saturating_sub(HISTORY_LIMIT);
@@ -643,20 +645,21 @@ impl Store {
                     .into_iter()
                     .map(|(entry, known)| (entry, known, 1u8)),
             );
-        for (entry, known, kind) in ranked {
-            let Some(rank) = match_rank(&typed, &entry) else {
-                continue;
-            };
-            let time = entry.time.parse::<u64>().unwrap_or(0);
-            let key = (rank, kind, std::cmp::Reverse(time));
-            if best
-                .as_ref()
-                .is_none_or(|(rank, kind, time, _)| key < (*rank, *kind, *time))
-            {
-                best = Some((key.0, key.1, key.2, Suggestion { entry, known }));
-            }
-        }
-        best.map(|(_, _, _, suggestion)| suggestion)
+        let mut matches: Vec<_> = ranked
+            .filter_map(|(entry, known, kind)| {
+                let rank = match_rank(&typed, &entry)?;
+                let time = entry.time.parse::<u64>().unwrap_or(0);
+                Some(((rank, kind, std::cmp::Reverse(time)), Suggestion { entry, known }))
+            })
+            .collect();
+        matches.sort_by_key(|(key, _)| *key);
+        let mut seen = std::collections::HashSet::new();
+        matches
+            .into_iter()
+            .map(|(_, suggestion)| suggestion)
+            .filter(|suggestion| seen.insert(suggestion.entry.url.clone()))
+            .take(limit)
+            .collect()
     }
 
     /// A self-contained HTML list of absolute links: no sub-resources, scripts or network fetches.

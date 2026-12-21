@@ -5635,3 +5635,21 @@ fetch failed (offline?)`; with `MEOW_ALLOW_SKIP=1` it fetched nothing. A second 
 printed "already at" for both. With the data in place, the gate printed `CONFORMANCE ok html5lib=1161/1973`
 and `CONFORMANCE ok html5lib-tokenizer=6793/6824`.
 Date: 2026-12-21.
+
+## D496: The address bar suggests as you type
+
+Why: an address or title can match several visits and bookmarks. The drawn address field has room to
+show those matches and lets the user choose one with the keyboard or mouse.
+
+How: the store ranks matches as before, keeps the best record per URL, and returns up to six rows
+for the window. It reads only the two local store files, so typing sends no network requests. The
+chrome draws clipped titles and URLs below the address row and uses the same row geometry for clicks.
+Up and Down move the highlight without wrapping. Up from the first row returns to the typed text.
+Enter opens the highlighted URL or the typed input, and clicking a row opens it directly. Escape
+dismisses the dropdown first. Navigation, focus loss, and clicks away dismiss it as well. Dragging
+selects using the field's existing caret positions, and double-click selects a word using the
+same word boundaries as keyboard editing.
+
+Not covered: network suggestions, changes to ranking, scrolling long field text, and the look on a
+real screen.
+Date: 2026-12-21.

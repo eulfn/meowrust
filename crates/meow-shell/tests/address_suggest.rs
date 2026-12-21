@@ -255,3 +255,23 @@ fn a_corrupt_history_line_cannot_make_a_page_visit_typed() {
     let b = store.complete("b.example").expect("a match");
     assert_eq!(b.known, meow_shell::store::Known::Typed);
 }
+
+#[test]
+fn suggestions_keep_the_best_record_per_url_before_applying_the_limit() {
+    let home = Home::new();
+    let store = home.store();
+    store.record_visit("https://example.test/path", "Visited");
+    store.bookmark("https://example.test/path", "Bookmark");
+    store.record_visit("https://example.test/other", "Other");
+    store.bookmark("https://different.test/", "https://example title");
+    store.bookmark("https://contains.test/?url=https://example", "Contains");
+
+    let matches = store.suggestions(" HTTPS://EXAMPLE ", 3);
+    assert_eq!(
+        matches.iter().map(|s| s.entry.title.as_str()).collect::<Vec<_>>(),
+        ["Bookmark", "Other", "https://example title"]
+    );
+    assert_eq!(store.complete("https://example").as_ref(), matches.first());
+    assert!(store.suggestions("example", 0).is_empty());
+    assert!(store.suggestions(" ", 6).is_empty());
+}
