@@ -418,12 +418,12 @@
   index is rebuilt from the records on each read, and a success handler that throws does not abort
   its transaction.
 - **`<canvas>` 2D drawing is partial (D376)**: shapes, paths (with Path2D and SVG path data), arcs,
-  transforms, clips, solid colours, linear and radial gradients, `globalAlpha`, composite modes, line
+  transforms, clips, solid colours, linear, radial and conic gradients, `globalAlpha`, composite modes, line
   styles and dashes, `drawImage` from a canvas or a loaded `<img>`, `getImageData`/`putImageData` and
   PNG `toDataURL`/`toBlob` work, and so does text (D377, below). Patterns (D380: `repeat-x` and `repeat-y` tile
   both ways, like `repeat`) and hit testing work too. Shadows are drawn too (D381: the blur is three box
   passes close to the spec's Gaussian, and the shadow is laid with `source-over` whatever the
-  composite mode). Conic gradients and `filter` are not drawn.
+  composite mode). `filter` is not drawn.
   A stroke whose transform changed after its points were added is drawn with the stroke-time
   transform for the whole path. One canvas holds at most 8,388,608 pixels and a page's canvases 64 MiB
   together (at most 256 canvases); past that a canvas draws nothing. WebGL and `OffscreenCanvas` are

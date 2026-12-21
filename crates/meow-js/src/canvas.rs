@@ -9,7 +9,7 @@ use std::sync::Arc;
 use tiny_skia::{
     BlendMode, Color, FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient,
     Mask, Paint, Path, PathBuilder, Pattern, Pixmap, Point, RadialGradient, Rect, Shader,
-    SpreadMode, Stroke, StrokeDash, Transform,
+    SpreadMode, Stroke, StrokeDash, SweepGradient, Transform,
 };
 
 /// The most pixels one canvas may have: 32 MiB of bitmap. A larger canvas has no bitmap and draws
@@ -281,7 +281,8 @@ fn color(r: f64, g: f64, b: f64, a: f64, alpha: f32) -> Color {
 }
 
 /// The paint for a style list: [0, r, g, b, a], [1, x0, y0, x1, y1, n, stops],
-/// [2, x0, y0, r0, x1, y1, r1, n, stops] (each stop being offset, r, g, b, a), or a pattern
+/// [2, x0, y0, r0, x1, y1, r1, n, stops], [4, startAngle, x, y, n, stops]
+/// (each stop being offset, r, g, b, a), or a pattern
 /// [3, source kind, source, repetition, a, b, c, d, e, f] whose bitmap the caller found (`pattern`,
 /// already padded for `no-repeat`). A gradient's points and a pattern's tiles are in the page's
 /// coordinates, so their shader takes the transform.
@@ -343,6 +344,23 @@ fn paint<'a>(
                 alpha,
                 transform.pre_concat(local),
             )
+        }
+        4 => {
+            // Map the shader's positive x axis to the clockwise start ray from twelve o'clock.
+            let (sin, cos) = v(1)?.sin_cos();
+            let (sin, cos) = (sin as f32, cos as f32);
+            let local = Transform::from_row(sin, -cos, cos, sin, v(2)? as f32, v(3)? as f32);
+            if !local.is_finite() {
+                return None;
+            }
+            SweepGradient::new(
+                Point::from_xy(0.0, 0.0),
+                0.0,
+                360.0,
+                stops(4)?,
+                SpreadMode::Pad,
+                transform.pre_concat(local),
+            )?
         }
         _ => return None,
     };
