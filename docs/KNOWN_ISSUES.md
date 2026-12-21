@@ -425,11 +425,11 @@
   serialised text) and all sites 64 MiB together; a write past either aborts its transaction with a
   `QuotaExceededError`. A file whose body cannot be parsed is read as empty, and the next save renames
   it to `<file>.bad` before writing (one `meow-js: indexedDB:` line on stderr), so a damaged file is
-  not destroyed without a copy; a `.bad` file is never read again and is not counted against the
-  quotas. Two tabs of one site do not see each other's changes until a page is opened
-  after the other saved, and the one that saves last wins. A page with no address of its own or an
-  opaque origin keeps its databases in memory only. Every committed write serialises the whole site,
-  so a site with large databases writes more slowly. Transactions are not isolated from one another
+  not destroyed without a copy; a `.bad` file is never read again, is not counted against the
+  quotas, and a person may delete it. Two tabs of one site do not see each other's changes until a
+  page is opened after the other saved, and the one that saves last wins. A page with no address of
+  its own or an opaque origin keeps its databases in memory only. Every committed write serialises
+  the whole site, so a site with large databases writes more slowly. Transactions are not isolated from one another
   (two readwrite transactions on one store interleave their requests), a request made after its
   transaction committed throws `TransactionInactiveError` but one made late in a promise chain is
   still accepted, a version change does not wait for other connections to close (no `blocked`), an

@@ -62,6 +62,32 @@ fn serve(files: &[(&str, &str)]) -> String {
     serve_with(files, "").0
 }
 
+/// Serves every path with a 404 carrying `body` as JavaScript, with `headers` on the answer.
+fn serve_404(body: &str, headers: &str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let response = format!(
+        "HTTP/1.1 404 Not Found\r\nContent-Type: text/javascript\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n{body}",
+        body.len()
+    );
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => raw.extend_from_slice(&buf[..n]),
+                }
+            }
+            stream.write_all(response.as_bytes()).ok();
+        }
+    });
+    base
+}
+
 /// Run a page at `url` and return what its scripts wrote into `#o`, and the errors the run logged.
 fn run(html: &str, url: &str) -> (String, Vec<String>) {
     let html = format!(
@@ -360,6 +386,27 @@ fn a_cross_origin_module_without_the_answer_does_not_run_and_the_page_keeps_goin
     assert!(
         all.contains(&other),
         "the failure does not name the origin that refused: {all}"
+    );
+}
+
+/// A cross-origin module answer that allows the page still has to be a successful response: a 404
+/// with `Access-Control-Allow-Origin: *` and a body is not run, and the failure names its URL.
+#[test]
+fn a_cross_origin_404_module_does_not_run_even_when_the_answer_allows_the_page() {
+    let other = serve_404("L('ran');", "Access-Control-Allow-Origin: *\r\n");
+    let base = serve(&[("/own.js", "L('still here');")]);
+    let (got, errors) = run(
+        &format!(
+            r#"<script type="module" src="{other}/root.js"></script>
+               <script type="module" src="/own.js"></script>"#
+        ),
+        &format!("{base}/page.html"),
+    );
+    assert_eq!(got, "still here", "{errors:?}");
+    let all = errors.join("\n");
+    assert!(
+        all.contains(&format!("{other}/root.js")),
+        "the failure does not name the URL: {all}"
     );
 }
 

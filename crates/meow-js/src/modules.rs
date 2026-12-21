@@ -358,6 +358,9 @@ pub(crate) fn fetch_cors_bytes(
         body: None,
     };
     let response = meow_net::fetch_cors(page.as_str(), request).map_err(|e| e.to_string())?;
+    if !(200..300).contains(&response.status) {
+        return Err(format!("HTTP status {} for {url}", response.status));
+    }
     if response.body.len() > cap {
         return Err(format!("over {cap} bytes: {url}"));
     }

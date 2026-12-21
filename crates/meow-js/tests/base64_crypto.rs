@@ -86,3 +86,15 @@ fn random_uuid_is_a_v4() {
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(title(&doc), "string|36|true|true");
 }
+
+/// A page that replaces the global `TextEncoder` with a polyfill (or deletes it) must not change
+/// what the browser's own `Blob` does with its bytes.
+#[test]
+fn a_page_override_of_textencoder_does_not_change_blob_bytes() {
+    let (doc, errs) = run(r#"<p></p><script>
+        window.TextEncoder = function () { return { encode: () => new Uint8Array(0) }; };
+        document.title = String(new Blob(["meow"]).size);
+    </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(title(&doc), "4");
+}
