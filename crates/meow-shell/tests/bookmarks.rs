@@ -207,6 +207,52 @@ fn bookmarking_one_url_three_times_keeps_one_record_with_the_last_title() {
     assert_eq!(rows[1][1], "Third");
 }
 
+/// Two spellings of one address are one bookmark: a save compares the way Ctrl+Shift+B's removal
+/// compares, so the record keeps the first spelling, the newest title replaces the old one, and one
+/// removal empties the file.
+#[test]
+fn two_spellings_of_one_address_save_once_and_one_removal_empties_the_file() {
+    let home = Home::new();
+    let store = home.store();
+    store.bookmark("https://EXAMPLE.com:443/a", "First");
+    store.bookmark("https://example.com/a", "Second");
+
+    let file = home.file("bookmarks.tsv");
+    let saved = rows(&file);
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(
+        saved[0][0], "https://EXAMPLE.com:443/a",
+        "the spelling that was stored first is the one that stays"
+    );
+    assert_eq!(
+        saved[0][1], "Second",
+        "the newest title replaces the old one"
+    );
+
+    assert!(store.unbookmark("https://example.com/a"));
+    assert!(rows(&file).is_empty(), "{:?}", rows(&file));
+}
+
+/// An address that does not parse is stored as text and deduplicated by that exact text: saving the
+/// same text twice keeps one record, and a different text is a second one.
+#[test]
+fn an_address_that_does_not_parse_still_round_trips() {
+    let home = Home::new();
+    let store = home.store();
+    store.bookmark("not a url", "Odd");
+    store.bookmark("not a url", "Odd again");
+    store.bookmark("still not a url", "Other");
+
+    let saved = rows(&home.file("bookmarks.tsv"));
+    assert_eq!(saved.len(), 2, "{saved:?}");
+    assert_eq!(saved[0][0], "not a url");
+    assert_eq!(
+        saved[0][1], "Odd again",
+        "the newest title replaces the old one"
+    );
+    assert_eq!(saved[1][0], "still not a url");
+}
+
 #[test]
 fn the_bookmarks_file_keeps_the_newest_5000_records() {
     // 5 999 records already on disk, then one more: 6 000 distinct bookmarks. Writing them one call at a

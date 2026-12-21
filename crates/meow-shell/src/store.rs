@@ -380,10 +380,11 @@ impl Store {
         }
     }
 
-    /// Bookmark `url`: a record for the same URL is replaced (one line, the newest title and time, moved to
-    /// the end), and past [`BOOKMARKS_MAX`] records or 1 MiB the oldest are dropped. The
-    /// whole file is rewritten through [`Store::rewrite`]; a malformed line is not copied, so a file
-    /// holding one is kept beside the new one first ([`damaged`]).
+    /// Bookmark `url`: a record for the same address — compared the way [`Store::unbookmark`]
+    /// compares, and by exact text for an address that does not parse — is replaced (one line, the
+    /// newest title and time, moved to the end), and past [`BOOKMARKS_MAX`] records or 1 MiB the
+    /// oldest are dropped. The whole file is rewritten through [`Store::rewrite`]; a malformed line
+    /// is not copied, so a file holding one is kept beside the new one first ([`damaged`]).
     pub fn bookmark(&self, url: &str, title: &str) {
         if url.len() > RECORD_URL_MAX {
             return;
@@ -398,13 +399,20 @@ impl Store {
             return;
         }
         let url = cell(url);
-        let mut records: Vec<Entry> = self
-            .bookmarks()
-            .into_iter()
-            .filter(|entry| entry.url != url)
-            .collect();
+        let parsed = meow_nav::Url::parse(&url).ok();
+        let mut records: Vec<Entry> = Vec::new();
+        // A record for the same address keeps the text it was first saved with; the newest title and
+        // time replace its own.
+        let mut stored = None;
+        for entry in self.bookmarks() {
+            if same_address(&entry.url, &url, parsed.as_ref()) {
+                stored.get_or_insert(entry.url);
+            } else {
+                records.push(entry);
+            }
+        }
         records.push(Entry {
-            url,
+            url: stored.unwrap_or(url),
             title: cell(title),
             time: now_secs(),
         });
@@ -425,12 +433,12 @@ impl Store {
         let Some(bytes) = self.bookmarks_bytes(dir) else {
             return false;
         };
-        let Ok(url) = meow_nav::Url::parse(url) else {
+        let Ok(target) = meow_nav::Url::parse(url) else {
             return false;
         };
         let mut records = self.bookmarks();
         let before = records.len();
-        records.retain(|entry| meow_nav::Url::parse(&entry.url).as_ref() != Ok(&url));
+        records.retain(|entry| !same_address(&entry.url, url, Some(&target)));
         if records.len() == before {
             return false;
         }
@@ -780,6 +788,17 @@ fn now_secs() -> String {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs().to_string())
         .unwrap_or_else(|_| "0".to_owned())
+}
+
+/// Whether a saved record and `text` name the same address: both parse and normalise the same, or —
+/// for an address that does not parse — the same text. A record that does not parse is kept unless
+/// that exact text is saved again, so a hand-edited line survives a rewrite.
+fn same_address(entry: &str, text: &str, parsed: Option<&meow_nav::Url>) -> bool {
+    match (parsed, meow_nav::Url::parse(entry)) {
+        (Some(parsed), Ok(entry)) => entry == *parsed,
+        (None, Err(_)) => entry == text,
+        _ => false,
+    }
 }
 
 fn cell(s: &str) -> String {
