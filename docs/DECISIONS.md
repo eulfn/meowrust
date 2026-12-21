@@ -5272,3 +5272,16 @@ the six-at-a-time fetch, and tree checks after each window slice stay as before.
 Not covered: a new BBC News measurement, or yielding within a single script. A slice can still
 occupy a turn for the duration of the script it started.
 Date: 2026-12-21.
+
+## D493: scrollIntoView honors viewport block alignment
+
+Why: pages that request centered or nearest alignment need the viewport to land at a different
+offset than start alignment.
+
+How: the prelude passes the block mode to the native. The native computes a viewport-relative
+delta from the existing layout. Nearest uses the closer edge when both edge deltas point in the
+same direction, so a fully visible box or one spanning the viewport stays put. Blitz clamps the
+instant scroll to the viewport's scrollable range.
+
+Verify: `crates/meow-shell/tests/find_scroll.rs` checks the offsets for all four modes, the
+default for an options object, and the legacy `false` argument through the JavaScript entry point.
