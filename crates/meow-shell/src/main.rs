@@ -3350,7 +3350,6 @@ mod tests {
     fn the_file_prompt_titles_and_edits_its_path() {
         use blitz_traits::node_id::NodeId;
         use meow_shell::page::FilePrompt;
-        use meow_shell::store::Store;
         let mut entry = Entry::File {
             prompt: FilePrompt {
                 input: NodeId::from_u64(7),
@@ -3361,7 +3360,7 @@ mod tests {
         };
         assert!(entry.is_open());
         assert!(entry_title(&entry, "Start", "").starts_with("Choose a file: "));
-        entry.edit(&Store::default(), |path| path.paste("/tmp/a.txt"));
+        entry.edit(|path| path.paste("/tmp/a.txt"));
         let Entry::File { path, .. } = &entry else {
             unreachable!()
         };
