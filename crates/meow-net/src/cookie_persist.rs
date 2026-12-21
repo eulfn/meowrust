@@ -215,8 +215,9 @@ fn write_private(dir: &Path, text: &str) -> std::io::Result<()> {
 
 /// Load `path` into `agent`'s jar and `order`: each live persistent cookie is filed under its own key,
 /// a site past the jar's count or byte cap gets no more, and an expired or session line is skipped. A
-/// missing file is nothing to load; one that is too big, not UTF-8 or has an unknown header is
-/// logged and nothing is loaded.
+/// missing file is nothing to load; one that is over [`MAX_COOKIE_FILE_BYTES`], not UTF-8 or has an
+/// unknown header is logged and nothing is loaded, an unknown header first renaming it to
+/// [`COOKIE_FILE`]`.bak` so the next save cannot overwrite another build's cookies.
 fn load_cookies(agent: &ureq::Agent, order: &Mutex<VecDeque<CookieKey>>, path: &Path) {
     let text = match read_limited(path) {
         Ok(Some(text)) => text,
@@ -234,6 +235,16 @@ fn load_cookies(agent: &ureq::Agent, order: &Mutex<VecDeque<CookieKey>>, path: &
         Some(HEADER) => false,
         Some(LEGACY_HEADER) => true,
         _ => {
+            // A cookie file with an unknown header is set aside before it is replaced, so an older or
+            // newer build's cookies are not lost to the next save.
+            let backup = path.with_file_name(format!("{COOKIE_FILE}.bak"));
+            if let Err(err) = std::fs::rename(path, &backup) {
+                eprintln!(
+                    "meow-net: could not set cookie file {} aside as {}: {err}",
+                    path.display(),
+                    backup.display()
+                );
+            }
             eprintln!(
                 "meow-net: cookie file {} is not a cookie file; starting with no saved cookies",
                 path.display()

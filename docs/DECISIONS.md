@@ -5863,4 +5863,17 @@ RED first (the hidden tab ran all three scripts past a 300 ms page budget) and G
 was RED first (the mirror reported `red !important` while Blitz kept `blue`) and GREEN after (resolved
 color red, background rgb(1, 2, 3)); and
 `a_whitespace_only_value_removes_the_declaration_from_the_mirror` was RED first and GREEN after.
+## D522: A cookie file with an unknown header is set aside before it is replaced
+
+Why: An older build, or a rollback past the v2 cookie format, reads a `# meowrust cookies 2` file as
+"not a cookie file", starts with an empty jar, and its next save writes over the user's saved cookies.
+
+How: `load_cookies` renames a file with an unknown header to `cookies.tsv.bak` before returning, so the
+next save writes a fresh file and the original text survives for recovery. A rename failure is logged.
+
+Not covered: an existing `cookies.tsv.bak` is replaced by a later unknown-header file; a file over
+`MAX_COOKIE_FILE_BYTES` or not UTF-8 is still only logged and replaced on the next save.
+
+Verify: `crates/meow-net/tests/cookie_persist.rs::a_file_with_an_unknown_header_is_set_aside_before_the_save_replaces_it`
+was RED first and GREEN after; the rest of that file and the crate's unit tests stay green.
 Date: 2026-12-22.
