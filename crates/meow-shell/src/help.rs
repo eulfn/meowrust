@@ -32,7 +32,7 @@ pub const FEATURES: &[(&str, &str)] = &[
     ),
     (
         "Bookmarks and history",
-        "Plain TSV files under $XDG_DATA_HOME/meowrust, listed by Ctrl+B and Ctrl+H.",
+        "Plain TSV files under $XDG_DATA_HOME/meowrust, listed by Ctrl+B and Ctrl+H. Ctrl+Shift+B removes the current page’s bookmark.",
     ),
 ];
 
