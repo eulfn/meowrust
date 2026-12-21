@@ -28,9 +28,8 @@ fn serve(delay: Duration) -> (String, Receiver<()>) {
         assert_ne!(stream.read(&mut buf).unwrap(), 0);
         let _ = arrived.send(());
         thread::sleep(delay);
-        let _ = stream.write_all(
-            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
-        );
+        let _ = stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
     });
     (base, request)
 }
@@ -61,8 +60,7 @@ fn a_request_in_flight_is_waited_for_and_one_that_outlives_the_bound_is_reported
     let elapsed = started.elapsed();
     assert_eq!(worker.join().unwrap().unwrap(), 2);
     assert_eq!(
-        pending,
-        None,
+        pending, None,
         "the exit step gave up while a request was about to finish"
     );
     assert!(
