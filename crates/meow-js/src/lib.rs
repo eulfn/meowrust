@@ -172,6 +172,35 @@ thread_local! {
     /// A test seam: [`set_storage_dir`] points `localStorage` at a temporary directory, so a test
     /// run never writes into the real data directory.
     static STORAGE_DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    /// The cookie jar `document.cookie` reads and writes, as [`set_cookie_provider`] installed it on
+    /// this thread; `None` and the getter reads `""` and a write is dropped.
+    static COOKIE_PROVIDER: Cell<Option<CookieProvider>> = const { Cell::new(None) };
+}
+
+/// The cookie jar behind `document.cookie`: `read` gives a document's cookie string for its URL, and
+/// `write` files one `document.cookie = value` write from it. The shell installs the network crate's
+/// jar (`meow_net::document_cookie` and `meow_net::set_document_cookie`); this crate never reaches for
+/// the jar itself, so a document the shell did not hand one to (the debug tool, a test) has none.
+#[derive(Clone, Copy, Debug)]
+pub struct CookieProvider {
+    pub read: fn(&str) -> String,
+    pub write: fn(&str, &str),
+}
+
+/// Install the cookie jar `document.cookie` uses on this thread, or take it away with `None`. The shell
+/// calls this once on the window thread at startup, before any document is built, as it calls
+/// [`set_storage_dir`].
+pub fn set_cookie_provider(provider: Option<CookieProvider>) {
+    COOKIE_PROVIDER.with(|p| p.set(provider));
+}
+
+/// The installed jar, if any, and only for a document whose loaded URL is http(s): an opaque document
+/// (`data:`, `file:`, `about:`, `blob:`) has no cookies of its own, so it reads `""` and writes nowhere.
+fn cookie_provider_for(url: &url::Url) -> Option<CookieProvider> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    COOKIE_PROVIDER.with(Cell::get)
 }
 
 /// Whether the desktop prefers a dark colour scheme (D90): `matchMedia('(prefers-color-scheme: …)')`
@@ -4772,6 +4801,8 @@ fn install<'js>(
     // `location` and `document.URL` report the address the document was loaded from. blitz keeps one
     // document URL and a same-origin `<base href>` moves it, so that URL is `getBaseHref`, not this.
     let loaded = Rc::new(loaded);
+    let cookie_get_url = loaded.clone();
+    let cookie_set_url = loaded.clone();
     native!("getHref", |_c, d| {
         let href = match loaded.as_ref() {
             Some(url) => url.clone(),
@@ -4780,6 +4811,28 @@ fn install<'js>(
         Ok::<_, Error>(href.to_string())
     });
     native!("getBaseHref", |_c, d| Ok::<_, Error>(d.url().to_string()));
+    // `document.cookie` (Script cookies use the real jar): the document's loaded address names the
+    // cookies, as it names the requests that carry them; a `<base href>` moves neither.
+    native!("cookieGet", |_c, d| {
+        let url = cookie_get_url
+            .as_ref()
+            .clone()
+            .unwrap_or_else(|| d.url().clone());
+        Ok::<_, Error>(match cookie_provider_for(&url) {
+            Some(provider) => (provider.read)(url.as_str()),
+            None => String::new(),
+        })
+    });
+    native!("cookieSet", |_c, d, value: String| {
+        let url = cookie_set_url
+            .as_ref()
+            .clone()
+            .unwrap_or_else(|| d.url().clone());
+        if let Some(provider) = cookie_provider_for(&url) {
+            (provider.write)(url.as_str(), &value);
+        }
+        Ok::<_, Error>(())
+    });
     // `element.focus()` and `document.activeElement`: the focus state is blitz's. `set_focus_to`
     // queues the `focus`/`blur`/`focusin`/`focusout` events the Tab path fires and refuses a node that
     // is not in the document; it marks the two elements' state and asks for the redraw the `:focus`
