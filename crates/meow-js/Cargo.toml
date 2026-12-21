@@ -18,7 +18,11 @@ png.workspace = true
 parley.workspace = true
 skrifa.workspace = true
 
+# An innerHTML call stops at the budget: the fragment parse is fed to html5ever in pieces, through
+# blitz-html's own sink. Both were already in the workspace (meow-shell, meow-cli) at these pins.
+blitz-html.workspace = true
+html5ever.workspace = true
+
 [dev-dependencies]
 rustls.workspace = true
-blitz-html.workspace = true
 tungstenite.workspace = true

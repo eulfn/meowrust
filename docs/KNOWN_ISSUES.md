@@ -268,22 +268,13 @@
   prints a `SKIP` line, and since D119 `scripts/gate.sh` fails on it unless `MEOW_ALLOW_SKIP=1`. The data is looked for in
   this checkout's `ref/`; set `MEOW_HTML5LIB_DIR` / `MEOW_HTML5LIB_TOKENIZER_DIR` to use it from elsewhere. | minor | M7
   conformance | data not vendored into git
-- **A single `innerHTML` (or `setText`) call can still run for minutes inside Blitz, past the JS budget (J2, partly
-  open).** The fix caps one call's *input* at 1 MiB and checks the deadline at every native's entry, but
-  `set_inner_html` itself is superlinear in the elements it creates and a native call cannot be interrupted
-  (QuickJS's handler only fires between JS instructions): `<b></b>` repeated 1k/2k/4k/8k/16k times took
-  0.16/0.31/1.0/4.1/12.7 s in a debug build, so a 1 MiB input (~150 000 minimal elements) admits minutes of work in
-  one call that the 2 s budget cannot cut. A real bound needs a faster or parse-time-bounded parser in blitz-dom, or a
-  refuse-by-estimate check before parsing oversized markup. **Since D66:** one `innerHTML` input is capped at 16 KiB
-  (about 2 300 minimal elements, 1-2 s in a debug build), so the minutes-long case is closed for minimal markup;
-  active-formatting reconstruction still turns that 16 KiB into several hundred thousand elements — about 600 000 at
-  the size that motivated D200 — and one such call is seconds past the 2 s budget. **Since D200:** a spent node
-  budget refuses `innerHTML` before the parse and a call that goes over removes its own nodes, so the repeated-parse
-  case is closed, but one reconstruction call itself still cannot be interrupted. `setText`/`setAttr` keep the 1 MiB
-  cap and the same budget still cannot interrupt a native call. **Since D353:** the parse is linear in what it
-  builds (moving the fragment into place was n² in its siblings), so the largest call the node budget admits
-  takes under a second in a debug build, but it still cannot be interrupted. | minor | J2 review, js-budgets Developer | mitigated,
-  blitz-dom's parser
+- **A single `setText` or `setAttr` call cannot be interrupted by the JS budget (J2, partly open).** Each caps its
+  input at 1 MiB and checks the deadline at its entry, but a native call runs to its end once started (QuickJS's
+  handler only fires between JS instructions). `innerHTML` no longer has this gap **since D443**: its parse is fed
+  to html5ever 512 bytes at a time with the script deadline checked before each piece, and a cut parse throws and
+  leaves the element exactly as it was, so the overrun is one piece's work (about 13 ms in a debug build for the
+  heaviest markup the node budget admits). The D66 16 KiB input cap, the D200 node-budget refusal and the
+  D353 linear move still stand. | minor | J2 review, js-budgets Developer | mitigated, `setText`/`setAttr` only
 - The observer constructors are present now (pages that constructed one at load used to abort the rest of their script),
   but they are deliberately partial. `MutationObserver` sees only changes made through the prelude's native-backed
   `appendChild`, `removeChild`, `insertBefore`, `setAttribute`, `removeAttribute`, `textContent` and `innerHTML`
