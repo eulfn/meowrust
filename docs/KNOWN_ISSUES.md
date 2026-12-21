@@ -68,6 +68,29 @@
   still need a window to verify. Long addresses do not scroll to keep the caret in view. While a page
   loads, a thin bar grows along the top (D357), and the stop button at the right end of the address row
   stops the load (D453).
+- **Smooth scrolling covers the viewport's keys, scripts and fragment navigations (D511, D513).** The scroll keys,
+  `window.scrollTo`/`scrollBy` and `element.scrollIntoView` with `behavior: 'smooth'`, and a fragment navigation
+  the window routes (a script's `location.hash`, or the page's address with another fragment) glide on the loop's
+  frame clock, retarget mid-way and end with one `scrollend` (`crates/meow-shell/tests/smooth_scroll.rs`);
+  `'instant'`, `'auto'` and the two-number form jump. Still immediate: a clicked `#fragment` link, which
+  blitz-dom scrolls itself while it handles the click; the wheel (line and pixel deltas alike, blitz-shell's);
+  and an element's own scroll container, which has no animator of its own (`scrollIntoView` glides only the
+  viewport). CSS `scroll-behavior: smooth` is not read: stylo 0.25 does not parse it for servo. An instant
+  scroll fires no `scrollend`.
+- **The address bar is a plain drawn field (D20, D445).** A row under the tab strip shows the tab's address, and
+  Ctrl+L or a click in it opens the entry, with the caret at the clicked character; a click on the page closes it
+  (`crates/meow-shell/tests/address_field.rs`; the click path itself needs a window and is untested headless). The
+  completion still lives only in the window title, which also shows the typed text with the caret as `_` at the end or
+  `│` inside (the arrows, Ctrl+arrows by word, Home/End, Delete and Ctrl+Backspace edit at it, window-free in
+  `crates/meow-shell/tests/address_caret.rs`). Shift with those keys selects a part, shown in brackets, which
+  typing, a paste, Backspace or Delete replaces (D385, `crates/meow-shell/tests/address_select.rs`); Ctrl+C or
+  Ctrl+Insert copies a selection and Ctrl+X or Shift+Delete cuts it (D386, `crates/meow-shell/tests/address_copy.rs`;
+  the clipboard write itself needs a window and is untested headless). There is no mouse selection. Ctrl+V and Shift+Insert paste the
+  clipboard's first non-blank line at the end (control and bidi-override characters dropped, the entry capped at
+  `MAX_ENTRY_BYTES`, 8 KiB); `UrlEntry::paste` is tested window-free, the clipboard read itself needs a window. The key paths are unit-tested, and
+  `scripts/headless_input.sh` presses Ctrl+L, types an address onto the page's own and Enter through the window and checks the URL it loads (D492). It completes from history and bookmarks (D84) with one
+  best match, shown in the title; there is no list to cycle through (no widget to draw it in), no frecency beyond
+  recency, and the completion is never spliced into the text. While a page loads the title says so, a thin bar grows along the top of the window (D357), and Esc or the stop button at the right end of the address row stops it (D453).
   | minor | M3 A2 | open
 - **Links and forms: `target=_blank` — and any form target that names a window — opens a background tab.** Blitz ignores `target`, so a press on a
   `target=_blank` link (or Enter on it) sends the page's synthetic click first: its listeners run, and the
@@ -143,7 +166,7 @@
   URL-valued `href`/`src` on the tags that have them;
   `scrollIntoView` aligns the element to the viewport with `block: "start"` (default), `"center"`,
   `"end"` (also selected by `false`), or `"nearest"`. It ignores `inline`, scrolls immediately
-  with `behavior: "smooth"` (D511 glides only the viewport's scroll keys), and skips
+  with `behavior: "smooth"` in an element's own scroll container (the viewport glides, D513), and skips
   elements without a box. An element's own
   `scrollTop`/`scrollLeft`/`scrollTo`/`scrollBy` read and move its box's offset from the last layout,
   clamped to what it can scroll, at once and with no `scroll` event (the document element's are the

@@ -1476,7 +1476,8 @@ pub enum ScrollRequest {
     By(f64),
 }
 
-type PendingScroll = Rc<RefCell<Option<ScrollRequest>>>;
+/// The pending move, and whether the request that set it asked for `behavior: 'smooth'`.
+type PendingScroll = Rc<RefCell<(Option<ScrollRequest>, bool)>>;
 
 /// The page's running dedicated workers, oldest first.
 type Workers = Rc<RefCell<Vec<worker::WorkerHandle>>>;
@@ -2030,7 +2031,14 @@ impl Js {
     /// browser's pending scroll is. The shell applies it to the viewport after the script returns; the
     /// engine holds the document while it runs, so it cannot move it here.
     pub fn take_scroll(&mut self) -> Option<ScrollRequest> {
-        self.scrolls.borrow_mut().take()
+        self.scrolls.borrow_mut().0.take()
+    }
+
+    /// Whether the last `scrollTo`/`scrollBy`/`scrollIntoView` since the previous call asked for
+    /// `behavior: 'smooth'`, which the shell then glides to (Smooth scrolling is the shell's); the
+    /// answer is cleared by the call.
+    pub fn take_scroll_smooth(&mut self) -> bool {
+        std::mem::take(&mut self.scrolls.borrow_mut().1)
     }
 
     /// When a page listening for `storage` events next polls the origin file for another tab's
@@ -2068,7 +2076,7 @@ impl Js {
     /// Whether a `scrollTo`/`scrollBy` is waiting for the shell: the loop must wake for it even when
     /// no timer is due.
     pub fn has_pending_scroll(&self) -> bool {
-        self.scrolls.borrow().is_some()
+        self.scrolls.borrow().0.is_some()
     }
 
     /// Give the engine the document's `Content-Security-Policy` (S13). Called once, right after the
@@ -3084,35 +3092,41 @@ pub fn layout_links_live(doc: &BaseDocument, node: NodeId) -> bool {
 /// its paragraph, because its own fragments are read from a cached text layout the same script can
 /// leave naming a freed element.
 pub fn scroll_into_view(doc: &mut BaseDocument, node: NodeId, block: &str) {
-    let Some(found) = doc.get_node(node) else {
+    let Some(delta) = scroll_into_view_delta(doc, node, block) else {
         return;
     };
+    // `scroll_viewport_by`'s y is inverted, as `interact::apply_scroll` and `scroll_to` write it.
+    doc.scroll_viewport_by(0.0, -delta);
+    doc.shell_provider.request_redraw();
+}
+
+/// How far `scroll_into_view` would move the viewport down for `node` and `block`, already held to
+/// +/-1e9; `None` when it would not move it (no box, not in the document, or already in place).
+pub fn scroll_into_view_delta(doc: &BaseDocument, node: NodeId, block: &str) -> Option<f64> {
+    let found = doc.get_node(node)?;
     if !found.flags.is_in_document() {
-        return;
+        return None;
     }
     let inline = found.is_non_atomic_inline();
     if !layout_links_live(doc, node) {
-        return;
+        return None;
     }
     // A non-atomic inline has no box: Blitz would union its fragments by walking the inline root's
     // cached text layout, whose span ids a script can free before the next layout (a panicking
     // unwrap). The root's own box is reached only through the links just checked, and the root is
     // never a non-atomic inline, so the rect read below takes the plain geometry path.
     let target = if inline {
-        match doc.get_node(node).and_then(|n| n.inline_root_ancestor()) {
-            Some(root) => root.id,
-            None => return,
-        }
+        doc.get_node(node)
+            .and_then(|n| n.inline_root_ancestor())?
+            .id
     } else {
         node
     };
-    let Some(rect) = doc.get_client_bounding_rect(target) else {
-        return;
-    };
+    let rect = doc.get_client_bounding_rect(target)?;
     // A `display:none` box has no size of its own, and a detached node has no layout at all: neither
     // is scrolled to.
     if rect.width <= 0.0 && rect.height <= 0.0 {
-        return;
+        return None;
     }
     let viewport_h = f64::from(doc.viewport().window_size.1) / doc.viewport().scale_f64();
     let start = rect.y;
@@ -3125,12 +3139,8 @@ pub fn scroll_into_view(doc: &mut BaseDocument, node: NodeId, block: &str) {
         "nearest" => 0.0,
         _ => start,
     };
-    // `scroll_viewport_by`'s y is inverted, as `interact::apply_scroll` and `scroll_to` write it.
     let delta = delta.clamp(-1e9, 1e9);
-    if delta != 0.0 {
-        doc.scroll_viewport_by(0.0, -delta);
-        doc.shell_provider.request_redraw();
-    }
+    (delta != 0.0).then_some(delta)
 }
 
 /// `s` with control characters escaped (`\u{1b}`), except `\n` and `\t`. Page text reaches the terminal
@@ -4724,11 +4734,29 @@ fn install<'js>(
     });
     // `Element.scrollIntoView`: the box the layout already has, then a viewport scroll, the same read
     // `find.rs::match_y` and the shell's scroll keys use. No style or layout pass runs.
-    native!("scrollIntoView", |c, d, id: f64, block: String| {
-        let id = node(&c, d, id)?;
-        scroll_into_view(d, id, &block);
-        Ok::<_, Error>(())
-    });
+    let into_view_scrolls = scrolls.clone();
+    native!(
+        "scrollIntoView",
+        |c, d, id: f64, block: String, smooth: bool| {
+            let id = node(&c, d, id)?;
+            if !smooth {
+                scroll_into_view(d, id, &block);
+                return Ok::<_, Error>(());
+            }
+            // `behavior: 'smooth'`: the move is the shell's to glide, queued like a smooth `scrollBy`.
+            if let Some(delta) = scroll_into_view_delta(d, id, &block) {
+                let mut slot = into_view_scrolls.borrow_mut();
+                slot.1 = true;
+                let clamp = |y: f64| y.clamp(-MAX_SCROLL_OFFSET, MAX_SCROLL_OFFSET);
+                slot.0 = Some(match slot.0 {
+                    Some(ScrollRequest::To(y)) => ScrollRequest::To(clamp(y + delta)),
+                    Some(ScrollRequest::By(dy)) => ScrollRequest::By(clamp(dy + delta)),
+                    None => ScrollRequest::By(delta),
+                });
+            }
+            Ok::<_, Error>(())
+        }
+    );
     native_write!("setTitle", |c, d, b, s: String| {
         b.text(&c, s.len())?;
         // A page with no <title> gets one in <head>, so the assignment is not silently dropped.
@@ -5258,12 +5286,15 @@ fn install<'js>(
     // forever. A non-finite request is dropped before it reaches the slot, and every coalesced sum is
     // held to the same ±1e9 the shell clamps to, so two finite requests cannot reach an infinity
     // either.
-    native!("scroll", |_c, _d, absolute: bool, y: f64| {
+    native!("scroll", |_c, _d, absolute: bool, y: f64, smooth: bool| {
         if !y.is_finite() {
             return Ok::<_, Error>(());
         }
         let y = y.clamp(-MAX_SCROLL_OFFSET, MAX_SCROLL_OFFSET);
         let mut slot = queued_scrolls.borrow_mut();
+        // The last request's `behavior` is the move's, as the last one's offset is.
+        slot.1 = smooth;
+        let slot = &mut slot.0;
         *slot = Some(match (*slot, absolute) {
             (Some(ScrollRequest::To(y0)), false) => {
                 ScrollRequest::To((y0 + y).clamp(-MAX_SCROLL_OFFSET, MAX_SCROLL_OFFSET))

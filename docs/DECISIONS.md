@@ -5632,6 +5632,34 @@ fetched both suites; with the proxy pointed at a closed port it printed `GATE fa
 fetch failed (offline?)`; with `MEOW_ALLOW_SKIP=1` it fetched nothing. A second run of the fetch script
 printed "already at" for both. With the data in place, the gate printed `CONFORMANCE ok html5lib=1161/1973`
 and `CONFORMANCE ok html5lib-tokenizer=6793/6824`.
+## D513: Scripts and fragment navigations glide too
+
+Why: after D511 only the scroll keys glided. A page's own `scrollTo({ behavior: 'smooth' })`, its
+`scrollIntoView({ behavior: 'smooth' })` and a `location.hash` jump still moved the viewport in one frame.
+
+How: the pending script scroll carries the behavior of the last request in the tick (the prelude passes
+`behavior === 'smooth'` to the native), and the shell's tick glides to a smooth one through the same
+`PageDoc::glide_to` the keys use; a smooth `By` counts from where a running glide is going, so two in a
+row add up. `scrollIntoView` with `behavior: 'smooth'` queues its distance as a smooth `By` (the
+distance is `meow_js::scroll_into_view_delta`, split out of `scroll_into_view`, which still jumps for
+the other behaviors). A fragment navigation the window routes (`fragment_navigation` in `main.rs`)
+goes through `PageDoc::glide_to_fragment`: blitz-dom's fragment scroll runs, the jump is put back
+before anything has heard it, and the same distance is glided. `'instant'`, `'auto'` and the
+two-number form still jump and end a running glide where they land. The existing
+`window_scroll_to_and_by_move_the_viewport_and_fire_one_event_per_move` (`js_events.rs`), which pinned
+`behavior: 'smooth'` as an instant move, now asks for `'instant'` in that step, with the orchestrator's
+leave, and `scroll_into_view_honors_block_alignment` (`find_scroll.rs`) does the same in its one smooth
+case, which checks alignment, not timing; the smooth cases have their own tests.
+
+Not covered, and recorded in KNOWN_ISSUES: a clicked `#fragment` link (blitz-dom scrolls it itself while
+it handles the click), the wheel, element scroll containers, and CSS `scroll-behavior`.
+
+Ceiling: no new queue; the one pending script scroll and the one glide of D511.
+
+Verify: `crates/meow-shell/tests/smooth_scroll.rs`: `a_smooth_script_scroll_to_glides_and_an_instant_one_jumps`,
+`smooth_scroll_bys_add_up_from_the_running_target`, `a_smooth_scroll_into_view_glides_to_the_element`
+and `a_fragment_navigation_glides`; `js_events.rs` and `interaction.rs` (the jumping `scroll_into_view`)
+stay green.
 Date: 2026-12-21.
 
 ## D510: Huge CSS lengths are clamped before layout

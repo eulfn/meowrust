@@ -981,9 +981,15 @@ impl Shell {
         let Some(view) = self.inner.windows.get_mut(&window_id) else {
             return false;
         };
-        let mut doc = view.doc.inner_mut();
-        let done = scroll_to_fragment(&mut doc, url, marked);
-        drop(doc);
+        // A page glides to its fragment (Smooth scrolling is the shell's); any other document jumps.
+        let done = if let Some(page) =
+            (&mut *view.doc as &mut dyn std::any::Any).downcast_mut::<PageDoc>()
+        {
+            page.glide_to_fragment(url, marked, Instant::now())
+        } else {
+            let mut doc = view.doc.inner_mut();
+            scroll_to_fragment(&mut doc, url, marked)
+        };
         if done {
             view.request_redraw();
             self.dropdown.dismiss();
