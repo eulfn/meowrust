@@ -120,4 +120,14 @@
   the node is, not hidden behind a `get_node` guard in `flush()`.
 - Verify: `crates/meow-js/tests/inner_html_budget.rs::a_cut_parse_with_recorded_nodes_leaves_nothing_stale`.
 
+## Fifth change: line-break widths are clamped (`src/layout/inline/layout.rs`, `src/layout/list.rs`)
+
+- Why: a CSS length far past what layout holds (`padding:1e308px`) reached parley 0.14.0's line breaker
+  as an infinite or overflowing max advance, which trips its `layout_max_advance` debug assert and
+  breaks lines at garbage widths in release.
+- The change: the width handed to parley's line breaker (`device_width` in inline layout, and an
+  outside list marker's width) passes through `stylo_taffy::convert::layout_px`, the clamp the
+  vendored stylo_taffy applies to every length it hands taffy (`vendor/stylo_taffy/VENDORED.md`).
+- Verify: `huge_padding_text` and `huge_offsets_grid` in `crates/meow-corpus/tests/corpus.rs`.
+
 Nothing else upstream changed.
