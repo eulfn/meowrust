@@ -217,6 +217,75 @@ fn a_loaded_page_keeps_corruption_found_at_save_time() {
     assert!(!dir.join(format!("{name}.aside")).exists());
 }
 
+/// A store file over the all-origin quota is not this module's (it caps a file at the quota), so a
+/// planted one is kept aside and the write lands: refusing it left every `setItem` of that origin
+/// throwing and each tick re-reading the file.
+#[test]
+fn a_planted_oversized_store_is_kept_aside_and_the_write_lands() {
+    let dir = storage("planted-oversize");
+    let name = "https%3A%2F%2Fa.example.json";
+    let path = dir.join(name);
+    let planted = vec![b'x'; TOTAL_CAP as usize + 1];
+    std::fs::write(&path, &planted).unwrap();
+    let (doc, errs) = run(
+        "https://a.example/",
+        r#"<p id="o"></p><script>
+         var r = "ok";
+         try { localStorage.setItem("k", "v"); } catch (e) { r = e.name; }
+         document.getElementById("o").textContent = r + "/" + localStorage.getItem("k");
+         </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "ok/v", "setItem threw");
+    assert_eq!(
+        std::fs::read(dir.join(format!("{name}.aside"))).unwrap(),
+        planted,
+        "the planted bytes were not kept"
+    );
+    assert!(
+        std::fs::read_to_string(dir.join(name))
+            .unwrap()
+            .contains(r#""k":"v""#),
+        "the write did not land"
+    );
+}
+
+/// A store file the process cannot read is kept aside too, not refused on every write. Root reads a
+/// 0000 file anyway, so the probe skips itself there.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_store_is_kept_aside_and_the_write_lands() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = storage("planted-unreadable");
+    let name = "https%3A%2F%2Fb.example.json";
+    let path = dir.join(name);
+    let foreign = "https://b.example\n{\"old\":\"kept\"}";
+    std::fs::write(&path, foreign).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&path).is_ok() {
+        return;
+    }
+    let (doc, errs) = run(
+        "https://b.example/",
+        r#"<p id="o"></p><script>
+         var r = "ok";
+         try { localStorage.setItem("k", "v"); } catch (e) { r = e.name; }
+         document.getElementById("o").textContent = r + "/" + localStorage.getItem("k");
+         </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(text(&doc, "o"), "ok/v", "setItem threw");
+    let aside = dir.join(format!("{name}.aside"));
+    // The rename keeps the 0000 mode, so read the kept copy back through a mode the test can open.
+    std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(aside).unwrap(),
+        foreign,
+        "the unreadable file was not kept"
+    );
+}
+
 #[test]
 fn missing_and_clean_stores_need_no_aside() {
     let dir = storage("clean-save");

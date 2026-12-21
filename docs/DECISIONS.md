@@ -5757,3 +5757,29 @@ a CORS answer is refused, and `script-src` refuses a mapped import).
 `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and
 `cargo test --workspace --test modules` (22 passed) are clean on the rebase onto staging.
 Date: 2026-12-22.
+
+## D518: A script's cookie is saved, and `Secure` needs a secure origin
+
+Why: the review of script cookies found two losses and one missing rule. A `document.cookie` write filed
+into the shared jar never marked the saved cookies dirty, so the cookie reached the profile only through the
+exit save and a crash lost it. The write filed the page's string as given, so a `Max-Age` cookie was saved
+relative; the load skips every line with no `Expires`, so a consent banner came back after each restart. And
+a page over http could mark a cookie `Secure`: RFC 6265bis 5.6 forbids that from a non-secure origin, and the
+jar accepted it and sent it over https.
+
+How: `set_document_cookie` files `absolute_expiry(value)`, the call `file_hop_cookies` and
+`keep_cookie_attributes` already make; marks the saved cookies dirty when the jar is the shared one, as the
+response path's `Set-Cookie` step does; and drops a write carrying `Secure` when the document's origin is not
+a secure context — the same `secure_context` the read uses, so https and loopback keep it. Nothing about the
+write's bounds changed, and the response path's rule set is unchanged.
+
+Not covered: a v1 cookie file still loads every cookie as `HttpOnly` (`Legacy cookies load as HttpOnly`). A
+response's `Secure` cookie from an http URL is still filed, as that entry's "not covered" says.
+
+Verify: `crates/meow-net/tests/cookie_persist.rs` gained two tests, both RED on staging first
+(`a_script_cookie_write_with_a_max_age_is_saved_for_the_next_run` found the file never written;
+`a_script_cannot_mark_a_cookie_secure_from_an_insecure_origin` read `sc_from_http=1; sc_from_https=1` back out
+of the jar) and GREEN after; the rest of that file, `crates/meow-js/tests/document_cookie.rs` and
+`crates/meow-shell/tests/document_cookie_jar.rs` stay green, with `cargo fmt --all --check` and
+`cargo clippy --workspace --all-targets -- -D warnings`.
+Date: 2026-12-21.

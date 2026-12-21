@@ -327,7 +327,8 @@ fn store_file(url: &url::Url, persistent: bool) -> Option<(String, PathBuf)> {
 }
 
 fn read_storage(path: &Path, origin: &str) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
+    // The same bound as a save: a planted file over the quota is not read into memory.
+    let text = String::from_utf8(read_store_bytes(path).ok()?).ok()?;
     let (stored, items) = text.split_once('\n')?;
     (stored == origin).then(|| items.to_owned())
 }
@@ -356,6 +357,9 @@ fn read_store_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Keep `path` aside, but only while it still holds `bytes`. The compare and the rename are two steps,
+/// so this narrows the window another tab could save in; it does not close it, and a file that changed
+/// is refused with `WouldBlock` instead of being kept aside under the wrong bytes.
 fn keep_store_if_unchanged(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if read_store_bytes(path)? != bytes {
         return Err(std::io::Error::new(
@@ -366,12 +370,27 @@ fn keep_store_if_unchanged(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     keep_aside(path)
 }
 
-/// Even clear() must preserve a broken or foreign store. Refuse the write if the
-/// complete file cannot be read within the on-disk quota or changes before the aside.
+/// Even `clear()` must preserve a broken or foreign store: it is kept aside, never refused for ever.
+/// A file this module could not have written — over the total quota, or one the process may not read —
+/// is kept aside without the compare, since there are no readable bytes to compare; refusing it left
+/// every `setItem` of that origin throwing while each tick read the file again. A readable file that
+/// is not this origin's live JSON is compared and then kept aside, and a transient read error is still
+/// refused, so the next tick retries it.
 fn storage_before_write(path: &Path, origin: &str) -> std::io::Result<Option<StoreEntries>> {
     let bytes = match read_store_bytes(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::InvalidData | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            return match keep_aside(path) {
+                Ok(()) => Ok(None),
+                Err(_) => Err(e),
+            };
+        }
         Err(e) => return Err(e),
     };
     if let Ok(text) = std::str::from_utf8(&bytes)
