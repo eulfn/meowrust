@@ -120,3 +120,100 @@ fn a_selected_address_collapses_to_an_end_and_a_wide_character_is_one_step() {
     e.delete_forward();
     assert_eq!(e.text, "", "Delete on a selection clears it");
 }
+
+/// A 4000-character address: long enough that a title printing all of it puts the caret out of reach.
+fn long_address() -> String {
+    let head = "http://example.test/";
+    let tail = "/the-end-of-the-address";
+    format!("{head}{}{tail}", "a".repeat(4000 - head.len() - tail.len()))
+}
+
+/// The typed part of the title, between the prompt and the key hint.
+fn typed_part(title: &str) -> String {
+    title
+        .strip_prefix("Go to: ")
+        .and_then(|rest| rest.strip_suffix("  (Enter loads, Esc cancels)"))
+        .unwrap_or_else(|| panic!("unexpected title: {title}"))
+        .to_owned()
+}
+
+#[test]
+fn a_long_address_at_the_caret_end_is_windowed_to_its_tail() {
+    let url = long_address();
+    assert_eq!(url.len(), 4000);
+    let e = UrlEntry::typed(url.clone());
+    let shown = typed_part(&e.title());
+    assert!(
+        shown.chars().count() <= 120,
+        "title is bounded: {} chars",
+        shown.chars().count()
+    );
+    assert!(
+        shown.ends_with(&format!("{}_", &url[url.len() - 20..])),
+        "shows the tail and the caret: {shown}"
+    );
+    assert_eq!(e.text, url, "the entry text is unchanged");
+}
+
+#[test]
+fn a_long_address_with_the_caret_at_the_start_shows_its_beginning() {
+    let url = long_address();
+    let mut e = UrlEntry::typed(url.clone());
+    e.move_caret(Caret::Start);
+    let shown = typed_part(&e.title());
+    assert!(shown.chars().count() <= 120, "bounded: {shown}");
+    assert!(
+        shown.starts_with(&format!("│{}", &url[..30])),
+        "starts at the beginning: {shown}"
+    );
+    assert!(shown.ends_with('…'), "clipped at the end: {shown}");
+    assert_eq!(e.text, url);
+}
+
+#[test]
+fn a_long_address_with_the_caret_in_the_middle_shows_text_either_side() {
+    let url = long_address();
+    let mut e = UrlEntry::typed(url.clone());
+    e.place_caret(2000);
+    let shown = typed_part(&e.title());
+    assert!(shown.chars().count() <= 120, "bounded: {shown}");
+    let (before, after) = shown.split_once('│').expect("caret marker");
+    assert!(
+        before.ends_with(&url[1990..2000]),
+        "text before the caret: {before}"
+    );
+    assert!(
+        after.starts_with(&url[2000..2010]),
+        "text after the caret: {after}"
+    );
+    assert!(before.starts_with('…') && after.ends_with('…'));
+    assert_eq!(e.text, url);
+}
+
+#[test]
+fn a_selection_near_the_end_is_bracketed_inside_the_window() {
+    let url = long_address();
+    let mut e = UrlEntry::typed(url.clone());
+    let from = url.len() - 12;
+    e.select_range(from, url.len());
+    let shown = typed_part(&e.title());
+    assert!(shown.chars().count() <= 120, "bounded: {shown}");
+    assert!(
+        shown.contains(&format!("[{}]", &url[from..])),
+        "the selection in brackets: {shown}"
+    );
+    assert!(shown.starts_with('…'), "clipped at the start: {shown}");
+    assert_eq!(e.text, url);
+}
+
+#[test]
+fn a_short_address_title_is_unchanged() {
+    let e = UrlEntry::typed("example.org".into());
+    assert_eq!(e.title(), "Go to: example.org_  (Enter loads, Esc cancels)");
+    let mut e = UrlEntry::typed("example.org".into());
+    e.select_range(8, 11);
+    assert_eq!(
+        e.title(),
+        "Go to: example.[org]  (Enter loads, Esc cancels)"
+    );
+}

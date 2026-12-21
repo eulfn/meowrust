@@ -56,9 +56,10 @@
   the selection. The dropdown shows up to six matches from local history and bookmarks. Up and Down move
   the highlight, Enter opens the highlighted match or the typed address, and a click opens a match.
   Escape dismisses the dropdown before leaving the field. Clipboard operations and real-window input
-  still need a window to verify. Long addresses do not scroll to keep the caret in view. While a page
-  loads, a thin bar grows along the top (D357), and the stop button at the right end of the address row
-  stops the load (D453).
+  still need a window to verify. The drawn field shows a long address from its start, without scrolling
+  to the caret; the window title windows it around the caret or selection (The address-bar title windows
+  a long address). While a page loads, a thin bar grows along the top (D357), and the stop button at the
+  right end of the address row stops the load (D453).
 - **Smooth scrolling covers keys, scripts, fragments, line wheels and scroll boxes (D511, D513, D517, D534).**
   The scroll keys, `scrollTo`/`scrollBy`/`scrollIntoView` with `behavior: 'smooth'` on the window or an element, a
   fragment navigation the window routes, a clicked or Enter-activated `#fragment` link and a wheel turned in lines

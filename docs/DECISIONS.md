@@ -6207,3 +6207,24 @@ Verify: `crates/meow-net/tests/it/csp_policy.rs::frame_src_restricts_frames_thro
 frame_src_none_never_requests_the_frames_document` (RED on staging under `frame-src 'none'`) and
 `a_frame_redirect_is_judged_again_on_each_hop`; the `csp` and `it` CSP/provider suites pass unchanged.
 Date: 2026-12-22.
+
+## D545: The address-bar title windows a long address
+
+Why: `UrlEntry::title` printed the whole `shown()` string, so an address up to `MAX_ENTRY_BYTES`
+(8 KiB) put a page-length string in the window title and pushed the caret or selection marker out of
+view. A long address must still show where the caret is and the text around it.
+
+How: `windowed_shown` in `crates/meow-shell/src/nav.rs` shows at most `TITLE_WINDOW` (40) characters
+either side of the caret or selection, clipping with `…` and, for a selected span longer than the
+window, clipping inside the brackets. The title uses it; `shown()` stays full for its callers, and
+`text`, `MAX_ENTRY_BYTES` and caret movement are untouched. An entry that fits comes out byte for
+byte as `shown()` did. No cap moved and no policy loosened.
+
+Verify: `crates/meow-shell/tests/address_caret.rs` — `a_long_address_at_the_caret_end_is_windowed_to_its_tail`,
+`a_long_address_with_the_caret_at_the_start_shows_its_beginning`,
+`a_long_address_with_the_caret_in_the_middle_shows_text_either_side`,
+`a_selection_near_the_end_is_bracketed_inside_the_window` and `a_short_address_title_is_unchanged`
+were RED first (the title printed all 4000 characters) and GREEN after; `address_caret`,
+`address_select`, `address_accept` and `address_suggest` pass, with `cargo fmt --all --check` and
+`cargo clippy --workspace --all-targets -- -D warnings`.
+Date: 2026-12-22.
