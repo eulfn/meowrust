@@ -396,12 +396,7 @@
   are sent on every
   top-level navigation, as a browser sends `Lax` for a top-level GET. | minor |
   audit-samesite-strict (D167) | open, one line until the jar scopes cookies to a request
-- A cookie filed under a directory this request's path does not name is not in the pre-request snapshot, so a host-only `SameSite=Strict` cookie there is not withheld on a cross-site hop, and a `Domain=` cookie from this host would not have it restored. The old scan had the same hole for a cookie no other cookie named; the snapshot now probes only the request's default paths and a cookie's own `Path`, so the hole is explicit and the scan is bounded (033ffbc review 2), and since D209 it walks the jar's own acceptance order rather than every cookie — so a cookie another thread files into the shared jar between that order and the jar read is not in the snapshot either. | minor | cookie-snapshot-cost | open, by design
 - A cookie filed under a directory this request's path does not name is not in the pre-request snapshot, so a `Domain=` cookie from this host would not have it restored. (A cross-site hop sends from a jar of its own built from that snapshot less the `SameSite=Strict` cookies, so a missed cookie is one the hop does not send, never a Strict one it sends: `crates/meow-net/tests/it/strict_snapshot.rs`.) The old scan had the same hole for a cookie no other cookie named; the snapshot now probes only the request's default paths and a cookie's own `Path`, so the hole is explicit and the scan is bounded (033ffbc review 2), and since D209 it walks the jar's own acceptance order rather than every cookie — so a cookie another thread files into the shared jar between that order and the jar read is not in the snapshot either. | minor | cookie-snapshot-cost | open, by design
-- `document.cookie` is a stub: the prelude's getter always returns `""` and its setter drops the write, so a
-  page's cookie-based login (double-submit CSRF), consent banner or session check reads an empty jar and can
-  never set one. A parked task covers it (`held/lith-03-document-cookie`). | minor | audit-document-cookie |
-  open, parked
 - **Cross-origin `fetch()` and XHR (CORS, D373)**: another origin answers the page only when its
   `Access-Control-Allow-Origin` is `*` or the page's origin, and a request that is not a simple one is
   preflighted with `OPTIONS` first. No credentials ever go cross-origin: no cookies on any hop,

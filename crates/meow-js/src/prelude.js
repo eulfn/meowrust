@@ -683,9 +683,19 @@
     return o;
   };
   const styleLive = (t) => (t.cur ??= styleDecls(t.id));
+  // Every write goes through here, so the text Blitz parses and the copy the reads answer come from one
+  // decision. A trailing `!important` is split off first: left in the value, Blitz's parse fails and it
+  // drops the declaration while the mirror would still report it. A value that is empty or all
+  // whitespace is a removal, as it is to Blitz (`setStyle` removes the declaration), so it leaves the
+  // mirror too.
   const stylePut = (t, k, value, priority = "") => {
+    const important = /!\s*important$/i.exec(value);
+    if (important) {
+      value = value.slice(0, important.index).trimEnd();
+      priority = "important";
+    }
     n.setStyle(t.id, k, value);
-    if (value === "") styleLive(t).delete(k);
+    if (value.trim() === "") styleLive(t).delete(k);
     else styleLive(t).set(k, { value, priority });
   };
   // The CSS properties a declaration answers `in` for and lists in `for…in`, camelCase as a browser's
@@ -803,11 +813,7 @@
         for (const d of String(v).split(";")) {
           const i = d.indexOf(":");
           if (i <= 0) continue;
-          const value = d.slice(i + 1).trim();
-          const important = /!\s*important$/i.exec(value);
-          stylePut(t, d.slice(0, i).trim().toLowerCase(),
-            important ? value.slice(0, important.index).trimEnd() : value,
-            important ? "important" : "");
+          stylePut(t, d.slice(0, i).trim().toLowerCase(), d.slice(i + 1).trim());
         }
       } else if (p === "cssFloat") stylePut(t, "float", String(v));
       else stylePut(t, kebab(String(p)), String(v));

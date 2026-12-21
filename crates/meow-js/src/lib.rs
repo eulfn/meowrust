@@ -39,8 +39,10 @@ pub const SCRIPT_BUDGET: Duration = Duration::from_secs(2);
 /// The most JS time a page can have banked outside a sliced load. Each call's
 /// [`SCRIPT_BUDGET`] is clamped to what is left of it.
 pub const PAGE_BUDGET: Duration = Duration::from_secs(5);
-/// Heavy pages run their scripts to the end: allow six times the observed ~5 s load on BBC News,
-/// while bounding a long queue of scripts that each stay inside their own interrupt budget.
+/// Heavy pages run their scripts to the end: a sliced load on a tab that is on screen may spend this
+/// much, while bounding a long queue of scripts that each stay inside their own interrupt budget. It
+/// is not a measured need — the ~5 s BBC News load was cut by the old page cap, so its real time is
+/// unknown — and a hidden tab earns none of it.
 const LOAD_BUDGET: Duration = Duration::from_secs(30);
 /// How much of the page's spent budget comes back per unit of idle time (FR4): a page that has used its
 /// burst earns a quarter of a second of JS per second it is not running, so a long-lived page keeps
@@ -1526,7 +1528,7 @@ pub struct Js {
     /// must keep working when the user clicks 5 s after it loaded.
     spent: Cell<Duration>,
     load_spent: Cell<Duration>,
-    in_load_slice: Cell<bool>,
+    in_load_slice: Rc<Cell<bool>>,
     /// When the last call into JS ended (or the engine started): idle time since then refills `spent`.
     last: Cell<Instant>,
     /// Whether this page is the active tab (D129); a hidden tab refills at [`PAGE_REFILL_HIDDEN`].
@@ -1987,7 +1989,7 @@ impl Js {
             t0,
             spent: Cell::new(Duration::ZERO),
             load_spent: Cell::new(Duration::ZERO),
-            in_load_slice: Cell::new(false),
+            in_load_slice: Rc::new(Cell::new(false)),
             last: Cell::new(t0),
             visible: Cell::new(true),
             page_deadline,
@@ -2116,12 +2118,19 @@ impl Js {
         self.tree_changes.get()
     }
 
+    /// Whether this call's time comes out of the load allowance: a finite slice of the document's
+    /// scripts on a tab that is on screen. A hidden tab earns no allowance at all, so its slices charge
+    /// the page budget like any other call — a parked tab cannot hold 30 s of every turn of the shell.
+    fn load_slice(&self) -> bool {
+        self.in_load_slice.get() && self.visible.get()
+    }
+
     /// Start of a call into JS: it gets at most `SCRIPT_BUDGET`, and never more than what is left of
     /// the current page or load allowance. Returns the start, for [`charge`](Self::charge).
     fn reset_budget(&self) -> Instant {
         let now = Instant::now();
         self.refill(now);
-        let left = if self.in_load_slice.get() {
+        let left = if self.load_slice() {
             LOAD_BUDGET.saturating_sub(self.load_spent.get())
         } else {
             let budget = PAGE_BUDGET_OVERRIDE.with(Cell::get).unwrap_or(PAGE_BUDGET);
@@ -2185,7 +2194,7 @@ impl Js {
     /// End of a call into JS: charge the allowance that supplied its deadline.
     fn charge(&self, start: Instant) {
         let now = Instant::now();
-        let spent = if self.in_load_slice.get() {
+        let spent = if self.load_slice() {
             &self.load_spent
         } else {
             &self.spent
@@ -4096,6 +4105,17 @@ impl Active {
 impl Drop for Active {
     fn drop(&mut self) {
         ACTIVE.with(|a| *a.borrow_mut() = self.0.clone());
+    }
+}
+
+/// Clears [`Js::in_load_slice`] however the slice's call into JS ends. A panic unwinds past any
+/// trailing `set(false)`, and the page would then charge every later call to an exhausted load
+/// allowance that nothing refills: after its first slice the page would be dead.
+struct LoadSlice(Rc<Cell<bool>>);
+
+impl Drop for LoadSlice {
+    fn drop(&mut self) {
+        self.0.set(false);
     }
 }
 
@@ -7298,6 +7318,7 @@ impl Js {
             return (true, Vec::new());
         }
         self.in_load_slice.set(slice != Duration::MAX);
+        let _slice = LoadSlice(Rc::clone(&self.in_load_slice));
         let started = Instant::now();
         let mut errors = vec![];
         let done = self.enter(doc, |_| {
@@ -7353,7 +7374,6 @@ impl Js {
             }
             empty
         });
-        self.in_load_slice.set(false);
         for e in self.take_errors() {
             push_error(&mut errors, e);
         }

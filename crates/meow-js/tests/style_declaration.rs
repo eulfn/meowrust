@@ -101,6 +101,57 @@ fn declaration_priority_survives_cssom_reads_and_css_text() {
     );
 }
 
+/// A trailing `!important` in a value written through a property setter or `setProperty` is split off
+/// before Blitz parses it: left in the text the parse fails and Blitz drops the declaration while the
+/// mirror still reports it. The priority reads back as `important`, and the value is applied.
+#[test]
+fn a_trailing_important_in_a_value_is_split_before_blitz_parses_it() {
+    let (mut doc, errs) = run(
+        r#"<title>t</title><div id=d style="color: blue">x</div><script>
+        var s = document.getElementById('d').style;
+        s.color = 'red !important';
+        s.setProperty('background-color', 'rgb(1, 2, 3) !important');
+        document.title = [s.getPropertyValue('color'), s.getPropertyPriority('color'),
+          s.getPropertyValue('background-color'), s.getPropertyPriority('background-color'),
+          s.cssText].join('|');
+      </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        doc.find_title_node().unwrap().text_content(),
+        "red|important|rgb(1, 2, 3)|important|\
+         color: red !important; background-color: rgb(1, 2, 3) !important"
+    );
+    doc.resolve_at_time_origin();
+    let id = doc.get_element_by_id("d").expect("#d");
+    assert_eq!(doc.resolved_style_value(id, "color"), "rgb(255, 0, 0)");
+    assert_eq!(
+        doc.resolved_style_value(id, "background-color"),
+        "rgb(1, 2, 3)"
+    );
+}
+
+/// A whitespace-only value removes the declaration in Blitz, and it leaves the mirror too: the
+/// declaration is gone from `length`, `cssText` and `getPropertyValue`.
+#[test]
+fn a_whitespace_only_value_removes_the_declaration_from_the_mirror() {
+    let (doc, errs) = run(
+        r#"<title>t</title><div id=d style="color: red"></div><script>
+        var s = document.getElementById('d').style;
+        s.setProperty('color', '   ');
+        var out = [s.getPropertyValue('color'), s.length, JSON.stringify(s.cssText)];
+        s.width = '  ';
+        out.push(s.getPropertyValue('width'), s.length, JSON.stringify(s.cssText));
+        document.title = out.join('|');
+      </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        doc.find_title_node().unwrap().text_content(),
+        "|0|\"\"||0|\"\""
+    );
+}
+
 /// The polyfill's pattern, cut down: a wrapper whose prototype forwards every listed property to the
 /// element's own style is installed as `el.style`. A write the page makes afterwards must reach the
 /// element: once laid out, the hidden `<div>` takes no height.
