@@ -556,6 +556,28 @@ fn img_src_judges_every_image_url_including_data() {
     assert!(meow_net::ScriptPolicy::parse("").allows_image(doc, "https://example.test/i.png"));
 }
 
+/// `font-src` (falling back to `default-src`) holds the fonts a page's stylesheets name: under
+/// `font-src 'none'` the font server is never asked, where the same page without the header fetches
+/// it.
+#[test]
+fn font_src_none_never_fetches_the_pages_font() {
+    const FACE: &str = "<style>@font-face{font-family:face;src:url(/f.woff2) format('woff2')}\
+                         #box{font-family:face}</style><div id=box>x</div>";
+    for (header, fetched) in [
+        ("Content-Security-Policy: font-src 'none'\r\n", false),
+        ("", true),
+    ] {
+        let (base, log) = serve(header, FACE.to_owned(), String::new());
+        let doc = page(&format!("{base}/page"));
+        let seen = asked_within(&log, "/f.woff2", Duration::from_millis(500));
+        assert_eq!(seen, fetched, "{header:?}: /f.woff2 was requested={seen}");
+        assert!(
+            width(&doc, "box") > 200.0,
+            "{header:?}: the page did not lay out"
+        );
+    }
+}
+
 /// A loopback server for a page and its stylesheet: a `.css` path answers `sheet` as `text/css`,
 /// everything else answers `page` as `text/html`, and every path is recorded. `header` is the
 /// response header block (the page's `Content-Security-Policy` or nothing).

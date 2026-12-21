@@ -3,6 +3,8 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -40,6 +42,41 @@ fn serve(files: &'static [(&'static str, &'static str)]) -> String {
         }
     });
     base
+}
+
+/// [`serve`], counting the requests it takes.
+fn serve_counted(files: &'static [(&'static str, &'static str)]) -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&hits);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            counted.fetch_add(1, Ordering::Relaxed);
+            stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => raw.extend_from_slice(&buf[..n]),
+                }
+            }
+            let request = String::from_utf8_lossy(&raw).into_owned();
+            let path = request.split(' ').nth(1).unwrap_or("");
+            let response = match files.iter().find(|(p, _)| *p == path) {
+                Some((_, body)) => format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ),
+                None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            };
+            stream.write_all(response.as_bytes()).ok();
+        }
+    });
+    (base, hits)
 }
 
 fn page(html: &str, url: &str) -> (BaseDocument, Js) {
@@ -350,6 +387,58 @@ fn a_worker_fetch_is_held_to_the_pages_connect_src() {
     assert!(errors.is_empty(), "{errors:?}");
     let js = js.expect("engine");
     assert_eq!(until(&mut doc, &js, "TypeError"), "TypeError");
+}
+
+/// `worker-src` (falling back to `child-src`, then `default-src`) holds the script a worker starts
+/// from: under `worker-src 'none'` `new Worker` throws and the script is never fetched; `'self'`
+/// admits it.
+#[test]
+fn a_worker_is_held_to_the_pages_worker_src() {
+    for (policy, made) in [("worker-src 'none'", false), ("worker-src 'self'", true)] {
+        let (base, hits) = serve_counted(&[("/w.js", "postMessage('up');")]);
+        let url = format!("{base}/page.html");
+        let mut doc = HtmlDocument::from_html(
+            r#"<p id="o">waiting</p><script>
+              try {
+                new Worker("/w.js").onmessage = function (e) { document.getElementById("o").textContent = e.data; };
+                document.getElementById("o").textContent = "made";
+              } catch (e) { document.getElementById("o").textContent = e.name; }
+            </script>"#,
+            DocumentConfig {
+                base_url: Some(url.clone()),
+                html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+                ..DocumentConfig::default()
+            },
+        )
+        .into_inner();
+        let policy = meow_net::ScriptPolicy::parse(policy);
+        let (js, errors) = meow_js::start_with_policy(&mut doc, Some(&url), Some(&policy));
+        assert!(errors.is_empty(), "{errors:?}");
+        let js = js.expect("engine");
+        if made {
+            assert_eq!(
+                until(&mut doc, &js, "up"),
+                "up",
+                "{policy:?}: the worker did not answer"
+            );
+            assert_eq!(
+                hits.load(Ordering::Relaxed),
+                1,
+                "{policy:?}: the worker's script was not fetched"
+            );
+        } else {
+            assert_eq!(
+                until(&mut doc, &js, "SecurityError"),
+                "SecurityError",
+                "{policy:?}: new Worker did not throw"
+            );
+            assert_eq!(
+                hits.load(Ordering::Relaxed),
+                0,
+                "{policy:?}: the refused worker's script was fetched"
+            );
+        }
+    }
 }
 
 /// A worker that posts as fast as it can is drained a bounded batch per poll, and every message

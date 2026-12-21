@@ -71,11 +71,12 @@ impl Kind {
         }
     }
 
-    /// Blitz sends an image, font and iframe with no `Accept`; a linked stylesheet carries Fetch's
-    /// "style" destination accept.
+    /// Blitz sends an image and an iframe with no `Accept`; a font carries the stamp its `@font-face`
+    /// request is marked with and a linked stylesheet Fetch's "style" destination accept.
     fn accept(self) -> Option<&'static str> {
         match self {
             Kind::Stylesheet => Some("text/css,*/*;q=0.1"),
+            Kind::Font => Some(FONT_ACCEPT),
             _ => None,
         }
     }
@@ -113,18 +114,25 @@ enum At {
 enum Out {
     Loaded,
     Refused(&'static str),
-    /// A kind whose directive (`font-src`, `frame-src`) this build does not implement: the row only
-    /// requires that `img-src` never refuses it.
+    /// A kind whose directive (`frame-src`) this build does not implement: the row only requires
+    /// that `img-src` never refuses it.
     ImgSrcNever,
 }
 
 const IMG_SELF: &str = "img-src 'self'";
 const DEFAULT_SELF: &str = "default-src 'self'";
 const IMG_NONE: &str = "img-src 'none'";
+const FONT_SELF: &str = "font-src 'self'";
+const FONT_NONE: &str = "font-src 'none'";
+
+/// The `Accept` vendor/blitz-dom stamps on a font request (`font_request`), the only thing that tells
+/// a font apart from the page's other sub-resources at the provider.
+const FONT_ACCEPT: &str = "font/*,*/*;q=0.8";
 
 /// One row per request kind Blitz sends, per place it comes from, per policy: an image is judged by
-/// `img-src` (with the `default-src` fallback), a stylesheet by `style-src`, and a font or iframe by
-/// a directive this build does not implement yet, so `img-src` must leave them alone.
+/// `img-src` (with the `default-src` fallback), a stylesheet by `style-src`, a font by `font-src`
+/// (with the same fallback), and an iframe by a directive this build does not implement yet, so
+/// `img-src` must leave it alone.
 #[test]
 fn every_sub_resource_kind_is_judged_by_its_own_directive() {
     use At::*;
@@ -139,10 +147,10 @@ fn every_sub_resource_kind_is_judged_by_its_own_directive() {
         (Image, CrossOrigin, IMG_SELF, Refused("img-src")),
         (Image, DataTyped, IMG_SELF, Refused("img-src")),
         (Image, DataUntyped, IMG_SELF, Refused("img-src")),
-        (Font, SameOrigin, IMG_SELF, ImgSrcNever),
-        (Font, CrossOrigin, IMG_SELF, ImgSrcNever),
-        (Font, DataTyped, IMG_SELF, ImgSrcNever),
-        (Font, DataUntyped, IMG_SELF, ImgSrcNever),
+        (Font, SameOrigin, IMG_SELF, Loaded),
+        (Font, CrossOrigin, IMG_SELF, Loaded),
+        (Font, DataTyped, IMG_SELF, Loaded),
+        (Font, DataUntyped, IMG_SELF, Loaded),
         (Iframe, SameOrigin, IMG_SELF, ImgSrcNever),
         (Iframe, CrossOrigin, IMG_SELF, ImgSrcNever),
         (Iframe, DataTyped, IMG_SELF, ImgSrcNever),
@@ -151,16 +159,16 @@ fn every_sub_resource_kind_is_judged_by_its_own_directive() {
         (Stylesheet, CrossOrigin, IMG_SELF, Loaded),
         (Stylesheet, DataTyped, IMG_SELF, Loaded),
         (Stylesheet, DataUntyped, IMG_SELF, Loaded),
-        // default-src 'self': the image and stylesheet lists fall back to it; fonts and frames
-        // still have no directive here, so the row only pins that img-src does not judge them.
+        // default-src 'self': the image, stylesheet and font lists fall back to it; frames still
+        // have no directive here, so the row only pins that img-src does not judge them.
         (Image, SameOrigin, DEFAULT_SELF, Loaded),
         (Image, CrossOrigin, DEFAULT_SELF, Refused("img-src")),
         (Image, DataTyped, DEFAULT_SELF, Refused("img-src")),
         (Image, DataUntyped, DEFAULT_SELF, Refused("img-src")),
-        (Font, SameOrigin, DEFAULT_SELF, ImgSrcNever),
-        (Font, CrossOrigin, DEFAULT_SELF, ImgSrcNever),
-        (Font, DataTyped, DEFAULT_SELF, ImgSrcNever),
-        (Font, DataUntyped, DEFAULT_SELF, ImgSrcNever),
+        (Font, SameOrigin, DEFAULT_SELF, Loaded),
+        (Font, CrossOrigin, DEFAULT_SELF, Refused("font-src")),
+        (Font, DataTyped, DEFAULT_SELF, Refused("font-src")),
+        (Font, DataUntyped, DEFAULT_SELF, Refused("font-src")),
         (Iframe, SameOrigin, DEFAULT_SELF, ImgSrcNever),
         (Iframe, CrossOrigin, DEFAULT_SELF, ImgSrcNever),
         (Iframe, DataTyped, DEFAULT_SELF, ImgSrcNever),
@@ -169,16 +177,16 @@ fn every_sub_resource_kind_is_judged_by_its_own_directive() {
         (Stylesheet, CrossOrigin, DEFAULT_SELF, Refused("style-src")),
         (Stylesheet, DataTyped, DEFAULT_SELF, Refused("style-src")),
         (Stylesheet, DataUntyped, DEFAULT_SELF, Refused("style-src")),
-        // img-src 'none': every image is refused; a stylesheet is another directive's business, and
-        // fonts and frames are not images either.
+        // img-src 'none': every image is refused; a stylesheet or font is another directive's
+        // business, and frames are not images either.
         (Image, SameOrigin, IMG_NONE, Refused("img-src")),
         (Image, CrossOrigin, IMG_NONE, Refused("img-src")),
         (Image, DataTyped, IMG_NONE, Refused("img-src")),
         (Image, DataUntyped, IMG_NONE, Refused("img-src")),
-        (Font, SameOrigin, IMG_NONE, ImgSrcNever),
-        (Font, CrossOrigin, IMG_NONE, ImgSrcNever),
-        (Font, DataTyped, IMG_NONE, ImgSrcNever),
-        (Font, DataUntyped, IMG_NONE, ImgSrcNever),
+        (Font, SameOrigin, IMG_NONE, Loaded),
+        (Font, CrossOrigin, IMG_NONE, Loaded),
+        (Font, DataTyped, IMG_NONE, Loaded),
+        (Font, DataUntyped, IMG_NONE, Loaded),
         (Iframe, SameOrigin, IMG_NONE, ImgSrcNever),
         (Iframe, CrossOrigin, IMG_NONE, ImgSrcNever),
         (Iframe, DataTyped, IMG_NONE, ImgSrcNever),
@@ -187,6 +195,17 @@ fn every_sub_resource_kind_is_judged_by_its_own_directive() {
         (Stylesheet, CrossOrigin, IMG_NONE, Loaded),
         (Stylesheet, DataTyped, IMG_NONE, Loaded),
         (Stylesheet, DataUntyped, IMG_NONE, Loaded),
+        // font-src 'self': the page's own font loads; a cross-origin one and a data: URL, typed or
+        // not, are refused by font-src.
+        (Font, SameOrigin, FONT_SELF, Loaded),
+        (Font, CrossOrigin, FONT_SELF, Refused("font-src")),
+        (Font, DataTyped, FONT_SELF, Refused("font-src")),
+        (Font, DataUntyped, FONT_SELF, Refused("font-src")),
+        // font-src 'none': every font is refused, from every place.
+        (Font, SameOrigin, FONT_NONE, Refused("font-src")),
+        (Font, CrossOrigin, FONT_NONE, Refused("font-src")),
+        (Font, DataTyped, FONT_NONE, Refused("font-src")),
+        (Font, DataUntyped, FONT_NONE, Refused("font-src")),
     ];
 
     for (kind, at, policy, out) in rows {

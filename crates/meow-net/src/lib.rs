@@ -613,6 +613,9 @@ struct Route<'a> {
     /// The page's `style-src`, when the request is a linked stylesheet: judged on every hop as
     /// `image_policy` is, so a redirect cannot carry the sheet to a URL the page could not have named.
     style_policy: Option<(&'a ScriptPolicy, &'a str)>,
+    /// The page's `font-src`, when the request is a font a stylesheet names: judged on every hop as
+    /// `image_policy` is, so a redirect cannot carry the font to a URL the page could not have named.
+    font_policy: Option<(&'a ScriptPolicy, &'a str)>,
     /// The page's `form-action`, when the request is a form POST or a GET form's navigation: judged
     /// on every hop as `image_policy` is, so a redirect cannot carry the submitted body or query to
     /// a URL the policy refuses.
@@ -645,6 +648,7 @@ impl<'a> Route<'a> {
             navigation: false,
             image_policy: None,
             style_policy: None,
+            font_policy: None,
             form_policy: None,
         }
     }
@@ -660,6 +664,7 @@ impl<'a> Route<'a> {
             navigation: false,
             image_policy: None,
             style_policy: None,
+            font_policy: None,
             form_policy: None,
         }
     }
@@ -682,6 +687,15 @@ impl<'a> Route<'a> {
         }
     }
 
+    /// [`for_document`](Self::for_document) for a font a stylesheet names: every hop is judged by the
+    /// page's `font-src` before its request goes out.
+    fn for_font(doc: &'a str, policy: &'a ScriptPolicy) -> Route<'a> {
+        Route {
+            font_policy: Some((policy, doc)),
+            ..Route::for_document(doc)
+        }
+    }
+
     /// A form POST the document at `doc` made: as [`for_document`](Self::for_document), but a top-level
     /// navigation — a cross-site hop's `Set-Cookie` is kept in the shared jar (D177).
     fn for_form_post(doc: &'a str, referrer_policy: ReferrerPolicy) -> Route<'a> {
@@ -694,6 +708,7 @@ impl<'a> Route<'a> {
             navigation: true,
             image_policy: None,
             style_policy: None,
+            font_policy: None,
             form_policy: None,
         }
     }
@@ -722,6 +737,7 @@ impl<'a> Route<'a> {
             navigation: false,
             image_policy: None,
             style_policy: None,
+            font_policy: None,
             form_policy: None,
         }
     }
@@ -739,6 +755,7 @@ impl<'a> Route<'a> {
             navigation: false,
             image_policy: None,
             style_policy: None,
+            font_policy: None,
             form_policy: None,
         }
     }
@@ -754,6 +771,7 @@ impl<'a> Route<'a> {
             navigation: false,
             image_policy: None,
             style_policy: None,
+            font_policy: None,
             form_policy: None,
         }
     }
@@ -2235,7 +2253,8 @@ fn cached_response(hit: cache::Hit, url: &str, limit: usize) -> Result<Raw, NetE
 /// an empty source list, which matches nothing — the fail-closed choice "a CSP directive with no
 /// judgeable source restricts everything". Only a directive absent from the policy says nothing.
 /// `script-src-attr` falls back to `script-src`, then `default-src`, only when it is absent; so do
-/// `style-src-elem` and `style-src-attr` over `style-src`.
+/// `style-src-elem` and `style-src-attr` over `style-src`, `font-src` over `default-src`, and
+/// `worker-src` over `child-src` and then `default-src`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScriptPolicy {
     /// One entry per policy in the header. Empty means "nothing here restricts any resource".
@@ -2260,6 +2279,14 @@ struct Policy {
     /// may be fetched. `None` only when neither directive is named; a list left with no judgeable
     /// source refuses every image.
     image_sources: Option<Vec<Source>>,
+    /// The same for `font-src`, falling back to `default-src`: whether the fonts the document's
+    /// stylesheets name may be fetched. `None` only when neither directive is named; a list left with
+    /// no judgeable source refuses every font.
+    font_sources: Option<Vec<Source>>,
+    /// The same for `worker-src`, falling back to `child-src` and then `default-src`: whether a
+    /// worker's script may be started. `None` only when none of the three is named; a list left with
+    /// no judgeable source refuses every worker.
+    worker_sources: Option<Vec<Source>>,
     /// The same for `form-action`, which has no `default-src` fallback: whether a form may be submitted
     /// to a URL. `None` only when the directive is absent; a list left with no URL source refuses
     /// every submit.
@@ -2335,6 +2362,8 @@ impl ScriptPolicy {
                     || policy.style_sources.is_some()
                     || policy.style_attr_sources.is_some()
                     || policy.image_sources.is_some()
+                    || policy.font_sources.is_some()
+                    || policy.worker_sources.is_some()
                     || policy.form_sources.is_some()
                     || policy.connect_sources.is_some()
             })
@@ -2359,7 +2388,8 @@ impl ScriptPolicy {
     /// Whether this policy names any directive this build judges at all: false for an empty header and
     /// for one whose directives this build does not implement (`frame-src`, `report-uri`). A directive
     /// it implements with no judgeable source still restricts, so it answers true. A policy that names
-    /// only `img-src` or `form-action` answers true even though it restricts no script.
+    /// only `img-src`, `font-src`, `worker-src` or `form-action` answers true even though it restricts
+    /// no script.
     pub fn restricts(&self) -> bool {
         !self.policies.is_empty()
     }
@@ -2428,6 +2458,24 @@ impl ScriptPolicy {
         self.policies
             .iter()
             .all(|policy| policy.allows_image(document, url))
+    }
+
+    /// Whether a font the document's stylesheets name may be fetched from `url` under every policy:
+    /// `font-src`, falling back to `default-src`. A policy that names neither restricts nothing; a
+    /// list left with no judgeable source refuses every font, as the image rule does.
+    pub fn allows_font(&self, document: &str, url: &str) -> bool {
+        self.policies
+            .iter()
+            .all(|policy| policy.allows_font(document, url))
+    }
+
+    /// Whether a worker's script at `url` may be started by the document at `document` under every
+    /// policy: `worker-src`, falling back to `child-src` and then `default-src`. A policy naming none
+    /// of the three restricts nothing; a list left with no judgeable source refuses every worker.
+    pub fn allows_worker(&self, document: &str, url: &str) -> bool {
+        self.policies
+            .iter()
+            .all(|policy| policy.allows_worker(document, url))
     }
 
     /// Whether a linked stylesheet at `url` may be fetched by the document at `document`, under every
@@ -2532,6 +2580,9 @@ impl Policy {
         let mut style_attr: Option<Vec<&str>> = None;
         let mut form: Option<Vec<&str>> = None;
         let mut images: Option<Vec<&str>> = None;
+        let mut fonts: Option<Vec<&str>> = None;
+        let mut workers: Option<Vec<&str>> = None;
+        let mut children: Option<Vec<&str>> = None;
         let mut connect: Option<Vec<&str>> = None;
         let mut fallback: Option<Vec<&str>> = None;
         for directive in text.split(';') {
@@ -2555,6 +2606,11 @@ impl Policy {
                 "style-src-elem" if style_elem.is_none() => style_elem = Some(rest),
                 "style-src-attr" if style_attr.is_none() => style_attr = Some(rest),
                 "img-src" if images.is_none() => images = Some(rest),
+                "font-src" if fonts.is_none() => fonts = Some(rest),
+                // CSP3: a worker's script is held by `worker-src`, falling back to `child-src`, then
+                // `default-src`; the first occurrence of each wins as it does for the rest.
+                "worker-src" if workers.is_none() => workers = Some(rest),
+                "child-src" if children.is_none() => children = Some(rest),
                 // `form-action` has no `default-src` fallback: a policy that names only `default-src`
                 // says nothing about a submit, as CSP3 has it.
                 "form-action" if form.is_none() => form = Some(rest),
@@ -2575,12 +2631,17 @@ impl Policy {
         let style_elem_raw = style_elem.or(style.clone()).or(fallback.clone());
         let style_attr_raw = style_attr.or(style).or(fallback.clone());
         let image_raw = images.or(fallback.clone());
+        let font_raw = fonts.or(fallback.clone());
+        // `worker-src` wins over `child-src`, which wins over `default-src`.
+        let worker_raw = workers.or(children).or(fallback.clone());
         let connect_raw = connect.or(fallback);
         if elem_raw.is_none()
             && attr_raw.is_none()
             && style_elem_raw.is_none()
             && style_attr_raw.is_none()
             && image_raw.is_none()
+            && font_raw.is_none()
+            && worker_raw.is_none()
             && form.is_none()
             && connect_raw.is_none()
         {
@@ -2591,6 +2652,8 @@ impl Policy {
                 style_sources: None,
                 style_attr_sources: None,
                 image_sources: None,
+                font_sources: None,
+                worker_sources: None,
                 form_sources: None,
                 connect_sources: None,
                 eval_sources: None,
@@ -2608,6 +2671,8 @@ impl Policy {
             style_sources: style_elem_raw.as_deref().map(url_sources),
             style_attr_sources: style_attr_raw.as_deref().map(url_sources),
             image_sources: image_raw.as_deref().map(url_sources),
+            font_sources: font_raw.as_deref().map(url_sources),
+            worker_sources: worker_raw.as_deref().map(url_sources),
             form_sources: form.as_deref().map(form_sources_of),
             connect_sources: connect_raw.as_deref().map(connect_sources),
             eval_sources,
@@ -2720,6 +2785,30 @@ impl Policy {
     /// named; a list left with no judgeable source refuses every image.
     fn allows_image(&self, document: &str, url: &str) -> bool {
         let Some(sources) = &self.image_sources else {
+            return true;
+        };
+        let document = Parts::of(document);
+        let url = Parts::of(url);
+        sources.iter().any(|source| source.matches(&document, &url))
+    }
+
+    /// Whether a font at `url` may be fetched by the document at `document`: `font-src`, with the
+    /// `default-src` fallback already applied at parse time. `None` only when neither directive is
+    /// named; a list left with no judgeable source refuses every font.
+    fn allows_font(&self, document: &str, url: &str) -> bool {
+        let Some(sources) = &self.font_sources else {
+            return true;
+        };
+        let document = Parts::of(document);
+        let url = Parts::of(url);
+        sources.iter().any(|source| source.matches(&document, &url))
+    }
+
+    /// Whether a worker's script at `url` may be started by the document at `document`: `worker-src`,
+    /// with the `child-src`/`default-src` fallback already applied at parse time. `None` only when
+    /// none of the three is named; a list left with no judgeable source refuses every worker.
+    fn allows_worker(&self, document: &str, url: &str) -> bool {
+        let Some(sources) = &self.worker_sources else {
             return true;
         };
         let document = Parts::of(document);
@@ -4068,6 +4157,13 @@ fn send_start(
             && !policy.allows_stylesheet(doc, &current)
         {
             return Err(refused(&current, "refused by the page's style-src".into()));
+        }
+        // `font-src`: a font is judged the same way on every hop, so a redirect cannot carry it to a
+        // URL the page could not have named.
+        if let Some((policy, doc)) = route.font_policy
+            && !policy.allows_font(doc, &current)
+        {
+            return Err(refused(&current, "refused by the page's font-src".into()));
         }
         // `form-action`: a form POST's every hop is judged by the submitting document's policy, so a
         // redirect cannot carry the submitted body to a URL the policy refuses. The queue-time check

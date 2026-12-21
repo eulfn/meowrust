@@ -55,6 +55,16 @@ pub(crate) fn image_request(mut request: Request) -> Request {
     request
 }
 
+/// Marks a request made for an `@font-face`'s font with a font `Accept`, so a net provider can tell
+/// a font request from an image, frame or stylesheet without guessing from the URL: a CDN serves a
+/// font from a path with no extension, and a `data:` face names its type, not its bytes.
+pub(crate) fn font_request(mut request: Request) -> Request {
+    request
+        .headers
+        .insert("accept", "font/*,*/*;q=0.8".parse().unwrap());
+    request
+}
+
 #[derive(Clone, Debug)]
 pub enum Resource {
     Image(ImageType, u32, u32, Arc<Vec<u8>>),
@@ -441,7 +451,7 @@ pub(crate) fn fetch_font_face_rules<'a>(
             if let Some((url, format)) = preferred_font_source(source_list) {
                 network_provider.fetch(
                     doc_id,
-                    stamped_request(url, abort_signal),
+                    font_request(stamped_request(url, abort_signal)),
                     ResourceHandler::boxed(
                         tx.clone(),
                         doc_id,
