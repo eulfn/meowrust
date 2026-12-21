@@ -77,31 +77,37 @@ fn ten_thousand_due_timers_drain_in_linear_ticks() {
     assert!(took < Duration::from_secs(10), "took {took:?}");
 }
 
-/// Ten thousand observers each watching their own node: a change deep in another subtree walks its
-/// ancestors once, not once per observer.
+/// With a hundred observers on unrelated nodes, each change visits a known intermediate ancestor once.
 #[test]
-fn ten_thousand_observers_cost_one_ancestor_walk_per_change() {
-    let (doc, took) = run_and_drain(
-        "<p id=o></p><div id=far></div><div id=deep></div><script>\
+fn observers_cost_one_ancestor_walk_per_change() {
+    let (doc, _) = run_and_drain(
+        "<p id=o></p><p id=walks></p><div id=far></div><div id=deep></div><script>\
          var far = document.getElementById('far'), seen = 0, near = 0;\
-         for (var i = 0; i < 10000; i++) {\
+         for (var i = 0; i < 100; i++) {\
            var c = document.createElement('i'); far.appendChild(c);\
            new MutationObserver(function () { near++; }).observe(c, { childList: true });\
          }\
          var top = document.getElementById('deep'), node = top;\
-         for (var d = 0; d < 30; d++) { var k = document.createElement('div'); node.appendChild(k); node = k; }\
+         for (var d = 0; d < 10; d++) { var k = document.createElement('div'); node.appendChild(k); node = k; }\
          new MutationObserver(function (r) { seen += r.length;\
            document.getElementById('o').textContent = seen + ':' + near; })\
            .observe(top, { childList: true, subtree: true });\
-         for (var j = 0; j < 300; j++) node.appendChild(document.createElement('b'));\
+         var ancestor = top.firstChild._id, lookups = 0, get = Map.prototype.get;\
+         Map.prototype.get = function (id) {\
+           if (id === ancestor) lookups++;\
+           return get.call(this, id);\
+         };\
+         for (var j = 0; j < 30; j++) node.appendChild(document.createElement('b'));\
+         Map.prototype.get = get;\
+         document.getElementById('walks').textContent = String(lookups);\
          </script>",
     );
     assert_eq!(
         text(&doc, "o"),
-        "300:0",
+        "30:0",
         "the subtree observer saw each change, the others none"
     );
-    assert!(took < Duration::from_secs(10), "took {took:?}");
+    assert_eq!(text(&doc, "walks"), "30", "one ancestor lookup per change");
 }
 
 /// The nearest registration decides, as before: a non-subtree observer on an ancestor sees nothing,
