@@ -74,7 +74,8 @@ rm -f "$HOME/.local/bin/meow-shell" "$HOME/.local/share/applications/meowrust.de
 
 ## Conformance data for source checkouts
 
-From the repository root, run `bash scripts/fetch-conformance-ref.sh` once with network access.
+`scripts/gate.sh` runs this itself when the data is missing (D512). To fetch it ahead, run
+`bash scripts/fetch-conformance-ref.sh` once with network access from the repository root.
 It fetches the pinned WPT tree-construction cases into `ref/wpt` and the tokenizer cases into
 `ref/html5lib-tests`. Both are gitignored. Use `--replace` to move a mismatched checkout aside
 and fetch the pin. Run the command in the main checkout to share its data with linked worktrees.

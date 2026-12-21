@@ -20,6 +20,9 @@ through rquickjs; ureq + rustls). Functionality and performance first; visual po
 ## Commands
 - Done = `scripts/gate.sh` prints `GATE ok ...` (fmt, clippy `-D warnings`, tests, docs and conformance
   checks) and `bash scripts/headless_window.sh` prints `PROVED`.
+- Conformance data: the gate fetches it into the gitignored `ref/` when it is missing (D512); to fetch it ahead,
+  run `bash scripts/fetch-conformance-ref.sh` once with network access (`--replace` moves a copy at another
+  commit aside). Offline, `MEOW_ALLOW_SKIP=1` skips the conformance step.
 - One test file: `cargo test --workspace --test <file> [-- <name>]` (not `-p`: it builds every crate again).
 - Bench: `scripts/bench.sh`; `scripts/gate.sh --perf` compares it with `bench/baseline.json`.
 - Run: `cargo run -p meow-shell -- <url|file>`; `cargo run -q -p meow-cli -- dump <url|file>`.
