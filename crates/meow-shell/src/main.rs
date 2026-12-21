@@ -565,6 +565,29 @@ fn bookmark_flash(bookmarked: bool) -> &'static str {
     }
 }
 
+/// Ctrl+Shift+B again on a page it just unbookmarked: put the record the undo slot holds back,
+/// clearing the slot only when `Store::restore` lands. A refused restore (a full file, or a rewrite
+/// that fails) keeps the record, so the key can try again once a bookmark is freed, and the flash
+/// never claims a restore that did not happen.
+fn undo_removed(
+    store: &Store,
+    removed: &mut Option<(String, StoreEntry)>,
+    url: &str,
+) -> &'static str {
+    let Some((page, entry)) = removed.as_ref() else {
+        return "No bookmark removed";
+    };
+    if page.as_str() != url {
+        return "No bookmark removed";
+    }
+    if store.restore(entry.clone()) {
+        *removed = None;
+        "Bookmark restored"
+    } else {
+        "Cannot restore bookmark"
+    }
+}
+
 impl Entry {
     /// Ctrl+L: the address bar in front of `current`, whatever was open before.
     fn address(current: Option<String>) -> Self {
@@ -2173,14 +2196,8 @@ impl Shell {
                 } else if self.store.is_bookmarked(&url) {
                     // The rewrite failed, so the record is still in the file: do not offer to undo it.
                     "Cannot remove bookmark"
-                } else if self.removed.as_ref().is_some_and(|(page, _)| *page == url) {
-                    if self.store.restore_removed(&mut self.removed, &url) {
-                        "Bookmark restored"
-                    } else {
-                        "Cannot restore bookmark"
-                    }
                 } else {
-                    "No bookmark removed"
+                    undo_removed(&self.store, &mut self.removed, &url)
                 };
                 self.set_title(window_id, message);
                 self.title_until = Some(Instant::now() + TITLE_HOLD);
@@ -3183,7 +3200,7 @@ fn request_clipboard(event_loop: &dyn ActiveEventLoop) -> Option<AsyncRequestSer
 mod tests {
     use super::{
         Entry, RefreshChain, Shell, bookmark_flash, check_adapter, entry_title, frames_shortfall,
-        page_may_navigate, parse_args,
+        page_may_navigate, parse_args, undo_removed,
     };
     use meow_shell::nav::UrlEntry;
 
@@ -3435,5 +3452,81 @@ mod tests {
     fn both_bookmark_keys_flash_the_state_they_leave() {
         assert_eq!(bookmark_flash(true), "Bookmarked");
         assert_eq!(bookmark_flash(false), "Bookmark removed");
+    }
+
+    /// A throwaway data home for the store under the checkout's `target/tmp`, one per test.
+    fn data_home(tag: &str) -> std::path::PathBuf {
+        let target = std::env::current_exe()
+            .expect("test binary path")
+            .parent()
+            .and_then(std::path::Path::parent)
+            .and_then(std::path::Path::parent)
+            .expect("the target directory")
+            .to_path_buf();
+        let dir = target
+            .join("tmp")
+            .join(format!("{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("test temp dir");
+        dir
+    }
+
+    /// Ctrl+Shift+B's undo: a refused restore keeps the record so the key can try again once a
+    /// bookmark is freed, and a restore that lands clears the slot.
+    #[test]
+    fn a_refused_undo_keeps_the_record_until_a_restore_lands() {
+        use meow_shell::store::{BOOKMARKS_MAX, Entry, Store};
+        let home = data_home("bookmark-undo-full");
+        let file = home.join("meowrust").join("bookmarks.tsv");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut text = String::new();
+        for i in 0..BOOKMARKS_MAX {
+            text.push_str(&format!(
+                "https://b{i}.test/\tB{i}\t{}\t0\n",
+                1_700_000_000 + i
+            ));
+        }
+        std::fs::write(&file, &text).unwrap();
+        let store = Store::for_data_home(&home);
+        let url = "https://old.test/".to_owned();
+        let entry = Entry {
+            url: url.clone(),
+            title: "Old".to_owned(),
+            time: "1700000001".to_owned(),
+        };
+        let mut slot = Some((url.clone(), entry.clone()));
+        assert_eq!(
+            undo_removed(&store, &mut slot, &url),
+            "Cannot restore bookmark"
+        );
+        assert_eq!(
+            slot,
+            Some((url.clone(), entry)),
+            "a refused restore dropped the undo record"
+        );
+
+        assert!(store.unbookmark("https://b0.test/").is_some());
+        assert_eq!(undo_removed(&store, &mut slot, &url), "Bookmark restored");
+        assert!(slot.is_none(), "a restore that landed kept the undo slot");
+        assert!(store.is_bookmarked(&url));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A restore that lands clears the undo slot at once.
+    #[test]
+    fn a_restore_that_lands_clears_the_undo_slot() {
+        use meow_shell::store::{Entry, Store};
+        let home = data_home("bookmark-undo-room");
+        let store = Store::for_data_home(&home);
+        let url = "https://old.test/".to_owned();
+        let entry = Entry {
+            url: url.clone(),
+            title: "Old".to_owned(),
+            time: "1700000001".to_owned(),
+        };
+        let mut slot = Some((url.clone(), entry));
+        assert_eq!(undo_removed(&store, &mut slot, &url), "Bookmark restored");
+        assert!(slot.is_none(), "a restore that landed kept the undo slot");
+        assert!(store.is_bookmarked(&url));
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
