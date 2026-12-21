@@ -1505,6 +1505,11 @@ pub struct BoxScroll {
     pub x: f64,
     pub y: f64,
     pub smooth: bool,
+    /// `(x, y)` is a distance from where the box's running glide is going (a smooth `scrollBy`), not
+    /// an offset.
+    pub by: bool,
+    /// An instant scroll moved the box, so the page hears one `scroll` and one `scrollend` at it.
+    pub moved: bool,
 }
 
 /// The pending move, whether the request that set it asked for `behavior: 'smooth'`, and the element
@@ -4717,20 +4722,44 @@ fn install<'js>(
             if live && styled(d) && x.is_finite() && y.is_finite() {
                 let x = x.clamp(0.0, MAX_SCROLL_OFFSET);
                 let y = y.clamp(0.0, MAX_SCROLL_OFFSET);
+                let before = d.get_node(id).map(|n| *n.scroll_offset());
                 if !smooth {
                     d.scroll_to(id, x, y, blitz_dom::ScrollBehavior::Instant);
                 }
+                let moved = !smooth && d.get_node(id).map(|n| *n.scroll_offset()) != before;
                 box_scrolls.borrow_mut().2.push(BoxScroll {
                     node: id,
                     x,
                     y,
                     smooth,
+                    by: false,
+                    moved,
                 });
                 d.shell_provider.request_redraw();
             }
             Ok::<_, Error>(())
         }
     );
+    // An element's `scrollBy({ behavior: 'smooth' })`: the distance is queued for the shell, which
+    // counts it from where the box's running glide is going, so two in a row add up (Scroll events
+    // reach the page). Nothing happens for a non-finite distance or an element outside the document.
+    let box_scrolls_by = scrolls.clone();
+    native!("scrollElementBy", |c, d, id: f64, dx: f64, dy: f64| {
+        let id = element(&c, d, id)?;
+        let live = d.get_node(id).is_some_and(|n| n.flags.is_in_document());
+        if live && styled(d) && dx.is_finite() && dy.is_finite() {
+            box_scrolls_by.borrow_mut().2.push(BoxScroll {
+                node: id,
+                x: dx.clamp(-MAX_SCROLL_OFFSET, MAX_SCROLL_OFFSET),
+                y: dy.clamp(-MAX_SCROLL_OFFSET, MAX_SCROLL_OFFSET),
+                smooth: true,
+                by: true,
+                moved: false,
+            });
+            d.shell_provider.request_redraw();
+        }
+        Ok::<_, Error>(())
+    });
     native!("attrNames", |c, d, id: f64| {
         let id = element(&c, d, id)?;
         Ok::<_, Error>(
@@ -4898,6 +4927,8 @@ fn install<'js>(
                     x: b.x,
                     y: b.y,
                     smooth,
+                    by: false,
+                    moved: !smooth,
                 });
             }
             if !smooth {

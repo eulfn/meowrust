@@ -6117,3 +6117,31 @@ box, line and pixel wheels over a box, a line wheel over the page and a cancelle
 7, and GREEN after; `smooth_scroll.rs`, `wheel_event.rs`, `wheel_scroll.rs`, `find_scroll.rs` and
 `input_probe.rs` stay green.
 Date: 2026-12-21.
+
+## D535: Scroll events reach the page
+
+Why: after D534 an element's own scroll box glided, but the page heard nothing from it: no `scroll` and
+no `scrollend` at the element, for a glide or an instant move. The viewport's instant moves (a script's
+`scrollTo`, a wheel in pixels) fired `scroll` but never `scrollend`. And an element's
+`scrollBy({ behavior: 'smooth' })` counted from where the box stood, so two in a row lost the first.
+
+How: each box glide sample that moves its box fires one `scroll` at the element, and the sample that ends
+the glide fires one `scrollend` there; neither bubbles nor is cancelable (`Js::dispatch` with the element
+as the whole chain). An instant element scroll (`scrollTop`, `scrollLeft`, a plain `scrollTo`, an instant
+`scrollIntoView`'s box) is queued with whether it moved, and the shell fires `scroll` and then `scrollend`
+at the element for one that did. A wheel in pixels fires the same pair at each box it moved, and at the
+document for the viewport. An instant script scroll of the viewport now follows its `scroll` with a
+`scrollend`. An element's smooth `scrollBy` is queued as a distance (`scrollElementBy`), which the shell adds
+to where the box's running glide is going.
+
+Not covered, and recorded in KNOWN_ISSUES: the scroll keys' instant path (`PageDoc::scroll`, used by history
+restore and find) and moves blitz-dom makes on its own still fire no `scrollend`; CSS `scroll-behavior` is
+still not read (stylo 0.25 does not parse it for servo, so a vendored accessor would read only `auto`).
+
+Ceiling: one event per moved box per frame and one `scrollend` per glide; the element-scroll queue of D534.
+
+Verify: `crates/meow-shell/tests/scroll_events.rs` (5 tests: a box glide's events, an instant box scroll, an
+instant window scroll, a pixel wheel over a box and over the page, two smooth box `scrollBy`s adding up) was
+RED first, all 5, and GREEN after; `smooth_scroll.rs`, `box_scroll.rs`, `wheel_event.rs`, `wheel_scroll.rs`,
+`find_scroll.rs`, `js_events.rs` and `interaction.rs` stay green.
+Date: 2026-12-21.

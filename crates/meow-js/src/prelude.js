@@ -1221,6 +1221,10 @@
     scroll(x, y) { this.scrollTo(x, y); }
     scrollBy(x, y) {
       const o = typeof x === "object" && x !== null ? x : { left: x, top: y };
+      if (this !== document.documentElement && o.behavior === "smooth") {
+        n.scrollElementBy(this._id, Number(o.left) || 0, Number(o.top) || 0);
+        return;
+      }
       this.scrollTo({
         left: this.scrollLeft + (Number(o.left) || 0),
         top: this.scrollTop + (Number(o.top) || 0),
