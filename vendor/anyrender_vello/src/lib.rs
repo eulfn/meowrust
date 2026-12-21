@@ -9,7 +9,10 @@ mod window_renderer;
 pub use image_renderer::VelloImageRenderer;
 pub use scene::VelloScenePainter;
 pub use wgpu_context::DeviceHandle;
-pub use window_renderer::{FrameStep, VelloRendererOptions, VelloWindowRenderer, frame_outcome};
+pub use window_renderer::{
+    FrameStep, PresentWatch, SURFACE_UNAVAILABLE_LIMIT, SURFACE_UNAVAILABLE_REASON,
+    VelloRendererOptions, VelloWindowRenderer, frame_outcome,
+};
 
 pub use wgpu;
 

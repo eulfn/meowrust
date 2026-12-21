@@ -180,10 +180,49 @@ pub fn frame_outcome(step: FrameStep) -> Option<&'static str> {
     }
 }
 
+/// How many frames in a row may present nothing before the run ends. A resize, a workspace switch or a
+/// window the backend reports occluded recovers within a frame or two (an occluded window draws none
+/// at all), so this is far past any of them; an animation on a surface that never comes back would
+/// otherwise paint a blank window until the person closes it.
+pub const SURFACE_UNAVAILABLE_LIMIT: u32 = 180;
+
+/// The reason a surface that presented nothing for [`SURFACE_UNAVAILABLE_LIMIT`] frames in a row gives.
+pub const SURFACE_UNAVAILABLE_REASON: &str =
+    "the surface stayed unavailable for 180 frames in a row";
+
+/// Counts the frames in a row that presented nothing, so a surface that never recovers ends the run
+/// instead of leaving a blank window that only Ctrl+C closes.
+#[derive(Debug, Default)]
+pub struct PresentWatch {
+    unavailable: u32,
+}
+
+impl PresentWatch {
+    /// The reason this step ends the run, or `None` while the frame may be skipped. A render or device
+    /// failure keeps its own reason at once; a run of frames that present nothing ends the run once it
+    /// reaches the limit.
+    pub fn step(&mut self, step: FrameStep) -> Option<&'static str> {
+        if let Some(reason) = frame_outcome(step) {
+            return Some(reason);
+        }
+        self.unavailable += 1;
+        (self.unavailable >= SURFACE_UNAVAILABLE_LIMIT).then_some(SURFACE_UNAVAILABLE_REASON)
+    }
+
+    /// A frame reached the screen.
+    pub fn presented(&mut self) {
+        self.unavailable = 0;
+    }
+}
+
 /// Records what a frame step means for the run: a fatal step stores the error the shell exits on, and
 /// a frame-only step leaves `present` alone so the next frame tries again.
-fn record_outcome(present: &mut Result<(), &'static str>, step: FrameStep) {
-    if let Some(reason) = frame_outcome(step) {
+fn record_outcome(
+    present: &mut Result<(), &'static str>,
+    watch: &mut PresentWatch,
+    step: FrameStep,
+) {
+    if let Some(reason) = watch.step(step) {
         *present = Err(reason);
     }
 }
@@ -193,6 +232,7 @@ pub struct VelloWindowRenderer {
     // Window is cached even when suspended so that it can be reused when the app is resumed after being suspended
     render_state: RenderState,
     present_result: Result<(), &'static str>,
+    watch: PresentWatch,
     window_handle: Option<Arc<dyn WindowHandle>>,
 
     wgpu_context: WGPUContext,
@@ -214,6 +254,7 @@ impl VelloWindowRenderer {
         Self {
             render_state: RenderState::Suspended,
             present_result: Ok(()),
+            watch: PresentWatch::default(),
             wgpu_context: build_wgpu_context(&config),
             config,
             window_handle: None,
@@ -503,7 +544,11 @@ impl WindowRenderer for VelloWindowRenderer {
         timer.record_time("cmd");
 
         let Ok(texture_view) = render_surface.target_texture_view() else {
-            record_outcome(&mut self.present_result, FrameStep::SurfaceUnavailable);
+            record_outcome(
+                &mut self.present_result,
+                &mut self.watch,
+                FrameStep::SurfaceUnavailable,
+            );
             render_surface.clear_surface_texture();
             self.scene.reset();
             return;
@@ -529,7 +574,11 @@ impl WindowRenderer for VelloWindowRenderer {
             )
             .is_err()
         {
-            record_outcome(&mut self.present_result, FrameStep::RenderFailed);
+            record_outcome(
+                &mut self.present_result,
+                &mut self.watch,
+                FrameStep::RenderFailed,
+            );
             self.scene.reset();
             return;
         }
@@ -538,10 +587,15 @@ impl WindowRenderer for VelloWindowRenderer {
         drop(texture_view);
 
         if render_surface.maybe_blit_and_present().is_err() {
-            record_outcome(&mut self.present_result, FrameStep::SurfaceUnavailable);
+            record_outcome(
+                &mut self.present_result,
+                &mut self.watch,
+                FrameStep::SurfaceUnavailable,
+            );
             self.scene.reset();
             return;
         }
+        self.watch.presented();
         timer.record_time("present");
 
         if render_surface
@@ -549,7 +603,11 @@ impl WindowRenderer for VelloWindowRenderer {
             .poll(wgpu::PollType::wait_indefinitely())
             .is_err()
         {
-            record_outcome(&mut self.present_result, FrameStep::PollFailed);
+            record_outcome(
+                &mut self.present_result,
+                &mut self.watch,
+                FrameStep::PollFailed,
+            );
         }
 
         timer.record_time("wait");
