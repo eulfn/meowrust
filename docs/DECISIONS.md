@@ -5384,3 +5384,15 @@ reasons, and the reason names the same number as the limit. The existing `window
 `crates/meow-shell/tests/failure_paths.rs` proves any reason `present_result` reports prints
 `meow-shell: present failed: <reason>` and exits 1.
 Date: 2026-12-21.
+
+## D480: Validate cookies on every redirect hop
+
+ureq 3.6 stores response cookies inside its redirect loop before middleware sees the returned
+response. Its redirect history records URIs, so it cannot supply the intermediate headers for
+cookie validation. Keep the existing manual loop and require `max_redirects(0)` on each GET and POST
+request it issues, even if the supplied agent allows redirects. Each response's cookies go through
+the existing public-suffix check before the loop follows its Location. The same loop owns the
+20-redirect limit, Referer and mixed-content checks.
+
+Coverage: the proxy stub checks two redirects for both `co.uk` and `github.io`, including an ordinary
+host cookie on the intermediate request. The cookies integration suite checks the redirect limit.

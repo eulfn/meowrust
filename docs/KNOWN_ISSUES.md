@@ -331,7 +331,6 @@
 - Text fields: Tab inside a `<textarea>` moves focus instead of typing a tab (D108), and the clipboard side of Ctrl+C/X/V
   is only exercised in a real window; the window-free tests cannot read it back. | minor | D108 | open, needs a
   clipboard-aware shell provider in the tests
-- The S3 cookie fix rejects a `Set-Cookie` whose `Domain` is a public suffix when `send` sees the final response (F012). One gap remains: `Set-Cookie` on a redirect hop is stored by ureq before the final response, so a hop naming a public suffix is not removed here. | minor | batch3 S3 review | open, needs a decision on manual redirects and on checking every hop
 - Content-Security-Policy is enforced for `<script>` elements (`script-src`, falling back to
   `default-src`), `<style>` blocks and linked stylesheets (`style-src-elem`), `style=` attributes
   (`style-src-attr`), each style list falling back to `style-src` then `default-src`, images
