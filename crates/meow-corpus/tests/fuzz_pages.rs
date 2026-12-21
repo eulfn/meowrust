@@ -29,7 +29,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use proptest::prelude::*;
-use proptest::test_runner::{Config, RngSeed, TestCaseResult, TestError, TestRunner};
+use proptest::test_runner::{
+    Config, RngSeed, TestCaseError, TestCaseResult, TestError, TestRunner,
+};
 
 /// What one case must finish within. A case builds and lays out a page of at most a few hundred KiB
 /// in a debug build; the corpus's deepest generated case takes seconds, so this is a guard against a
@@ -53,6 +55,21 @@ const MEMORY_CEILING_MB: u64 = 512;
 const DEFAULT_CASES: u32 = 12;
 /// A fixed seed, so the gate's 12 pages are the same 12 every time; `MEOW_FUZZ_SEED` picks others.
 const DEFAULT_SEED: u64 = 2026_1221;
+/// The five clamp extremes: a length or percentage far outside the layout range is clamped as it
+/// crosses into layout ("Huge CSS lengths are clamped before layout").
+const CLAMP_EXTREMES: &[&str] = &["1e308px", "-1e308px", "1e39px", "1e300%", "calc(1e308px)"];
+/// The properties that clamp covers; every generated page carries each extreme on each of them.
+const CLAMP_PROPERTIES: &[&str] = &[
+    "width",
+    "height",
+    "margin",
+    "font-size",
+    "line-height",
+    "text-indent",
+    "letter-spacing",
+    "word-spacing",
+    "grid-row",
+];
 
 fn target_tmp() -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -145,6 +162,12 @@ static ONE_CASE: Mutex<()> = Mutex::new(());
 
 fn run_page(page: &str) -> Outcome {
     let _one = ONE_CASE.lock().unwrap_or_else(|e| e.into_inner());
+    run_page_exclusive(page)
+}
+
+/// [`run_page`] with [`ONE_CASE`] already held. A failing page stays on disk so it can be pasted
+/// into `corpus.rs`; a passing one leaves nothing behind.
+fn run_page_exclusive(page: &str) -> Outcome {
     let path = page_file();
     std::fs::write(&path, page).expect("write the case page");
     let mut child = Command::new(std::env::current_exe().unwrap())
@@ -175,40 +198,51 @@ fn run_page(page: &str) -> Outcome {
         }
         thread::sleep(Duration::from_millis(50));
     };
-    Outcome {
+    let outcome = Outcome {
         status,
         elapsed: started.elapsed(),
         stdout: String::from_utf8_lossy(&out.join().unwrap()).into_owned(),
         stderr: err.join().unwrap(),
+    };
+    if failure(&outcome).is_none() {
+        let _ = std::fs::remove_file(&path);
     }
+    outcome
+}
+
+/// Why a finished case is not a pass, or `None` when it is: exits zero, prints [`DONE`], no panic
+/// on stderr, and stays under [`MEMORY_CEILING_MB`].
+fn failure(o: &Outcome) -> Option<String> {
+    if !o.status.is_some_and(|s| s.success()) {
+        return Some(format!(
+            "the page pipeline did not finish normally: {}",
+            o.describe()
+        ));
+    }
+    if !o.stdout.contains(DONE) {
+        return Some(format!("no completion line: {}", o.describe()));
+    }
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    if stderr.contains("panicked") || stderr.contains("stack overflow") {
+        return Some(format!("the page pipeline panicked: {}", o.describe()));
+    }
+    if o.peak_rss_mb() >= MEMORY_CEILING_MB {
+        return Some(format!(
+            "peak RSS {} MB, ceiling {MEMORY_CEILING_MB} MB: {}",
+            o.peak_rss_mb(),
+            o.describe()
+        ));
+    }
+    None
 }
 
 /// The property one page must hold: finishes, exits zero, says [`DONE`], no panic on stderr, and stays
 /// under [`MEMORY_CEILING_MB`].
 fn check(page: String) -> TestCaseResult {
     let o = run_page(&page);
-    prop_assert!(
-        o.status.is_some_and(|s| s.success()),
-        "the page pipeline did not finish normally: {}",
-        o.describe()
-    );
-    prop_assert!(
-        o.stdout.contains(DONE),
-        "no completion line: {}",
-        o.describe()
-    );
-    let stderr = String::from_utf8_lossy(&o.stderr);
-    prop_assert!(
-        !stderr.contains("panicked") && !stderr.contains("stack overflow"),
-        "the page pipeline panicked: {}",
-        o.describe()
-    );
-    prop_assert!(
-        o.peak_rss_mb() < MEMORY_CEILING_MB,
-        "peak RSS {} MB, ceiling {MEMORY_CEILING_MB} MB: {}",
-        o.peak_rss_mb(),
-        o.describe()
-    );
+    if let Some(why) = failure(&o) {
+        return Err(TestCaseError::Fail(why.into()));
+    }
     Ok(())
 }
 
@@ -255,6 +289,24 @@ fn shrinking_is_capped_at_ten_iterations() {
     assert!(iters <= 10, "shrink iterations: {iters}");
 }
 
+/// A passing case must not leave its page in `target/tmp`: before, every run added a pid-named
+/// file that nothing ever removed.
+#[test]
+fn a_passing_case_leaves_no_case_file_behind() {
+    let _one = ONE_CASE.lock().unwrap_or_else(|e| e.into_inner());
+    let outcome = run_page_exclusive("<!doctype html><body><p>fine</p>");
+    assert!(
+        failure(&outcome).is_none(),
+        "the control page did not pass: {}",
+        outcome.describe()
+    );
+    assert!(
+        !page_file().exists(),
+        "the passing case left {:?} behind",
+        page_file()
+    );
+}
+
 #[test]
 fn hostile_pages_do_not_crash_the_page_pipeline() {
     let mut runner = TestRunner::new(config());
@@ -269,10 +321,34 @@ fn hostile_pages_do_not_crash_the_page_pipeline() {
     }
 }
 
-/// One page: a document of 1-8 pieces from the grammar below.
+/// One page: the clamp extremes every run must cross, then a document of 1-8 pieces from the
+/// grammar below.
 fn page() -> impl Strategy<Value = String> {
-    prop::collection::vec(piece(), 1..=8)
-        .prop_map(|pieces| format!("<!doctype html><body>\n{}", pieces.join("\n")))
+    prop::collection::vec(piece(), 1..=8).prop_map(|pieces| {
+        format!(
+            "<!doctype html><body>\n{}\n{}",
+            clamp_extremes_page(),
+            pieces.join("\n")
+        )
+    })
+}
+
+/// Every clamp extreme on every clamped property, so each generated page crosses the clamp on
+/// every gate run.
+fn clamp_extremes_page() -> String {
+    let mut html = String::from("<style>");
+    for (i, property) in CLAMP_PROPERTIES.iter().enumerate() {
+        for value in CLAMP_EXTREMES {
+            html.push_str(&format!(".c{i} {{ {property}: {value}; }}"));
+        }
+    }
+    html.push_str("</style>");
+    for i in 0..CLAMP_PROPERTIES.len() {
+        html.push_str(&format!(
+            "<div class=\"c{i}\"><span>clamp</span><div>inner</div></div>"
+        ));
+    }
+    html
 }
 
 fn piece() -> impl Strategy<Value = String> {
@@ -367,11 +443,11 @@ fn odd_text() -> impl Strategy<Value = String> {
 }
 
 fn stylesheet() -> impl Strategy<Value = String> {
-    // The extremes stay at the range a browser's layout supports (1e8 px, and the corpus's
-    // `extreme-numbers.html` already proves 99 999 999 px lays out). A length far outside it is clamped
-    // as it crosses into layout ("Huge CSS lengths are clamped before layout"), and `corpus.rs` keeps
-    // the two pages this hunt found there as regressions.
-    let number = prop::sample::select(vec![
+    // The extremes at the range a browser's layout supports (1e8 px, which the corpus's
+    // `extreme-numbers.html` already proves 99 999 999 px lays out) sit next to the clamp extremes:
+    // a length far outside that range is clamped as it crosses into layout ("Huge CSS lengths are
+    // clamped before layout"), and `corpus.rs` keeps the fixed pages for the text-length family.
+    let mut numbers = vec![
         "99999999",
         "-99999999",
         "1e-30",
@@ -381,12 +457,13 @@ fn stylesheet() -> impl Strategy<Value = String> {
         "min(99999999px, -99999999px)",
         "1000000%",
         "repeat(1000, 1px)",
-    ]);
+    ];
+    numbers.extend_from_slice(CLAMP_EXTREMES);
+    let number = prop::sample::select(numbers);
+    let mut properties = CLAMP_PROPERTIES.to_vec();
+    properties.push("z-index");
     (
-        prop::collection::vec(
-            (number, prop::sample::select(vec!["width", "height", "margin", "font-size", "z-index", "line-height"])),
-            1..=20,
-        ),
+        prop::collection::vec((number, prop::sample::select(properties)), 1..=20),
         0..=64usize,
     )
         .prop_map(|(rules, calc_depth)| {
@@ -415,7 +492,7 @@ fn stylesheet() -> impl Strategy<Value = String> {
 }
 
 fn layout_mix() -> impl Strategy<Value = String> {
-    let style = prop::sample::select(vec![
+    let mut styles: Vec<String> = vec![
         "float:left",
         "float:right;clear:both",
         "position:absolute;top:99999999px",
@@ -428,8 +505,16 @@ fn layout_mix() -> impl Strategy<Value = String> {
         "columns:99999999px 1px",
         "writing-mode:vertical-rl",
         "direction:rtl",
-    ]);
-    prop::collection::vec(style, 1..=30).prop_map(|styles| {
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    for property in CLAMP_PROPERTIES {
+        for value in CLAMP_EXTREMES {
+            styles.push(format!("{property}:{value}"));
+        }
+    }
+    prop::collection::vec(prop::sample::select(styles), 1..=30).prop_map(|styles| {
         styles
             .into_iter()
             .map(|style| {
