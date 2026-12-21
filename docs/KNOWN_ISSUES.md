@@ -2,10 +2,6 @@
 
 `- <issue> | <severity> | found by (role/task) | <status>`
 
-- File inputs cannot choose a file: blitz-dom's `file-input` feature is off (D162), so `<input type=file>` opens no
-  picker and never exposes a local path in its value. Since D355 a submit still sends the field as a browser
-  does with nothing chosen: a multipart part with `filename=""` and an empty body, or `name=` in the other
-  encodings. | minor | audit-file-input-crash | open (by design)
 - Decoded images now share a per-document pixel budget (D163): 128 Mpx / 512 MiB RGBA, charged from
   the declared header size. An image whose header gives no size keeps the old path, bounded by the
   body cap and the decoder's own limits. | minor | audit-image-budget | recorded
@@ -60,6 +56,12 @@
   to the caret; the window title windows it around the caret or selection (The address-bar title windows
   a long address). While a page loads, a thin bar grows along the top (D357), and the stop button at the
   right end of the address row stops the load (D453).
+  still need a window to verify; `scripts/headless_input.sh` presses Ctrl+L, types an address and Enter
+  through one (D492). A paste takes the clipboard's first non-blank line, less control and bidi-override
+  characters, and an entry holds at most 8 KiB (`MAX_ENTRY_BYTES`). Matches rank by recency only, and a
+  completion is never spliced into the typed text. Long addresses do not scroll to keep the caret in
+  view. While a page loads, a thin bar grows along the top (D357), and the stop button at the right end of
+  the address row stops the load (D453). | minor | M3 A2 | open
 - **Smooth scrolling covers keys, scripts, fragments, line wheels and scroll boxes (D511, D513, D517, D534).**
   The scroll keys, `scrollTo`/`scrollBy`/`scrollIntoView` with `behavior: 'smooth'` on the window or an element, a
   fragment navigation the window routes, a clicked or Enter-activated `#fragment` link and a wheel turned in lines
@@ -72,21 +74,6 @@
   history restore and find) and a move blitz-dom makes on its own still fire no `scrollend`. A clicked fragment link
   adds no history entry and fires no `hashchange`. CSS `scroll-behavior: smooth` is not read: stylo 0.25 does not
   parse it for servo.
-- **The address bar is a plain drawn field (D20, D445).** A row under the tab strip shows the tab's address, and
-  Ctrl+L or a click in it opens the entry, with the caret at the clicked character; a click on the page closes it
-  (`crates/meow-shell/tests/address_field.rs`; the click path itself needs a window and is untested headless). The
-  completion still lives only in the window title, which also shows the typed text with the caret as `_` at the end or
-  `│` inside (the arrows, Ctrl+arrows by word, Home/End, Delete and Ctrl+Backspace edit at it, window-free in
-  `crates/meow-shell/tests/address_caret.rs`). Shift with those keys selects a part, shown in brackets, which
-  typing, a paste, Backspace or Delete replaces (D385, `crates/meow-shell/tests/address_select.rs`); Ctrl+C or
-  Ctrl+Insert copies a selection and Ctrl+X or Shift+Delete cuts it (D386, `crates/meow-shell/tests/address_copy.rs`;
-  the clipboard write itself needs a window and is untested headless). There is no mouse selection. Ctrl+V and Shift+Insert paste the
-  clipboard's first non-blank line at the end (control and bidi-override characters dropped, the entry capped at
-  `MAX_ENTRY_BYTES`, 8 KiB); `UrlEntry::paste` is tested window-free, the clipboard read itself needs a window. The key paths are unit-tested, and
-  `scripts/headless_input.sh` presses Ctrl+L, types an address onto the page's own and Enter through the window and checks the URL it loads (D492). It completes from history and bookmarks (D84) with one
-  best match, shown in the title; there is no list to cycle through (no widget to draw it in), no frecency beyond
-  recency, and the completion is never spliced into the text. While a page loads the title says so, a thin bar grows along the top of the window (D357), and Esc or the stop button at the right end of the address row stops it (D453).
-  | minor | M3 A2 | open
 - **Links and forms: `target=_blank` — and any form target that names a window — opens a background tab.** Blitz ignores `target`, so a press on a
   `target=_blank` link (or Enter on it) sends the page's synthetic click first: its listeners run, and the
   background tab, the Ctrl-click path, is the navigation that click queues, so a listener calling
@@ -110,7 +97,8 @@
   in the HTML standard and Blink/Gecko). A control inside a disabled `<fieldset>`
   (outside its first legend) is not sent, and POST bodies (urlencoded and multipart) normalise line breaks to CRLF. blitz-dom tracks no `<select>` selectedness, so the `selected` attribute is what the shell
   reads.
-  Tabs: with two or more, a drawn strip over the top 22 px of the page shows them and a click switches (D358); it covers that strip of the page rather than moving it down, and has no close buttons or drag. Background tabs load on a worker like any navigation (D94), and a closed tab's document
+  Tabs: with two or more, a drawn strip along the top shows them and the page starts under it; a click switches (D358),
+  each tab has a close button, a new-tab button follows the last one (D444), and dragging a tab moves it. Background tabs load on a worker like any navigation (D94), and a closed tab's document
   is simply dropped. The Ctrl/middle-click and tab swap paths run only in a real window and are not covered headless.
   | minor | M5 lane A |
   open
@@ -148,7 +136,7 @@
   (a deep clone copies the children in document order, and a cloned `<script>` never runs), and
   `data`/`nodeValue` on text nodes; an element has `id`, `className`, `classList`, `style` (property reads and
   writes, `setProperty`, `removeProperty`, `getPropertyValue`, `cssText`, and since D356 `length`, `[i]`,
-  `item`, `in` and `for…in` over a fixed list of standard property names; `getPropertyPriority` is always `""`;
+  `item`, `in` and `for…in` over a fixed list of standard property names; `getPropertyPriority` answers for the inline style;
   a write through `style` is not copied into the `style` attribute, so `getAttribute('style')` and `outerHTML` miss it,
   and a later write to that attribute replaces it, as the reads then show: D361), `dataset`, `getAttribute`/
   `setAttribute`/`hasAttribute`/`removeAttribute`/`getAttributeNames`/`hasAttributes`,
@@ -160,12 +148,12 @@
   inside a `disabled` `<fieldset>`, and a detached node are refused; `blur()` clears it), and
   URL-valued `href`/`src` on the tags that have them;
   `scrollIntoView` aligns the element to the viewport with `block: "start"` (default), `"center"`,
-  `"end"` (also selected by `false`), or `"nearest"`. It ignores `inline`, scrolls immediately
-  with `behavior: "smooth"` in an element's own scroll container (the viewport glides, D513), and skips
-  elements without a box. An element's own
+  `"end"` (also selected by `false`), or `"nearest"`. It ignores `inline`, moves the innermost scroll
+  container around the element and then the viewport (both glide with `behavior: "smooth"`, D534), and
+  skips elements without a box. An element's own
   `scrollTop`/`scrollLeft`/`scrollTo`/`scrollBy` read and move its box's offset from the last layout,
-  clamped to what it can scroll, at once and with no `scroll` event (the document element's are the
-  window's); `document.elementFromPoint`/`elementsFromPoint` hit-test the last layout, so after a DOM
+  clamped to what it can scroll, at once unless `behavior: 'smooth'` asks for a glide, with `scroll` and
+  `scrollend` at the element (D534, D535; the document element's are the window's); `document.elementFromPoint`/`elementsFromPoint` hit-test the last layout, so after a DOM
   change they answer for the previous frame, and before the first frame they find nothing; form state is `value` (input,
   textarea, select, option), `checked`/`defaultChecked`/`disabled`, and a select's `options`/`selectedOptions`/
   `selectedIndex` with an option's `selected`/`value` (`form_state.rs`; a change by script fires no event and a
@@ -228,7 +216,7 @@
   field (the form the field names with `form=`, else its nearest `<form>` ancestor; a form with no submit button and more than one text-like
   field refuses the implicit submission, as a browser's does). `scroll` fires once
   per viewport move through the shell's own scroll (a key, Home/End, a restored offset), at the document and window with
-  `scrollY`, and once per wheel step or animated frame that moved the viewport (D354); a wheel's own `wheel` event is not dispatched. Timers: a
+  `scrollY`, and once per wheel step or animated frame that moved the viewport (D354). Timers: a
   repeating timer is clamped to >= 4 ms and runs once per tick; a tick runs at most 100 callbacks; `requestAnimationFrame`
   is a 16 ms timer, not vsync. Only the active tab's timers run (a background tab's pause), and a hidden tab
   earns no idle refill of its JS budget at all (FR4/D129): whatever is still delivered to it — a settling
@@ -268,7 +256,8 @@
   so another tab's write can take up to half a second to arrive), and dispatches one non-bubbling `storage` event per changed key on the
   window, while a tab's own writes never fire on it; a document with an opaque origin (`about:`,
   `blob:`, or one built with no address of its own) keeps a store of its own in memory — never shared with
-  another document and never written — and a file that does not parse is treated as empty. Since D118 a `file://` page
+  another document and never written. A file that does not parse, is unreadable or is over the quota is set aside
+  under another name before the next write, and the page starts from an empty store (D520). Since D118 a `file://` page
   owns `file://<path>` as its own origin instead of sharing one `file` store, and an escaped origin over 200
   bytes gets a hashed file name (`crates/meow-js/tests/storage_disk.rs`).
   | minor | M6 | open
@@ -405,8 +394,7 @@
   its host only on this machine or the local network and no lookup ever found it outside; that record
   lives for the session, holds 4096 hosts, and a page that fills it with public names pushes out the
   LAN names, whose pages are then judged as public again until restart. A page-started top-level
-  navigation to its own rebound name still loads from the local address (a top-level load is never
-  judged). `sendBeacon` stays same-origin; a module script on another origin follows the same CORS
+  navigation is judged the same way (D431, above). `sendBeacon` stays same-origin; a module script on another origin follows the same CORS
   answer (D499).
 - **Dedicated workers (D374)**: `new Worker(url)` runs a same-origin, JavaScript-typed script on its own
   thread with its own 32 MiB heap and no DOM; each task (the script, one message, one timer) is cut off
@@ -456,9 +444,9 @@
   4096 characters is cut, and a font size past 2048px is drawn at 2048px.
 
 - `Ctrl+Shift+B` removes the current page's bookmark here, where Firefox and Chrome reserve it for the
-  bookmarks toolbar/library: a user's habit silently deletes the bookmark with no undo (the title says
-  "Bookmark removed" for `TITLE_HOLD` only). `Ctrl+D` re-adds it but loses the original time; an undo or a
-  less habitual key is a follow-up. | minor | 02-later-9c8b011-75fc529 review | open, needs an undo or a key
+  bookmarks toolbar/library. Pressing it again on the same page puts the bookmark back with its own time
+  (D516), for this run only: nothing about the undo is written to disk. | minor | 02-later-9c8b011-75fc529
+  review | mitigated
 - An open `meow://bookmarks` tab keeps the list it was generated with: a bookmark removed in another tab
   leaves that page stale until it is reloaded. | minor | 02-later-9c8b011-75fc529 review | open, needs the
   open tab regenerated
