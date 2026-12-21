@@ -1008,14 +1008,17 @@ fn crlf(text: &str) -> String {
 /// anything else is urlencoded (the HTML default). A file entry is a part with a `filename` and the
 /// file's bytes in multipart, and its file name alone in the other two encodings (HTML "converting an
 /// entry list to a name-value pairs list"); a file input with nothing chosen sends `filename=""` and an
-/// empty `application/octet-stream` body, as a browser does. A file's bytes are read up to
-/// `MAX_CHOSEN_BYTES`: one that has grown past it, or cannot be read now, sends its name with an empty
-/// body.
+/// empty `application/octet-stream` body, as a browser does. A file's bytes are read up to what the
+/// form's `MAX_CHOSEN_BYTES` has left: one that has grown past it, or cannot be read now, sends its
+/// name with an empty body.
 pub fn encode_form(content_type: &str, entries: &FormData) -> (String, Vec<u8>) {
     let enctype = content_type.trim().to_ascii_lowercase();
     if enctype.starts_with(MULTIPART) {
         let boundary = boundary();
         let mut body = Vec::new();
+        // The files of every file input share one cap, as the picker bounds the chosen files
+        // together: a body bounded per file alone could reach `MAX_CHOSEN_FILES` times the cap.
+        let mut left = crate::file_picker::MAX_CHOSEN_BYTES;
         for entry in entries.0.iter() {
             let name = part_name(&entry.name);
             match &entry.value {
@@ -1035,10 +1038,11 @@ pub fn encode_form(content_type: &str, entries: &FormData) -> (String, Vec<u8>) 
                     &[],
                 ),
                 EntryValue::File(path) => {
-                    // A file that cannot be read now (moved, unreadable) or has grown past the cap
-                    // since the pick still sends its name with an empty body rather than dropping the
-                    // field the server expects.
-                    let bytes = crate::file_picker::chosen_bytes(path).unwrap_or_default();
+                    // A file that cannot be read now (moved, unreadable) or has grown past what the
+                    // form may still send since the pick still sends its name with an empty body
+                    // rather than dropping the field the server expects.
+                    let bytes = crate::file_picker::chosen_bytes(path, left).unwrap_or_default();
+                    left = left.saturating_sub(bytes.len() as u64);
                     let media = crate::file_picker::media_type_for(path);
                     file_part(&mut body, &boundary, &name, &file_name(path), media, &bytes);
                 }

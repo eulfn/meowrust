@@ -429,19 +429,26 @@ pub(crate) fn vertical_align(style: &stylo::ComputedValues) -> parley::VerticalA
         stylo::BaselineShift::Length(lp) => {
             let shift = if lp.has_percentage() {
                 let font_styles = style.get_font();
-                let font_size = font_styles.font_size.used_size.0.px();
+                let font_size =
+                    stylo_taffy::convert::layout_px(font_styles.font_size.used_size.0.px());
                 let line_height = match font_styles.line_height {
                     // TODO: `normal` resolves against the first available font's metrics, which
                     // aren't available here; 1.2 is the usual approximation.
                     stylo::LineHeight::Normal => font_size * 1.2,
-                    stylo::LineHeight::Number(num) => font_size * num.0,
-                    stylo::LineHeight::Length(value) => value.0.px(),
+                    stylo::LineHeight::Number(num) => {
+                        stylo_taffy::convert::layout_px(font_size * num.0)
+                    }
+                    stylo::LineHeight::Length(value) => {
+                        stylo_taffy::convert::layout_px(value.0.px())
+                    }
                 };
                 lp.resolve(Length::new(line_height)).px()
             } else {
                 lp.resolve(Length::new(0.0)).px()
             };
-            parley::BaselineShift::Length(shift)
+            // The shift is a length like any other that crosses into layout, so it is clamped too: an
+            // unclamped percentage of an unclamped font size panicked taffy's rect assertion.
+            parley::BaselineShift::Length(stylo_taffy::convert::layout_px(shift))
         }
     };
     parley::VerticalAlign::new(alignment, shift)
@@ -460,7 +467,12 @@ pub(crate) fn style(
     let font_size = stylo_taffy::convert::layout_px(font_styles.font_size.used_size.0.px());
     let line_height = match font_styles.line_height {
         stylo::LineHeight::Normal => parley::LineHeight::NORMAL,
-        stylo::LineHeight::Number(num) => parley::LineHeight::FontSizeRelative(num.0),
+        // A number is a multiple of the font size, so the product is the length that has to stay
+        // inside the clamp: a clamped 2^25 font size times a page's `line-height: 1e30` overflowed the
+        // box just as an absolute length did.
+        stylo::LineHeight::Number(num) => {
+            parley::LineHeight::Absolute(stylo_taffy::convert::layout_px(font_size * num.0))
+        }
         stylo::LineHeight::Length(value) => {
             parley::LineHeight::Absolute(stylo_taffy::convert::layout_px(value.0.px()))
         }

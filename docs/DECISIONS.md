@@ -6145,3 +6145,33 @@ instant window scroll, a pixel wheel over a box and over the page, two smooth bo
 RED first, all 5, and GREEN after; `smooth_scroll.rs`, `box_scroll.rs`, `wheel_event.rs`, `wheel_scroll.rs`,
 `find_scroll.rs`, `js_events.rs` and `interaction.rs` stay green.
 Date: 2026-12-21.
+
+## D541: A form's file parts share one cap, and a text baseline shift is clamped
+
+Why: the review of the chosen-file and huge-length work found two holes left in it. A multipart form
+capped each file at `MAX_CHOSEN_BYTES`, but the picker bounds the chosen files together, and a page
+may pick `MAX_CHOSEN_FILES` of them: several files that each fit the cap but grow after the pick
+built a body of 64 × 64 MiB, 4 GiB of memory a page chose. Separately, two text lengths still crossed
+into layout unclamped. `line-height: <number>` went to parley as a font-size multiple, so a clamped
+2^25 px font size times `line-height:1e30` made the box 3.36e37 tall. A percentage `vertical-align`
+resolved against an unclamped font size and was passed on unclamped, and `vertical-align:1e30%` with
+`font-size:1e308px` tripped taffy's own rect assertion, a panic rather than a huge box.
+
+How: `encode_form` keeps one budget of `MAX_CHOSEN_BYTES` for the multipart body's file parts, and
+`file_picker::chosen_bytes` takes what the budget has left: a file that does not fit sends its name
+with an empty body, the same way an unreadable one does, and the read stops at the budget, so a path
+swapped for an endless device cannot grow it. In the vendored blitz-dom, `line-height: <number>`
+multiplies the already clamped font size and passes the product through
+`stylo_taffy::convert::layout_px` as an absolute length, and `vertical_align` clamps the font size,
+the line height and the shift it resolves.
+
+Ceiling: nothing raised. The body holds no more than it did before the file pick (the cap is the
+picker's own), and both lengths now stop at the same 2^25 px clamp every other length uses.
+
+Verify: `crates/meow-css-smoke/tests/layout.rs::a_pages_huge_text_lengths_stay_inside_the_layout_clamp`
+was RED first on `line-height number: [0.0, 0.0, 13926400.0, 3.3554433e37]`, then on taffy's
+`assertion failed: rect.left <= 0.0 ... rect.bottom >= 0.0` for the `vertical-align:1e30%` case, and
+GREEN after; `crates/meow-shell/tests/file_fields.rs::files_over_the_cap_together_send_the_second_empty`
+was RED first (both 40 MiB files in the body, 80 MiB for a 64 MiB cap) and GREEN after, and the other
+4 tests in the file stay green.
+Date: 2026-12-22.
