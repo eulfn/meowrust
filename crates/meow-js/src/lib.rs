@@ -4053,6 +4053,27 @@ thread_local! {
     /// The external-script batch deadline: [`SCRIPT_BATCH_TIMEOUT`], or the value
     /// [`with_batch_deadline`] set.
     static BATCH_DEADLINE: Cell<Option<Duration>> = const { Cell::new(None) };
+    /// The external-script body budget: [`MAX_EXTERNAL_BYTES`], or the value
+    /// [`with_external_bytes`] set.
+    static EXTERNAL_BYTES_OVERRIDE: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// The external-script body budget: [`MAX_EXTERNAL_BYTES`], or the value [`with_external_bytes`] set.
+/// [`ScriptFetch::start`] and [`collect`] read it on the page's own thread, so a test's budget
+/// reaches the workers.
+fn external_bytes_cap() -> usize {
+    EXTERNAL_BYTES_OVERRIDE
+        .with(Cell::get)
+        .unwrap_or(MAX_EXTERNAL_BYTES)
+}
+
+/// Why the script bodies are refused: the page has spent `cap` bytes of them.
+fn body_budget_reason(cap: usize) -> String {
+    if cap >= 1 << 20 {
+        format!("script bodies over {} MiB", cap >> 20)
+    } else {
+        format!("script bodies over {cap} bytes")
+    }
 }
 
 /// The external-script batch deadline: [`SCRIPT_BATCH_TIMEOUT`], or the value [`with_batch_deadline`]
@@ -4173,6 +4194,24 @@ pub fn with_batch_deadline<T>(deadline: Duration, f: impl FnOnce() -> T) -> T {
         }
     }
     let previous = BATCH_DEADLINE.with(|cell| cell.replace(Some(deadline)));
+    let _restore = Restore(previous);
+    f()
+}
+
+/// Run `f` with the external-script body budget set to `bytes` instead of [`MAX_EXTERNAL_BYTES`].
+/// A test proving a page cannot spend the budget twice cannot fetch 32 MiB of scripts; the budget
+/// counts the same way, only smaller. This is a test seam, not a setting; every other caller keeps
+/// [`MAX_EXTERNAL_BYTES`].
+#[doc(hidden)]
+pub fn with_external_bytes<T>(bytes: usize, f: impl FnOnce() -> T) -> T {
+    /// Puts the previous budget back even when `f` panics.
+    struct Restore(Option<usize>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EXTERNAL_BYTES_OVERRIDE.with(|cell| cell.set(self.0));
+        }
+    }
+    let previous = EXTERNAL_BYTES_OVERRIDE.with(|cell| cell.replace(Some(bytes)));
     let _restore = Restore(previous);
     f()
 }
@@ -6696,6 +6735,8 @@ struct FetchShared {
     ended: Condvar,
     cursor: AtomicUsize,
     bytes: AtomicUsize,
+    /// The body budget the batch was started under: [`MAX_EXTERNAL_BYTES`], or the test's smaller one.
+    budget: usize,
     stop: AtomicBool,
     started: Instant,
     deadline: Duration,
@@ -6726,6 +6767,7 @@ impl ScriptFetch {
             stop: AtomicBool::new(false),
             started: Instant::now(),
             // Read here, on the page's own thread: the workers cannot see a thread-local seam.
+            budget: external_bytes_cap(),
             deadline: batch_deadline(),
         });
         let list = Arc::new(keys.clone());
@@ -6764,9 +6806,9 @@ impl ScriptFetch {
     }
 
     /// Wait for the workers, then fill in every script none of them took: the cap, the body budget or
-    /// the deadline that stopped it, else a fetch on this thread. Answers the bodies, one per key, and
-    /// the keys' indices in the order their fetches landed.
-    fn wait(self) -> (Vec<Result<String, String>>, Vec<usize>) {
+    /// the deadline that stopped it, else a fetch on this thread. Answers the bodies, one per key,
+    /// the keys' indices in the order their fetches landed, and the body bytes the batch spent.
+    fn wait(self) -> (Vec<Result<String, String>>, Vec<usize>, usize) {
         let shared = &self.shared;
         let mut slots = shared.slots.lock().unwrap_or_else(|e| e.into_inner());
         while slots.workers > 0 {
@@ -6798,7 +6840,8 @@ impl ScriptFetch {
                 result.map(|(text, _)| text)
             })
             .collect();
-        (bodies, landed)
+        let bytes = shared.bytes.load(Ordering::Relaxed);
+        (bodies, landed, bytes)
     }
 }
 
@@ -6809,11 +6852,8 @@ impl FetchShared {
             Some(format!(
                 "too many external scripts (over {MAX_EXTERNAL_SCRIPTS})"
             ))
-        } else if self.bytes.load(Ordering::Relaxed) >= MAX_EXTERNAL_BYTES {
-            Some(format!(
-                "script bodies over {} MiB",
-                MAX_EXTERNAL_BYTES >> 20
-            ))
+        } else if self.bytes.load(Ordering::Relaxed) >= self.budget {
+            Some(body_budget_reason(self.budget))
         } else if self.started.elapsed() >= self.deadline {
             Some(format!(
                 "script batch past its {:?} deadline",
@@ -6884,29 +6924,21 @@ fn collect(
     let mut fetched: Vec<Option<Result<String, String>>> = planned.iter().map(|_| None).collect();
     // Each external script's place in `planned`, by its place among the external scripts.
     let mut places: Vec<usize> = Vec::new();
-    // A `data:` module script's body counts against the same caps a fetched script's does.
-    let (mut data_scripts, mut data_bytes) = (0usize, 0usize);
+    // A `data:` module script's body is decoded after the fetches, so it spends what is left of the
+    // same `MAX_EXTERNAL_BYTES` budget the fetched bodies spent (A module script's data: src runs).
+    let mut data_scripts = 0usize;
+    let mut data_urls: Vec<(usize, String)> = Vec::new();
     for (index, (id, _, source, _)) in planned.iter().enumerate() {
         if let ScriptSource::External { src, .. } = source {
             if let Some(url) = data_module_src(doc, base, *id, src) {
                 data_scripts += 1;
-                fetched[index] = Some(if keys.len() + data_scripts > MAX_EXTERNAL_SCRIPTS {
-                    Err(format!(
+                if keys.len() + data_scripts > MAX_EXTERNAL_SCRIPTS {
+                    fetched[index] = Some(Err(format!(
                         "too many external scripts (over {MAX_EXTERNAL_SCRIPTS})"
-                    ))
+                    )));
                 } else {
-                    modules::data_script(&url).and_then(|(text, bytes)| {
-                        data_bytes += bytes;
-                        if data_bytes > MAX_EXTERNAL_BYTES {
-                            Err(format!(
-                                "script bodies over {} MiB",
-                                MAX_EXTERNAL_BYTES >> 20
-                            ))
-                        } else {
-                            Ok(text)
-                        }
-                    })
-                });
+                    data_urls.push((index, url));
+                }
             } else if let Some(why) = module_refusal(doc, base, *id, src) {
                 fetched[index] = Some(Err(why));
             } else {
@@ -6915,16 +6947,29 @@ fn collect(
         }
     }
     let mut completed = Vec::new();
+    let mut spent = 0usize;
     if !keys.is_empty() {
         let job = match prefetched {
             Some(job) if job.keys == keys && job.base.as_ref() == base => job,
             _ => ScriptFetch::start(keys, base.cloned(), None),
         };
-        let (bodies, landed) = job.wait();
+        let (bodies, landed, fetched_bytes) = job.wait();
+        spent = fetched_bytes;
         for (at, body) in bodies.into_iter().enumerate() {
             fetched[places[at]] = Some(body);
         }
         completed = landed.into_iter().map(|at| places[at]).collect();
+    }
+    let budget = external_bytes_cap();
+    for (index, url) in data_urls {
+        fetched[index] = Some(modules::data_script(&url).and_then(|(text, bytes)| {
+            spent += bytes;
+            if spent > budget {
+                Err(body_budget_reason(budget))
+            } else {
+                Ok(text)
+            }
+        }));
     }
     // Execution order: the parser's own scripts first and in document order; then `async` scripts in
     // the order their fetches landed (they hold nothing up, so document order is not theirs); then

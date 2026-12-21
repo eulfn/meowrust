@@ -156,6 +156,47 @@ fn a_page_fetches_at_most_its_budget_of_script_bodies() {
     );
 }
 
+/// A `data:` module script's body spends what the fetched scripts left of `MAX_EXTERNAL_BYTES`: it
+/// is not a second allowance. A page that has fetched part of the budget cannot run a `data:` body
+/// on top of it.
+#[test]
+fn a_data_module_script_body_spends_the_same_body_budget_as_the_fetched_ones() {
+    let (base, _served) = serve_body(40);
+    let html = "<!doctype html><title>t</title><body><p id=\"log\"></p>\
+        <script>function L(s) { document.getElementById('log').textContent = s; }</script>\
+        <script src=\"/0.js\"></script>\
+        <script type=\"module\" src=\"data:text/javascript,L('data')\"></script></body>";
+
+    // 40 fetched bytes and a 9-byte `data:` body: over a 45-byte budget, inside a 64-byte one.
+    let mut doc = document(html, &base);
+    let (js, errors) = meow_js::with_external_bytes(45, || start(&mut doc, Some(&base)));
+    drop(js);
+    let log = doc
+        .get_element_by_id("log")
+        .expect("the page's log element");
+    assert_eq!(
+        doc.get_node(log).unwrap().text_content(),
+        "",
+        "the data: module ran past the shared body budget"
+    );
+    assert!(
+        errors.iter().any(|e| e.contains("script bodies over")),
+        "the data: module was not refused for the body budget: {errors:?}"
+    );
+
+    let mut doc = document(html, &base);
+    let (js, errors) = meow_js::with_external_bytes(64, || start(&mut doc, Some(&base)));
+    drop(js);
+    let log = doc
+        .get_element_by_id("log")
+        .expect("the page's log element");
+    assert_eq!(
+        doc.get_node(log).unwrap().text_content(),
+        "data",
+        "a data: module inside the shared budget did not run: {errors:?}"
+    );
+}
+
 /// The "too many external scripts" message belongs only to the scripts past the count cap. A page
 /// whose batch the body budget stops must not report the count for scripts it never reached: the
 /// fill-in used each script's place in the whole document, inline scripts included, as if it were its

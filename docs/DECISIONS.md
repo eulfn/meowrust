@@ -6145,3 +6145,32 @@ instant window scroll, a pixel wheel over a box and over the page, two smooth bo
 RED first, all 5, and GREEN after; `smooth_scroll.rs`, `box_scroll.rs`, `wheel_event.rs`, `wheel_scroll.rs`,
 `find_scroll.rs`, `js_events.rs` and `interaction.rs` stay green.
 Date: 2026-12-21.
+
+## D543: A data: script body shares the fetched body budget, and a surface change restarts the failure count
+
+Why: two leftovers from the reviews of the data: module script and the 180-frame present watch.
+`collect` gave a `data:` module script its own `MAX_EXTERNAL_BYTES` allowance beside the fetched
+scripts' budget, so a page could hold 32 MiB of fetched bodies and 32 MiB of decoded `data:` bodies,
+though "A module script's data: src runs" says the bodies count together. And `PresentWatch` kept
+its fast-failure count across `suspend`, `resume`, `complete_resume` and `set_size`: a resize or a
+suspend and resume that recovers could still end the run on failures counted before it.
+
+How: `collect` decodes a `data:` module script after the fetch batch has ended and starts its byte
+count at what the batch spent (`ScriptFetch::wait` answers the bytes as well as the bodies and the
+landing order), refusing a `data:` body once fetched plus decoded passes the budget. A page with no
+fetched scripts still spends the full budget on `data:` bodies. `PresentWatch::reset` clears the
+count, and the renderer calls it wherever the surface state changes: entering `Pending` on `resume`,
+entering `Active` on `complete_resume`, entering `Suspended` on `suspend`, and `set_size`. The
+`with_external_bytes` test seam sets the budget smaller for a test, as `with_batch_deadline` does.
+
+Ceiling: unchanged. The budget is one `MAX_EXTERNAL_BYTES` total for fetched and `data:` bodies
+together; the watch is still one `u32` and a reset.
+
+Verify: `crates/meow-js/tests/script_budget.rs`'s new
+`a_data_module_script_body_spends_the_same_body_budget_as_the_fetched_ones` was RED first (with a
+45-byte budget, 40 fetched bytes and a 9-byte `data:` body ran and logged "data"; GREEN after: the
+`data:` module is refused with "script bodies over", and the same page inside a 64-byte budget runs
+it). `crates/meow-shell/tests/present_outcome.rs`'s new
+`a_resize_or_resume_starts_the_fast_failure_count_over` was RED first (no `reset`) and GREEN after.
+`present_outcome`, `data_module_script`, `script_fetch` and `data_modules` stay green.
+Date: 2026-12-22.
