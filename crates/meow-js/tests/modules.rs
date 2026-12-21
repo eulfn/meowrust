@@ -1,10 +1,13 @@
 //! `<script type="module">`: most sites built since 2020 ship as JavaScript modules, and a page whose
-//! scripts were all modules did nothing at all. A module runs deferred, in its own strict scope, and
-//! its imports load from the page's own origin. Window-free, against a loopback server.
+//! scripts were all modules did nothing at all. A module runs deferred, in its own strict scope; its
+//! imports load from the page's own origin, and a module on another origin only when that origin's
+//! answer allows the page. Window-free, against loopback servers.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -12,17 +15,22 @@ use blitz_dom::{BaseDocument, DocumentConfig};
 use blitz_html::HtmlDocument;
 use meow_js::{start, with_script_budget};
 
-/// Serves each path in `files` as JavaScript, and a 404 for anything else.
-fn serve(files: &[(&str, &str)]) -> String {
+/// Serves each path in `files` as JavaScript, and a 404 for anything else, with `headers` on every
+/// answer, and counts the requests it takes.
+fn serve_with(files: &[(&str, &str)], headers: &str) -> (String, Arc<AtomicUsize>) {
     let files: HashMap<String, String> = files
         .iter()
         .map(|(p, b)| ((*p).to_owned(), (*b).to_owned()))
         .collect();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&hits);
+    let headers = headers.to_owned();
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
+            counted.fetch_add(1, Ordering::Relaxed);
             stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
             let mut raw = Vec::new();
             let mut buf = [0u8; 1024];
@@ -36,16 +44,22 @@ fn serve(files: &[(&str, &str)]) -> String {
             let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
             let response = match files.get(&path) {
                 Some(body) => format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n{body}",
                     body.len()
                 ),
-                None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    .to_owned(),
+                None => format!(
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n{headers}Connection: close\r\n\r\n"
+                ),
             };
             stream.write_all(response.as_bytes()).ok();
         }
     });
-    base
+    (base, hits)
+}
+
+/// [`serve_with`] without an extra header.
+fn serve(files: &[(&str, &str)]) -> String {
+    serve_with(files, "").0
 }
 
 /// Run a page at `url` and return what its scripts wrote into `#o`, and the errors the run logged.
@@ -189,17 +203,118 @@ fn a_module_the_page_adds_runs_as_a_module() {
     assert_eq!(got, "inline added:7", "{errors:?}");
 }
 
+/// A module on another origin runs when that origin's answer allows this page, whether the page's own
+/// module imports it or the element names it as its `src`, and its export reads.
 #[test]
-fn a_module_script_from_another_origin_is_refused_before_any_fetch() {
-    let base = serve(&[("/own.js", "L('own ran');")]);
+fn a_cross_origin_module_runs_on_an_answer_that_allows_the_page() {
+    let (other, _) = serve_with(
+        &[
+            ("/mod.js", "export const v = 'remote';"),
+            ("/root.js", "L('root ran');"),
+        ],
+        "Access-Control-Allow-Origin: *\r\n",
+    );
+    let own = format!("import {{ v }} from '{other}/mod.js'; L('import:' + v);");
+    let base = serve(&[("/own.js", own.as_str())]);
     let (got, errors) = run(
-        r#"<script type="module" src="http://other.test/m.js"></script>
-           <script type="module" src="/own.js"></script>"#,
+        &format!(
+            r#"<script type="module" src="{other}/root.js"></script>
+               <script type="module" src="/own.js"></script>"#
+        ),
         &format!("{base}/page.html"),
     );
-    assert_eq!(got, "own ran", "{errors:?}");
+    assert_eq!(got, "root ran,import:remote", "{errors:?}");
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+/// Without that answer the module does not run — neither a `src` nor an import — the page's own
+/// module keeps running, and the failure names the origin that did not allow the page.
+#[test]
+fn a_cross_origin_module_without_the_answer_does_not_run_and_the_page_keeps_going() {
+    let (other, _) = serve_with(
+        &[
+            ("/root.js", "L('root ran');"),
+            ("/lib.js", "export const v = 'remote';"),
+        ],
+        "",
+    );
+    let own = format!("import {{ v }} from '{other}/lib.js'; L('import ran');");
+    let base = serve(&[("/own.js", own.as_str())]);
+    let (got, errors) = run(
+        &format!(
+            r#"<script type="module" src="{other}/root.js"></script>
+               <script type="module" src="/own.js"></script>
+               <script type="module">L('still here');</script>"#
+        ),
+        &format!("{base}/page.html"),
+    );
+    assert_eq!(got, "still here", "{errors:?}");
     let all = errors.join("\n");
-    assert!(all.contains("cross-origin modules are not loaded"), "{all}");
+    assert!(
+        all.contains(&other),
+        "the failure does not name the origin that refused: {all}"
+    );
+}
+
+/// The page's `script-src` refuses a module on another origin before any request leaves: the second
+/// server takes none, from a `src` or from an import.
+#[test]
+fn a_script_src_self_page_never_reaches_the_other_origin() {
+    let (other, hits) = serve_with(
+        &[
+            ("/root.js", "L('root ran');"),
+            ("/lib.js", "export const v = 'remote';"),
+        ],
+        "Access-Control-Allow-Origin: *\r\n",
+    );
+    let own = format!("import('{other}/lib.js').then(m => L(m.v), () => L('import refused'));");
+    let base = serve(&[("/own.js", own.as_str())]);
+    let got = run_with_policy(
+        &format!(
+            r#"<script type="module" src="{other}/root.js"></script>
+               <script type="module" src="/own.js"></script>"#
+        ),
+        &format!("{base}/page.html"),
+        "script-src 'self' 'unsafe-inline'",
+    );
+    assert_eq!(
+        hits.load(Ordering::Relaxed),
+        0,
+        "a request reached the other origin"
+    );
+    assert_eq!(
+        got, "import refused",
+        "a module on another origin ran: {got}"
+    );
+}
+
+/// A `file:` page reads only its own folder: a module from another origin is refused, and the server
+/// takes no request.
+#[test]
+fn a_file_page_still_refuses_a_module_from_another_origin() {
+    let (other, hits) = serve_with(
+        &[("/lib.js", "export const v = 'remote';")],
+        "Access-Control-Allow-Origin: *\r\n",
+    );
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("meow-module-file-cors-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let page = url::Url::from_file_path(dir.join("page.html")).unwrap();
+    let (got, errors) = run(
+        &format!(
+            r#"<script type="module">import('{other}/lib.js')
+                 .then(m => L(m.v), e => L('remote refused: ' + e.message));</script>"#
+        ),
+        page.as_str(),
+    );
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(got.contains("remote refused"), "{got}");
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        hits.load(Ordering::Relaxed),
+        0,
+        "a request reached the other origin"
+    );
 }
 
 /// A server whose `/hold.js` is taken and never answered (each connection on a thread of its own),

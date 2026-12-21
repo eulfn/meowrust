@@ -2802,11 +2802,16 @@ impl Js {
                     return;
                 }
                 let (tx, rx) = std::sync::mpsc::channel();
+                let cross_origin = {
+                    let d = self.shared.borrow();
+                    cross_origin_module(&d, base.as_ref(), id, &src)
+                };
                 let spawned = thread::Builder::new()
                     .name("meow-js".into())
                     .spawn(move || {
                         tx.send(
-                            fetch(base.as_ref(), &src, integrity.as_deref()).map(|(text, _)| text),
+                            fetch(base.as_ref(), &src, integrity.as_deref(), cross_origin)
+                                .map(|(text, _)| text),
                         )
                         .ok();
                     });
@@ -6230,20 +6235,25 @@ fn plan_scripts(
     planned
 }
 
-/// The `(src, integrity)` of each external script a plan fetches, in plan order: what a prefetch is
-/// matched against before its bodies are used.
+/// The `(src, integrity, on another origin)` of each external script a plan fetches, in plan order:
+/// what a prefetch is matched against before its bodies are used. A module script on another origin
+/// is fetched as a CORS request, so its flag says so.
 fn fetch_keys(
     doc: &BaseDocument,
     base: Option<&url::Url>,
     planned: &[(NodeId, String, ScriptSource, Timing)],
-) -> Vec<(String, Option<String>)> {
+) -> Vec<(String, Option<String>, bool)> {
     planned
         .iter()
         .filter_map(|(id, _, source, _)| match source {
             ScriptSource::External { src, integrity, .. }
-                if !refused_module(doc, base, *id, src) =>
+                if module_refusal(doc, base, *id, src).is_none() =>
             {
-                Some((src.clone(), integrity.clone()))
+                Some((
+                    src.clone(),
+                    integrity.clone(),
+                    cross_origin_module(doc, base, *id, src),
+                ))
             }
             _ => None,
         })
@@ -6259,13 +6269,30 @@ fn script_url(base: &url::Url, src: &str) -> Option<url::Url> {
     Some(meow_net::repair_root_absolute(&url).unwrap_or(url))
 }
 
-/// A module script from another origin would need CORS, which the module loader does not check: it
-/// is refused before anything is fetched.
-fn refused_module(doc: &BaseDocument, base: Option<&url::Url>, id: NodeId, src: &str) -> bool {
-    doc.get_node(id).is_some_and(is_module) && {
-        let target = base.and_then(|base| script_url(base, src));
-        !target.as_ref().is_some_and(|t| modules::allowed(base, t))
+/// Why a module script's `src` may not be loaded, or `None` when it may (and for every classic
+/// script): the module loader's own refusal, so a module it would not read is not fetched here. A
+/// module on another origin is not refused here — its fetch is a CORS request, and that answer is
+/// what decides it.
+fn module_refusal(
+    doc: &BaseDocument,
+    base: Option<&url::Url>,
+    id: NodeId,
+    src: &str,
+) -> Option<String> {
+    if !doc.get_node(id).is_some_and(is_module) {
+        return None;
     }
+    let target = base.and_then(|base| script_url(base, src))?;
+    modules::refusal(base, &target)
+}
+
+/// Whether a module script's `src` lies on another http(s) origin: its fetch is a CORS request, and
+/// only an answer that allows the page lets the module run.
+fn cross_origin_module(doc: &BaseDocument, base: Option<&url::Url>, id: NodeId, src: &str) -> bool {
+    doc.get_node(id).is_some_and(is_module)
+        && base.is_some_and(|base| {
+            script_url(base, src).is_some_and(|url| modules::cross_origin(base, &url))
+        })
 }
 
 /// The document's external scripts fetching on threads of their own (F014, F019): at most
@@ -6275,7 +6302,7 @@ fn refused_module(doc: &BaseDocument, base: Option<&url::Url>, id: NodeId, src: 
 /// reason named, like a failed fetch. [`collect`] waits for one it starts itself; a prefetch keeps one
 /// in the engine so the page's thread is free while the bytes arrive.
 struct ScriptFetch {
-    keys: Vec<(String, Option<String>)>,
+    keys: Vec<(String, Option<String>, bool)>,
     base: Option<url::Url>,
     shared: Arc<FetchShared>,
 }
@@ -6309,7 +6336,7 @@ const SCRIPT_THREADS: usize = 6;
 impl ScriptFetch {
     /// Start fetching `keys` against `base`; `wake` is called once the last worker has ended.
     fn start(
-        keys: Vec<(String, Option<String>)>,
+        keys: Vec<(String, Option<String>, bool)>,
         base: Option<url::Url>,
         wake: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Self {
@@ -6380,13 +6407,14 @@ impl ScriptFetch {
             .into_iter()
             .zip(&self.keys)
             .enumerate()
-            .map(|(at, (result, (src, integrity)))| {
+            .map(|(at, (result, (src, integrity, cross_origin)))| {
                 let result = match result {
                     Some(result) => result,
                     None => match shared.refusal(at) {
                         Some(why) => Err(why),
                         None => {
-                            let result = fetch(self.base.as_ref(), src, integrity.as_deref());
+                            let result =
+                                fetch(self.base.as_ref(), src, integrity.as_deref(), *cross_origin);
                             if let Ok((_, size)) = &result {
                                 shared.bytes.fetch_add(*size, Ordering::Relaxed);
                             }
@@ -6438,16 +6466,16 @@ impl FetchShared {
     }
 
     /// One worker: take the next script and fetch it until the list, a limit or a stop ends it.
-    fn work(&self, list: &[(String, Option<String>)], base: Option<&url::Url>) {
+    fn work(&self, list: &[(String, Option<String>, bool)], base: Option<&url::Url>) {
         loop {
             let at = self.cursor.fetch_add(1, Ordering::Relaxed);
-            let Some((src, integrity)) = list.get(at) else {
+            let Some((src, integrity, cross_origin)) = list.get(at) else {
                 break;
             };
             if self.stop.load(Ordering::Relaxed) || self.refusal(at).is_some() {
                 break;
             }
-            let result = fetch(base, src, integrity.as_deref());
+            let result = fetch(base, src, integrity.as_deref(), *cross_origin);
             if let Ok((_, size)) = &result {
                 self.bytes.fetch_add(*size, Ordering::Relaxed);
             }
@@ -6485,10 +6513,8 @@ fn collect(
     let mut places: Vec<usize> = Vec::new();
     for (index, (id, _, source, _)) in planned.iter().enumerate() {
         if let ScriptSource::External { src, .. } = source {
-            if refused_module(doc, base, *id, src) {
-                fetched[index] = Some(Err(format!(
-                    "{src} is another origin, and cross-origin modules are not loaded"
-                )));
+            if let Some(why) = module_refusal(doc, base, *id, src) {
+                fetched[index] = Some(Err(why));
             } else {
                 places.push(index);
             }
@@ -6608,27 +6634,35 @@ fn allowed_by_policy(
 
 /// A script's text through meow-net (same body cap), and the size of the body it came from: the page's
 /// budget counts the bytes fetched, not the characters they decoded to (D175). A local file is only
-/// readable from a local page. The `integrity` the element asked for is judged on the bytes the fetch
-/// returned, before they are decoded (S-sri).
+/// readable from a local page. A module script on another origin (`cross_origin`) is a CORS request,
+/// which runs only on an answer that allows this page and carries no cookie. The `integrity` the
+/// element asked for is judged on the bytes the fetch returned, before they are decoded (S-sri).
 fn fetch(
     base: Option<&url::Url>,
     src: &str,
     integrity: Option<&str>,
+    cross_origin: bool,
 ) -> Result<(String, usize), String> {
     let base = base.ok_or("no base url")?;
     let url = base.join(src).map_err(|e| e.to_string())?;
     let url = meow_net::repair_root_absolute(&url).unwrap_or(url);
-    let bytes = match url.scheme() {
-        "http" | "https" => meow_net::fetch_for(base.as_str(), url.as_str()),
-        "file" if base.scheme() == "file" => {
-            let path = url
-                .to_file_path()
-                .map_err(|()| "bad file url".to_string())?;
-            meow_net::read_file(&path.to_string_lossy())
+    // A module on another origin is a CORS request: only an answer that allows this page is a
+    // module, and that answer is the shared check page's `fetch()` makes.
+    let bytes = if cross_origin {
+        modules::fetch_cors_bytes(base, &url, meow_net::MAX_BODY_BYTES)?
+    } else {
+        match url.scheme() {
+            "http" | "https" => meow_net::fetch_for(base.as_str(), url.as_str()),
+            "file" if base.scheme() == "file" => {
+                let path = url
+                    .to_file_path()
+                    .map_err(|()| "bad file url".to_string())?;
+                meow_net::read_file(&path.to_string_lossy())
+            }
+            s => return Err(format!("{s} scripts are not loaded from this page")),
         }
-        s => return Err(format!("{s} scripts are not loaded from this page")),
-    }
-    .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+    };
     if let Some(why) = integrity_refusal(&bytes, integrity) {
         return Err(why);
     }

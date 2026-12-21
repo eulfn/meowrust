@@ -5329,3 +5329,35 @@ GREEN after: a file whose body is not JSON loads as an empty set, the page's nex
 with the damaged bytes kept beside it, a clean file is never copied, and a second save leaves the one
 kept copy untouched.
 Date: 2026-12-21.
+
+## D499: A module on another origin runs on a CORS answer that allows the page
+
+Why: the module loader refused every module on another origin, because it made no CORS request and had
+no answer to judge. That is how github.com and bbc.com/news broke: both put their bundles on another
+host (`githubassets.com`, `api.bbc.com`), so their module scripts failed with "… is another origin, and
+cross-origin modules are not loaded" and the pages ran none of them. Fen chose to fetch those modules
+the way a browser does, rather than keep the refusal.
+
+How: a module on another http(s) origin is fetched through `meow_net::fetch_cors`, the same check the
+page's `fetch()` makes: the request names the page's `Origin`, carries no cookie on any hop, and the
+answer is read only when its `Access-Control-Allow-Origin` is `*` or the page's origin. The CORS answer
+is the boundary because a module's bytes are code another origin chose to send, so only that origin can
+say which pages may run it; this build cannot vouch for it by any other means. A missing
+`Access-Control-Allow-Origin` is a refusal: the module does not run, the error names the origin that
+refused, and it is not tried again (no retry, no second fetch without CORS). `fetch_module` and the
+static prefetch both take that path, and an external module script's `src` (the engine's script fetch)
+and a module the page adds carry the same flag, so every way to a cross-origin module makes the CORS
+request. Same-origin and `data:` modules keep their paths, a `file:` page still reads only its own
+folder, `script-src` still refuses before any request leaves, and the module caps (`MAX_MODULES`,
+`MAX_MODULE_BYTES`, the live fetch bound) are unchanged.
+
+Verify: `crates/meow-js/tests/modules.rs` was RED first —
+`a_cross_origin_module_runs_on_an_answer_that_allows_the_page` failed with the same "another origin"
+refusals the compat runs logged — and GREEN after: that test (a `src` and an import from a second
+loopback port answering `Access-Control-Allow-Origin: *` both run, and the module's export reads),
+`a_cross_origin_module_without_the_answer_does_not_run_and_the_page_keeps_going` (no header: neither
+runs, the failure names the origin, the page's own module still runs),
+`a_script_src_self_page_never_reaches_the_other_origin` (`script-src 'self'` sends no request to the
+second server), and `a_file_page_still_refuses_a_module_from_another_origin` (no request either).
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets` and the meow-js test files are clean.
+Date: 2026-12-21.
