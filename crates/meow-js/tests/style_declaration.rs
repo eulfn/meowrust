@@ -78,6 +78,29 @@ fn declarations_are_indexed_with_length_and_item() {
     );
 }
 
+#[test]
+fn declaration_priority_survives_cssom_reads_and_css_text() {
+    let got = title(
+        r#"<title>t</title><div id=d style="color: red !important"></div><script>
+        var s = document.getElementById('d').style;
+        var out = [s.getPropertyValue('color'), s.getPropertyPriority('color')];
+        s.setProperty('width', '1px', 'ImPoRtAnT');
+        out.push(s.getPropertyValue('width'), s.getPropertyPriority('width'));
+        s.setProperty('width', '2px', 'invalid');
+        out.push(s.cssText, s.getPropertyPriority('width'), s.item(1));
+        s.cssText = s.cssText;
+        out.push(s.width, s.getPropertyPriority('width'));
+        s.setProperty('width', '', 'important');
+        out.push(s.width, s.getPropertyPriority('width'), s.length, s.item(0));
+        document.title = out.join('|');
+      </script>"#,
+    );
+    assert_eq!(
+        got,
+        "red !important||1px|important|color: red !important; width: 1px !important|important|width|1px|important|||1|color"
+    );
+}
+
 /// The polyfill's pattern, cut down: a wrapper whose prototype forwards every listed property to the
 /// element's own style is installed as `el.style`. A write the page makes afterwards must reach the
 /// element: once laid out, the hidden `<div>` takes no height.

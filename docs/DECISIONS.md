@@ -2912,8 +2912,8 @@ vendor prefixes) and the declaration's own members. `has` answers for both and f
 `getOwnPropertyDescriptor` reports them as enumerable data, so `for…in` and `Object.keys` see them and
 not the target's fields. `length`, `[i]` and `item(i)` read the declarations in order (`item` past the
 end is `""`, an index past the end is `undefined`); `parentRule` is `null`; `cssFloat` maps to `float`.
-Ceiling: `getPropertyPriority` always answers `""` (the stored value keeps any `!important` text), and
-a property outside the list still reads and writes, but `in` is false for it.
+Ceiling: declarations read from the `style` attribute keep any `!important` text in the value and
+report an empty priority. A property outside the list still reads and writes, but `in` is false for it.
 
 Verify: `crates/meow-js/tests/style_declaration.rs` is RED on the old prelude (all four tests): `in`
 answers, `for…in` lists the names without `id`/`cur`, the declarations are indexed, and a wrapper
