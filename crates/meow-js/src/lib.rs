@@ -5850,6 +5850,21 @@ fn install<'js>(
             Ok(None)
         });
     }
+    // The prelude reports back whether the body `idbLoad` handed it parsed. When it did not, the
+    // document's next save renames the file to `<file>.bad` before writing over it, so one damaged
+    // file does not cost the site the only copy of what it stored.
+    {
+        let idb = idb.clone();
+        native!("idbLoaded", |_c, d, parsed: bool| {
+            if !parsed
+                && let Some((_, path)) = store_file(d.url(), persistent)
+                    .and_then(|(origin, path)| Some((origin, idb_disk::idb_path(&path)?)))
+            {
+                idb.borrow_mut().mark_damaged(path);
+            }
+            Ok::<_, Error>(())
+        });
+    }
     // `fetch()` (M6): the request runs on its own thread, so a page waiting on the network never holds
     // up the UI thread; the event loop collects the result through `Js::poll_fetches`. The page's promise
     // is rejected, not thrown at, so a caller sees a rejection for anything this refuses. Returns the

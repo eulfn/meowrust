@@ -5308,3 +5308,24 @@ to its exact bytes, keeps U+200D, and still sees U+200B, U+202E and U+FEFF dropp
 `invisible_controls_are_not_shown_in_a_title` no longer claims U+200C is dropped. `cargo fmt --all
 --check` and `cargo clippy --workspace --all-targets -- -D warnings` are clean.
 Date: 2026-12-21.
+
+## D503: A database file the page cannot parse is kept beside the next save
+
+`indexedDB` reads a site's file once, and a body the prelude cannot parse was thrown away: the page
+went on with an empty set and its next save wrote over the file, so one damaged file cost the site
+everything it had stored. `localStorage` already avoids this by keeping a corrupt file, and the same
+loss was reachable here.
+
+The prelude reports the failed parse back (`idbLoaded`), and the document remembers the file. On the
+next save — including a save that leaves the site with no databases — the file is renamed to
+`<file>.bad` first, with one `meow-js: indexedDB:` line on stderr naming it, and only then written or
+removed. If the rename fails the save is refused and retried like any failed write, so the bytes are
+never overwritten without a copy. The keep happens once per document (the marker is cleared on
+success), a `.bad` file is never read again and is not counted against the site's or the total quota,
+and no size limit moves.
+
+Verify: `crates/meow-js/tests/indexeddb_disk.rs` was RED first (the `.bad` file did not exist) and
+GREEN after: a file whose body is not JSON loads as an empty set, the page's next save writes normally
+with the damaged bytes kept beside it, a clean file is never copied, and a second save leaves the one
+kept copy untouched.
+Date: 2026-12-21.

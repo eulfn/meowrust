@@ -2,6 +2,7 @@
 //! directory and read back by the next page of that site, never by another site's; a site past its
 //! quota gets a `QuotaExceededError` and nothing past it is kept.
 
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -87,6 +88,28 @@ const READ: &str = r#"
   });
 "#;
 
+/// What [`READ`] answers after [`WRITE`].
+const SAVED: &str =
+    r#"app@1 | 1000 | 1 | true | 1.2.3 | [1,"two",{"three":3}] | true | true | plain | [7,"rec"]"#;
+
+/// The one database file under `dir`.
+fn idb_file(dir: &Path) -> PathBuf {
+    let entries: Vec<PathBuf> = std::fs::read_dir(dir.join("indexeddb"))
+        .expect("indexeddb dir")
+        .map(|e| e.expect("entry").path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    entries.into_iter().next().unwrap()
+}
+
+/// Where the bytes a page could not read are kept.
+fn kept(file: &Path) -> PathBuf {
+    let mut name = file.file_name().expect("file name").to_os_string();
+    name.push(".bad");
+    file.with_file_name(name)
+}
+
 #[test]
 fn a_sites_databases_survive_to_its_next_page() {
     let _dir = storage("survive");
@@ -140,4 +163,72 @@ fn a_write_past_the_sites_quota_is_refused_and_not_kept() {
         ),
         "0"
     );
+}
+
+#[test]
+fn a_damaged_file_is_kept_beside_the_one_the_page_saves_next() {
+    let dir = storage("damaged");
+    assert_eq!(run("http://a.test/one.html", WRITE), "saved");
+    let file = idb_file(&dir);
+    let origin = std::fs::read_to_string(&file)
+        .unwrap()
+        .split_once('\n')
+        .unwrap()
+        .0
+        .to_owned();
+    let damaged = format!("{origin}\n{{ not json");
+    std::fs::write(&file, &damaged).unwrap();
+
+    assert_eq!(run("http://a.test/two.html", READ), "none");
+    assert_eq!(run("http://a.test/three.html", WRITE), "saved");
+
+    assert_eq!(
+        std::fs::read_to_string(kept(&file)).unwrap(),
+        damaged,
+        "the bytes the page could not read were not kept"
+    );
+    assert_eq!(run("http://a.test/four.html", READ), SAVED);
+}
+
+#[test]
+fn a_clean_file_is_never_copied() {
+    let dir = storage("clean");
+    assert_eq!(run("http://a.test/one.html", WRITE), "saved");
+    assert_eq!(run("http://a.test/two.html", READ), SAVED);
+    assert_eq!(run("http://a.test/three.html", WRITE), "saved");
+    assert!(
+        !kept(&idb_file(&dir)).exists(),
+        "a file that parsed was copied aside"
+    );
+}
+
+#[test]
+fn a_second_save_does_not_keep_the_damaged_bytes_twice() {
+    let dir = storage("damaged-twice");
+    assert_eq!(run("http://a.test/one.html", WRITE), "saved");
+    let file = idb_file(&dir);
+    let origin = std::fs::read_to_string(&file)
+        .unwrap()
+        .split_once('\n')
+        .unwrap()
+        .0
+        .to_owned();
+    let damaged = format!("{origin}\n{{ not json");
+    std::fs::write(&file, &damaged).unwrap();
+
+    assert_eq!(run("http://a.test/two.html", WRITE), "saved");
+    assert_eq!(run("http://a.test/three.html", WRITE), "saved");
+    assert_eq!(
+        std::fs::read_to_string(kept(&file)).unwrap(),
+        damaged,
+        "the kept bytes were replaced by a later save"
+    );
+    let copies = std::fs::read_dir(dir.join("indexeddb"))
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .is_ok_and(|e| e.path().extension().is_some_and(|x| x == "bad"))
+        })
+        .count();
+    assert_eq!(copies, 1);
 }
