@@ -39,10 +39,9 @@ pub const SCRIPT_BUDGET: Duration = Duration::from_secs(2);
 /// The most JS time a page can have banked outside a sliced load. Each call's
 /// [`SCRIPT_BUDGET`] is clamped to what is left of it.
 pub const PAGE_BUDGET: Duration = Duration::from_secs(5);
-/// Heavy pages run their scripts to the end: a sliced load on a tab that is on screen may spend this
-/// much, while bounding a long queue of scripts that each stay inside their own interrupt budget. It
-/// is not a measured need — the ~5 s BBC News load was cut by the old page cap, so its real time is
-/// unknown — and a hidden tab earns none of it.
+/// Heavy pages run their scripts to the end: a sliced load may spend this much, while bounding a
+/// long queue of scripts that each stay inside their own interrupt budget. It is not a measured
+/// need — the ~5 s BBC News load was cut by the old page cap, so its real time is unknown.
 const LOAD_BUDGET: Duration = Duration::from_secs(30);
 /// How much of the page's spent budget comes back per unit of idle time (FR4): a page that has used its
 /// burst earns a quarter of a second of JS per second it is not running, so a long-lived page keeps
@@ -2119,10 +2118,10 @@ impl Js {
     }
 
     /// Whether this call's time comes out of the load allowance: a finite slice of the document's
-    /// scripts on a tab that is on screen. A hidden tab earns no allowance at all, so its slices charge
-    /// the page budget like any other call — a parked tab cannot hold 30 s of every turn of the shell.
+    /// scripts. The shell slices a parked tab's scripts too, so the tab is scripted before the user
+    /// switches to it; a slice is one call, and the allowance is the same total a visible tab gets.
     fn load_slice(&self) -> bool {
-        self.in_load_slice.get() && self.visible.get()
+        self.in_load_slice.get()
     }
 
     /// Start of a call into JS: it gets at most `SCRIPT_BUDGET`, and never more than what is left of

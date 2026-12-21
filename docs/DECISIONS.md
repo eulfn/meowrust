@@ -5841,24 +5841,27 @@ bounded call, so a planted file is not allocated whole.
 Verify: `crates/meow-js/tests/storage_hardening.rs` pins the oversized and unreadable cases (the
 latter skipped as root), one aside copy across a second write, and a parseable store loading its
 entries with no aside; `storage_disk.rs` keeps its aside and prune cases green.
-## D523: a hidden tab earns no load allowance, and a style write means what the mirror reads back
+## D523: a panic in a script slice clears the load flag, and a style write means what the mirror reads back
 
-Why: a review of the sliced-load and CSSOM-priority work found four things. A tab off screen ran its
-finite slices on the 30 s load allowance, so a parked page of scripts could hold the shell for 30 s on
-every turn; a panic through `run_script_slice` left `in_load_slice` set and the page charged every later
-call to an exhausted allowance that nothing refills, so it went dead; `el.style.color = 'red !important'`
-sent the raw text to Blitz, whose parse fails and drops the declaration while the mirror still reported
-it (data loss); and a whitespace-only value removed the declaration in Blitz while the mirror kept it.
+Why: a review of the sliced-load and CSSOM-priority work found three things. A panic through
+`run_script_slice` left `in_load_slice` set and the page charged every later call to an exhausted
+allowance that nothing refills, so it went dead; `el.style.color = 'red !important'` sent the raw text
+to Blitz, whose parse fails and drops the declaration while the mirror still reported it (data loss);
+and a whitespace-only value removed the declaration in Blitz while the mirror kept it. A parked tab's
+sliced load keeps the 30 s load allowance: the shell slices a hidden tab on purpose so it is scripted
+before the user switches to it, one turn runs at most one slice plus one script's `SCRIPT_BUDGET`, and
+the total is spread over many turns like a visible tab's.
 
-How: `Js::load_slice` is `in_load_slice && visible`, and both `reset_budget` and `charge` read it, so a
-hidden tab's slices spend the page budget like any other call; a drop guard clears `in_load_slice`
-however the slice's call into JS ends. `stylePut`, the one write path for the property setters,
-`setProperty` and `cssText`, splits a trailing `!important` off the value and treats an empty or
-whitespace-only value as a removal in the mirror, as Blitz does. The declared priority still reads back,
-but Blitz applies inline declarations as Normal, which the `element.style` ceiling now says.
+How: `Js::load_slice` is `in_load_slice` alone, and both `reset_budget` and `charge` read it; a drop
+guard clears `in_load_slice` however the slice's call into JS ends. `stylePut`, the one write path for
+the property setters, `setProperty` and `cssText`, splits a trailing `!important` off the value and
+treats an empty or whitespace-only value as a removal in the mirror, as Blitz does. The declared
+priority still reads back, but Blitz applies inline declarations as Normal, which the `element.style`
+ceiling now says.
 
-Verify: `crates/meow-js/tests/script_slices.rs::a_hidden_tabs_sliced_load_stops_at_the_page_budget` was
-RED first (the hidden tab ran all three scripts past a 300 ms page budget) and GREEN after;
+Verify: `crates/meow-js/tests/script_slices.rs::a_hidden_tabs_sliced_load_finishes_past_the_page_budget`
+was RED first (a hidden tab's slices spent the 300 ms page budget and script 3 never ran) and GREEN
+after (the load allowance runs all three scripts and the events);
 `crates/meow-js/tests/style_declaration.rs::a_trailing_important_in_a_value_is_split_before_blitz_parses_it`
 was RED first (the mirror reported `red !important` while Blitz kept `blue`) and GREEN after (resolved
 color red, background rgb(1, 2, 3)); and
