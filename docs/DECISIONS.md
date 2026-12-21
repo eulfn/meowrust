@@ -6080,3 +6080,40 @@ Verify: `crates/meow-shell/tests/smooth_scroll.rs`: `a_clicked_fragment_link_gli
 `enter_on_a_focused_fragment_link_glides` were RED first (the viewport jumped to the target in the click)
 and GREEN after; `a_clicked_link_to_another_page_starts_no_glide` stays green.
 Date: 2026-12-21.
+
+## D534: Box scrolls glide
+
+Why: after D511, D513 and D517 only the viewport glided. An element's own scroll box jumped for a scroll
+key while focus was inside it, for `element.scrollTo`/`scrollBy` with `behavior: 'smooth'`, and for a
+wheel over it, and `scrollIntoView` never moved the box around the element at all. A wheel turned in
+lines (a mouse's notches) jumped the page too.
+
+How: `PageDoc` keeps one glide per box beside the viewport's (`box_glides`, two D511 animators on one
+clock), sampled in `advance_scroll` and asked for in `next_scroll_frame`; a glide whose box left the
+document is dropped. Each target is held to the box's scroll range, read through a small vendored
+accessor (`vendor/blitz-dom/VENDORED.md`, eighth change), with `overflow: hidden` counted only for a
+script. Keys: `scroll_smooth` walks up from the focused element and glides the innermost box that can
+still move the way the key points, counted from where its running glide is going, so a box at its end
+hands the key to the box around it and then to the page. Scripts: `scrollElement` takes the behavior; a
+smooth one is queued for the shell (`Js::take_box_scrolls`) and an instant one still moves the box at
+once and is queued only to end that box's glide. `scrollIntoView` first moves the innermost box around
+the element so the element sits in that box's padding box as `block` asks, then aims the viewport at
+where the element will stand (`scroll_into_view_delta_shifted`), at once or gliding. Wheel: blitz-dom
+handles the wheel as before, after the page's cancelable `wheel`; for a delta in lines the shell notes
+the viewport and every scroll box from the hovered node up, puts back whatever blitz-dom moved, and
+glides the same distance from where a running glide is going, so notches in a row add up. A delta in
+pixels (a trackpad, already smooth) stays immediate.
+
+Not covered, and recorded in KNOWN_ISSUES: an element's own `scroll` and `scrollend` events (not fired
+before either), an element's smooth `scrollBy` counting from a running glide's target, and CSS
+`scroll-behavior`.
+
+Ceiling: one glide per box that is moving, dropped when it ends; no new queue beyond the element scrolls
+of one tick.
+
+Verify: `crates/meow-shell/tests/box_scroll.rs` (7 tests: a key inside a box, nested boxes handing the
+key on, element `scrollTo` smooth and `scrollTop`, `scrollIntoView` at once and smooth and from a scrolled
+box, line and pixel wheels over a box, a line wheel over the page and a cancelled one) was RED first, all
+7, and GREEN after; `smooth_scroll.rs`, `wheel_event.rs`, `wheel_scroll.rs`, `find_scroll.rs` and
+`input_probe.rs` stay green.
+Date: 2026-12-21.

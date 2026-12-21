@@ -1496,8 +1496,20 @@ pub enum ScrollRequest {
     By(f64),
 }
 
-/// The pending move, and whether the request that set it asked for `behavior: 'smooth'`.
-type PendingScroll = Rc<RefCell<(Option<ScrollRequest>, bool)>>;
+/// An element's own scroll the page asked for (Box scrolls glide): to `(x, y)`, already clamped to
+/// +/-1e9. A smooth one is the shell's to glide; an instant one has already moved the box, and tells
+/// the shell to end any glide that box has running.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoxScroll {
+    pub node: NodeId,
+    pub x: f64,
+    pub y: f64,
+    pub smooth: bool,
+}
+
+/// The pending move, whether the request that set it asked for `behavior: 'smooth'`, and the element
+/// scrolls asked for since the shell last took them.
+type PendingScroll = Rc<RefCell<(Option<ScrollRequest>, bool, Vec<BoxScroll>)>>;
 
 /// The page's running dedicated workers, oldest first.
 type Workers = Rc<RefCell<Vec<worker::WorkerHandle>>>;
@@ -2061,6 +2073,11 @@ impl Js {
         std::mem::take(&mut self.scrolls.borrow_mut().1)
     }
 
+    /// The element scrolls the page asked for since the last call, oldest first (Box scrolls glide).
+    pub fn take_box_scrolls(&mut self) -> Vec<BoxScroll> {
+        std::mem::take(&mut self.scrolls.borrow_mut().2)
+    }
+
     /// When a page listening for `storage` events next polls the origin file for another tab's
     /// writes ([`STORAGE_POLL_GAP`] after the last poll, or now before the first): the loop must wake
     /// for it even when no timer is due. `None` for a page that is not listening, has no store file, or
@@ -2096,7 +2113,8 @@ impl Js {
     /// Whether a `scrollTo`/`scrollBy` is waiting for the shell: the loop must wake for it even when
     /// no timer is due.
     pub fn has_pending_scroll(&self) -> bool {
-        self.scrolls.borrow().0.is_some()
+        let scrolls = self.scrolls.borrow();
+        scrolls.0.is_some() || !scrolls.2.is_empty()
     }
 
     /// Give the engine the document's `Content-Security-Policy` (S13). Called once, right after the
@@ -3130,6 +3148,93 @@ pub fn scroll_into_view(doc: &mut BaseDocument, node: NodeId, block: &str) {
 /// How far `scroll_into_view` would move the viewport down for `node` and `block`, already held to
 /// +/-1e9; `None` when it would not move it (no box, not in the document, or already in place).
 pub fn scroll_into_view_delta(doc: &BaseDocument, node: NodeId, block: &str) -> Option<f64> {
+    scroll_into_view_delta_shifted(doc, node, block, 0.0)
+}
+
+/// [`scroll_into_view_delta`] for `node` as it will stand once its scroll container has moved its
+/// content up by `shift` px (`box_into_view`'s glide), so the viewport aims at where the element lands.
+pub fn scroll_into_view_delta_shifted(
+    doc: &BaseDocument,
+    node: NodeId,
+    block: &str,
+    shift: f64,
+) -> Option<f64> {
+    let (_, rect) = into_view_box(doc, node)?;
+    let viewport_h = f64::from(doc.viewport().window_size.1) / doc.viewport().scale_f64();
+    let start = rect.y - shift;
+    let end = start + rect.height - viewport_h;
+    let delta = match block {
+        "center" => start + (rect.height - viewport_h) / 2.0,
+        "end" => end,
+        "nearest" if start > 0.0 && end > 0.0 => start.min(end),
+        "nearest" if start < 0.0 && end < 0.0 => start.max(end),
+        "nearest" => 0.0,
+        _ => start,
+    };
+    let delta = delta.clamp(-1e9, 1e9);
+    (delta != 0.0).then_some(delta)
+}
+
+/// One scroll container's move that brings an element into its view (Box scrolls glide).
+#[derive(Debug, Clone, Copy)]
+struct BoxIntoView {
+    node: NodeId,
+    x: f64,
+    y: f64,
+    /// How far the move carries the element up the page.
+    shift: f64,
+}
+
+/// The move of the innermost scroll container around `node` that aligns it in that box's padding box
+/// for `block`, as the viewport aligns it; `None` when no ancestor below the root scrolls on y, or the
+/// box is already where it would go.
+fn box_into_view(doc: &BaseDocument, node: NodeId, block: &str) -> Option<BoxIntoView> {
+    let (target, rect) = into_view_box(doc, node)?;
+    let root = doc.try_root_element().map(|r| r.id);
+    let mut at = doc.get_node(target)?.parent;
+    while let Some(id) = at {
+        if Some(id) == root {
+            return None;
+        }
+        let found = doc.get_node(id)?;
+        let (_, max) = doc.node_scroll_bounds(id, true);
+        if max.y > 0.0 && found.is_element() {
+            // Blitz's rect for a scroll container is already moved up by the box's own offset, as
+            // its content is, so the element's place in the box's content is the plain difference.
+            let outer = doc.get_client_bounding_rect(id)?;
+            let border = f64::from(found.final_layout().border.top);
+            let client_h = f64::from(found.client_height());
+            let here = *found.scroll_offset();
+            let top = rect.y - (outer.y + border);
+            let start = top;
+            let end = top + rect.height - client_h;
+            let y = match block {
+                "center" => top + (rect.height - client_h) / 2.0,
+                "end" => end,
+                "nearest" if start < here.y => start,
+                "nearest" if end > here.y => end,
+                "nearest" => here.y,
+                _ => start,
+            }
+            .clamp(0.0, max.y);
+            if y == here.y {
+                return None;
+            }
+            return Some(BoxIntoView {
+                node: id,
+                x: here.x,
+                y,
+                shift: y - here.y,
+            });
+        }
+        at = found.parent;
+    }
+    None
+}
+
+/// The node whose box `scrollIntoView` aims at for `node`, and that box: `None` for no box, a node
+/// out of the document, or a cached layout a script has invalidated.
+fn into_view_box(doc: &BaseDocument, node: NodeId) -> Option<(NodeId, blitz_dom::BoundingRect)> {
     let found = doc.get_node(node)?;
     if !found.flags.is_in_document() {
         return None;
@@ -3155,19 +3260,7 @@ pub fn scroll_into_view_delta(doc: &BaseDocument, node: NodeId, block: &str) -> 
     if rect.width <= 0.0 && rect.height <= 0.0 {
         return None;
     }
-    let viewport_h = f64::from(doc.viewport().window_size.1) / doc.viewport().scale_f64();
-    let start = rect.y;
-    let end = start + rect.height - viewport_h;
-    let delta = match block {
-        "center" => start + (rect.height - viewport_h) / 2.0,
-        "end" => end,
-        "nearest" if start > 0.0 && end > 0.0 => start.min(end),
-        "nearest" if start < 0.0 && end < 0.0 => start.max(end),
-        "nearest" => 0.0,
-        _ => start,
-    };
-    let delta = delta.clamp(-1e9, 1e9);
-    (delta != 0.0).then_some(delta)
+    Some((target, rect))
 }
 
 /// `s` with control characters escaped (`\u{1b}`), except `\n` and `\t`. Page text reaches the terminal
@@ -4610,19 +4703,34 @@ fn install<'js>(
             _ => vec![0.0, 0.0],
         })
     });
-    // Scroll an element's own box to `(x, y)` at once, clamped by blitz-dom to what it can scroll; a
-    // box with nothing to scroll stays at zero. Nothing happens before the first style pass, for a
-    // non-finite coordinate, or for an element outside the document.
-    native!("scrollElement", |c, d, id: f64, x: f64, y: f64| {
-        let id = element(&c, d, id)?;
-        let live = d.get_node(id).is_some_and(|n| n.flags.is_in_document());
-        if live && styled(d) && x.is_finite() && y.is_finite() {
-            let x = x.clamp(0.0, MAX_SCROLL_OFFSET);
-            let y = y.clamp(0.0, MAX_SCROLL_OFFSET);
-            d.scroll_to(id, x, y, blitz_dom::ScrollBehavior::Instant);
+    // Scroll an element's own box to `(x, y)`, clamped by blitz-dom to what it can scroll; a box with
+    // nothing to scroll stays at zero. At once, or, for `behavior: 'smooth'`, queued for the shell to
+    // glide (Box scrolls glide); an instant one is queued too, so it ends a glide the box has running.
+    // Nothing happens before the first style pass, for a non-finite coordinate, or for an element
+    // outside the document.
+    let box_scrolls = scrolls.clone();
+    native!(
+        "scrollElement",
+        |c, d, id: f64, x: f64, y: f64, smooth: bool| {
+            let id = element(&c, d, id)?;
+            let live = d.get_node(id).is_some_and(|n| n.flags.is_in_document());
+            if live && styled(d) && x.is_finite() && y.is_finite() {
+                let x = x.clamp(0.0, MAX_SCROLL_OFFSET);
+                let y = y.clamp(0.0, MAX_SCROLL_OFFSET);
+                if !smooth {
+                    d.scroll_to(id, x, y, blitz_dom::ScrollBehavior::Instant);
+                }
+                box_scrolls.borrow_mut().2.push(BoxScroll {
+                    node: id,
+                    x,
+                    y,
+                    smooth,
+                });
+                d.shell_provider.request_redraw();
+            }
+            Ok::<_, Error>(())
         }
-        Ok::<_, Error>(())
-    });
+    );
     native!("attrNames", |c, d, id: f64| {
         let id = element(&c, d, id)?;
         Ok::<_, Error>(
@@ -4777,12 +4885,27 @@ fn install<'js>(
         "scrollIntoView",
         |c, d, id: f64, block: String, smooth: bool| {
             let id = node(&c, d, id)?;
+            // The innermost scroll container around the element is scrolled first (Box scrolls
+            // glide), and the viewport's move is reckoned from where the element will stand.
+            let inner = box_into_view(d, id, &block);
+            let shift = inner.map_or(0.0, |b| b.shift);
+            if let Some(b) = inner {
+                if !smooth {
+                    d.scroll_to(b.node, b.x, b.y, blitz_dom::ScrollBehavior::Instant);
+                }
+                into_view_scrolls.borrow_mut().2.push(BoxScroll {
+                    node: b.node,
+                    x: b.x,
+                    y: b.y,
+                    smooth,
+                });
+            }
             if !smooth {
                 scroll_into_view(d, id, &block);
                 return Ok::<_, Error>(());
             }
             // `behavior: 'smooth'`: the move is the shell's to glide, queued like a smooth `scrollBy`.
-            if let Some(delta) = scroll_into_view_delta(d, id, &block) {
+            if let Some(delta) = scroll_into_view_delta_shifted(d, id, &block, shift) {
                 let mut slot = into_view_scrolls.borrow_mut();
                 slot.1 = true;
                 let clamp = |y: f64| y.clamp(-MAX_SCROLL_OFFSET, MAX_SCROLL_OFFSET);

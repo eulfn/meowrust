@@ -1179,8 +1179,8 @@
     // `<canvas>` answers its 2D context (the canvas block at the end); every other element and kind
     // answers null, as a browser does for a context it cannot give.
     getContext(type) { return canvasContext(this, type); }
-    // Scroll the viewport using the existing layout: at once, or as the shell's glide for
-    // `behavior: 'smooth'`. Inline alignment is ignored.
+    // Scroll the innermost scroll container around the element, then the viewport, using the existing
+    // layout: at once, or as the shell's glides for `behavior: 'smooth'`. Inline alignment is ignored.
     scrollIntoView(arg) {
       const block = typeof arg === "object" && arg !== null
         ? String(arg.block ?? "start")
@@ -1194,14 +1194,14 @@
     }
     set scrollTop(v) {
       if (this === document.documentElement) g.scrollTo(0, v);
-      else n.scrollElement(this._id, this.scrollLeft, Number(v));
+      else n.scrollElement(this._id, this.scrollLeft, Number(v), false);
     }
     get scrollLeft() { return this === document.documentElement ? 0 : n.scrollPos(this._id)[0]; }
     set scrollLeft(v) {
-      if (this !== document.documentElement) n.scrollElement(this._id, Number(v), this.scrollTop);
+      if (this !== document.documentElement) n.scrollElement(this._id, Number(v), this.scrollTop, false);
     }
-    // `scrollTo(x, y)` or `scrollTo({left, top})`; a member left out keeps its offset. `behavior`
-    // is accepted and scrolls at once.
+    // `scrollTo(x, y)` or `scrollTo({left, top})`; a member left out keeps its offset. With
+    // `behavior: 'smooth'` the shell glides the box there; any other behavior scrolls at once.
     scrollTo(x, y) {
       let left = this.scrollLeft, top = this.scrollTop;
       if (typeof x === "object" && x !== null) {
@@ -1213,12 +1213,19 @@
       }
       if (this === document.documentElement) {
         g.scrollTo(typeof x === "object" && x !== null ? { top, behavior: x.behavior } : left, top);
-      } else n.scrollElement(this._id, left, top);
+      } else {
+        n.scrollElement(this._id, left, top,
+          typeof x === "object" && x !== null && x.behavior === "smooth");
+      }
     }
     scroll(x, y) { this.scrollTo(x, y); }
     scrollBy(x, y) {
       const o = typeof x === "object" && x !== null ? x : { left: x, top: y };
-      this.scrollTo({ left: this.scrollLeft + (Number(o.left) || 0), top: this.scrollTop + (Number(o.top) || 0) });
+      this.scrollTo({
+        left: this.scrollLeft + (Number(o.left) || 0),
+        top: this.scrollTop + (Number(o.top) || 0),
+        behavior: o.behavior,
+      });
     }
     // A template's real `.content` is a DocumentFragment; the element stands in, so the fragment's
     // child APIs (querySelector, appendChild) still work (F011 failure 5).

@@ -563,6 +563,22 @@ impl BaseDocument {
         self.queue_event(event);
     }
 
+    /// Meowrust: the smallest and largest offsets `node_id`'s own box can scroll to on each axis, as
+    /// Blitz's own scrolls hold it: an `overflow: hidden` axis counts only with `include_hidden` (a
+    /// script's scroll), and an axis that does not scroll is held at zero. The shell's glides are
+    /// clamped to this range.
+    pub fn node_scroll_bounds(
+        &self,
+        node_id: NodeId,
+        include_hidden: bool,
+    ) -> (Point<f64>, Point<f64>) {
+        self.nodes
+            .get(node_id)
+            .map_or((Point::ZERO, Point::ZERO), |node| {
+                node_scroll_range(node, include_hidden)
+            })
+    }
+
     pub fn scroll_node_by(&mut self, node_id: NodeId, x: f64, y: f64) {
         self.scroll_node_by_has_changed(node_id, x, y);
     }
