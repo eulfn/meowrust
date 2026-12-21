@@ -248,6 +248,11 @@ struct Entry {
     url: Url,
     reached: Reached,
     scroll: f64,
+    /// The page that started the navigation this entry was reached with, if one did: `None` for a
+    /// typed URL, a bookmark or a restored tab. A reload counts as same-site only if the reloaded
+    /// page was itself reached by a same-site request (RFC 6265bis 5.2), so the shell reads the value
+    /// back out of the entry a move or a reload lands on.
+    initiator: Option<String>,
 }
 
 /// Most entries the back/forward list keeps. A page can navigate to a fresh URL on every load (a 1 MiB
@@ -269,36 +274,41 @@ impl History {
 
     /// Visits `url`, dropping any forward entries.
     pub fn push(&mut self, url: Url) {
-        self.push_reached(url, Reached::Get);
+        self.push_reached(url, Reached::Get, None);
     }
 
     /// Records the page a form POST produced. See [`Reached::Post`].
     pub fn push_post(&mut self, url: Url) {
-        self.push_reached(url, Reached::Post);
+        self.push_reached(url, Reached::Post, None);
     }
 
     /// Visits `url` in the current entry's place — `location.replace` — and drops any forward
     /// entries, so Back goes to what was before the page this one replaced. With no entry yet it is
     /// an ordinary push. The replaced entry's scroll offset goes with it: the new page starts at the top.
-    pub fn replace(&mut self, url: Url) {
+    pub fn replace(&mut self, url: Url, initiator: Option<String>) {
         let url = without_userinfo(url);
         if self.entries.is_empty() {
-            return self.push_reached(url, Reached::Get);
+            return self.push_reached(url, Reached::Get, initiator);
         }
         self.entries.truncate(self.pos + 1);
         self.entries[self.pos] = Entry {
             url,
             reached: Reached::Get,
             scroll: 0.0,
+            initiator,
         };
     }
 
-    fn push_reached(&mut self, url: Url, reached: Reached) {
+    /// [`push`](Self::push) with `reached` and the `initiator` the navigation started from, if one
+    /// did: stored on the entry so a later reload is judged by how it was reached (RFC 6265bis 5.2).
+    pub fn push_reached(&mut self, url: Url, reached: Reached, initiator: Option<String>) {
         // A record outlives the navigation; the request already sent the credentials, so the stored URL drops them (D158).
         let url = without_userinfo(url);
         if !self.entries.is_empty() {
             self.entries.truncate(self.pos + 1);
-            // the same URL reached the same way replaces the entry, as browsers do
+            // the same URL reached the same way replaces the entry, as browsers do. The entry it keeps
+            // keeps its own initiator: this landing did not make a new entry, so the value a reload is
+            // judged by stays the one the entry was first reached with.
             if self.entries[self.pos].url == url && self.entries[self.pos].reached == reached {
                 return;
             }
@@ -308,6 +318,7 @@ impl History {
             url,
             reached,
             scroll: 0.0,
+            initiator,
         });
         // F4: the oldest entries are dropped past the cap, and the position moves with them, so the entry
         // just pushed stays the current one.
@@ -330,6 +341,14 @@ impl History {
             .unwrap_or_default()
     }
 
+    /// The page the current entry was reached with, `None` when nothing started that navigation (a
+    /// typed URL, a bookmark, a restored tab) or there is no entry.
+    pub fn initiator(&self) -> Option<&str> {
+        self.entries
+            .get(self.pos)
+            .and_then(|entry| entry.initiator.as_deref())
+    }
+
     /// The entry `step` positions from the current one (negative is back), without moving. `None`
     /// past either end. The shell reads it to load a history move off the UI thread before it lands
     /// (D94), so a cancelled move leaves the position where it was.
@@ -338,6 +357,15 @@ impl History {
         self.entries
             .get(at)
             .map(|entry| (&entry.url, entry.reached))
+    }
+
+    /// The page the entry `step` positions from the current one was reached with, without moving.
+    /// `None` past either end, and for an entry nothing started a navigation to.
+    pub fn peek_initiator(&self, step: isize) -> Option<&str> {
+        self.pos
+            .checked_add_signed(step)
+            .and_then(|at| self.entries.get(at))
+            .and_then(|entry| entry.initiator.as_deref())
     }
 
     /// Record the vertical scroll offset of the viewport on the entry being left (D143). A no-op
