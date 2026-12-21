@@ -5610,4 +5610,28 @@ by the private-network rule, as a typed load is not. No cap moves and no cookie 
 navigation could not reach is sent.
 
 Verify: `crates/meow-nav/tests/history.rs` was RED first (`an_entry_keeps_how_it_was_reached_across_moves_and_a_reload`, `a_replaced_entry_takes_the_replacing_pages_initiator`: the methods and field did not exist) and `crates/meow-shell/tests/navigation.rs::a_reload_after_a_move_judges_the_strict_cookie_by_how_its_entry_was_reached` was RED with the old shell and net code (the move to `b.test` sent the Strict cookie) and GREEN after: the link sets the Strict cookie on `b.test`, Back then Forward and a reload carry no `Cookie` on `b.test`, the reload's `document.referrer` is empty, and a reload after a typed load of `b.test` still sends the cookie. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and the `history` and `navigation` test files are clean.
+## D512: The gate fetches the conformance data it needs
+
+Why: a fresh checkout could not be green. The conformance step reads the gitignored `ref/wpt` and
+`ref/html5lib-tests` data, `scripts/gate.sh` only borrowed a main checkout's `ref/`, and without the data
+the gate failed on `SKIP CONFORMANCE` unless `MEOW_ALLOW_SKIP=1` (D119; ALPHA.md "Before an alpha 1 tag"
+item 4). `scripts/fetch-conformance-ref.sh` already fetched the pinned commits, but nothing ran it.
+
+How: when either data directory is missing, no env var names another place, and `MEOW_ALLOW_SKIP` is not
+1, the gate runs `scripts/fetch-conformance-ref.sh` before any other step; offline, it stops with one
+`GATE fail conformance data` line that names the script and `MEOW_ALLOW_SKIP=1`. An env var naming a
+directory that is not there fails at once with its own line rather than fetching somewhere else. The fetch
+script keeps its name (the pin test in `crates/meow-conformance/src/lib.rs` reads it), stays a shallow,
+sparse checkout of exactly `0f9391c` (WPT) and `c5495c5` (html5lib-tests), and is idempotent; it now
+also checks that the checked-out commit is the pin, and removes its staging directory with a clear line
+when the fetch fails.
+
+Ceiling: two shallow, sparse fetches of fixed commits, at most once per checkout; nothing is fetched when
+the data is there or the skip is set.
+
+Verify: in a scratch copy of `scripts/` with no `ref/`, `bash scripts/gate.sh` printed the fetch note and
+fetched both suites; with the proxy pointed at a closed port it printed `GATE fail conformance data: the
+fetch failed (offline?)`; with `MEOW_ALLOW_SKIP=1` it fetched nothing. A second run of the fetch script
+printed "already at" for both. With the data in place, the gate printed `CONFORMANCE ok html5lib=1161/1973`
+and `CONFORMANCE ok html5lib-tokenizer=6793/6824`.
 Date: 2026-12-21.

@@ -137,8 +137,9 @@ Ordered by how often an ordinary website runs into it. Each names the file or is
    navigates nowhere (D450, `crates/meow-shell/tests/form_methods.rs`).
 8. **Find in page is logic-tested only** (`crates/meow-shell/tests/find_highlight.rs`): each match is selected,
    but the painted highlight is untested headless; Ctrl+F itself is pressed there (D492).
-9. **The conformance suite needs a gitignored clone** (`ref/wpt`); without it the gate fails (D119) unless
-   `MEOW_ALLOW_SKIP=1`, and a worktree uses its main checkout's `ref/`.
+9. **The conformance suite needs a gitignored clone** (`ref/wpt`, `ref/html5lib-tests`): the gate fetches the
+   pinned commits itself when they are missing (D512, `scripts/fetch-conformance-ref.sh`), and fails with a clear
+   line when it is offline, unless `MEOW_ALLOW_SKIP=1` (D119); a worktree uses its main checkout's `ref/`.
 
 Fixed since the list was first written: non-PNG images (D124), a navigation blocking the window (D94), a
 script-built deep DOM (D102, D107), one fontconfig match per shaped block on first load (the vendored
@@ -155,4 +156,6 @@ single-user tarball (docs/INSTALL.md). What a tag would need:
    fails on any test file or backticked test function this file names that is no longer on the tree.
 3. Decide whether `scripts/gate.sh --perf` has to pass on the tagged tree (M8's exit criterion), with a
    `bench/baseline.json` recorded on the tagged tree.
-4. Vendor or document `ref/wpt` so the conformance step stops failing the gate on `SKIP` (D119).
+4. ~~Vendor or document `ref/wpt` so the conformance step stops failing the gate on `SKIP` (D119).~~ Done
+   (D512): the gate runs `scripts/fetch-conformance-ref.sh` when the data is missing, so a fresh checkout with
+   network access is green; offline it fails with a line that names the script and `MEOW_ALLOW_SKIP=1`.

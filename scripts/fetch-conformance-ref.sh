@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Fetch the conformance data the gate reads (D512): a shallow, sparse checkout of exactly the pinned
+# commit of each suite into the gitignored ref/, checked to be that commit. Running it again with the
+# data in place changes nothing; a copy at another commit is replaced only with --replace.
 set -euo pipefail
 
 readonly WPT_REVISION=0f9391c3d0e2bcdec494dc0f16118b80fee6b187
@@ -38,8 +41,18 @@ fetch_suite() {
   git init -q "$stage"
   git -C "$stage" remote add origin "https://github.com/$repo.git"
   git -C "$stage" sparse-checkout set --cone "$path"
-  git -C "$stage" fetch --depth=1 --filter=blob:none origin "$rev"
-  git -C "$stage" checkout --detach "$rev"
+  if ! git -C "$stage" fetch --depth=1 --filter=blob:none origin "$rev"; then
+    rm -rf -- "$stage"
+    echo "could not fetch $repo at $rev: no network, or the revision is gone" >&2
+    exit 1
+  fi
+  git -C "$stage" checkout -q --detach "$rev"
+  # The pin is the commit the counts were taken at: refuse anything else the remote answered with.
+  if [[ $(git -C "$stage" rev-parse HEAD) != "$rev" ]]; then
+    rm -rf -- "$stage"
+    echo "$repo answered with a commit other than $rev" >&2
+    exit 1
+  fi
   if [[ ! -d $stage/$path ]]; then
     echo "$repo at $rev lacks $path" >&2
     exit 1

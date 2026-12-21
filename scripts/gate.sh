@@ -57,6 +57,22 @@ if [ ! -d "$ROOT/ref" ]; then
   fi
 fi
 
+# D512: a fresh checkout fetches the conformance data itself, once, instead of failing on SKIP CONFORMANCE.
+# MEOW_ALLOW_SKIP=1 keeps the skip (no network is asked for); an env var pointing elsewhere is used as given.
+if [ "${MEOW_ALLOW_SKIP:-}" != 1 ] \
+  && { [ ! -d "${MEOW_HTML5LIB_DIR:-$ROOT/ref/wpt/html/syntax/parsing/resources}" ] \
+    || [ ! -d "${MEOW_HTML5LIB_TOKENIZER_DIR:-$ROOT/ref/html5lib-tests/tokenizer}" ]; }; then
+  if [ -n "${MEOW_HTML5LIB_DIR:-}${MEOW_HTML5LIB_TOKENIZER_DIR:-}" ]; then
+    echo "GATE fail conformance data: MEOW_HTML5LIB_DIR or MEOW_HTML5LIB_TOKENIZER_DIR names a directory that is not there"
+    exit 2
+  fi
+  echo "GATE note: conformance data missing, fetching it (bash scripts/fetch-conformance-ref.sh)"
+  if ! bash "$ROOT/scripts/fetch-conformance-ref.sh"; then
+    echo "GATE fail conformance data: the fetch failed (offline?); run bash scripts/fetch-conformance-ref.sh with network access, or set MEOW_ALLOW_SKIP=1 to skip the conformance step"
+    exit 2
+  fi
+fi
+
 if [ ! -f "$ROOT/Cargo.toml" ]; then
   echo "GATE fail no Cargo.toml"
   exit 2

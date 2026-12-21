@@ -276,10 +276,11 @@
   with their reason. 812/1973 are expected failures; 1161/1973 pass (cause table: `cargo run -q -p meow-conformance -- --causes`; D31) and the step fails only on a change in either
   direction. Fragment cases use `innerHTML` on a synthetic context element rather than html5ever's native fragment
   parser, and one case with invalid UTF-8 in the `.dat` file differs by a U+FFFD. | minor | M7 conformance | open
-- The conformance `.dat` files live in the gitignored `ref/wpt` clone (pinned at `0f9391c`); a checkout without it
-  prints a `SKIP` line, and since D119 `scripts/gate.sh` fails on it unless `MEOW_ALLOW_SKIP=1`. The data is looked for in
-  this checkout's `ref/`; set `MEOW_HTML5LIB_DIR` / `MEOW_HTML5LIB_TOKENIZER_DIR` to use it from elsewhere. | minor | M7
-  conformance | data not vendored into git
+- The conformance `.dat` files live in the gitignored `ref/wpt` clone (pinned at `0f9391c`), not in git. Since D512
+  `scripts/gate.sh` fetches the pinned commits itself when the data is missing, so only an offline fresh checkout
+  still stops there, with a line that names `scripts/fetch-conformance-ref.sh` and `MEOW_ALLOW_SKIP=1` (D119). Set
+  `MEOW_HTML5LIB_DIR` / `MEOW_HTML5LIB_TOKENIZER_DIR` to use it from elsewhere. | minor | M7 conformance | data
+  fetched on demand, not vendored
 - **A single `setText` or `setAttr` call cannot be interrupted by the JS budget (J2, partly open).** Each caps its
   input at 1 MiB and checks the deadline at its entry, but a native call runs to its end once started (QuickJS's
   handler only fires between JS instructions). `innerHTML` no longer has this gap **since D443**: its parse is fed
