@@ -2178,7 +2178,7 @@ impl Shell {
                     if entry.is_some_and(|entry| self.store.restore(entry)) {
                         "Bookmark restored"
                     } else {
-                        "Cannot remove bookmark"
+                        "Cannot restore bookmark"
                     }
                 } else {
                     "No bookmark removed"

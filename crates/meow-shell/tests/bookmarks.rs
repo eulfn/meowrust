@@ -705,6 +705,34 @@ fn a_removal_hands_back_its_record_and_restore_puts_the_line_back_in_its_place()
     assert_eq!(again, removed);
 }
 
+/// Restoring an old record into a full file can land in the oldest rows the capped writer drops; the
+/// restore then reports failure instead of "restored" for a record that is not there.
+#[test]
+fn restore_reports_failure_when_the_full_file_drops_the_restored_record() {
+    let home = Home::new();
+    let file = home.file("bookmarks.tsv");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let mut text = String::new();
+    for i in 0..meow_shell::store::BOOKMARKS_MAX {
+        text.push_str(&format!(
+            "https://b{i}.test/\tB{i}\t{}\t0\n",
+            1_700_000_000 + i
+        ));
+    }
+    fs::write(&file, text).unwrap();
+    let old = meow_shell::store::Entry {
+        url: "https://old.test/".to_owned(),
+        title: "Old".to_owned(),
+        time: "1600000000".to_owned(),
+    };
+    let store = home.store();
+    assert!(
+        !store.restore(old),
+        "restore claimed success for a record the full file dropped"
+    );
+    assert!(!store.is_bookmarked("https://old.test/"));
+}
+
 /// A data home the rewrite cannot write hands back nothing and leaves the record where it was, so the
 /// window fills no undo slot with a record the file still holds; `is_bookmarked` tells that failed
 /// removal apart from one that found nothing.
