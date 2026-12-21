@@ -6117,3 +6117,23 @@ box, line and pixel wheels over a box, a line wheel over the page and a cancelle
 7, and GREEN after; `smooth_scroll.rs`, `wheel_event.rs`, `wheel_scroll.rs`, `find_scroll.rs` and
 `input_probe.rs` stay green.
 Date: 2026-12-21.
+
+## D536: The bookmark undo keeps its record in the window, and only a restore that lands clears it
+
+Why: the rule that a refused restore keeps Ctrl+Shift+B's undo record lived in `Store::restore_removed`,
+which answered a bare `bool`; the only test of it had to be an integration test rebuilding a full
+bookmarks file, away from the slot and the flash words the window actually owns. The decision belongs
+with the window, where a unit test in the same file can drive it without a window.
+
+How: `undo_removed` in `crates/meow-shell/src/main.rs` peeks the slot with `as_ref` and calls
+`Store::restore`, clearing the slot only when the restore returns true and answering "No bookmark
+removed", "Bookmark restored" or "Cannot restore bookmark". A refused restore (a full file, or a
+rewrite that fails) leaves `(url, entry)` in the slot, so the next Ctrl+Shift+B retries once a slot is
+freed; Ctrl+D still clears it. No cap moved and no policy loosened.
+
+Verify: `a_refused_undo_keeps_the_record_until_a_restore_lands` and
+`a_restore_that_lands_clears_the_undo_slot` in `crates/meow-shell/src/main.rs`'s test module were RED
+first (no helper existed) and GREEN after, with `cargo test --workspace --bin meow-shell undo` (2
+passed); `crates/meow-shell/tests/bookmarks.rs` stays green with `cargo fmt --all --check` and
+`cargo clippy --workspace --all-targets -- -D warnings`.
+Date: 2026-12-22.
