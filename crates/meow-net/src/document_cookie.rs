@@ -6,7 +6,7 @@
 
 use super::{
     ACCEPTED_COOKIE_ORDER, CookieKey, SHARED_COOKIE_ORDER, accepted_agent, accepted_host, agent,
-    cap_cookies, cap_key, drop_insecure_none_cookies, drop_prefixed_cookies,
+    cap_cookies, cap_key, cookie_persist, drop_insecure_none_cookies, drop_prefixed_cookies,
     drop_public_suffix_cookies, hop_cookie_snapshot, host_of, restore_clobbered_cookies,
 };
 use std::collections::VecDeque;
@@ -111,8 +111,10 @@ pub fn document_cookie(doc_url: &str) -> String {
 /// A `document.cookie = value` write from the document at `doc_url`, filed into the jar that document's
 /// requests use as if its server had sent `value` as a `Set-Cookie` header, except that a write naming
 /// `HttpOnly`, or one that would replace an `HttpOnly` cookie, is dropped whole: those cookies are the
-/// server's. An opaque document's write, an unparseable one and one over
-/// [`MAX_SCRIPT_COOKIE_BYTES`] go nowhere.
+/// server's. So is a `Secure` one from a document whose own requests could not carry it (an http page
+/// that is not loopback), as `Secure` over an insecure channel is refused (RFC 6265bis 5.6). A write
+/// that files a cookie asks the debounced writer to save the jar, as the response path does. An opaque
+/// document's write, an unparseable one and one over [`MAX_SCRIPT_COOKIE_BYTES`] go nowhere.
 pub fn set_document_cookie(doc_url: &str, value: &str) {
     if value.len() > MAX_SCRIPT_COOKIE_BYTES {
         return;
@@ -129,6 +131,12 @@ pub fn set_document_cookie(doc_url: &str, value: &str) {
     let Ok(uri) = doc_url.parse::<ureq::http::Uri>() else {
         return;
     };
+    // RFC 6265bis 5.6 ignores a `Secure` cookie received over an insecure channel. Filed anyway, it
+    // would sit in the jar for the host's https requests, which is the fixation the rule stops; so a
+    // script's `Secure` write belongs only to a document the jar counts as secure (https, or loopback).
+    if parsed.secure() == Some(true) && !secure_context(&uri) {
+        return;
+    }
     let Ok(header) = ureq::http::HeaderValue::from_str(value) else {
         return;
     };
@@ -148,7 +156,10 @@ pub fn set_document_cookie(doc_url: &str, value: &str) {
                 return;
             }
         }
-        match ureq::Cookie::parse(value.to_owned(), &uri) {
+        // The jar keeps the string it is given, and the saved file needs an absolute `Expires`: a
+        // `Max-Age` there would be read back as an age long past on the next run, so the write goes
+        // through the same absolute expiry a response's cookie does.
+        match ureq::Cookie::parse(cookie_persist::absolute_expiry(value), &uri) {
             Ok(cookie) => {
                 // A `Domain=` that does not domain-match this host, or an expired value with nothing
                 // to expire, is refused by the jar itself; nothing is filed then.
@@ -164,6 +175,11 @@ pub fn set_document_cookie(doc_url: &str, value: &str) {
     drop_insecure_none_cookies(&agent, &headers, doc_url);
     restore_clobbered_cookies(&agent, &headers, doc_url, &saved);
     cap_cookies(&agent, &headers, doc_url, Some(order));
+    // A filed cookie outlives the run, so the page's own write asks for the debounced save, as a
+    // response's cookie does; only the shared jar is the one the file carries.
+    if std::ptr::eq(order, &SHARED_COOKIE_ORDER) {
+        cookie_persist::cookies_changed();
+    }
 }
 
 #[cfg(test)]

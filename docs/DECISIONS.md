@@ -4914,8 +4914,8 @@ date. A file that is over 8 MiB, not text, or not headed by `# meowrust cookies 
 nothing is loaded; the jar starts empty and the next save replaces it.
 
 Not covered: no load-only path for the read-only second instance; cookies expire in the file only when the
-next load skips them, not on a timer; `document.cookie` writes (D440, its own branch) file the page's string
-as given, so a `Max-Age` there should go through `absolute_expiry` once both land.
+next load skips them, not on a timer; a `document.cookie` write files the page's string through the same
+`absolute_expiry`, so a `Max-Age` there is saved as an `Expires` (the same rule the response path uses).
 
 Ceiling: the file read is capped at 8 MiB, each site at the jar's caps on load, a save is one pass over the
 acceptance order under the order and jar locks, and saves are debounced to at most one per 500 ms burst plus
@@ -5066,15 +5066,22 @@ snapshot a request to the document's URL takes (`hop_cookie_snapshot`) with the 
 applied (domain, path, `Secure` on https or loopback as `cookie_store` sends it), less every `HttpOnly`
 cookie, longest path first and otherwise in acceptance order. A write is filed into the jar that document's
 requests use as a `Set-Cookie` from its URL would be: snapshot, insert, then the public-suffix, prefix and
-`SameSite=None` drops, the clobber restore and the per-site cap. Two rules apply to a script alone: a write
-naming `HttpOnly` is dropped whole, and so is one whose key holds an `HttpOnly` cookie. For that to be
+`SameSite=None` drops, the clobber restore and the per-site cap. Three rules apply to a script alone: a write
+naming `HttpOnly` is dropped whole, and so is one whose key holds an `HttpOnly` cookie;
+`Secure` from a document the jar does not count as secure is dropped whole too (RFC 6265bis 5.6 refuses
+`Secure` over an insecure channel), so an http page cannot plant a cookie its host's https requests carry.
+The filed value goes through `absolute_expiry`, so a `Max-Age` write is an `Expires` in the saved file, and
+a write that files a cookie calls `cookies_changed`, so the debounced writer saves it without waiting for
+exit — both as the response path files a server's cookie. For that to be
 readable, `keep_cookie_attributes` now refiles a response's `HttpOnly` cookies too, as it already did for
 `Secure` and `SameSite` ones (ureq's filing drops all three).
 
 Not covered: there are no frame documents, so "a cross-site frame" is tested as a document on the other
 site, which reads none of this site's cookies and cannot write into it with `Domain=`. There is no sandbox
-flag, so a sandboxed document is not told apart. A write over http with `Secure` is filed as a response's
-would be (the same rule set, no stricter).
+flag, so a sandboxed document is not told apart. A write over http with `Secure` from a non-loopback document
+is refused whole, which is stricter than the response path: a server's `Secure` `Set-Cookie` over http is
+filed and the jar withholds it from http requests, while a script write can only be its own document's, so it
+is dropped rather than stored for a later https request.
 
 Ceiling: one write is at most `MAX_SCRIPT_COOKIE_BYTES` (8192) bytes, refused before parsing; each read and
 write takes the jar lock once for a snapshot bounded by the per-site cookie cap and `MAX_PATH_PROBES`; the
@@ -5086,7 +5093,12 @@ after: a page's write is read back and sent on its next fetch and a `Max-Age=0` 
 `HttpOnly` cookie is hidden from the page, cannot be overwritten, and a script's `HttpOnly` write is
 dropped; another site reads none of this site's cookies; opaque documents read `""`; no provider means no
 jar. `crates/meow-shell/tests/document_cookie_jar.rs` shows the shell's page builder writes into the network
-jar once `use_cookie_jar` ran. `scripts/gate.sh` prints `GATE ok`.
+jar once `use_cookie_jar` ran. `a_script_write_is_saved_through_the_debounced_writer_and_loads_back` (in
+`crates/meow-net/src/cookie_persist.rs`) was RED first — 10 s passed and the debounced writer never saved the
+script's cookie — and GREEN after: a `Max-Age` write reaches the file with an `Expires`, and a fresh jar loads
+it back. `a_secure_write_on_an_http_page_files_nothing_and_on_https_files_it` was RED first (the http write
+was filed) and GREEN after. `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D
+warnings` pass.
 Date: 2026-12-20.
 
 ## D470: a page-started top-level navigation is judged on every hop, before a jar is chosen

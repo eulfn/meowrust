@@ -21,3 +21,22 @@ fn a_shell_page_reads_and_writes_the_network_jar() {
     assert_eq!(text(&page, "o"), "shell_jar=1");
     assert_eq!(meow_net::document_cookie(url), "shell_jar=1");
 }
+
+/// RFC 6265bis 5.6: a `Secure` cookie received over an insecure channel is ignored whole. A page's write
+/// is its own document's, so an http page's `Secure` write files nothing — the same host's https page
+/// then reads none of it — while the https page's own write is filed and read back.
+#[test]
+fn a_secure_write_on_an_http_page_files_nothing_and_on_https_files_it() {
+    meow_shell::store::use_cookie_jar();
+    let http = "http://cookie-secure.test/secure/page.html";
+    let https = "https://cookie-secure.test/secure/page.html";
+    let html = r#"<script>document.cookie = "sec_jar=1; Secure; Path=/secure";</script>"#;
+    let _http_page = meow_shell::build_page(html, http, None);
+    assert_eq!(
+        meow_net::document_cookie(https),
+        "",
+        "an http page's Secure write was filed"
+    );
+    let _https_page = meow_shell::build_page(html, https, None);
+    assert_eq!(meow_net::document_cookie(https), "sec_jar=1");
+}
