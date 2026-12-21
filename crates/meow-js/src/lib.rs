@@ -336,30 +336,48 @@ fn keep_aside(path: &Path) -> std::io::Result<()> {
 
 type StoreEntries = Vec<(String, String)>;
 
-/// A short prefix can end mid-string, so bound the merge read by the on-disk quota
-/// plus one byte to detect truncation. Even clear() must preserve a broken file.
-fn storage_before_write(path: &Path, origin: &str) -> std::io::Result<Option<StoreEntries>> {
-    use std::io::{ErrorKind, Read};
+fn read_store_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, ErrorKind, Read};
 
-    let mut text = String::new();
-    let read = std::fs::File::open(path).and_then(|file| {
-        file.take(STORAGE_TOTAL_QUOTA as u64 + 1)
-            .read_to_string(&mut text)
-    });
-    match read {
-        Ok(size) => {
-            if size <= STORAGE_TOTAL_QUOTA
-                && let Some((stored, items)) = text.split_once('\n')
-                && let Some(entries) = json_entries(items)
-            {
-                return Ok((stored == origin).then_some(entries));
-            }
-        }
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) if !path.is_file() => return Err(e),
-        Err(_) => {}
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(STORAGE_TOTAL_QUOTA as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > STORAGE_TOTAL_QUOTA {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "storage file exceeds quota",
+        ));
     }
-    keep_aside(path)?;
+    Ok(bytes)
+}
+
+fn keep_store_if_unchanged(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if read_store_bytes(path)? != bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "storage file changed before it could be kept aside",
+        ));
+    }
+    keep_aside(path)
+}
+
+/// Even clear() must preserve a broken or foreign store. Refuse the write if the
+/// complete file cannot be read within the on-disk quota or changes before the aside.
+fn storage_before_write(path: &Path, origin: &str) -> std::io::Result<Option<StoreEntries>> {
+    let bytes = match read_store_bytes(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if let Ok(text) = std::str::from_utf8(&bytes)
+        && let Some((stored, items)) = text.split_once('\n')
+        && stored == origin
+        && let Some(entries) = json_entries(items)
+    {
+        return Ok(Some(entries));
+    }
+    keep_store_if_unchanged(path, &bytes)?;
     Ok(None)
 }
 
@@ -7034,9 +7052,25 @@ mod tests {
 
     use super::{
         DOM_NODES, DOM_TEXT_BYTES, DomBudget, Js, MAX_LOG_BYTES, MAX_STRING_BYTES, PAGE_BUDGET,
-        PLACEHOLDER, SCRIPT_BUDGET, console_line, cut_log, due_offset, log_text, page_ms, sanitize,
-        start, store_read_unchanged, tmp_path, write_line,
+        PLACEHOLDER, SCRIPT_BUDGET, console_line, cut_log, due_offset, keep_store_if_unchanged,
+        log_text, page_ms, sanitize, start, store_read_unchanged, tmp_path, write_line,
     };
+
+    #[test]
+    fn a_replacement_store_prevents_the_pending_aside() {
+        let dir = crate::test_common::TmpDir::new("meow-aside-replaced");
+        let path = dir.join("store.json");
+        let broken = b"https://a.example\n{broken";
+        std::fs::write(&path, broken).unwrap();
+        let snapshot = std::fs::read(&path).unwrap();
+        let replacement = b"https://a.example\n{\"k\":\"v\"}";
+        std::fs::write(&path, replacement).unwrap();
+
+        let err = keep_store_if_unchanged(&path, &snapshot).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(std::fs::read(&path).unwrap().as_slice(), replacement);
+        assert!(!dir.join("store.json.aside").exists());
+    }
 
     #[test]
     fn an_unparseable_store_is_kept_only_while_it_is_still_the_one_that_was_read() {
