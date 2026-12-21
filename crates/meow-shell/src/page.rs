@@ -21,6 +21,8 @@ use blitz_traits::node_id::NodeId;
 use blitz_traits::time::Timestamp;
 use meow_js::{Js, ScrollRequest, Val};
 
+use crate::smooth_scroll::ScrollAnimator;
+
 use crate::MainBudget;
 use crate::depth;
 use crate::file_picker::{self, PickRequest, Picked};
@@ -100,6 +102,8 @@ pub struct PageDoc {
     /// The viewport offset the page's last `scroll` event reported, so a move made outside the
     /// shell's own scroll (a wheel, which blitz-dom applies, or a fling it animates) is reported once.
     scroll_reported: f64,
+    /// The viewport's running glide, if one runs (Smooth scrolling is the shell's).
+    glide: Option<ScrollAnimator>,
     /// The viewport's size in CSS pixels as the page last heard it: `resize` fires when it differs.
     /// `None` until the first tick, which only records it, so a page hears no resize for the size it
     /// was built with.
@@ -142,6 +146,7 @@ impl PageDoc {
             nav_queue: None,
             budget: None,
             scroll_reported: 0.0,
+            glide: None,
             css_size: None,
             moves: Cell::new((None, false)),
             file_prompt: None,
@@ -402,15 +407,14 @@ impl PageDoc {
         let Some(request) = self.js.as_mut().and_then(|js| js.take_scroll()) else {
             return;
         };
-        match request {
-            ScrollRequest::To(y) => {
-                self.scroll_to(y);
-            }
-            ScrollRequest::By(dy) => {
-                let y = self.inner().viewport_scroll().y;
-                self.scroll_to(y + dy);
-            }
-        }
+        // A script's move is instant, `behavior: 'smooth'` included (KNOWN_ISSUES): it ends any glide
+        // where it lands.
+        self.glide = None;
+        let target = match request {
+            ScrollRequest::To(y) => y,
+            ScrollRequest::By(dy) => self.inner().viewport_scroll().y + dy,
+        };
+        self.scroll_to(target);
     }
 
     /// D129: tell this page's engine whether it is the active tab, so a background tab's idle
@@ -642,6 +646,80 @@ impl PageDoc {
             apply_scroll(&mut doc, step, viewport_h);
         }
         self.scrolled(before)
+    }
+
+    /// Glide the viewport by `step` from where it is, or from where a running glide is going, so a
+    /// held key keeps moving: the key path (Smooth scrolling is the shell's). The first frame of the
+    /// glide is applied at once; false when the step moves nothing.
+    pub fn scroll_smooth(&mut self, step: Scroll, viewport_h: f64, now: Instant) -> bool {
+        let from = self
+            .glide
+            .as_ref()
+            .map_or_else(|| self.inner().viewport_scroll().y, ScrollAnimator::target);
+        let target = match step {
+            Scroll::Lines(n) => from + f64::from(n) * crate::interact::LINE_PX,
+            Scroll::Pages(n) => from + f64::from(n) * viewport_h * 0.9,
+            Scroll::Top => 0.0,
+            Scroll::Bottom => f64::MAX,
+        };
+        self.glide_to(target, now)
+    }
+
+    /// Start a glide to `target`, or send the running one there from where it stands, and take its
+    /// first sample at `now`. The target is held to the scroll range first, so a glide toward the end
+    /// of the page ends there and not at a coordinate past it.
+    pub fn glide_to(&mut self, target: f64, now: Instant) -> bool {
+        let max = self.max_scroll();
+        let target = target.clamp(0.0, max);
+        let here = self.inner().viewport_scroll().y;
+        // Nothing to glide to (a key at the end it points past): no glide, so no `scrollend` either.
+        if self.glide.is_none() && target == here {
+            return false;
+        }
+        match &mut self.glide {
+            Some(glide) => glide.retarget(here, target, now),
+            None => self.glide = Some(ScrollAnimator::new(here, target, now)),
+        }
+        self.advance_scroll(now)
+    }
+
+    /// Take the running glide's sample for `now`: the viewport moves there (one `scroll` event when
+    /// it moved), and the glide that reached its end is dropped with one `scrollend`. False when no
+    /// glide runs or this sample moved nothing.
+    pub fn advance_scroll(&mut self, now: Instant) -> bool {
+        let Some(glide) = self.glide.clone() else {
+            return false;
+        };
+        let max = self.max_scroll();
+        let y = glide.offset_at(now, max);
+        let ended = glide.done(now);
+        let moved = self.scroll_to(y);
+        if ended {
+            self.glide = None;
+            self.with_js(|page| {
+                if let Some(js) = &page.js {
+                    js.enter(&mut page.html, |_| js.scroll_ended());
+                }
+            });
+        }
+        moved
+    }
+
+    /// When the loop should take the running glide's next sample; `None` when no glide runs, so an
+    /// idle page asks for no frames.
+    pub fn next_scroll_frame(&self, now: Instant) -> Option<Instant> {
+        self.glide.as_ref().map(|glide| glide.next_frame(now))
+    }
+
+    /// The largest y offset the viewport can take: Blitz's own clamp, asked by a move to the end and
+    /// back, so the answer is the one every scroll here is held to.
+    fn max_scroll(&mut self) -> f64 {
+        let mut doc = self.inner_mut();
+        let y = doc.viewport_scroll().y;
+        doc.scroll_viewport_by(0.0, -meow_js::MAX_SCROLL_OFFSET);
+        let max = doc.viewport_scroll().y;
+        doc.scroll_viewport_by(0.0, max - y);
+        max
     }
 
     /// Scroll the viewport so its top sits at `offset`; false when the offset did not move.

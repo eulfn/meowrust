@@ -21,6 +21,7 @@ pub mod scheme;
 pub mod screenshot;
 pub mod session;
 pub mod settings;
+pub mod smooth_scroll;
 pub mod source;
 pub mod store;
 
