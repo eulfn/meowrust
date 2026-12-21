@@ -5087,3 +5087,35 @@ dropped; another site reads none of this site's cookies; opaque documents read `
 jar. `crates/meow-shell/tests/document_cookie_jar.rs` shows the shell's page builder writes into the network
 jar once `use_cookie_jar` ran. `scripts/gate.sh` prints `GATE ok`.
 Date: 2026-12-20.
+## D484: A launch's reopen is one decision in `Session::launch_restore`
+
+Why: whether a launch reopened the last run's tabs was `main.rs`'s own inline code — the ownership
+lock, `after_crash`, `was_unclean`, `set_aside` and `load` interleaved in the startup path with no
+test (ALPHA item 6), so nothing proved which tabs a second run reopened, and a change to any branch
+could reopen the dead run's tabs with nothing to catch it.
+
+How: `meow-shell::session::Session::launch_restore(owner, crash_newer, unclean)` returns a `Launch`:
+the tabs to reopen, in saved order, and whether the title warns. A launch that does not own the
+session reopens nothing; a crash report newer than the save, or the run marker a killed run left,
+reopens nothing and warns; a clean session reopens every saved tab in order, trimmed to
+`MAX_OPEN_TABS` — a saved list longer than a window can ever hold is not queued past the live cap.
+`main` computes the three inputs once, before `set_aside` moves the file, then keeps its own two
+`meow-shell:` lines and passes `restore.tabs` to `start_restore`. The warning rides in every window
+title the shell sets (`window_title`, used by `refresh_title` and the paste path) as
+`<title> — the last run crashed; its tabs were not reopened` (or "did not exit cleanly").
+
+Not covered: the title's wording is not asserted end to end — that needs a real window; the test
+holds the decision's output, not the drawn title. The trim is at the live cap, so saved URLs past
+`MAX_OPEN_TABS` are dropped at launch: only a hand-edited or older file can hold that many, since a
+save never writes more than a window held.
+
+Ceiling: no loop, retry or recursion; the reopen is at most `MAX_OPEN_TABS` URLs, and nothing a page
+does reaches this function — it runs before the window exists, for the lock's owner only.
+
+Verify: `crates/meow-shell/tests/session.rs` was RED first (no `launch_restore`) and GREEN after:
+`a_clean_session_reopens_its_tabs_in_order`, `a_newer_crash_report_reopens_none_and_says_so`,
+`a_non_owner_reopens_none`, `a_saved_list_past_the_tab_cap_is_trimmed`; inverting the crash branch
+(`if false && (crash_newer || unclean)`) made the crash test fail at "none of the dead run's tabs
+reopens", and the revert turned it green. `cargo fmt --all --check` and
+`cargo clippy --workspace --all-targets -- -D warnings` are clean.
+Date: 2026-12-21.

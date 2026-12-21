@@ -271,6 +271,39 @@ impl Session {
         };
         newest_report(crashes).is_some_and(|report| report > saved)
     }
+
+    /// Which of the last run's tabs this launch reopens, and whether its title warns. Every branch
+    /// the window loop used to decide inline lives here, so a test can hold it:
+    /// a launch that does not own the session reopens nothing; a crash report newer than the save,
+    /// or a run marker the last run never removed, reopens nothing and warns in the title; a clean
+    /// session reopens its tabs in order, trimmed to [`MAX_OPEN_TABS`] — a saved list longer than a
+    /// window could ever hold is not queued past the live cap.
+    pub fn launch_restore(&self, owner: bool, crash_newer: bool, unclean: bool) -> Launch {
+        if !owner {
+            return Launch {
+                tabs: Vec::new(),
+                warn: false,
+            };
+        }
+        if crash_newer || unclean {
+            return Launch {
+                tabs: Vec::new(),
+                warn: true,
+            };
+        }
+        let mut tabs = self.load();
+        tabs.truncate(MAX_OPEN_TABS);
+        Launch { tabs, warn: false }
+    }
+}
+
+/// What a launch does with the last run's tabs (batch-6 T3, F6): the tabs to reopen and whether the
+/// title warns that it reopened none.
+pub struct Launch {
+    /// The tabs to reopen, in the order they were saved; empty when this launch reopens none.
+    pub tabs: Vec<String>,
+    /// The last run died or was killed, so the title says its tabs stayed closed.
+    pub warn: bool,
 }
 
 /// A file's modification time, `None` when it is absent or the platform will not say.

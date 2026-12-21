@@ -164,12 +164,14 @@ fn run(started: Instant) -> ExitCode {
     // batch-6 T3: a crash report newer than the session means the last run died, most likely on one of
     // the tabs it saved; reopening them would do it again. Drop the session — the report lists the tabs
     // — so this launch starts clean and the next one is not held back either.
-    if owner && session.after_crash() {
+    let crash_newer = owner && session.after_crash();
+    let unclean = owner && !crash_newer && session.was_unclean();
+    if crash_newer {
         eprintln!(
             "meow-shell: the previous run crashed; not reopening its tabs (kept in session.unclean)"
         );
         session.set_aside();
-    } else if owner && session.was_unclean() {
+    } else if unclean {
         // F1: a signal or an OOM kill leaves no report, only the marker the run never removed.
         eprintln!("meow-shell: the previous run did not exit cleanly; not reopening its tabs");
         session.set_aside();
@@ -179,7 +181,7 @@ fn run(started: Instant) -> ExitCode {
     // fetches — each with the full connect and read timeouts — ran before any window opened.
     // F6: a launch with a target restores them too, behind the target's tab, so saving never replaces
     // the saved session with one tab.
-    let restore = if owner { session.load() } else { Vec::new() };
+    let restore = session.launch_restore(owner, crash_newer, unclean);
     // R29: a target the user gave is fetched through `meow-net` before any window exists, so an
     // unreadable one is an error naming it and no window is ever opened. A certificate failure is not
     // unreadable: `startup_page` builds the same interstitial a typed address gets, so the run renders
@@ -353,8 +355,16 @@ fn run(started: Instant) -> ExitCode {
         ChromeRenderer::new(VelloWindowRenderer::new()),
     ));
     // batch-6 T3: only now do the saved tabs start loading, on a worker of their own, so no server's
-    // wait can hold up the window.
-    application.start_restore(restore);
+    // wait can hold up the window. The launch's warning, if any, rides in the title (F1/V7): the tabs
+    // that were not reopened are why the window is emptier than the last run left it.
+    if restore.warn {
+        application.restore_warning = Some(if crash_newer {
+            "the last run crashed; its tabs were not reopened"
+        } else {
+            "the last run did not exit cleanly; its tabs were not reopened"
+        });
+    }
+    application.start_restore(restore.tabs);
 
     // F1: from here until the loop ends, a signal that kills the process leaves this marker behind.
     session.mark_running();
@@ -659,6 +669,9 @@ struct Shell {
     pending: Option<Pending>,
     /// The saved session's tabs, being fetched on a worker after the window opened (batch-6 T3).
     restoring: Option<Restoring>,
+    /// The launch's warning in the title: the last run died and its tabs stayed closed
+    /// ([`Session::launch_restore`]). `None` on a clean launch.
+    restore_warning: Option<&'static str>,
     /// A Ctrl/middle click, or a click on a `target=_blank` link, opened a background tab; its button
     /// release must not reach the page.
     swallow_release: bool,
@@ -769,6 +782,7 @@ impl Shell {
             session: Session::new(),
             pending: None,
             restoring: None,
+            restore_warning: None,
             swallow_release: false,
             paste_wanted: false,
             copy_wanted: None,
@@ -983,8 +997,18 @@ impl Shell {
         // GET can reopen is written (never a form POST's result, never a local file), and the saved
         // tabs still queued for the restore are written too (batch-6 T3).
         self.session.save(&self.session_urls());
-        let title = entry_title(&self.entry, &self.tabs.title(), &self.find_title());
+        let title = self.window_title();
         self.set_title(window_id, &title);
+    }
+
+    /// The title every `set_title` in this shell shows: the entry's or tab's own title, with the
+    /// launch's warning after it when the last run's tabs stayed closed (`Session::launch_restore`).
+    fn window_title(&self) -> String {
+        let title = entry_title(&self.entry, &self.tabs.title(), &self.find_title());
+        match self.restore_warning {
+            Some(warning) => format!("{title} — {warning}"),
+            None => title,
+        }
     }
 
     /// Record the visit the active tab owes, under the label that tab has now (F019): its due
@@ -1788,7 +1812,7 @@ impl Shell {
             return;
         }
         self.entry.edit(&self.store, |entry| entry.paste(clip));
-        let title = entry_title(&self.entry, &self.tabs.title(), &self.find_title());
+        let title = self.window_title();
         self.set_title(window_id, &title);
     }
 

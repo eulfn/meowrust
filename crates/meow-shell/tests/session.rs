@@ -12,6 +12,7 @@ use std::net::TcpListener;
 use std::path::Path;
 use std::sync::Mutex;
 use std::thread;
+use std::time::{Duration, SystemTime};
 
 use meow_shell::nav::{Navigator, Tabs, fetch_page};
 use meow_shell::session::{MAX_OPEN_TABS, SESSION_MAX_BYTES, Session, landed};
@@ -906,5 +907,92 @@ fn credentials_in_a_url_are_never_recorded_or_shown() {
             assert!(!tabs.title().contains("pass@"), "{}", tabs.title());
             assert_eq!(session.load(), vec!["https://host.test/p".to_owned()]);
         },
+    );
+}
+
+/// Give `path` an explicit modification time, so the comparison under test does not depend on how
+/// fast two writes landed.
+fn set_time(path: &Path, at: SystemTime) {
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_times(std::fs::FileTimes::new().set_modified(at))
+        .unwrap();
+}
+
+fn two_tabs() -> Vec<String> {
+    vec![
+        "https://one.example/".to_owned(),
+        "https://two.example/".to_owned(),
+    ]
+}
+
+/// ALPHA item 6: whether a launch reopens the last run's tabs was `main.rs`'s own inline code. It is
+/// one decision now ([`Session::launch_restore`]), and these hold it to the branches `main` had.
+#[test]
+fn a_clean_session_reopens_its_tabs_in_order() {
+    let dir = home("launch-clean");
+    let session = Session::for_data_home(&dir);
+    let urls = two_tabs();
+    session.save(&urls);
+    let launch = session.launch_restore(true, false, false);
+    assert_eq!(
+        launch.tabs, urls,
+        "every saved tab reopens, in the order it was saved"
+    );
+    assert!(!launch.warn, "a clean session has nothing to warn about");
+}
+
+/// A crash report written after the session was saved is the run that died on one of those tabs:
+/// reopening them would repeat it, so none reopens and the title says why.
+#[test]
+fn a_newer_crash_report_reopens_none_and_says_so() {
+    let dir = home("launch-crash");
+    let session = Session::for_data_home(&dir);
+    let crashes = dir.path().join("crashes");
+    std::fs::create_dir_all(&crashes).unwrap();
+    session.save(&two_tabs());
+    let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let report = crashes.join("2026-12-10T19-34-12Z.txt");
+    std::fs::write(&report, "a report").unwrap();
+    set_time(session.path().expect("a data home"), base);
+    set_time(&report, base + Duration::from_secs(20));
+    assert!(
+        session.after_crash_in(&crashes),
+        "the report is newer than the save"
+    );
+
+    let launch = session.launch_restore(true, true, false);
+    assert!(
+        launch.tabs.is_empty(),
+        "none of the dead run's tabs reopens"
+    );
+    assert!(launch.warn, "the title says the tabs stayed closed");
+}
+
+/// F6: another instance holds the lock and owns the session, so this launch reopens nothing of it.
+#[test]
+fn a_non_owner_reopens_none() {
+    let dir = home("launch-owner");
+    let session = Session::for_data_home(&dir);
+    session.save(&two_tabs());
+    let launch = session.launch_restore(false, false, false);
+    assert!(launch.tabs.is_empty(), "the owner's tabs are the owner's");
+    assert!(!launch.warn, "a second window has nothing to report");
+}
+
+/// A saved list longer than a window could ever hold is trimmed to the live cap: a hand-edited or
+/// older file cannot make a launch queue more tabs than [`MAX_OPEN_TABS`].
+#[test]
+fn a_saved_list_past_the_tab_cap_is_trimmed() {
+    let dir = home("launch-cap");
+    let session = Session::for_data_home(&dir);
+    let urls: Vec<String> = (0..MAX_OPEN_TABS + 16)
+        .map(|n| format!("https://t{n}.example/"))
+        .collect();
+    session.save(&urls);
+    let launch = session.launch_restore(true, false, false);
+    assert_eq!(
+        launch.tabs,
+        urls[..MAX_OPEN_TABS].to_vec(),
+        "the live cap is where the list stops"
     );
 }
