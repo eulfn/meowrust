@@ -4,11 +4,12 @@ use std::time::Instant;
 
 use anyrender::Scene;
 use anyrender::recording::RenderCommand;
-use kurbo::{Rect, Shape};
+use kurbo::{Point, Rect, Shape, Vec2};
 use meow_shell::chrome::{
-    BAR_HEIGHT, ChromeState, MAX_TAB_WIDTH, STRIP_HEIGHT, TabStrip, paint_frame, strip_height,
-    tab_at, tab_slots,
+    BAR_HEIGHT, ChromeState, MAX_TAB_WIDTH, STRIP_HEIGHT, TabDrag, TabStrip, close_box,
+    paint_frame, strip_height, tab_at, tab_slots,
 };
+use meow_shell::nav::{Navigator, Tabs};
 
 fn tabs(labels: &[&str], active: usize) -> TabStrip {
     TabStrip {
@@ -145,4 +146,61 @@ fn the_loading_bar_sits_under_the_strip() {
         (bar.y1 - (STRIP_HEIGHT + BAR_HEIGHT)).abs() < 1e-9,
         "{bar:?}"
     );
+}
+
+#[test]
+fn dragging_past_half_a_slot_previews_and_drops_the_tab() {
+    let strip = tabs(&["A", "B"], 1);
+    let slots = tab_slots(&strip, 1.0, 800);
+    let start = slots[0].center();
+    let step = slots[1].x0 - slots[0].x0;
+    let mut drag = TabDrag::press(&strip, 1.0, 800, start).unwrap();
+
+    drag.moved(start + Vec2::new(step * 0.4, 0.0));
+    assert_eq!(drag.preview(strip.clone()).labels, ["A", "B"]);
+    drag.moved(start + Vec2::new(step, 0.0));
+    let preview = drag.preview(strip.clone());
+    assert_eq!(preview.labels, ["B", "A"]);
+    assert_eq!(preview.active, 0);
+    let (from, to) = drag.drop_at(slots[1].center()).unwrap();
+    let nav = Navigator::new(std::env::current_dir().unwrap());
+    let mut model = Tabs::new(nav.sibling(), "A".into());
+    model.open(nav, "doc-b", "B".into());
+    let mut view = "doc-a";
+    assert!(model.switch(1, |doc| std::mem::replace(&mut view, doc)));
+    model.reorder(from, to);
+    assert!(model.switch(to, |doc| std::mem::replace(&mut view, doc)));
+    assert_eq!(model.labels(), ["B", "A"]);
+    assert_eq!(model.active(), 1);
+    assert_eq!(view, "doc-a");
+}
+
+#[test]
+fn releasing_under_half_a_slot_keeps_the_tab_in_place() {
+    let strip = tabs(&["A", "B"], 1);
+    let slots = tab_slots(&strip, 1.0, 800);
+    let start = slots[0].center();
+    let end = start + Vec2::new(slots[1].x0 * 0.4, 0.0);
+    let mut drag = TabDrag::press(&strip, 1.0, 800, start).unwrap();
+    drag.moved(end);
+    assert_eq!(drag.drop_at(end), Some((0, 0)));
+}
+
+#[test]
+fn the_close_box_takes_precedence_over_dragging() {
+    let strip = tabs(&["A", "B"], 0);
+    let close = close_box(tab_slots(&strip, 1.0, 800)[0], 1.0).center();
+    assert!(TabDrag::press(&strip, 1.0, 800, close).is_none());
+}
+
+#[test]
+fn dragging_outside_discards_the_preview_and_drop() {
+    let strip = tabs(&["A", "B"], 0);
+    let slots = tab_slots(&strip, 1.0, 800);
+    let mut drag = TabDrag::press(&strip, 1.0, 800, slots[0].center()).unwrap();
+    drag.moved(slots[1].center());
+    let outside = Point::new(slots[1].center().x, STRIP_HEIGHT + 1.0);
+    drag.moved(outside);
+    assert_eq!(drag.preview(strip.clone()).labels, ["A", "B"]);
+    assert_eq!(drag.drop_at(outside), None);
 }

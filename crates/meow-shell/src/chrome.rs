@@ -430,6 +430,83 @@ pub fn strip_action(
     })
 }
 
+/// A left press on a tab body, with a provisional order until the drop.
+pub struct TabDrag {
+    bounds: Rect,
+    start_x: f64,
+    step: f64,
+    count: usize,
+    from: usize,
+    target: Option<usize>,
+}
+
+impl TabDrag {
+    pub fn press(strip: &TabStrip, scale: f64, width: u32, point: kurbo::Point) -> Option<Self> {
+        let StripAction::Switch(from) =
+            strip_action(strip, scale, width, point.x, point.y, StripButton::Left)?
+        else {
+            return None;
+        };
+        let slots = tab_slots(strip, scale, width);
+        Some(Self {
+            bounds: Rect::new(0.0, 0.0, f64::from(width), slots[from].y1),
+            start_x: point.x,
+            step: slots[1].x0,
+            count: slots.len(),
+            from,
+            target: Some(from),
+        })
+    }
+
+    pub fn moved(&mut self, point: kurbo::Point) {
+        if !self.bounds.contains(point) {
+            self.target = None;
+        } else if self.target.is_some() {
+            let slots = (point.x - self.start_x) / self.step;
+            let offset = (slots.abs() - 0.5).ceil() * slots.signum();
+            let to = (self.from as f64 + offset).clamp(0.0, (self.count - 1) as f64);
+            self.target = Some(to as usize);
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        self.target = None;
+    }
+
+    pub fn preview(&self, mut strip: TabStrip) -> TabStrip {
+        if let Some(to) = self.target
+            && strip.labels.len() == self.count
+        {
+            move_tab(&mut strip.labels, &mut strip.active, self.from, to);
+        }
+        strip
+    }
+
+    pub fn drop_at(self, point: kurbo::Point) -> Option<(usize, usize)> {
+        let to = self.target?;
+        self.bounds.contains(point).then_some((self.from, to))
+    }
+}
+
+// Rotate the crossed slots, equivalent to swapping each neighbour once.
+pub(crate) fn move_tab<T>(tabs: &mut [T], active: &mut usize, from: usize, to: usize) {
+    if from < to {
+        tabs[from..=to].rotate_left(1);
+        if (from + 1..=to).contains(active) {
+            *active -= 1;
+        } else if *active == from {
+            *active = to;
+        }
+    } else if to < from {
+        tabs[to..=from].rotate_right(1);
+        if (to..from).contains(active) {
+            *active += 1;
+        } else if *active == from {
+            *active = to;
+        }
+    }
+}
+
 /// Draw the loading bar alone, as with no tab strip; see [`paint_frame`].
 pub fn paint_chrome<P: PaintScene>(scene: &mut P, state: &ChromeState, width: u32, now: Instant) {
     paint_frame(scene, state, &TabStrip::default(), width, now);

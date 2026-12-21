@@ -17,8 +17,8 @@ use blitz_dom::Document;
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, WindowConfig};
 use blitz_traits::shell::ColorScheme;
 use meow_shell::chrome::{
-    AddressField, ChromeRenderer, RowPress, StripAction, StripButton, TabStrip, address_caret_at,
-    address_row, chrome_inset, row_press, strip_action,
+    AddressField, ChromeRenderer, RowPress, StripAction, StripButton, TabDrag, TabStrip,
+    address_caret_at, address_row, chrome_inset, row_press, strip_action,
 };
 use meow_shell::crash;
 use meow_shell::exit::WindowExit;
@@ -675,6 +675,7 @@ struct Shell {
     /// A Ctrl/middle click, or a click on a `target=_blank` link, opened a background tab; its button
     /// release must not reach the page.
     swallow_release: bool,
+    tab_drag: Option<TabDrag>,
     /// Ctrl+V or Shift+Insert in the address bar or find asked for the clipboard; `window_event` sends
     /// the request, since only it holds the event loop.
     paste_wanted: bool,
@@ -784,6 +785,7 @@ impl Shell {
             restoring: None,
             restore_warning: None,
             swallow_release: false,
+            tab_drag: None,
             paste_wanted: false,
             copy_wanted: None,
             find_at: None,
@@ -1411,6 +1413,11 @@ impl Shell {
         let strip = TabStrip {
             labels: self.tabs.labels(),
             active: self.tabs.active(),
+        };
+        let strip = if let Some(drag) = &self.tab_drag {
+            drag.preview(strip)
+        } else {
+            strip
         };
         let Some(view) = self.inner.windows.values_mut().next() else {
             return;
@@ -2523,6 +2530,61 @@ impl ApplicationHandler for Shell {
         event: WindowEvent,
     ) {
         let redraw = matches!(&event, WindowEvent::RedrawRequested);
+        if let Some(drag) = &mut self.tab_drag {
+            match &event {
+                WindowEvent::PointerMoved {
+                    position,
+                    primary: true,
+                    ..
+                } => {
+                    drag.moved(kurbo::Point::new(position.x, position.y));
+                    return;
+                }
+                WindowEvent::PointerLeft { primary: true, .. } => {
+                    drag.cancel();
+                    return;
+                }
+                WindowEvent::PointerButton {
+                    state: ElementState::Released,
+                    button: ButtonSource::Mouse(MouseButton::Left),
+                    position,
+                    ..
+                } => {
+                    let drag = self.tab_drag.take().unwrap();
+                    if let Some((from, to)) =
+                        drag.drop_at(kurbo::Point::new(position.x, position.y))
+                    {
+                        let previous_active = self.tabs.active();
+                        self.tabs.reorder(from, to);
+                        if to != self.tabs.active() {
+                            self.switch_tab(window_id, to);
+                        } else if from != to {
+                            self.report_tabs();
+                        }
+                        if from != to || to != previous_active {
+                            self.refresh_title(window_id);
+                        }
+                    }
+                    return;
+                }
+                WindowEvent::Focused(false) => {
+                    self.tab_drag = None;
+                    self.swallow_release = true;
+                }
+                WindowEvent::KeyboardInput { event: key, .. } if key.state.is_pressed() => {
+                    drag.cancel();
+                }
+                WindowEvent::SurfaceResized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                    drag.cancel();
+                }
+                WindowEvent::PointerButton { .. }
+                | WindowEvent::PointerMoved { .. }
+                | WindowEvent::PointerEntered { .. }
+                | WindowEvent::PointerLeft { .. }
+                | WindowEvent::MouseWheel { .. } => return,
+                _ => {}
+            }
+        }
         // A left or middle press on the drawn tab strip is the strip's: it switches to a tab, closes
         // one (its close button, or a middle press), or opens one (the new-tab button), and neither the
         // press nor its release reaches the page under the strip.
@@ -2533,6 +2595,7 @@ impl ApplicationHandler for Shell {
             ..
         } = &event
         {
+            self.swallow_release = false;
             let button = if *mouse == MouseButton::Left {
                 StripButton::Left
             } else {
@@ -2564,9 +2627,15 @@ impl ApplicationHandler for Shell {
             if let Some(action) = self.strip_press(window_id, position.x, position.y, button) {
                 self.swallow_release = true;
                 match action {
-                    StripAction::Switch(i) if i != self.tabs.active() => {
-                        self.switch_tab(window_id, i);
-                        self.refresh_title(window_id);
+                    StripAction::Switch(_) => {
+                        let renderer = &self.inner.windows[&window_id].renderer;
+                        self.tab_drag = TabDrag::press(
+                            &renderer.tabs,
+                            renderer.state.scale,
+                            renderer.width(),
+                            kurbo::Point::new(position.x, position.y),
+                        );
+                        self.swallow_release = self.tab_drag.is_none();
                     }
                     StripAction::Close(i) => {
                         self.close_tab_at(window_id, i);
@@ -2576,7 +2645,7 @@ impl ApplicationHandler for Shell {
                         self.set_title(window_id, &Self::tab_limit_message());
                     }
                     StripAction::NewTab => self.new_tab(window_id, None),
-                    StripAction::Switch(_) | StripAction::Nothing => {}
+                    StripAction::Nothing => {}
                 }
                 if self.quit {
                     self.inner.windows.remove(&window_id);
