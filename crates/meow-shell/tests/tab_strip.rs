@@ -6,8 +6,8 @@ use anyrender::Scene;
 use anyrender::recording::RenderCommand;
 use kurbo::{Point, Rect, Shape, Vec2};
 use meow_shell::chrome::{
-    BAR_HEIGHT, ChromeState, MAX_TAB_WIDTH, STRIP_HEIGHT, TabDrag, TabStrip, close_box, paint_frame,
-    strip_height, tab_at, tab_slots,
+    BAR_HEIGHT, ChromeState, MAX_TAB_WIDTH, STRIP_HEIGHT, TabDrag, TabStrip, close_box,
+    paint_frame, strip_height, tab_at, tab_slots,
 };
 use meow_shell::nav::{Navigator, Tabs};
 

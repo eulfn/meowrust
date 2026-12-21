@@ -2479,7 +2479,11 @@ impl ApplicationHandler for Shell {
         let redraw = matches!(&event, WindowEvent::RedrawRequested);
         if let Some(drag) = &mut self.tab_drag {
             match &event {
-                WindowEvent::PointerMoved { position, primary: true, .. } => {
+                WindowEvent::PointerMoved {
+                    position,
+                    primary: true,
+                    ..
+                } => {
                     drag.moved(kurbo::Point::new(position.x, position.y));
                     return;
                 }
@@ -2494,7 +2498,9 @@ impl ApplicationHandler for Shell {
                     ..
                 } => {
                     let drag = self.tab_drag.take().unwrap();
-                    if let Some((from, to)) = drag.drop_at(kurbo::Point::new(position.x, position.y)) {
+                    if let Some((from, to)) =
+                        drag.drop_at(kurbo::Point::new(position.x, position.y))
+                    {
                         let previous_active = self.tabs.active();
                         self.tabs.reorder(from, to);
                         if to != self.tabs.active() {
