@@ -33,18 +33,18 @@ const HEADER_PREFIX: &str = "# meowrust cookies ";
 const MAX_COOKIE_FILE_BYTES: u64 = 8 << 20;
 
 /// How many other-version cookie files are kept beside the live one: `cookies.tsv.bak` first, then
-/// `cookies.tsv.bak-1` up to this many copies. Past it another file is only logged, so a run of them
-/// cannot grow the data home without bound.
+/// `cookies.tsv.bak.1` and `cookies.tsv.bak.2` up to this many copies. Past it another file is only
+/// logged, so a run of them cannot grow the data home without bound.
 const KEPT_BACKUPS: u32 = 3;
 
 /// A free backup slot for `path`'s cookie file, oldest generation first: `cookies.tsv.bak`, then
-/// `cookies.tsv.bak-1` … so a second other-version file never replaces the first backup. `None` when
-/// all [`KEPT_BACKUPS`] slots are taken.
+/// `cookies.tsv.bak.1`, `.bak.2` … so a second other-version file never replaces the first backup.
+/// `None` when all [`KEPT_BACKUPS`] slots are taken.
 fn free_backup(path: &Path) -> Option<PathBuf> {
     (0..KEPT_BACKUPS)
         .map(|generation| match generation {
             0 => path.with_file_name(format!("{COOKIE_FILE}.bak")),
-            n => path.with_file_name(format!("{COOKIE_FILE}.bak-{n}")),
+            n => path.with_file_name(format!("{COOKIE_FILE}.bak.{n}")),
         })
         .find(|slot| !slot.exists())
 }
@@ -236,9 +236,9 @@ fn write_private(dir: &Path, text: &str) -> std::io::Result<()> {
 /// a site past the jar's count or byte cap gets no more, and an expired or session line is skipped. A
 /// missing file is nothing to load; one that is over [`MAX_COOKIE_FILE_BYTES`], not UTF-8 or has an
 /// unknown header is logged and nothing is loaded. A file whose header is another version of the
-/// cookie format (`# meowrust cookies <n>`) is first renamed to [`COOKIE_FILE`]`.bak` when that slot
-/// is free, so a later build's cookies survive for recovery; an empty or non-cookie file is left to
-/// be replaced, and an existing `.bak` is never overwritten.
+/// cookie format (`# meowrust cookies <n>`) is first renamed to the next free slot beside it —
+/// [`COOKIE_FILE`]`.bak`, `.bak.1`, `.bak.2` — so a later build's cookies survive for recovery; an
+/// empty or non-cookie file is left to be replaced, and an existing backup is never overwritten.
 fn load_cookies(agent: &ureq::Agent, order: &Mutex<VecDeque<CookieKey>>, path: &Path) {
     let text = match read_limited(path) {
         Ok(Some(text)) => text,

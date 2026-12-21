@@ -5996,8 +5996,8 @@ its slot before `Store::restore` answered, so a restore refused because the book
 destroyed the only remaining copy of the bookmark and the key could not try again after a slot was
 freed.
 
-How: `free_backup` hands the next free slot — `cookies.tsv.bak`, then `cookies.tsv.bak-1` up to three
-copies — so an occupied backup is never replaced and a run of other-version files cannot grow the
+How: `free_backup` hands the next free slot — `cookies.tsv.bak`, then `cookies.tsv.bak.1` up to three
+copies (D537) — so an occupied backup is never replaced and a run of other-version files cannot grow the
 data home without bound; with every slot taken the file is still only logged. `Store::restore_removed`
 restores through `Store::restore` and clears the undo slot only when the restore lands, and the
 window asks it instead of taking the record first. No cap moved and no policy loosened.
@@ -6117,3 +6117,25 @@ box, line and pixel wheels over a box, a line wheel over the page and a cancelle
 7, and GREEN after; `smooth_scroll.rs`, `wheel_event.rs`, `wheel_scroll.rs`, `find_scroll.rs` and
 `input_probe.rs` stay green.
 Date: 2026-12-21.
+
+## D537: A cookie file from another version is set aside under numbered backups, capped at three
+
+Why: a review of the cookie backup work ("Not covered") found the first unknown-header file was kept
+only as `cookies.tsv.bak`, and once that slot was taken the next other-version file was left in place
+for the next save to overwrite with no copy kept. Numbered slots fix the data loss; the agreed names
+are `cookies.tsv.bak.1`, `.bak.2`, dotted onto the same base so the order is visible, and the tests
+only covered the second slot: the third slot, the cap and a current-header load had none.
+
+How: `free_backup` hands the next free of three fixed slots beside the live file — `cookies.tsv.bak`,
+`cookies.tsv.bak.1`, `cookies.tsv.bak.2` — and never replaces or deletes an existing backup. With all
+three taken, another other-version file is left where it is and one line is logged on stderr, so a run
+of them cannot grow the data home without bound. A file with the current header is read normally and
+writes no backup. No cap moved and no policy loosened.
+
+Verify: `crates/meow-net/tests/cookie_persist.rs` — `a_second_other_version_file_is_set_aside_beside_the_first_backup`,
+`a_third_other_version_file_is_set_aside_as_bak_2` and
+`past_the_backup_cap_no_backup_is_replaced_or_removed_and_a_line_is_logged` were RED first (the
+dotted slots did not exist and nothing was logged past the cap) and GREEN after;
+`a_second_unknown_header_file_keeps_the_first_backup` and `a_current_header_load_creates_no_backup`
+stay green, with `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
+Date: 2026-12-22.
