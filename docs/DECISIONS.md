@@ -5782,4 +5782,39 @@ Verify: `crates/meow-net/tests/cookie_persist.rs` gained two tests, both RED on 
 of the jar) and GREEN after; the rest of that file, `crates/meow-js/tests/document_cookie.rs` and
 `crates/meow-shell/tests/document_cookie_jar.rs` stay green, with `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings`.
+## D501: Bad pages are hunted, not only listed
+
+Why: the proof for "does not crash on bad pages" was a list — 25 markup cases and the hand-written JS
+probes, every one a shape someone thought of. A hostile page is whatever nobody thought of, and the shapes
+that stop a browser are not equally distributed: they cluster where arithmetic overflows, where a tree
+mutation meets a layout pass, and where a third-party crate states an invariant in a `debug_assert`. A
+generator that draws pages from a grammar and runs each through the real pipeline in a child process turns
+"we looked at these" into "we looked at these and at a thousand we did not", and a child process is the only
+way to see the two outcomes a thread cannot survive reporting: a native stack overflow (the process aborts)
+and a call that never returns (the parent kills it at a deadline).
+
+How: `crates/meow-corpus/tests/fuzz_pages.rs` builds a page from 1-8 pieces of a grammar — deep and
+unbalanced nesting, misnested and unclosed tags, tables in odd places, huge attribute values and counts,
+NULs and lying character references, CSS with values at the edge of the layout range plus nested `calc` and
+`@import` loops, every layout mode mixed, and scripts that build and tear down the tree, observe it, re-arm
+a timer, recurse or throw from a getter. Each page goes through `meow_shell::build_page` (parse, run every
+script), one layout at 800x600 and four `tick`s in a child process, the test binary re-executed with
+`MEOW_FUZZ_PAGE` set to a file under `target/tmp`; the parent kills it at 60 s and requires a zero exit
+status, the completion line, no panic on stderr and peak resident memory under 512 MiB (measured: 39-47 MB
+on the heaviest shapes). Twelve pages from a fixed seed per gate run, about 3.5 s in a debug build;
+`MEOW_FUZZ_CASES` and `MEOW_FUZZ_SEED` widen a run, and a failure prints the shrunk page to paste into
+`corpus.rs`. The grammar's numbers stay inside the range a browser's layout supports (1e8 px, which the
+corpus already proves); a length far outside that range is the clamp's business ("Huge CSS lengths are
+clamped before layout"), and the two pages it found guard it below.
+
+Not covered: pages here have no net provider, storage directory or certificate decision, so those surfaces
+stay with `corpus.rs` and `js_corpus.rs`. The generator is not coverage-guided: proptest shrinks a failing
+page back to fewer pieces and shorter strings, not to a smaller shape that keeps the crash.
+
+Verify: the file's first run found two crashes at a CSS length beyond `f32` — parley 0.14.0's line-break
+assert on `padding:1e308px` and taffy 0.16.1's `ScrollableOverflow` assert on an absolute offset that far
+out. Both are now regressions that run un-ignored in `corpus.rs` (`padding_beyond_f32_is_clamped`,
+`absolute_offset_beyond_f32_is_clamped`, green against the clamp). The default fuzz run is green in about
+3.5 s with 2 tests (`child` and the property), and `corpus.rs` keeps its file cases and its generated
+cases green.
 Date: 2026-12-21.

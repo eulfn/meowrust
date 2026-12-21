@@ -175,3 +175,27 @@ fn generated_text_10mb() {
         repeat("lorem ipsum dolor ", 10 * (1 << 20) / 18),
     );
 }
+
+// Two pages the generative hunt (`fuzz_pages.rs`) found, kept as regressions. A CSS length beyond the
+// range of an `f32` is an infinity by the time layout reads it; before the sizes were clamped as they
+// cross into layout ("Huge CSS lengths are clamped before layout"), a block's padding that big tripped
+// parley's line-break assert and the grid/absolute pair below tripped taffy's `ScrollableOverflow`
+// assert. Both pages lay out now, and a clamp that stops covering them turns these red.
+#[test]
+fn padding_beyond_f32_is_clamped() {
+    survive(
+        "padding_beyond_f32",
+        b"<div style=\"padding:1e308px\">x</div>".to_vec(),
+    );
+}
+
+#[test]
+fn absolute_offset_beyond_f32_is_clamped() {
+    survive(
+        "absolute_offset_beyond_f32",
+        b"<div><div><style>div { display:grid; grid-template-columns: repeat(1000, minmax(0, 1fr)); }\n\
+          div { display:flex; flex-wrap:wrap; float:left; position:absolute; top:1e308px; }\n\
+          </style><p class=x>styled</p><div><span>grid</span></div>"
+            .to_vec(),
+    );
+}
