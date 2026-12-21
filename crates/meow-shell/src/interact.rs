@@ -683,13 +683,27 @@ fn form_data(
                 "button" | "reset" => {}
                 // The files the user chose through the picker, one entry each; with none, the "no
                 // selected files" entry: an empty File, which multipart sends as `filename=""` and
-                // the other encodings as an empty value. The page's `value` never names a file.
+                // the other encodings as an empty value. The page never names a file: the choice is
+                // kept only while the shown value still names the first chosen file, so a reset or
+                // an `input.value = ""` clears it with the value, as a browser's reset does.
                 "file" => {
-                    let files = chosen_files(doc.id(), id);
-                    if files.is_empty() {
+                    let chosen = chosen_files(doc.id(), id);
+                    let shown = attr(doc, id, "value").unwrap_or_default();
+                    let kept = if chosen
+                        .first()
+                        .is_some_and(|first| shown == crate::file_picker::fake_path(first))
+                    {
+                        chosen
+                    } else {
+                        if !chosen.is_empty() {
+                            set_chosen_files(doc.id(), id, Vec::new());
+                        }
+                        Vec::new()
+                    };
+                    if kept.is_empty() {
                         push(name, EntryValue::EmptyFile);
                     }
-                    for file in files {
+                    for file in kept {
                         push(name, EntryValue::File(file));
                     }
                 }
@@ -994,7 +1008,9 @@ fn crlf(text: &str) -> String {
 /// anything else is urlencoded (the HTML default). A file entry is a part with a `filename` and the
 /// file's bytes in multipart, and its file name alone in the other two encodings (HTML "converting an
 /// entry list to a name-value pairs list"); a file input with nothing chosen sends `filename=""` and an
-/// empty `application/octet-stream` body, as a browser does.
+/// empty `application/octet-stream` body, as a browser does. A file's bytes are read up to
+/// `MAX_CHOSEN_BYTES`: one that has grown past it, or cannot be read now, sends its name with an empty
+/// body.
 pub fn encode_form(content_type: &str, entries: &FormData) -> (String, Vec<u8>) {
     let enctype = content_type.trim().to_ascii_lowercase();
     if enctype.starts_with(MULTIPART) {
@@ -1019,9 +1035,10 @@ pub fn encode_form(content_type: &str, entries: &FormData) -> (String, Vec<u8>) 
                     &[],
                 ),
                 EntryValue::File(path) => {
-                    // A file that cannot be read now (moved, unreadable) still sends its name with an
-                    // empty body rather than dropping the field the server expects.
-                    let bytes = std::fs::read(path).unwrap_or_default();
+                    // A file that cannot be read now (moved, unreadable) or has grown past the cap
+                    // since the pick still sends its name with an empty body rather than dropping the
+                    // field the server expects.
+                    let bytes = crate::file_picker::chosen_bytes(path).unwrap_or_default();
                     let media = crate::file_picker::media_type_for(path);
                     file_part(&mut body, &boundary, &name, &file_name(path), media, &bytes);
                 }

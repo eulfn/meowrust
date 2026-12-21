@@ -78,6 +78,36 @@ fn other_encodings_send_a_file_input_as_an_empty_value() {
     );
 }
 
+/// A chosen file that grew past the cap after the pick is not read whole into the body: the read
+/// stops at the cap, so a path swapped for an endless device cannot grow the body without limit.
+#[test]
+fn a_file_that_grew_past_the_cap_is_not_read_whole() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("file_fields");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("huge.bin");
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(meow_shell::file_picker::MAX_CHOSEN_BYTES + 1)
+        .unwrap();
+    drop(file);
+    let data = FormData(vec![Entry {
+        name: "avatar".into(),
+        value: EntryValue::File(path.clone()),
+    }]);
+    let (content_type, body) = encode_form("multipart/form-data", &data);
+    let boundary = content_type
+        .strip_prefix("multipart/form-data; boundary=")
+        .unwrap_or_else(|| panic!("no boundary in {content_type}"));
+    assert_eq!(
+        String::from_utf8(body).unwrap(),
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"huge.bin\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n\r\n\
+             --{boundary}--\r\n"
+        )
+    );
+    std::fs::remove_file(&path).unwrap();
+}
+
 /// A chosen file is sent under its own name, never its directory, with its bytes as they are on
 /// disk — bytes that are not UTF-8 included. The other encodings send the name alone.
 #[test]

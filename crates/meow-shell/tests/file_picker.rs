@@ -205,6 +205,33 @@ fn a_cancelled_pick_keeps_the_last_choice() {
     assert!(body.contains("filename=\"first.txt\""), "{body}");
 }
 
+/// `form.reset()` and `input.value = ""` clear a file input's files, as a browser's do: the value
+/// the page shows is cleared, and the form stops sending the file the user picked for it.
+#[test]
+fn clearing_the_input_drops_the_files_it_would_send() {
+    let files = Files::new("clear");
+    for clear in [
+        "document.getElementById('f').reset()",
+        "document.getElementById('pick').value = ''",
+    ] {
+        let photo = files.put("photo.png", b"\x89PNG");
+        let _asked = chooser(Picked::Files(vec![photo]));
+        let html = format!(
+            "<!doctype html><form id=f action=/up method=post enctype=multipart/form-data>\
+             <input id=pick type=file name=doc></form>\
+             <button id=clear onclick=\"{clear}\">clear</button>\
+             <button id=go onclick=\"document.getElementById('f').requestSubmit()\">go</button>"
+        );
+        let (mut doc, links) = page(&html);
+        click(&mut doc, "#pick");
+        click(&mut doc, "#clear");
+        click(&mut doc, "#go");
+        let body = submitted_body(&mut doc, &links);
+        assert!(!body.contains("filename=\"photo.png\""), "{clear}: {body}");
+        assert!(body.contains("filename=\"\""), "{clear}: {body}");
+    }
+}
+
 #[test]
 fn with_no_portal_the_shell_asks_for_a_path_and_attaches_it() {
     let files = Files::new("prompt");
