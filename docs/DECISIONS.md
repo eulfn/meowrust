@@ -5880,3 +5880,17 @@ Not covered: an existing `cookies.tsv.bak` is replaced by a later unknown-header
 Verify: `crates/meow-net/tests/cookie_persist.rs::a_file_with_an_unknown_header_is_set_aside_before_the_save_replaces_it`
 was RED first and GREEN after; the rest of that file and the crate's unit tests stay green.
 Date: 2026-12-22.
+
+## D527: A restored bookmark the capped writer drops is a failed restore
+
+Why: `Store::restore` inserted the record at its old position and returned true whenever the capped
+rewrite succeeded, even when the file was at `BOOKMARKS_MAX` and the restored early record was the
+oldest row the writer dropped, so the window said "Bookmark restored" for a record that was gone.
+
+How: after a successful rewrite `restore` asks `is_bookmarked` for the record's URL and returns false
+when it is absent; the window's failure message says "Cannot restore bookmark". The cap is unchanged.
+
+Verify: `crates/meow-shell/tests/bookmarks.rs::restore_reports_failure_when_the_full_file_drops_the_restored_record`
+was RED first (restore returned true) and GREEN after; the rest of that file stays green, with
+`cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
+Date: 2026-12-22.

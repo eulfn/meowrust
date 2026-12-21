@@ -455,7 +455,8 @@ impl Store {
     /// that time names: after every record of the same or an older second, before the first newer one,
     /// so a record removed from a file whose times are ordered lands where it left. Among records of
     /// one second it joins the end of that second's run. Goes through the capped writer and copies a
-    /// damaged file aside first, as [`Store::bookmark`] does; true only after a successful rewrite.
+    /// damaged file aside first, as [`Store::bookmark`] does; true only after a successful rewrite that
+    /// kept the record (a full file can drop the oldest row, which a restored early record can be).
     pub fn restore(&self, entry: Entry) -> bool {
         if entry.url.len() > RECORD_URL_MAX {
             return false;
@@ -477,8 +478,9 @@ impl Store {
                 at.is_some_and(|at| old.time.parse::<u64>().ok().is_some_and(|old| old > at))
             })
             .unwrap_or(records.len());
+        let url = entry.url.clone();
         records.insert(after, entry);
-        self.write_bookmarks(records)
+        self.write_bookmarks(records) && self.is_bookmarked(&url)
     }
 
     /// Whether a record for `url` is in the file now, by the same match [`Store::unbookmark`] uses.
