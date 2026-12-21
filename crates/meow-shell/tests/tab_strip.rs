@@ -162,7 +162,7 @@ fn dragging_past_half_a_slot_previews_and_drops_the_tab() {
     let preview = drag.preview(strip.clone());
     assert_eq!(preview.labels, ["B", "A"]);
     assert_eq!(preview.active, 0);
-    let (from, to) = drag.drop_at(slots[1].center()).unwrap();
+    let (from, to) = drag.drop_at(slots[1].center(), 2).unwrap();
     let nav = Navigator::new(std::env::current_dir().unwrap());
     let mut model = Tabs::new(nav.sibling(), "A".into());
     model.open(nav, "doc-b", "B".into());
@@ -183,7 +183,7 @@ fn releasing_under_half_a_slot_keeps_the_tab_in_place() {
     let end = start + Vec2::new(slots[1].x0 * 0.4, 0.0);
     let mut drag = TabDrag::press(&strip, 1.0, 800, start).unwrap();
     drag.moved(end);
-    assert_eq!(drag.drop_at(end), Some((0, 0)));
+    assert_eq!(drag.drop_at(end, 2), Some((0, 0)));
 }
 
 #[test]
@@ -202,5 +202,16 @@ fn dragging_outside_discards_the_preview_and_drop() {
     let outside = Point::new(slots[1].center().x, STRIP_HEIGHT + 1.0);
     drag.moved(outside);
     assert_eq!(drag.preview(strip.clone()).labels, ["A", "B"]);
-    assert_eq!(drag.drop_at(outside), None);
+    assert_eq!(drag.drop_at(outside, 2), None);
+}
+
+/// The strip's slots move when a page opens or closes a tab during a drag; the press-time indices no
+/// longer name the tabs under the pointer, so the drop does nothing.
+#[test]
+fn a_drop_after_the_tab_count_changes_does_nothing() {
+    let strip = tabs(&["A", "B"], 1);
+    let slots = tab_slots(&strip, 1.0, 800);
+    let mut drag = TabDrag::press(&strip, 1.0, 800, slots[0].center()).unwrap();
+    drag.moved(slots[1].center());
+    assert_eq!(drag.drop_at(slots[1].center(), 3), None);
 }

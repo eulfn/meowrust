@@ -5964,4 +5964,25 @@ and `a_second_unknown_header_file_keeps_the_first_backup` were RED first and GRE
 `crates/meow-js/tests/style_declaration.rs::a_trailing_important_with_space_after_it_is_split_before_blitz_parses_it`
 was RED first and GREEN after; the three files stay green, with `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings`.
+## D530: An insecure page does not see CryptoKey, and a tab drag whose tabs changed drops nothing
+
+Why: a review of the HMAC-key and tab-drag work found two followups. `CryptoKey` was a plain global
+on every page, though the interface is [SecureContext] like `crypto.subtle`: a page on plain http saw
+an interface other browsers hide, and a key did not name itself in `Object.prototype.toString`.
+Separately, a tab drag remembered the strip's slots from the press: if a page opened or closed a tab
+while the drag was under way, the drop moved and switched to the tab that had been in that slot at
+press time, not the one under the pointer.
+
+How: `CryptoKey` is an accessor on `window` that answers the class only when `isSecureContext` is
+true, and its prototype carries `Symbol.toStringTag`; nothing else about the key path changes, and a
+key is built from the closure's class whatever the global says. `TabDrag::drop_at` takes the model's
+tab count at drop time and answers `None` unless it still equals the count the press saw, so a stale
+index never reaches `Tabs::reorder` or `switch_tab`; the shell then does nothing on that release.
+
+Verify: `crates/meow-shell/tests/subtle_digest.rs::crypto_key_is_a_secure_context_interface_with_its_own_tag`
+was RED first (`typeof CryptoKey` was `"function"` on `http://example.com/` and a key's tag was not
+`[object CryptoKey]`) and GREEN after;
+`crates/meow-shell/tests/tab_strip.rs::a_drop_after_the_tab_count_changes_does_nothing` was RED first
+(the test supplied the model's 3 tabs to a `drop_at` that took no count) and GREEN after; the rest of
+both files stay green.
 Date: 2026-12-22.

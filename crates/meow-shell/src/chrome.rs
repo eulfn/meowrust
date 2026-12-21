@@ -643,7 +643,13 @@ impl TabDrag {
         strip
     }
 
-    pub fn drop_at(self, point: kurbo::Point) -> Option<(usize, usize)> {
+    /// The tab count is the model's at drop time: if it changed since the press (a page opened or
+    /// closed a tab during the drag), the press-time indices no longer name the tabs under the
+    /// pointer, so the drop does nothing.
+    pub fn drop_at(self, point: kurbo::Point, tabs: usize) -> Option<(usize, usize)> {
+        if tabs != self.count {
+            return None;
+        }
         let to = self.target?;
         self.bounds.contains(point).then_some((self.from, to))
     }
