@@ -7,6 +7,7 @@ use peniko::{Color, ImageData};
 use rustc_hash::FxHashMap;
 use std::future::Future;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use vello::{
     AaConfig, AaSupport, RenderParams, Renderer as VelloRenderer, RendererOptions,
     Scene as VelloScene,
@@ -180,18 +181,26 @@ pub fn frame_outcome(step: FrameStep) -> Option<&'static str> {
     }
 }
 
-/// How many frames in a row may present nothing before the run ends. A resize, a workspace switch or a
-/// window the backend reports occluded recovers within a frame or two (an occluded window draws none
-/// at all), so this is far past any of them; an animation on a surface that never comes back would
-/// otherwise paint a blank window until the person closes it.
+/// How many frames in a row may present nothing before the run ends. A resize or a workspace switch
+/// recovers within a frame or two, and an occluded window draws none at all on X11, so this is far
+/// past either. Wayland never reports occlusion (winit's `Occluded` event is unsupported there), so a
+/// window on another workspace or minimised keeps rendering and each acquire times out after wgpu's
+/// frame timeout; such a slow acquire is not counted here, so the hidden window cannot trip the limit.
+/// Only fast failures — an `Outdated`/`Lost` surface — count, so a surface that never recovers ends the
+/// run instead of leaving a blank window that only Ctrl+C closes.
 pub const SURFACE_UNAVAILABLE_LIMIT: u32 = 180;
+
+/// A failed surface acquire at least this slow is wgpu's frame timeout on a hidden surface: wgpu's
+/// `FRAME_TIMEOUT_MS` is one second, while an `Outdated`/`Lost` failure returns at once.
+const SLOW_ACQUIRE: Duration = Duration::from_millis(500);
 
 /// The reason a surface that presented nothing for [`SURFACE_UNAVAILABLE_LIMIT`] frames in a row gives.
 pub const SURFACE_UNAVAILABLE_REASON: &str =
     "the surface stayed unavailable for 180 frames in a row";
 
-/// Counts the frames in a row that presented nothing, so a surface that never recovers ends the run
-/// instead of leaving a blank window that only Ctrl+C closes.
+/// Counts the fast frames in a row that presented nothing, so a surface that never recovers ends the
+/// run instead of leaving a blank window that only Ctrl+C closes. A hidden Wayland window's timed-out
+/// acquire is slow and leaves the count unchanged.
 #[derive(Debug, Default)]
 pub struct PresentWatch {
     unavailable: u32,
@@ -199,11 +208,16 @@ pub struct PresentWatch {
 
 impl PresentWatch {
     /// The reason this step ends the run, or `None` while the frame may be skipped. A render or device
-    /// failure keeps its own reason at once; a run of frames that present nothing ends the run once it
-    /// reaches the limit.
-    pub fn step(&mut self, step: FrameStep) -> Option<&'static str> {
+    /// failure keeps its own reason at once; a fast run of frames that present nothing ends the run
+    /// once it reaches the limit. `took` is how long the failed surface call waited: at or past
+    /// [`SLOW_ACQUIRE`] it was a hidden window's acquire timeout, so it neither counts nor clears the
+    /// fast failures before it.
+    pub fn step(&mut self, step: FrameStep, took: Duration) -> Option<&'static str> {
         if let Some(reason) = frame_outcome(step) {
             return Some(reason);
+        }
+        if took >= SLOW_ACQUIRE {
+            return None;
         }
         self.unavailable += 1;
         (self.unavailable >= SURFACE_UNAVAILABLE_LIMIT).then_some(SURFACE_UNAVAILABLE_REASON)
@@ -216,13 +230,15 @@ impl PresentWatch {
 }
 
 /// Records what a frame step means for the run: a fatal step stores the error the shell exits on, and
-/// a frame-only step leaves `present` alone so the next frame tries again.
+/// a frame-only step leaves `present` alone so the next frame tries again. `took` is how long the
+/// failed surface call waited, as [`PresentWatch::step`] reads it.
 fn record_outcome(
     present: &mut Result<(), &'static str>,
     watch: &mut PresentWatch,
     step: FrameStep,
+    took: Duration,
 ) {
-    if let Some(reason) = watch.step(step) {
+    if let Some(reason) = watch.step(step, took) {
         *present = Err(reason);
     }
 }
@@ -543,11 +559,15 @@ impl WindowRenderer for VelloWindowRenderer {
         });
         timer.record_time("cmd");
 
-        let Ok(texture_view) = render_surface.target_texture_view() else {
+        let acquire_start = Instant::now();
+        let texture_view = render_surface.target_texture_view();
+        let acquire_took = acquire_start.elapsed();
+        let Ok(texture_view) = texture_view else {
             record_outcome(
                 &mut self.present_result,
                 &mut self.watch,
                 FrameStep::SurfaceUnavailable,
+                acquire_took,
             );
             render_surface.clear_surface_texture();
             self.scene.reset();
@@ -578,6 +598,7 @@ impl WindowRenderer for VelloWindowRenderer {
                 &mut self.present_result,
                 &mut self.watch,
                 FrameStep::RenderFailed,
+                Duration::ZERO,
             );
             self.scene.reset();
             return;
@@ -586,11 +607,18 @@ impl WindowRenderer for VelloWindowRenderer {
 
         drop(texture_view);
 
-        if render_surface.maybe_blit_and_present().is_err() {
+        // With an intermediate texture `target_texture_view` returns that view without acquiring, so
+        // the acquire of the surface happens here: time it too, or a hidden window's timeout would
+        // count as a fast failure.
+        let present_start = Instant::now();
+        let presented = render_surface.maybe_blit_and_present();
+        let present_took = present_start.elapsed();
+        if presented.is_err() {
             record_outcome(
                 &mut self.present_result,
                 &mut self.watch,
                 FrameStep::SurfaceUnavailable,
+                present_took,
             );
             self.scene.reset();
             return;
@@ -607,6 +635,7 @@ impl WindowRenderer for VelloWindowRenderer {
                 &mut self.present_result,
                 &mut self.watch,
                 FrameStep::PollFailed,
+                Duration::ZERO,
             );
         }
 
