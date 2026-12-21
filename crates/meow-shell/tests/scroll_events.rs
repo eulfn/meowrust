@@ -141,3 +141,69 @@ fn smooth_box_scroll_bys_add_up_from_the_running_target() {
     run_frames(&mut doc, Instant::now() + GLIDE);
     assert_eq!(top(&doc, "box"), 200.0);
 }
+
+/// However many instant scrolls one script makes, its box hears one `scroll` and one `scrollend`.
+#[test]
+fn a_loop_of_instant_box_scrolls_fires_one_pair() {
+    let mut doc = page(
+        "setTimeout(function () { for (var i = 0; i < 1000; i++) bx.scrollTop = (i % 2) * 300;\
+           bx.scrollTop = 300; }, 0);",
+    );
+    doc.tick(Instant::now());
+    assert_eq!(log(&doc), "bB");
+}
+
+/// A loop of smooth ones starts one glide, whose first frame is one `scroll`.
+#[test]
+fn a_loop_of_smooth_box_scrolls_fires_one_scroll() {
+    let mut doc = page(
+        "setTimeout(function () { for (var i = 0; i < 1001; i++)\
+           bx.scrollBy({ top: i % 2 ? -100 : 100, behavior: 'smooth' }); }, 0);",
+    );
+    doc.tick(Instant::now());
+    assert_eq!(log(&doc), "b");
+}
+
+/// Glides many boxes start in one tick share its clock: starting one takes no further sample of the
+/// others, so each box hears one `scroll` that tick.
+#[test]
+fn boxes_that_start_together_each_fire_one_scroll() {
+    let mut doc = page(
+        "setTimeout(function () { for (var i = 0; i < 40; i++) {\
+           var b = document.createElement('div'); b.className = 'many';\
+           b.style.cssText = 'height:20px;overflow:auto';\
+           b.innerHTML = '<div style=\"height:900px\"></div>';\
+           b.addEventListener('scroll', function () { note('m'); });\
+           document.body.appendChild(b); } }, 0);\
+         setTimeout(function () { document.querySelectorAll('.many').forEach(function (b) {\
+           b.scrollTo({ top: 800, behavior: 'smooth' }); }); }, 50);",
+    );
+    let t = Instant::now();
+    doc.tick(t);
+    doc.resolve_frame(Timestamp::ZERO);
+    doc.tick(t + GLIDE);
+    assert_eq!(log(&doc).matches('m').count(), 40, "{}", log(&doc));
+}
+
+/// An instant scroll followed by a smooth one to where the box already stands starts no glide: the
+/// page still hears the instant move and its end.
+#[test]
+fn an_instant_scroll_is_heard_when_the_smooth_one_after_it_has_nowhere_to_go() {
+    let mut doc = page(
+        "setTimeout(function () { bx.scrollTop = 300;\
+           bx.scrollTo({ top: 300, behavior: 'smooth' }); }, 0);",
+    );
+    doc.tick(Instant::now());
+    assert_eq!(log(&doc), "bB");
+}
+
+/// A box a listener took out of the document hears nothing more.
+#[test]
+fn a_box_taken_out_by_a_listener_hears_no_scrollend() {
+    let mut doc = page(
+        "bx.addEventListener('scroll', function () { bx.remove(); });\
+         setTimeout(function () { bx.scrollTop = 300; }, 0);",
+    );
+    doc.tick(Instant::now());
+    assert_eq!(log(&doc), "b");
+}

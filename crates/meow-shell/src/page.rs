@@ -412,21 +412,25 @@ impl PageDoc {
             .as_mut()
             .map(|js| js.take_box_scrolls())
             .unwrap_or_default();
+        // One clock for the whole drain: starting a glide samples every running one, and a second
+        // sample at the same instant moves nothing, so each box fires at most one `scroll` here.
+        let now = Instant::now();
         for request in boxes {
+            let id = request.node;
             if request.by {
-                let (x, y) = self.box_target(request.node);
-                let (x, y) = (x + request.x, y + request.y);
-                self.glide_box(request.node, x, y, true, Instant::now());
+                let (x, y) = self.box_target(id);
+                self.glide_box(id, x + request.x, y + request.y, true, now);
             } else if request.smooth {
-                self.glide_box(request.node, request.x, request.y, true, Instant::now());
+                self.glide_box(id, request.x, request.y, true, now);
             } else {
-                // The native already moved the box: an instant scroll ends its glide where it landed,
-                // and the page hears the move and its end at once (Scroll events reach the page).
-                self.box_glides.retain(|(id, _)| *id != request.node);
-                if request.moved {
-                    self.box_event(request.node, "scroll");
-                    self.box_event(request.node, "scrollend");
-                }
+                // The native already moved the box: an instant scroll ends its glide where it landed.
+                self.box_glides.retain(|(n, _)| *n != id);
+            }
+            // An instant move no glide carries on from is heard with its end at once (Scroll events
+            // reach the page).
+            if request.moved && !self.box_glides.iter().any(|(n, _)| *n == id) {
+                self.box_event(id, "scroll");
+                self.box_event(id, "scrollend");
             }
         }
         let Some(request) = self.js.as_mut().and_then(|js| js.take_scroll()) else {
@@ -446,7 +450,7 @@ impl PageDoc {
             ScrollRequest::By(dy) => from + dy,
         };
         if smooth {
-            self.glide_to(target, Instant::now());
+            self.glide_to(target, now);
         } else {
             // An instant move ends any glide where it lands, and ends at once: its `scrollend` follows
             // its `scroll` (Scroll events reach the page).
@@ -812,8 +816,13 @@ impl PageDoc {
         moved
     }
 
-    /// One `scroll` or `scrollend` at element `id`, which does not bubble (Scroll events reach the page).
+    /// One `scroll` or `scrollend` at element `id`, which does not bubble (Scroll events reach the page);
+    /// none at one a listener has since taken out of the document.
     fn box_event(&mut self, id: NodeId, ty: &str) {
+        let live = |n: &blitz_dom::Node| n.flags.is_in_document();
+        if !self.inner().get_node(id).is_some_and(live) {
+            return;
+        }
         self.with_js(|page| {
             if let Some(js) = &page.js {
                 js.enter(&mut page.html, |_| {
