@@ -159,7 +159,8 @@ fn a_script_can_neither_open_the_picker_nor_name_a_file() {
     let (mut doc, links) = page(&format!(
         "{}<label id=lab for=pick>choose</label><script>\
          var i = document.getElementById('pick');\
-         i.setAttribute('value', '/etc/hostname'); i.value = '/etc/hostname';\
+         i.setAttribute('value', '/etc/hostname');\
+         try {{ i.value = '/etc/hostname'; }} catch (e) {{}}\
          setTimeout(function () {{ i.click(); document.getElementById('lab').click(); }}, 0);\
          </script>",
         form("")

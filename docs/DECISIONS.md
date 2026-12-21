@@ -6272,3 +6272,26 @@ and the returned text are unchanged.
 Test first: `crates/meow-shell/tests/selection.rs::selected_text_over_many_inline_boxes_is_not_quadratic`
 was RED first (40 000 inline boxes took 3.3 s against a 1 s bound) and GREEN after (56 ms), the
 selected text equal to the small page's. The rest of `selection.rs` stays green. Date: 2026-12-22.
+
+## D547: A file input's value takes only the empty string from a script
+
+Why: A page that wrote any non-empty string to an `<input type=file>`'s `value` reached the shell, and
+the form data set then saw a shown value that no longer named the chosen file, so it dropped the files
+the user picked without a word. A browser throws `InvalidStateError` on the same assignment and keeps
+the files.
+
+What: The prelude's `value` setter stringifies the write, and for a file input whose string is not
+`""` throws its `DOMException` with name `InvalidStateError` before the attribute is written, so the
+attribute and the shell's chosen list stay as they were. The `""` write still clears the selection,
+and the other default-mode types (hidden, checkbox, radio, submit, image, reset, button) still set
+their attribute as before.
+
+Ceiling: nothing raised. The write is refused, not bounded, so a page gains no path to the files and
+cannot grow the chosen list.
+
+Test first: `crates/meow-js/tests/form_state.rs::a_nonempty_write_to_a_file_inputs_value_throws_and_keeps_its_value`
+was RED first (`ok,x,x,...` where the throw and the kept path were expected) and GREEN after;
+`crates/meow-shell/tests/file_fields.rs::a_script_write_to_a_chosen_file_input_keeps_the_file`
+was RED first (the submitted part was `filename=""` with no bytes) and GREEN after (the chosen
+`keep.txt` and its bytes). The other tests in both files and in `file_picker.rs` stay green.
+Date: 2026-12-22.
