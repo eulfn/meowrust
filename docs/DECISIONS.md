@@ -6117,3 +6117,28 @@ box, line and pixel wheels over a box, a line wheel over the page and a cancelle
 7, and GREEN after; `smooth_scroll.rs`, `wheel_event.rs`, `wheel_scroll.rs`, `find_scroll.rs` and
 `input_probe.rs` stay green.
 Date: 2026-12-21.
+
+## D538: An `<iframe src>` document is held to the page's `frame-src`
+
+Why: `ScriptPolicy::parse` ignored `frame-src` and a page under `frame-src 'none'` loaded its frame
+anyway, to any origin or a `data:` document; the provider could not tell a frame request from another
+sub-resource because Blitz fetched it with `stamped_request` and no `Accept`. Looser than the policy
+the page sent, where the rules demand fail closed.
+
+How: `frame-src` is parsed, falling back to `child-src` and then `default-src` as `worker-src` does,
+and kept by `ScriptPolicy::parse`; a list left with no judgeable source is an empty source list and
+refuses every frame. `vendor/blitz-dom`'s `frame_request` stamps an `<iframe>` document fetch with
+`Accept: text/html,*/*;q=0.8` (VENDORED.md, ninth change), the provider reads that mark as a frame,
+judges it before a thread or request is spent and judges every redirect hop through `Route::for_frame`
+and the cached-copy check. No other kind changes: `img-src`, `style-src`, `font-src`, `worker-src` and
+`form-action` judge what they judged before.
+
+Ceiling: one header on each frame request; no cap, budget or timeout moves, and neither image, body
+nor worker limits are touched.
+
+Verify: `crates/meow-net/tests/it/csp_policy.rs::frame_src_restricts_frames_through_its_fallbacks`,
+`crates/meow-net/tests/it/csp_kinds.rs` (iframe rows under `img-src 'self'`/`'none'`, `default-src
+'self'`, `frame-src 'self'` and `frame-src 'none'`), `crates/meow-shell/tests/csp.rs::
+frame_src_none_never_requests_the_frames_document` (RED on staging under `frame-src 'none'`) and
+`a_frame_redirect_is_judged_again_on_each_hop`; the `csp` and `it` CSP/provider suites pass unchanged.
+Date: 2026-12-22.

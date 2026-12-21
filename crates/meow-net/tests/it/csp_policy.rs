@@ -21,10 +21,10 @@ fn inline(policy: &str, nonce: Option<&str>) -> bool {
 }
 
 /// A header that names no directive this build reads restricts nothing: a directive it does not
-/// implement (`frame-src`, `report-uri`) is absent, not an empty list.
+/// implement (`object-src`, `report-uri`) is absent, not an empty list.
 #[test]
 fn no_header_and_directives_this_build_does_not_judge_restrict_nothing() {
-    for policy in ["", "   ", "frame-src 'none'", "report-uri /csp"] {
+    for policy in ["", "   ", "object-src 'none'", "report-uri /csp"] {
         let parsed = ScriptPolicy::parse(policy);
         assert!(!parsed.restricts(), "{policy:?} should restrict nothing");
         assert!(parsed.allows_inline(None), "{policy:?}: inline");
@@ -1059,5 +1059,46 @@ fn worker_src_restricts_workers_through_its_fallbacks() {
     assert!(
         ScriptPolicy::parse("").allows_worker(DOC, "https://site.example/w.js"),
         "a page with no header refused its worker"
+    );
+}
+
+/// `frame-src` holds the document an `<iframe>` names, falling back to `child-src` and then
+/// `default-src`: `frame-src` wins when it is named, a `frame-src`-only policy is carried, and a
+/// list left with no judgeable source refuses every frame.
+#[test]
+fn frame_src_restricts_frames_through_its_fallbacks() {
+    for policy in ["frame-src 'none'", "child-src 'none'", "default-src 'none'"] {
+        let parsed = ScriptPolicy::parse(policy);
+        assert!(parsed.restricts(), "{policy} was dropped");
+        assert!(
+            !parsed.allows_frame(DOC, "https://site.example/frame.html"),
+            "{policy} admitted a frame"
+        );
+    }
+    let named = ScriptPolicy::parse("frame-src 'self'; child-src 'none'");
+    assert!(
+        named.allows_frame(DOC, "https://site.example/frame.html"),
+        "frame-src did not win over child-src"
+    );
+    assert!(
+        !named.allows_frame(DOC, "https://other.test/frame.html"),
+        "another origin's frame was admitted"
+    );
+    let only = ScriptPolicy::parse("frame-src 'none'");
+    assert!(
+        only.allows_external(DOC, "https://site.example/a.js", None),
+        "a frame-src-only policy restricted a script"
+    );
+    assert!(
+        !ScriptPolicy::parse("frame-src /f/").allows_frame(DOC, "https://site.example/frame.html"),
+        "an unjudgeable frame-src admitted a frame"
+    );
+    assert!(
+        !ScriptPolicy::parse("frame-src").allows_frame(DOC, "https://site.example/frame.html"),
+        "an empty frame-src admitted a frame"
+    );
+    assert!(
+        ScriptPolicy::parse("").allows_frame(DOC, "https://site.example/frame.html"),
+        "a page with no header refused its frame"
     );
 }

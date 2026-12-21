@@ -65,6 +65,16 @@ pub(crate) fn font_request(mut request: Request) -> Request {
     request
 }
 
+/// Marks a request made for an `<iframe>`'s document with a document `Accept`, so a net provider can
+/// tell a frame request from an image, a font or a stylesheet without guessing from the URL: a frame
+/// is served from a path with no extension, and a `data:` frame names its type, not its bytes.
+pub(crate) fn frame_request(mut request: Request) -> Request {
+    request
+        .headers
+        .insert("accept", "text/html,*/*;q=0.8".parse().unwrap());
+    request
+}
+
 #[derive(Clone, Debug)]
 pub enum Resource {
     Image(ImageType, u32, u32, Arc<Vec<u8>>),

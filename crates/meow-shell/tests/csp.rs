@@ -1995,3 +1995,56 @@ fn connect_src_judges_a_relative_fetch_at_the_pushed_location() {
         "the refused fetch reached the server"
     );
 }
+
+/// `frame-src` (falling back to `child-src` then `default-src`) holds the document an `<iframe>`
+/// names: under `frame-src 'none'` the frame's server is never asked, where `'self'` admits the
+/// page's own frame. RED before the directive existed: the frame was fetched under every policy.
+#[test]
+fn frame_src_none_never_requests_the_frames_document() {
+    let body = "<!doctype html><title>f</title><body><div id=box>x</div>\
+                <iframe src=\"/frame.html\"></iframe></body>";
+    for (policy, fetched) in [
+        ("frame-src 'none'", false),
+        ("frame-src 'self'", true),
+        ("child-src 'none'", false),
+        ("default-src 'none'", false),
+    ] {
+        let header = format!("Content-Security-Policy: {policy}\r\n");
+        let (base, log) = serve_reply("127.0.0.1", move |path| match path {
+            "/frame.html" => response("200 OK", "", "<p>frame</p>"),
+            _ => response("200 OK", &header, body),
+        });
+        let doc = page(&format!("{base}/page"));
+        let seen = asked_within(&log, "/frame.html", Duration::from_millis(500));
+        assert_eq!(seen, fetched, "{policy}: /frame.html was requested={seen}");
+        assert!(
+            width(&doc, "box") > 200.0,
+            "{policy}: the page did not lay out"
+        );
+    }
+}
+
+/// A frame the page's `frame-src` allows may not be redirected to a URL it would refuse: every hop
+/// is judged, so the second origin is never asked for the frame.
+#[test]
+fn a_frame_redirect_is_judged_again_on_each_hop() {
+    let (other, other_log) = serve_reply("127.0.0.2", |_| response("200 OK", "", "<p>frame</p>"));
+    let target = format!("{other}/frame.html");
+    let (base, log) = serve_reply("127.0.0.1", move |path| match path {
+        "/own.html" => response("302 Found", &format!("Location: {target}\r\n"), ""),
+        _ => response(
+            "200 OK",
+            "Content-Security-Policy: frame-src 'self'\r\n",
+            "<!doctype html><title>f</title><body><iframe src=\"/own.html\"></iframe></body>",
+        ),
+    });
+    page(&format!("{base}/page"));
+    assert!(
+        asked_within(&log, "/own.html", Duration::from_millis(500)),
+        "the same-origin frame was not requested"
+    );
+    assert!(
+        !asked_within(&other_log, "/frame.html", Duration::from_millis(500)),
+        "frame-src 'self' let a redirect carry the frame to another site"
+    );
+}

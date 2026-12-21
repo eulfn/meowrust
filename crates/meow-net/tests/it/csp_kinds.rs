@@ -71,13 +71,15 @@ impl Kind {
         }
     }
 
-    /// Blitz sends an image and an iframe with no `Accept`; a font carries the stamp its `@font-face`
-    /// request is marked with and a linked stylesheet Fetch's "style" destination accept.
+    /// Blitz sends an image with no `Accept`; an iframe carries the frame stamp its `<iframe>`
+    /// request is marked with, a font the stamp its `@font-face` request is marked with and a linked
+    /// stylesheet Fetch's "style" destination accept.
     fn accept(self) -> Option<&'static str> {
         match self {
             Kind::Stylesheet => Some("text/css,*/*;q=0.1"),
             Kind::Font => Some(FONT_ACCEPT),
-            _ => None,
+            Kind::Iframe => Some(FRAME_ACCEPT),
+            Kind::Image => None,
         }
     }
 
@@ -114,9 +116,6 @@ enum At {
 enum Out {
     Loaded,
     Refused(&'static str),
-    /// A kind whose directive (`frame-src`) this build does not implement: the row only requires
-    /// that `img-src` never refuses it.
-    ImgSrcNever,
 }
 
 const IMG_SELF: &str = "img-src 'self'";
@@ -124,15 +123,20 @@ const DEFAULT_SELF: &str = "default-src 'self'";
 const IMG_NONE: &str = "img-src 'none'";
 const FONT_SELF: &str = "font-src 'self'";
 const FONT_NONE: &str = "font-src 'none'";
+const FRAME_SELF: &str = "frame-src 'self'";
+const FRAME_NONE: &str = "frame-src 'none'";
 
 /// The `Accept` vendor/blitz-dom stamps on a font request (`font_request`), the only thing that tells
 /// a font apart from the page's other sub-resources at the provider.
 const FONT_ACCEPT: &str = "font/*,*/*;q=0.8";
 
+/// The `Accept` vendor/blitz-dom stamps on an `<iframe>`'s document request (`frame_request`), the
+/// only thing that tells a frame apart from the page's other sub-resources at the provider.
+const FRAME_ACCEPT: &str = "text/html,*/*;q=0.8";
+
 /// One row per request kind Blitz sends, per place it comes from, per policy: an image is judged by
 /// `img-src` (with the `default-src` fallback), a stylesheet by `style-src`, a font by `font-src`
-/// (with the same fallback), and an iframe by a directive this build does not implement yet, so
-/// `img-src` must leave it alone.
+/// and an iframe by `frame-src`, both with the `default-src` fallback.
 #[test]
 fn every_sub_resource_kind_is_judged_by_its_own_directive() {
     use At::*;
@@ -142,7 +146,8 @@ fn every_sub_resource_kind_is_judged_by_its_own_directive() {
     let cross = serve();
     let page = format!("{same}/page.html");
     let rows: &[(Kind, At, &str, Out)] = &[
-        // img-src 'self': the page's own images load; a cross-origin or data: image is refused.
+        // img-src 'self': the page's own images load; a cross-origin or data: image is refused. A
+        // frame is not an image either way, so every frame loads under an img-src-only policy.
         (Image, SameOrigin, IMG_SELF, Loaded),
         (Image, CrossOrigin, IMG_SELF, Refused("img-src")),
         (Image, DataTyped, IMG_SELF, Refused("img-src")),
@@ -151,16 +156,16 @@ fn every_sub_resource_kind_is_judged_by_its_own_directive() {
         (Font, CrossOrigin, IMG_SELF, Loaded),
         (Font, DataTyped, IMG_SELF, Loaded),
         (Font, DataUntyped, IMG_SELF, Loaded),
-        (Iframe, SameOrigin, IMG_SELF, ImgSrcNever),
-        (Iframe, CrossOrigin, IMG_SELF, ImgSrcNever),
-        (Iframe, DataTyped, IMG_SELF, ImgSrcNever),
-        (Iframe, DataUntyped, IMG_SELF, ImgSrcNever),
+        (Iframe, SameOrigin, IMG_SELF, Loaded),
+        (Iframe, CrossOrigin, IMG_SELF, Loaded),
+        (Iframe, DataTyped, IMG_SELF, Loaded),
+        (Iframe, DataUntyped, IMG_SELF, Loaded),
         (Stylesheet, SameOrigin, IMG_SELF, Loaded),
         (Stylesheet, CrossOrigin, IMG_SELF, Loaded),
         (Stylesheet, DataTyped, IMG_SELF, Loaded),
         (Stylesheet, DataUntyped, IMG_SELF, Loaded),
-        // default-src 'self': the image, stylesheet and font lists fall back to it; frames still
-        // have no directive here, so the row only pins that img-src does not judge them.
+        // default-src 'self': the image, stylesheet, font and frame lists fall back to it, so the
+        // page's own frame loads and another origin's is refused.
         (Image, SameOrigin, DEFAULT_SELF, Loaded),
         (Image, CrossOrigin, DEFAULT_SELF, Refused("img-src")),
         (Image, DataTyped, DEFAULT_SELF, Refused("img-src")),
@@ -169,16 +174,16 @@ fn every_sub_resource_kind_is_judged_by_its_own_directive() {
         (Font, CrossOrigin, DEFAULT_SELF, Refused("font-src")),
         (Font, DataTyped, DEFAULT_SELF, Refused("font-src")),
         (Font, DataUntyped, DEFAULT_SELF, Refused("font-src")),
-        (Iframe, SameOrigin, DEFAULT_SELF, ImgSrcNever),
-        (Iframe, CrossOrigin, DEFAULT_SELF, ImgSrcNever),
-        (Iframe, DataTyped, DEFAULT_SELF, ImgSrcNever),
-        (Iframe, DataUntyped, DEFAULT_SELF, ImgSrcNever),
+        (Iframe, SameOrigin, DEFAULT_SELF, Loaded),
+        (Iframe, CrossOrigin, DEFAULT_SELF, Refused("frame-src")),
+        (Iframe, DataTyped, DEFAULT_SELF, Refused("frame-src")),
+        (Iframe, DataUntyped, DEFAULT_SELF, Refused("frame-src")),
         (Stylesheet, SameOrigin, DEFAULT_SELF, Loaded),
         (Stylesheet, CrossOrigin, DEFAULT_SELF, Refused("style-src")),
         (Stylesheet, DataTyped, DEFAULT_SELF, Refused("style-src")),
         (Stylesheet, DataUntyped, DEFAULT_SELF, Refused("style-src")),
-        // img-src 'none': every image is refused; a stylesheet or font is another directive's
-        // business, and frames are not images either.
+        // img-src 'none': every image is refused; a stylesheet, font or frame is another
+        // directive's business.
         (Image, SameOrigin, IMG_NONE, Refused("img-src")),
         (Image, CrossOrigin, IMG_NONE, Refused("img-src")),
         (Image, DataTyped, IMG_NONE, Refused("img-src")),
@@ -187,10 +192,10 @@ fn every_sub_resource_kind_is_judged_by_its_own_directive() {
         (Font, CrossOrigin, IMG_NONE, Loaded),
         (Font, DataTyped, IMG_NONE, Loaded),
         (Font, DataUntyped, IMG_NONE, Loaded),
-        (Iframe, SameOrigin, IMG_NONE, ImgSrcNever),
-        (Iframe, CrossOrigin, IMG_NONE, ImgSrcNever),
-        (Iframe, DataTyped, IMG_NONE, ImgSrcNever),
-        (Iframe, DataUntyped, IMG_NONE, ImgSrcNever),
+        (Iframe, SameOrigin, IMG_NONE, Loaded),
+        (Iframe, CrossOrigin, IMG_NONE, Loaded),
+        (Iframe, DataTyped, IMG_NONE, Loaded),
+        (Iframe, DataUntyped, IMG_NONE, Loaded),
         (Stylesheet, SameOrigin, IMG_NONE, Loaded),
         (Stylesheet, CrossOrigin, IMG_NONE, Loaded),
         (Stylesheet, DataTyped, IMG_NONE, Loaded),
@@ -206,6 +211,17 @@ fn every_sub_resource_kind_is_judged_by_its_own_directive() {
         (Font, CrossOrigin, FONT_NONE, Refused("font-src")),
         (Font, DataTyped, FONT_NONE, Refused("font-src")),
         (Font, DataUntyped, FONT_NONE, Refused("font-src")),
+        // frame-src 'self': the page's own frame loads; another origin's and a data: document,
+        // typed or not, are refused by frame-src.
+        (Iframe, SameOrigin, FRAME_SELF, Loaded),
+        (Iframe, CrossOrigin, FRAME_SELF, Refused("frame-src")),
+        (Iframe, DataTyped, FRAME_SELF, Refused("frame-src")),
+        (Iframe, DataUntyped, FRAME_SELF, Refused("frame-src")),
+        // frame-src 'none': every frame is refused, from every place.
+        (Iframe, SameOrigin, FRAME_NONE, Refused("frame-src")),
+        (Iframe, CrossOrigin, FRAME_NONE, Refused("frame-src")),
+        (Iframe, DataTyped, FRAME_NONE, Refused("frame-src")),
+        (Iframe, DataUntyped, FRAME_NONE, Refused("frame-src")),
     ];
 
     for (kind, at, policy, out) in rows {
@@ -230,11 +246,6 @@ fn every_sub_resource_kind_is_judged_by_its_own_directive() {
                     why.contains(directive),
                     "{row}: refused by something else: {why}"
                 );
-            }
-            ImgSrcNever => {
-                if let Err((_, why)) = result {
-                    assert!(!why.contains("img-src"), "{row}: img-src judged it: {why}");
-                }
             }
         }
     }

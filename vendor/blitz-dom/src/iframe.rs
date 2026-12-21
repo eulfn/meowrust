@@ -9,7 +9,7 @@ use blitz_traits::node_id::NodeId;
 use blitz_traits::shell::ShellProvider;
 
 use crate::document::DocumentEvent;
-use crate::net::{DocumentSrcHandler, ResourceHandler, stamped_request};
+use crate::net::{DocumentSrcHandler, ResourceHandler, frame_request, stamped_request};
 use crate::{BaseDocument, DocumentConfig, UserAgentStylesheet, local_name};
 
 /// Maximum nesting depth of documents-within-documents. Iframes nested deeper
@@ -138,7 +138,7 @@ impl BaseDocument {
         let signal = self.new_iframe_generation(node_id, Some(handler.request_id()));
         self.net_provider.fetch(
             self.id(),
-            stamped_request(url, Some(&signal)),
+            frame_request(stamped_request(url, Some(&signal))),
             Box::new(handler),
         );
     }
