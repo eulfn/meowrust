@@ -419,8 +419,9 @@ impl Store {
         self.write_bookmarks(records);
     }
 
-    /// Remove all matching records through the capped writer. A missing URL leaves both files
-    /// untouched. A backup is written only for a damaged file, as in [`Store::bookmark`], so a
+    /// Remove all matching records through the capped writer, by the same match [`Store::bookmark`]
+    /// uses — an address that does not parse is matched by its exact text. A missing URL leaves
+    /// both files untouched. A backup is written only for a damaged file, as in [`Store::bookmark`], so a
     /// removal from a clean file leaves the one `.bak` slot for the damaged rewrite after it. Answers
     /// `Some` of the first record it removed — the URL as saved, its title and its own time, ready for
     /// [`Store::restore`] — and `None` when nothing matched or the rewrite failed; a `None` is not a
@@ -433,13 +434,11 @@ impl Store {
             return None;
         };
         let bytes = self.bookmarks_bytes(dir)?;
-        let Ok(target) = meow_nav::Url::parse(url) else {
-            return None;
-        };
+        let target = meow_nav::Url::parse(url).ok();
         let mut removed = None;
         let mut records = self.bookmarks();
         records.retain(|entry| {
-            let same = same_address(&entry.url, url, Some(&target));
+            let same = same_address(&entry.url, url, target.as_ref());
             if same && removed.is_none() {
                 removed = Some(entry.clone());
             }
@@ -486,12 +485,10 @@ impl Store {
     /// `unbookmark` answers `None` both for a URL it did not find and for a rewrite that failed; this
     /// tells the two apart, so the window can say the record is still there rather than gone.
     pub fn is_bookmarked(&self, url: &str) -> bool {
-        let Ok(target) = meow_nav::Url::parse(url) else {
-            return false;
-        };
+        let target = meow_nav::Url::parse(url).ok();
         self.bookmarks()
             .iter()
-            .any(|entry| same_address(&entry.url, url, Some(&target)))
+            .any(|entry| same_address(&entry.url, url, target.as_ref()))
     }
 
     /// The bookmarks file's bytes for a rewrite: `None` when there is no data home, or the file

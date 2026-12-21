@@ -339,11 +339,14 @@
   connect to no address on this machine or the local network (D401, D418), and a top-level navigation
   the page starts (`location`, `window.open`, a link, a meta refresh) is held to the same rule now
   (D431): after the page's own name is rebound to 127.0.0.1, opening it again is refused by the address
-  the name answers from, on every hop and before the jar a hop would use is chosen, so neither a proxy
-  (where every name is resolved by the proxy and nothing is judged by address) nor a host the user
-  accepted a certificate for lets one through; the tab shows the named refusal page. One boundary
-  stays: a cached copy of a URL the user fetched themselves can be shown without a lookup (no connect
-  is made). | minor | D418, D431, D470 | recorded
+  the name answers from, on every hop and before the jar a hop would use is chosen, so a proxied hop
+  and a host the user accepted a certificate for no longer skip the check; the tab shows the named
+  refusal page. One intended consequence: a public page linking to a LAN device whose certificate the
+  user accepted (a router on 192.168.x) is now refused; typing that address still loads it. Two
+  boundaries stay: behind a proxy the browser resolves the hop's name for this check and the proxy
+  resolves it again for the connect, so a name that answers public to the browser and local to the
+  proxy (DNS rebinding between the two) still gets through; and a cached copy of a URL the user
+  fetched themselves can be shown without a lookup (no connect is made). | minor | D418, D431, D470 | recorded
 - **Blitz's `is_focussable` reads `disabled` through `attr_parsed::<bool>`**, which the bare attribute the parser writes
   for `<input disabled>` does not satisfy (D61). The Tab order no longer trusts it: `interact::focusables` drops any node
   carrying the `disabled` attribute before it asks, so a disabled field or button is skipped in both directions, and

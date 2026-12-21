@@ -253,6 +253,31 @@ fn an_address_that_does_not_parse_still_round_trips() {
     assert_eq!(saved[1][0], "still not a url");
 }
 
+/// An address that does not parse is taken out by its exact text, the same match `bookmark` uses,
+/// so a record saved as non-URL text is not stuck in the file forever.
+#[test]
+fn an_unparseable_record_is_removed_by_its_exact_text() {
+    let home = Home::new();
+    let store = home.store();
+    store.bookmark("not a url", "Odd");
+    store.bookmark("still not a url", "Other");
+    let file = home.file("bookmarks.tsv");
+    assert_eq!(rows(&file).len(), 2);
+
+    let removed = store
+        .unbookmark("not a url")
+        .expect("no unparseable record removed");
+    assert_eq!(removed.url, "not a url");
+    assert_eq!(removed.title, "Odd");
+    let urls: Vec<String> = rows(&file).into_iter().map(|row| row[0].clone()).collect();
+    assert_eq!(urls, ["still not a url"]);
+
+    assert!(store.is_bookmarked("still not a url"));
+    assert!(!store.is_bookmarked("not a url"));
+    assert!(store.unbookmark("absent text").is_none());
+    assert_eq!(rows(&file).len(), 1);
+}
+
 #[test]
 fn the_bookmarks_file_keeps_the_newest_5000_records() {
     // 5 999 records already on disk, then one more: 6 000 distinct bookmarks. Writing them one call at a
