@@ -1488,8 +1488,9 @@ impl Navigator {
         }
     }
 
-    /// A GET job for `url`, to be taken off the UI thread by the shell (D94). `reached_via` is how
-    /// the history entry this load revisits was first reached, for a reload of a page a move landed on.
+    /// A GET job for `url`, to be taken off the UI thread by the shell (D94).
+    /// `reached_via` is how the history entry this load revisits was first reached, for a reload of
+    /// a page a move landed on.
     fn get(
         &self,
         url: Url,
