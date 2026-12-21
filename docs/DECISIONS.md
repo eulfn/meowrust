@@ -5120,3 +5120,26 @@ Write v2 on the next save and load v2 cookies with the attributes recorded in th
 persistence regression checks the legacy flag, the rewritten header and cookie, and the round trip
 of a v2 cookie without `HttpOnly`.
 Date: 2026-12-21.
+
+## D498: a surface that presents nothing for 180 frames in a row ends the run
+
+Why: skipping a frame whose surface handed out no texture is what keeps a resize or a workspace switch
+from closing the browser, but with no bound it also keeps a surface that never comes back from being
+noticed: the shell exits only on `present_result`, and a skipped frame reports nothing, so a window whose
+surfaces stay `Outdated`/`Lost` sits blank until Ctrl+C.
+
+How: `PresentWatch`, beside `frame_outcome` in the vendored Vello renderer, counts the frames in a row that
+presented nothing. A frame that reaches the screen clears the count; the 180th frame in a row answers a
+named reason, which `present_result` carries to the shell's existing exit path (the `present failed:` line
+on stderr and exit 1). An occluded or hidden window draws no frames at all (blitz-shell asks for a render
+only while it considers the window visible), so it can neither trip the counter nor reset it, and a resize
+or workspace switch recovers within a frame or two. The count is one `u32` and one increment per rendered
+frame: no timer, no new thread, nothing a page can grow.
+
+Verify: `crates/meow-shell/tests/present_outcome.rs` was RED first (the watch, the limit and the reason did
+not exist, an unresolved import) and GREEN after: the limit-th unavailable step answers the reason, one step
+fewer does not, a presented frame clears the count, `RenderFailed`/`PollFailed` keep their own immediate
+reasons, and the reason names the same number as the limit. The existing `window_present_result` case in
+`crates/meow-shell/tests/failure_paths.rs` proves any reason `present_result` reports prints
+`meow-shell: present failed: <reason>` and exits 1.
+Date: 2026-12-21.
