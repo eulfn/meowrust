@@ -979,10 +979,9 @@ fn a_non_owner_reopens_none() {
     assert!(!launch.warn, "a second window has nothing to report");
 }
 
-/// A saved list longer than a window could ever hold is trimmed to the live cap: a hand-edited or
-/// older file cannot make a launch queue more tabs than [`MAX_OPEN_TABS`].
+/// The saved list can exceed the live cap when it includes queued restore URLs.
 #[test]
-fn a_saved_list_past_the_tab_cap_is_trimmed() {
+fn a_saved_list_past_the_tab_cap_reopens_whole() {
     let dir = home("launch-cap");
     let session = Session::for_data_home(&dir);
     let urls: Vec<String> = (0..MAX_OPEN_TABS + 16)
@@ -990,9 +989,5 @@ fn a_saved_list_past_the_tab_cap_is_trimmed() {
         .collect();
     session.save(&urls);
     let launch = session.launch_restore(true, false, false);
-    assert_eq!(
-        launch.tabs,
-        urls[..MAX_OPEN_TABS].to_vec(),
-        "the live cap is where the list stops"
-    );
+    assert_eq!(launch.tabs, urls);
 }

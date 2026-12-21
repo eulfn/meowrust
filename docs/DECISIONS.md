@@ -5141,27 +5141,27 @@ could reopen the dead run's tabs with nothing to catch it.
 How: `meow-shell::session::Session::launch_restore(owner, crash_newer, unclean)` returns a `Launch`:
 the tabs to reopen, in saved order, and whether the title warns. A launch that does not own the
 session reopens nothing; a crash report newer than the save, or the run marker a killed run left,
-reopens nothing and warns; a clean session reopens every saved tab in order, trimmed to
-`MAX_OPEN_TABS` — a saved list longer than a window can ever hold is not queued past the live cap.
+reopens nothing and warns. A clean session returns every saved URL in order. The saved list can
+exceed `MAX_OPEN_TABS` because a save includes both open tabs and URLs still queued for restore.
 `main` computes the three inputs once, before `set_aside` moves the file, then keeps its own two
 `meow-shell:` lines and passes `restore.tabs` to `start_restore`. The warning rides in every window
 title the shell sets (`window_title`, used by `refresh_title` and the paste path) as
 `<title> — the last run crashed; its tabs were not reopened` (or "did not exit cleanly").
 
 Not covered: the title's wording is not asserted end to end — that needs a real window; the test
-holds the decision's output, not the drawn title. The trim is at the live cap, so saved URLs past
-`MAX_OPEN_TABS` are dropped at launch: only a hand-edited or older file can hold that many, since a
-save never writes more than a window held.
+holds the decision's output, not the drawn title.
 
-Ceiling: no loop, retry or recursion; the reopen is at most `MAX_OPEN_TABS` URLs, and nothing a page
-does reaches this function — it runs before the window exists, for the lock's owner only.
+Ceiling: the session read is capped at `SESSION_MAX_BYTES` (512 KiB). Startup fetches only the first
+`MAX_TABS` (16) URLs and keeps the rest queued for the next save.
 
 Verify: `crates/meow-shell/tests/session.rs` was RED first (no `launch_restore`) and GREEN after:
 `a_clean_session_reopens_its_tabs_in_order`, `a_newer_crash_report_reopens_none_and_says_so`,
-`a_non_owner_reopens_none`, `a_saved_list_past_the_tab_cap_is_trimmed`; inverting the crash branch
+`a_non_owner_reopens_none`; inverting the crash branch
 (`if false && (crash_newer || unclean)`) made the crash test fail at "none of the dead run's tabs
 reopens", and the revert turned it green. `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings` are clean.
+The regression test `a_saved_list_past_the_tab_cap_reopens_whole` checks that a clean launch
+returns all saved URLs above the live tab cap.
 Date: 2026-12-21.
 
 ## D481: WebSocket handshakes use the first-party cookie jar

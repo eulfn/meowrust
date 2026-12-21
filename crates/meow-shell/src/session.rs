@@ -276,8 +276,7 @@ impl Session {
     /// the window loop used to decide inline lives here, so a test can hold it:
     /// a launch that does not own the session reopens nothing; a crash report newer than the save,
     /// or a run marker the last run never removed, reopens nothing and warns in the title; a clean
-    /// session reopens its tabs in order, trimmed to [`MAX_OPEN_TABS`] — a saved list longer than a
-    /// window could ever hold is not queued past the live cap.
+    /// session returns every saved URL in order, including URLs queued beyond the live tab cap.
     pub fn launch_restore(&self, owner: bool, crash_newer: bool, unclean: bool) -> Launch {
         if !owner {
             return Launch {
@@ -291,9 +290,10 @@ impl Session {
                 warn: true,
             };
         }
-        let mut tabs = self.load();
-        tabs.truncate(MAX_OPEN_TABS);
-        Launch { tabs, warn: false }
+        Launch {
+            tabs: self.load(),
+            warn: false,
+        }
     }
 }
 
