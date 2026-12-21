@@ -268,7 +268,10 @@ fn suggestions_keep_the_best_record_per_url_before_applying_the_limit() {
 
     let matches = store.suggestions(" HTTPS://EXAMPLE ", 3);
     assert_eq!(
-        matches.iter().map(|s| s.entry.title.as_str()).collect::<Vec<_>>(),
+        matches
+            .iter()
+            .map(|s| s.entry.title.as_str())
+            .collect::<Vec<_>>(),
         ["Bookmark", "Other", "https://example title"]
     );
     assert_eq!(store.complete("https://example").as_ref(), matches.first());

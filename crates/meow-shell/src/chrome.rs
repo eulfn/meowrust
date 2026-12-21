@@ -180,21 +180,30 @@ impl AddressDropdown {
     }
 
     pub fn input<'a>(&'a self, typed: &'a str) -> &'a str {
-        self.highlighted.map_or(typed, |row| self.rows[row].entry.url.as_str())
+        self.highlighted
+            .map_or(typed, |row| self.rows[row].entry.url.as_str())
     }
 
     fn row(strip: &TabStrip, scale: f64, width: u32, index: usize) -> Rect {
         let address = address_row(strip, scale, width);
         let top = address.y1 + index as f64 * address.height();
-        Rect::new(address.x0, top, address.x1, address.y1 + (index + 1) as f64 * address.height())
+        Rect::new(
+            address.x0,
+            top,
+            address.x1,
+            address.y1 + (index + 1) as f64 * address.height(),
+        )
     }
 
     pub fn hit(&self, strip: &TabStrip, scale: f64, width: u32, x: f64, y: f64) -> Option<&str> {
-        self.rows.iter().enumerate().find_map(|(index, suggestion)| {
-            let row = Self::row(strip, scale, width, index);
-            (x >= row.x0 && x < row.x1 && y >= row.y0 && y < row.y1)
-                .then_some(suggestion.entry.url.as_str())
-        })
+        self.rows
+            .iter()
+            .enumerate()
+            .find_map(|(index, suggestion)| {
+                let row = Self::row(strip, scale, width, index);
+                (x >= row.x0 && x < row.x1 && y >= row.y0 && y < row.y1)
+                    .then_some(suggestion.entry.url.as_str())
+            })
     }
 
     fn paint<P: PaintScene>(&self, scene: &mut P, strip: &TabStrip, scale: f64, width: u32) {
@@ -208,8 +217,13 @@ impl AddressDropdown {
             };
             fill(scene, background, row);
             let entry = &suggestion.entry;
-            let split = if entry.title.is_empty() { row.x0 } else { row.x1 * 0.4 };
-            for (text, left, right) in [(&entry.title, row.x0, split), (&entry.url, split, row.x1)] {
+            let split = if entry.title.is_empty() {
+                row.x0
+            } else {
+                row.x1 * 0.4
+            };
+            for (text, left, right) in [(&entry.title, row.x0, split), (&entry.url, split, row.x1)]
+            {
                 if right - left <= 2.0 * pad {
                     continue;
                 }
@@ -419,7 +433,11 @@ fn paint_address<P: PaintScene>(
     if let Some((from, to)) = selection {
         let x = |index| address_caret_x(strip, scale, width, &field.text, index);
         let (start, end) = (x(from), x(to));
-        fill(scene, SELECTION_COLOR, Rect::new(start.min(end), inner.y0, start.max(end), inner.y1));
+        fill(
+            scene,
+            SELECTION_COLOR,
+            Rect::new(start.min(end), inner.y0, start.max(end), inner.y1),
+        );
     }
     with_address_layout(drawn, scale, |layout| {
         let top = inner.y0 + ((inner.height() - f64::from(layout.height())) / 2.0).max(0.0);
@@ -930,8 +948,15 @@ impl<R: WindowRenderer + 'static> WindowRenderer for ChromeRenderer<R> {
         inner.render(|scene| {
             draw_fn(scene);
             if let Some(field) = address {
-                paint_address(scene, tabs, field, state.scale, *width,
-                    state.loading_since.is_some(), *address_selection);
+                paint_address(
+                    scene,
+                    tabs,
+                    field,
+                    state.scale,
+                    *width,
+                    state.loading_since.is_some(),
+                    *address_selection,
+                );
             }
             paint_frame(scene, state, tabs, *width, now);
             dropdown.paint(scene, tabs, state.scale, *width);

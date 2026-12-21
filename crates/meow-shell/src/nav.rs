@@ -2724,16 +2724,26 @@ impl UrlEntry {
         let at = self.at();
         let mut after = self.text[at..].chars();
         let end = match after.next() {
-            Some(c) if wordy(c) => at + c.len_utf8()
-                + after.take_while(|c| wordy(*c)).map(char::len_utf8).sum::<usize>(),
+            Some(c) if wordy(c) => {
+                at + c.len_utf8()
+                    + after
+                        .take_while(|c| wordy(*c))
+                        .map(char::len_utf8)
+                        .sum::<usize>()
+            }
             Some(c) => {
                 self.select_range(at, at + c.len_utf8());
                 return;
             }
             None => at,
         };
-        let start = at - self.text[..at]
-            .chars().rev().take_while(|c| wordy(*c)).map(char::len_utf8).sum::<usize>();
+        let start = at
+            - self.text[..at]
+                .chars()
+                .rev()
+                .take_while(|c| wordy(*c))
+                .map(char::len_utf8)
+                .sum::<usize>();
         self.select_range(start, end);
     }
 

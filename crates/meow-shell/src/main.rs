@@ -1317,7 +1317,8 @@ impl Shell {
             Entry::Address(entry) => entry.range(),
             _ => None,
         };
-        self.dropdown.update(field.caret.map(|_| field.text.as_str()), &self.store);
+        self.dropdown
+            .update(field.caret.map(|_| field.text.as_str()), &self.store);
         let Some(view) = self.inner.windows.get_mut(&window_id) else {
             return;
         };
@@ -1395,7 +1396,11 @@ impl Shell {
         };
         let renderer = &view.renderer;
         let caret = address_caret_at(
-            &renderer.tabs, renderer.state.scale, renderer.width(), &entry.text, x,
+            &renderer.tabs,
+            renderer.state.scale,
+            renderer.width(),
+            &entry.text,
+            x,
         );
         if !self.address_selection.drag(entry, caret) {
             return false;
@@ -1975,7 +1980,9 @@ impl Shell {
         );
         if matches!(self.entry, Entry::Address(_)) {
             self.address_selection = AddressSelection::default();
-            let plain = !(self.mods.control_key() || self.mods.alt_key() || self.mods.shift_key()
+            let plain = !(self.mods.control_key()
+                || self.mods.alt_key()
+                || self.mods.shift_key()
                 || self.mods.meta_key());
             if self.dropdown.key(code, plain) {
                 return true;
@@ -2716,16 +2723,21 @@ impl ApplicationHandler for Shell {
         } = &event
         {
             if *mouse == MouseButton::Left {
-                let url = self.inner.windows.get(&window_id).and_then(|view| {
-                    let renderer = &view.renderer;
-                    self.dropdown.hit(
-                        &renderer.tabs,
-                        renderer.state.scale,
-                        renderer.width(),
-                        position.x,
-                        position.y,
-                    )
-                }).map(str::to_owned);
+                let url = self
+                    .inner
+                    .windows
+                    .get(&window_id)
+                    .and_then(|view| {
+                        let renderer = &view.renderer;
+                        self.dropdown.hit(
+                            &renderer.tabs,
+                            renderer.state.scale,
+                            renderer.width(),
+                            position.x,
+                            position.y,
+                        )
+                    })
+                    .map(str::to_owned);
                 if let Some(url) = url {
                     self.swallow_release = true;
                     self.open_address(window_id, &url);
@@ -2808,7 +2820,11 @@ impl ApplicationHandler for Shell {
             }
         }
         if dismissed {
-            if let WindowEvent::PointerButton { button: ButtonSource::Mouse(mouse), .. } = &event {
+            if let WindowEvent::PointerButton {
+                button: ButtonSource::Mouse(mouse),
+                ..
+            } = &event
+            {
                 self.dismissed_button = Some(*mouse);
             }
             return;

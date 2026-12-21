@@ -649,7 +649,10 @@ impl Store {
             .filter_map(|(entry, known, kind)| {
                 let rank = match_rank(&typed, &entry)?;
                 let time = entry.time.parse::<u64>().unwrap_or(0);
-                Some(((rank, kind, std::cmp::Reverse(time)), Suggestion { entry, known }))
+                Some((
+                    (rank, kind, std::cmp::Reverse(time)),
+                    Suggestion { entry, known },
+                ))
             })
             .collect();
         matches.sort_by_key(|(key, _)| *key);

@@ -36,8 +36,14 @@ fn arrows_hit_testing_and_dismissal_use_the_visible_rows_without_connecting() {
 
     let tabs = TabStrip::default();
     let row = address_row(&tabs, 1.5, 800);
-    assert_eq!(dropdown.hit(&tabs, 1.5, 800, 20.0, row.y1), Some(first.as_str()));
-    assert_eq!(dropdown.hit(&tabs, 1.5, 800, 20.0, row.y1 + row.height()), Some(second.as_str()));
+    assert_eq!(
+        dropdown.hit(&tabs, 1.5, 800, 20.0, row.y1),
+        Some(first.as_str())
+    );
+    assert_eq!(
+        dropdown.hit(&tabs, 1.5, 800, 20.0, row.y1 + row.height()),
+        Some(second.as_str())
+    );
     assert_eq!(dropdown.hit(&tabs, 1.5, 800, 20.0, row.y1 - 1.0), None);
 
     // Navigation and the first Escape dismiss until the text changes.
@@ -47,13 +53,19 @@ fn arrows_hit_testing_and_dismissal_use_the_visible_rows_without_connecting() {
     assert!(!dropdown.dismiss());
     assert_eq!(dropdown.input(&typed), typed);
     dropdown.update(Some(&format!("{typed}s")), &store);
-    assert_eq!(dropdown.hit(&tabs, 1.5, 800, 20.0, row.y1), Some(second.as_str()));
+    assert_eq!(
+        dropdown.hit(&tabs, 1.5, 800, 20.0, row.y1),
+        Some(second.as_str())
+    );
     assert!(dropdown.dismiss()); // Navigation.
     dropdown.update(Some(&typed), &store);
     // Losing focus clears the rows.
     dropdown.update(None, &store);
     assert!(!dropdown.dismiss());
-    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[test]
