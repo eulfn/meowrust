@@ -433,3 +433,62 @@ fn push_after_back_drops_forward_entries_together_with_their_offsets() {
     assert_eq!(h.peek_scroll(1), 0.0, "and so is its offset");
     assert_eq!(h.scroll(), 0.0, "the new entry starts at the top");
 }
+
+#[test]
+fn an_entry_keeps_how_it_was_reached_across_moves_and_a_reload() {
+    // RFC 6265bis 5.2: a reload counts as same-site only if the reloaded page was itself reached by a
+    // same-site request, so the page a reload is judged by is the one its entry was reached with — a
+    // move neither changes that entry nor how it got there.
+    let mut h = History::new();
+    assert_eq!(h.initiator(), None, "no entry was reached by any page");
+    h.push(u("https://own.test/")); // typed: no initiator
+    h.push_reached(
+        u("https://b.test/"),
+        Reached::Get,
+        Some(u("https://a.test/").to_string()),
+    );
+    h.push(u("https://c.test/"));
+    assert_eq!(h.initiator(), None);
+    // Back to the entry first reached cross-site: a move keeps its value.
+    assert_eq!(h.back().unwrap().as_str(), "https://b.test/");
+    assert_eq!(h.initiator(), Some("https://a.test/"));
+    assert_eq!(h.back().unwrap().as_str(), "https://own.test/");
+    assert_eq!(h.initiator(), None);
+    // Peeking reads an entry's value without moving, and no entry past either end.
+    assert_eq!(h.peek_initiator(1), Some("https://a.test/"));
+    assert_eq!(h.peek_initiator(-1), None);
+    // Forward again: the entry carries its own value, not the one before it.
+    assert_eq!(h.forward().unwrap().as_str(), "https://b.test/");
+    assert_eq!(h.initiator(), Some("https://a.test/"));
+    // A reload is the same entry, judged as the original load was.
+    assert_eq!(h.reload().unwrap().as_str(), "https://b.test/");
+    assert_eq!(h.initiator(), Some("https://a.test/"));
+    // A push after Back truncates the forward entry together with its value.
+    h.back();
+    h.push_reached(u("https://d.test/"), Reached::Get, None);
+    assert!(h.forward().is_none());
+    assert_eq!(h.initiator(), None);
+    assert_eq!(h.peek_initiator(1), None);
+}
+
+#[test]
+fn a_replaced_entry_takes_the_replacing_pages_initiator() {
+    let mut h = History::new();
+    h.push_reached(
+        u("https://b.test/start"),
+        Reached::Get,
+        Some(u("https://a.test/").to_string()),
+    );
+    // `location.replace` puts the new page in the old entry's place, so the value goes with it: the
+    // page it replaced is not a page any reload of the entry was reached from.
+    h.replace(u("https://b.test/next"), None);
+    assert_eq!(h.initiator(), None);
+    assert_eq!(h.peek_initiator(-1), None, "no earlier entry");
+    // With no entry yet, a replace is an ordinary push and keeps its value.
+    let mut h = History::new();
+    h.replace(
+        u("https://b.test/first"),
+        Some(u("https://a.test/").to_string()),
+    );
+    assert_eq!(h.initiator(), Some("https://a.test/"));
+}

@@ -5591,3 +5591,23 @@ Verify: `crates/meow-js/tests/inner_html_budget.rs::a_cut_parse_with_recorded_no
 was RED first on the old vendor (`invalid SlotMap key used` at `mutator.rs:1205`) and is GREEN, including
 ten repeated runs; the element keeps its old child, the tree size, window title and stylesheet count stay
 unchanged. Date: 2026-12-21.
+## D506: A move or a reload keeps how its history entry was reached for `SameSite=Strict`
+
+Why: a history entry did not record the page that started the navigation that reached it, so a
+Back/Forward move landed with no initiator (`move_next` passed `None`, and `land` stored that as
+`reload_initiator`). RFC 6265bis 5.2 counts a reload as same-site only when the reloaded page was
+itself reached by a same-site request, so after a move a page first reached cross-site was reloaded
+with the site's `SameSite=Strict` cookies — the CSRF gap (audit-samesite-strict).
+
+How: `meow-nav`'s `Entry` stores the initiator the entry was reached with (`History::push_reached`
+and `History::replace` take it, and `Navigator::record` passes the load's own initiator). A
+session-restored tab records none and behaves as before. `move_next` and `reload_next` pass the
+target entry's value to the load as a SameSite-only initiator, a field of `Route` separate from
+`initiator`. The rule in `send_start` that withholds `SameSite=Strict` cookies reads only that
+field; `initiator` still decides the `Referer` and the private-network refusal, so a move or
+move-reload names no initiator of its own: its `document.referrer` stays empty and it is not judged
+by the private-network rule, as a typed load is not. No cap moves and no cookie a page's own
+navigation could not reach is sent.
+
+Verify: `crates/meow-nav/tests/history.rs` was RED first (`an_entry_keeps_how_it_was_reached_across_moves_and_a_reload`, `a_replaced_entry_takes_the_replacing_pages_initiator`: the methods and field did not exist) and `crates/meow-shell/tests/navigation.rs::a_reload_after_a_move_judges_the_strict_cookie_by_how_its_entry_was_reached` was RED with the old shell and net code (the move to `b.test` sent the Strict cookie) and GREEN after: the link sets the Strict cookie on `b.test`, Back then Forward and a reload carry no `Cookie` on `b.test`, the reload's `document.referrer` is empty, and a reload after a typed load of `b.test` still sends the cookie. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and the `history` and `navigation` test files are clean.
+Date: 2026-12-21.

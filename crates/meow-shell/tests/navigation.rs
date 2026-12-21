@@ -3,7 +3,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use blitz_traits::time::Timestamp;
@@ -708,5 +708,123 @@ fn a_load_time_javascript_location_navigates_nowhere() {
         nav.current().unwrap().path(),
         "/start",
         "a javascript: assignment entered history"
+    );
+}
+
+/// Serves the response `answer(path)` names on `ip`, recording every request head it saw, oldest
+/// first.
+fn serve_recorded(
+    ip: &str,
+    answer: impl Fn(&str) -> String + Send + 'static,
+) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind((ip, 0)).expect("bind loopback");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = seen.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 2048];
+            while !raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => raw.extend_from_slice(&buf[..read]),
+                }
+            }
+            let head = String::from_utf8_lossy(&raw).into_owned();
+            let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+            log.lock().unwrap().push(head);
+            stream.write_all(answer(&path).as_bytes()).ok();
+        }
+    });
+    (base, seen)
+}
+
+/// Every request head a recording server saw, oldest first.
+fn requests(seen: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+    seen.lock().unwrap().clone()
+}
+
+/// The cookie pairs a request head carried, split on `;` as the header carries them.
+fn cookies_of(head: &str) -> Vec<String> {
+    head.lines()
+        .find(|line| line.to_ascii_lowercase().starts_with("cookie:"))
+        .map(|line| {
+            line[7..]
+                .split(';')
+                .map(|cookie| cookie.trim().to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A reload is same-site only if the reloaded page was itself reached by a same-site request
+/// (RFC 6265bis 5.2). A history move does not change how its entry was reached, so a reload after
+/// Back and Forward withhold the `SameSite=Strict` cookie a page first reached cross-site set —
+/// while a reload of a page the user typed still sends it, because nothing started that navigation.
+/// The move names no initiator of its own, so its `document.referrer` is empty and the
+/// private-network rule does not judge it; the `SameSite=Strict` rule still judges it by how the
+/// entry was first reached, as the reload is judged.
+#[test]
+fn a_reload_after_a_move_judges_the_strict_cookie_by_how_its_entry_was_reached() {
+    let (b, seen_b) = serve_recorded("127.0.0.6", |_| {
+        let body = "<title>page b</title>";
+        format!(
+            "HTTP/1.1 200 OK\r\nSet-Cookie: rs=1; SameSite=Strict; Path=/\r\n\
+             Content-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let link = format!("{b}/page");
+    let linked = link.clone();
+    let (a, _seen_a) = serve_recorded("127.0.0.5", move |_| {
+        let body = format!("<title>page a</title><a id=\"link\" href=\"{linked}\">b</a>");
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+
+    let mut nav = Navigator::new(".".into());
+    assert!(!nav.enter(&format!("{a}/start")).failed);
+    // The link is cross-site, so the page it lands on was reached cross-site: that is the value its
+    // entry keeps, whatever the user does to it afterwards.
+    assert!(!nav.go(Url::parse(&link).unwrap(), Download::Allow).failed);
+    nav.back();
+    nav.forward();
+    let reloaded = nav.reload().expect("a reload");
+    let heads = requests(&seen_b);
+    assert_eq!(
+        heads.len(),
+        3,
+        "the link, the move and the reload: {heads:?}"
+    );
+    let moved = &heads[1];
+    assert!(
+        !cookies_of(moved).iter().any(|cookie| cookie == "rs=1"),
+        "a move to an entry first reached cross-site sent the Strict cookie: {moved}"
+    );
+    let reload = &heads[2];
+    assert!(
+        !cookies_of(reload).iter().any(|cookie| cookie == "rs=1"),
+        "a reload after a move sent the Strict cookie: {reload}"
+    );
+    assert!(
+        reloaded.referrer.is_none(),
+        "a move-reload's document.referrer is empty: {:?}",
+        reloaded.referrer
+    );
+
+    // The same reload of a page the user typed sends it: nothing started that navigation.
+    let mut typed = Navigator::new(".".into());
+    assert!(!typed.enter(&link).failed);
+    typed.reload().expect("a reload");
+    let heads = requests(&seen_b);
+    let reload = heads.last().expect("the reload asked for the page");
+    assert!(
+        cookies_of(reload).iter().any(|cookie| cookie == "rs=1"),
+        "a reload of a typed page withheld its Strict cookie: {reload}"
     );
 }

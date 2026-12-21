@@ -160,6 +160,7 @@ fn load_http(
     download: Download,
     stop: &AtomicBool,
     initiator: Option<&str>,
+    reached_via: Option<&str>,
     limit: usize,
     referrer_policy: ReferrerPolicy,
     form_policy: Option<(&meow_net::ScriptPolicy, &str)>,
@@ -170,12 +171,24 @@ fn load_http(
     // cap) or a file (streamed) is the decision below; the request runs under the download budget
     // (no 30 s global, a 30 min body budget, D213), so a page read from this response is bounded by
     // its cap and that budget rather than the agent's global.
-    let pending = meow_net::document_download_from_with_referrer_and_policy(
-        initiator,
-        url.as_str(),
-        referrer_policy,
-        form_policy,
-    )
+    let pending = match reached_via {
+        // A load that revisits a history entry: the `SameSite=Strict` rule asks how that entry was
+        // first reached, while `initiator` stays the load's own for `Referer` and the private-network
+        // rule — a move or move-reload names none, as a typed load does not.
+        Some(reached_via) => meow_net::document_download_revisiting(
+            initiator,
+            Some(reached_via),
+            url.as_str(),
+            referrer_policy,
+            form_policy,
+        ),
+        None => meow_net::document_download_from_with_referrer_and_policy(
+            initiator,
+            url.as_str(),
+            referrer_policy,
+            form_policy,
+        ),
+    }
     .map_err(|e| clean_error(e.into()))?;
     let policy = pending.script_policy();
     let response_policy = pending.referrer_policy;
@@ -789,9 +802,14 @@ enum Job {
         download: Download,
         /// Set by `Loading::stop` (Esc); checked before a download is saved (FR5).
         stop: Arc<AtomicBool>,
-        /// The page that started this navigation, if one did: a hop cross-site to it withholds its
-        /// site's `SameSite=Strict` cookies (S-samesite). `None` for a typed URL, a bookmark or a move.
+        /// The page that started this navigation, if one did: what the hop's `Referer` and the
+        /// private-network rule see. `None` for a typed URL, a bookmark or a move.
         initiator: Option<String>,
+        /// How the history entry this load revisits was first reached, when it revisits one: the
+        /// `SameSite=Strict` rule judges the request by it, while `initiator` stays what the hop's
+        /// `Referer` and the private-network rule see. `None` when nothing is revisited, or when the
+        /// entry recorded no initiator (a typed URL, a bookmark, a restored tab).
+        reached_via: Option<String>,
         /// The `Referrer-Policy` the starting page named, applied to every hop's `Referer`.
         referrer_policy: ReferrerPolicy,
         /// A GET form's `form-action` and the submitting document's URL it is judged against on
@@ -878,6 +896,7 @@ impl Load {
                 download,
                 stop,
                 initiator,
+                reached_via,
                 referrer_policy,
                 form_policy,
             } => {
@@ -887,6 +906,7 @@ impl Load {
                     download,
                     &stop,
                     initiator.as_deref(),
+                    reached_via.as_deref(),
                     limit,
                     referrer_policy,
                     form_policy
@@ -1075,36 +1095,47 @@ impl Navigator {
                 };
                 Next::Page(error_page(&named, &e.into()))
             }
-            Ok(url) => Next::Load(self.get(url, Download::Allow, Step::Push, None)),
+            Ok(url) => Next::Load(self.get(url, Download::Allow, Step::Push, None, None)),
         }
     }
 
     /// Record where the body actually came from: after a redirect that is the final URL, both in
     /// history and (through `page.url`) in the title bar. A failed load is not recorded.
-    fn push_loaded(&mut self, requested: Url, page: &Page) {
-        self.record(requested, page, History::push);
+    fn push_loaded(&mut self, requested: Url, page: &Page, initiator: Option<String>) {
+        self.record(requested, page, initiator, |history, url, initiator| {
+            history.push_reached(url, Reached::Get, initiator)
+        });
     }
 
     /// Records the page a form POST produced, so Back/Forward/Reload find it marked
     /// [`Reached::Post`] and show the notice page instead of sending the form again.
-    fn push_posted(&mut self, requested: Url, page: &Page) {
-        self.record(requested, page, History::push_post);
+    fn push_posted(&mut self, requested: Url, page: &Page, initiator: Option<String>) {
+        self.record(requested, page, initiator, |history, url, initiator| {
+            history.push_reached(url, Reached::Post, initiator)
+        });
     }
 
     /// Records a `location.replace` in the current entry's place: the page it replaced is gone from
     /// history, so Back goes to whatever was before it.
-    fn replace_loaded(&mut self, requested: Url, page: &Page) {
-        self.record(requested, page, History::replace);
+    fn replace_loaded(&mut self, requested: Url, page: &Page, initiator: Option<String>) {
+        self.record(requested, page, initiator, History::replace);
     }
 
-    /// Record a landed page the way `write` says. A failed load, and a download, are not history.
-    /// Recording a download's URL would make Back, Forward and Reload fetch the file again (S11).
-    fn record(&mut self, requested: Url, page: &Page, write: fn(&mut History, Url)) {
+    /// Record a landed page the way `write` says, with the initiator the load named: a reload of the
+    /// entry is judged by how it was reached (RFC 6265bis 5.2). A failed load, and a download, are not
+    /// history. Recording a download's URL would make Back, Forward and Reload fetch the file again (S11).
+    fn record(
+        &mut self,
+        requested: Url,
+        page: &Page,
+        initiator: Option<String>,
+        write: fn(&mut History, Url, Option<String>),
+    ) {
         if page.failed || page.downloaded {
             return;
         }
         let url = Url::parse(&page.url).unwrap_or(requested);
-        write(&mut self.history, url);
+        write(&mut self.history, url, initiator);
     }
 
     /// A clicked link or GET form (D94): already absolute, so it skips the typed-entry rules. Only
@@ -1331,7 +1362,7 @@ impl Navigator {
                 },
             ));
         }
-        Next::Load(self.get(url, download, step, initiator))
+        Next::Load(self.get(url, download, step, initiator, None))
     }
 
     /// A form POST (D94): `body` is already encoded by the caller (see `interact::encode_form`),
@@ -1399,7 +1430,10 @@ impl Navigator {
                 Next::Page(resubmit_page(url.as_str()))
             }
             Reached::Get => {
-                let load = self.get(url, Download::Allow, Step::Move(target), None);
+                // The move is the user's own: it names no initiator of its own, but a reload of the
+                // entry it lands on is judged by how that entry was first reached (RFC 6265bis 5.2).
+                let reached_via = self.history.peek_initiator(target).map(str::to_owned);
+                let load = self.get(url, Download::Allow, Step::Move(target), None, reached_via);
                 self.heading.set(target);
                 Next::Load(load)
             }
@@ -1418,12 +1452,18 @@ impl Navigator {
         let url = self.history.reload()?.clone();
         Some(match self.history.reached() {
             Reached::Post => Next::Page(resubmit_page(url.as_str())),
-            Reached::Get => Next::Load(self.get(
-                url,
-                Download::Allow,
-                Step::None,
-                self.reload_initiator.borrow().clone(),
-            )),
+            Reached::Get => {
+                // The entry keeps how it was first reached: a page a move landed on was reached by
+                // that move's own chain, and a reload of it is judged the same way (RFC 6265bis 5.2).
+                let reached_via = self.history.initiator().map(str::to_owned);
+                Next::Load(self.get(
+                    url,
+                    Download::Allow,
+                    Step::None,
+                    self.reload_initiator.borrow().clone(),
+                    reached_via,
+                ))
+            }
         })
     }
 
@@ -1431,7 +1471,13 @@ impl Navigator {
     /// start target was not parseable at open time (so nothing was recorded).
     pub fn home_next(&mut self) -> Option<Next> {
         let url = self.home.clone()?;
-        Some(Next::Load(self.get(url, Download::Allow, Step::Push, None)))
+        Some(Next::Load(self.get(
+            url,
+            Download::Allow,
+            Step::Push,
+            None,
+            None,
+        )))
     }
 
     /// Alt+Home's target when the window opened without one (the settings file's `home`). A start target
@@ -1443,7 +1489,16 @@ impl Navigator {
     }
 
     /// A GET job for `url`, to be taken off the UI thread by the shell (D94).
-    fn get(&self, url: Url, download: Download, step: Step, initiator: Option<String>) -> Load {
+    /// `reached_via` is how the history entry this load revisits was first reached, for a reload of
+    /// a page a move landed on.
+    fn get(
+        &self,
+        url: Url,
+        download: Download,
+        step: Step,
+        initiator: Option<String>,
+        reached_via: Option<String>,
+    ) -> Load {
         // Anything but a history move replaces whatever move was heading somewhere (U7), and its
         // offset with it: only a landed move or reload restores a scroll position (D143).
         if !matches!(step, Step::Move(_)) {
@@ -1458,6 +1513,7 @@ impl Navigator {
                 download,
                 stop: Arc::default(),
                 initiator,
+                reached_via,
                 referrer_policy: self.referrer_policy,
                 form_policy: None,
             },
@@ -1492,17 +1548,17 @@ impl Navigator {
         self.referrer_policy = page.referrer_policy;
         match done.step {
             Step::Push => {
-                self.push_loaded(done.requested, &page);
+                self.push_loaded(done.requested, &page, done.initiator);
                 self.restore.set(None);
                 page.referrer = referrer;
             }
             Step::Post => {
-                self.push_posted(done.requested, &page);
+                self.push_posted(done.requested, &page, done.initiator);
                 self.restore.set(None);
                 page.referrer = referrer;
             }
             Step::Replace => {
-                self.replace_loaded(done.requested, &page);
+                self.replace_loaded(done.requested, &page, done.initiator);
                 self.restore.set(None);
                 page.referrer = referrer;
             }
@@ -1683,6 +1739,7 @@ fn load(
     download: Download,
     stop: &AtomicBool,
     initiator: Option<&str>,
+    reached_via: Option<&str>,
     limit: usize,
     referrer_policy: ReferrerPolicy,
     form_policy: Option<(&meow_net::ScriptPolicy, &str)>,
@@ -1754,6 +1811,7 @@ fn load(
         download,
         stop,
         initiator,
+        reached_via,
         limit,
         referrer_policy,
         form_policy,
@@ -3715,7 +3773,7 @@ mod tests {
 
         // A form POST's result would be re-requested as a GET, so it is not restored.
         let page = Page::generated("https://a.example/form", String::new());
-        nav.push_posted(Url::parse("https://a.example/form").unwrap(), &page);
+        nav.push_posted(Url::parse("https://a.example/form").unwrap(), &page, None);
         assert!(nav.restore_url().is_none());
 
         // A local file is not a web URL: its path stays out of the session, and its contents are
@@ -3751,6 +3809,7 @@ mod tests {
                 "http://example.test/".parse().unwrap(),
                 Download::Allow,
                 Step::Push,
+                None,
                 None,
             );
             let Job::Get { limit, .. } = load.job else {

@@ -592,9 +592,15 @@ enum Jar<'a> {
 struct Route<'a> {
     jar: Jar<'a>,
     same_origin: bool,
-    /// The page that started the navigation, if one did. A hop cross-site to it withholds that hop's
-    /// `SameSite=Strict` cookies (S-samesite); `None` for a typed URL, a bookmark or a history move.
+    /// The page that started the navigation, if one did: what the hop's `Referer` and the
+    /// private-network rule see. `None` for a typed URL, a bookmark or a history move.
     initiator: Option<&'a str>,
+    /// What the `SameSite=Strict` rule judges the navigation by: the page that started it, or, for
+    /// a load that revisits a history entry the user moved to, how that entry was first reached
+    /// (RFC 6265bis 5.2). Kept apart from `initiator`, which stays what the hop's `Referer` and the
+    /// private-network rule see: the user's own reload is not a page's navigation, its
+    /// `document.referrer` is empty, and it is not judged by the private-network rule.
+    reached_via: Option<&'a str>,
     /// The document whose request this is, if any: what its `Referer` is taken from. `None` for a
     /// typed URL; a sub-resource, a form POST and a `fetch()` all name their page.
     referrer: Option<&'a str>,
@@ -643,6 +649,7 @@ impl<'a> Route<'a> {
             jar: Jar::TopLevel,
             same_origin: false,
             initiator,
+            reached_via: initiator,
             referrer: initiator,
             referrer_policy,
             navigation: false,
@@ -659,6 +666,7 @@ impl<'a> Route<'a> {
             jar: Jar::ForDocument(doc),
             same_origin: false,
             initiator: None,
+            reached_via: None,
             referrer: Some(doc),
             referrer_policy: ReferrerPolicy::default(),
             navigation: false,
@@ -703,6 +711,7 @@ impl<'a> Route<'a> {
             jar: Jar::ForDocument(doc),
             same_origin: false,
             initiator: None,
+            reached_via: None,
             referrer: Some(doc),
             referrer_policy,
             navigation: true,
@@ -732,6 +741,7 @@ impl<'a> Route<'a> {
             jar: Jar::ForDocument(doc),
             same_origin: true,
             initiator: None,
+            reached_via: None,
             referrer: Some(doc),
             referrer_policy: ReferrerPolicy::default(),
             navigation: false,
@@ -750,6 +760,7 @@ impl<'a> Route<'a> {
             jar: Jar::Credentialless(doc),
             same_origin: false,
             initiator: None,
+            reached_via: None,
             referrer: Some(doc),
             referrer_policy: ReferrerPolicy::default(),
             navigation: false,
@@ -766,6 +777,7 @@ impl<'a> Route<'a> {
             jar: Jar::Isolated,
             same_origin: false,
             initiator: None,
+            reached_via: None,
             referrer: None,
             referrer_policy: ReferrerPolicy::default(),
             navigation: false,
@@ -1762,6 +1774,7 @@ pub fn document_from_with_limit(
     document_start(
         agent(),
         initiator,
+        None,
         target,
         limit,
         Some(true),
@@ -1808,6 +1821,32 @@ pub fn document_download_from_with_referrer_and_policy(
     document_start(
         agent(),
         initiator,
+        None,
+        target,
+        MAX_DOWNLOAD_BYTES,
+        Some(true),
+        true,
+        Some(DOWNLOAD_BODY_TIMEOUT),
+        referrer_policy,
+        form_policy,
+    )
+}
+
+/// [`document_download_from_with_referrer_and_policy`] for a reload or a history move: the
+/// `SameSite=Strict` rule judges the navigation by `reached_via`, the page the history entry was
+/// first reached with (RFC 6265bis 5.2), while `initiator` stays the load's own for the `Referer`
+/// and the private-network rule. A move names no initiator of its own, as a typed load does not.
+pub fn document_download_revisiting(
+    initiator: Option<&str>,
+    reached_via: Option<&str>,
+    target: &str,
+    referrer_policy: ReferrerPolicy,
+    form_policy: Option<(&ScriptPolicy, &str)>,
+) -> Result<FetchedDocument, NetError> {
+    document_start(
+        agent(),
+        initiator,
+        reached_via,
         target,
         MAX_DOWNLOAD_BYTES,
         Some(true),
@@ -1824,6 +1863,7 @@ pub fn document_download_from_with_referrer_and_policy(
 fn document_start(
     agent: &ureq::Agent,
     initiator: Option<&str>,
+    reached_via: Option<&str>,
     target: &str,
     limit: usize,
     cache: Option<bool>,
@@ -1836,6 +1876,9 @@ fn document_start(
         // A GET form's hop is judged with the page that submitted it as the document, the same
         // `form-action` rule a POST's hops get.
         form_policy,
+        // An ordinary load is judged by its initiator; a move or reload of a history entry passes
+        // how that entry was first reached, without giving the load an initiator of its own.
+        reached_via: reached_via.or(initiator),
         ..Route::top_from_with_referrer(initiator, referrer_policy)
     };
     let started = match send_start(
@@ -1866,6 +1909,7 @@ fn document_start(
             return document_start(
                 agent,
                 initiator,
+                reached_via,
                 target,
                 limit,
                 cache,
@@ -4236,10 +4280,12 @@ fn send_start(
         // S-samesite: a navigation another site started does not carry this site's `SameSite=Strict`
         // cookies (RFC 6265bis 5.2), the one cookie rule the jar does not apply itself. The check
         // covers the navigation as a whole: a chain that went cross-site stays cross-site for its
-        // later hops, even when one comes back to the initiator's own site.
+        // later hops, even when one comes back to the initiator's own site. `reached_via`, not
+        // `initiator`: a reload after a move asks how the entry was first reached, and nothing judges
+        // that reload's `Referer` or its address by it.
         cross_site_chain |= route
-            .initiator
-            .is_some_and(|initiator| !site::same_site(Some(initiator), &current));
+            .reached_via
+            .is_some_and(|reached_via| !site::same_site(Some(reached_via), &current));
         let cross_site_hop = cross_site_chain;
         // A top-level navigation a page starts is judged on every hop, as the page's own requests
         // are: a rebound name is refused by the address it answers from, and a redirect cannot carry
@@ -5785,6 +5831,7 @@ mod tests {
         let mut out = Vec::new();
         document_start(
             agent,
+            None,
             None,
             url,
             MAX_DOWNLOAD_BYTES,
