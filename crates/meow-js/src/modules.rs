@@ -5,14 +5,15 @@
 //! on any hop — and runs only when the answer allows this page (`Access-Control-Allow-Origin` `*` or
 //! the page's origin); a missing answer is a refusal, not a module. A `data:` URL is the page's own
 //! body carried in the import: it has no origin to reach, so it loads when it names a JavaScript
-//! type, held to the page's `script-src` as a classic `data:` script is. Bare specifiers
-//! (`import "react"`) need an import map, which this build does not read. Before the page's scripts
-//! run, the static imports of its modules are found by a light scan and fetched ahead, a level at a
-//! time and several at once, so linking a module graph does not wait on one round trip per file on
-//! the page's own thread; the prefetch stops waiting at its deadline even while a fetch is still out.
-//! Anything it did not bring, and every `import()`, is fetched when QuickJS asks, and the page's
-//! thread waits for it only within the running script's budget, which that wait is charged to. A
-//! page may load at most [`MAX_MODULES`] modules and [`MAX_MODULE_BYTES`] of them.
+//! type, held to the page's `script-src` as a classic `data:` script is. One inline import map can
+//! resolve specifiers before any module starts; a bare specifier the map does not name is refused.
+//! Before the page's scripts run, the static imports of its modules are found by a light scan and
+//! fetched ahead, a level at a time and several at once, so linking a module graph does not wait on
+//! one round trip per file on the page's own thread; the prefetch stops waiting at its deadline even
+//! while a fetch is still out. Anything it did not bring, and every `import()`, is fetched when
+//! QuickJS asks, and the page's thread waits for it only within the running script's budget, which
+//! that wait is charged to. A page may load at most [`MAX_MODULES`] modules and [`MAX_MODULE_BYTES`]
+//! of them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -91,6 +92,9 @@ pub(crate) struct ModuleState {
     /// once the response's policy is known).
     policy: Rc<RefCell<meow_net::ScriptPolicy>>,
     pub(crate) fetched: HashMap<String, Result<String, String>>,
+    pub(crate) import_map_seen: bool,
+    pub(crate) started: bool,
+    pub(crate) import_map: ImportMap,
     loaded: usize,
     bytes: usize,
     /// The site's module fetch threads alive now, bounded by [`MAX_SITE_MODULE_FETCHES`].
@@ -135,24 +139,147 @@ pub(crate) fn is_module_type(ty: &str) -> bool {
     ty.eq_ignore_ascii_case("module")
 }
 
-/// `name` resolved against the module or script named `base`: an absolute URL as written, else a
-/// path that starts with `/`, `./` or `../` against `base` (against the page when `base` is not a URL,
-/// as a classic script's label is). Anything else is a bare specifier.
-pub(crate) fn resolve(page: Option<&url::Url>, base: &str, name: &str) -> Result<url::Url, String> {
+type SpecifierMap = Vec<(String, Option<url::Url>)>;
+
+#[derive(Default)]
+pub(crate) struct ImportMap {
+    imports: SpecifierMap,
+    scopes: Vec<(url::Url, SpecifierMap)>,
+}
+
+impl ImportMap {
+    pub(crate) fn parse(ctx: &Ctx<'_>, base: &url::Url, text: &str) -> rquickjs::Result<Self> {
+        let mut map = Self::default();
+        for entry in json_object(ctx.json_parse(text)?)?.props::<String, rquickjs::Value>() {
+            let (key, value) = entry?;
+            match key.as_str() {
+                "imports" => map.imports = specifier_map(base, value)?,
+                "scopes" => {
+                    for scope in json_object(value)?.props::<String, rquickjs::Value>() {
+                        let (prefix, entries) = scope?;
+                        if let Ok(prefix) = base.join(&prefix) {
+                            map.scopes.push((prefix, specifier_map(base, entries)?));
+                        }
+                    }
+                    map.scopes
+                        .sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.as_str().len()));
+                }
+                _ => {}
+            }
+        }
+        Ok(map)
+    }
+
+    fn resolve(&self, referrer: Option<&url::Url>, name: &str) -> Option<Result<url::Url, String>> {
+        self.scopes
+            .iter()
+            .filter(|(scope, _)| {
+                referrer.is_some_and(|url| {
+                    scope == url
+                        || (scope.as_str().ends_with('/')
+                            && url.as_str().starts_with(scope.as_str()))
+                })
+            })
+            .find_map(|(_, entries)| mapped_url(entries, name))
+            .or_else(|| mapped_url(&self.imports, name))
+    }
+}
+
+fn json_object(value: rquickjs::Value<'_>) -> rquickjs::Result<rquickjs::Object<'_>> {
+    value
+        .into_object()
+        .filter(|object| !object.is_array())
+        .ok_or_else(|| Error::new_from_js("JSON value", "import map object"))
+}
+
+fn specifier_map(base: &url::Url, value: rquickjs::Value<'_>) -> rquickjs::Result<SpecifierMap> {
+    let mut entries = HashMap::new();
+    for entry in json_object(value)?.props::<String, rquickjs::Value>() {
+        let (key, value) = entry?;
+        if key.is_empty() {
+            continue;
+        }
+        let key = match url_like(Some(base), &key) {
+            Some(Ok(url)) => url.to_string(),
+            _ => key,
+        };
+        let target = value
+            .as_string()
+            .and_then(|s| s.to_string().ok())
+            .and_then(|s| url_like(Some(base), &s))
+            .and_then(Result::ok)
+            .filter(|url| !key.ends_with('/') || url.as_str().ends_with('/'));
+        entries.insert(key, target);
+    }
+    let mut entries: SpecifierMap = entries.into_iter().collect();
+    entries.sort_by_key(|(key, _)| std::cmp::Reverse(key.len()));
+    Ok(entries)
+}
+
+fn mapped_url(entries: &SpecifierMap, name: &str) -> Option<Result<url::Url, String>> {
+    entries.iter().find_map(|(key, target)| {
+        let suffix = name.strip_prefix(key)?;
+        if !suffix.is_empty() && !key.ends_with('/') {
+            return None;
+        }
+        Some(
+            target
+                .as_ref()
+                .and_then(|url| {
+                    if suffix.is_empty() {
+                        return Some(url.clone());
+                    }
+                    url.join(suffix)
+                        .ok()
+                        .filter(|joined| joined.as_str().starts_with(url.as_str()))
+                })
+                .ok_or_else(|| format!("the import map blocks '{name}'")),
+        )
+    })
+}
+
+/// Resolve an absolute or relative URL. A bare specifier has no URL of its own.
+fn url_like(base: Option<&url::Url>, name: &str) -> Option<Result<url::Url, String>> {
     if let Ok(url) = url::Url::parse(name) {
-        return Ok(url);
+        return Some(Ok(url));
     }
     if !(name.starts_with('/') || name.starts_with("./") || name.starts_with("../")) {
-        return Err(format!(
-            "the bare specifier '{name}' needs an import map, which this build does not read"
-        ));
+        return None;
     }
-    let from = url::Url::parse(base)
-        .ok()
-        .or_else(|| page.cloned())
-        .ok_or("no base url")?;
-    from.join(name)
-        .map_err(|e| format!("cannot resolve '{name}': {e}"))
+    Some(
+        base.ok_or_else(|| "no base url".to_owned())
+            .and_then(|from| {
+                from.join(name)
+                    .map_err(|e| format!("cannot resolve '{name}': {e}"))
+            }),
+    )
+}
+
+fn resolve(
+    map: &ImportMap,
+    page: Option<&url::Url>,
+    base: &str,
+    name: &str,
+) -> Result<url::Url, String> {
+    let from = url::Url::parse(base).ok();
+    let from = from.as_ref().or(page);
+    let direct = url_like(from, name);
+    let normalized = direct.as_ref().and_then(|url| url.as_ref().ok());
+    // QuickJS gives inline modules synthetic names for identity, but their scope is the page's.
+    let referrer = from
+        .filter(|url| {
+            !url.fragment().is_some_and(|fragment| {
+                fragment.starts_with("inline-module-") || fragment.starts_with("added-module-")
+            })
+        })
+        .or(page);
+    map.resolve(referrer, normalized.map_or(name, url::Url::as_str))
+        .or(direct)
+        .unwrap_or_else(|| {
+            Err(format!(
+                "the bare specifier '{name}' needs an import map, which this build does not read"
+            ))
+        })
 }
 
 /// Whether the page may load a module from `url`: its own origin, its own files for a `file:` page, a
@@ -445,7 +572,7 @@ pub(crate) fn prefetch(state: &Modules, roots: &[(String, String)], deadline: In
     let mut seen: HashSet<String> = roots.iter().map(|(name, _)| name.clone()).collect();
     let mut level: Vec<String> = Vec::new();
     for (name, src) in roots {
-        queue_imports(page.as_ref(), policy, name, src, &mut seen, &mut level);
+        queue_imports(&state.borrow(), policy, name, src, &mut seen, &mut level);
     }
     while !level.is_empty() && Instant::now() < deadline {
         let room = MAX_MODULES.saturating_sub(state.borrow().fetched.len());
@@ -510,7 +637,7 @@ pub(crate) fn prefetch(state: &Modules, roots: &[(String, String)], deadline: In
                 text
             });
             if let Ok(src) = &got {
-                queue_imports(page.as_ref(), policy, &url, src, &mut seen, &mut next);
+                queue_imports(&st, policy, &url, src, &mut seen, &mut next);
             }
             st.fetched.insert(url, got);
             if st.bytes >= MAX_MODULE_BYTES {
@@ -535,16 +662,17 @@ fn admits(policy: &meow_net::ScriptPolicy, document: &str, url: &url::Url) -> bo
 
 /// Add the allowed imports of the module `name` that have not been seen to `out`.
 fn queue_imports(
-    page: Option<&url::Url>,
+    state: &ModuleState,
     policy: &meow_net::ScriptPolicy,
     name: &str,
     src: &str,
     seen: &mut HashSet<String>,
     out: &mut Vec<String>,
 ) {
+    let page = state.page.as_ref();
     let document = page.map_or("", url::Url::as_str);
     for spec in static_imports(src) {
-        if let Ok(url) = resolve(page, name, &spec)
+        if let Ok(url) = resolve(&state.import_map, page, name, &spec)
             && allowed(page, &url)
             && admits(policy, document, &url)
             && seen.insert(url.to_string())
@@ -567,15 +695,16 @@ impl Resolver for PageResolver {
         name: &str,
         _attributes: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<String> {
-        let page = self.state.borrow().page.clone();
-        let url = resolve(page.as_ref(), base, name)
+        let mut state = self.state.borrow_mut();
+        state.started = true;
+        let page = state.page.as_ref();
+        let url = resolve(&state.import_map, page, base, name)
             .map_err(|why| Error::new_resolving_message(base, name, why))?;
-        if let Some(why) = refusal(page.as_ref(), &url) {
+        if let Some(why) = refusal(page, &url) {
             return Err(Error::new_resolving_message(base, name, why));
         }
-        let document = page.as_ref().map_or("", url::Url::as_str);
-        let policy = self.state.borrow().policy.clone();
-        if !admits(&policy.borrow(), document, &url) {
+        let document = page.map_or("", url::Url::as_str);
+        if !admits(&state.policy.borrow(), document, &url) {
             return Err(Error::new_resolving_message(
                 base,
                 name,
@@ -697,7 +826,9 @@ mod tests {
     #[test]
     fn specifiers_resolve_against_the_importer_and_bare_ones_are_refused() {
         let page = url::Url::parse("http://a.test/app/page.html").unwrap();
-        let r = |base: &str, name: &str| resolve(Some(&page), base, name).map(|u| u.to_string());
+        let r = |base: &str, name: &str| {
+            resolve(&ImportMap::default(), Some(&page), base, name).map(|u| u.to_string())
+        };
         assert_eq!(
             r("http://a.test/app/lib/x.js", "./y.js").unwrap(),
             "http://a.test/app/lib/y.js"
@@ -787,6 +918,7 @@ mod tests {
         let page = url::Url::parse("http://a.test/app/page.html").unwrap();
         assert!(
             resolve(
+                &ImportMap::default(),
                 Some(&page),
                 "data:text/javascript,import './x.js'",
                 "./x.js"

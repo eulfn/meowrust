@@ -2723,6 +2723,50 @@ impl Js {
             .collect()
     }
 
+    fn read_import_map(&self, node: &blitz_dom::Node, base: &url::Url, after_module: bool) {
+        let ignored = |why| {
+            push_error(
+                &mut self.errors.borrow_mut(),
+                format!("meow-js: import map ignored: {why}"),
+            );
+        };
+        if node.attr(LocalName::from("src")).is_some() {
+            ignored("it must be inline");
+            return;
+        }
+        let text = node.text_content();
+        if !self
+            .policy
+            .borrow()
+            .allows_inline_script(&text, node.attr(LocalName::from("nonce")))
+        {
+            return;
+        }
+        {
+            let mut state = self.modules.borrow_mut();
+            if after_module || state.started {
+                ignored("a module has already started");
+                return;
+            }
+            if state.import_map_seen {
+                ignored("only one import map is allowed");
+                return;
+            }
+            state.import_map_seen = true;
+        }
+        let start = self.reset_budget();
+        let map = self.ctx.with(|ctx| {
+            modules::ImportMap::parse(&ctx, base, &text)
+                .catch(&ctx)
+                .ok()
+        });
+        self.charge(start);
+        match map {
+            Some(map) => self.modules.borrow_mut().import_map = map,
+            None => ignored("invalid JSON or import map structure"),
+        }
+    }
+
     /// One taken script: run it, fetch it, or refuse it past the cap. A script of another type (a data
     /// block) is dropped, and so is an inline one with no text yet — shortcut: a browser would still run
     /// the latter once text is added.
@@ -2734,6 +2778,12 @@ impl Js {
         number: usize,
         written: bool,
     ) {
+        if source.is_none() && number <= MAX_ADDED_SCRIPTS {
+            let doc = self.shared.borrow();
+            if let Some(node) = doc.get_node(id).filter(|node| is_import_map(node)) {
+                self.read_import_map(node, doc.url(), false);
+            }
+        }
         let Some(source) = source else {
             return;
         };
@@ -2793,6 +2843,9 @@ impl Js {
                 }
             }
             ScriptSource::Inline(_) => {}
+        }
+        if self.shared.borrow().get_node(id).is_some_and(is_module) {
+            self.modules.borrow_mut().started = true;
         }
         match source {
             ScriptSource::Inline(text) if !text.trim().is_empty() => {
@@ -2947,6 +3000,7 @@ impl Js {
     /// (with the jobs it queued). A module's error is not muted: its imports come from the page's
     /// own origin.
     fn eval_module(&self, name: &str, label: &str, src: &str) -> Result<(), String> {
+        self.modules.borrow_mut().started = true;
         let start = self.reset_budget();
         let timed_out = || Instant::now() > self.deadline.get();
         let _active = Active::set(&self.handles);
@@ -6191,6 +6245,10 @@ fn is_module(node: &blitz_dom::Node) -> bool {
     modules::is_module_type(&script_type(node))
 }
 
+fn is_import_map(node: &blitz_dom::Node) -> bool {
+    script_type(node).eq_ignore_ascii_case("importmap")
+}
+
 /// A `<script>`'s source when it is a classic or module script: its `src` to fetch, else its text.
 /// Data blocks (json, templates) are skipped, and so is a classic script marked `nomodule`, which is
 /// the fallback a page ships for browsers without modules.
@@ -6997,7 +7055,13 @@ pub fn prepare(
         }
         *stored = site;
     }
-    if plan_scripts(doc, loaded.as_ref(), policy).is_empty() && !has_inline_handlers(doc) {
+    if plan_scripts(doc, loaded.as_ref(), policy).is_empty()
+        && !has_inline_handlers(doc)
+        && !doc.query_selector_all("script").is_ok_and(|ids| {
+            ids.into_iter()
+                .any(|id| doc.get_node(id).is_some_and(is_import_map))
+        })
+    {
         return None;
     }
     // The bindings need the document for as long as the engine lives, and a `&mut` cannot be 'static, so it
@@ -7129,6 +7193,20 @@ impl Js {
             Some(&*self.policy.borrow()),
             self.prefetch.take(),
         );
+        if let Ok(ids) = doc.query_selector_all("script") {
+            let module_ids: HashSet<_> = scripts
+                .iter()
+                .filter(|script| script.module.is_some())
+                .map(|script| script.id)
+                .collect();
+            let mut after_module = false;
+            for id in ids {
+                after_module |= module_ids.contains(&id);
+                if let Some(node) = doc.get_node(id).filter(|node| is_import_map(node)) {
+                    self.read_import_map(node, doc.url(), after_module);
+                }
+            }
+        }
         // The module scripts' static imports, fetched ahead and several at once before any of them
         // is linked.
         let roots: Vec<(String, String)> = scripts

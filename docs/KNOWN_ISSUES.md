@@ -114,7 +114,8 @@
   as sent, though `Blob` keeps its 1 MiB cap (D363); `indexedDB` is covered below (D375, D378); modules (D372) load
   from the page's own origin, from another origin only when its CORS answer allows the page (D499),
   or from a `data:` URL carried in the import, which must name a JavaScript type and is judged by `script-src`
-  as a classic `data:` script is; bare specifiers fail (no import maps), a static import the
+  as a classic `data:` script is; one inline import map before the first module script can resolve
+  specifiers through `imports` and `scopes`, and unmapped bare specifiers fail. A static import the
   prefetch scan misses and every `import()` are fetched on
   the page's thread when QuickJS asks, `import.meta` carries no `url`, and a script element's `async`
   reads its attribute (a created script's is not `true` by default); classic scripts honour `async` and `defer` (D185), and every parsed script still runs — after
