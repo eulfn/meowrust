@@ -382,6 +382,14 @@ fn a_pages_huge_text_lengths_stay_inside_the_layout_clamp() {
             "line-height",
             r#"<span id=t style="display:inline-block;line-height:1e308px">x</span>"#,
         ),
+        (
+            "line-height number",
+            r#"<span id=t style="display:inline-block;font-size:1e308px;line-height:1e30">x</span>"#,
+        ),
+        (
+            "vertical-align percentage",
+            r#"<span id=t style="display:inline-block;font-size:1e308px;vertical-align:1e30%">x</span>"#,
+        ),
     ] {
         let got = measure(html).unwrap();
         assert!(

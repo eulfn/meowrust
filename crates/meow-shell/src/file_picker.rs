@@ -226,20 +226,19 @@ pub fn usable(paths: &[PathBuf], multiple: bool) -> Option<Vec<PathBuf>> {
     (!out.is_empty()).then_some(out)
 }
 
-/// The bytes of one chosen file, read with a cap: a file that has grown past [`MAX_CHOSEN_BYTES`]
-/// since it was chosen — or a path swapped for an endless device after the pick — is not read whole
-/// into the form body, and `None` sends it as an empty body, as an unreadable file is.
-pub fn chosen_bytes(path: &Path) -> Option<Vec<u8>> {
+/// The bytes of one chosen file, read with a cap: a file that has grown past what the form may still
+/// send — or a path swapped for an endless device after the pick — is not read whole into the form
+/// body, and `None` sends it as an empty body, as an unreadable file is. `left` is what the form's own
+/// cap still has room for, so files chosen together cannot add up past it.
+pub fn chosen_bytes(path: &Path, left: u64) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     let file = std::fs::File::open(path).ok()?;
-    file.take(MAX_CHOSEN_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > MAX_CHOSEN_BYTES {
+    file.take(left + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > left {
         eprintln!(
-            "meow-shell: the chosen file {} is over {} MiB; sending it with an empty body",
+            "meow-shell: the chosen file {} is over the {} MiB the form has left; sending it with an empty body",
             path.display(),
-            MAX_CHOSEN_BYTES >> 20
+            left >> 20
         );
         return None;
     }

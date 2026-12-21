@@ -108,6 +108,58 @@ fn a_file_that_grew_past_the_cap_is_not_read_whole() {
     std::fs::remove_file(&path).unwrap();
 }
 
+/// Two chosen files that each fit the per-file cap but together pass it do not both go into one
+/// body: the page picks at most `MAX_CHOSEN_FILES` files, so a body bounded only per file would grow
+/// to 64 × the cap.
+#[test]
+fn files_over_the_cap_together_send_the_second_empty() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("file_fields");
+    std::fs::create_dir_all(&dir).unwrap();
+    let each = 40u64 << 20;
+    assert!(each < meow_shell::file_picker::MAX_CHOSEN_BYTES);
+    assert!(each * 2 > meow_shell::file_picker::MAX_CHOSEN_BYTES);
+    let mut paths = Vec::new();
+    for name in ["first.bin", "second.bin"] {
+        let path = dir.join(name);
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(each).unwrap();
+        drop(file);
+        paths.push(path);
+    }
+    let data = FormData(
+        paths
+            .iter()
+            .map(|path| Entry {
+                name: "avatar".into(),
+                value: EntryValue::File(path.clone()),
+            })
+            .collect(),
+    );
+
+    let (content_type, body) = encode_form("multipart/form-data", &data);
+    let boundary = content_type
+        .strip_prefix("multipart/form-data; boundary=")
+        .unwrap_or_else(|| panic!("no boundary in {content_type}"));
+    let mut expected = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"first.bin\"\r\n\
+         Content-Type: application/octet-stream\r\n\r\n"
+    )
+    .into_bytes();
+    expected.resize(expected.len() + each as usize, 0);
+    expected.extend_from_slice(
+        format!(
+            "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"avatar\"; \
+             filename=\"second.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n\r\n\
+             --{boundary}--\r\n"
+        )
+        .as_bytes(),
+    );
+    assert_eq!(body, expected);
+    for path in &paths {
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
 /// A chosen file is sent under its own name, never its directory, with its bytes as they are on
 /// disk — bytes that are not UTF-8 included. The other encodings send the name alone.
 #[test]
