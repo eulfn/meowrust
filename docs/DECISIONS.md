@@ -5560,3 +5560,23 @@ mid-way retargets it, both ends of the range hold, the page hears its `scroll` e
 unit tests in `crates/meow-shell/src/smooth_scroll.rs`, all driven by a clock the test advances;
 `wheel_scroll.rs`, `wheel_event.rs` and `js_events.rs` stay green.
 Date: 2026-12-21.
+
+## D515: a removed node's recorded title, style and form work leaves the mutator
+
+Why: the vendored blitz-dom mutator queues `<title>`, `<style>` and form-control nodes while they enter the
+tree and flushes them when the mutator drops. A cut `innerHTML` parse (An innerHTML call stops at the budget)
+drops its half-built fragment inside that same mutator, and `process_removed_subtree` never took the removed
+nodes out of those queues. `flush()` then indexed a removed SlotMap key — `title_node` at `mutator.rs:1205`,
+`process_style_element` at `document.rs:1450`, `reset_form_owner` at `form.rs:38` — and panicked, taking the
+browser down. A page can trigger it on purpose by spending its script budget and then calling
+`el.innerHTML` with a `<style>`/`<title>`/`<input>` in the first 512-byte piece.
+
+How: `process_removed_subtree` in `vendor/blitz-dom/src/mutator.rs` now removes each removed node from
+`style_nodes` and `form_nodes`, and clears `title_node` / `node_to_autofocus` when they name it. The stale
+entry is removed where the node is, not hidden behind a `get_node` guard in `flush()`. No cap, budget,
+cookie, storage or trust rule changes; `vendor/blitz-dom/VENDORED.md` records the change.
+
+Verify: `crates/meow-js/tests/inner_html_budget.rs::a_cut_parse_with_recorded_nodes_leaves_nothing_stale`
+was RED first on the old vendor (`invalid SlotMap key used` at `mutator.rs:1205`) and is GREEN, including
+ten repeated runs; the element keeps its old child, the tree size, window title and stylesheet count stay
+unchanged. Date: 2026-12-21.

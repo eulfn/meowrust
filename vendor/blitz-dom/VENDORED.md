@@ -107,4 +107,17 @@
   in it, as a linked stylesheet's request is wrapped in `stylesheet_request`.
 - Verify: `crates/meow-shell/tests/image_request_kind.rs`.
 
+## Fourth change: a removed node's flush recordings go with it (`src/mutator.rs`)
+
+- Why: the mutator records `<title>` in `title_node`, `<style>` in `style_nodes` and
+  `button/input/select/textarea/fieldset/object/output` in `form_nodes` while nodes enter the tree, and
+  `flush()` consumes those recordings when the mutator drops. A cut `innerHTML` parse drops its half-built
+  fragment inside the same mutator, and `process_removed_subtree` left the recordings behind, so `flush()`
+  indexed a removed SlotMap key and panicked — one hostile `el.innerHTML = '<style>p{}</style>' + heavy`
+  took the whole browser down.
+- The change: in `process_removed_subtree`, for every removed node, take it out of `style_nodes` and
+  `form_nodes`, and clear `title_node` / `node_to_autofocus` when they name it. The entry is removed where
+  the node is, not hidden behind a `get_node` guard in `flush()`.
+- Verify: `crates/meow-js/tests/inner_html_budget.rs::a_cut_parse_with_recorded_nodes_leaves_nothing_stale`.
+
 Nothing else upstream changed.
