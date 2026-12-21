@@ -98,9 +98,9 @@
   there is its string form;
   `XMLHttpRequest` is asynchronous (D125); its `responseType` takes `arraybuffer`, `blob` and
   `json` besides text, and `document` reads as text; a fetched body's bytes reach `arrayBuffer()`/`blob()`
-  as sent, though `Blob` keeps its 1 MiB cap (D363); `indexedDB` is covered below (D375, D378); modules (D372) load only
-  from the page's own origin (a cross-origin one needs CORS, which is not checked) or from a
-  `data:` URL carried in the import, which must name a JavaScript type and is judged by `script-src`
+  as sent, though `Blob` keeps its 1 MiB cap (D363); `indexedDB` is covered below (D375, D378); modules (D372) load
+  from the page's own origin, from another origin only when its CORS answer allows the page (D499),
+  or from a `data:` URL carried in the import, which must name a JavaScript type and is judged by `script-src`
   as a classic `data:` script is; bare specifiers fail (no import maps), a static import the
   prefetch scan misses and every `import()` are fetched on
   the page's thread when QuickJS asks, `import.meta` carries no `url`, and a script element's `async`
@@ -390,7 +390,8 @@
   lives for the session, holds 4096 hosts, and a page that fills it with public names pushes out the
   LAN names, whose pages are then judged as public again until restart. A page-started top-level
   navigation to its own rebound name still loads from the local address (a top-level load is never
-  judged). `sendBeacon` and module scripts stay same-origin.
+  judged). `sendBeacon` stays same-origin; a module script on another origin follows the same CORS
+  answer (D499).
 - **Dedicated workers (D374)**: `new Worker(url)` runs a same-origin, JavaScript-typed script on its own
   thread with its own 32 MiB heap and no DOM; each task (the script, one message, one timer) is cut off
   after 2 s. A page runs at most 8 workers at once. Messages cross as JSON text, so a `Map`, `Date`,

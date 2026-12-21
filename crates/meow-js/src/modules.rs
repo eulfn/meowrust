@@ -1,17 +1,18 @@
 //! JavaScript modules: `<script type="module">`, static `import` and `import()`.
 //!
 //! A module and everything it imports come from the page's own origin (a `file:` page reads its own
-//! files): a cross-origin module would need CORS, which this build does not check, so it is refused,
-//! as a cross-origin `fetch()` is. A `data:` URL is the page's own body carried in the import: it has
-//! no origin to reach, so it loads when it names a JavaScript type, held to the page's `script-src`
-//! as a classic `data:` script is. Bare specifiers (`import "react"`) need an import map, which this
-//! build does not read. Before the page's scripts run, the static imports of its modules are found by a
-//! light scan and fetched ahead, a level at a time and several at once, so linking a module graph does
-//! not wait on one round trip per file on the page's own thread; the prefetch stops waiting at its
-//! deadline even while a fetch is still out. Anything it did not bring, and every `import()`, is
-//! fetched when QuickJS asks, and the page's thread waits for it only within the running script's
-//! budget, which that wait is charged to. A page may load at most [`MAX_MODULES`] modules and
-//! [`MAX_MODULE_BYTES`] of them.
+//! files). A module on another origin is fetched as a CORS request — the page's `Origin`, no cookies
+//! on any hop — and runs only when the answer allows this page (`Access-Control-Allow-Origin` `*` or
+//! the page's origin); a missing answer is a refusal, not a module. A `data:` URL is the page's own
+//! body carried in the import: it has no origin to reach, so it loads when it names a JavaScript
+//! type, held to the page's `script-src` as a classic `data:` script is. Bare specifiers
+//! (`import "react"`) need an import map, which this build does not read. Before the page's scripts
+//! run, the static imports of its modules are found by a light scan and fetched ahead, a level at a
+//! time and several at once, so linking a module graph does not wait on one round trip per file on
+//! the page's own thread; the prefetch stops waiting at its deadline even while a fetch is still out.
+//! Anything it did not bring, and every `import()`, is fetched when QuickJS asks, and the page's
+//! thread waits for it only within the running script's budget, which that wait is charged to. A
+//! page may load at most [`MAX_MODULES`] modules and [`MAX_MODULE_BYTES`] of them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -154,31 +155,63 @@ pub(crate) fn resolve(page: Option<&url::Url>, base: &str, name: &str) -> Result
         .map_err(|e| format!("cannot resolve '{name}': {e}"))
 }
 
-/// Whether the page may load a module from `url`: its own origin, or its own files for a `file:` page.
+/// Whether the page may load a module from `url`: its own origin, its own files for a `file:` page, a
+/// `data:` URL, or another http(s) origin, whose answer decides at the fetch.
 pub(crate) fn allowed(page: Option<&url::Url>, url: &url::Url) -> bool {
     refusal(page, url).is_none()
 }
 
 /// Why the page may not load a module from `url`, or `None` when it may: [`allowed`] with the words
-/// the import's error carries.
+/// the import's error carries. A module on another http(s) origin is fetched by [`fetch_cors_bytes`],
+/// and that answer, not this check, is what lets it run.
 pub(crate) fn refusal(page: Option<&url::Url>, url: &url::Url) -> Option<String> {
     // A `data:` module is the page's own bytes, carried in the import: there is no origin to fetch
     // from and nothing else to reach. Its type, the page's policy and the module caps judge it.
     if url.scheme() == "data" {
         return None;
     }
-    let ok = match page {
+    match page {
         Some(page) if page.scheme() == "file" && url.scheme() == "file" => {
             if in_folder(page, url) {
                 return None;
             }
             // The reason first: QuickJS cuts a resolve error at 256 bytes, after the specifier and the page.
-            return Some(format!("outside the page's folder: {url}"));
+            Some(format!("outside the page's folder: {url}"))
         }
-        Some(page) => super::same_origin(page, url),
-        None => false,
+        Some(page) if super::same_origin(page, url) || cross_origin(page, url) => None,
+        _ => Some(format!(
+            "{url} is another origin, and this page may not load a module from it"
+        )),
+    }
+}
+
+/// Whether `url` is another http(s) origin than the http(s) page at `page`: its fetch is a CORS
+/// request, and only that answer decides whether the module runs.
+pub(crate) fn cross_origin(page: &url::Url, url: &url::Url) -> bool {
+    let http = |u: &url::Url| matches!(u.scheme(), "http" | "https");
+    http(page) && http(url) && !super::same_origin(page, url)
+}
+
+/// A module's bytes from another origin: a CORS request that names the page's `Origin`, carries no
+/// cookies on any hop, and answers only when the other origin allows this page
+/// (`Access-Control-Allow-Origin` `*` or the page's origin). An answer without it is a refusal, with
+/// the origin named in the error, and is not tried again.
+pub(crate) fn fetch_cors_bytes(
+    page: &url::Url,
+    url: &url::Url,
+    cap: usize,
+) -> Result<Vec<u8>, String> {
+    let request = meow_net::PageRequest {
+        url: url.as_str(),
+        method: "GET",
+        headers: &[],
+        body: None,
     };
-    (!ok).then(|| format!("{url} is another origin, and cross-origin modules are not loaded"))
+    let response = meow_net::fetch_cors(page.as_str(), request).map_err(|e| e.to_string())?;
+    if response.body.len() > cap {
+        return Err(format!("over {cap} bytes: {url}"));
+    }
+    Ok(response.body)
 }
 
 /// Whether the file at `url` lies in the folder of the `file:` page at `page`, or below it. Both are
@@ -241,8 +274,8 @@ fn data_module(url: &str, body_cap: usize) -> Result<(String, usize), String> {
 }
 
 /// A module's source for the page at `page`: a `data:` module from its own URL, a `file:` module from
-/// a `file:` page judged again here and read from the real path the check judged; anything else is the
-/// shared script fetch.
+/// a `file:` page judged again here and read from the real path the check judged, a module on another
+/// origin through a CORS request whose answer decides it; anything else is the shared script fetch.
 fn fetch_module(
     page: Option<&url::Url>,
     url: &str,
@@ -264,7 +297,14 @@ fn fetch_module(
         let bytes = read_module_file(&path)?;
         return Ok((meow_net::decode(&bytes, None).0, bytes.len()));
     }
-    super::fetch(page, url, None)
+    if let Some(page) = page
+        && let Ok(target) = url::Url::parse(url)
+        && cross_origin(page, &target)
+    {
+        let bytes = fetch_cors_bytes(page, &target, body_cap)?;
+        return Ok((meow_net::decode(&bytes, None).0, bytes.len()));
+    }
+    super::fetch(page, url, None, false)
 }
 
 /// Read a module's file at `path`: the real path [`folder_path`] judged, which is what the loader
@@ -666,10 +706,15 @@ mod tests {
             Some(&page),
             &url::Url::parse("http://a.test/m.js").unwrap()
         ));
-        assert!(!allowed(
-            Some(&page),
-            &url::Url::parse("http://b.test/m.js").unwrap()
-        ));
+        // Another http(s) origin is fetched, and its answer decides: a `file:` page still reads only
+        // its own files.
+        let other = url::Url::parse("http://b.test/m.js").unwrap();
+        assert!(allowed(Some(&page), &other));
+        assert!(cross_origin(&page, &other));
+        let local = url::Url::parse("file:///m.js").unwrap();
+        assert!(!allowed(Some(&page), &local));
+        let on_disk = url::Url::parse("file:///home/page.html").unwrap();
+        assert!(!allowed(Some(&on_disk), &other));
     }
 
     /// The loader opens the path the folder check judged, not the URL's path: a module that is a
