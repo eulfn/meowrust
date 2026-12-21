@@ -399,7 +399,7 @@
   origin only, fetched synchronously), timers, `queueMicrotask`, `console`, `location.href` and
   `navigator`, plus `fetch` and XHR (D379: the worker's own origin only, GET or POST, the page's
   header checks, text bodies, no `AbortSignal`, and the worker's own `Content-Security-Policy` is not
-  read); it has no `WebSocket`, `atob`, `TextEncoder`, `crypto`, `Blob` or `self.onerror`.
+  read); it has no `WebSocket`, `crypto.subtle`, `Blob` or `self.onerror`.
   `type: "module"` throws `NotSupportedError`; `SharedWorker`, service workers, `blob:` and `data:`
   worker URLs are not implemented. A worker error reaches the page as an `error` event with the
   message only (line 0).
