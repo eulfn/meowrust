@@ -21,8 +21,9 @@ use std::time::Duration;
 /// The cookie file's name in the folder [`set_cookie_dir`] names.
 pub const COOKIE_FILE: &str = "cookies.tsv";
 
-/// The first line of a cookie file. A file that does not start with it is not one this build wrote.
-const HEADER: &str = "# meowrust cookies 1";
+/// The first line written to a cookie file.
+const HEADER: &str = "# meowrust cookies 2";
+const LEGACY_HEADER: &str = "# meowrust cookies 1";
 
 /// The largest cookie file that is read at all. The jar's per-site caps bound what one site can save
 /// (180 cookies, 32 KiB), and this bounds how many sites a file can hand the jar at start-up; a bigger
@@ -214,7 +215,7 @@ fn write_private(dir: &Path, text: &str) -> std::io::Result<()> {
 
 /// Load `path` into `agent`'s jar and `order`: each live persistent cookie is filed under its own key,
 /// a site past the jar's count or byte cap gets no more, and an expired or session line is skipped. A
-/// missing file is nothing to load; one that is too big, not UTF-8 or not headed by [`HEADER`] is
+/// missing file is nothing to load; one that is too big, not UTF-8 or has an unknown header is
 /// logged and nothing is loaded.
 fn load_cookies(agent: &ureq::Agent, order: &Mutex<VecDeque<CookieKey>>, path: &Path) {
     let text = match read_limited(path) {
@@ -229,13 +230,17 @@ fn load_cookies(agent: &ureq::Agent, order: &Mutex<VecDeque<CookieKey>>, path: &
         }
     };
     let mut lines = text.lines();
-    if lines.next() != Some(HEADER) {
-        eprintln!(
-            "meow-net: cookie file {} is not a cookie file; starting with no saved cookies",
-            path.display()
-        );
-        return;
-    }
+    let legacy = match lines.next() {
+        Some(HEADER) => false,
+        Some(LEGACY_HEADER) => true,
+        _ => {
+            eprintln!(
+                "meow-net: cookie file {} is not a cookie file; starting with no saved cookies",
+                path.display()
+            );
+            return;
+        }
+    };
     let now = cookie::time::OffsetDateTime::now_utc();
     // Per site: how many cookies and how many bytes of names and values this load filed.
     let mut used: HashMap<String, (usize, usize)> = HashMap::new();
@@ -265,7 +270,13 @@ fn load_cookies(agent: &ureq::Agent, order: &Mutex<VecDeque<CookieKey>>, path: &
         let Some(target) = restore_uri(domain, path) else {
             continue;
         };
-        let Ok(cookie) = ureq::Cookie::parse(raw.to_owned(), &target) else {
+        // Legacy cookies load as HttpOnly: a v1 line can be missing its original flag.
+        let raw = if legacy && parsed.http_only() != Some(true) {
+            format!("{raw}; HttpOnly")
+        } else {
+            raw.to_owned()
+        };
+        let Ok(cookie) = ureq::Cookie::parse(raw, &target) else {
             continue;
         };
         if jar.insert(cookie, &target).is_err() {
@@ -308,6 +319,43 @@ mod common;
 mod tests {
     use super::*;
     use crate::{CONNECT_TIMEOUT, TOTAL_TIMEOUT, build_agent};
+
+    #[test]
+    fn legacy_cookies_become_http_only_and_resave_as_v2() {
+        let dir = common::TmpDir::new("cookie-upgrade");
+        let file = dir.join(COOKIE_FILE);
+        let expiry = "Expires=Thu, 01 Jan 2099 00:00:00 GMT";
+        let line = format!("example.com\t/\ta=b; {expiry}");
+        let agent = build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT);
+        let order = Mutex::new(VecDeque::new());
+
+        std::fs::write(&file, format!("# meowrust cookies 1\n{line}\n")).unwrap();
+        load_cookies(&agent, &order, &file);
+        {
+            let jar = agent.cookie_jar_lock();
+            let raw = jar.get("example.com", "/", "a").unwrap().to_string();
+            let cookie = cookie::Cookie::parse(raw).unwrap();
+            assert_eq!(cookie.value(), "b");
+            assert_eq!(cookie.http_only(), Some(true));
+        }
+        save_cookies(&agent, &order, &dir);
+        let upgraded = std::fs::read_to_string(&file).unwrap();
+        assert!(upgraded.starts_with("# meowrust cookies 2\n"));
+        assert!(upgraded.contains(&format!("example.com\t/\ta=b; HttpOnly; {expiry}\n")));
+
+        let current = format!("# meowrust cookies 2\n{line}\n");
+        std::fs::write(&file, &current).unwrap();
+        let restored = build_agent(CONNECT_TIMEOUT, TOTAL_TIMEOUT);
+        let order = Mutex::new(VecDeque::new());
+        load_cookies(&restored, &order, &file);
+        {
+            let jar = restored.cookie_jar_lock();
+            let raw = jar.get("example.com", "/", "a").unwrap().to_string();
+            assert_eq!(cookie::Cookie::parse(raw).unwrap().http_only(), None);
+        }
+        save_cookies(&restored, &order, &dir);
+        assert_eq!(std::fs::read_to_string(file).unwrap(), current);
+    }
 
     #[test]
     fn oversized_jar_keeps_the_newest_cookies_across_restart() {

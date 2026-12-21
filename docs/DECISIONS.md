@@ -5108,4 +5108,15 @@ Verify: `crates/meow-net/tests/redirect_proxy.rs` was RED on staging first
 the hop and the loopback server took the request) and GREEN after: a public page's `302` towards a
 loopback address behind a proxy is refused with the public-page wording and the loopback server logs no
 request. The hop, accepted-host, mixed-content and navigation tests stay green.
+## D482: Legacy cookies load as HttpOnly
+
+Before script cookies used the shared jar, ureq's response conversion could drop `HttpOnly` from
+saved cookies. A v1 line without the flag cannot tell us whether the server intended script access.
+Load every valid v1 cookie as `HttpOnly`. Requests still send these cookies under the usual rules,
+while scripts lose read and write access even to legacy cookies that were intentionally script-visible.
+A server can restore script access by replacing the cookie.
+
+Write v2 on the next save and load v2 cookies with the attributes recorded in the file. The cookie
+persistence regression checks the legacy flag, the rewritten header and cookie, and the round trip
+of a v2 cookie without `HttpOnly`.
 Date: 2026-12-21.
