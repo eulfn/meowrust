@@ -5765,28 +5765,28 @@ Date: 2026-12-22.
 
 ## D518: A script's cookie is saved, and `Secure` needs a secure origin
 
-Why: the review of script cookies found two losses and one missing rule. A `document.cookie` write filed
-into the shared jar never marked the saved cookies dirty, so the cookie reached the profile only through the
-exit save and a crash lost it. The write filed the page's string as given, so a `Max-Age` cookie was saved
-relative; the load skips every line with no `Expires`, so a consent banner came back after each restart. And
-a page over http could mark a cookie `Secure`: RFC 6265bis 5.6 forbids that from a non-secure origin, and the
-jar accepted it and sent it over https.
+Why: a script's `document.cookie` write could be lost, and an http page could mark a cookie `Secure`.
+Both fixes are already on staging (`4bf19368` and `42d9b03a`); this branch pins them with integration
+tests. The cookie tests landed with the storage keep-aside change, which has its own entry ("An
+unreadable or oversized store is kept aside").
 
-How: `set_document_cookie` files `absolute_expiry(value)`, the call `file_hop_cookies` and
-`keep_cookie_attributes` already make; marks the saved cookies dirty when the jar is the shared one, as the
-response path's `Set-Cookie` step does; and drops a write carrying `Secure` when the document's origin is not
-a secure context — the same `secure_context` the read uses, so https and loopback keep it. Nothing about the
-write's bounds changed, and the response path's rule set is unchanged.
+How: no `meow-net` source changes on this branch. Staging's `set_document_cookie` files
+`absolute_expiry(value)`, marks the shared jar dirty, and drops a write carrying `Secure` from a
+non-secure origin through the same `secure_context` the read uses, so https and loopback keep it.
 
-Not covered: a v1 cookie file still loads every cookie as `HttpOnly` (`Legacy cookies load as HttpOnly`). A
-response's `Secure` cookie from an http URL is still filed, as that entry's "not covered" says.
+Not covered: a v1 cookie file still loads every cookie as `HttpOnly` ("Legacy cookies load as
+HttpOnly"). A response's `Secure` cookie from an http URL is still filed, as "A `Secure` cookie must
+arrive over a secure channel" says.
 
-Verify: `crates/meow-net/tests/cookie_persist.rs` gained two tests, both RED on staging first
-(`a_script_cookie_write_with_a_max_age_is_saved_for_the_next_run` found the file never written;
-`a_script_cannot_mark_a_cookie_secure_from_an_insecure_origin` read `sc_from_http=1; sc_from_https=1` back out
-of the jar) and GREEN after; the rest of that file, `crates/meow-js/tests/document_cookie.rs` and
+Verify: `crates/meow-net/tests/cookie_persist.rs` holds the two regression tests for the staging
+fixes — `a_script_cookie_write_with_a_max_age_is_saved_for_the_next_run` and
+`a_script_cannot_mark_a_cookie_secure_from_an_insecure_origin` (it reads `sc_plain_origin=1;
+sc_secure_origin=1` back out of the jar). They are green on staging and were not RED before this
+diff. The rest of that file, `crates/meow-js/tests/document_cookie.rs` and
 `crates/meow-shell/tests/document_cookie_jar.rs` stay green, with `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings`.
+Date: 2026-12-21.
+
 ## D501: Bad pages are hunted, not only listed
 
 Why: the proof for "does not crash on bad pages" was a list — 25 markup cases and the hand-written JS
@@ -5831,16 +5831,18 @@ process. `storage_before_write` refused such a file on every flush, so every `se
 origin threw and each tick re-read up to the quota again until the user deleted the file.
 
 How: `read_store_bytes` reads at most the quota plus one byte and reports a longer file as
-`InvalidData`. `storage_before_write` renames an over-quota or permission-denied file to its
-existing `.aside` generation and answers `Ok(None)` — an empty store, since the refused bytes
-cannot be compared — so the write lands. The quota itself does not move, only that origin's file
-is touched, a file that parses is compared and never kept aside, and a transient read error is
-still refused so the next tick retries it. The first-touch `read_storage` reads through the same
-bounded call, so a planted file is not allocated whole.
+`InvalidData`. `storage_before_write` renames an over-quota or permission-denied file to the next
+`.aside` generation (the newest two copies are kept) and answers `Ok(None)` — an empty store, since
+the refused bytes cannot be compared — so the write lands. The quota itself does not move, only that
+origin's file is touched, a file that parses is compared and never kept aside, and a transient read
+error is still refused so the next tick retries it. The first-touch `read_storage` reads through the
+same bounded call, so a planted file is not allocated whole.
 
 Verify: `crates/meow-js/tests/storage_hardening.rs` pins the oversized and unreadable cases (the
 latter skipped as root), one aside copy across a second write, and a parseable store loading its
 entries with no aside; `storage_disk.rs` keeps its aside and prune cases green.
+Date: 2026-12-22.
+
 ## D523: a panic in a script slice clears the load flag, and a style write means what the mirror reads back
 
 Why: a review of the sliced-load and CSSOM-priority work found three things. A panic through
