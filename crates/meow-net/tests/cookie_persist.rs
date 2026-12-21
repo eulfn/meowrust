@@ -203,6 +203,26 @@ fn a_corrupt_file_starts_an_empty_jar_and_is_replaced_on_save() {
     assert!(file.contains("cc_keep=1"), "{file:?}");
 }
 
+/// A file whose header this build does not know is set aside as `cookies.tsv.bak` before the next save
+/// can replace it, so cookies written by an older or newer build survive the first save.
+#[test]
+fn a_file_with_an_unknown_header_is_set_aside_before_the_save_replaces_it() {
+    let _one = serialized();
+    let dir = TmpDir::new("cookie-unknown-header");
+    let original = "# meowrust cookies 9\n\
+                    127.0.0.1\t/\tunknown_header=1; Path=/; Expires=Thu, 01 Jan 2099 00:00:00 GMT\n";
+    std::fs::write(dir.join(FILE), original).unwrap();
+    meow_net::set_cookie_dir(Some(dir.to_path_buf()));
+    meow_net::save_cookies_now();
+    meow_net::set_cookie_dir(None);
+    assert_eq!(
+        std::fs::read_to_string(dir.join(format!("{FILE}.bak"))).unwrap(),
+        original,
+        "the original file was not kept"
+    );
+    assert!(saved(&dir).starts_with("# meowrust cookies 2\n"));
+}
+
 /// A `document.cookie` write with a `Max-Age` is saved the way a response's is — made absolute by the
 /// write and marked dirty by the write itself, never by the exit save — so a restart keeps it. The
 /// debounced writer is the only save here: nothing calls `save_cookies_now`.
