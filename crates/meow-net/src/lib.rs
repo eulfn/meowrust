@@ -3619,6 +3619,11 @@ fn file_hop_cookies(into: &ureq::Agent, url: &str, headers: &ureq::http::HeaderM
         .iter()
         .filter_map(|value| value.to_str().ok())
     {
+        // A hop on its own jar files by hand, so the drop in `send` never sees these: a `Secure` cookie
+        // a plain channel names is ignored whole (RFC 6265bis 5.6), as it is on the shared jar.
+        if secure_over_insecure(value, url) {
+            continue;
+        }
         // Saved cookies outlive the run: the jar keeps this string, so a `Max-Age` is made absolute.
         if let Ok(cookie) = ureq::Cookie::parse(cookie_persist::absolute_expiry(value), &uri) {
             let _ = jar.insert(cookie, &uri);
@@ -3626,10 +3631,11 @@ fn file_hop_cookies(into: &ureq::Agent, url: &str, headers: &ureq::http::HeaderM
     }
 }
 
-/// Put back the cookie a `Set-Cookie` replaced when it must not have. A value the prefix or public-suffix
-/// rule refuses is ignored, not an instruction to delete the cookie it replaced; a response over http
-/// leaves a `Secure` cookie alone ("leave secure cookies alone", 6265bis 5.4); and a `Domain=` cookie
-/// must not replace a host-only one of the same name, which a browser keeps as a separate cookie. ureq
+/// Put back the cookie a `Set-Cookie` replaced when it must not have. A value the prefix, public-suffix,
+/// `SameSite=None` or channel rule refuses is ignored, not an instruction to delete the cookie it
+/// replaced; a response over http leaves a `Secure` cookie alone ("leave secure cookies alone", 6265bis
+/// 5.4); and a `Domain=` cookie must not replace a host-only one of the same name, which a browser
+/// keeps as a separate cookie. ureq
 /// filed each of these inside `call()`, under cookie_store's shared `(domain, path, name)` key, before
 /// the drops above removed the entry — so the snapshot entry for the key is filed back here, before the
 /// cap counts it. The last `Set-Cookie` for a key is the one the jar kept; an accepted value the response
@@ -3676,11 +3682,13 @@ fn restore_clobbered_cookies(
         let refused_prefix = !prefixed_cookie_is_allowed(value);
         let refused_suffix = claims_public_suffix(value, url);
         let refused_none = insecure_none(value);
+        let refused_channel = secure_over_insecure(value, url);
         let secure_clobber = !https && old.secure().unwrap_or(false);
         let host_only_clobber = old.domain().is_none() && new.domain().is_some();
         if !(refused_prefix
             || refused_suffix
             || refused_none
+            || refused_channel
             || secure_clobber
             || host_only_clobber)
         {
@@ -3705,7 +3713,8 @@ fn restore_clobbered_cookies(
 /// [`restore_clobbered_cookies`] files with — keeps both, so a kept value is filed through it here: the
 /// next hop's snapshot can then see the flag and the setting, and both rules have something to act on.
 /// A value one of the refusal rules turned away — a prefix the name does not satisfy, a public suffix,
-/// a `SameSite=None` without `Secure` — is not filed again, which would undo the drop.
+/// a `SameSite=None` without `Secure`, a `Secure` cookie from a plain channel — is not filed again,
+/// which would undo the drop.
 fn keep_cookie_attributes(agent: &ureq::Agent, headers: &ureq::http::HeaderMap, url: &str) {
     let Ok(uri) = ureq::http::Uri::try_from(url) else {
         return;
@@ -3727,6 +3736,9 @@ fn keep_cookie_attributes(agent: &ureq::Agent, headers: &ureq::http::HeaderMap, 
         }
         let refused_suffix = claims_public_suffix(value, url);
         if refused_suffix || !prefixed_cookie_is_allowed(value) || insecure_none(value) {
+            continue;
+        }
+        if secure_over_insecure(value, url) {
             continue;
         }
         // Saved cookies outlive the run: the jar keeps this string, so a `Max-Age` is made absolute.
@@ -3793,6 +3805,46 @@ fn insecure_none(set_cookie: &str) -> bool {
     cookie::Cookie::parse(set_cookie).is_ok_and(|cookie| {
         cookie.same_site() == Some(cookie::SameSite::None) && cookie.secure() != Some(true)
     })
+}
+
+/// Whether a response's URL is a secure context for the cookie rules: https, or http on loopback — a
+/// `localhost` name, or a loopback address — the rule a page's own script write already reads in
+/// [`document_cookie::secure_context`], so the response path and the script path agree. A URL that
+/// cannot be read is not secure: a cookie refused there cannot be sent by mistake, and nothing here
+/// fails a request.
+fn secure_channel(url: &str) -> bool {
+    ureq::http::Uri::try_from(url).is_ok_and(|uri| document_cookie::secure_context(&uri))
+}
+
+/// Whether a `Set-Cookie` names `Secure` while the response that carried it arrived over a channel that
+/// is not a secure context. RFC 6265bis 5.6 ignores such a header whole: `Secure` is what keeps a
+/// cookie off a plain http connection, and one planted from there would ride the host's https requests
+/// later (cookie fixation). Read with the jar's own parser, as the prefix rules are.
+fn secure_over_insecure(set_cookie: &str, url: &str) -> bool {
+    cookie::Cookie::parse(set_cookie).is_ok_and(|cookie| cookie.secure() == Some(true))
+        && !secure_channel(url)
+}
+
+/// A `Secure` cookie a plain http response names is ignored whole (RFC 6265bis 5.6), so it is taken out
+/// of the jar before anything can file it again or count it: ureq stored it inside `call()`, before
+/// `send` saw the response, and [`keep_cookie_attributes`] would file the flag back. It runs before
+/// [`restore_clobbered_cookies`] so an http response that overwrote a cookie still has the jar's own
+/// value put back: the drop removes the attacker's header, not the cookie the jar held.
+fn drop_insecure_secure_cookies(agent: &ureq::Agent, headers: &ureq::http::HeaderMap, url: &str) {
+    let mut jar = agent.cookie_jar_lock();
+    for value in headers
+        .get_all(ureq::http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+    {
+        if !secure_over_insecure(value, url) {
+            continue;
+        }
+        let Some((name, domain, path, _)) = cap_key(value, url) else {
+            continue;
+        };
+        jar.remove(&domain, &path, &name);
+    }
 }
 
 /// The `SameSite=None` rule: ureq stores every `Set-Cookie` inside `call()`, so a `None` cookie without
@@ -3883,6 +3935,11 @@ fn cap_cookies(
         .iter()
         .filter_map(|value| value.to_str().ok())
     {
+        // A `Secure` cookie a plain channel names is ignored whole (RFC 6265bis 5.6), so it never takes
+        // a place in the order or counts against the site's cap.
+        if secure_over_insecure(value, url) {
+            continue;
+        }
         let Some((name, domain, path, _)) = cap_key(value, url) else {
             continue;
         };
@@ -4353,6 +4410,9 @@ fn send_start(
         // `SameSite=None` rule runs beside it for the same reason: a `None` cookie without `Secure` is
         // ignored whole (RFC 6265bis 5.6), so nothing it named is stored.
         drop_prefixed_cookies(filing, resp.headers(), &current);
+        // A `Secure` cookie a plain channel names is ignored whole (RFC 6265bis 5.6) and never counted;
+        // it must not ride the host's later https requests, and the restore below must not put one back.
+        drop_insecure_secure_cookies(filing, resp.headers(), &current);
         drop_insecure_none_cookies(filing, resp.headers(), &current);
         // ureq's own store dropped the `Secure` and `SameSite` attributes on the way into the jar; file
         // those values again through the jar's `Cookie::parse`, before the restore, the cap and the next
@@ -6761,5 +6821,75 @@ mod tests {
             !opened.metadata().is_ok_and(|meta| meta.is_file()),
             "a FIFO was taken for the regular file"
         );
+    }
+
+    /// RFC 6265bis 5.6: a `Secure` cookie that arrives over any channel but a secure one is ignored
+    /// whole, so a page on plain http cannot plant one that its host's later https requests would carry
+    /// (cookie fixation). A name that answers this machine gives the test a host that is not loopback by
+    /// its name and a plain http channel; the runtime's own rules see exactly that.
+    #[test]
+    fn a_secure_cookie_from_a_plain_http_response_is_ignored() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\n\
+                      Set-Cookie: fix27_secure=1; Secure; Path=/\r\n\
+                      Set-Cookie: fix27_plain=1; Path=/\r\n\
+                      Content-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            }
+        });
+        test_names::answer("plant.test", "127.0.0.1".parse().unwrap());
+        load_document(&format!("http://plant.test:{port}/plant")).expect("the load");
+        let held: Vec<String> = {
+            let jar = crate::agent().cookie_jar_lock();
+            jar.iter().map(|cookie| cookie.name().to_owned()).collect()
+        };
+        assert!(
+            !held.iter().any(|name| name == "fix27_secure"),
+            "a plain http response planted a Secure cookie: {held:?}"
+        );
+        assert!(
+            held.iter().any(|name| name == "fix27_plain"),
+            "the response's other cookie was dropped with it: {held:?}"
+        );
+    }
+
+    /// The channel table the rule reads — the script write's own `secure_context`, so the two paths cannot
+    /// drift: https and http on loopback are secure contexts, every other plain channel is not — the
+    /// private network and an IPv4-mapped loopback address are not loopback by that parser — and a URL
+    /// that cannot be read fails closed.
+    #[test]
+    fn https_and_loopback_http_are_secure_channels() {
+        for secure in [
+            "https://plant.test/",
+            "http://localhost/",
+            "http://127.0.0.1:9/",
+            "http://127.0.0.30:9/",
+            "http://[::1]:9/",
+        ] {
+            assert!(
+                secure_channel(secure),
+                "{secure} was not read as a secure channel"
+            );
+        }
+        for plain in [
+            "http://plant.test/",
+            "http://10.0.0.1/",
+            "http://0.0.0.0:9/",
+            "http://[::ffff:127.0.0.1]:9/",
+            "file:///tmp/x",
+            "not a url",
+        ] {
+            assert!(
+                !secure_channel(plain),
+                "{plain} was read as a secure channel"
+            );
+        }
     }
 }

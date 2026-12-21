@@ -5384,3 +5384,40 @@ reasons, and the reason names the same number as the limit. The existing `window
 `crates/meow-shell/tests/failure_paths.rs` proves any reason `present_result` reports prints
 `meow-shell: present failed: <reason>` and exits 1.
 Date: 2026-12-21.
+
+## D505: A `Secure` cookie must arrive over a secure channel
+
+Why: RFC 6265bis 5.6 ignores whole a `Secure` `Set-Cookie` that arrives over a channel that is not a
+secure context. `keep_cookie_attributes` filed the flag whatever the channel was, `cap_cookies`
+counted it, and `restore_clobbered_cookies` only undid an http overwrite of a cookie already marked
+`Secure`, so a response over plain http could plant one fresh, and the host's later https requests
+then carried it: cookie fixation, with the value the plain channel chose.
+
+How: `secure_channel(url)` reads https, or http on loopback — a `localhost` host or a loopback
+address — through `document_cookie::secure_context`, the function the page's own script write already
+uses, so the response path and the script path cannot drift; a URL it cannot read is not secure, so
+the cookie is refused and the request is never failed. `secure_over_insecure` reads `Secure` with the
+jar's own parser, as the prefix rules do. `drop_insecure_secure_cookies` takes the value out of the
+jar in `send`, before `keep_cookie_attributes` files the flag back, before `restore_clobbered_cookies`
+could put it back and before `cap_cookies` counts it; `keep_cookie_attributes`, `cap_cookies` and
+`file_hop_cookies` skip the header themselves (a hop files by hand and the drop in `send` never sees
+its jar), and `restore_clobbered_cookies` treats a refused-channel header as a refused header, so the
+cookie it replaced is put back.
+
+Not covered: the loopback exception is what browsers do (a secure context), not what the draft's 5.6
+literally says (the scheme must be https). A `.localhost` subdomain or an IPv4-mapped loopback address
+is not loopback by the shared script parser either, so both paths treat them as plain and the two
+rules stay identical. The proxy tests' http overwrite case moved to `tests/it/cookies.rs`.
+
+Ceiling: no loop, retry or recursion past the response's own `Set-Cookie` headers, which the existing
+cap bounds; no cap is raised, bypassed or dropped. The one hostile-page case — an http response
+planting a `Secure` cookie that its host's https requests would carry — is the case the tests prove is
+refused.
+
+Verify: `an_http_response_cannot_plant_a_secure_cookie_for_its_hosts_https_requests` in
+`crates/meow-net/tests/it/cookies.rs` was RED first (the https request carried `sp_plant=1`) and GREEN
+after; `an_https_response_keeps_its_secure_cookie`, `an_http_loopback_response_keeps_its_secure_cookie`
+and `an_http_response_cannot_replace_an_https_secure_cookie` prove nothing else moved;
+`a_secure_cookie_from_a_plain_http_response_is_ignored` and `https_and_loopback_http_are_secure_channels`
+in `crates/meow-net/src/lib.rs` hold the unit path and the channel table.
+Date: 2026-12-21.

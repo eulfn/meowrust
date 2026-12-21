@@ -36,7 +36,7 @@ fn document_jar(doc_url: &str) -> Option<(ureq::Agent, &'static Mutex<VecDeque<C
 /// Whether a request to `url` may carry a `Secure` cookie, by the jar's own rule: https, or a loopback
 /// host, which `cookie_store` counts as secure too. Read the same way here, the page sees exactly the
 /// `Secure` cookies its requests send.
-fn secure_context(uri: &ureq::http::Uri) -> bool {
+pub(super) fn secure_context(uri: &ureq::http::Uri) -> bool {
     if uri.scheme_str() == Some("https") {
         return true;
     }
