@@ -2634,6 +2634,28 @@ pub fn mouse_action(button: MouseButton) -> Option<Action> {
 /// what a 100 kB paste costs every completion lookup and title update after it.
 pub const MAX_ENTRY_BYTES: usize = 8 * 1024;
 
+/// How many characters of a long address the title shows on each side of the caret or selection
+/// (The address-bar title windows a long address): past that the text is clipped with `…`, so the
+/// caret marker and the text around it stay in view instead of the whole entry in the window title.
+const TITLE_WINDOW: usize = 40;
+
+/// The byte offset of the character `n` characters before `at`, or 0 when fewer than `n` come before.
+fn back_chars(text: &str, at: usize, n: usize) -> usize {
+    text[..at]
+        .char_indices()
+        .rev()
+        .nth(n - 1)
+        .map_or(0, |(index, _)| index)
+}
+
+/// The byte offset `n` characters after `at`, or the text's end when fewer than `n` come after.
+fn ahead_chars(text: &str, at: usize, n: usize) -> usize {
+    text[at..]
+        .char_indices()
+        .nth(n)
+        .map_or(text.len(), |(index, _)| at + index)
+}
+
 /// A character a pasted address loses: a control character, or a bidi override or isolate.
 fn unpastable(c: char) -> bool {
     c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
@@ -2980,7 +3002,7 @@ impl UrlEntry {
         } else {
             "(Enter loads, Esc cancels)"
         };
-        let typed = self.shown();
+        let typed = self.windowed_shown();
         match &self.hint {
             // The match and the title are shown, so what Enter loads is what the user read; both are
             // flattened first, because a page's title is the page's to choose (T4).
@@ -3012,6 +3034,48 @@ impl UrlEntry {
         } else {
             format!("{}│{}", &self.text[..at], &self.text[at..])
         }
+    }
+
+    /// [`shown`](Self::shown) windowed to [`TITLE_WINDOW`] characters either side of the caret or
+    /// selection (The address-bar title windows a long address): a longer entry is clipped with `…`,
+    /// and a selected span longer than the window is clipped inside its brackets. An entry that fits
+    /// comes out exactly as `shown` does.
+    fn windowed_shown(&self) -> String {
+        let text = &self.text;
+        let at = self.at();
+        let mut out = String::new();
+        if let Some((from, to)) = self.range() {
+            let head = back_chars(text, from, TITLE_WINDOW);
+            let selected = ahead_chars(text, from, TITLE_WINDOW).min(to);
+            let tail = ahead_chars(text, to, TITLE_WINDOW);
+            if head > 0 {
+                out.push('…');
+            }
+            out.push_str(&text[head..from]);
+            out.push('[');
+            out.push_str(&text[from..selected]);
+            if selected < to {
+                out.push('…');
+            }
+            out.push(']');
+            out.push_str(&text[to..tail]);
+            if tail < text.len() {
+                out.push('…');
+            }
+            return out;
+        }
+        let head = back_chars(text, at, TITLE_WINDOW);
+        let tail = ahead_chars(text, at, TITLE_WINDOW);
+        if head > 0 {
+            out.push('…');
+        }
+        out.push_str(&text[head..at]);
+        out.push(if at == text.len() { '_' } else { '│' });
+        out.push_str(&text[at..tail]);
+        if tail < text.len() {
+            out.push('…');
+        }
+        out
     }
 }
 
