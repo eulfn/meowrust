@@ -666,3 +666,40 @@ fn a_new_page_gets_its_own_module_count() {
     });
     assert_eq!(second.0, "ok", "{:?}", second.1);
 }
+
+/// A page whose `imports` holds exactly `entries` specifiers, `app` among them, and a module that
+/// imports `app`.
+fn import_map_page(entries: usize) -> String {
+    let mut imports = String::new();
+    for i in 0..entries.saturating_sub(1) {
+        imports.push_str(&format!("\"k{i}\":\"/app.js\","));
+    }
+    imports.push_str("\"app\":\"/app.js\"");
+    format!(
+        "<script type=\"importmap\">{{\"imports\":{{{imports}}}}}</script>\
+         <script type=module>import app from 'app'; L(app);</script>"
+    )
+}
+
+/// An import map is bounded like every other page-controlled list: more than 1024 entries and the
+/// whole map is ignored, so no page hands the resolver a map whose scan per specifier can hang it.
+#[test]
+fn an_import_map_over_1024_entries_is_ignored() {
+    let base = serve(&[("/app.js", "export default 'first';")]);
+    let (got, errors) = run(&import_map_page(1025), &format!("{base}/page.html"));
+    assert!(got.is_empty(), "{got:?} {errors:?}");
+    assert!(
+        errors
+            .iter()
+            .any(|line| line.contains("import map ignored")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn an_import_map_of_1024_entries_is_accepted() {
+    let base = serve(&[("/app.js", "export default 'first';")]);
+    let (got, errors) = run(&import_map_page(1024), &format!("{base}/page.html"));
+    assert_eq!(got, "first", "{errors:?}");
+    assert!(errors.is_empty(), "{errors:?}");
+}

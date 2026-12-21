@@ -33,6 +33,11 @@ pub(crate) const MAX_MODULES: usize = 512;
 /// Most bytes of module source one page may load.
 pub(crate) const MAX_MODULE_BYTES: usize = 32 << 20;
 
+/// Most entries one page's import map may hold: each specifier in `imports`, and each scope with its
+/// specifiers. Every specifier resolved scans the whole map, so an unbounded map is a hang a page can
+/// hand the one thread every tab shares; a map past the cap is ignored whole.
+pub(crate) const MAX_IMPORT_MAP_ENTRIES: usize = 1024;
+
 thread_local! {
     /// The body cap a `data:` module is read under: [`meow_net::MAX_BODY_BYTES`], or the value a test
     /// set through [`with_data_module_cap`](crate::with_data_module_cap).
@@ -150,15 +155,21 @@ pub(crate) struct ImportMap {
 impl ImportMap {
     pub(crate) fn parse(ctx: &Ctx<'_>, base: &url::Url, text: &str) -> rquickjs::Result<Self> {
         let mut map = Self::default();
+        let mut count = 0;
         for entry in json_object(ctx.json_parse(text)?)?.props::<String, rquickjs::Value>() {
             let (key, value) = entry?;
             match key.as_str() {
-                "imports" => map.imports = specifier_map(base, value)?,
+                "imports" => map.imports = specifier_map(base, value, &mut count)?,
                 "scopes" => {
                     for scope in json_object(value)?.props::<String, rquickjs::Value>() {
                         let (prefix, entries) = scope?;
+                        count += 1;
+                        if count > MAX_IMPORT_MAP_ENTRIES {
+                            return Err(import_map_over_cap());
+                        }
                         if let Ok(prefix) = base.join(&prefix) {
-                            map.scopes.push((prefix, specifier_map(base, entries)?));
+                            map.scopes
+                                .push((prefix, specifier_map(base, entries, &mut count)?));
                         }
                     }
                     map.scopes
@@ -192,10 +203,22 @@ fn json_object(value: rquickjs::Value<'_>) -> rquickjs::Result<rquickjs::Object<
         .ok_or_else(|| Error::new_from_js("JSON value", "import map object"))
 }
 
-fn specifier_map(base: &url::Url, value: rquickjs::Value<'_>) -> rquickjs::Result<SpecifierMap> {
+fn import_map_over_cap() -> Error {
+    Error::new_from_js("JSON value", "import map over 1024 entries")
+}
+
+fn specifier_map(
+    base: &url::Url,
+    value: rquickjs::Value<'_>,
+    count: &mut usize,
+) -> rquickjs::Result<SpecifierMap> {
     let mut entries = HashMap::new();
     for entry in json_object(value)?.props::<String, rquickjs::Value>() {
         let (key, value) = entry?;
+        *count += 1;
+        if *count > MAX_IMPORT_MAP_ENTRIES {
+            return Err(import_map_over_cap());
+        }
         if key.is_empty() {
             continue;
         }
