@@ -242,3 +242,80 @@ fn a_fragment_navigation_glides() {
     run_frames(&mut doc, t);
     assert!(y(&doc) > 3000.0, "{}", y(&doc));
 }
+
+/// A page with a `#far` link near its top, its target 4000 px down. The link sits off the corner: a
+/// synthetic click lands on its top-left, which at (0, 0) is also on the zero-size script.
+fn link_page() -> PageDoc {
+    timed_page(
+        "var a = document.createElement('a'); a.id = 'go'; a.href = '#far'; a.textContent = 'go';\
+         a.style.display = 'block'; a.style.margin = '30px';\
+         document.body.insertBefore(a, document.body.firstChild);",
+    )
+}
+
+fn click(doc: &mut PageDoc, id: &str) {
+    use blitz_dom::Document;
+    use blitz_traits::events::{UiEvent, UiEventData};
+    let node = doc.get_element_by_id(id).expect("link");
+    let event = doc
+        .get_node(node)
+        .expect("node")
+        .synthetic_click_event_data(Default::default());
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(event.clone())));
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(event)));
+}
+
+/// Ends `doc`'s glide and checks it stopped with `#far` at the top and one `scrollend`.
+fn ends_on_far(doc: &mut PageDoc) {
+    run_frames(doc, Instant::now() + GLIDE);
+    let far = doc.get_element_by_id("far").expect("far");
+    let top = doc.get_client_bounding_rect(far).expect("a box").y;
+    assert!(top.abs() < 1.0, "the target ended {top} px from the top");
+    assert_eq!(log(doc).matches('e').count(), 1, "{}", log(doc));
+}
+
+/// A clicked `#far` link glides to its target (Clicked fragment links glide): the click leaves the
+/// viewport short of it with a glide running, and the glide ends on it.
+#[test]
+fn a_clicked_fragment_link_glides() {
+    let mut doc = link_page();
+    doc.resolve_frame(Timestamp::ZERO);
+    click(&mut doc, "go");
+    assert!(
+        doc.next_scroll_frame(Instant::now()).is_some(),
+        "the click jumped (at {})",
+        y(&doc)
+    );
+    assert!(y(&doc) < 3000.0, "{}", y(&doc));
+    ends_on_far(&mut doc);
+}
+
+/// Enter on a focused `#far` link is the same click, so it glides too.
+#[test]
+fn enter_on_a_focused_fragment_link_glides() {
+    let mut doc = link_page();
+    doc.resolve_frame(Timestamp::ZERO);
+    let go = doc.get_element_by_id("go").expect("link");
+    assert!(doc.set_focus_to(go));
+    doc.activate(false);
+    assert!(
+        doc.next_scroll_frame(Instant::now()).is_some(),
+        "Enter jumped (at {})",
+        y(&doc)
+    );
+    ends_on_far(&mut doc);
+}
+
+/// A link to another page is a navigation, not a scroll: its click starts no glide.
+#[test]
+fn a_clicked_link_to_another_page_starts_no_glide() {
+    let mut doc = timed_page(
+        "var a = document.createElement('a'); a.id = 'go'; a.href = 'other.html'; a.textContent = 'go';\
+         a.style.display = 'block'; a.style.margin = '30px';\
+         document.body.insertBefore(a, document.body.firstChild);",
+    );
+    doc.resolve_frame(Timestamp::ZERO);
+    click(&mut doc, "go");
+    assert!(doc.next_scroll_frame(Instant::now()).is_none());
+    assert_eq!(y(&doc), 0.0);
+}

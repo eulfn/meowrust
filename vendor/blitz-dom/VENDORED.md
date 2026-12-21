@@ -141,4 +141,14 @@
   lengths pass through `stylo_taffy::convert::layout_px`, the same clamp.
 - Verify: `crates/meow-css-smoke/tests/layout.rs::a_pages_huge_text_lengths_stay_inside_the_layout_clamp`.
 
+## Seventh change: a clicked fragment link's scroll is recorded (`src/events/pointer.rs`, `src/document.rs`)
+
+- Why: a clicked same-document `#fragment` link is scrolled to inside the anchor arm of the click
+  handler, so the shell cannot tell that move from any other and the page jumped where the shell glides
+  every other fragment move (D517).
+- The change: when that arm's `scroll_to_fragment` finds a target it sets `fragment_clicked` on the
+  document, and `BaseDocument::take_fragment_click` returns and clears it. Nothing else in the click
+  changes: the scroll still happens there, and a link elsewhere is still a navigation.
+- Verify: `crates/meow-shell/tests/smooth_scroll.rs::a_clicked_fragment_link_glides`.
+
 Nothing else upstream changed.

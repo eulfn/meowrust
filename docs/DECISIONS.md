@@ -6057,3 +6057,26 @@ RED first (`text-indent: [0.0, 0.0, 3.4028235e38, 19.0]`) and GREEN after, and t
 green; `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and the
 `history`, `layout`, `corpus` and `navigation` test files are clean.
 Date: 2026-12-22.
+## D517: Clicked fragment links glide
+
+Why: after D513 a fragment navigation the window routes glided, but a clicked `#fragment` link, and Enter
+on a focused one (the same pointer click, through `PageDoc::activate`), still jumped: blitz-dom scrolls to
+the fragment inside its own click handling, before the shell hears of it.
+
+How: the smallest vendored change (`vendor/blitz-dom/VENDORED.md`, seventh change). blitz-dom's anchor arm
+in `events/pointer.rs` records that its same-document fragment scroll found a target, and
+`BaseDocument::take_fragment_click` hands that record out once. `PageDoc::handle_ui_event` notes the
+viewport before each event and, when the event left that record, glides from there to where Blitz put
+the page, through D513's `glide_from`: the jump is put back before anything has heard it and the same
+distance is glided, ending with one `scrollend`. A click that moved nothing starts no glide, and a link to
+another page is still a navigation.
+
+Not covered, and recorded in KNOWN_ISSUES: the wheel, element scroll containers and CSS
+`scroll-behavior`. A clicked fragment link still adds no history entry and fires no `hashchange`, as before.
+
+Ceiling: one bool on the document and the one glide of D511.
+
+Verify: `crates/meow-shell/tests/smooth_scroll.rs`: `a_clicked_fragment_link_glides` and
+`enter_on_a_focused_fragment_link_glides` were RED first (the viewport jumped to the target in the click)
+and GREEN after; `a_clicked_link_to_another_page_starts_no_glide` stays green.
+Date: 2026-12-21.

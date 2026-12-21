@@ -362,6 +362,9 @@ pub struct BaseDocument {
     pub(crate) scrollbar_activity: HashMap<NodeId, ScrollbarFade>,
     /// Whether and what kind of scroll animation is currently in progress
     pub(crate) scroll_animation: ScrollAnimationState,
+    /// Meowrust: a clicked same-document `#fragment` link scrolled the viewport while the click was
+    /// handled; the shell takes it to glide that move (`take_fragment_click`).
+    pub(crate) fragment_clicked: bool,
     /// Scrollers which have moved and are awaiting a `scrollend` event. Includes scrolls
     /// which have already ended but whose `scrollend` has not been queued yet.
     pub(crate) active_scroll_nodes: Vec<ScrollTarget>,
@@ -616,6 +619,7 @@ impl BaseDocument {
             hovered_scrollbar: None,
             scrollbar_activity: HashMap::new(),
             scroll_animation: ScrollAnimationState::None,
+            fragment_clicked: false,
             active_scroll_nodes: Vec::new(),
             pending_events: EventQueue::default(),
             resize_observers: HashMap::new(),
@@ -2914,6 +2918,12 @@ impl BaseDocument {
 
         // Else fallback to default cursor
         Some(CursorIcon::Default)
+    }
+
+    /// Meowrust: whether a clicked same-document `#fragment` link scrolled since the last call, and
+    /// clears it.
+    pub fn take_fragment_click(&mut self) -> bool {
+        std::mem::take(&mut self.fragment_clicked)
     }
 
     pub fn viewport_scroll(&self) -> crate::Point<f64> {
