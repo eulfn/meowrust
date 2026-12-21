@@ -97,9 +97,9 @@ Ordered by how often an ordinary website runs into it. Each names the file or is
 1. **Heavy pages are slow to finish.** The window paints the markup first (F019) and fetches the scripts six at
    a time off its thread, so it keeps taking keys meanwhile (`crates/meow-shell/tests/script_prefetch.rs`), and
    the scripts now run in 50 ms slices, one slice a turn, with a paint and input between turns (D442,
-   `crates/meow-shell/tests/script_slices.rs`); but they still share the 5 s page budget
-   (`docs/findings/014-load-speed.md`), so `bbc.com/news` still takes several seconds to settle and its
-   largest bundles end at the budget.
+   `crates/meow-shell/tests/script_slices.rs`). Sliced loads have a separate 30 s execution allowance
+   (D495), with a 2 s interrupt per script. The BBC News survey measured about 5 s of script execution
+   before this change (`docs/findings/014-load-speed.md`).
 2. **One `innerHTML` (or `setText`) call cannot be interrupted** by the JS budget (KNOWN_ISSUES.md, J2); the parse
    is linear now (`crates/meow-shell/tests/inner_html_scale.rs`), so the largest call the node budget admits is under a second.
 3. **The loading state is a thin bar and a stop button.** Navigation fetches on a worker, and Esc or the ×

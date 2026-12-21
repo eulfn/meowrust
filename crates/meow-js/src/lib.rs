@@ -36,9 +36,12 @@ mod worker;
 pub const MEMORY_LIMIT: usize = 64 << 20;
 /// Wall-clock budget for one script (and for the microtasks it queued); past it the script is interrupted.
 pub const SCRIPT_BUDGET: Duration = Duration::from_secs(2);
-/// The most JS time a page can have banked: a burst of this much, across its scripts and callbacks, and a
-/// callback's [`SCRIPT_BUDGET`] is clamped to what is left of it.
+/// The most JS time a page can have banked outside a sliced load. Each call's
+/// [`SCRIPT_BUDGET`] is clamped to what is left of it.
 pub const PAGE_BUDGET: Duration = Duration::from_secs(5);
+/// Heavy pages run their scripts to the end: allow six times the observed ~5 s load on BBC News,
+/// while bounding a long queue of scripts that each stay inside their own interrupt budget.
+const LOAD_BUDGET: Duration = Duration::from_secs(30);
 /// How much of the page's spent budget comes back per unit of idle time (FR4): a page that has used its
 /// burst earns a quarter of a second of JS per second it is not running, so a long-lived page keeps
 /// answering events and timers, while a script that runs back to back still hits the burst cap, and one
@@ -1500,6 +1503,8 @@ pub struct Js {
     /// Time spent inside JS so far (S6). The page budget is this, not time since load: an idle page
     /// must keep working when the user clicks 5 s after it loaded.
     spent: Cell<Duration>,
+    load_spent: Cell<Duration>,
+    in_load_slice: Cell<bool>,
     /// When the last call into JS ended (or the engine started): idle time since then refills `spent`.
     last: Cell<Instant>,
     /// Whether this page is the active tab (D129); a hidden tab refills at [`PAGE_REFILL_HIDDEN`].
@@ -1507,7 +1512,7 @@ pub struct Js {
     /// The viewport offset the page's `scrollY`/`pageYOffset` read: the shell writes it at the start of
     /// every call into JS and after a move, so a script sees the offset as of its start.
     scroll_y: Rc<Cell<f64>>,
-    /// The end of the current Rust-to-JS call's share of what is left of [`PAGE_BUDGET`]: callbacks
+    /// The end of the current Rust-to-JS call's share of the page or load budget: callbacks
     /// inside one call never run past it, however often a budget is reset.
     page_deadline: Rc<Cell<Instant>>,
     /// The address the document was loaded from, as `location` reports it: [`Js::run_scripts`]
@@ -1959,6 +1964,8 @@ impl Js {
             idb,
             t0,
             spent: Cell::new(Duration::ZERO),
+            load_spent: Cell::new(Duration::ZERO),
+            in_load_slice: Cell::new(false),
             last: Cell::new(t0),
             visible: Cell::new(true),
             page_deadline,
@@ -2081,13 +2088,17 @@ impl Js {
     }
 
     /// Start of a call into JS: it gets at most `SCRIPT_BUDGET`, and never more than what is left of
-    /// the page's [`PAGE_BUDGET`] of JS time. Returns the start, for [`charge`](Self::charge).
+    /// the current page or load allowance. Returns the start, for [`charge`](Self::charge).
     fn reset_budget(&self) -> Instant {
         let now = Instant::now();
         self.refill(now);
-        let budget = PAGE_BUDGET_OVERRIDE.with(Cell::get).unwrap_or(PAGE_BUDGET);
+        let left = if self.in_load_slice.get() {
+            LOAD_BUDGET.saturating_sub(self.load_spent.get())
+        } else {
+            let budget = PAGE_BUDGET_OVERRIDE.with(Cell::get).unwrap_or(PAGE_BUDGET);
+            budget.saturating_sub(self.spent.get())
+        };
         let script = script_budget();
-        let left = budget.saturating_sub(self.spent.get());
         self.page_deadline.set(now + left);
         self.deadline.set((now + script).min(now + left));
         now
@@ -2142,10 +2153,16 @@ impl Js {
         self.scroll_y.set(y);
     }
 
-    /// End of a call into JS: the time it took comes off the page budget.
+    /// End of a call into JS: charge the allowance that supplied its deadline.
     fn charge(&self, start: Instant) {
-        self.spent.set(self.spent.get() + start.elapsed());
-        self.last.set(Instant::now());
+        let now = Instant::now();
+        let spent = if self.in_load_slice.get() {
+            &self.load_spent
+        } else {
+            &self.spent
+        };
+        spent.set(spent.get() + now.duration_since(start));
+        self.last.set(now);
     }
 
     /// Run `f` with the page's document swapped into the engine's `Rc` (what the natives read), then swap it
@@ -6952,6 +6969,7 @@ impl Js {
             let deadline = Instant::now() + batch_deadline().min(PAGE_BUDGET);
             modules::prefetch(&self.modules, &roots, deadline);
         }
+        self.load_spent.set(Duration::ZERO);
         *self.script_queue.borrow_mut() = Some(scripts.into());
     }
 
@@ -6964,6 +6982,8 @@ impl Js {
     /// Run the next of the document's scripts, in document order, until `slice` has passed: at least
     /// one script runs, and a script is never cut for the slice (its own budget still is). When the
     /// last one has run, `DOMContentLoaded` and `load` fire in this same call and the run is over.
+    /// Finite slices share [`LOAD_BUDGET`], including those events. The one-call path
+    /// (`Duration::MAX`) uses the page budget.
     /// Returns whether it is over, and the errors of the scripts this call ran. With no run under way
     /// it does nothing and answers `true`.
     pub fn run_script_slice(
@@ -6974,6 +6994,7 @@ impl Js {
         if !self.scripts_running() {
             return (true, Vec::new());
         }
+        self.in_load_slice.set(slice != Duration::MAX);
         let started = Instant::now();
         let mut errors = vec![];
         let done = self.enter(doc, |_| {
@@ -7029,6 +7050,7 @@ impl Js {
             }
             empty
         });
+        self.in_load_slice.set(false);
         for e in self.take_errors() {
             push_error(&mut errors, e);
         }

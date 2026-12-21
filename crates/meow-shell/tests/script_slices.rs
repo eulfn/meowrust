@@ -18,6 +18,7 @@ const HEAVY: &str = r#"<title>markup</title><body><p id=log></p>
     <script>
       function busy() { var end = Date.now() + 40; while (Date.now() < end) {} }
       function note(s) { document.getElementById("log").textContent += s + ";"; }
+      document.addEventListener("DOMContentLoaded", function () { note("dcl"); });
       window.addEventListener("load", function () { note("load"); });
       busy(); note("1");
     </script>
@@ -47,7 +48,7 @@ fn a_heavy_page_runs_one_slice_a_turn_and_ends_as_one_run_does() {
     let last = meow_shell::run_script_slice_and_label(&mut page, &links, "fallback", slice);
     assert_eq!(last.as_deref(), Some("scripted"));
     assert!(!page.scripts_due());
-    assert_eq!(text(&page, "log"), "1;2;3;load;");
+    assert_eq!(text(&page, "log"), "1;2;3;dcl;load;");
 
     let mut whole = meow_shell::build_page_unscripted(HEAVY, "https://heavy.test/", None);
     let label = meow_shell::run_scripts_and_label(&mut whole, &links, "fallback");
@@ -95,4 +96,29 @@ fn a_slice_past_a_limit_is_refused_before_the_next_paint() {
     assert!(measure(&page).text < MAX_TEXT_BYTES);
     assert!(!page.scripts_due());
     assert_ne!(label.as_deref(), Some("second ran"));
+}
+
+#[test]
+fn the_window_finishes_a_load_past_the_page_budget() {
+    let links = LinkNav::new(|| {});
+    let html = HEAVY.replace("+ 40", "+ 120");
+    let mut page = meow_shell::build_page_unscripted(&html, "https://heavy.test/", None);
+
+    meow_js::with_page_budget(Duration::from_millis(300), || {
+        for (expected, label) in [
+            ("1;", None),
+            ("1;2;", None),
+            ("1;2;3;dcl;load;", Some("scripted")),
+        ] {
+            let result = meow_shell::run_script_slice_and_label(
+                &mut page,
+                &links,
+                "fallback",
+                meow_shell::SCRIPT_SLICE,
+            );
+            assert_eq!(result.as_deref(), label);
+            assert_eq!(text(&page, "log"), expected);
+        }
+        assert!(!page.scripts_due());
+    });
 }
