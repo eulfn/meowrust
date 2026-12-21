@@ -5113,7 +5113,9 @@ through, so the name check was the only judgement left and two arms had none: a 
 How: the check moved above the `match route.jar`, so every hop of a page-started navigation asks the
 same question with the same wording before its jar is chosen; a load the user starts names no initiator
 and is still never judged. Same map, same refusal, no new reason; the check resolves the hop's own
-name, so it costs one lookup per hop, bounded by the hop cap.
+name, so it costs one lookup per hop, bounded by the hop cap. The user-visible effect: a public page
+linking to a LAN device whose certificate the user accepted (a router on 192.168.x) is now refused,
+where it loaded before; typing that address still works.
 
 Verify: `crates/meow-net/tests/redirect_proxy.rs` was RED on staging first
 (`a_proxied_redirect_hop_cannot_carry_a_page_started_navigation_to_this_machine`: the proxy forwarded
