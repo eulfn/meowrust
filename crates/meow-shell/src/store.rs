@@ -411,8 +411,10 @@ impl Store {
         self.write_bookmarks(records);
     }
 
-    /// Remove all matching records through the capped writer, keeping the first backup.
-    /// A missing URL leaves both files untouched. Return true only after a successful rewrite.
+    /// Remove all matching records through the capped writer. A missing URL leaves both files
+    /// untouched. A backup is written only for a damaged file, as in [`Store::bookmark`], so a
+    /// removal from a clean file leaves the one `.bak` slot for the damaged rewrite after it. Return
+    /// true only after a successful rewrite.
     pub fn unbookmark(&self, url: &str) -> bool {
         if url.len() > RECORD_URL_MAX {
             return false;
@@ -432,7 +434,7 @@ impl Store {
         if records.len() == before {
             return false;
         }
-        if !self.backup_once(dir, &bytes) {
+        if damaged(&bytes) && !self.backup_once(dir, &bytes) {
             return false;
         }
         self.write_bookmarks(records)
