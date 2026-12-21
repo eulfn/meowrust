@@ -5635,3 +5635,34 @@ fetch failed (offline?)`; with `MEOW_ALLOW_SKIP=1` it fetched nothing. A second 
 printed "already at" for both. With the data in place, the gate printed `CONFORMANCE ok html5lib=1161/1973`
 and `CONFORMANCE ok html5lib-tokenizer=6793/6824`.
 Date: 2026-12-21.
+
+## D516: Ctrl+Shift+B undoes its own last removal
+
+Why: Ctrl+Shift+B removed the current page's bookmark with no way back — a mis-key on a page whose bookmark
+held the only record of a long address lost it — and the title said "No bookmark removed" even when the
+rewrite had failed and the record was still in the file.
+
+How: `Store::unbookmark` answers `Option<Entry>` — the first record it removed, with the URL as saved, its
+title and its own time — and the window keeps that record in an undo slot (`Shell.removed`, holding the page
+URL the removal was made from). A Ctrl+Shift+B on that same page that finds nothing to remove puts the record
+back through the new `Store::restore`, which writes it with the time it had, after every record of the same or
+an older second, so a record removed from an ordered file lands where it left; the title says "Bookmark
+restored". Ctrl+D and a successful removal on another page replace or clear the slot. A `None` is no longer
+read as "nothing matched": `Store::is_bookmarked` asks the file, so a rewrite that failed fills no slot and
+says "Cannot remove bookmark", never offering to restore a record the file still holds. The slot lives for the
+run only: nothing about it is written to disk.
+
+Not covered: only one record is kept for undo (a page's normalised duplicates are all removed and only the
+first can come back); a restart forgets the slot; records of one second have no order of their own, so a
+restored record joins the end of its second rather than the exact position it left.
+
+Ceiling: the slot holds one `Entry` bounded by `RECORD_URL_MAX`; `restore` writes through the same capped
+writer (`BOOKMARKS_MAX` records, `BOOKMARKS_MAX_BYTES`); and a press costs one file read, the same read the
+removal already made.
+
+Verify: `crates/meow-shell/tests/bookmarks.rs` was RED first (no `Option`, no `restore`, no `is_bookmarked`)
+and GREEN after: a removal hands back the record with its URL, title and time; `restore` leaves the file the
+removal found, byte for byte, with its old time; the restored record can be removed again with the same
+answer; a read-only data home removes nothing, leaves nothing to restore and keeps `is_bookmarked` true.
+`cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
+Date: 2026-12-21.

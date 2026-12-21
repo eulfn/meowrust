@@ -421,10 +421,44 @@ impl Store {
 
     /// Remove all matching records through the capped writer. A missing URL leaves both files
     /// untouched. A backup is written only for a damaged file, as in [`Store::bookmark`], so a
-    /// removal from a clean file leaves the one `.bak` slot for the damaged rewrite after it. Return
-    /// true only after a successful rewrite.
-    pub fn unbookmark(&self, url: &str) -> bool {
+    /// removal from a clean file leaves the one `.bak` slot for the damaged rewrite after it. Answers
+    /// `Some` of the first record it removed — the URL as saved, its title and its own time, ready for
+    /// [`Store::restore`] — and `None` when nothing matched or the rewrite failed; a `None` is not a
+    /// promise the record went, so ask [`Store::is_bookmarked`] which one it was.
+    pub fn unbookmark(&self, url: &str) -> Option<Entry> {
         if url.len() > RECORD_URL_MAX {
+            return None;
+        }
+        let Some(dir) = &self.dir else {
+            return None;
+        };
+        let bytes = self.bookmarks_bytes(dir)?;
+        let Ok(target) = meow_nav::Url::parse(url) else {
+            return None;
+        };
+        let mut removed = None;
+        let mut records = self.bookmarks();
+        records.retain(|entry| {
+            let same = same_address(&entry.url, url, Some(&target));
+            if same && removed.is_none() {
+                removed = Some(entry.clone());
+            }
+            !same
+        });
+        let removed = removed?;
+        if damaged(&bytes) && !self.backup_once(dir, &bytes) {
+            return None;
+        }
+        self.write_bookmarks(records).then_some(removed)
+    }
+
+    /// Put a record [`Store::unbookmark`] handed back into the file with the time it had, at the place
+    /// that time names: after every record of the same or an older second, before the first newer one,
+    /// so a record removed from a file whose times are ordered lands where it left. Among records of
+    /// one second it joins the end of that second's run. Goes through the capped writer and copies a
+    /// damaged file aside first, as [`Store::bookmark`] does; true only after a successful rewrite.
+    pub fn restore(&self, entry: Entry) -> bool {
+        if entry.url.len() > RECORD_URL_MAX {
             return false;
         }
         let Some(dir) = &self.dir else {
@@ -433,19 +467,31 @@ impl Store {
         let Some(bytes) = self.bookmarks_bytes(dir) else {
             return false;
         };
-        let Ok(target) = meow_nav::Url::parse(url) else {
-            return false;
-        };
-        let mut records = self.bookmarks();
-        let before = records.len();
-        records.retain(|entry| !same_address(&entry.url, url, Some(&target)));
-        if records.len() == before {
-            return false;
-        }
         if damaged(&bytes) && !self.backup_once(dir, &bytes) {
             return false;
         }
+        let at = entry.time.parse::<u64>().ok();
+        let mut records = self.bookmarks();
+        let after = records
+            .iter()
+            .position(|old| {
+                at.is_some_and(|at| old.time.parse::<u64>().ok().is_some_and(|old| old > at))
+            })
+            .unwrap_or(records.len());
+        records.insert(after, entry);
         self.write_bookmarks(records)
+    }
+
+    /// Whether a record for `url` is in the file now, by the same match [`Store::unbookmark`] uses.
+    /// `unbookmark` answers `None` both for a URL it did not find and for a rewrite that failed; this
+    /// tells the two apart, so the window can say the record is still there rather than gone.
+    pub fn is_bookmarked(&self, url: &str) -> bool {
+        let Ok(target) = meow_nav::Url::parse(url) else {
+            return false;
+        };
+        self.bookmarks()
+            .iter()
+            .any(|entry| same_address(&entry.url, url, Some(&target)))
     }
 
     /// The bookmarks file's bytes for a rewrite: `None` when there is no data home, or the file
