@@ -4808,10 +4808,10 @@ Two things moved with it, both stricter: a page-started top-level hop also holds
 over the connection itself (`PublicOnly`), so an answer that changes between the lookup and the connect
 still reaches nothing; and only the user's own top-level load may mark a host local (`TopLevel`), since
 a page-started navigation that found its own name here was refused and recording that answer would
-have let the same page lift the judgement off its own host on its next try. Two boundaries stay, and
-are recorded in KNOWN_ISSUES: a navigation to a host the user accepted a certificate for keeps the
-accepted-host route, and a cached copy of a URL the user fetched themselves can be shown without a
-lookup because no connection is made.
+have let the same page lift the judgement off its own host on its next try. The hop check sits above
+the choice of jar, so a cross-site hop, a hop to an accepted host and a proxied hop are all judged
+(D470); one boundary stays, recorded in KNOWN_ISSUES: a cached copy of a URL the user fetched
+themselves can be shown without a lookup because no connection is made.
 
 Verify: `crates/meow-shell/tests/mixed_content.rs` was RED on staging first
 (`a_page_started_navigation_cannot_reach_a_local_address` loaded the loopback page) and GREEN after:
@@ -5088,3 +5088,24 @@ dropped; another site reads none of this site's cookies; opaque documents read `
 jar. `crates/meow-shell/tests/document_cookie_jar.rs` shows the shell's page builder writes into the network
 jar once `use_cookie_jar` ran. `scripts/gate.sh` prints `GATE ok`.
 Date: 2026-12-20.
+
+## D470: a page-started top-level navigation is judged on every hop, before a jar is chosen
+
+Why: the top-level judgement — the entry URL in `send_start`, each redirect hop in the hop loop — ran in
+the plain `Jar::TopLevel` arm only. A hop that changed jar (a cross-site hop, or one to a host the user
+accepted a certificate for) built its own agent and skipped the check. Off a proxy the connector still
+refused a local dial, but behind a proxy the connection is to the proxy, which the connector lets
+through, so the name check was the only judgement left and two arms had none: a public page answered
+`302` towards `http://127.0.0.1:PORT/` in a proxy setup reached this machine.
+
+How: the check moved above the `match route.jar`, so every hop of a page-started navigation asks the
+same question with the same wording before its jar is chosen; a load the user starts names no initiator
+and is still never judged. Same map, same refusal, no new reason; the check resolves the hop's own
+name, so it costs one lookup per hop, bounded by the hop cap.
+
+Verify: `crates/meow-net/tests/redirect_proxy.rs` was RED on staging first
+(`a_proxied_redirect_hop_cannot_carry_a_page_started_navigation_to_this_machine`: the proxy forwarded
+the hop and the loopback server took the request) and GREEN after: a public page's `302` towards a
+loopback address behind a proxy is refused with the public-page wording and the loopback server logs no
+request. The hop, accepted-host, mixed-content and navigation tests stay green.
+Date: 2026-12-21.

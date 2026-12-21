@@ -4088,6 +4088,20 @@ fn send_start(
             .initiator
             .is_some_and(|initiator| !site::same_site(Some(initiator), &current));
         let cross_site_hop = cross_site_chain;
+        // A top-level navigation a page starts is judged on every hop, as the page's own requests
+        // are: a rebound name is refused by the address it answers from, and a redirect cannot carry
+        // the navigation to a URL the page could not have named. The check sits above the choice of
+        // jar because a hop that keeps this site's cookies or takes the accepted-host agent is still
+        // the page's navigation, and behind a proxy the hop's own name is the only thing judged at
+        // all (the proxy resolves it, and the connection is to the proxy). The user's own navigation
+        // names no initiator and is never judged, so a typed `localhost` still connects.
+        if matches!(route.jar, Jar::TopLevel)
+            && let Some(why) = route
+                .initiator
+                .and_then(|doc| site::private_network_refusal(doc, &current))
+        {
+            return Err(refused(&current, why));
+        }
         // The agent for this hop — a top-level request keeps the one it was given (the shared jar), a
         // document-scoped one re-picks against that document for the hop's own site, and an isolated one
         // is a fresh, cookie-less agent every time (D73) — and, with it, the acceptance order that jar
@@ -4113,19 +4127,8 @@ fn send_start(
             Jar::TopLevel if accepted_host(&current) => {
                 (accepted_agent().clone(), Some(&ACCEPTED_COOKIE_ORDER))
             }
-            // A top-level navigation a page starts is judged on every hop, as the page's own requests
-            // are: a rebound name is refused by the address it answers from, and a redirect cannot
-            // carry the navigation to a URL the page could not have named. The user's own navigation
-            // names no initiator and is never judged, so a typed `localhost` still connects.
-            Jar::TopLevel => {
-                if let Some(why) = route
-                    .initiator
-                    .and_then(|doc| site::private_network_refusal(doc, &current))
-                {
-                    return Err(refused(&current, why));
-                }
-                (agent.clone(), Some(&SHARED_COOKIE_ORDER))
-            }
+            // A top-level request keeps the agent it was given; the hop was already judged above.
+            Jar::TopLevel => (agent.clone(), Some(&SHARED_COOKIE_ORDER)),
             Jar::ForDocument(doc) => {
                 if let Some(why) = mixed_content_refusal(Some(doc), &current) {
                     return Err(refused(&current, why));
