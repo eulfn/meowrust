@@ -79,6 +79,57 @@ fn serve_counted(files: &'static [(&'static str, &'static str)]) -> (String, Arc
     (base, hits)
 }
 
+/// What [`serve_replies`] answers for one path: a JavaScript body, or a `302` to another URL.
+#[derive(Clone)]
+enum Reply {
+    Script(&'static str),
+    Redirect(String),
+}
+
+/// [`serve_counted`] with redirects: each listed path answers a script or a `302`, anything else a
+/// 404, and requests whose path is `counted` are tallied.
+fn serve_replies(
+    replies: Vec<(&'static str, Reply)>,
+    counted: &'static str,
+) -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let tallied = Arc::clone(&hits);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => raw.extend_from_slice(&buf[..n]),
+                }
+            }
+            let request = String::from_utf8_lossy(&raw).into_owned();
+            let path = request.split(' ').nth(1).unwrap_or("");
+            if path == counted {
+                tallied.fetch_add(1, Ordering::Relaxed);
+            }
+            let response = match replies.iter().find(|(p, _)| *p == path).map(|(_, r)| r) {
+                Some(Reply::Script(body)) => format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ),
+                Some(Reply::Redirect(to)) => format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                ),
+                None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            };
+            stream.write_all(response.as_bytes()).ok();
+        }
+    });
+    (base, hits)
+}
+
 fn page(html: &str, url: &str) -> (BaseDocument, Js) {
     let mut doc = HtmlDocument::from_html(
         html,
@@ -506,6 +557,86 @@ fn a_worker_is_held_to_the_pages_worker_src() {
             );
         }
     }
+}
+
+/// A worker's script is held to `worker-src` and the page's origin on every hop, so a redirect the
+/// policy refuses is never requested.
+#[test]
+fn a_worker_script_redirect_is_judged_by_worker_src_on_every_hop() {
+    let (base, hits) = serve_replies(
+        vec![
+            ("/allow/w.js", Reply::Redirect("/other/x.js".into())),
+            ("/other/x.js", Reply::Script("postMessage('up');")),
+        ],
+        "/other/x.js",
+    );
+    let url = format!("{base}/page.html");
+    let mut doc = HtmlDocument::from_html(
+        r#"<p id="o">waiting</p><script>
+          var w = new Worker("/allow/w.js");
+          w.onmessage = function (e) { document.getElementById("o").textContent = e.data; };
+          w.onerror = function () { document.getElementById("o").textContent = "blocked"; };
+        </script>"#,
+        DocumentConfig {
+            base_url: Some(url.clone()),
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let policy = meow_net::ScriptPolicy::parse(&format!("worker-src {base}/allow/"));
+    let (js, errors) = meow_js::start_with_policy(&mut doc, Some(&url), Some(&policy));
+    assert!(errors.is_empty(), "{errors:?}");
+    let js = js.expect("engine");
+    assert_eq!(
+        until(&mut doc, &js, "blocked"),
+        "blocked",
+        "the redirect to a path worker-src refuses ran"
+    );
+    assert_eq!(
+        hits.load(Ordering::Relaxed),
+        0,
+        "the refused hop was fetched"
+    );
+}
+
+/// Under `worker-src 'self'`, a same-origin worker script that answers 302 to another origin is
+/// refused before the second origin is asked.
+#[test]
+fn a_worker_script_redirect_cannot_leave_the_pages_origin() {
+    let (other, other_hits) = serve_counted(&[("/x.js", "postMessage('up');")]);
+    let (base, _) = serve_replies(
+        vec![("/w.js", Reply::Redirect(format!("{other}/x.js")))],
+        "/w.js",
+    );
+    let url = format!("{base}/page.html");
+    let mut doc = HtmlDocument::from_html(
+        r#"<p id="o">waiting</p><script>
+          var w = new Worker("/w.js");
+          w.onmessage = function (e) { document.getElementById("o").textContent = e.data; };
+          w.onerror = function () { document.getElementById("o").textContent = "blocked"; };
+        </script>"#,
+        DocumentConfig {
+            base_url: Some(url.clone()),
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            ..DocumentConfig::default()
+        },
+    )
+    .into_inner();
+    let policy = meow_net::ScriptPolicy::parse("worker-src 'self'");
+    let (js, errors) = meow_js::start_with_policy(&mut doc, Some(&url), Some(&policy));
+    assert!(errors.is_empty(), "{errors:?}");
+    let js = js.expect("engine");
+    assert_eq!(
+        until(&mut doc, &js, "blocked"),
+        "blocked",
+        "a worker script loaded from another origin through a redirect"
+    );
+    assert_eq!(
+        other_hits.load(Ordering::Relaxed),
+        0,
+        "the other origin was asked"
+    );
 }
 
 /// A worker that posts as fast as it can is drained a bounded batch per poll, and every message

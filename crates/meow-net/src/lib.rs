@@ -626,6 +626,9 @@ struct Route<'a> {
     /// on every hop as `image_policy` is, so a redirect cannot carry the submitted body or query to
     /// a URL the policy refuses.
     form_policy: Option<(&'a ScriptPolicy, &'a str)>,
+    /// The page's `worker-src`, when the request is a worker's script: judged on every hop as
+    /// `image_policy` is, so a redirect cannot carry the worker to a URL the page's policy refuses.
+    worker_policy: Option<(&'a ScriptPolicy, &'a str)>,
 }
 
 impl<'a> Route<'a> {
@@ -657,6 +660,7 @@ impl<'a> Route<'a> {
             style_policy: None,
             font_policy: None,
             form_policy: None,
+            worker_policy: None,
         }
     }
 
@@ -674,6 +678,7 @@ impl<'a> Route<'a> {
             style_policy: None,
             font_policy: None,
             form_policy: None,
+            worker_policy: None,
         }
     }
 
@@ -719,6 +724,7 @@ impl<'a> Route<'a> {
             style_policy: None,
             font_policy: None,
             form_policy: None,
+            worker_policy: None,
         }
     }
 
@@ -732,6 +738,15 @@ impl<'a> Route<'a> {
         Route {
             form_policy: policy.map(|policy| (policy, doc)),
             ..Route::for_form_post(doc, referrer_policy)
+        }
+    }
+
+    /// [`for_fetch`](Self::for_fetch) for a worker's script: the page's origin on every hop, and every
+    /// hop judged by the page's `worker-src` before its request goes out.
+    fn for_worker(doc: &'a str, policy: &'a ScriptPolicy) -> Route<'a> {
+        Route {
+            worker_policy: Some((policy, doc)),
+            ..Route::for_fetch(doc)
         }
     }
 
@@ -749,6 +764,7 @@ impl<'a> Route<'a> {
             style_policy: None,
             font_policy: None,
             form_policy: None,
+            worker_policy: None,
         }
     }
 
@@ -768,6 +784,7 @@ impl<'a> Route<'a> {
             style_policy: None,
             font_policy: None,
             form_policy: None,
+            worker_policy: None,
         }
     }
 
@@ -785,6 +802,7 @@ impl<'a> Route<'a> {
             style_policy: None,
             font_policy: None,
             form_policy: None,
+            worker_policy: None,
         }
     }
 }
@@ -4266,6 +4284,13 @@ fn send_start(
         {
             return Err(refused(&current, "refused by the page's font-src".into()));
         }
+        // `worker-src`: a worker's script is judged the same way on every hop, so a redirect cannot
+        // carry the worker to a URL the page could not have named.
+        if let Some((policy, doc)) = route.worker_policy
+            && !policy.allows_worker(doc, &current)
+        {
+            return Err(refused(&current, "refused by the page's worker-src".into()));
+        }
         // `form-action`: a form POST's every hop is judged by the submitting document's policy, so a
         // redirect cannot carry the submitted body to a URL the policy refuses. The queue-time check
         // in the shell covers the action the form named, not the hops it redirects to.
@@ -4598,7 +4623,8 @@ fn send_start(
 }
 
 /// Whether a cached copy may be served to this route at all, judged at the URL its bytes came from:
-/// mixed content by the document's scheme, then its page's `img-src`, `style-src` or `form-action`.
+/// mixed content by the document's scheme, then its page's `img-src`, `style-src`, `font-src`,
+/// `worker-src` or `form-action`.
 /// A copy is filed under the URL the page named, but its bytes belong to the final one, and the
 /// hops it never took would have been judged there — so `send_start`'s fresh hit and the `304`
 /// re-serves (`send_once`'s and `document_start`'s) all ask this.
@@ -4626,6 +4652,14 @@ fn cached_copy_refusal(hit: &cache::Hit, route: Route<'_>) -> Option<NetError> {
         return Some(refused(
             &hit.final_url,
             "refused by the page's style-src".into(),
+        ));
+    }
+    if let Some((policy, doc)) = route.worker_policy
+        && !policy.allows_worker(doc, &hit.final_url)
+    {
+        return Some(refused(
+            &hit.final_url,
+            "refused by the page's worker-src".into(),
         ));
     }
     if let Some((policy, doc)) = route.form_policy
@@ -4863,6 +4897,17 @@ pub struct PageResponse {
 /// document, D30), the same timeouts and body cap as [`load`], and the response whatever its status.
 pub fn fetch_page(doc_url: &str, request: PageRequest<'_>) -> Result<PageResponse, NetError> {
     page_request(doc_url, request, Route::for_fetch(doc_url))
+}
+
+/// [`fetch_page`] for a worker's script: the same page-origin rule on every hop, and every hop judged
+/// by the page's `worker-src` (falling back to `child-src`, then `default-src`) before it is asked, so
+/// a redirect cannot carry the worker to a URL the policy refuses.
+pub fn fetch_worker(
+    doc_url: &str,
+    request: PageRequest<'_>,
+    policy: &ScriptPolicy,
+) -> Result<PageResponse, NetError> {
+    page_request(doc_url, request, Route::for_worker(doc_url, policy))
 }
 
 /// [`fetch_page`] for a page's `fetch()` with `credentials: "omit"`: the same request, judged the same
