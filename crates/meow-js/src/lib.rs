@@ -67,9 +67,10 @@ pub const MAX_LOG_BYTES: usize = 4096;
 const LOG_CUT: &str = "...(cut)";
 /// How many of the newest errors one document keeps; the shell never drains them in production.
 const MAX_ERRORS: usize = 64;
-/// Largest string one `setHtml` (`innerHTML`) call may hand to Blitz (S7). Blitz's parse is
-/// superlinear in the elements and a native call cannot be interrupted: `<i></i>` x n took 5.3 s at
-/// 28 KB and 22.9 s at 56 KB (debug), so this is far below [`MAX_STRING_BYTES`].
+/// Largest string one `setHtml` (`innerHTML`) call may hand to Blitz (S7). Blitz's parse was
+/// superlinear in the elements: `<i></i>` x n took 5.3 s at 28 KB and 22.9 s at 56 KB (debug), so this
+/// is far below [`MAX_STRING_BYTES`]. The parse is now cut at the script deadline ([`HTML_PIECE`]); the
+/// cap still bounds what one call can build.
 pub const MAX_HTML_BYTES: usize = 16 << 10;
 /// Largest selector, class list or tag name one query or collection read may hand to Blitz. Parsing
 /// and matching a selector runs inside one native call, which the script interrupt cannot stop, so the
@@ -3678,6 +3679,67 @@ fn write_html(d: &BaseDocument, id: NodeId, out: &mut String) {
     }
 }
 
+/// How many bytes of markup one `innerHTML` parse is fed between two looks at the script deadline
+/// (An innerHTML call stops at the budget). The parse costs what it builds, so the overrun past the
+/// deadline is at most one piece's work: about 13 ms in a debug build for the heaviest markup the node
+/// budget admits (16 KiB that reopens 42 formatting elements per paragraph, 411 ms whole).
+const HTML_PIECE: usize = 512;
+
+/// `element`'s children replaced by `html` parsed in its context, or `false` and nothing changed when
+/// `deadline` passed first (An innerHTML call stops at the budget). html5ever builds the fragment under
+/// a root of its own beside the document's, fed [`HTML_PIECE`] bytes at a time with the deadline checked
+/// before each piece; only a parse that finished replaces the children, so a cut one leaves the element
+/// exactly as it was and drops what it built. The same parser, options and move as Blitz's own
+/// `set_inner_html`, in the order that makes the cut free: parse first, then swap.
+fn set_inner_html_until(
+    d: &mut BaseDocument,
+    element: NodeId,
+    html: &str,
+    deadline: Instant,
+) -> bool {
+    use html5ever::tendril::{ByteTendril, TendrilSink};
+    let mut m = d.mutate();
+    let document = m.doc.root_node().id;
+    let opts = html5ever::ParseOpts {
+        tokenizer: html5ever::tokenizer::TokenizerOpts::default(),
+        tree_builder: html5ever::tree_builder::TreeBuilderOpts {
+            exact_errors: false,
+            scripting_enabled: false,
+            iframe_srcdoc: false,
+            drop_doctype: true,
+            quirks_mode: html5ever::tree_builder::QuirksMode::NoQuirks,
+        },
+    };
+    let finished = {
+        let sink = blitz_html::DocumentHtmlParser::new(&mut m);
+        let mut parser =
+            html5ever::driver::parse_fragment_for_element(sink, opts, element, false, None)
+                .from_utf8();
+        let mut cut = false;
+        for piece in html.as_bytes().chunks(HTML_PIECE) {
+            if Instant::now() > deadline {
+                cut = true;
+                break;
+            }
+            parser.process(ByteTendril::from_slice(piece));
+        }
+        if !cut {
+            parser.finish();
+        }
+        !cut
+    };
+    let Some(fragment) = m.last_child_id(document) else {
+        return finished;
+    };
+    if finished {
+        m.remove_and_drop_all_children(element);
+        let children = m.child_ids(fragment);
+        m.append_children(element, &children);
+    }
+    m.remove_and_drop_node(fragment);
+    finished
+}
+
 /// The nodes one `setHtml` parse can add, estimated from the markup before the parse: one per start
 /// tag plus, for each non-formatting start tag, one clone per open formatting element (the
 /// active-formatting reconstruction). An estimate, not a measurement: the list is simpler than the
@@ -4306,6 +4368,7 @@ fn install<'js>(
         Ok(())
     });
     let html_style_policy = policy.clone();
+    let html_deadline = deadline.clone();
     native_write!("setHtml", |c, d, b, id: f64, s: String| {
         b.html_text(&c, s.len())?;
         let id = element(&c, d, id)?;
@@ -4344,7 +4407,11 @@ fn install<'js>(
             return throw_range(&c, "the tree would nest too deeply");
         }
         SET_INNER_HTML_CALLS.with(|calls| calls.set(calls.get() + 1));
-        d.mutate().set_inner_html(id, &s);
+        // An innerHTML call stops at the budget: a parse still running at the script deadline is cut,
+        // and the element keeps the children it had.
+        if !set_inner_html_until(d, id, &s, html_deadline.get()) {
+            return throw(&c, "script budget exceeded");
+        }
         // P2-1: the precheck above counts opening tags, but html5ever can add elements no tag wrote
         // (implied tbody/tr, reconstructed active formatting elements), so the estimate is not a proof.
         // Measure what was built and refuse that too, before anything can recurse on it: the walk is

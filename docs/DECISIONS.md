@@ -5498,3 +5498,34 @@ run, its import did not run, the policy case with `data:` did not run, and a `te
 fetch's refusal rather than "not JavaScript") and GREEN after; `crates/meow-js/tests/data_modules.rs`
 stays green.
 Date: 2026-12-21.
+## D443: An innerHTML call stops at the budget
+
+Why: one `innerHTML` (`setHtml`) call ran Blitz's `set_inner_html` to its end inside a single native call,
+which the script budget cannot interrupt (QuickJS's interrupt handler only fires between JS instructions).
+The D66 input cap and the D200 node-budget refusal bound how much one call can build, but the heaviest call
+the node budget still admits (16 KiB whose paragraphs reopen 42 formatting elements each, about 78 000
+nodes) took 411 ms in a debug build past any deadline (KNOWN_ISSUES J2, ALPHA item 2).
+
+How: `setHtml` now parses through `set_inner_html_until` instead of Blitz's `set_inner_html`. It uses the
+same parser and options Blitz's HTML provider uses (`blitz_html::DocumentHtmlParser` as html5ever's sink,
+`parse_fragment_for_element` in the element's context), but feeds the markup 512 bytes at a time
+(`HTML_PIECE`) and checks the script deadline before each piece. html5ever builds the fragment under its own
+root beside the document's, so the parse comes first and the swap after: a parse that finishes replaces the
+element's children with the fragment's and drops the root; a parse the deadline cuts drops the root and
+everything under it, and the call throws `script budget exceeded`. The element is then **untouched**, not
+whole: the page sees the state it had before the call, the same state a throw at the native's entry leaves,
+and nothing half-built is ever in the tree, whereas making it whole would mean finishing exactly the work
+the budget is there to stop. The depth precheck, node estimate, post-parse depth measure and node charge
+around the parse are unchanged. meow-js now depends on blitz-html and html5ever directly (both already in
+the workspace at their pins, through meow-shell and meow-cli); the lockfile gains one line.
+
+Not covered: `setText` and `setAttr` still run to the end of one call (their 1 MiB input cap is the bound).
+
+Ceiling: the overrun past the deadline is one 512-byte piece's parse, about 13 ms in a debug build for the
+heaviest admitted markup; nothing new is kept.
+
+Verify: `crates/meow-js/tests/inner_html_budget.rs` was RED first on staging ("a call ten times over its
+budget finished") and GREEN after, 10 runs in a row: with a script budget a tenth of the whole parse's time
+the call throws in under half that time, the element keeps its old child, the tree has exactly the nodes it
+had, and the next write with a fresh budget lands. `scripts/gate.sh` prints `GATE ok`.
+Date: 2026-12-20.

@@ -1859,6 +1859,7 @@ dependencies = [
  "blitz-dom",
  "blitz-html",
  "blitz-traits",
+ "html5ever",
  "meow-net",
  "parley",
  "png",
