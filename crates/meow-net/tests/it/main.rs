@@ -27,3 +27,4 @@ mod post;
 mod provider;
 mod redirects;
 mod referrer;
+mod strict_snapshot;
