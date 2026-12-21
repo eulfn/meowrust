@@ -3,7 +3,8 @@
 //! window's Ctrl+Shift+S path takes — the same offscreen painter, so it needs the same Vulkan adapter
 //! `tests/screenshot.rs` describes — and asserts the CSS colour at the coordinate layout gave each
 //! box, so a background in the wrong place, a lost border or an unfilled body fails here.
-//! Text is checked by ink coverage and shape to allow for different fallback fonts.
+//! Text is checked by ink coverage, shape and the ink's own colour to allow for different fallback
+//! fonts; glyph spacing is still unchecked.
 
 use blitz_traits::time::Timestamp;
 use meow_shell::screenshot;
@@ -87,7 +88,14 @@ fn the_css_colours_land_where_layout_put_them() {
     );
 }
 
-fn text_height(text: &str, size: u32, colour: &str) -> usize {
+/// What a run of text left on the frame: the height of its inked band, and its darkest pixel (the one
+/// with the least white in it), which is what a colour check has to look at.
+struct Ink {
+    rows: usize,
+    darkest: [u8; 4],
+}
+
+fn text_ink(text: &str, size: u32, colour: &str) -> Ink {
     let mut page = page(&format!(
         r#"<!doctype html><body style="margin:0;padding:50px 40px;background:white">
         <div id="line" style="font:{size}px/100px sans-serif;color:{colour}">{text}</div>"#
@@ -96,24 +104,43 @@ fn text_height(text: &str, size: u32, colour: &str) -> usize {
     let line = page.get_node(id).unwrap();
     let origin = line.absolute_position(0.0, 0.0);
     let bounds = line.final_layout().size;
-    assert_eq!((origin.x, origin.y), (40.0, 50.0));
-    assert_eq!((bounds.width, bounds.height), (240.0, 100.0));
+    // A half pixel either way: the box is the frame the ink is compared against, and a sub-pixel
+    // layout change must not fail this proof.
+    for (got, want) in [
+        (origin.x, 40.0),
+        (origin.y, 50.0),
+        (bounds.width, 240.0),
+        (bounds.height, 100.0),
+    ] {
+        assert!(
+            (got - want).abs() <= 0.5,
+            "{size}px line box is {got}, not {want}"
+        );
+    }
 
     let image = frame(&mut page);
     let mut rows = [0_u32; HEIGHT as usize];
+    let mut darkest = WHITE;
+    let mut darkest_shade = u32::MAX;
     for (x, y, pixel) in image.enumerate_pixels() {
-        if pixel.0 != WHITE {
+        let ink = pixel.0;
+        if ink != WHITE {
             assert!(
                 (40..280).contains(&x) && (50..150).contains(&y),
                 "{size}px ink outside the line at ({x}, {y})"
             );
             rows[y as usize] += 1;
+            let shade = u32::from(ink[0]) + u32::from(ink[1]) + u32::from(ink[2]);
+            if shade < darkest_shade {
+                darkest = ink;
+                darkest_shade = shade;
+            }
         }
     }
-    let Some(top) = rows.iter().position(|&n| n > 0) else {
-        return 0;
-    };
-    let bottom = rows.iter().rposition(|&n| n > 0).unwrap();
+    // A run with no ink leaves no row inked; the bands below then fail on their own terms instead of
+    // this proof returning a zero that a caller's range happens to accept.
+    let top = rows.iter().position(|&n| n > 0).unwrap_or(0);
+    let bottom = rows.iter().rposition(|&n| n > 0).unwrap_or(0);
     let band = &rows[top..=bottom];
     // Count even faint antialiasing. Allow 2–60% of the full line width across the
     // inked rows for variations in fallback face, stroke weight and spacing.
@@ -127,18 +154,39 @@ fn text_height(text: &str, size: u32, colour: &str) -> usize {
         upper.iter().max() > lower.iter().max(),
         "expected T crossbars above narrower stems at {size}px"
     );
-    band.len()
+    Ink {
+        rows: band.len(),
+        darkest,
+    }
 }
 
 #[test]
 fn text_ink_follows_layout_font_size_and_colour() {
-    let small = text_height("TTTTTT", 20, "black");
-    assert!((8..=22).contains(&small), "20px cap height was {small}");
-    let large = text_height("TTT", 60, "black");
+    let small = text_ink("TTTTTT", 20, "black");
+    assert!(
+        (8..=22).contains(&small.rows),
+        "20px cap height was {}",
+        small.rows
+    );
+    let large = text_ink("TTT", 60, "black");
     // Allow rounding and hinting around the expected 3x cap height.
     assert!(
-        (2 * small..=4 * small).contains(&large),
-        "tripling font size changed ink height from {small} to {large}"
+        (2 * small.rows..=4 * small.rows).contains(&large.rows),
+        "tripling font size changed ink height from {} to {}",
+        small.rows,
+        large.rows
     );
-    assert_eq!(text_height("TTTTTT", 20, "white"), 0);
+    // The ink's own colour, not just its presence: a red run paints red-dominant pixels, so a build
+    // that paints no text at all, or the wrong colour, fails here. Glyph spacing is still unchecked.
+    let red = text_ink("TTTTTT", 20, "#f00");
+    assert!(
+        (8..=22).contains(&red.rows),
+        "20px red cap height was {}",
+        red.rows
+    );
+    let [r, g, b, _] = red.darkest;
+    assert!(
+        r > 200 && g < 80 && b < 80,
+        "the red run's darkest ink is rgb({r}, {g}, {b})"
+    );
 }
