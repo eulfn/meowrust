@@ -165,6 +165,32 @@ fn the_document_window_and_character_data_interfaces_exist() {
     );
 }
 
+/// The document's members live on the prototype side of its chain, so a page that patches
+/// `Document.prototype.x` reaches `document.x` (frameworks wrap `getElementById`, `querySelector`
+/// and `addEventListener` that way). The members are inherited rather than own, the getters keep
+/// working, and the document's identity stays the same.
+#[test]
+fn the_documents_members_live_on_its_prototype() {
+    let (doc, _js) = page(
+        r#"<p id=o></p><p id=second></p><script>
+          var out = [], o = document.getElementById('o');
+          Document.prototype.getElementById = function () { return 'probe'; };
+          out.push(document.getElementById('second'));
+          Document.prototype.poked = 7;
+          out.push(document.poked);
+          out.push(Object.prototype.hasOwnProperty.call(document, 'getElementById'));
+          out.push(document instanceof HTMLDocument, document instanceof Document, document instanceof EventTarget);
+          out.push(typeof document.querySelector, typeof document.addEventListener);
+          out.push(typeof document.cookie, typeof document.referrer, document.location === window.location);
+          o.textContent = out.join('|');
+        </script>"#,
+    );
+    assert_eq!(
+        text(&doc, "o"),
+        "probe|7|false|true|true|true|function|function|string|string|true"
+    );
+}
+
 /// An element is wrapped in its tag's own interface where the tag has one here, so `instanceof
 /// HTMLInputElement` and `HTMLAnchorElement.prototype` work; each stays an `HTMLElement` with every
 /// member it had, a custom element keeps its own class, and the constructors stay illegal.

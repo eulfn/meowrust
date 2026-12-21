@@ -6350,3 +6350,33 @@ were RED first (the title printed all 4000 characters) and GREEN after; `address
 `address_select`, `address_accept` and `address_suggest` pass, with `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings`.
 Date: 2026-12-22.
+
+## D553: The document's members live on `Document.prototype`
+
+Why: the document was a plain object whose members were its own properties, so a page that patched
+`Document.prototype.x` — frameworks wrapping `getElementById`, `querySelector`,
+`addEventListener` — never reached `document.x` (KNOWN_ISSUES). `Document.prototype` was in the
+chain since the interface objects exist, but every member shadowed it.
+
+How: the document's member table moves from the instance literal to `Document.prototype` through
+`Object.getOwnPropertyDescriptors`, so the methods and the `cookie`/`location`/`referrer`
+accessors keep their descriptors, and the instance owns only its listener table (`_l`).
+`Object.assign(document, ET)` goes: the listeners come from `EventTarget.prototype` through
+`Document.prototype`, as on every other target, so an `EventTarget.prototype.addEventListener`
+patch reaches the document too. The chain is unchanged — `HTMLDocument.prototype` on
+`Document.prototype` on `EventTarget.prototype`, not `Node`, because the document has no node id —
+and the debug watch proxy's `prop in target` test sees the inherited members, so none is
+reported missing. No cap, budget or trust rule moved.
+
+Verify: `crates/meow-js/tests/interfaces.rs`'s
+`the_documents_members_live_on_its_prototype` was RED first (`document.getElementById` returned
+the real element and `hasOwnProperty` was true) and GREEN after: a probe assigned to
+`Document.prototype.getElementById` is what `document.getElementById` returns, a member added
+to `Document.prototype` reads through `document`,
+`Object.prototype.hasOwnProperty.call(document, 'getElementById')` is false, `instanceof`
+`HTMLDocument`/`Document`/`EventTarget` stay true, and `document.cookie`, `document.referrer`
+and `document.location` still read. `interfaces` (7 tests), `document_cookie`,
+`document_collections`, `document_metadata`, `document_write`, `document_fragment`, `events`,
+`compat_interfaces`, `compat_globals`, `window_identity`, `prelude_apis`, `wrappers`, `dom`,
+`dom_members`, `history_api` and `js_events` (166 tests) pass, with `cargo fmt --all --check` and
+`cargo clippy --workspace --all-targets -- -D warnings`. Date: 2026-12-22.
