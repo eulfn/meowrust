@@ -298,6 +298,33 @@ fn url_like(base: Option<&url::Url>, name: &str) -> Option<Result<url::Url, Stri
     )
 }
 
+/// Whether `url` is the synthetic name an inline module goes by: the page's URL with a fragment that
+/// tells the page's inline modules apart.
+fn is_inline_name(url: &url::Url) -> bool {
+    url.fragment().is_some_and(|fragment| {
+        fragment.starts_with("inline-module-") || fragment.starts_with("added-module-")
+    })
+}
+
+/// Declare the module `name` with its `import.meta.url`, the address a bundle builds its chunks' URLs
+/// from (A module knows its own address): its name, or the page's URL for an inline module.
+pub(crate) fn declare<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+    source: &str,
+) -> rquickjs::Result<Module<'js, Declared>> {
+    let module = Module::declare(ctx.clone(), name, source)?;
+    let inline = url::Url::parse(name).ok().filter(is_inline_name);
+    let address = inline.map(|mut url| {
+        url.set_fragment(None);
+        url.to_string()
+    });
+    module
+        .meta()?
+        .set("url", address.as_deref().unwrap_or(name))?;
+    Ok(module)
+}
+
 fn resolve(
     map: &ImportMap,
     page: Option<&url::Url>,
@@ -309,13 +336,7 @@ fn resolve(
     let direct = url_like(from, name);
     let normalized = direct.as_ref().and_then(|url| url.as_ref().ok());
     // QuickJS gives inline modules synthetic names for identity, but their scope is the page's.
-    let referrer = from
-        .filter(|url| {
-            !url.fragment().is_some_and(|fragment| {
-                fragment.starts_with("inline-module-") || fragment.starts_with("added-module-")
-            })
-        })
-        .or(page);
+    let referrer = from.filter(|url| !is_inline_name(url)).or(page);
     map.resolve(referrer, normalized.map_or(name, url::Url::as_str))
         .or(direct)
         .unwrap_or_else(|| {
@@ -853,7 +874,7 @@ impl Loader for PageLoader {
         };
         self.state.borrow_mut().loaded += 1;
         let source = source.map_err(|why| Error::new_loading_message(message_name(name), why))?;
-        Module::declare(ctx.clone(), name, source)
+        declare(ctx, name, &source)
     }
 }
 

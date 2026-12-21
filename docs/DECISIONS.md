@@ -6539,3 +6539,17 @@ after; `a_lone_open_at_a_higher_version_hears_no_blocked`,
 (blocked request stays pending, the next timer tick still runs, the version is still 1) pass, with
 the six existing tests (10 tests in the file), `cargo fmt --all --check` and
 `cargo clippy --workspace --all-targets -- -D warnings`. Date: 2026-12-22.
+## D567: A module knows its own address
+
+Why: `import.meta` was empty. Vite, and what builds on it (SvelteKit, Astro, Nuxt), finds every chunk with
+`new URL('../chunks/x.js', import.meta.url)`, so the first dynamic import threw `Invalid URL` and the page
+stayed blank: https://crates.io/ showed nothing.
+
+How: `modules::declare` in `crates/meow-js/src/modules.rs` is where every module is declared, a script's and an
+import's alike, and it sets `import.meta.url` to the module's name, which is the URL it was asked for. An inline
+module's name carries a fragment that only tells the page's inline modules apart; its address is the page's.
+
+Ceiling: a module redirected by its server keeps the URL that was asked for, and `import.meta.resolve` is absent.
+
+Verify: `crates/meow-js/tests/modules.rs` (`import_meta_url_is_the_modules_own_address`), RED first.
+Date: 2026-12-22.

@@ -822,3 +822,36 @@ fn a_short_refused_specifier_keeps_its_full_url() {
     assert!(got.contains("'data:text/javascript,x'"), "{got:?}");
     assert!(got.contains("Content-Security-Policy"), "{got:?}");
 }
+
+/// `import.meta.url` is the module's own address, which bundles build their chunks' URLs from: a
+/// module script's is its `src`, an import's its own URL, and an inline module's the document's.
+#[test]
+fn import_meta_url_is_the_modules_own_address() {
+    let base = serve(&[
+        (
+            "/app/main.js",
+            "import { there } from './lib/chunk.js'; L(import.meta.url); L(there);
+             L(new URL('../style.css', import.meta.url).href);
+             import('./lib/late.js').then((m) => L(m.late));",
+        ),
+        ("/app/lib/chunk.js", "export const there = import.meta.url;"),
+        ("/app/lib/late.js", "export const late = import.meta.url;"),
+    ]);
+    let page = format!("{base}/dir/page.html");
+    let (got, errors) = run(
+        r#"<script type="module" src="/app/main.js"></script>
+           <script type="module">L(import.meta.url)</script>
+           <script type="module">L(import.meta.url)</script>"#,
+        &page,
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    let want = [
+        format!("{base}/app/main.js"),
+        format!("{base}/app/lib/chunk.js"),
+        format!("{base}/style.css"),
+        format!("{base}/app/lib/late.js"),
+        page.clone(),
+        page,
+    ];
+    assert_eq!(got.split(',').collect::<Vec<_>>(), want);
+}

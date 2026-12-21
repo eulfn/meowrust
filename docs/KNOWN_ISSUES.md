@@ -117,7 +117,7 @@
   as a classic `data:` script is; one inline import map before the first module script can resolve
   specifiers through `imports` and `scopes`, and unmapped bare specifiers fail. A static import the
   prefetch scan misses and every `import()` are fetched on
-  the page's thread when QuickJS asks, `import.meta` carries no `url`, and a script element's `async`
+  the page's thread when QuickJS asks, `import.meta` carries `url` alone (no `resolve`), and a script element's `async`
   reads its attribute (a created script's is not `true` by default); classic scripts honour `async` and `defer` (D185), and every parsed script still runs — after
   the first paint now (F019), and `readyState` follows the page: `loading` while its scripts run,
   `interactive` before `DOMContentLoaded`, `complete` before `load` (D326). The DOM

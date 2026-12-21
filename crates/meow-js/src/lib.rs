@@ -3104,8 +3104,9 @@ impl Js {
         let timed_out = || Instant::now() > self.deadline.get();
         let _active = Active::set(&self.handles);
         let r = self.ctx.with(|ctx| -> Result<(), String> {
-            let promise = match rquickjs::Module::evaluate(ctx.clone(), name, src).catch(&ctx) {
-                Ok(promise) => promise,
+            let module = modules::declare(&ctx, name, src).and_then(rquickjs::Module::eval);
+            let promise = match module.catch(&ctx) {
+                Ok((_, promise)) => promise,
                 Err(e) => return Err(e.to_string()),
             };
             if let Err(job) = ctx.drain_jobs() {
