@@ -8,7 +8,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 
@@ -29,6 +29,12 @@ const SET_B2_ATTACK: &str =
     "Set-Cookie: __Host-ovrb2=evil; Domain=127.0.0.1; Path=/; Max-Age=0\r\n";
 const SET_C: &str = "Set-Cookie: ovr_c=secure; Secure; Path=/\r\n";
 const SET_C_ATTACK: &str = "Set-Cookie: ovr_c=evil; Path=/\r\n";
+
+/// The loopback port a redirect hop aims at, and how many requests that server took. The proxy
+/// forwards to it the way a real one does, so a request the browser sent is a request this machine
+/// took.
+static HOP_TARGET: AtomicU16 = AtomicU16::new(0);
+static HOP_HITS: AtomicUsize = AtomicUsize::new(0);
 
 fn read_head(s: &mut TcpStream) -> String {
     let mut head = Vec::new();
@@ -85,7 +91,24 @@ fn handle(mut s: TcpStream) {
     SEEN.lock()
         .unwrap()
         .push((host.clone(), path.clone(), header(&head, "cookie")));
+    // A real forward proxy: a request the browser sends for a loopback target is dialled, so the
+    // target server can say whether this machine was asked at all.
+    if host == "127.0.0.1"
+        && path == "/x"
+        && let Ok(mut target) = TcpStream::connect(("127.0.0.1", HOP_TARGET.load(Ordering::SeqCst)))
+    {
+        let _ =
+            target.write_all(b"GET /x HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        let mut answer = Vec::new();
+        let _ = target.read_to_end(&mut answer);
+        let _ = s.write_all(&answer);
+        return;
+    }
     let out = match (host.as_str(), path.as_str()) {
+        ("news.example", "/hop") => format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{}/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            HOP_TARGET.load(Ordering::SeqCst)
+        ),
         ("evil.co.uk", "/hop") => {
             let set = "toss_hop=1; Domain=co.uk; Path=/";
             resp(
@@ -264,6 +287,40 @@ fn a_redirected_response_is_not_cached_under_the_url_that_redirected() {
         body.contains("A-OWN"),
         "svc.example/r was answered with another site's cached body: {body}"
     );
+}
+
+/// A loopback server for the hop to reach: a request that gets here is a request this machine took.
+fn loopback_target() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            HOP_HITS.fetch_add(1, Ordering::SeqCst);
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        }
+    });
+    port
+}
+
+/// A page-started top-level navigation is judged on every hop, and behind a proxy the hop's name is
+/// the only thing judged at all (the proxy resolves it, and the connection is to the proxy): a public
+/// page answered 302 towards a loopback address must be refused by name, and this machine is never
+/// asked.
+#[test]
+fn a_proxied_redirect_hop_cannot_carry_a_page_started_navigation_to_this_machine() {
+    proxy();
+    HOP_TARGET.store(loopback_target(), Ordering::SeqCst);
+    let refused =
+        meow_net::document_download_from(Some("http://news.example/"), "http://news.example/hop")
+            .err()
+            .expect("a public page's redirect hop to a loopback address was followed")
+            .to_string();
+    assert!(
+        refused.contains("may not reach this machine or the local network"),
+        "refused for another reason: {refused}"
+    );
+    assert_eq!(HOP_HITS.load(Ordering::SeqCst), 0, "this machine was asked");
 }
 
 /// A host-only cookie and a `Domain=` cookie of the same name are two cookies to a browser, but
