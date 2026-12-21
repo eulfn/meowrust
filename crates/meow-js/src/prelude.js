@@ -6397,7 +6397,8 @@
     const text = n.idbLoad();
     if (!text) return;
     let saved;
-    try { saved = JSON.parse(text); } catch (_) { return; }
+    try { saved = JSON.parse(text); } catch (_) { n.idbLoaded(false); return; }
+    n.idbLoaded(true);
     for (const d of saved.dbs || []) {
       const stores = new Map();
       for (const s of d.stores) {
