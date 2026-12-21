@@ -38,6 +38,26 @@ pub(crate) const MAX_MODULE_BYTES: usize = 32 << 20;
 /// hand the one thread every tab shares; a map past the cap is ignored whole.
 pub(crate) const MAX_IMPORT_MAP_ENTRIES: usize = 1024;
 
+/// The most of a specifier or importing name a module error names: QuickJS builds a resolve or load
+/// error in a 256-byte buffer (`char buf[256]` in `quickjs.c`), so a longer specifier — the 13 kB
+/// `data:` URLs pages import — would push the reason after it past the cut (The module error names a
+/// short specifier and the reason). A longer name is shown as this many bytes, `…` and its byte
+/// count, which leaves the reason inside the buffer with both names shortened.
+const MESSAGE_NAME_BYTES: usize = 64;
+
+/// `name` as a module error names it: unchanged when it fits in [`MESSAGE_NAME_BYTES`] bytes, else
+/// its first [`MESSAGE_NAME_BYTES`] bytes, `…` and its full byte count.
+fn message_name(name: &str) -> String {
+    if name.len() <= MESSAGE_NAME_BYTES {
+        return name.to_owned();
+    }
+    let mut end = MESSAGE_NAME_BYTES;
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}… ({} bytes)", &name[..end], name.len())
+}
+
 thread_local! {
     /// The body cap a `data:` module is read under: [`meow_net::MAX_BODY_BYTES`], or the value a test
     /// set through [`with_data_module_cap`](crate::with_data_module_cap).
@@ -724,16 +744,21 @@ impl Resolver for PageResolver {
         let mut state = self.state.borrow_mut();
         state.started = true;
         let page = state.page.as_ref();
-        let url = resolve(&state.import_map, page, base, name)
-            .map_err(|why| Error::new_resolving_message(base, name, why))?;
+        let url = resolve(&state.import_map, page, base, name).map_err(|why| {
+            Error::new_resolving_message(message_name(base), message_name(name), why)
+        })?;
         if let Some(why) = refusal(page, &url) {
-            return Err(Error::new_resolving_message(base, name, why));
+            return Err(Error::new_resolving_message(
+                message_name(base),
+                message_name(name),
+                why,
+            ));
         }
         let document = page.map_or("", url::Url::as_str);
         if !admits(&state.policy.borrow(), document, &url) {
             return Err(Error::new_resolving_message(
-                base,
-                name,
+                message_name(base),
+                message_name(name),
                 "refused by the page's Content-Security-Policy",
             ));
         }
@@ -766,13 +791,13 @@ impl Loader for PageLoader {
                     let st = self.state.borrow();
                     if st.loaded >= MAX_MODULES {
                         return Err(Error::new_loading_message(
-                            name,
+                            message_name(name),
                             format!("over {MAX_MODULES} modules"),
                         ));
                     }
                     if st.bytes >= MAX_MODULE_BYTES {
                         return Err(Error::new_loading_message(
-                            name,
+                            message_name(name),
                             format!("module sources over {} MiB", MAX_MODULE_BYTES >> 20),
                         ));
                     }
@@ -785,13 +810,13 @@ impl Loader for PageLoader {
                 // no thread.
                 if wait.is_zero() {
                     return Err(Error::new_loading_message(
-                        name,
+                        message_name(name),
                         "the script budget is spent",
                     ));
                 }
                 let Some(site_slot) = SiteSlot::take(&self.state.borrow().live) else {
                     return Err(Error::new_loading_message(
-                        name,
+                        message_name(name),
                         "too many module fetches in flight for this site",
                     ));
                 };
@@ -799,7 +824,7 @@ impl Loader for PageLoader {
                     crate::LiveSlot::take(&LIVE_MODULE_FETCHES, MAX_LIVE_MODULE_FETCHES)
                 else {
                     return Err(Error::new_loading_message(
-                        name,
+                        message_name(name),
                         "too many module fetches in flight in this browser",
                     ));
                 };
@@ -827,7 +852,7 @@ impl Loader for PageLoader {
             }
         };
         self.state.borrow_mut().loaded += 1;
-        let source = source.map_err(|why| Error::new_loading_message(name, why))?;
+        let source = source.map_err(|why| Error::new_loading_message(message_name(name), why))?;
         Module::declare(ctx.clone(), name, source)
     }
 }

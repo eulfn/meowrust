@@ -6393,4 +6393,25 @@ was RED first (`ok,x,x,...` where the throw and the kept path were expected) and
 `crates/meow-shell/tests/file_fields.rs::a_script_write_to_a_chosen_file_input_keeps_the_file`
 was RED first (the submitted part was `filename=""` with no bytes) and GREEN after (the chosen
 `keep.txt` and its bytes). The other tests in both files and in `file_picker.rs` stay green.
+## D548: The module error names a short specifier and the reason
+
+Why: `PageResolver::resolve` and `PageLoader::load` passed the full specifier or URL to every
+`Error::new_resolving_message` and `Error::new_loading_message` call. QuickJS builds those errors in
+`char buf[256]`, so a 13 kB `data:text/javascript,` specifier filled the buffer and the reason after
+it was cut away (the compat survey's old-reddit lines could be read as neither a refusal nor a bug).
+
+How: `message_name` in `crates/meow-js/src/modules.rs` leaves a name of at most `MESSAGE_NAME_BYTES`
+(64) bytes alone and otherwise returns that many bytes on a character boundary, `…` and the full byte
+count; every resolve and load error arm passes both names through it (the importing name too, so the
+reason survives with two long names). With 64 bytes a prefix plus count is 81 bytes, leaving the
+reason inside the 255-byte cut for both names. `Module::declare` still gets the full name, `shown`
+style display and every refusal are unchanged, and no cap moved. The old-reddit survey line is the
+page's own `script-src` refusing `data:` modules, recorded in `docs/KNOWN_ISSUES.md`.
+
+Verify: `crates/meow-js/tests/modules.rs` —
+`a_long_refused_specifier_shows_its_reason_inside_the_error_cut`,
+`a_long_specifier_the_loader_refuses_shows_its_reason` and
+`a_short_refused_specifier_keeps_its_full_url` were RED first (the error cut inside the specifier and
+lost the reason) and GREEN after; the whole `modules` test file passes, with `cargo fmt --all --check`
+and `cargo clippy --workspace --all-targets -- -D warnings`.
 Date: 2026-12-22.
