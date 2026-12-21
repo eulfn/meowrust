@@ -211,6 +211,45 @@ fn a_focused_text_field_keeps_ctrl_a_for_itself() {
     );
 }
 
+/// A page of `n` atomic inline boxes between two characters: the text layout holds one U+FFFC per
+/// box, and the selected text is the two characters around them.
+fn page_with_inputs(n: usize) -> PageDoc {
+    let mut body = String::with_capacity(n * 7 + 32);
+    body.push('a');
+    for _ in 0..n {
+        body.push_str("<input>");
+    }
+    body.push('b');
+    let html = format!(
+        "<!doctype html><meta charset=utf-8><body style=\"margin:0;font:16px monospace\"><p>{body}</p></body>"
+    );
+    let mut doc = build_page(&html, "file:///tmp/selection-many.html", None);
+    doc.viewport_mut().window_size = (320, 200);
+    doc.resolve_frame(Timestamp::ZERO);
+    doc
+}
+
+/// Reading the selected text over many inline boxes must not rescan every box for each U+FFFC
+/// character the selection covers: that is quadratic in one native call no script deadline can
+/// interrupt, and 40 000 boxes put it far past this bound while a per-layout lookup stays far under.
+#[test]
+fn selected_text_over_many_inline_boxes_is_not_quadratic() {
+    let mut small = page_with_inputs(8);
+    assert!(select_all_text(&mut small), "the page has text to select");
+    assert_eq!(small.get_selected_text().as_deref(), Some("ab"));
+
+    let mut page = page_with_inputs(40_000);
+    assert!(select_all_text(&mut page), "the page has text to select");
+    let started = std::time::Instant::now();
+    let text = page.get_selected_text();
+    let elapsed = started.elapsed();
+    assert_eq!(text.as_deref(), Some("ab"), "an inline box is not text");
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "get_selected_text over 40 000 inline boxes took {elapsed:?}"
+    );
+}
+
 /// `window.getSelection()` reads the selection blitz-dom keeps for the shell: the text Ctrl+C copies,
 /// one range while it is not empty, and collapsed when nothing is selected; `removeAllRanges()` clears
 /// it through the document. Nodes and offsets are out of scope, so the object has none.
