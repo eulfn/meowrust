@@ -5986,3 +5986,25 @@ was RED first (`typeof CryptoKey` was `"function"` on `http://example.com/` and 
 (the test supplied the model's 3 tabs to a `drop_at` that took no count) and GREEN after; the rest of
 both files stay green.
 Date: 2026-12-22.
+
+## D532: A chosen file is read with a cap, and a cleared value clears its choice
+
+Why: `encode_form` read every chosen file with `std::fs::read`, so a file that grew past
+`MAX_CHOSEN_BYTES` after the pick — or a path swapped for an endless device — was read whole into the
+form body, however large; the pick-time `usable` check is a snapshot, not a bound. And the shell's
+chosen files were keyed only by the input, so `form.reset()` and `input.value = ""` left them in
+place: the form kept sending a file its own value no longer showed as chosen, and a reset control's
+files were still submitted.
+
+How: `file_picker::chosen_bytes` opens the file and reads at most `MAX_CHOSEN_BYTES + 1` bytes; one
+over the cap, or unreadable, sends its name with an empty body as before, and the read stops there.
+The entry list keeps an input's chosen files only while its shown `value` still equals
+`fake_path` of the first chosen file; `form.reset()` clears a file input's value (the shell learns the
+choice is gone), and a submit that finds the value cleared drops the stored choice. No cap is raised,
+bypassed or removed.
+
+Verify: `crates/meow-shell/tests/file_fields.rs::a_file_that_grew_past_the_cap_is_not_read_whole` was
+RED first (the body carried the whole 64 MiB file) and GREEN after;
+`crates/meow-shell/tests/file_picker.rs::clearing_the_input_drops_the_files_it_would_send` was RED
+first (a reset form still sent `photo.png`) and GREEN after; the rest of both files stay green.
+Date: 2026-12-22.

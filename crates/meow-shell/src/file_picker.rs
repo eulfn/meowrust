@@ -10,6 +10,7 @@
 //! shell ([`crate::interact::set_chosen_files`]), never read from the page's `value`.
 
 use std::cell::RefCell;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use blitz_traits::shell::{FileDialogFilter, ShellProvider};
@@ -223,6 +224,26 @@ pub fn usable(paths: &[PathBuf], multiple: bool) -> Option<Vec<PathBuf>> {
         out.push(path.clone());
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// The bytes of one chosen file, read with a cap: a file that has grown past [`MAX_CHOSEN_BYTES`]
+/// since it was chosen — or a path swapped for an endless device after the pick — is not read whole
+/// into the form body, and `None` sends it as an empty body, as an unreadable file is.
+pub fn chosen_bytes(path: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(path).ok()?;
+    file.take(MAX_CHOSEN_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_CHOSEN_BYTES {
+        eprintln!(
+            "meow-shell: the chosen file {} is over {} MiB; sending it with an empty body",
+            path.display(),
+            MAX_CHOSEN_BYTES >> 20
+        );
+        return None;
+    }
+    Some(bytes)
 }
 
 /// What the page reads as the input's `value` once files are chosen: the first file's name behind

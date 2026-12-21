@@ -1659,8 +1659,11 @@
             if (type === "checkbox" || type === "radio") {
               n.setChecked(c._id, n.getAttr(c._id, "checked") != null);
             } else if (type !== "file") {
-              // A file input's value is the user's choice; script cannot set or clear it here.
+              // A file input's value is the user's choice; the shell holds the files for the value
+              // the page shows, and clearing it (as a reset does) clears the choice too.
               n.setValue(c._id, c.defaultValue);
+            } else {
+              n.setValue(c._id, "");
             }
           } else if (tag === "textarea") {
             n.setValue(c._id, c.defaultValue);
