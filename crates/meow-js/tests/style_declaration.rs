@@ -131,6 +131,33 @@ fn a_trailing_important_in_a_value_is_split_before_blitz_parses_it() {
     );
 }
 
+/// A trailing space after `!important` is still split off: left in the value it fails Blitz's parse,
+/// which drops the declaration while the mirror reports it.
+#[test]
+fn a_trailing_important_with_space_after_it_is_split_before_blitz_parses_it() {
+    let (mut doc, errs) = run(
+        r#"<title>t</title><div id=d style="color: blue">x</div><script>
+        var s = document.getElementById('d').style;
+        s.color = 'red !important ';
+        s.setProperty('background-color', 'rgb(1, 2, 3) !important  ');
+        document.title = [s.getPropertyValue('color'), s.getPropertyPriority('color'),
+          s.getPropertyValue('background-color'), s.getPropertyPriority('background-color')].join('|');
+      </script>"#,
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        doc.find_title_node().unwrap().text_content(),
+        "red|important|rgb(1, 2, 3)|important"
+    );
+    doc.resolve_at_time_origin();
+    let id = doc.get_element_by_id("d").expect("#d");
+    assert_eq!(doc.resolved_style_value(id, "color"), "rgb(255, 0, 0)");
+    assert_eq!(
+        doc.resolved_style_value(id, "background-color"),
+        "rgb(1, 2, 3)"
+    );
+}
+
 /// A whitespace-only value removes the declaration in Blitz, and it leaves the mirror too: the
 /// declaration is gone from `length`, `cssText` and `getPropertyValue`.
 #[test]

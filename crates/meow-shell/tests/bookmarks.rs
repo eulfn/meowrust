@@ -278,6 +278,25 @@ fn an_unparseable_record_is_removed_by_its_exact_text() {
     assert_eq!(rows(&file).len(), 1);
 }
 
+/// `bookmark` saves a URL with tabs and newlines folded to spaces; `unbookmark` and `is_bookmarked`
+/// fold the same way, so text holding a tab is found again instead of staying in the file.
+#[test]
+fn an_unparseable_record_with_a_tab_is_found_after_its_cells_are_normalised() {
+    let home = Home::new();
+    let store = home.store();
+    store.bookmark("a\tb", "Odd");
+    assert_eq!(rows(&home.file("bookmarks.tsv"))[0][0], "a b");
+    assert!(store.is_bookmarked("a\tb"));
+
+    let removed = store
+        .unbookmark("a\tb")
+        .expect("the record saved from 'a\\tb' was not found");
+    assert_eq!(removed.url, "a b");
+    assert_eq!(removed.title, "Odd");
+    assert!(!store.is_bookmarked("a\tb"));
+    assert_eq!(rows(&home.file("bookmarks.tsv")).len(), 0);
+}
+
 #[test]
 fn the_bookmarks_file_keeps_the_newest_5000_records() {
     // 5 999 records already on disk, then one more: 6 000 distinct bookmarks. Writing them one call at a
@@ -731,6 +750,43 @@ fn restore_reports_failure_when_the_full_file_drops_the_restored_record() {
         "restore claimed success for a record the full file dropped"
     );
     assert!(!store.is_bookmarked("https://old.test/"));
+}
+
+/// A full file has no room for a restored record: the capped writer would drop the oldest *saved*
+/// bookmark (or the restored one), so the restore is refused and the file is left as it was.
+#[test]
+fn restore_into_a_full_file_keeps_every_saved_bookmark() {
+    let home = Home::new();
+    let file = home.file("bookmarks.tsv");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let mut text = String::new();
+    for i in 0..meow_shell::store::BOOKMARKS_MAX {
+        text.push_str(&format!(
+            "https://b{i}.test/\tB{i}\t{}\t0\n",
+            1_700_000_000 + i
+        ));
+    }
+    fs::write(&file, &text).unwrap();
+    let middle = meow_shell::store::Entry {
+        url: "https://old.test/".to_owned(),
+        title: "Old".to_owned(),
+        time: "1700000001".to_owned(),
+    };
+    let store = home.store();
+    assert!(
+        !store.restore(middle),
+        "restore claimed success when the full file had no room"
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        text,
+        "a refused restore rewrote the file"
+    );
+    assert!(
+        store.is_bookmarked("https://b0.test/"),
+        "the oldest saved bookmark was dropped"
+    );
+    assert_eq!(rows(&file).len(), meow_shell::store::BOOKMARKS_MAX);
 }
 
 /// A data home the rewrite cannot write hands back nothing and leaves the record where it was, so the

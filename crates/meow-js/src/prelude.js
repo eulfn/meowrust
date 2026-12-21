@@ -689,7 +689,7 @@
   // whitespace is a removal, as it is to Blitz (`setStyle` removes the declaration), so it leaves the
   // mirror too.
   const stylePut = (t, k, value, priority = "") => {
-    const important = /!\s*important$/i.exec(value);
+    const important = /!\s*important\s*$/i.exec(value);
     if (important) {
       value = value.slice(0, important.index).trimEnd();
       priority = "important";
