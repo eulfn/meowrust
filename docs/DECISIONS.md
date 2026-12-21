@@ -5087,3 +5087,16 @@ dropped; another site reads none of this site's cookies; opaque documents read `
 jar. `crates/meow-shell/tests/document_cookie_jar.rs` shows the shell's page builder writes into the network
 jar once `use_cookie_jar` ran. `scripts/gate.sh` prints `GATE ok`.
 Date: 2026-12-20.
+
+## D482: Legacy cookies load as HttpOnly
+
+Before script cookies used the shared jar, ureq's response conversion could drop `HttpOnly` from
+saved cookies. A v1 line without the flag cannot tell us whether the server intended script access.
+Load every valid v1 cookie as `HttpOnly`. Requests still send these cookies under the usual rules,
+while scripts lose read and write access even to legacy cookies that were intentionally script-visible.
+A server can restore script access by replacing the cookie.
+
+Write v2 on the next save and load v2 cookies with the attributes recorded in the file. The cookie
+persistence regression checks the legacy flag, the rewritten header and cookie, and the round trip
+of a v2 cookie without `HttpOnly`.
+Date: 2026-12-21.

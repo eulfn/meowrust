@@ -141,7 +141,7 @@ fn only_persistent_cookies_are_saved_and_the_save_is_debounced() {
     meow_net::save_cookies_now();
     meow_net::set_cookie_dir(None);
     let file = saved(&dir);
-    assert!(file.starts_with("# meowrust cookies 1\n"), "{file}");
+    assert!(file.starts_with("# meowrust cookies 2\n"), "{file}");
     let keep = file
         .lines()
         .find(|line| line.contains("cs_keep=1"))
@@ -199,7 +199,7 @@ fn a_corrupt_file_starts_an_empty_jar_and_is_replaced_on_save() {
     meow_net::set_cookie_dir(None);
     assert_eq!(cookie_sent(&seen, "/corrupt-case/me"), "cc_keep=1");
     let file = saved(&dir);
-    assert!(file.starts_with("# meowrust cookies 1\n"), "{file:?}");
+    assert!(file.starts_with("# meowrust cookies 2\n"), "{file:?}");
     assert!(file.contains("cc_keep=1"), "{file:?}");
 }
 
