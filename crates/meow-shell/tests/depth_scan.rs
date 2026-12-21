@@ -80,33 +80,39 @@ fn the_scan_grows_with_the_formatting_reinvention() {
     }
 }
 
-/// The scan runs on every page before the parse, so it must stay linear: 256 KiB and 1 MiB of the same
-/// markup is about 4x of work when linear and 16x when quadratic, and the minimum of three runs keeps
-/// another build's slice from deciding the result. The 20 s ceiling is only a backstop so a hang fails.
-#[test]
-fn the_depth_scan_is_linear_in_the_page_size() {
-    let best = |reps: usize| {
-        let html = "<title></title>".repeat(reps);
-        (0..3)
-            .map(|_| {
-                let t = Instant::now();
-                let _ = meow_shell::depth::nesting_depth(&html);
-                t.elapsed()
-            })
-            .min()
-            .unwrap()
-    };
-    let small = best(16_384); // 256 KiB
-    let large = best(65_536); // 1 MiB
-    println!("256 KiB: {small:?}, 1 MiB: {large:?}");
+/// Four times the input costs about 4x when linear and 16x when quadratic. Take the best of three
+/// to limit scheduler noise. The timeout only guards against a stuck scan.
+fn assert_linear(page: impl Fn(usize) -> (String, usize)) {
+    let small = page(1);
+    let large = page(4);
+    let (tx, rx) = channel();
+    thread::spawn(move || {
+        let best = |(html, expected): (String, usize)| {
+            (0..3)
+                .map(|_| {
+                    let t = Instant::now();
+                    let depth = meow_shell::depth::nesting_depth(&html);
+                    let elapsed = t.elapsed();
+                    assert_eq!(depth, expected);
+                    elapsed
+                })
+                .min()
+                .unwrap()
+        };
+        let times = (best(small), best(large));
+        let _ = tx.send(times);
+    });
+    let (small, large) = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    println!("1x: {small:?}, 4x: {large:?}");
     assert!(
         large < small * 10,
-        "1 MiB took {large:?}, over 10x the 256 KiB page's {small:?}: the scan is not linear"
+        "4x input took {large:?}, at least 10x the smaller scan's {small:?}"
     );
-    assert!(
-        large < Duration::from_secs(20),
-        "1 MiB page scanned in {large:?}"
-    );
+}
+
+#[test]
+fn the_depth_scan_is_linear_in_the_page_size() {
+    assert_linear(|scale| ("<title></title>".repeat(16_384 * scale), 1));
 }
 
 #[test]
@@ -124,33 +130,25 @@ fn the_scan_counts_the_table_levels_the_parser_adds() {
     );
 }
 
-#[test]
-fn unmatched_end_tags_cost_linear_time() {
-    // Well past the cap, then 1 MiB of end tags that match nothing: every one used to scan the whole
-    // stack, and nothing stopped the stack from growing, so this was quadratic (R2).
+fn unmatched_tags(scale: usize, ends_per_open: usize) -> (String, usize) {
+    // Above MAX_DEPTH the scan would return before seeing a single unmatched tag.
+    let depth = meow_shell::depth::MAX_DEPTH / 4 * scale;
     let html = format!(
         "{}{}",
-        "<div>".repeat(9_000),
-        "</xyz>".repeat((1 << 20) / 6)
+        "<div>".repeat(depth),
+        "</xyz>".repeat(depth * ends_per_open)
     );
-    let t = Instant::now();
-    let depth = meow_shell::depth::nesting_depth(&html);
-    let took = t.elapsed();
-    println!("1.04 MiB, depth {depth}: {took:?}");
-    assert!(took < Duration::from_secs(1), "scan took {took:?}");
+    (html, depth)
+}
+
+#[test]
+fn unmatched_end_tags_cost_linear_time() {
+    assert_linear(|scale| unmatched_tags(scale, 20));
 }
 
 #[test]
 fn a_deep_stack_of_unmatched_end_tags_stays_linear() {
-    // No early exit past MAX_DEPTH: a 200 000-deep stack makes every unmatched end tag cost the whole
-    // stack, so this is 4x10^10 comparisons (about twenty minutes at the 1 MiB case's 52 s) before the fix
-    // and 0.01 s now (R2).
-    let html = format!("{}{}", "<div>".repeat(200_000), "</xyz>".repeat(200_000));
-    let t = Instant::now();
-    let _ = meow_shell::depth::nesting_depth(&html);
-    let took = t.elapsed();
-    println!("2.2 MB: {took:?}");
-    assert!(took < Duration::from_secs(1), "scan took {took:?}");
+    assert_linear(|scale| unmatched_tags(scale, 1));
 }
 
 /// The parser's generic end-tag rule stops at a special element: in `<kbd><div></kbd>` the `</kbd>`
