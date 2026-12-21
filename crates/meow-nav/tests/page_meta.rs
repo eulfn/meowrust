@@ -53,8 +53,7 @@ fn empty_title_falls_back_to_the_site_then_url() {
 /// shown; a title is one line of text in the window, so they are dropped rather than shown.
 #[test]
 fn invisible_controls_are_not_shown_in_a_title() {
-    let mut controls = vec!['\u{00AD}', '\u{061C}', '\u{FEFF}'];
-    controls.extend('\u{200B}'..='\u{200C}');
+    let mut controls = vec!['\u{00AD}', '\u{061C}', '\u{FEFF}', '\u{200B}'];
     controls.extend('\u{200E}'..='\u{200F}');
     controls.extend('\u{2060}'..='\u{2064}');
     controls.extend('\u{202A}'..='\u{202E}');
@@ -72,6 +71,28 @@ fn invisible_controls_are_not_shown_in_a_title() {
         "h.test",
         "a title of nothing but controls falls back to the site"
     );
+}
+
+/// The zero-width non-joiner is a letter's own spelling, not a control: a Persian or Indic title
+/// that loses it reads as a different word. Only U+200B out of that range is stripped.
+#[test]
+fn a_zero_width_non_joiner_is_part_of_the_title() {
+    let title = "می\u{200C}خواهم";
+    let shown = display_title(title, "https://h.test/");
+    assert_eq!(
+        shown.as_bytes(),
+        title.as_bytes(),
+        "U+200C survives byte for byte"
+    );
+    assert_eq!(display_title("a\u{200C}b", "https://h.test/"), "a\u{200C}b");
+    // U+200D stays for joined emoji; U+200B, a bidi override and U+FEFF are not part of a title.
+    assert_eq!(
+        display_title("👩\u{200D}💻", "https://h.test/"),
+        "👩\u{200D}💻"
+    );
+    assert_eq!(display_title("a\u{200B}b", "https://h.test/"), "ab");
+    assert_eq!(display_title("a\u{202E}b", "https://h.test/"), "ab");
+    assert_eq!(display_title("a\u{FEFF}b", "https://h.test/"), "ab");
 }
 
 /// The site is what the window title can end with: a web page's host, a local page's file name,
