@@ -465,3 +465,10 @@
   it no longer carries the user's activation and cannot open a tab; a browser would allow one there. The
   stricter rule is accepted so a script-made click can never open a tab without a press of its own.
   | minor | script-click-activation | open (by design)
+- old.reddit's `data:text/javascript,` module imports are refused by the page's own
+  Content-Security-Policy: its `script-src` does not name `data:`, and a `data:` module is judged by
+  `script-src` as a classic `data:` script is, so a browser refuses it too. Not a fault of ours: the
+  module error now shortens a long specifier to a prefix, `…` and its byte count, so the reason that
+  follows the name stays inside QuickJS's 256-byte error buffer and the survey's console line reads
+  `… refused by the page's Content-Security-Policy` instead of being cut inside the specifier.
+  | minor | compat survey 2026-12-22-5a22f23 (old-reddit) | open (by design)

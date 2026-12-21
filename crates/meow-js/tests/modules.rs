@@ -703,3 +703,75 @@ fn an_import_map_of_1024_entries_is_accepted() {
     assert_eq!(got, "first", "{errors:?}");
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+/// A specifier of 13 000 bytes, as the `data:text/javascript,` URLs pages import are: longer than the
+/// 256-byte buffer QuickJS builds an error message in, so the name in the error is shortened to a
+/// prefix, an ellipsis and its byte count and the reason after it stays inside the cut.
+#[test]
+fn a_long_refused_specifier_shows_its_reason_inside_the_error_cut() {
+    let prefix = "data:text/javascript,";
+    let long = format!("{prefix}{}", "a".repeat(13_000 - prefix.len()));
+    assert_eq!(long.len(), 13_000);
+    let html = format!(
+        r#"<script type="module" nonce="R">
+            import({long:?}).then(() => L('loaded'), (e) => L(e.message));
+        </script>"#
+    );
+    let got = run_with_policy(&html, "http://x.test/page.html", "script-src 'nonce-R'");
+    assert!(
+        got.contains("refused by the page's Content-Security-Policy"),
+        "{got}"
+    );
+    let at = got.find("refused by the page's").unwrap_or(usize::MAX);
+    assert!(at < 200, "the reason starts at byte {at}: {got:?}");
+    assert!(got.len() <= 256, "bounded: {} bytes: {got:?}", got.len());
+    assert!(got.contains("13000 bytes"), "names the byte count: {got:?}");
+}
+
+/// The loader's refusal (a `data:` module of a type that is not JavaScript) names a specifier
+/// 13 000 bytes long the same way, so its reason stays inside QuickJS's error buffer.
+#[test]
+fn a_long_specifier_the_loader_refuses_shows_its_reason() {
+    let prefix = "data:text/plain,";
+    let long = format!("{prefix}{}", "a".repeat(13_000 - prefix.len()));
+    let html = format!(
+        r#"<script type="module">
+            import({long:?}).then(() => L('loaded'), (e) => L(e.message));
+        </script>"#
+    );
+    let (got, errors) = run(&html, "http://x.test/page.html");
+    assert!(
+        got.contains("a data: module is not JavaScript: text/plain"),
+        "{got:?} {errors:?}"
+    );
+    let at = got.find("a data: module is not").unwrap_or(usize::MAX);
+    assert!(at < 200, "the reason starts at byte {at}: {got:?}");
+    assert!(got.len() <= 256, "bounded: {} bytes: {got:?}", got.len());
+    assert!(got.contains("13000 bytes"), "names the byte count: {got:?}");
+}
+
+/// A refused specifier that fits is named in full: the shortening only touches a name past the
+/// prefix bound.
+#[test]
+fn a_short_refused_specifier_keeps_its_full_url() {
+    let (got, errors) = run(
+        r#"<script type="module">
+            import('data:text/plain,x').then(() => L('loaded'), (e) => L(e.message));
+        </script>"#,
+        "http://x.test/page.html",
+    );
+    assert!(
+        got.contains("'data:text/plain,x'"),
+        "the whole URL: {got:?} {errors:?}"
+    );
+    assert!(got.contains("is not JavaScript"), "{got:?}");
+    let got = run_with_policy(
+        r#"<script type="module" nonce="R">
+            import('data:text/javascript,x').then(() => L('loaded'), (e) => L(e.message));
+        </script>"#,
+        "http://x.test/page.html",
+        "script-src 'nonce-R'",
+    );
+    assert!(got.contains("'data:text/javascript,x'"), "{got:?}");
+    assert!(got.contains("Content-Security-Policy"), "{got:?}");
+}
