@@ -150,6 +150,11 @@ const MAX_PENDING_CLICKS: usize = 16;
 /// submits in a loop must not grow it while the shell is busy.
 const MAX_PENDING_FORMS: usize = 16;
 
+/// Most scroll boxes whose own scroll may wait in the engine's queue, for the same reason as
+/// [`MAX_PENDING_CLICKS`]: the shell takes the queue once per tick, and each box holds one entry however
+/// often a script scrolls it.
+const MAX_PENDING_BOX_SCROLLS: usize = 64;
+
 /// Most scripts a page may add by script and have run (M6): a script that adds a script that adds a script
 /// would otherwise run until the page's JS budget ran out, every pass.
 pub const MAX_ADDED_SCRIPTS: usize = 256;
@@ -1515,6 +1520,42 @@ pub struct BoxScroll {
 /// The pending move, whether the request that set it asked for `behavior: 'smooth'`, and the element
 /// scrolls asked for since the shell last took them.
 type PendingScroll = Rc<RefCell<(Option<ScrollRequest>, bool, Vec<BoxScroll>)>>;
+
+/// Queue an element's scroll for the shell, one entry per box (A box holds one pending scroll): a new
+/// offset replaces the one waiting, a distance adds to it. When [`MAX_PENDING_BOX_SCROLLS`] other boxes
+/// wait already, a smooth scroll moves its box at once instead; an instant one has moved it already.
+fn queue_box_scroll(d: &mut BaseDocument, queue: &mut Vec<BoxScroll>, mut new: BoxScroll) {
+    let bound = |v: f64| v.clamp(-MAX_SCROLL_OFFSET, MAX_SCROLL_OFFSET);
+    let here = d
+        .get_node(new.node)
+        .map_or((0.0, 0.0), |n| (n.scroll_offset().x, n.scroll_offset().y));
+    if let Some(old) = queue.iter_mut().find(|q| q.node == new.node) {
+        if new.by && old.by {
+            new.x = bound(old.x + new.x);
+            new.y = bound(old.y + new.y);
+        } else if new.by {
+            // A waiting instant scroll ends the box's glide, so the distance counts from where it left
+            // the box; a waiting smooth one glides no further than the box scrolls, and counts from there.
+            let (_, max) = d.node_scroll_bounds(new.node, true);
+            let (x, y) = if old.smooth { (old.x, old.y) } else { here };
+            new.x += x.clamp(0.0, max.x.max(0.0));
+            new.y += y.clamp(0.0, max.y.max(0.0));
+            new.by = false;
+        }
+        new.moved |= old.moved;
+        *old = new;
+    } else if queue.len() < MAX_PENDING_BOX_SCROLLS {
+        queue.push(new);
+    } else if new.smooth {
+        let from = if new.by { here } else { (0.0, 0.0) };
+        d.scroll_to(
+            new.node,
+            from.0 + new.x,
+            from.1 + new.y,
+            blitz_dom::ScrollBehavior::Instant,
+        );
+    }
+}
 
 /// The page's running dedicated workers, oldest first.
 type Workers = Rc<RefCell<Vec<worker::WorkerHandle>>>;
@@ -4727,14 +4768,15 @@ fn install<'js>(
                     d.scroll_to(id, x, y, blitz_dom::ScrollBehavior::Instant);
                 }
                 let moved = !smooth && d.get_node(id).map(|n| *n.scroll_offset()) != before;
-                box_scrolls.borrow_mut().2.push(BoxScroll {
+                let scroll = BoxScroll {
                     node: id,
                     x,
                     y,
                     smooth,
                     by: false,
                     moved,
-                });
+                };
+                queue_box_scroll(d, &mut box_scrolls.borrow_mut().2, scroll);
                 d.shell_provider.request_redraw();
             }
             Ok::<_, Error>(())
@@ -4748,14 +4790,15 @@ fn install<'js>(
         let id = element(&c, d, id)?;
         let live = d.get_node(id).is_some_and(|n| n.flags.is_in_document());
         if live && styled(d) && dx.is_finite() && dy.is_finite() {
-            box_scrolls_by.borrow_mut().2.push(BoxScroll {
+            let scroll = BoxScroll {
                 node: id,
                 x: dx.clamp(-MAX_SCROLL_OFFSET, MAX_SCROLL_OFFSET),
                 y: dy.clamp(-MAX_SCROLL_OFFSET, MAX_SCROLL_OFFSET),
                 smooth: true,
                 by: true,
                 moved: false,
-            });
+            };
+            queue_box_scroll(d, &mut box_scrolls_by.borrow_mut().2, scroll);
             d.shell_provider.request_redraw();
         }
         Ok::<_, Error>(())
@@ -4922,14 +4965,15 @@ fn install<'js>(
                 if !smooth {
                     d.scroll_to(b.node, b.x, b.y, blitz_dom::ScrollBehavior::Instant);
                 }
-                into_view_scrolls.borrow_mut().2.push(BoxScroll {
+                let scroll = BoxScroll {
                     node: b.node,
                     x: b.x,
                     y: b.y,
                     smooth,
                     by: false,
                     moved: !smooth,
-                });
+                };
+                queue_box_scroll(d, &mut into_view_scrolls.borrow_mut().2, scroll);
             }
             if !smooth {
                 scroll_into_view(d, id, &block);

@@ -6206,4 +6206,23 @@ Verify: `crates/meow-net/tests/it/csp_policy.rs::frame_src_restricts_frames_thro
 'self'`, `frame-src 'self'` and `frame-src 'none'`), `crates/meow-shell/tests/csp.rs::
 frame_src_none_never_requests_the_frames_document` (RED on staging under `frame-src 'none'`) and
 `a_frame_redirect_is_judged_again_on_each_hop`; the `csp` and `it` CSP/provider suites pass unchanged.
+
+## D540: A box holds one pending scroll
+
+Why: every element scroll a script made pushed an entry the shell took only at its next tick, with no bound
+(review of 09d3a40): a loop of `el.scrollTop = 1` grew a `Vec` outside QuickJS's memory limit for as long as
+its script budget ran, and every entry then cost the shell work and events of its own (review of 47f2fb7).
+
+How: `queue_box_scroll` in `crates/meow-js/src/lib.rs` is the only way in. A box has one entry: a new offset
+replaces it, a smooth `scrollBy` adds to it (from the box's own end when the waiting offset is past it, from
+where the box stands when the waiting scroll was instant), and `moved` stays set once an instant scroll moved
+the box. At most 64 boxes wait (`MAX_PENDING_BOX_SCROLLS`); past that a smooth scroll moves its box at once,
+and an instant one has moved it already.
+
+Ceiling: distances waiting together are added before the shell holds them to the box, so a step back at the
+start and one forward cancel out where a browser would take the second alone. Boxes past the 64th in one tick
+fire no scroll events, and a glide such a box has running is not ended.
+
+Verify: `crates/meow-js/tests/box_scroll_queue.rs` (5 tests, all RED on the old queue: 2000 entries for one
+box, 81 for 80); `box_scroll.rs`, `scroll_events.rs`, `smooth_scroll.rs` and `js_events.rs` stay green.
 Date: 2026-12-22.
