@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly WPT_REVISION=0f9391c
+readonly WPT_REVISION=0f9391c3d0e2bcdec494dc0f16118b80fee6b187
 readonly TOKENIZER_REVISION=c5495c539ca8a79c3c5107f5f14010bcff9a35d5
 
 if (( $# > 1 )) || [[ $# == 1 && $1 != --replace ]]; then
@@ -21,15 +21,6 @@ fetch_suite() {
   if [[ -L $dest ]]; then
     echo "$dest is a symlink, refusing to replace it" >&2
     exit 1
-  fi
-  # Git fetch needs the full object ID for an unadvertised commit.
-  if (( ${#rev} < 40 )); then
-    rev=$(curl -fsSL -H 'Accept: application/vnd.github.sha' \
-      "https://api.github.com/repos/$repo/commits/$rev")
-    if [[ ! $rev =~ ^[0-9a-f]{40}$ || $rev != "$2"* ]]; then
-      echo "Cannot resolve $repo at $2" >&2
-      exit 1
-    fi
   fi
   if [[ -e $dest ]]; then
     current=$(git -C "$dest" rev-parse HEAD 2>/dev/null || true)

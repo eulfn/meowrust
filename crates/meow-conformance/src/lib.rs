@@ -22,14 +22,14 @@ pub mod tokenizer;
 
 /// Override the vendored WPT tree-construction directory (R19: no network, local files only).
 pub const ENV_DIR: &str = "MEOW_HTML5LIB_DIR";
-/// Default location of the sparse WPT clone pinned at `0f9391c` in this checkout's `ref/` (gitignored). It is
+/// Default location of the sparse WPT clone pinned at [`WPT_REVISION`] in this checkout's `ref/` (gitignored). It is
 /// relative to the crate, not to one person's home directory (P2-6): on any other machine the data is either
 /// cloned here or `ENV_DIR` says where it is, and `scripts/gate.sh` fails on a skip unless `MEOW_ALLOW_SKIP=1`.
 pub const DEFAULT_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../ref/wpt/html/syntax/parsing/resources"
 );
-pub const WPT_REVISION: &str = "0f9391c";
+pub const WPT_REVISION: &str = "0f9391c3d0e2bcdec494dc0f16118b80fee6b187";
 pub const EXPECTED_CASES: usize = 1973;
 
 /// The gate prints lines starting with SKIP CONFORMANCE when either suite is missing.
