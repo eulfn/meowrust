@@ -919,6 +919,20 @@
     }
     set value(v) {
       if (n.tag(this._id) !== "select") {
+        const text = String(v);
+        // A file input's value is the user's choice: a browser throws InvalidStateError on any
+        // non-empty write and keeps the files, and the shell keeps the chosen files only while the
+        // shown value still names the first one, so the write must not reach the attribute.
+        if (
+          n.tag(this._id) === "input" &&
+          (n.getAttr(this._id, "type") || "text").toLowerCase() === "file" &&
+          text !== ""
+        ) {
+          throw new DOMException(
+            "An <input type=file>'s value can only be set to the empty string.",
+            "InvalidStateError",
+          );
+        }
         // A script write changes the value the page shows, not the markup default `reset()` and
         // `defaultValue` restore, so the attribute it replaces is kept the first time. The types whose
         // value mode is "default" — hidden, submit, image, reset, button, checkbox, radio, file — have
@@ -932,7 +946,7 @@
         } else if (this._defaultValue === undefined) {
           this._defaultValue = n.getAttr(this._id, "value") ?? "";
         }
-        n.setValue(this._id, String(v));
+        n.setValue(this._id, text);
         return;
       }
       // No option with that value leaves nothing marked, as in a browser.

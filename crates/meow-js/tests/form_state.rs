@@ -57,6 +57,38 @@ fn a_script_reads_and_sets_checkboxes_radios_selects_and_disabled() {
     );
 }
 
+/// A file input's value can only be cleared by a script, never set to another string: a browser
+/// throws InvalidStateError and keeps the user's choice. The shell keeps the chosen files only while
+/// the shown value still names the first one, so a write that landed would silently drop them.
+#[test]
+fn a_nonempty_write_to_a_file_inputs_value_throws_and_keeps_its_value() {
+    let (doc, errs) = run(r#"<form id=f>
+          <input type=file id=file value="C:\fakepath\photo.png">
+          <input type=hidden id=h>
+          <input type=checkbox id=c>
+          <input type=radio id=r>
+        </form><p id=out></p>
+        <script>
+          var $ = (id) => document.getElementById(id);
+          function write(el, v) { try { el.value = v; return 'ok'; } catch (e) { return e.name; } }
+          var out = [];
+          out.push(write($('file'), 'x'));
+          out.push($('file').value);
+          out.push($('file').getAttribute('value'));
+          out.push(write($('file'), ''));
+          out.push($('file').value);
+          out.push(write($('h'), 'hid'), $('h').value);
+          out.push(write($('c'), 'on'), $('c').value);
+          out.push(write($('r'), 'yes'), $('r').value);
+          $('out').textContent = out.join(',');
+        </script>"#);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(
+        text(&doc, "out"),
+        "InvalidStateError,C:\\fakepath\\photo.png,C:\\fakepath\\photo.png,ok,,ok,hid,ok,on,ok,yes"
+    );
+}
+
 #[test]
 fn a_multiple_select_keeps_every_marked_option_and_a_script_does_not_fire_change() {
     let (doc, errs) = run(

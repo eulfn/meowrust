@@ -160,6 +160,54 @@ fn files_over_the_cap_together_send_the_second_empty() {
     }
 }
 
+/// A script cannot drop a chosen file by writing a non-empty value: the write throws
+/// InvalidStateError and the form still sends the file the user chose.
+#[test]
+fn a_script_write_to_a_chosen_file_input_keeps_the_file() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("file_fields");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("keep.txt");
+    std::fs::write(&path, b"kept").unwrap();
+    let mut doc = build_page(
+        "<!doctype html><title>Upload</title><body>\
+         <form id=f action=\"http://example.test/send\" method=\"post\" enctype=\"multipart/form-data\">\
+         <input id=pick type=file name=avatar></form><script>\
+         setTimeout(function () {\
+           try { document.getElementById('pick').value = 'x'; } catch (e) {}\
+           document.getElementById('f').requestSubmit();\
+         }, 0);</script></body>",
+        "http://example.test/form",
+        None,
+    );
+    let links = LinkNav::new(|| {});
+    doc.set_navigation_provider(Arc::new(links.clone()));
+    doc.deliver_pending_navigation(&links);
+    doc.viewport_mut().window_size = (800, 600);
+    doc.resolve_frame(Timestamp::ZERO);
+    let input = doc.query_selector("#pick").unwrap().expect("file input");
+    assert!(doc.attach_files(input, std::slice::from_ref(&path)));
+    assert!(
+        doc.tick(Instant::now() + Duration::from_secs(1)),
+        "the script did not run"
+    );
+    let request = links
+        .take_last_for(doc.id())
+        .expect("the submit queued no navigation");
+    let (content_type, body) = request.post.expect("a submit is a POST");
+    let boundary = content_type
+        .strip_prefix("multipart/form-data; boundary=")
+        .unwrap_or_else(|| panic!("no boundary in {content_type}"));
+    let body = String::from_utf8(body).unwrap();
+    assert_eq!(
+        body,
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"keep.txt\"\r\n\
+             Content-Type: text/plain\r\n\r\nkept\r\n--{boundary}--\r\n"
+        )
+    );
+    std::fs::remove_file(&path).unwrap();
+}
+
 /// A chosen file is sent under its own name, never its directory, with its bytes as they are on
 /// disk — bytes that are not UTF-8 included. The other encodings send the name alone.
 #[test]
