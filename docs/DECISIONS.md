@@ -5730,3 +5730,30 @@ removal found, byte for byte, with its old time; the restored record can be remo
 answer; a read-only data home removes nothing, leaves nothing to restore and keeps `is_bookmarked` true.
 `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` pass.
 Date: 2026-12-21.
+
+## D504: One inline import map resolves a page's bare specifiers
+
+Why: a bare specifier (`import 'react'`) had no URL, so the loader refused it and a page that ships an
+import map — most bundler output built for a browser does — ran none of its modules. The map is the only
+thing that says what the name means, so the loader reads it rather than guessing.
+
+How: at most one `<script type="importmap">` whose text comes before any module script starts is parsed
+into `ImportMap`; a second one, a `src` one, one after the first module, and one whose JSON does not
+parse are each ignored with a logged line and change nothing. Its text is judged by the page's inline
+`script-src` like any inline script's, and parsing is charged to the running script budget. `imports`
+and `scopes` are matched by longest prefix, a scope applying to a referrer under its URL; a key and a
+target ending in `/` map a prefix, anything else maps exactly. The mapped URL is then held to exactly
+what an unmapped one is: the same origin, another origin only when its CORS answer allows the page, a
+`data:` URL's type, the page's `script-src`, and the module caps. A bare specifier the map does not name
+is still refused, and an entry the map blocks (`null` target) is a refusal too. The static prefetch
+resolves through the same map, so a mapped import is fetched ahead like any other.
+
+Verify: `crates/meow-js/tests/modules.rs` was RED first and is green:
+`import_maps_resolve_exact_prefix_and_scoped_specifiers` (exact, prefix and scoped keys, the longest
+prefix winning), `import_maps_are_inline_and_only_the_first_before_modules_counts` (second map, late map,
+`src` map and broken JSON each ignored, an unmapped bare specifier still refused),
+`mapped_imports_go_through_the_same_origin_and_script_policy_checks` (a mapped cross-origin URL without
+a CORS answer is refused, and `script-src` refuses a mapped import).
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and
+`cargo test --workspace --test modules` (22 passed) are clean on the rebase onto staging.
+Date: 2026-12-22.
