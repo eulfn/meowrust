@@ -14,8 +14,8 @@ use blitz_dom::{
 };
 use blitz_html::HtmlDocument;
 use blitz_traits::events::{
-    BlitzPointerEvent, BlitzWheelEvent, DomEvent, DomEventData, EventState, MouseEventButton,
-    UiEvent, UiEventData,
+    BlitzPointerEvent, BlitzWheelDelta, BlitzWheelEvent, DomEvent, DomEventData, EventState,
+    MouseEventButton, UiEvent, UiEventData,
 };
 use blitz_traits::node_id::NodeId;
 use blitz_traits::time::Timestamp;
@@ -104,6 +104,8 @@ pub struct PageDoc {
     scroll_reported: f64,
     /// The viewport's running glide, if one runs (Smooth scrolling is the shell's).
     glide: Option<ScrollAnimator>,
+    /// The running glides of element scroll containers, one per box (Box scrolls glide).
+    box_glides: Vec<(NodeId, BoxGlide)>,
     /// The viewport's size in CSS pixels as the page last heard it: `resize` fires when it differs.
     /// `None` until the first tick, which only records it, so a page hears no resize for the size it
     /// was built with.
@@ -147,6 +149,7 @@ impl PageDoc {
             budget: None,
             scroll_reported: 0.0,
             glide: None,
+            box_glides: Vec::new(),
             css_size: None,
             moves: Cell::new((None, false)),
             file_prompt: None,
@@ -404,6 +407,19 @@ impl PageDoc {
     /// coalesce into one move, so a scrolling loop fires one `scroll` event, not one per call; a move
     /// that does not change the offset fires none.
     fn drain_scrolls(&mut self) {
+        let boxes = self
+            .js
+            .as_mut()
+            .map(|js| js.take_box_scrolls())
+            .unwrap_or_default();
+        for request in boxes {
+            if request.smooth {
+                self.glide_box(request.node, request.x, request.y, true, Instant::now());
+            } else {
+                // The native already moved the box: an instant scroll ends its glide where it landed.
+                self.box_glides.retain(|(id, _)| *id != request.node);
+            }
+        }
         let Some(request) = self.js.as_mut().and_then(|js| js.take_scroll()) else {
             return;
         };
@@ -664,6 +680,22 @@ impl PageDoc {
     /// held key keeps moving: the key path (Smooth scrolling is the shell's). The first frame of the
     /// glide is applied at once; false when the step moves nothing.
     pub fn scroll_smooth(&mut self, step: Scroll, viewport_h: f64, now: Instant) -> bool {
+        // Focus inside a scroll container sends the step to the innermost one that can still move
+        // that way (Box scrolls glide); the viewport takes it only when none can.
+        if let Some(id) = self.box_for_step(step) {
+            let (x, from) = self.box_target(id);
+            let page = self
+                .inner()
+                .get_node(id)
+                .map_or(0.0, |n| f64::from(n.client_height()));
+            let target = match step {
+                Scroll::Lines(n) => from + f64::from(n) * crate::interact::LINE_PX,
+                Scroll::Pages(n) => from + f64::from(n) * page * 0.9,
+                Scroll::Top => 0.0,
+                Scroll::Bottom => f64::MAX,
+            };
+            return self.glide_box(id, x, target, false, now);
+        }
         let from = self
             .glide
             .as_ref()
@@ -699,8 +731,9 @@ impl PageDoc {
     /// it moved), and the glide that reached its end is dropped with one `scrollend`. False when no
     /// glide runs or this sample moved nothing.
     pub fn advance_scroll(&mut self, now: Instant) -> bool {
+        let boxes = self.advance_boxes(now);
         let Some(glide) = self.glide.clone() else {
-            return false;
+            return boxes;
         };
         let max = self.max_scroll();
         let y = glide.offset_at(now, max);
@@ -714,7 +747,139 @@ impl PageDoc {
                 }
             });
         }
+        moved || boxes
+    }
+
+    /// Take every running box glide's sample for `now` (Box scrolls glide): each box moves there, a
+    /// glide that reached its end is dropped, and so is one whose box left the document. True when a
+    /// box moved.
+    fn advance_boxes(&mut self, now: Instant) -> bool {
+        if self.box_glides.is_empty() {
+            return false;
+        }
+        let glides = std::mem::take(&mut self.box_glides);
+        let mut moved = false;
+        let mut keep = Vec::with_capacity(glides.len());
+        {
+            let mut doc = self.inner_mut();
+            for (id, glide) in glides {
+                let before = match doc.get_node(id) {
+                    Some(n) if n.flags.is_in_document() => *n.scroll_offset(),
+                    _ => continue,
+                };
+                let (_, max) = doc.node_scroll_bounds(id, true);
+                let x = glide.x.offset_at(now, max.x);
+                let y = glide.y.offset_at(now, max.y);
+                doc.scroll_to(id, x, y, blitz_dom::ScrollBehavior::Instant);
+                moved |= doc
+                    .get_node(id)
+                    .is_some_and(|n| *n.scroll_offset() != before);
+                if !(glide.x.done(now) && glide.y.done(now)) {
+                    keep.push((id, glide));
+                }
+            }
+            if moved {
+                doc.shell_provider.request_redraw();
+            }
+        }
+        // A box glide started while this one ran (none can, but the order is kept) goes after.
+        keep.append(&mut self.box_glides);
+        self.box_glides = keep;
         moved
+    }
+
+    /// Glide element `id`'s own box to `(x, y)`, or send its running glide there from where the box
+    /// stands, and take the first sample at `now` (Box scrolls glide). The target is held to what the
+    /// box can scroll, `overflow: hidden` included only for a script's scroll. False when there is
+    /// nothing to glide or the first sample moved nothing.
+    pub fn glide_box(&mut self, id: NodeId, x: f64, y: f64, script: bool, now: Instant) -> bool {
+        let (here, max) = {
+            let doc = self.inner();
+            let Some(node) = doc.get_node(id).filter(|n| n.flags.is_in_document()) else {
+                return false;
+            };
+            (*node.scroll_offset(), doc.node_scroll_bounds(id, script).1)
+        };
+        let to_x = x.clamp(0.0, max.x.max(0.0));
+        let to_y = y.clamp(0.0, max.y.max(0.0));
+        match self.box_glides.iter_mut().find(|(n, _)| *n == id) {
+            Some((_, glide)) => {
+                glide.x.retarget(here.x, to_x, now);
+                glide.y.retarget(here.y, to_y, now);
+            }
+            None if to_x == here.x && to_y == here.y => return false,
+            None => self.box_glides.push((
+                id,
+                BoxGlide {
+                    x: ScrollAnimator::new(here.x, to_x, now),
+                    y: ScrollAnimator::new(here.y, to_y, now),
+                },
+            )),
+        }
+        self.advance_scroll(now)
+    }
+
+    /// Where box `id`'s running glide is going, or where the box stands when none runs.
+    fn box_target(&self, id: NodeId) -> (f64, f64) {
+        match self.box_glides.iter().find(|(n, _)| *n == id) {
+            Some((_, glide)) => (glide.x.target(), glide.y.target()),
+            None => self
+                .inner()
+                .get_node(id)
+                .map_or((0.0, 0.0), |n| (n.scroll_offset().x, n.scroll_offset().y)),
+        }
+    }
+
+    /// The innermost scroll container around the focused element that can still move the way `step`
+    /// points, counted from where a running glide is going (Box scrolls glide); `None` sends the step
+    /// to the viewport.
+    fn box_for_step(&self, step: Scroll) -> Option<NodeId> {
+        let down = match step {
+            Scroll::Lines(n) | Scroll::Pages(n) => n > 0,
+            Scroll::Top => false,
+            Scroll::Bottom => true,
+        };
+        let doc = self.inner();
+        let root = doc.try_root_element().map(|r| r.id);
+        let mut at = doc.get_focussed_node_id();
+        while let Some(id) = at {
+            if Some(id) == root {
+                return None;
+            }
+            let node = doc.get_node(id)?;
+            let (_, max) = doc.node_scroll_bounds(id, false);
+            if max.y > 0.0 {
+                let y = match self.box_glides.iter().find(|(n, _)| *n == id) {
+                    Some((_, glide)) => glide.y.target(),
+                    None => node.scroll_offset().y,
+                };
+                if (down && y < max.y) || (!down && y > 0.0) {
+                    return Some(id);
+                }
+            }
+            at = node.parent;
+        }
+        None
+    }
+
+    /// The scroll offsets of the scroll containers from `node` up to the root, innermost first: what a
+    /// wheel turn there can move (Box scrolls glide).
+    fn box_offsets_from(&self, node: Option<NodeId>) -> Vec<(NodeId, (f64, f64))> {
+        let doc = self.inner();
+        let root = doc.try_root_element().map(|r| r.id);
+        let mut found = Vec::new();
+        let mut at = node;
+        while let Some(id) = at {
+            if Some(id) == root {
+                break;
+            }
+            let Some(n) = doc.get_node(id) else { break };
+            if n.is_scroll_container() {
+                found.push((id, (n.scroll_offset().x, n.scroll_offset().y)));
+            }
+            at = n.parent;
+        }
+        found
     }
 
     /// Put a jump another path already made (`before` to `after`) back where it started, and glide
@@ -745,10 +910,39 @@ impl PageDoc {
         done
     }
 
+    /// Turn a line wheel's jumps into glides (Box scrolls glide): each box in `boxes` and the viewport
+    /// that blitz-dom moved goes back where it stood, and glides the same distance from where a running
+    /// glide of its own is going, so notches in a row add up.
+    fn glide_wheel(&mut self, before: f64, boxes: &[(NodeId, (f64, f64))]) {
+        let now = Instant::now();
+        for &(id, (bx, by)) in boxes {
+            let (ax, ay) = self
+                .inner()
+                .get_node(id)
+                .map_or((bx, by), |n| (n.scroll_offset().x, n.scroll_offset().y));
+            if (ax, ay) == (bx, by) {
+                continue;
+            }
+            let (tx, ty) = self.box_target(id);
+            self.inner_mut()
+                .scroll_to(id, bx, by, blitz_dom::ScrollBehavior::Instant);
+            self.glide_box(id, tx + (ax - bx), ty + (ay - by), false, now);
+        }
+        let after = self.inner().viewport_scroll().y;
+        if after != before {
+            let from = self.glide.as_ref().map_or(before, ScrollAnimator::target);
+            self.glide_from(before, from + (after - before), now);
+        }
+    }
+
     /// When the loop should take the running glide's next sample; `None` when no glide runs, so an
     /// idle page asks for no frames.
     pub fn next_scroll_frame(&self, now: Instant) -> Option<Instant> {
-        self.glide.as_ref().map(|glide| glide.next_frame(now))
+        self.glide
+            .iter()
+            .chain(self.box_glides.iter().map(|(_, glide)| &glide.y))
+            .map(|glide| glide.next_frame(now))
+            .min()
     }
 
     /// The largest y offset the viewport can take: Blitz's own clamp, asked by a move to the end and
@@ -842,6 +1036,13 @@ impl DerefMut for PageDoc {
     }
 }
 
+/// One element scroll container's running glide (Box scrolls glide): both axes on one clock.
+#[derive(Debug, Clone)]
+struct BoxGlide {
+    x: ScrollAnimator,
+    y: ScrollAnimator,
+}
+
 impl Document for PageDoc {
     fn inner(&self) -> DocGuard<'_> {
         self.html.inner()
@@ -909,13 +1110,28 @@ impl PageDoc {
             None => clear_form_snapshot(),
         }
         let enter = matches!(&event.data, UiEventData::KeyDown(_));
-        if matches!(&event.data, UiEventData::Wheel(_)) {
+        if let UiEventData::Wheel(wheel) = &event.data {
+            // A wheel turned in lines (a mouse's notches) glides (Box scrolls glide); one in pixels (a
+            // trackpad) already moves smoothly and stays immediate. blitz-dom scrolls for the wheel as
+            // it handles it, after the page's cancelable `wheel`, so a line turn's jump is put back
+            // and glided before anything hears it.
+            let lines = matches!(wheel.delta, BlitzWheelDelta::Lines(..));
+            let before = self.inner().viewport_scroll().y;
+            let hovered = self.inner().get_hover_node_id();
+            let boxes = if lines {
+                self.box_offsets_from(hovered)
+            } else {
+                Vec::new()
+            };
             // blitz-dom scrolls for a wheel as it handles it; the page hears the move as a `scroll`.
             if self.js.is_some() {
                 self.drive(|d| d.handle_ui_event(event));
             } else {
                 let mut doc = self.inner_mut();
                 EventDriver::new(&mut *doc, ClickGuard { looping: false }).handle_ui_event(event);
+            }
+            if lines {
+                self.glide_wheel(before, &boxes);
             }
             self.report_scroll();
             return;
