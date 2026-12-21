@@ -68,12 +68,13 @@
   still need a window to verify. Long addresses do not scroll to keep the caret in view. While a page
   loads, a thin bar grows along the top (D357), and the stop button at the right end of the address row
   stops the load (D453).
-- **Smooth scrolling covers the viewport's keys, scripts and fragment navigations (D511, D513).** The scroll keys,
-  `window.scrollTo`/`scrollBy` and `element.scrollIntoView` with `behavior: 'smooth'`, and a fragment navigation
-  the window routes (a script's `location.hash`, or the page's address with another fragment) glide on the loop's
-  frame clock, retarget mid-way and end with one `scrollend` (`crates/meow-shell/tests/smooth_scroll.rs`);
-  `'instant'`, `'auto'` and the two-number form jump. Still immediate: a clicked `#fragment` link, which
-  blitz-dom scrolls itself while it handles the click; the wheel (line and pixel deltas alike, blitz-shell's);
+- **Smooth scrolling covers the viewport's keys, scripts and fragment navigations (D511, D513, D517).** The scroll
+  keys, `window.scrollTo`/`scrollBy` and `element.scrollIntoView` with `behavior: 'smooth'`, a fragment navigation
+  the window routes (a script's `location.hash`, or the page's address with another fragment) and a clicked or
+  Enter-activated `#fragment` link glide on the loop's frame clock, retarget mid-way and end with one `scrollend`
+  (`crates/meow-shell/tests/smooth_scroll.rs`); `'instant'`, `'auto'` and the two-number form jump. A clicked
+  fragment link adds no history entry and fires no `hashchange`. Still immediate: the wheel (line and pixel
+  deltas alike, blitz-shell's);
   and an element's own scroll container, which has no animator of its own (`scrollIntoView` glides only the
   viewport). CSS `scroll-behavior: smooth` is not read: stylo 0.25 does not parse it for servo. An instant
   scroll fires no `scrollend`.

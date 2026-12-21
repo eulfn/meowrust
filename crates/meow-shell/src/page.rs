@@ -856,7 +856,17 @@ impl Document for PageDoc {
         // only that one may open a file input's picker (A file input asks the user for its files).
         let user_click = matches!(&event.data, UiEventData::PointerUp(_)) && !self.clicking;
         CLICK_THROUGH.with(|slot| slot.set(None));
+        let before = self.inner().viewport_scroll().y;
+        self.inner_mut().take_fragment_click();
         self.handle_ui_event_inner(event);
+        // Clicked fragment links glide: Blitz jumped to the link's target while it handled the
+        // click (Enter on a focused link is the same click), and the jump becomes a glide from here.
+        if self.inner_mut().take_fragment_click() {
+            let after = self.inner().viewport_scroll().y;
+            if after != before {
+                self.glide_from(before, after, Instant::now());
+            }
+        }
         if user_click {
             let target = if self.js.is_some() {
                 CLICK_THROUGH.with(Cell::take)
