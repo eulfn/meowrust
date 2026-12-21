@@ -149,7 +149,7 @@ fn gradients_and_drawing_another_canvas() {
 }
 
 #[test]
-fn conic_gradient_sweeps_clockwise_from_the_start_angle() {
+fn conic_gradient_starts_at_three_oclock_and_turns_clockwise() {
     assert_eq!(
         out(r##"
           var ctx = c.getContext("2d");
@@ -162,34 +162,43 @@ fn conic_gradient_sweeps_clockwise_from_the_start_angle() {
             ctx.fillRect(0, 0, 150, 150);
           }
           draw(0);
-          var near = ctx.getImageData(76, 5, 1, 1).data;
-          var samples = [px(ctx, 75, 5), near[0] > 250 && near[1] < 5,
-                         px(ctx, 75, 145), px(ctx, 74, 5)];
+          // The colour at a point is the angle from the centre, and zero is three o'clock: right is
+          // the red stop's end, and straight down — a quarter turn clockwise — is a mix of red and
+          // green, not the green stop. A sample sits a fraction of a degree past the stop, so "red"
+          // is red-dominant rather than exactly (255, 0, 0).
+          function redAt(x, y) { var d = ctx.getImageData(x, y, 1, 1).data; return d[0] > 250 && d[1] < 5 && d[2] < 5; }
+          function mixedAt(x, y) { var d = ctx.getImageData(x, y, 1, 1).data; return d[0] > 60 && d[0] < 200 && d[1] > 60 && d[1] < 200 && d[2] < 10; }
+          var samples = ["start-red=" + redAt(145, 76), "quarter-mixed=" + mixedAt(75, 145)];
           draw(Math.PI / 2);
-          samples.push(px(ctx, 145, 75), px(ctx, 75, 5) !== samples[0]);
+          // A start angle of a quarter turn puts the red stop straight down, so the right side is no
+          // longer red.
+          samples.push("turned-red=" + redAt(75, 145), "turned-right-red=" + redAt(145, 76));
           out(samples.join(" | "));
         "##),
-        "255,0,0,255 | true | 0,255,0,255 | 0,0,255,255 | 255,0,0,255 | true"
+        "start-red=true | quarter-mixed=true | turned-red=true | turned-right-red=false"
     );
 }
 
 #[test]
-fn conic_single_stop_and_nonfinite_centres() {
+fn conic_single_stop_and_a_nonfinite_angle_throws() {
     assert_eq!(
         out(r#"
           var ctx = c.getContext("2d");
-          function draw(x, y, color) {
-            var g = ctx.createConicGradient(0, x, y);
-            g.addColorStop(0.4, color);
-            ctx.fillStyle = g;
-            ctx.fillRect(0, 0, 10, 10);
+          var g = ctx.createConicGradient(0, 5, 5);
+          g.addColorStop(0.4, "blue");
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, 10, 10);
+          var filled = px(ctx, 0, 0);
+          // A gradient with nothing finite to put a start ray at is a mistake in the page's code, as
+          // the other gradient constructors treat it, not a style that quietly draws nothing.
+          var threw = [];
+          for (var args of [[NaN, 0, 0], [0, Infinity, 0], []]) {
+            try { ctx.createConicGradient.apply(ctx, args); threw.push("no throw"); }
+            catch (e) { threw.push(e.name); }
           }
-          draw(5, 5, "blue");
-          draw(NaN, 5, "red");
-          draw(5, Infinity, "red");
-          out([px(ctx, 0, 0), px(ctx, 9, 9)].join(" | "));
+          out([filled, threw.join(", "), px(ctx, 0, 0)].join(" | "));
         "#),
-        "0,0,255,255 | 0,0,255,255"
+        "0,0,255,255 | TypeError, TypeError, TypeError | 0,0,255,255"
     );
 }
 

@@ -281,11 +281,10 @@ fn color(r: f64, g: f64, b: f64, a: f64, alpha: f32) -> Color {
 }
 
 /// The paint for a style list: [0, r, g, b, a], [1, x0, y0, x1, y1, n, stops],
-/// [2, x0, y0, r0, x1, y1, r1, n, stops], [4, startAngle, x, y, n, stops]
-/// (each stop being offset, r, g, b, a), or a pattern
-/// [3, source kind, source, repetition, a, b, c, d, e, f] whose bitmap the caller found (`pattern`,
-/// already padded for `no-repeat`). A gradient's points and a pattern's tiles are in the page's
-/// coordinates, so their shader takes the transform.
+/// [2, x0, y0, r0, x1, y1, r1, n, stops] or [4, startAngle, x, y, n, stops] (each stop being offset,
+/// r, g, b, a), or a pattern [3, source kind, source, repetition, a, b, c, d, e, f] whose bitmap the
+/// caller found (`pattern`, already padded for `no-repeat`). A gradient's points and a pattern's
+/// tiles are in the page's coordinates, so their shader takes the transform.
 fn paint<'a>(
     style: &[f64],
     alpha: f32,
@@ -346,10 +345,12 @@ fn paint<'a>(
             )
         }
         4 => {
-            // Map the shader's positive x axis to the clockwise start ray from twelve o'clock.
+            // The shader's x axis is the start ray and its sweep turns that way with y down, so a
+            // plain rotation puts the start ray at the angle the page asked for: zero is three
+            // o'clock, and positive angles turn clockwise on screen.
             let (sin, cos) = v(1)?.sin_cos();
             let (sin, cos) = (sin as f32, cos as f32);
-            let local = Transform::from_row(sin, -cos, cos, sin, v(2)? as f32, v(3)? as f32);
+            let local = Transform::from_row(cos, sin, -sin, cos, v(2)? as f32, v(3)? as f32);
             if !local.is_finite() {
                 return None;
             }
