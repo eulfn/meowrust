@@ -16,6 +16,12 @@ owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a 
 
 ## vendor/
 
+- `servo-layout` 0.9.0 from crates.io (MPL-2.0; its commit is "servo-layout 0.9.0 as it is on crates.io"). Changed:
+  `mask-image` with a picture (D600): `display_list/mask.rs`, all ours, its call in `display_list/mod.rs`, `layout_layer` cut in
+  two in `display_list/background.rs`, `style_ext.rs`, and the switch in `layout_impl.rs`. Upstream has no masks (issue
+  41579). Test: `tests/controls.rs`.
+- `webrender` 0.70.1 from crates.io (MPL-2.0; its commit is "webrender 0.70.1 as it is on crates.io"). Changed: four lines in
+  `res/ps_quad_textured.glsl`, so a mask counts by how opaque it is and not by its red (D600).
 - `servo-media-gstreamer` 0.9.0 from crates.io (MPL-2.0; its commit is "servo-media-gstreamer 0.9.0 as it is on
   crates.io"). Changed: a page's mute and volume are set on a `volume` element of the player, not on the player's own
   properties. Those belong to the sound server, which remembers them for the whole program, and upstream never sets a

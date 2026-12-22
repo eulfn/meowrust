@@ -59,13 +59,15 @@ impl ClipboardDelegate for Desk {
 }
 
 const PAGE: &str = "<!doctype html><style>body > * { position: absolute; left: 0; width: 200px; height: 30px; margin: 0 }
-body { color: color(srgb 0 1 0); --c: #0f0 } .c { fill: #0f0 }</style>
+body { color: color(srgb 0 1 0); --c: #0f0;
+--m: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 3'%3E%3Cpath d='M0 0h5v3H0z'/%3E%3C/svg%3E\") } .c { fill: #0f0 }</style>
 <body><select style='top:0'><option>one<option>two</select><div contenteditable style='top:50px'></div>
 <button style='top:100px'>copy</button><p style='top:150px'>text</p>
 <svg xmlns='http://www.w3.org/2000/svg' @click='x' x-on:click='x' style='top:200px' viewBox='0 0 20 3'>
 <path d='M0 0h10v3H0z' fill='#f00'/><g><path d='M10 0h10v3H10z' fill='#f00'/></g></svg>
 <svg style='top:200px; left:300px' viewBox='0 0 20 3'><path d='M0 0h6v3H0z' fill='currentColor'/>
-<path d='M7 0h6v3H7z' fill='var(--c)'/><path d='M14 0h6v3h-6z' class='c'/></svg><script>
+<path d='M7 0h6v3H7z' fill='var(--c)'/><path d='M14 0h6v3h-6z' class='c'/></svg>
+<i style='top:200px; left:600px; background:#0f0; -webkit-mask:var(--m) 50px 0/100px 30px no-repeat'></i><script>
     const [menu, box, button] = document.body.children, said = [], clipboard = navigator.clipboard;
     const note = (what, promise) => promise.then(() => said.push(what), error => said.push(`${what} ${error.name}`));
     note('write', clipboard.writeText('unasked'));
@@ -186,6 +188,20 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
         colours(&[330, 400, 470]),
         [[0, 0, 255], [0, 255, 0], [0, 255, 0]]
     );
+
+    // An icon that is a mask over a colour: the box shows where the black picture is, and only there. A picture that is not there
+    // hides the box.
+    let white = [255, 255, 255];
+    assert_eq!(
+        colours(&[625, 675, 725, 775]),
+        [white, [0, 255, 0], white, white]
+    );
+    ask("document.body.style.setProperty('--m', 'url(data:,)')");
+    spin(500, &|| false);
+    assert_eq!(colours(&[675]), [white]);
+    ask("document.body.style.setProperty('--m', 'url(#a-mask-in-the-page)')");
+    spin(500, &|| false);
+    assert_eq!(colours(&[625, 675]), [[0, 255, 0]; 2]);
 
     // Discord's module stops at the first of these that is not so.
     ask("(async () => {
