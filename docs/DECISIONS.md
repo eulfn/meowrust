@@ -6866,10 +6866,15 @@ marked as one that failed to decompress: `fetch()` in `servo-script` passes on n
 crate too would mean 868 files for one line. The response is marked as aborted, which keeps it out of the cache.
 On HTTP/1 a body without a length still ends when the server hangs up; HTTP/2 marks the end itself.
 
+A live stream (`EventSource`) has no whole and mostly ends by breaking off: a server restart, the laptop asleep. Servo
+connects again only after an end without an error, so since this change such a stream stayed silent until the page was
+loaded again. It takes this one error for an end now (`dom/eventsource.rs` in `servo-script`).
+
 Not covered: a page that breaks off shows what arrived, as other browsers do, but says nothing about it. HTTP/2 has
 no test of its own. The error a developer sees names decompression, not the connection.
 
-Verify: `browser/tests/headless.rs::a_script_that_breaks_off_does_not_run_and_is_not_kept`.
+Verify: `browser/tests/headless.rs`: `a_script_that_breaks_off_does_not_run_and_is_not_kept`,
+`an_event_stream_that_breaks_off_connects_again`.
 Date: 2026-12-22.
 
 ## D579: The browser on Servo saves its logins while it runs
