@@ -2647,6 +2647,7 @@ impl ApplicationHandler for Shell {
                         request.url,
                         &content_type,
                         &body,
+                        request.download,
                         policy.as_ref(),
                     )
                 }
