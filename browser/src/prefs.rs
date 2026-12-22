@@ -6,6 +6,7 @@ use core::panic;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs::{self, read_to_string};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::str::FromStr;
@@ -24,7 +25,7 @@ use servo::{
 };
 use url::Url;
 
-use crate::VERSION;
+use crate::{USER_AGENT, VERSION};
 
 /// Preferences enabled when servoshell is launched with the `--enable-experimental-web-platform-features` flag.
 ///
@@ -62,8 +63,6 @@ pub(crate) struct ServoShellPreferences {
     pub url: Option<String>,
     /// An override value for the device pixel ratio.
     pub device_pixel_ratio_override: Option<f32>,
-    /// Whether or not to attempt clean shutdown.
-    pub clean_shutdown: bool,
     /// Enable native window's titlebar and decorations.
     pub no_native_titlebar: bool,
     /// URL string of the homepage.
@@ -116,10 +115,9 @@ pub(crate) struct ServoShellPreferences {
 impl Default for ServoShellPreferences {
     fn default() -> Self {
         Self {
-            clean_shutdown: false,
             device_pixel_ratio_override: None,
             headless: false,
-            homepage: "https://servo.org".into(),
+            homepage: "servo:newtab".into(),
             initial_window_size: Size2D::new(1024, 740),
             no_native_titlebar: true,
             screen_size_override: None,
@@ -150,10 +148,7 @@ impl Default for ServoShellPreferences {
     not(target_env = "ohos")
 ))]
 pub fn default_config_dir() -> Option<PathBuf> {
-    let mut config_dir = ::dirs::config_dir().unwrap();
-    config_dir.push("servo");
-    config_dir.push("default");
-    Some(config_dir)
+    Some(::dirs::data_dir()?.join("meowrust/servo"))
 }
 
 /// Overrides the default preference dir
@@ -184,10 +179,15 @@ pub fn default_config_dir() -> Option<PathBuf> {
 /// preferences file and then overriding these preferences with the ones from the `--prefs-file`
 /// command-line argument, if given.
 fn get_preferences(prefs_files: &[PathBuf], config_dir: &Option<PathBuf>) -> Preferences {
+    let mut preferences = Preferences {
+        user_agent: USER_AGENT.into(),
+        embedder_name: "meowrust".into(),
+        ..Default::default()
+    };
     // Do not read any preferences files from the disk when testing as we do not want it
     // to throw off test results.
     if cfg!(test) {
-        return Preferences::default();
+        return preferences;
     }
 
     let user_prefs_path = config_dir
@@ -203,13 +203,10 @@ fn get_preferences(prefs_files: &[PathBuf], config_dir: &Option<PathBuf>) -> Pre
             }
         };
 
-    let mut preferences = Preferences::default();
     apply_preferences(&mut preferences, user_prefs_hash);
     for pref_file_path in prefs_files.iter() {
         apply_preferences(&mut preferences, read_prefs_file(pref_file_path))
     }
-
-    preferences.embedder_name = "servoshell".into();
 
     preferences
 }
@@ -382,7 +379,7 @@ fn map_debug_options(arg: String) -> Vec<String> {
 }
 
 #[derive(Bpaf, Clone, Debug)]
-#[bpaf(options, version(VERSION), usage("servoshell [OPTIONS] URL"))]
+#[bpaf(options, version(VERSION), usage("meowrust [OPTIONS] URL"))]
 // Newlines in comments are intentional to have the right formatting for the help message.
 struct CmdArgs {
     /// Background Hang Monitor enabled.
@@ -394,13 +391,9 @@ struct CmdArgs {
     #[bpaf(argument("/home/servo/resources/certs"))]
     certificate_path: Option<PathBuf>,
 
-    /// Do not shutdown until all threads have finished (macos only).
-    #[bpaf(long)]
-    clean_shutdown: bool,
-
     ///
     ///  Config directory following xdg spec on linux platform.
-    #[bpaf(argument("~/.config/servo"))]
+    #[bpaf(argument("~/.local/share/meowrust/servo"))]
     config_dir: Option<PathBuf>,
 
     ///
@@ -423,10 +416,6 @@ struct CmdArgs {
     ///  Device pixels per px.
     #[bpaf(argument("1.0"))]
     device_pixel_ratio: Option<f32>,
-
-    /// Start remote devtools server on port listening on this address. <address>:<port> and <port> are valid values.
-    #[bpaf(argument("127.0.0.1:7000"))]
-    devtools: Option<String>,
 
     ///
     ///  Whether or not to enable experimental web platform features.
@@ -588,7 +577,7 @@ struct CmdArgs {
     zealous_gc: bool,
 
     /// The url we should load.
-    #[bpaf(positional("URL"), fallback(String::from("https://www.servo.org")))]
+    #[bpaf(positional("URL"), fallback(String::from("servo:newtab")))]
     url: String,
 }
 
@@ -596,12 +585,6 @@ fn update_preferences_from_command_line_arguments(
     preferences: &mut Preferences,
     cmd_args: &CmdArgs,
 ) {
-    #[cfg(feature = "devtools")]
-    if let Some(listen_address) = &cmd_args.devtools {
-        preferences.devtools_server_enabled = true;
-        preferences.devtools_server_listen_address = listen_address.clone();
-    }
-
     if cmd_args.enable_experimental_web_platform_features {
         for pref in EXPERIMENTAL_PREFS {
             preferences.set_value(pref, PrefValue::Bool(true));
@@ -689,7 +672,12 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
         .or_else(default_config_dir)
         .inspect(|config_dir| {
             if !config_dir.exists() {
-                fs::create_dir_all(config_dir).expect("Could not create config_dir");
+                // Cookies are kept in here, in files Servo makes readable by everyone.
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(config_dir)
+                    .expect("Could not create config_dir");
             }
         });
     let temporary_storage = cmd_args.temporary_storage;
@@ -727,7 +715,6 @@ fn parse_arguments_helper(args_without_binary: Args) -> ArgumentParsingResult {
         url: Some(cmd_args.url),
         no_native_titlebar: cmd_args.no_native_titlebar,
         device_pixel_ratio_override: cmd_args.device_pixel_ratio,
-        clean_shutdown: cmd_args.clean_shutdown,
         headless: cmd_args.headless,
         tracing_filter: cmd_args.tracing_filter,
         initial_window_size: cmd_args.window_size.unwrap_or(default_window_size),
@@ -797,7 +784,7 @@ fn parse_diagnostics_logging(cli_options: Vec<String>) -> Result<DiagnosticsLogg
 
     if cli_options.contains(&"help".into()) {
         // TODO: Remove hardcoded binary name by perhaps receiving this as an argument.
-        println!("Usage: servoshell -Z option,[option,...]\n\twhere options include:");
+        println!("Usage: meowrust -Z option,[option,...]\n\twhere options include:");
         print_option("help", "Show this help message");
         for option in DiagnosticsLoggingOption::iter() {
             print_option(option.help_option(), option.help_message())
@@ -948,4 +935,15 @@ fn test_servoshell_cmd() {
         let p = test_parse("--zealous-gc").1;
         p.js_mem_gc_zeal_level == 2 && p.js_mem_gc_zeal_frequency == 1
     });
+}
+
+#[test]
+fn the_browser_says_its_own_name() {
+    let name = test_parse("").1.user_agent;
+    assert_eq!(name, USER_AGENT);
+    assert!(
+        !name.contains("Firefox") && !name.contains("Chrome"),
+        "{name}"
+    );
+    assert!(include_str!("../Cargo.toml").contains("servo = { version = \"=0.9.0\""));
 }

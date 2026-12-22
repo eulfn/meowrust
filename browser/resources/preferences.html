@@ -33,18 +33,6 @@
           <input type="checkbox" class="bool-preference" id="http-cache">
           <label for="http-cache">Disable HTTP cache</label>
         </li>
-        <li>
-          <div>
-            <label style="vertical-align: baseline" for="user-agent">User agent:</label>
-          </div>
-          <div>
-            <input class="string-preference" id="user-agent" size=110>
-            <select onchange="updateUserAgent(event)">
-              <option value="servo" selected>Servo</option>
-              <option value="firefox">Firefox</option>
-              <option value="chrome">Chrome</option>
-            </select>
-          </div>
       </ul>
     </div>
     <div id="loading">Loading...</div>
@@ -53,13 +41,6 @@
           "experimental": [],
           "http-cache": ["network_http_cache_disabled"],
           "more-experimental": [],
-          "user-agent": ["user_agent"],
-      };
-
-      const userAgents = {
-          "firefox": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:137.0) Gecko/20100101 Firefox/137.0",
-          "chrome": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36",
-          "servo": "",
       };
 
       function initialize() {
@@ -81,25 +62,6 @@
                   }
               };
           }
-
-          const stringPrefInputs = document.getElementsByClassName("string-preference");
-          for (const pref of stringPrefInputs) {
-              const prefValue = navigator.servo.getStringPreference(prefs[pref.id][0]);
-              pref.value = prefValue;
-              pref.oninput = (ev) => updateStringPreference(ev.target);
-          }
-      }
-
-      function updateStringPreference(input) {
-          const relatedPref = prefs[input.id][0];
-          navigator.servo.setStringPreference(relatedPref, input.value);
-      }
-
-      function updateUserAgent(event) {
-          const input = document.getElementById("user-agent");
-          const selection = event.target.value
-          input.value = userAgents[selection];
-          updateStringPreference(input);
       }
 
       function initExperimentalPrefs() {
@@ -108,16 +70,7 @@
               .then(prefList => prefs["experimental"] = prefList)
       }
 
-      function initDefaultUserAgent() {
-          return fetch("servo:default-user-agent")
-              .then(response => response.json())
-              .then(userAgent => userAgents["servo"] = userAgent);
-      }
-
-      Promise.all([
-          initExperimentalPrefs(),
-          initDefaultUserAgent(),
-      ]).then(initialize);
+      initExperimentalPrefs().then(initialize);
     </script>
   </body>
 </html>

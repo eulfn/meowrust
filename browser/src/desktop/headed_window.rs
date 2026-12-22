@@ -38,8 +38,6 @@ use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::keyboard::{Key as LogicalKey, ModifiersState, NamedKey as WinitNamedKey};
 #[cfg(target_os = "linux")]
 use winit::platform::wayland::WindowAttributesExtWayland;
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-use winit::window::Icon;
 #[cfg(target_os = "macos")]
 use {
     objc2_app_kit::{NSColorSpace, NSView},
@@ -203,12 +201,6 @@ impl HeadedWindow {
         let winit_window = event_loop
             .create_window(window_attr)
             .expect("Failed to create window.");
-
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        {
-            let icon_bytes = include_bytes!("../../../resources/servo_64.png");
-            winit_window.set_window_icon(Some(load_icon(icon_bytes)));
-        }
 
         let window_handle = winit_window
             .window_handle()
@@ -591,8 +583,8 @@ impl HeadedWindow {
         // Handle resize events first, so that any subsequent redrawing draws onto a buffer of the
         // correct size.
         let mut resized = false;
-        if let WindowEvent::Resized(new_inner_size) = event &&
-            self.inner_size.get() != new_inner_size
+        if let WindowEvent::Resized(new_inner_size) = event
+            && self.inner_size.get() != new_inner_size
         {
             self.inner_size.set(new_inner_size);
             self.window_rendering_context.resize(new_inner_size);
@@ -702,8 +694,8 @@ impl HeadedWindow {
                 // forwarded to Gui (above). This is because egui needs to know when
                 // the mouse is moving in other parts of the view in order to properly
                 // hide tooltips.
-                if let WindowEvent::CursorMoved { .. } = event &&
-                    !should_forward_mouse_event_to_egui()
+                if let WindowEvent::CursorMoved { .. } = event
+                    && !should_forward_mouse_event_to_egui()
                 {
                     consumed = false;
                 } else {
@@ -956,8 +948,8 @@ impl PlatformWindow for HeadedWindow {
         let new_outer_size =
             new_outer_size.clamp(MIN_WINDOW_INNER_SIZE + decoration_size, screen_size * 2);
 
-        if outer_size.width == new_outer_size.width as u32 &&
-            outer_size.height == new_outer_size.height as u32
+        if outer_size.width == new_outer_size.width as u32
+            && outer_size.height == new_outer_size.height as u32
         {
             return Some(new_outer_size);
         }
@@ -1257,21 +1249,6 @@ fn winit_phase_to_touch_event_type(phase: TouchPhase) -> TouchEventType {
         TouchPhase::Ended => TouchEventType::Up,
         TouchPhase::Cancelled => TouchEventType::Cancel,
     }
-}
-
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-fn load_icon(icon_bytes: &[u8]) -> Icon {
-    let (icon_rgba, icon_width, icon_height) = {
-        use image::{GenericImageView, Pixel};
-        let image = image::load_from_memory(icon_bytes).expect("Failed to load icon");
-        let (width, height) = image.dimensions();
-        let mut rgba = Vec::with_capacity((width * height) as usize * 4);
-        for (_, _, pixel) in image.pixels() {
-            rgba.extend_from_slice(&pixel.to_rgba().0);
-        }
-        (rgba, width, height)
-    };
-    Icon::from_rgba(icon_rgba, icon_width, icon_height).expect("Failed to load icon")
 }
 
 #[cfg(feature = "webxr")]

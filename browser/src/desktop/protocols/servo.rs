@@ -4,7 +4,6 @@
 
 //! Loads resources using a mapping from well-known shortcuts to resource: urls.
 //! Recognized shortcuts:
-//! - servo:default-user-agent
 //! - servo:experimental-preferences
 //! - servo:config
 //! - servo:newtab
@@ -14,7 +13,6 @@ use std::future::Future;
 use std::pin::Pin;
 
 use headers::{ContentType, HeaderMapExt};
-use servo::UserAgentPlatform;
 use servo::protocol_handler::{
     DoneChannel, FetchContext, NetworkError, ProtocolHandler, Request, ResourceFetchTiming,
     Response, ResponseBody,
@@ -38,38 +36,18 @@ impl ProtocolHandler for ServoProtocolHandler {
     fn load(
         &self,
         request: &mut Request,
-        done_chan: &mut DoneChannel,
-        context: &FetchContext,
+        _done_chan: &mut DoneChannel,
+        _context: &FetchContext,
     ) -> Pin<Box<dyn Future<Output = Response> + Send>> {
         let url = request.current_url();
 
         match url.path() {
-            "config" => ResourceProtocolHandler::response_for_path(
-                request,
-                done_chan,
-                context,
-                "/config.html",
-            ),
-            "newtab" => ResourceProtocolHandler::response_for_path(
-                request,
-                done_chan,
-                context,
-                "/newtab.html",
-            ),
+            "config" => ResourceProtocolHandler::response_for_path(request, "/config.html"),
+            "newtab" => ResourceProtocolHandler::response_for_path(request, "/newtab.html"),
 
-            "preferences" => ResourceProtocolHandler::response_for_path(
-                request,
-                done_chan,
-                context,
-                "/preferences.html",
-            ),
-
-            "license" => ResourceProtocolHandler::response_for_path(
-                request,
-                done_chan,
-                context,
-                "/license.html",
-            ),
+            "preferences" => {
+                ResourceProtocolHandler::response_for_path(request, "/preferences.html")
+            },
 
             "experimental-preferences" => {
                 let pref_list = EXPERIMENTAL_PREFS
@@ -78,11 +56,6 @@ impl ProtocolHandler for ServoProtocolHandler {
                     .collect::<Vec<String>>()
                     .join(",");
                 json_response(request, format!("[{pref_list}]"))
-            },
-
-            "default-user-agent" => {
-                let user_agent = UserAgentPlatform::default().to_user_agent_string();
-                json_response(request, format!("\"{user_agent}\""))
             },
 
             _ => Box::pin(std::future::ready(Response::network_error(

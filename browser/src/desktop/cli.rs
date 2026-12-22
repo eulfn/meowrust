@@ -42,16 +42,11 @@ pub fn main() {
 
     crate::init_tracing(servoshell_preferences.tracing_filter.as_deref());
 
-    let clean_shutdown = servoshell_preferences.clean_shutdown;
     let event_loop = match servoshell_preferences.headless {
         true => ServoShellEventLoop::headless(),
         false => ServoShellEventLoop::headed(),
     };
 
-    {
-        let mut app = App::new(opts, preferences, servoshell_preferences, &event_loop);
-        event_loop.run_app(&mut app);
-    }
-
-    crate::platform::deinit(clean_shutdown)
+    let mut app = App::new(opts, preferences, servoshell_preferences, &event_loop);
+    event_loop.run_app(&mut app);
 }

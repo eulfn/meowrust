@@ -13,28 +13,13 @@ mod backtrace;
 mod crash_handler;
 #[cfg(not(any(target_os = "android", target_env = "ohos")))]
 pub(crate) mod desktop;
-#[cfg(any(target_os = "android", target_env = "ohos"))]
-mod egl;
 #[cfg(not(any(target_os = "android", target_env = "ohos")))]
 mod panic_hook;
 mod parser;
 mod prefs;
-#[cfg(not(any(target_os = "android", target_env = "ohos")))]
-mod resources;
 mod running_app_state;
 mod webdriver;
 mod window;
-
-pub mod platform {
-    #[cfg(target_os = "macos")]
-    pub use crate::platform::macos::deinit;
-
-    #[cfg(target_os = "macos")]
-    pub mod macos;
-
-    #[cfg(not(target_os = "macos"))]
-    pub fn deinit(_clean_shutdown: bool) {}
-}
 
 #[cfg(not(any(target_os = "android", target_env = "ohos")))]
 pub fn main() {
@@ -113,7 +98,13 @@ pub fn init_tracing(filter_directives: Option<&str>) {
     }
 }
 
-pub const VERSION: &str = concat!("Servo ", env!("CARGO_PKG_VERSION"), "-", env!("GIT_SHA"));
+pub const VERSION: &str = concat!("meowrust ", env!("CARGO_PKG_VERSION"), " (Servo 0.9.0)");
+
+/// What every request and `navigator.userAgent` say this browser is. Servo's default claims to be Firefox.
+pub const USER_AGENT: &str = concat!(
+    "Mozilla/5.0 (X11; Linux x86_64) Servo/0.9.0 meowrust/",
+    env!("CARGO_PKG_VERSION")
+);
 
 /// Plumbs tracing spans into HiTrace, with the following caveats:
 ///
@@ -306,7 +297,6 @@ cfg_if! {
 
                 hitrace::finish_trace_ex(level);
             }
-
 
             fn on_exit(&self, id: &Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
                 let Some(span) = ctx.span(id) else {
