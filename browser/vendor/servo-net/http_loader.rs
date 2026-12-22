@@ -1378,8 +1378,8 @@ pub async fn http_redirect_fetch(
 }
 
 /// [HTTP network or cache fetch](https://fetch.spec.whatwg.org/#concept-http-network-or-cache-fetch)
-#[async_recursion]
-#[servo_tracing::instrument(skip_all,fields(url=fetch_params.request.url().as_str()))]
+/// meowrust: again and again while the load that it waits for is stopped. A loop, because a page can stop as many as it likes, and
+/// each try inside the one before took more of the stack, until the browser ended.
 async fn http_network_or_cache_fetch(
     fetch_params: &mut FetchParams,
     authentication_fetch_flag: bool,
@@ -1387,6 +1387,35 @@ async fn http_network_or_cache_fetch(
     done_chan: &mut DoneChannel,
     context: &FetchContext,
 ) -> Response {
+    loop {
+        let response = try_http_network_or_cache_fetch(
+            fetch_params,
+            authentication_fetch_flag,
+            cors_flag,
+            done_chan,
+            context,
+        );
+        if let Some(response) = response.await {
+            return response;
+        }
+        // Nobody wants this one any more either.
+        if context.cancellation_listener.cancelled() {
+            *done_chan = None;
+            return Response::network_error(NetworkError::LoadCancelled);
+        }
+    }
+}
+
+/// meowrust: one try. `None` if it waited for another load of the same file, and that was stopped or broke off.
+#[async_recursion]
+#[servo_tracing::instrument(skip_all,fields(url=fetch_params.request.url().as_str()))]
+async fn try_http_network_or_cache_fetch(
+    fetch_params: &mut FetchParams,
+    authentication_fetch_flag: bool,
+    cors_flag: bool,
+    done_chan: &mut DoneChannel,
+    context: &FetchContext,
+) -> Option<Response> {
     // Step 2. Let httpFetchParams be null.
     let http_fetch_params: &mut FetchParams;
     let mut fetch_params_copy: FetchParams;
@@ -1509,7 +1538,7 @@ async fn http_network_or_cache_fetch(
             .unwrap_or_default();
         // Step 8.10.5. If the sum of contentLength and inflightKeepaliveBytes is greater than 64 kibibytes, then return a network error.
         if content_length + in_flight_keep_alive_bytes > 64 * 1024 {
-            return Response::network_error(NetworkError::TooManyInFlightKeepAliveRequests);
+            return Some(Response::network_error(NetworkError::TooManyInFlightKeepAliveRequests));
         }
     }
 
@@ -1643,7 +1672,7 @@ async fn http_network_or_cache_fetch(
             // Step 10.1 If httpRequest’s cache mode is "only-if-cached", then return a network error.
             if http_request.cache_mode == CacheMode::OnlyIfCached {
                 // Exit critical section of cache entry.
-                return Response::network_error(NetworkError::CacheError);
+                return Some(Response::network_error(NetworkError::CacheError));
             }
 
             // Step 10.2 Let forwardResponse be the result of running HTTP-network fetch given httpFetchParams,
@@ -1690,7 +1719,7 @@ async fn http_network_or_cache_fetch(
                     // The validated entry was no longer in the cache when we expected it to be.
                     None => {
                         *done_chan = None;
-                        return Response::network_error(NetworkError::CacheError);
+                        return Some(Response::network_error(NetworkError::CacheError));
                     },
                 }
             }
@@ -1719,15 +1748,8 @@ async fn http_network_or_cache_fetch(
     // Note: this means only the fetch from which the original network response originated
     // will be able to stream it; all others receive a cached response in one chunk.
     if should_wait && !wait_for_inflight_requests(done_chan, &mut response).await {
-        // meowrust: that load was cancelled or broke off, so this one asks the site itself. It got an empty file.
-        return http_network_or_cache_fetch(
-            fetch_params,
-            authentication_fetch_flag,
-            cors_flag,
-            done_chan,
-            context,
-        )
-        .await;
+        // meowrust: that load was cancelled or broke off, so this one tries again. It got an empty file.
+        return None;
     }
 
     let http_request = &mut http_fetch_params.request;
@@ -1769,7 +1791,7 @@ async fn http_network_or_cache_fetch(
             .as_ref()
             .is_some_and(|body| body.source_is_null())
         {
-            return Response::network_error(NetworkError::ConnectionFailure);
+            return Some(Response::network_error(NetworkError::ConnectionFailure));
         }
 
         // Step 14.3 If request’s use-URL-credentials flag is unset or isAuthenticationFetch is true, then:
@@ -1779,7 +1801,7 @@ async fn http_network_or_cache_fetch(
                 .request_authentication(request, &response)
                 .await
             else {
-                return response;
+                return Some(response);
             };
 
             if let Err(err) = request
@@ -1787,7 +1809,7 @@ async fn http_network_or_cache_fetch(
                 .set_username(&credentials.username)
             {
                 error!("error setting username for url: {:?}", err);
-                return response;
+                return Some(response);
             };
 
             if let Err(err) = request
@@ -1795,7 +1817,7 @@ async fn http_network_or_cache_fetch(
                 .set_password(Some(&credentials.password))
             {
                 error!("error setting password for url: {:?}", err);
-                return response;
+                return Some(response);
             };
         }
 
@@ -1820,9 +1842,9 @@ async fn http_network_or_cache_fetch(
         // Step 15.1 If request’s traversable for user prompts is "no-traversable", then return a network error.
 
         if request.traversable_for_user_prompts == TraversableForUserPrompts::NoTraversable {
-            return Response::network_error(NetworkError::ResourceLoadError(
+            return Some(Response::network_error(NetworkError::ResourceLoadError(
                 "Can't find Window object".into(),
-            ));
+            )));
         }
 
         // (Step 15.2 does not exist, requires testing on Proxy-Authenticate headers)
@@ -1837,7 +1859,7 @@ async fn http_network_or_cache_fetch(
             .request_authentication(request, &response)
             .await
         else {
-            return response;
+            return Some(response);
         };
 
         // Store the credentials as a proxy-authentication entry.
@@ -1882,7 +1904,7 @@ async fn http_network_or_cache_fetch(
     }
 
     // Step 18. Return response.
-    response
+    Some(response)
 }
 
 /// If the cache is not ready to construct a response, wait.
