@@ -48,7 +48,7 @@ use style::values::computed::{Float, Size};
 use style::values::generics::font::LineHeight;
 use style::values::generics::position::AspectRatio;
 use style::values::specified::GenericGridTemplateComponent;
-use style::values::specified::box_::DisplayInside;
+use style::values::specified::box_::{DisplayInside, DisplayOutside};
 use style_traits::{CSSPixel, ParsingMode, ToCss};
 use webrender_api::units::LayoutPixel;
 
@@ -1385,7 +1385,8 @@ fn rendered_text_collection_steps(
                 },
                 // Step 9: If node's used value of 'display' is block-level or 'table-caption',
                 // then append 1 (a required line break count) at the beginning and end of items.
-                Display::Block => {
+                // meowrust: list items, flex and grid boxes too, not only `display: block`.
+                _ if display.outside() == DisplayOutside::Block => {
                     surrounding_line_breaks = 1;
                 },
                 Display::TableCaption => {

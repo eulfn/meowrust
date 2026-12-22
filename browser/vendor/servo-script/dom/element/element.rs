@@ -50,6 +50,8 @@ use selectors::sink::Push;
 use servo_arc::{Arc as ServoArc, ArcBorrow as ServoArcBorrow};
 use style::applicable_declarations::ApplicableDeclarationBlock;
 use style::attr::{AttrValue, LengthOrPercentageOrAuto};
+use style::computed_values::display::T as Display;
+use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
 use style::context::QuirksMode;
 use style::invalidation::element::restyle_hints::RestyleHint;
 use style::properties::longhands::{
@@ -65,7 +67,7 @@ use style::shared_lock::Locked;
 use style::str::string_as_ascii_lowercase;
 use style::stylesheets::layer_rule::LayerOrder;
 use style::stylesheets::{CssRuleType, UrlExtraData};
-use style::values::computed::{Overflow, UserSelect};
+use style::values::computed::{Float, Overflow, UserSelect};
 use style::values::generics::NonNegative;
 use style::values::generics::position::PreferredRatio;
 use style::values::generics::ratio::Ratio;
@@ -1108,6 +1110,30 @@ impl Element {
                 .get_ui()
                 .user_select,
         )
+    }
+
+    /// meowrust: the same for `display`. Also `None` for an element that floats or is placed somewhere else, as the text around it
+    /// goes on past it.
+    pub(crate) fn computed_display_in_flow(&self) -> Option<Display> {
+        let style_data = self.style_data.borrow();
+        let element_data = style_data.as_ref()?.element_data.borrow();
+        let style = element_data.styles.get_primary()?.get_box();
+        let is_in_flow = !style.position.is_absolutely_positioned() && style.float == Float::None;
+        is_in_flow.then_some(style.display)
+    }
+
+    /// meowrust: if `white-space` keeps spaces at the start and the end of a line.
+    pub(crate) fn shows_all_white_space(&self) -> bool {
+        let style_data = self.style_data.borrow();
+        let Some(element_data) = style_data.as_ref().map(|data| data.element_data.borrow()) else {
+            return false;
+        };
+        element_data.styles.get_primary().is_some_and(|style| {
+            matches!(
+                style.get_inherited_text().white_space_collapse,
+                WhiteSpaceCollapse::Preserve | WhiteSpaceCollapse::BreakSpaces
+            )
+        })
     }
 
     pub(crate) fn check_style_on_self_or_eager_pseudos(
