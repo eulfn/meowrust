@@ -7207,7 +7207,9 @@ first: the PR gives the bytes to the player as they come, and then WebM cannot b
 - The player gets one input for each track and at most a second ahead, so a new quality is seen soon.
 - Where the data ends the player is held, and goes on by itself. `waiting`, `readyState` and `buffered` say so to the page.
 - 150 MB of picture and 12 MB of sound are kept for each buffer. Then what was played is let go, and when that is not enough the
-  page is told that it is full.
+  page is told that it is full. Each frame counts for 512 bytes more than it has, for a file can hold millions of empty ones.
+- A page or a file can name any time. Frames further than 18 years from 0 are not kept: sums of larger ones ran over the largest
+  number, and that ended the whole browser. A jump goes no further than the player can count.
 - H.264 is decoded on one thread. With more, FFmpeg holds back a picture for each: the picture stopped before the sound did, and a
   jump to near the end of the data never ended. One thread does 1080p at 200 pictures a second and takes half the power.
 - A jump while the player has nothing left could hang: `GstPlay` pauses before it seeks, and is only paused once it has a next

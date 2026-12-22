@@ -297,7 +297,6 @@ impl PlayerInner {
         if self.stream_type == StreamType::Stream {
             return Err(PlayerError::NonSeekableStream);
         }
-        let position = gstreamer::ClockTime::from_nseconds((time * 1_000_000_000.) as u64);
         if self.stream_type == StreamType::MediaSource {
             self.media_source.seek(time);
         } else if let Some(ref metadata) = self.last_metadata &&
@@ -309,7 +308,10 @@ impl PlayerInner {
         }
 
         self.wanted = Some(time);
-        self.player.seek(position);
+        // meowrust: a page says how long its `MediaSource` is, and the largest number is not a time.
+        let position = ((time * 1_000_000_000.) as u64).min(i64::MAX as u64);
+        self.player
+            .seek(gstreamer::ClockTime::from_nseconds(position));
         Ok(())
     }
 
