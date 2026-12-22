@@ -1714,12 +1714,20 @@ async fn http_network_or_cache_fetch(
         }
     }; // Exit Critical Section on cache entry
 
-    if should_wait {
-        // If the cache constructed a response, and that is still receiving from the network,
-        // we must wait for it to finish in case it is still receiving from the network.
-        // Note: this means only the fetch from which the original network response originated
-        // will be able to stream it; all others receive a cached response in one chunk.
-        wait_for_inflight_requests(done_chan, &mut response).await;
+    // If the cache constructed a response, and that is still receiving from the network,
+    // we must wait for it to finish in case it is still receiving from the network.
+    // Note: this means only the fetch from which the original network response originated
+    // will be able to stream it; all others receive a cached response in one chunk.
+    if should_wait && !wait_for_inflight_requests(done_chan, &mut response).await {
+        // meowrust: that load was cancelled or broke off, so this one asks the site itself. It got an empty file.
+        return http_network_or_cache_fetch(
+            fetch_params,
+            authentication_fetch_flag,
+            cors_flag,
+            done_chan,
+            context,
+        )
+        .await;
     }
 
     let http_request = &mut http_fetch_params.request;
@@ -2016,7 +2024,12 @@ fn spawn_stale_while_revalidate(
 
 /// Wait for a cached response from channel.
 /// Happens when a fetch gets a cache hit, and the resource is pending completion from the network.
-async fn wait_for_inflight_requests(done_chan: &mut DoneChannel, response: &mut Option<Response>) {
+/// meowrust: says whether all of it came.
+async fn wait_for_inflight_requests(
+    done_chan: &mut DoneChannel,
+    response: &mut Option<Response>,
+) -> bool {
+    let mut complete = true;
     if let Some(ref mut ch) = *done_chan {
         // The cache constructed a response with a body of ResponseBody::Receiving.
         // We wait for the response in the cache to "finish",
@@ -2029,6 +2042,7 @@ async fn wait_for_inflight_requests(done_chan: &mut DoneChannel, response: &mut 
                 Some(Data::Done) => break, // Return the full response as if it was initially cached as such.
                 Some(Data::Cancelled) => {
                     // The response was cancelled while the fetch was ongoing.
+                    complete = false;
                     break;
                 },
                 None => panic!("HTTP cache should always send Done or Cancelled"),
@@ -2037,6 +2051,7 @@ async fn wait_for_inflight_requests(done_chan: &mut DoneChannel, response: &mut 
     }
     // Set done_chan back to None, it's cache-related usefulness ends here.
     *done_chan = None;
+    complete
 }
 
 /// <https://fetch.spec.whatwg.org/#cross-origin-resource-policy-check>
@@ -2452,19 +2467,15 @@ async fn http_network_fetch(
     let _ = done_sender.send(Data::ContentLength(prealloc_size));
     *response_body.lock() = ResponseBody::Receiving(Vec::with_capacity(prealloc_size));
     let response_body2 = response_body.clone();
+    let response_body3 = response_body.clone();
+    let done_sender4 = done_sender.clone();
+    let aborted = response.aborted.clone();
+    let aborted2 = aborted.clone();
 
-    spawn_task(
+    let load =
         response_stream
             .into_body()
             .try_fold(response_body, move |response_body_accumulator, chunk| {
-                if cancellation_listener.cancelled() {
-                    *response_body_accumulator.lock() = ResponseBody::Done(vec![]);
-                    let _ = done_sender.send(Data::Cancelled);
-                    return future::ready(Err(std::io::Error::new(
-                        std::io::ErrorKind::Interrupted,
-                        "Fetch aborted",
-                    )));
-                }
                 if let ResponseBody::Receiving(ref mut body) = *response_body_accumulator.lock() {
                     body.extend_from_slice(&chunk);
                     let _ = done_sender.send(Data::Payload(chunk));
@@ -2512,12 +2523,24 @@ async fn http_network_fetch(
                 // whole, so half a script ran and stayed in the cache. Always this kind of error: it is the only
                 // one that `fetch()` in servo-script passes on to the page.
                 debug!("response for {:?} broke off: {error}", url2);
+                aborted.store(true, Ordering::Release);
                 *response_body2.lock() = ResponseBody::Done(vec![]);
                 let _ = done_sender3.send(Data::Error(NetworkError::DecompressionError));
                 timing_ptr3.set_attribute(ResourceAttribute::ResponseEnd);
                 let _ = done_sender3.send(Data::Done);
-            }),
-    );
+            });
+    // meowrust: a load that is cancelled ends at once and lets go of its connection. Upstream looks when the next piece comes,
+    // and a silent site sends none: a reload waited for the dead load of the page before.
+    spawn_task(async move {
+        tokio::select! {
+            _ = load => {},
+            () = cancellation_listener.wait() => {
+                aborted2.store(true, Ordering::Release);
+                *response_body3.lock() = ResponseBody::Done(vec![]);
+                let _ = done_sender4.send(Data::Cancelled);
+            },
+        }
+    });
 
     // TODO these substeps aren't possible yet
     // Substep 1

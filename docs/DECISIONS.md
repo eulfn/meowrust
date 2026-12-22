@@ -7365,3 +7365,19 @@ needs a `width` and `height` in plain numbers.
 
 Verify: `browser/tests/controls.rs`; by hand with `~/orch/lab/window/site/svg3.html`, box 12.
 Date: 2026-12-23.
+
+## D602: Whoever waits for a stopped load asks again
+
+When two parts of a page ask for the same file, or a page is reloaded while it still loads, the second one waits for the first
+one's download and takes it from the cache. When the first was stopped, or its connection broke, the second got an empty file and no
+error: a reloaded page stayed half broken. With a site that had gone silent it waited for ever, for a stopped load was only
+noticed when its next piece came.
+
+- A stopped load now ends at once and closes its connection.
+- Those who waited for it, or for one that broke off, are told so, and each asks the site itself.
+
+The cost: several who waited for one stopped load ask several times, as Servo planned it. The first one still gets the error of its
+own connection.
+
+Verify: `browser/tests/stopped_loads.rs`; by hand with `~/orch/lab/window/reload.sh`.
+Date: 2026-12-23.

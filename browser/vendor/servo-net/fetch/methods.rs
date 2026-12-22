@@ -42,8 +42,8 @@ use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::CallbackSetter;
 use servo_base::id::PipelineId;
 use servo_url::{Host, ImmutableOrigin, ServoUrl};
-use tokio::sync::Mutex as TokioMutex;
 use tokio::sync::mpsc::{UnboundedReceiver as TokioReceiver, UnboundedSender as TokioSender};
+use tokio::sync::{Mutex as TokioMutex, Notify};
 
 use crate::connector::CACertificates;
 #[cfg(feature = "devtools")]
@@ -118,6 +118,8 @@ pub struct FetchContext {
 #[derive(Default)]
 pub struct CancellationListener {
     cancelled: AtomicBool,
+    /// meowrust: for a load whose site sends nothing any more.
+    woken: Notify,
 }
 
 impl CancellationListener {
@@ -126,7 +128,16 @@ impl CancellationListener {
     }
 
     pub(crate) fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed)
+        self.cancelled.store(true, Ordering::Relaxed);
+        self.woken.notify_waiters();
+    }
+
+    /// meowrust: ends when the load is cancelled.
+    pub(crate) async fn wait(&self) {
+        let woken = self.woken.notified();
+        if !self.cancelled() {
+            woken.await;
+        }
     }
 }
 
