@@ -17,6 +17,7 @@ use crossbeam_channel::{RecvTimeoutError, Sender};
 use euclid::{Angle, Length, Point2D, Rect, Rotation3D, Scale, Size2D, UnknownUnit, Vector3D};
 use keyboard_types::ShortcutMatcher;
 use log::{debug, info};
+use meow_profile::store::{BOOKMARKS_URL, HISTORY_URL};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawWindowHandle};
 use servo::{
     AuthenticationRequest, BluetoothDeviceSelectionRequest, Cursor, DeviceIndependentIntRect,
@@ -55,7 +56,7 @@ use crate::prefs::ServoShellPreferences;
 use crate::running_app_state::{RunningAppState, UserInterfaceCommand};
 use crate::window::{
     LINE_HEIGHT, LINE_WIDTH, MIN_WINDOW_INNER_SIZE, PlatformWindow, ServoShellWindow,
-    ServoShellWindowId,
+    ServoShellWindowId, TopLevelWebViewCreationRequest,
 };
 
 pub(crate) const INITIAL_WINDOW_TITLE: &str = "Servo";
@@ -290,19 +291,8 @@ impl HeadedWindow {
         &self.winit_window
     }
 
-    fn handle_keyboard_input(
-        &self,
-        state: Rc<RunningAppState>,
-        window: &Rc<ServoShellWindow>,
-        winit_event: KeyEvent,
-    ) {
-        // First, handle servoshell key bindings that are not overridable by, or visible to, the page.
+    fn handle_keyboard_input(&self, window: &Rc<ServoShellWindow>, winit_event: KeyEvent) {
         let keyboard_event = keyboard_event_from_winit(&winit_event, self.modifiers_state.get());
-        if self.handle_intercepted_key_bindings(state, window, &keyboard_event) {
-            return;
-        }
-
-        // Then we deliver character and keyboard events to the page in the active webview.
         let Some(webview) = window.active_webview() else {
             return;
         };
@@ -415,6 +405,14 @@ impl HeadedWindow {
             self.gui.borrow_mut().focus_location();
             window.set_needs_update();
         };
+        let own_page = |address| {
+            let url = Url::parse(address).expect("one of ours");
+            window.create_and_activate_toplevel_webview(
+                state.clone(),
+                TopLevelWebViewCreationRequest::WithUrl(url),
+            );
+        };
+        let bookmark = || self.gui.borrow_mut().toggle_bookmark(window);
         let mut handled = true;
         ShortcutMatcher::from_event(key_event.event.clone())
             .shortcut(CMD_OR_CONTROL, 'W', || {
@@ -493,6 +491,13 @@ impl HeadedWindow {
                 window.queue_user_interface_command(UserInterfaceCommand::NewWebView);
                 focus_location();
             })
+            // Ctrl+B is left to the page: it makes text bold in chats and documents.
+            .shortcut(CMD_OR_CONTROL, 'H', || own_page(HISTORY_URL))
+            .shortcut(CMD_OR_CONTROL | Modifiers::SHIFT, 'O', || {
+                own_page(BOOKMARKS_URL)
+            })
+            .shortcut(CMD_OR_CONTROL, 'D', bookmark)
+            .shortcut(CMD_OR_CONTROL | Modifiers::SHIFT, 'B', bookmark)
             .shortcut(CMD_OR_CONTROL, 'Q', || state.schedule_exit())
             .otherwise(|| handled = false);
         handled
@@ -620,6 +625,21 @@ impl HeadedWindow {
                 .is_none_or(|point| self.gui.borrow().is_in_egui_toolbar_rect(point))
         };
 
+        // The browser's own keys are not overridable by the page, and work in the address row too: egui would take every
+        // key pressed there.
+        let mut modifier_released = false;
+        if let WindowEvent::KeyboardInput { event, .. } = &event {
+            let keyboard_event = keyboard_event_from_winit(event, self.modifiers_state.get());
+            if self.handle_intercepted_key_bindings(state.clone(), &window, &keyboard_event) {
+                return;
+            }
+            modifier_released = keyboard_event.event.state == KeyState::Up
+                && matches!(
+                    keyboard_event.event.key,
+                    Key::Named(NamedKey::Control | NamedKey::Alt | NamedKey::Meta)
+                );
+        }
+
         // Handle the event
         let mut consumed = false;
         match event {
@@ -701,7 +721,9 @@ impl HeadedWindow {
                 {
                     consumed = false;
                 } else {
-                    consumed = response.consumed;
+                    // Ctrl+T gives the keyboard to the address row before Ctrl is let go. A page that is not told takes the
+                    // next click for a Ctrl+click. Not Shift: a site would learn when capitals are typed in the row.
+                    consumed = response.consumed && !modifier_released;
                 }
             },
         }
@@ -709,7 +731,7 @@ impl HeadedWindow {
         if !consumed && let Some(webview) = window.active_webview() {
             match event {
                 WindowEvent::KeyboardInput { event, .. } => {
-                    self.handle_keyboard_input(state, &window, event)
+                    self.handle_keyboard_input(&window, event)
                 },
                 WindowEvent::ModifiersChanged(modifiers) => {
                     self.modifiers_state.set(modifiers.state())

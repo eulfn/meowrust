@@ -45,6 +45,7 @@ use url::Url;
 pub(crate) use crate::desktop::gamepad::ServoshellGamepadDelegate;
 use crate::prefs::{EXPERIMENTAL_PREFS, ServoShellPreferences};
 use crate::session::SavedTabs;
+use crate::visits::Visits;
 use crate::webdriver::WebDriverEmbedderControls;
 use crate::window::{
     PlatformWindow, ServoShellWindow, ServoShellWindowId, TopLevelWebViewCreationRequest,
@@ -233,6 +234,9 @@ pub(crate) struct RunningAppState {
     /// The tabs on disk. `None` when this run leaves them alone.
     saved_tabs: Option<SavedTabs>,
 
+    /// The history. `None` when this run leaves it alone.
+    pub(crate) visits: Option<Visits>,
+
     /// A handle to the Servo instance.
     pub(crate) servo: Servo,
 
@@ -274,6 +278,7 @@ impl RunningAppState {
         servo: Servo,
         servoshell_preferences: ServoShellPreferences,
         saved_tabs: Option<SavedTabs>,
+        visits: Option<Visits>,
         event_loop_waker: Box<dyn EventLoopWaker>,
         user_content_manager: Rc<UserContentManager>,
         default_preferences: Preferences,
@@ -313,6 +318,7 @@ impl RunningAppState {
             webdriver_receiver,
             servoshell_preferences,
             saved_tabs,
+            visits,
             servo,
             achieved_stable_image: Default::default(),
             exit_scheduled: Default::default(),
@@ -506,6 +512,10 @@ impl RunningAppState {
         let windows: Vec<_> = self.windows.borrow().iter().cloned().collect();
         for window in windows {
             window.handle_interface_commands(self, create_platform_window);
+        }
+
+        if let Some(visits) = &self.visits {
+            visits.write(|tab| self.webview_by_id(tab));
         }
 
         // After the commands, so that what they changed is seen now and not at the next event.
@@ -781,7 +791,10 @@ impl WebViewDelegate for RunningAppState {
         self.window_for_webview(&webview).set_needs_update();
     }
 
-    fn notify_history_changed(&self, webview: WebView, _entries: Vec<Url>, _current: usize) {
+    fn notify_history_changed(&self, webview: WebView, entries: Vec<Url>, current: usize) {
+        if let (Some(visits), Some(url)) = (&self.visits, entries.get(current)) {
+            visits.arrived(webview.id(), url);
+        }
         self.window_for_webview(&webview).set_needs_update();
     }
 

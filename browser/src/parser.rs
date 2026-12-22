@@ -9,11 +9,11 @@ use std::path::Path;
 use meow_nav::{EntryError, parse_entry};
 use url::Url;
 
-/// What was typed in the address row: an address, or a search on the engine the settings file names. The `servo:`
-/// pages exist only in this browser.
+/// What was typed in the address row: an address, or a search on the engine the settings file names. The `servo:` and
+/// `meow:` pages are the browser's own.
 pub(crate) fn typed_url(input: &str, cwd: &Path) -> Result<Url, EntryError> {
     match Url::parse(input.trim()) {
-        Ok(url) if url.scheme() == "servo" => Ok(url),
+        Ok(url) if matches!(url.scheme(), "servo" | "meow") => Ok(url),
         _ => parse_entry(input, cwd),
     }
 }

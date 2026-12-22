@@ -29,6 +29,7 @@ use crate::running_app_state::RunningAppState;
 #[cfg(feature = "gamepad")]
 use crate::running_app_state::ServoshellGamepadDelegate;
 use crate::session::SavedTabs;
+use crate::visits::Visits;
 use crate::window::{PlatformWindow, ServoShellWindowId, TopLevelWebViewCreationRequest};
 
 pub(crate) enum AppState {
@@ -89,6 +90,7 @@ impl App {
         );
         let _ =
             protocol_registry.register("servo", protocols::servo::ServoProtocolHandler::default());
+        let _ = protocol_registry.register("meow", protocols::meow::MeowProtocolHandler);
         let _ = protocol_registry.register(
             "resource",
             protocols::resource::ResourceProtocolHandler::default(),
@@ -100,7 +102,8 @@ impl App {
             .protocol_registry(protocol_registry)
             .event_loop_waker(self.waker.clone());
 
-        let saved_tabs = self.saved_tabs();
+        let by_a_person = self.by_a_person();
+        let saved_tabs = by_a_person.then(SavedTabs::open).flatten();
         let (mut before, front) = saved_tabs
             .as_ref()
             .map(SavedTabs::last_run)
@@ -139,6 +142,7 @@ impl App {
             servo,
             self.servoshell_preferences.clone(),
             saved_tabs,
+            by_a_person.then(Visits::new),
             self.waker.clone(),
             user_content_manager,
             self.preferences.clone(),
@@ -158,14 +162,14 @@ impl App {
         self.state = AppState::Running(running_state);
     }
 
-    /// Not for a run a program drives, one that only takes a picture, or one that is to leave nothing behind.
-    fn saved_tabs(&self) -> Option<SavedTabs> {
+    /// Whether this run's tabs and visits are kept: not when a program drives it, when it only takes a picture, or when it
+    /// is to leave nothing behind.
+    fn by_a_person(&self) -> bool {
         let preferences = &self.servoshell_preferences;
-        let by_a_person = preferences.webdriver_port.get().is_none()
+        preferences.webdriver_port.get().is_none()
             && !preferences.exit_after_stable_image
             && preferences.output_image_path.is_none()
-            && !self.opts.temporary_storage;
-        by_a_person.then(SavedTabs::open).flatten()
+            && !self.opts.temporary_storage
     }
 
     #[servo::servo_tracing::instrument(level = "debug", skip_all)]

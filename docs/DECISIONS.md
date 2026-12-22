@@ -6909,3 +6909,28 @@ for each tab (its own script engine and threads, and a blank page in its history
 
 Verify: `browser/tests/headless.rs::the_tabs_come_back_and_only_the_one_in_front_loads`.
 Date: 2026-12-22.
+
+## D581: History and bookmarks in the browser on Servo, on pages of their own scheme
+
+Why: `meow-profile` has the files and the pages, and the new browser used neither. servoshell's own pages are under
+`servo:`, which any site without encryption may `fetch()` and read (tried; an encrypted one is refused, as mixed
+content). A history page there would hand every visited address to such a site, or to whoever sits on its line.
+
+How: `meow://start`, `meow://bookmarks` and `meow://history` answer only when they are the page of a tab, not to `fetch()`, a
+frame, a script or a picture. The new tab moved there because it shows the newest bookmarks. A visit is an address that
+stayed for a second: the title comes after the address and over another channel, and a page that only sends on to the next
+one is no visit. This also covers sites that change their address without a load. A visit counts as typed, which lets the
+address row complete it by itself, only when the site typed is the site reached.
+A star in the toolbar and Ctrl+D add or remove a bookmark, Ctrl+H and Ctrl+Shift+O open the pages. Ctrl+B is not used: it
+makes text bold in chats and documents, and the browser takes its keys before the page does.
+Runs driven by a program, or that only take a picture, write no history.
+The browser's own keys are looked at before the toolbar sees them. The toolbar took every key while the address row had the
+keyboard, as it has in each new tab, so none of them worked there. The page is still told when Ctrl, Alt or Meta is let go:
+otherwise the click after Ctrl+T counted as a Ctrl+click.
+
+Not covered: what was typed in the address row is not completed yet. A visit in the last second before the end is lost. The
+page of a failed load is written down like any other. No way yet to delete history from the page.
+
+Verify: `browser/tests/headless.rs::a_website_cannot_read_the_browsers_own_pages`,
+`browser/tests/headless.rs::the_places_a_user_was_at_are_written_down_with_their_titles`.
+Date: 2026-12-22.

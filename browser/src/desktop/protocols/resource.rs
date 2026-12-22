@@ -13,47 +13,18 @@ use servo::protocol_handler::{
     DoneChannel, FetchContext, NetworkError, ProtocolHandler, Request, ResourceFetchTiming,
     Response, ResponseBody,
 };
-use url::Url;
 
 #[derive(Default)]
 pub struct ResourceProtocolHandler {}
 
-fn file(path: &str) -> Option<Vec<u8>> {
-    let bytes: &[u8] = match path {
+fn file(path: &str) -> Option<&'static [u8]> {
+    Some(match path {
         "/config.css" => include_bytes!("../../../resources/config.css"),
         "/config.html" => include_bytes!("../../../resources/config.html"),
         "/newtab.css" => include_bytes!("../../../resources/newtab.css"),
-        "/newtab.html" => return Some(new_tab(&meow_nav::search_engine()).into_bytes()),
         "/preferences.html" => include_bytes!("../../../resources/preferences.html"),
         _ => return None,
-    };
-    Some(bytes.to_vec())
-}
-
-/// The new tab page. Its search box asks the same engine as words typed in the address row. A form replaces its
-/// address's query, so what the engine's address has there goes along as fields.
-fn new_tab(engine: &Url) -> String {
-    let escape = |text: &str| text.replace('&', "&amp;").replace('"', "&quot;");
-    let fields: String = engine
-        .query_pairs()
-        .map(|(name, value)| {
-            let (name, value) = (escape(&name), escape(&value));
-            format!("\n      <input type=\"hidden\" name=\"{name}\" value=\"{value}\">")
-        })
-        .collect();
-    let form = format!("\"{}\">{fields}", escape(engine.as_str()));
-    include_str!("../../../resources/newtab.html").replace("\"SEARCH_ENGINE\">", &form)
-}
-
-#[test]
-fn the_new_tab_searches_on_the_chosen_engine() {
-    let page = new_tab(&Url::parse("https://s.test/find?hl=en&x=\"a").unwrap());
-    assert!(
-        page.contains(r#"<form action="https://s.test/find?hl=en&amp;x=%22a">"#),
-        "{page}"
-    );
-    assert!(page.contains(r#"name="hl" value="en""#), "{page}");
-    assert!(page.contains(r#"name="x" value="&quot;a""#), "{page}");
+    })
 }
 
 impl ResourceProtocolHandler {
@@ -69,7 +40,7 @@ impl ResourceProtocolHandler {
                 );
                 let mime = mime_guess::from_path(path).first_or_octet_stream();
                 response.headers.typed_insert(ContentType::from(mime));
-                *response.body.lock() = ResponseBody::Done(bytes);
+                *response.body.lock() = ResponseBody::Done(bytes.to_vec());
                 response
             },
             None => {

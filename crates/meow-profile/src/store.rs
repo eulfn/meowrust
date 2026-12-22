@@ -704,13 +704,14 @@ impl Store {
             html.push_str("<p>Open a page and press Ctrl+Shift+B to remove its bookmark.</p>");
         }
         html.push_str("<ul>");
+        let now = now_secs().parse().unwrap_or(0);
         for entry in entries {
             let _ = write!(
                 html,
                 "<li><a href=\"{}\">{}</a> <small>{}</small></li>",
                 escape(&entry.url),
                 escape(&entry.title),
-                escape(&entry.time)
+                ago(now, &entry.time)
             );
         }
         html.push_str("</ul></body></html>");
@@ -772,6 +773,20 @@ impl Default for Store {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// How long before `now` a record's time cell lies, in words. Not a date: that needs the time zone.
+fn ago(now: u64, time: &str) -> String {
+    let Ok(then) = time.parse::<u64>() else {
+        return String::new();
+    };
+    let (count, unit) = match now.saturating_sub(then) {
+        0..60 => return "just now".to_owned(),
+        secs @ 60..3600 => (secs / 60, "minute"),
+        secs @ 3600..86400 => (secs / 3600, "hour"),
+        secs => (secs / 86400, "day"),
+    };
+    format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" })
 }
 
 /// Is `typed` a prefix of `url`, or of its host with or without a leading `www.`? (T4, batch 6.) This
@@ -855,6 +870,21 @@ mod tests {
 
     fn os(value: &str) -> Option<OsString> {
         Some(OsString::from(value))
+    }
+
+    #[test]
+    fn a_time_reads_as_how_long_ago_it_was() {
+        for (time, words) in [
+            ("1000000", "just now"),
+            ("1000001", "just now"), // the clock was set back
+            ("999940", "1 minute ago"),
+            ("996401", "59 minutes ago"),
+            ("996400", "1 hour ago"),
+            ("827200", "2 days ago"),
+            ("soon", ""),
+        ] {
+            assert_eq!(ago(1_000_000, time), words, "{time}");
+        }
     }
 
     /// The rule S1 asks for: an absolute directory or nothing, and never the working directory.

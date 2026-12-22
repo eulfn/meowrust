@@ -114,7 +114,7 @@ impl Default for ServoShellPreferences {
         Self {
             device_pixel_ratio_override: None,
             headless: false,
-            homepage: "servo:newtab".into(),
+            homepage: meow_profile::store::START_URL.into(),
             initial_window_size: Size2D::new(1024, 740),
             no_native_titlebar: true,
             screen_size_override: None,

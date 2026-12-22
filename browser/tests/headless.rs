@@ -105,6 +105,7 @@ fn a_page_loads_under_the_browsers_own_name_and_the_profile_is_private() {
     assert_eq!(profile.permissions().mode() & 0o777, 0o700);
     // A run that only takes a picture is not one to come back to.
     assert!(!home.join("data/meowrust/session").exists());
+    assert!(!home.join("data/meowrust/history.tsv").exists());
     fs::remove_dir_all(&home).unwrap();
 }
 
@@ -201,6 +202,69 @@ fn the_tabs_come_back_and_only_the_one_in_front_loads() {
     });
     assert_eq!(asked(), ["/two", "/four"]);
     assert_eq!(saved(), format!("front 3\n{three}{address}four\n"));
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// `/hop` only sends on, so nobody was there. `/first` changes its address without a load, as chats and video sites do,
+/// and its title after that.
+#[test]
+fn the_places_a_user_was_at_are_written_down_with_their_titles() {
+    const HOP: &str = "<title>hop</title><script>location.replace('/first')</script>";
+    const FIRST: &str = "<title>one</title><script>setTimeout(() => {
+        history.pushState('', '', '/second');
+        setTimeout(() => document.title = 'two', 100);
+    }, 2500)</script>";
+    let (address, _) =
+        serve(|path| response("text/html", if path == "/hop" { HOP } else { FIRST }));
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("been-{}", std::process::id()));
+    fs::create_dir_all(&home).unwrap();
+    let been = || fs::read_to_string(home.join("data/meowrust/history.tsv")).unwrap_or_default();
+    run_until(browser(&home).arg(format!("{address}hop")), || {
+        been().contains("second")
+    });
+    let been = been();
+    let been: Vec<_> = been
+        .lines()
+        .map(|line| line.split('\t').collect())
+        .collect();
+    let been: Vec<_> = been
+        .iter()
+        .map(|line: &Vec<_>| (line[0], line[1]))
+        .collect();
+    let [first, second] = ["first", "second"].map(|page| format!("{address}{page}"));
+    assert_eq!(been, [(&*first, "one"), (&*second, "two")]);
+    fs::remove_dir_all(&home).unwrap();
+}
+
+/// The history, the bookmarks and a new tab with bookmarks on it are for the user alone. The site is one without encryption:
+/// an encrypted one is refused anything else as mixed content, and so is this machine's own address. What is under
+/// `servo:` it can read, so it asks the right way.
+#[test]
+fn a_website_cannot_read_the_browsers_own_pages() {
+    const SPY: &str = r#"<!doctype html><script>
+        Promise.all(['meow://history', 'meow://bookmarks', 'meow://start', 'servo:config'].map(page =>
+            fetch(page).then(r => r.text()).then(t => t ? 'read' : 'empty', () => 'refused')
+        )).then(said => {
+            let script = document.createElement('script');
+            script.src = '/saw?' + said.join('-');
+            document.body.append(script);
+        });
+        </script><body>"#;
+    let (address, requests) = serve(|_| response("text/html", SPY));
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("spy-{}", std::process::id()));
+    fs::create_dir_all(&home).unwrap();
+    let saw = || {
+        let requests = requests.lock().unwrap();
+        let saw = requests.iter().find(|head| head.starts_with("GET /saw"));
+        saw.and_then(|head| head.split(' ').nth(1).map(str::to_owned))
+    };
+    let hosts = home.join("hosts");
+    fs::write(&hosts, "127.0.0.1 site.test").unwrap();
+    let site = address.replace("127.0.0.1", "site.test");
+    run_until(browser(&home).env("HOST_FILE", hosts).arg(site), || {
+        saw().is_some()
+    });
+    assert_eq!(saw().as_deref(), Some("/saw?refused-refused-refused-read"));
     fs::remove_dir_all(&home).unwrap();
 }
 

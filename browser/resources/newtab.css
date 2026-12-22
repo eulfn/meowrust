@@ -123,3 +123,10 @@ a:hover {
     background-color: #292929;
   }
 }
+
+nav {
+  max-width: 50vw;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5em 1.5em;
+}

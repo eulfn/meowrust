@@ -19,6 +19,7 @@ mod parser;
 mod prefs;
 mod running_app_state;
 mod session;
+mod visits;
 mod webdriver;
 mod window;
 
