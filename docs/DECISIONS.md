@@ -6769,3 +6769,26 @@ and `a_file_with_a_damaged_header_or_over_the_limit_is_set_aside`, and
 `crates/meow-js/tests/indexeddb_disk.rs::a_file_that_cannot_be_read_as_the_sites_text_is_kept`. A file
 without read rights and a rename that fails have no test.
 Date: 2026-12-22.
+
+## D575: A tag may carry 1024 attributes, and the scan ends a tag where the parser does
+
+Why: html5ever compares each attribute with every earlier one of its tag, so 100 000 different names in one
+tag held the page's thread for 5.5 s, and the cost grows with the square: a 4 MiB page of one tag had no end in
+sight. An end tag's attributes cost the same, though they are thrown away. `<html>` tags add up another way:
+each repeated one is merged into the first, which reads all the attributes gathered so far, so 8000 of them
+with 50 names each hung as well. The test for this repeated one name, which matches at the first compare.
+
+How: `depth::scan` counts a tag's attributes and refuses the page past `MAX_ATTRIBUTES`; a repeated `<html>` or
+`<body>` pays in the element bound for what it is merged into. To count them the scan reads a tag as the
+tokenizer does. Before, a tag ended at its first `>`, even in a quoted value, so `<a x="><plaintext>">` hid the
+rest of a page from the scan, and markup kept in an attribute counted as elements. `Scan::refusal` is the one
+rule for the page and its frames. Pages are refused rather than cut: no page writes near the limit.
+
+Ceiling: 32 MiB of tags at the limit is some 3 billion compares, seconds rather than hours. `innerHTML` needs
+none of this: it is parsed in pieces, with the script deadline checked before each. `meow-cli` has its own
+guard, which counts no attributes. The scan still loses step with the parser after `</titlex` in a `<title>`,
+in a `<![CDATA[` section and in a script that holds `<!--<script>`; the tree is measured after the parse for that.
+
+Verify: `crates/meow-shell/tests/bad_pages.rs` (no answer in 10 s before, 0.1 s after) and `depth.rs`'s own
+`a_tag_ends_and_counts_its_attributes_where_the_parser_does` and `a_tag_with_too_many_attributes_is_refused`.
+Date: 2026-12-22.

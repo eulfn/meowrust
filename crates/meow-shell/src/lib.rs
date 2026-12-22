@@ -348,7 +348,7 @@ impl blitz_dom::HtmlParserProvider for GuardedHtmlProvider {
         let html = prepared.as_ref();
         config.ua_stylesheets.push(inert_text_ua_sheet());
         let scanned = depth::scan(html);
-        if scanned.depth > depth::MAX_DEPTH || scanned.nodes > depth::MAX_NODES {
+        if scanned.refusal().is_some() {
             return Box::new(HtmlDocument::from_html("", config));
         }
         // Reserve before parsing: nested frames are parsed inside this call, and they must see the
@@ -704,11 +704,7 @@ fn build_page_with_policy_and_budget(
     // rest of the page budget. The real tree gives the unused part back below.
     let main_reserved = scanned.nodes.saturating_add(depth::IMPLIED);
     let main_budgeted = budget.reserve_nodes(main_reserved);
-    let refused = (scanned.depth > depth::MAX_DEPTH).then(|| depth::refusal(scanned.depth));
-    let refused = refused.or_else(|| {
-        (scanned.nodes > depth::MAX_NODES).then(|| depth::refusal_nodes(scanned.nodes))
-    });
-    let mut doc = match refused {
+    let mut doc = match scanned.refusal() {
         Some(page) => HtmlDocument::from_html(&page, config()),
         None => HtmlDocument::from_html(html, config()),
     };

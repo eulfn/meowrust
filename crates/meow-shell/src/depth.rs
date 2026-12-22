@@ -42,6 +42,11 @@
 //! over-counts (the list is only ever shrunk on a matching end tag or a marker) and is all a scan can do:
 //! it refuses before the parser allocates. The real count comes from [`measure`] afterwards.
 //!
+//! It counts attributes too, for the parser's own cost: html5ever compares each attribute with every earlier
+//! one of its tag, so 100 000 of them in one tag took 5.5 s and four times as many sixteen times that. A tag
+//! past [`MAX_ATTRIBUTES`] is refused. A repeated `<html>` or `<body>` is merged into the first one, which reads all
+//! the attributes that one has by then, so each pays for them in the element bound.
+//!
 //! The scan is linear in the page size and stops at either cap. It walks the bytes once, and a raw-text
 //! element's end tag is found by an in-place ASCII-case-insensitive search (before that search stopped
 //! copying the rest of the document, 1 MiB of `<title></title>` took 337 s to scan). The stack position of
@@ -84,6 +89,10 @@ pub const MAX_DEPTH: usize = 8192;
 /// scripting budget stops a page at 200 000 nodes it creates itself (`meow-js`'s `DOM_NODES`), and this is
 /// the markup's own ceiling — a page past it is refused rather than handed to style and layout.
 pub const MAX_NODES: usize = 1_000_000;
+
+/// The most attributes one tag may carry. No page writes near this many; at the limit, 32 MiB of such tags is
+/// some 3 billion compares in the parser.
+pub const MAX_ATTRIBUTES: usize = 1024;
 
 /// What [`nesting_depth`] answers once it has seen more than [`MAX_DEPTH`] levels: it stops there, so a
 /// deeper page gets this rather than its exact depth. [`refusal`] says "more than the limit" for it, since
@@ -621,6 +630,21 @@ pub struct Scan {
     /// An upper bound on the elements the parse can create, capped at `MAX_NODES + 1`: one per start tag,
     /// plus the elements an active-formatting reconstruction can add (T2).
     pub nodes: usize,
+    /// The most attributes any one tag carries; the scan stops at the first tag past [`MAX_ATTRIBUTES`].
+    pub attributes: usize,
+}
+
+impl Scan {
+    /// The page to show instead of parsing this markup, `None` when it is within every limit.
+    pub fn refusal(&self) -> Option<String> {
+        if self.depth > MAX_DEPTH {
+            Some(refusal(self.depth))
+        } else if self.nodes > MAX_NODES {
+            Some(refusal_nodes(self.nodes))
+        } else {
+            (self.attributes > MAX_ATTRIBUTES).then(refusal_attributes)
+        }
+    }
 }
 
 /// The deepest nesting `html` can produce, as an upper bound (see the module doc). Stops at
@@ -646,6 +670,9 @@ pub fn scan(html: &str) -> Scan {
     // hold (a stray `</i>`) cannot lower `active` while the parser's list stays full.
     let mut listed = [0usize; FORMATTING.len()];
     let mut nodes = 1usize;
+    let mut attributes = 0usize;
+    // The attributes every `<html>` and `<body>` so far has written: what the next one is merged into.
+    let mut merged = 0usize;
     while at < bytes.len() {
         let Some(offset) = bytes[at..].iter().position(|byte| *byte == b'<') else {
             break;
@@ -663,12 +690,18 @@ pub fn scan(html: &str) -> Scan {
             continue;
         }
         if next == Some(b'/') {
-            let end = past_gt(bytes, at);
             // An end tag closes the nearest open element of that name; one with no name (`</>`, which the
             // tokenizer drops) or none open is ignored. A formatting element closed from underneath is
             // reinvented inside the element above it, so its level is not lost: `<b><div></b>` × 20 000
             // nests 20 000 levels deep while the markup's own stack never exceeds 2 (S10, B3).
+            let mut end = past_gt(bytes, at);
             if let Some(name) = tag_name(bytes, at + 2) {
+                let written;
+                (end, written) = tag(bytes, at + 2);
+                attributes = attributes.max(written);
+                if attributes > MAX_ATTRIBUTES {
+                    break;
+                }
                 if let Some(i) = FORMATTING
                     .iter()
                     .position(|f| name.eq_ignore_ascii_case(f.as_bytes()))
@@ -686,6 +719,7 @@ pub fn scan(html: &str) -> Scan {
                         return Scan {
                             depth: deepest,
                             nodes: MAX_NODES + 1,
+                            attributes,
                         };
                     }
                 }
@@ -708,8 +742,16 @@ pub fn scan(html: &str) -> Scan {
             at += 1;
             continue;
         };
-        let end = past_gt(bytes, at);
+        let (end, written) = tag(bytes, at + 1);
         at = end;
+        attributes = attributes.max(written);
+        if attributes > MAX_ATTRIBUTES {
+            break;
+        }
+        if named(&["html", "body"], name) {
+            nodes = nodes.saturating_add(merged);
+            merged = merged.saturating_add(written);
+        }
         if named(&VOID, name) {
             // A void element is still a node the parser creates: `<br>` must count toward the upper
             // bound, or a page of them slips past the scan (the measured tree still catches it, but
@@ -742,12 +784,14 @@ pub fn scan(html: &str) -> Scan {
             return Scan {
                 depth: TOO_DEEP,
                 nodes,
+                attributes,
             };
         }
         if nodes > MAX_NODES {
             return Scan {
                 depth: deepest,
                 nodes: MAX_NODES + 1,
+                attributes,
             };
         }
         if !named(&VOID, name) && open.foreign == 0 && named(&RAW_TEXT, name) {
@@ -757,6 +801,7 @@ pub fn scan(html: &str) -> Scan {
     Scan {
         depth: deepest,
         nodes,
+        attributes,
     }
 }
 
@@ -855,6 +900,37 @@ fn past_gt(bytes: &[u8], at: usize) -> usize {
     }
 }
 
+/// Where the tag whose name starts at `at` ends and how many attributes it writes, repeated names included,
+/// as the tokenizer reads it: a `>` inside a quoted value is part of the value.
+fn tag(bytes: &[u8], at: usize) -> (usize, usize) {
+    let until = |at: usize, stop: &dyn Fn(u8) -> bool| {
+        let rest = bytes.get(at..).unwrap_or_default();
+        at + rest.iter().position(|b| stop(*b)).unwrap_or(rest.len())
+    };
+    let space = |b: u8| matches!(b, b'\t' | b'\n' | b'\x0c' | b'\r' | b' ');
+    let mut at = until(at, &|b| space(b) || matches!(b, b'/' | b'>'));
+    let mut written = 0;
+    loop {
+        at = until(at, &|b| !space(b) && b != b'/');
+        match bytes.get(at) {
+            None => return (bytes.len(), written),
+            Some(b'>') => return (at + 1, written),
+            Some(_) => written += 1,
+        }
+        // The first byte is part of the name whatever it is, `=` included.
+        at = until(at + 1, &|b| space(b) || matches!(b, b'/' | b'>' | b'='));
+        at = until(at, &|b| !space(b));
+        if bytes.get(at) != Some(&b'=') {
+            continue;
+        }
+        at = until(at + 1, &|b| !space(b));
+        at = match bytes.get(at) {
+            Some(&quote @ (b'"' | b'\'')) => until(at + 1, &|b| b == quote) + 1,
+            _ => until(at, &|b| space(b) || b == b'>'),
+        };
+    }
+}
+
 /// The bytes of the element name opening at `at`, if the bytes there start one: a letter, then name
 /// characters. Borrowed from the document, never copied.
 fn tag_name(bytes: &[u8], at: usize) -> Option<&[u8]> {
@@ -944,6 +1020,18 @@ pub fn refusal_text(bytes: usize) -> String {
     )
 }
 
+/// The page shown instead of one with a tag past [`MAX_ATTRIBUTES`]. Same shape as [`refusal`].
+pub fn refusal_attributes() -> String {
+    format!(
+        "<!doctype html><html><head><title>Page has a tag with too many attributes (limit {MAX_ATTRIBUTES})</title></head>\
+         <body style=\"font-family:sans-serif;margin:48px;max-width:640px\">\
+         <h1>Page has a tag with too many attributes</h1>\
+         <p id=\"reason\">One tag of this page carries more than {MAX_ATTRIBUTES} attributes. Reading a tag that \
+         long would freeze the window, so the page is refused.</p>\
+         <p>Alt+Left goes back.</p></body></html>"
+    )
+}
+
 /// The page shown instead of one that builds more than [`MAX_NODES`] elements (T2). Same shape as
 /// [`refusal`], titled for the limit it met: the page was refused for its size, not its nesting.
 pub fn refusal_nodes(nodes: usize) -> String {
@@ -971,6 +1059,48 @@ mod tests {
         // The scan is an upper bound on what the parser builds; a page of `<br>` used to scan as one
         // node while the tree built one per tag.
         assert_eq!(scan("<br><br><img src=x>").nodes, 4);
+    }
+
+    #[test]
+    fn a_tag_ends_and_counts_its_attributes_where_the_parser_does() {
+        // Every way to write an attribute, each name once: the parser itself says how many there are.
+        let every = "<a =p b c=d e = f g='h > i' j=\"k\"l/m =n/o q=>";
+        let doc = blitz_html::HtmlDocument::from_html(every, Default::default());
+        let id = doc.query_selector("a").ok().flatten().expect("the element");
+        let parsed = doc
+            .get_node(id)
+            .and_then(|node| node.attrs())
+            .expect("an element");
+        assert_eq!(parsed.len(), 9);
+        for (html, attributes, depth) in [
+            ("<a>", 0, 1),
+            (every, 9, 1),
+            // A quoted `>` does not end the tag, so what follows it is not markup, and what follows the tag is.
+            ("<a b='><plaintext>'><i><i>", 1, 3),
+            ("<a b=\"<i><i><i>\">", 1, 1),
+            ("<a b='", 1, 1),
+            ("<a></a b c>", 2, 1),
+            ("<title><a b c></title>", 0, 1),
+            ("<!-- <a b c> -->", 0, 0),
+        ] {
+            let scan = scan(html);
+            assert_eq!((scan.attributes, scan.depth), (attributes, depth), "{html}");
+        }
+    }
+
+    #[test]
+    fn a_tag_with_too_many_attributes_is_refused() {
+        let page = |n: usize| format!("<div{}>", " a".repeat(n));
+        assert_eq!(scan(&page(MAX_ATTRIBUTES)).refusal(), None);
+        let refused = scan(&page(MAX_ATTRIBUTES + 1)).refusal().expect("refused");
+        assert!(
+            refused.contains("too many attributes (limit 1024)"),
+            "{refused}"
+        );
+        assert_eq!(scan(&refused).refusal(), None);
+        // Each of these is short, but the first `<html>` gathers them all and every one re-reads them.
+        assert!(scan(&"<html a>".repeat(2000)).refusal().is_some());
+        assert_eq!(scan("<html a b><body c d>x").nodes, 5);
     }
 
     #[test]
