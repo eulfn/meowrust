@@ -170,21 +170,25 @@ fn an_event_stream_that_breaks_off_connects_again() {
         },
         _ => response(
             "text/html",
-            "<script>var stream = new EventSource('/events')</script>",
+            "<script>var stream = new EventSource('/events'); \
+             stream.onerror = () => fetch('/told?' + stream.readyState)</script>",
         ),
     });
     let home =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("events-{}", std::process::id()));
     fs::create_dir_all(&home).unwrap();
-    let asked = || {
+    let asked = |page: &str| {
         let requests = requests.lock().unwrap();
-        requests
-            .iter()
-            .filter(|head| head.starts_with("GET /events "))
-            .count()
+        let page = format!("GET {page} ");
+        let asked = requests.iter().filter(|head| head.starts_with(&page));
+        asked.count()
     };
-    run_until(browser(&home).arg(&address), || asked() > 1);
-    assert!(asked() > 1, "asked {} times", asked());
+    // The page is told, and that the stream is connecting again (0).
+    run_until(browser(&home).arg(&address), || {
+        asked("/events") > 1 && asked("/told?0") > 0
+    });
+    assert!(asked("/events") > 1, "asked {} times", asked("/events"));
+    assert!(asked("/told?0") > 0, "the page was not told");
     fs::remove_dir_all(&home).unwrap();
 }
 
