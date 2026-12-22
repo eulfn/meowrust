@@ -6978,8 +6978,12 @@ for, until the silent site hung up.
 
 How: `servo-constellation` is carried in `browser/vendor`, as it is on crates.io plus this change. It drops a new load of a tab
 while another waits for its answer. Now the waiting one is closed first, as the engine does it for frames; also when it was
-the first page of a new tab. Only for loads the browser asks for (address row, bookmarks, reload), not for those of a page's
-own scripts, where the first one still wins.
+the first page of a new tab. Only for loads the browser asks for (address row, bookmarks), not for those of a page's own
+scripts, where the first one still wins, and not for Reload, which goes through the page.
+
+A load that the history has already moved to is not dropped, the new one takes its place there: Back to a page that has to be
+fetched again, or the page shown after a crash. Dropped, the history named a page that was closed, and after the next Back
+the tab took no address any more.
 
 Rejected: opening the address in a new tab in the old one's place (its history would be gone).
 
