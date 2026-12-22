@@ -2,6 +2,7 @@
 //! installed, and a desktop has them all: seven here, one of them a software renderer that brings a whole compiler along,
 //! about half of what a small page's process held. The kernel already says which GPUs there are.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,10 +27,26 @@ const CHOSEN: [&str; 6] = [
     "WGPU_ADAPTER_NAME",
 ];
 
-/// The value for [`SELECT`] on this machine, or `None` to load them all: when something chose already, or a GPU's kernel
-/// driver is not one this knows, or there is no GPU and the software renderer is what will draw.
+/// Whether winit opens a Wayland window, by its own rule. On X11 a GPU may be unable to present (no DRI3: Xvfb, VNC), and
+/// only the software renderer can draw there, so every driver stays available.
+pub fn on_wayland(display: Option<&OsStr>, socket: Option<&OsStr>) -> bool {
+    [display, socket]
+        .into_iter()
+        .flatten()
+        .any(|value| !value.is_empty())
+}
+
+/// The value for [`SELECT`] on this machine, or `None` to load them all: when something chose already, or the window will
+/// be an X11 one, or a GPU's kernel driver is not one this knows, or there is no GPU and the software renderer is what will
+/// draw.
 pub fn driver_choice() -> Option<String> {
-    if CHOSEN.iter().any(|name| std::env::var_os(name).is_some()) {
+    let set = |name: &str| std::env::var_os(name);
+    if CHOSEN.iter().any(|name| set(name).is_some())
+        || !on_wayland(
+            set("WAYLAND_DISPLAY").as_deref(),
+            set("WAYLAND_SOCKET").as_deref(),
+        )
+    {
         return None;
     }
     driver_choice_in(Path::new("/sys/class/drm"), &manifests())

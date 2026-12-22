@@ -3,7 +3,7 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 
-use meow_shell::gpu::driver_choice_in;
+use meow_shell::gpu::{driver_choice_in, on_wayland};
 
 mod common;
 
@@ -40,6 +40,18 @@ const ALL: [&str; 5] = [
 fn a_known_gpu_loads_its_own_driver_alone() {
     assert_eq!(choice(&["i915"], &ALL).as_deref(), Some("*intel*"));
     assert_eq!(choice(&["amdgpu"], &ALL).as_deref(), Some("*radeon*"));
+}
+
+#[test]
+fn the_choice_is_for_a_wayland_window_alone() {
+    let wayland = |display: Option<&str>, socket: Option<&str>| {
+        on_wayland(display.map(AsRef::as_ref), socket.map(AsRef::as_ref))
+    };
+    assert!(!wayland(None, None));
+    assert!(!wayland(Some(""), None));
+    assert!(wayland(Some("wayland-0"), None));
+    assert!(wayland(None, Some("3")));
+    assert!(wayland(Some(""), Some("3")));
 }
 
 #[test]
