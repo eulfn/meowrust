@@ -97,6 +97,8 @@ mod form_methods;
 mod form_snapshot_cost;
 #[path = "fuzz_build.rs"]
 mod fuzz_build;
+#[path = "gpu_drivers.rs"]
+mod gpu_drivers;
 #[path = "help_page.rs"]
 mod help_page;
 #[path = "hidden.rs"]
