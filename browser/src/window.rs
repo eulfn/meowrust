@@ -14,8 +14,8 @@ use servo::{
     AuthenticationRequest, BluetoothDeviceSelectionRequest, ConsoleLogLevel,
     CreateNewWebViewRequest, Cursor, DeviceIndependentIntRect, DeviceIndependentPixel,
     DeviceIntPoint, DeviceIntSize, DevicePixel, EmbedderControl, EmbedderControlId, InputEventId,
-    InputEventResult, PermissionRequest, RenderingContext, ScreenGeometry, WebView, WebViewBuilder,
-    WebViewId,
+    InputEventResult, LoadStatus, PermissionRequest, RenderingContext, ScreenGeometry, WebView,
+    WebViewBuilder, WebViewId,
 };
 use url::Url;
 
@@ -61,6 +61,16 @@ impl ServoShellWindowId {
     #[cfg_attr(not(target_env = "ohos"), expect(unused))]
     pub(crate) fn raw(self) -> u64 {
         self.0
+    }
+}
+
+/// Ends the load of a page that has answered. On one that is done it would only break off what the page asks for later.
+pub(crate) fn stop(page: &WebView) {
+    if !matches!(
+        page.load_status(),
+        LoadStatus::Complete | LoadStatus::Stopped
+    ) {
+        page.evaluate_javascript("window.stop()", |_| {});
     }
 }
 
@@ -423,6 +433,11 @@ impl ServoShellWindow {
                     self.set_needs_update();
                     if let Some(active_webview) = self.active_webview() {
                         active_webview.reload();
+                    }
+                },
+                UserInterfaceCommand::Stop => {
+                    if let Some(active_webview) = self.active_webview() {
+                        stop(&active_webview);
                     }
                 },
                 UserInterfaceCommand::ReloadAll => {

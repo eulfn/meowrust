@@ -195,6 +195,7 @@ pub(crate) enum UserInterfaceCommand {
     Back,
     Forward,
     Reload,
+    Stop,
     ReloadAll,
     NewWebView,
     /// By its place in the row.
