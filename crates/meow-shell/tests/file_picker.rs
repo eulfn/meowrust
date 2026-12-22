@@ -246,6 +246,17 @@ fn with_no_portal_the_shell_asks_for_a_path_and_attaches_it() {
     // A folder or a missing path is refused and leaves the field as it was.
     assert!(!doc.attach_files(prompt.input, &[files.dir.path().to_path_buf()]));
     assert!(!doc.attach_files(prompt.input, &[files.dir.path().join("missing.txt")]));
+    let told = file_picker::take_notice().expect("the window is told why");
+    assert!(told.ends_with("missing.txt cannot be read"), "{told}");
+    let big = files.put("big.bin", b"");
+    let size = file_picker::MAX_CHOSEN_BYTES + 1;
+    std::fs::File::create(&big).unwrap().set_len(size).unwrap();
+    assert!(!doc.attach_files(prompt.input, &[big]));
+    let told = file_picker::take_notice().expect("the window is told why");
+    assert_eq!(
+        told,
+        "Left out: big.bin does not fit in the 64 MiB of files a form can carry"
+    );
     assert!(doc.attach_files(prompt.input, &[notes]));
     click(&mut doc, "#go");
     let body = submitted_body(&mut doc, &links);

@@ -954,9 +954,17 @@ impl NavigationProvider for LinkNav {
             // A POST form arrives as the entry list, which this encodes into the body the form's
             // `enctype` names (the snapshot when there is one, Blitz's list otherwise).
             let content_type = options.content_type.as_deref().unwrap_or(URLENCODED);
-            let (content_type, body) = match &entries {
+            let encoded = match &entries {
                 Some(entries) => encode_form(content_type, entries),
                 None => form_body(&options),
+            };
+            let (content_type, body) = match encoded {
+                Ok(encoded) => encoded,
+                Err(why) => {
+                    crate::file_picker::notify(format!("Form not sent: {why}"));
+                    (self.wake)();
+                    return;
+                }
             };
             NavRequest {
                 url: options.url,
@@ -986,13 +994,13 @@ impl NavigationProvider for LinkNav {
     }
 }
 
-/// The body of a form POST: `(content type, body)` for whatever the submit carried.
-fn form_body(options: &NavigationOptions) -> (String, Vec<u8>) {
+/// The body of a form POST: `(content type, body)` for whatever the submit carried, or why it cannot be sent.
+fn form_body(options: &NavigationOptions) -> Result<(String, Vec<u8>), String> {
     let content_type = options.content_type.as_deref().unwrap_or(URLENCODED);
     match &options.document_resource {
         Body::Form(entries) => encode_form(content_type, entries),
-        Body::Bytes(bytes) => (content_type.to_owned(), bytes.to_vec()),
-        Body::Empty => (content_type.to_owned(), Vec::new()),
+        Body::Bytes(bytes) => Ok((content_type.to_owned(), bytes.to_vec())),
+        Body::Empty => Ok((content_type.to_owned(), Vec::new())),
     }
 }
 
@@ -1009,9 +1017,9 @@ fn crlf(text: &str) -> String {
 /// file's bytes in multipart, and its file name alone in the other two encodings (HTML "converting an
 /// entry list to a name-value pairs list"); a file input with nothing chosen sends `filename=""` and an
 /// empty `application/octet-stream` body, as a browser does. A file's bytes are read up to what the
-/// form's `MAX_CHOSEN_BYTES` has left: one that has grown past it, or cannot be read now, sends its
-/// name with an empty body.
-pub fn encode_form(content_type: &str, entries: &FormData) -> (String, Vec<u8>) {
+/// form's `MAX_CHOSEN_BYTES` has left. One that has grown past it, or cannot be read now, is an error
+/// that says so: sent empty, the server would keep the empty file as the upload.
+pub fn encode_form(content_type: &str, entries: &FormData) -> Result<(String, Vec<u8>), String> {
     let enctype = content_type.trim().to_ascii_lowercase();
     if enctype.starts_with(MULTIPART) {
         let boundary = boundary();
@@ -1038,18 +1046,16 @@ pub fn encode_form(content_type: &str, entries: &FormData) -> (String, Vec<u8>) 
                     &[],
                 ),
                 EntryValue::File(path) => {
-                    // A file that cannot be read now (moved, unreadable) or has grown past what the
-                    // form may still send since the pick still sends its name with an empty body
-                    // rather than dropping the field the server expects.
-                    let bytes = crate::file_picker::chosen_bytes(path, left).unwrap_or_default();
+                    let bytes = crate::file_picker::chosen_bytes(path, left)?;
                     left = left.saturating_sub(bytes.len() as u64);
                     let media = crate::file_picker::media_type_for(path);
-                    file_part(&mut body, &boundary, &name, &file_name(path), media, &bytes);
+                    let filename = crate::file_picker::name(path);
+                    file_part(&mut body, &boundary, &name, &filename, media, &bytes);
                 }
             }
         }
         body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-        (format!("{MULTIPART}; boundary={boundary}"), body)
+        Ok((format!("{MULTIPART}; boundary={boundary}"), body))
     } else if enctype == TEXT_PLAIN {
         // The HTML standard's `text/plain` encoding: the name, `=`, the value, then CRLF, with no
         // percent-encoding — a plain-text endpoint reads the pairs as the page wrote them.
@@ -1060,12 +1066,12 @@ pub fn encode_form(content_type: &str, entries: &FormData) -> (String, Vec<u8>) 
             body.push_str(&crlf(&value));
             body.push_str("\r\n");
         }
-        (TEXT_PLAIN.to_owned(), body.into_bytes())
+        Ok((TEXT_PLAIN.to_owned(), body.into_bytes()))
     } else {
         let mut body = String::new();
         url::form_urlencoded::Serializer::new(&mut body)
             .extend_pairs(pairs(entries).map(|(name, value)| (crlf(name), crlf(&value))));
-        (URLENCODED.to_owned(), body.into_bytes())
+        Ok((URLENCODED.to_owned(), body.into_bytes()))
     }
 }
 
@@ -1076,17 +1082,10 @@ fn pairs(entries: &FormData) -> impl Iterator<Item = (&str, String)> {
         let value = match &entry.value {
             EntryValue::String(value) => value.clone(),
             EntryValue::EmptyFile => String::new(),
-            EntryValue::File(path) => file_name(path),
+            EntryValue::File(path) => crate::file_picker::name(path),
         };
         (entry.name.as_str(), value)
     })
-}
-
-/// The name a file is sent under: the last path component, never the directory it came from.
-fn file_name(path: &std::path::Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }
 
 /// One multipart file part, sent as `media`: the chosen file's type from its extension, or

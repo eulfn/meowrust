@@ -6813,3 +6813,20 @@ worker's script, to its own origin only. A page from the cache still loses its `
 Verify: `crates/meow-shell/tests/referrer_policy.rs` (every kind of request, four policies, from the network and from
 the cache) and `crates/meow-net/tests/disk_cache.rs::a_page_from_the_next_run_keeps_its_referrer_policy`.
 Date: 2026-12-22.
+
+## D576: A form whose files cannot all be sent is not sent, and the window says so
+
+Why: files past the form's 64 MiB, and a file moved or made unreadable after it was chosen, went out as an empty
+part under their own names. The server stored the empty file as the upload and answered that all was well. The
+only sign was a line on stderr. A file the picker leaves out for its size was just as silent.
+
+How: `encode_form` answers an error instead, so `LinkNav` queues nothing: the page stays, with everything typed
+in it. The reason goes to `file_picker::notify`, which the window shows as its title, as it does for the tab
+limit and a saved download; the picker's refusals go the same way. This replaces what D541 did with a file that
+does not fit; its shared budget and the read that stops there are unchanged.
+
+Not covered: the limit is still 64 MiB, since the body is built in memory. A page's own `fetch()` upload does not
+come through here.
+
+Verify: `crates/meow-shell/tests/file_fields.rs::a_form_whose_files_cannot_all_be_sent_is_refused`.
+Date: 2026-12-22.

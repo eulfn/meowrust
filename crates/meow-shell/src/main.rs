@@ -1850,6 +1850,13 @@ impl Shell {
         self.refresh_title(window_id);
     }
 
+    /// Say in the title why a file was not taken or a form not sent.
+    fn show_notice(&self, window_id: WindowId) {
+        if let Some(message) = meow_shell::file_picker::take_notice() {
+            self.set_title(window_id, &message);
+        }
+    }
+
     /// Enter in the file prompt: hand the typed path, or with `multiple` the `;`-separated paths, to
     /// the input it was opened for, if the window still shows that document. A path that is not a
     /// readable file is refused and the input keeps what it had.
@@ -2591,6 +2598,9 @@ impl ApplicationHandler for Shell {
                 None
             }
         };
+        if let Some(window_id) = self.inner.windows.keys().next().copied() {
+            self.show_notice(window_id);
+        }
         if let Some(request) = request
             && let Some(window_id) = self.inner.windows.keys().next().copied()
         {
@@ -3035,6 +3045,7 @@ impl ApplicationHandler for Shell {
             self.titled = true;
             self.refresh_title(window_id);
         }
+        self.show_notice(window_id);
         if self.quit {
             self.inner.windows.remove(&window_id);
             event_loop.exit();
