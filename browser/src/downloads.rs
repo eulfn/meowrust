@@ -24,7 +24,7 @@ use tokio::sync::mpsc::Receiver;
 use crate::desktop::gui::truncate_with_ellipsis;
 
 /// A page that sends files in a loop gets this many connections and threads, and no more.
-const MOST_AT_ONCE: usize = 10;
+const MOST_ASKING: usize = 10;
 const MOST_SHOWN: usize = 20;
 /// How many files a site may send by itself after as many clicks.
 const MOST_CLICKS: u32 = 3;
@@ -127,11 +127,14 @@ fn begin(download: Download, folder: Option<PathBuf>, waker: Box<dyn EventLoopWa
     } = download;
     let clicked = CLICKS.try_update(Relaxed, Relaxed, |clicks| clicks.checked_sub(1));
     let mut files = files();
-    let finished = |file: &File| matches!(file.state, State::Saved(_) | State::Failed(_));
-    if files.iter().filter(|file| !finished(file)).count() >= MOST_AT_ONCE {
-        log::warn!("not saved, too many files at once: {url}");
+    let asking = files
+        .iter()
+        .filter(|file| matches!(file.state, State::Asks));
+    if clicked.is_err() && asking.count() >= MOST_ASKING {
+        log::warn!("not saved, too many files that nobody asked for: {url}");
         return;
     }
+    let finished = |file: &File| matches!(file.state, State::Saved(_) | State::Failed(_));
     if files.len() >= MOST_SHOWN
         && let Some(oldest) = files.iter().position(finished)
     {
