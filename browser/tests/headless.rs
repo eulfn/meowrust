@@ -103,6 +103,8 @@ fn a_page_loads_under_the_browsers_own_name_and_the_profile_is_private() {
     assert!(fs::metadata(&picture).unwrap().len() > 0);
     let profile = fs::metadata(home.join("data/meowrust/servo")).unwrap();
     assert_eq!(profile.permissions().mode() & 0o777, 0o700);
+    // A run that only takes a picture is not one to come back to.
+    assert!(!home.join("data/meowrust/session").exists());
     fs::remove_dir_all(&home).unwrap();
 }
 
@@ -155,6 +157,53 @@ fn a_script_that_breaks_off_does_not_run_and_is_not_kept() {
     fs::remove_dir_all(&home).unwrap();
 }
 
+/// Runs the browser until `done`, then kills it.
+fn run_until(browser: &mut Command, done: impl Fn() -> bool) {
+    let mut running = browser.spawn().unwrap();
+    let start = Instant::now();
+    while !done() && start.elapsed() < Duration::from_secs(30) {
+        thread::sleep(Duration::from_millis(100));
+    }
+    running.kill().unwrap();
+    running.wait().unwrap();
+}
+
+/// Tabs that all load at once cost a page's memory each, and the one that broke the browser would break it again.
+#[test]
+fn the_tabs_come_back_and_only_the_one_in_front_loads() {
+    let (address, requests) = serve(|path| response("text/html", path));
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("tabs-{}", std::process::id()));
+    let file = home.join("data/meowrust/session");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let three = format!("{address}one\n{address}two\n{address}three\n");
+    fs::write(&file, format!("front 1\n{three}")).unwrap();
+    let saved = || fs::read_to_string(&file).unwrap_or_default();
+    let asked = || -> Vec<String> {
+        let requests = requests.lock().unwrap();
+        let paths = requests.iter().filter_map(|head| head.split(' ').nth(1));
+        let pages = paths.filter(|path| *path != "/favicon.ico");
+        pages.map(str::to_owned).collect()
+    };
+
+    run_until(&mut browser(&home), || !asked().is_empty());
+    assert_eq!(asked(), ["/two"]);
+    assert_eq!(saved(), format!("front 1\n{three}"));
+
+    // It was killed: the tabs are there, none is loaded, and a new tab is in front.
+    let none_in_front = format!("front 3\n{three}");
+    run_until(&mut browser(&home), || saved() == none_in_front);
+    assert_eq!(saved(), none_in_front);
+    assert_eq!(asked(), ["/two"]);
+
+    // An address given at the start gets a tab of its own, in front.
+    run_until(browser(&home).arg(format!("{address}four")), || {
+        asked().len() > 1 && saved().ends_with("four\n")
+    });
+    assert_eq!(asked(), ["/two", "/four"]);
+    assert_eq!(saved(), format!("front 3\n{three}{address}four\n"));
+    fs::remove_dir_all(&home).unwrap();
+}
+
 /// A browser that is killed has no time to save anything: what it is to keep must be on the disk already.
 #[test]
 fn a_login_outlives_a_kill_and_a_session_does_not() {
@@ -169,15 +218,9 @@ fn a_login_outlives_a_kill_and_a_session_does_not() {
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("kill-{}", std::process::id()));
     fs::create_dir_all(&home).unwrap();
     let jar = home.join("data/meowrust/servo/cookie_jar.json");
-    let mut running = browser(&home).arg(&address).spawn().unwrap();
-    let start = Instant::now();
-    while !fs::read_to_string(&jar).is_ok_and(|jar| jar.contains("login"))
-        && start.elapsed() < Duration::from_secs(30)
-    {
-        thread::sleep(Duration::from_millis(100));
-    }
-    running.kill().unwrap();
-    running.wait().unwrap();
+    run_until(browser(&home).arg(&address), || {
+        fs::read_to_string(&jar).is_ok_and(|jar| jar.contains("login"))
+    });
     let mode = fs::metadata(&jar).map(|jar| jar.permissions().mode() & 0o777);
 
     load("kill", &format!("{address}again"));

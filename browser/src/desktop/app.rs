@@ -28,6 +28,7 @@ use crate::prefs::ServoShellPreferences;
 use crate::running_app_state::RunningAppState;
 #[cfg(feature = "gamepad")]
 use crate::running_app_state::ServoshellGamepadDelegate;
+use crate::session::SavedTabs;
 use crate::window::{PlatformWindow, ServoShellWindowId, TopLevelWebViewCreationRequest};
 
 pub(crate) enum AppState {
@@ -99,10 +100,20 @@ impl App {
             .protocol_registry(protocol_registry)
             .event_loop_waker(self.waker.clone());
 
-        let url = self.initial_url.clone();
+        let saved_tabs = self.saved_tabs();
+        let (mut before, front) = saved_tabs
+            .as_ref()
+            .map(SavedTabs::last_run)
+            .unwrap_or_default();
+        // An address given on the command line opens beside the last run's tabs, in front.
+        let front = front.filter(|_| self.servoshell_preferences.url.is_none());
+        let after = front.map_or_else(Vec::new, |front| before.split_off(front + 1));
+        let url = front
+            .and_then(|_| before.pop())
+            .unwrap_or_else(|| self.initial_url.clone());
 
         let servo = servo_builder.build();
-        let platform_window = self.create_platform_window(url, active_event_loop);
+        let platform_window = self.create_platform_window(url.clone(), active_event_loop);
 
         #[cfg(feature = "webxr")]
         servo.register_webxr_registry(super::webxr::XrDiscoveryWebXrRegistry::new_boxed(
@@ -127,6 +138,7 @@ impl App {
         let running_state = Rc::new(RunningAppState::new(
             servo,
             self.servoshell_preferences.clone(),
+            saved_tabs,
             self.waker.clone(),
             user_content_manager,
             self.preferences.clone(),
@@ -136,13 +148,24 @@ impl App {
                 .map(ServoshellGamepadDelegate::new)
                 .map(Rc::new),
         ));
-        let initial_url = self.initial_url.clone();
-        running_state.open_window(
-            platform_window,
-            TopLevelWebViewCreationRequest::WithUrl(initial_url),
-        );
+        running_state
+            .open_window(
+                platform_window,
+                TopLevelWebViewCreationRequest::WithUrl(url),
+            )
+            .add_saved_tabs(before, after);
 
         self.state = AppState::Running(running_state);
+    }
+
+    /// Not for a run a program drives, one that only takes a picture, or one that is to leave nothing behind.
+    fn saved_tabs(&self) -> Option<SavedTabs> {
+        let preferences = &self.servoshell_preferences;
+        let by_a_person = preferences.webdriver_port.get().is_none()
+            && !preferences.exit_after_stable_image
+            && preferences.output_image_path.is_none()
+            && !self.opts.temporary_storage;
+        by_a_person.then(SavedTabs::open).flatten()
     }
 
     #[servo::servo_tracing::instrument(level = "debug", skip_all)]

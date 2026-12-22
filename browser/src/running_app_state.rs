@@ -44,6 +44,7 @@ use url::Url;
 ))]
 pub(crate) use crate::desktop::gamepad::ServoshellGamepadDelegate;
 use crate::prefs::{EXPERIMENTAL_PREFS, ServoShellPreferences};
+use crate::session::SavedTabs;
 use crate::webdriver::WebDriverEmbedderControls;
 use crate::window::{
     PlatformWindow, ServoShellWindow, ServoShellWindowId, TopLevelWebViewCreationRequest,
@@ -58,6 +59,21 @@ unsafe extern "C" {
     fn __llvm_profile_write_file();
 }
 
+/// A place in the row of tabs.
+#[derive(Clone)]
+pub(crate) enum Tab {
+    /// With the address it was opened for, which stands in until the page has one.
+    Open(WebViewId, Option<Url>),
+    /// From the last run. Its page is loaded when the tab is first looked at.
+    Saved(Url),
+}
+
+impl Tab {
+    fn is(&self, id: WebViewId) -> bool {
+        matches!(self, Tab::Open(open, _) if *open == id)
+    }
+}
+
 #[derive(Default)]
 pub struct WebViewCollection {
     /// List of top-level browsing contexts.
@@ -65,8 +81,8 @@ pub struct WebViewCollection {
     /// and we exit if it ever becomes empty.
     webviews: HashMap<WebViewId, WebView>,
 
-    /// The order in which the webviews were created.
-    pub(crate) creation_order: Vec<WebViewId>,
+    /// The tabs from left to right: the webviews in the order they were created, and those still to come.
+    pub(crate) tabs: Vec<Tab>,
 
     /// The [`WebView`] that is currently active. This is the [`WebView`] that is shown and has
     /// input focus.
@@ -77,22 +93,22 @@ pub struct WebViewCollection {
 }
 
 impl WebViewCollection {
-    pub fn add(&mut self, webview: WebView) {
+    pub(crate) fn add(&mut self, webview: WebView, asked: Option<Url>) {
         let id = webview.id();
-        self.creation_order.push(id);
+        self.tabs.push(Tab::Open(id, asked));
         self.webviews.insert(id, webview);
     }
 
     /// Removes a webview from the collection by [`WebViewId`]. If the removed [`WebView`] was the active
     /// [`WebView`] then the next newest [`WebView`] will be activated.
     pub fn remove(&mut self, id: WebViewId) -> Option<WebView> {
-        self.creation_order.retain(|&webview_id| webview_id != id);
+        self.tabs.retain(|tab| !tab.is(id));
         let removed_webview = self.webviews.remove(&id);
 
         if self.active_webview_id == Some(id) {
             self.active_webview_id = None;
-            if let Some(newest) = self.creation_order.last() {
-                self.activate_webview(*newest);
+            if let Some(newest) = self.newest().map(WebView::id) {
+                self.activate_webview(newest);
             }
         }
 
@@ -107,21 +123,30 @@ impl WebViewCollection {
         self.active_webview_id.and_then(|id| self.webviews.get(&id))
     }
 
-    pub fn active_id(&self) -> Option<WebViewId> {
-        self.active_webview_id
-    }
-
     /// Gets a reference to the most recently created webview, if any.
     pub fn newest(&self) -> Option<&WebView> {
-        self.creation_order
+        self.all_in_creation_order()
             .last()
-            .and_then(|id| self.webviews.get(id))
+            .map(|(_, webview)| webview)
+    }
+
+    /// The address of a tab: its page's, or until it has one the address it was opened for.
+    pub(crate) fn url(&self, tab: &Tab) -> Option<Url> {
+        match tab {
+            Tab::Open(id, asked) => self.get(*id)?.url().or_else(|| asked.clone()),
+            Tab::Saved(url) => Some(url.clone()),
+        }
+    }
+
+    pub(crate) fn is_active(&self, tab: &Tab) -> bool {
+        self.active_webview_id.is_some_and(|id| tab.is(id))
     }
 
     pub fn all_in_creation_order(&self) -> impl Iterator<Item = (WebViewId, &WebView)> {
-        self.creation_order
-            .iter()
-            .filter_map(move |id| self.webviews.get(id).map(|webview| (*id, webview)))
+        self.tabs.iter().filter_map(|tab| match tab {
+            Tab::Open(id, _) => Some((*id, self.webviews.get(id)?)),
+            Tab::Saved(_) => None,
+        })
     }
 
     /// Returns an iterator over all webview references (in arbitrary order).
@@ -135,7 +160,7 @@ impl WebViewCollection {
     }
 
     pub(crate) fn activate_webview(&mut self, id_to_activate: WebViewId) {
-        assert!(self.creation_order.contains(&id_to_activate));
+        assert!(self.webviews.contains_key(&id_to_activate));
 
         self.active_webview_id = Some(id_to_activate);
         for (webview_id, webview) in self.all_in_creation_order() {
@@ -151,15 +176,6 @@ impl WebViewCollection {
                 webview.hide();
             }
         }
-    }
-
-    pub(crate) fn activate_webview_by_index(&mut self, index: usize) {
-        let Some(webview_id) = self.creation_order.get(index) else {
-            // Just ignore requests to activate unknown WebViews. This can happen by pressing
-            // keyboard shortcuts in the interface.
-            return;
-        };
-        self.activate_webview(*webview_id);
     }
 
     pub(crate) fn set_focused(&mut self, focused: bool) {
@@ -179,7 +195,9 @@ pub(crate) enum UserInterfaceCommand {
     Reload,
     ReloadAll,
     NewWebView,
-    CloseWebView(WebViewId),
+    /// By its place in the row.
+    ActivateTab(usize),
+    CloseTab(usize),
     NewWindow(TopLevelWebViewCreationRequest),
 }
 
@@ -211,6 +229,9 @@ pub(crate) struct RunningAppState {
 
     /// servoshell specific preferences created during startup of the application.
     pub(crate) servoshell_preferences: ServoShellPreferences,
+
+    /// The tabs on disk. `None` when this run leaves them alone.
+    saved_tabs: Option<SavedTabs>,
 
     /// A handle to the Servo instance.
     pub(crate) servo: Servo,
@@ -252,6 +273,7 @@ impl RunningAppState {
     pub(crate) fn new(
         servo: Servo,
         servoshell_preferences: ServoShellPreferences,
+        saved_tabs: Option<SavedTabs>,
         event_loop_waker: Box<dyn EventLoopWaker>,
         user_content_manager: Rc<UserContentManager>,
         default_preferences: Preferences,
@@ -290,6 +312,7 @@ impl RunningAppState {
             pending_webdriver_events: Default::default(),
             webdriver_receiver,
             servoshell_preferences,
+            saved_tabs,
             servo,
             achieved_stable_image: Default::default(),
             exit_scheduled: Default::default(),
@@ -431,10 +454,12 @@ impl RunningAppState {
     /// Close any [`ServoShellWindow`] that doesn't have an open [`WebView`].
     fn close_empty_windows(&self) {
         let mut move_focus = false;
+        let mut closed = false;
         self.windows.borrow_mut().retain(|window| {
             if !self.exit_scheduled.get() && !window.should_close() {
                 return true;
             }
+            closed = true;
 
             if let Some(focused_window) = self.focused_window()
                 && Rc::ptr_eq(window, &focused_window)
@@ -444,6 +469,9 @@ impl RunningAppState {
             }
             false
         });
+        for window in self.windows().iter().filter(|_| closed) {
+            window.set_needs_update(); // the closed one's tabs are not to come back
+        }
 
         // If the platform doesn't manage focus, then focus the most recently opened
         // window.
@@ -474,14 +502,18 @@ impl RunningAppState {
 
         self.servo.spin_event_loop();
 
-        for window in self.windows.borrow().iter() {
-            window.update_and_request_repaint_if_necessary(self);
-        }
-
         // We clone here to avoid a double borrow. User interface commands can update the list of windows.
         let windows: Vec<_> = self.windows.borrow().iter().cloned().collect();
         for window in windows {
             window.handle_interface_commands(self, create_platform_window);
+        }
+
+        // After the commands, so that what they changed is seen now and not at the next event.
+        if self.windows().iter().any(|window| window.needs_update()) {
+            self.save_tabs();
+        }
+        for window in self.windows.borrow().iter() {
+            window.update_and_request_repaint_if_necessary(self);
         }
 
         if self.servoshell_preferences.exit_after_stable_image && self.achieved_stable_image.get() {
@@ -498,7 +530,30 @@ impl RunningAppState {
             self.schedule_exit()
         }
 
+        if self.exit_scheduled.get()
+            && let Some(saved_tabs) = &self.saved_tabs
+        {
+            saved_tabs.close();
+        }
         !self.exit_scheduled.get()
+    }
+
+    fn save_tabs(&self) {
+        let Some(saved_tabs) = &self.saved_tabs else {
+            return;
+        };
+        let windows = self.windows();
+        let front = self.focused_window().or_else(|| windows.last().cloned());
+        saved_tabs.save(windows.iter().flat_map(|window| {
+            let tabs = window.webview_collection();
+            let in_front = front
+                .as_ref()
+                .is_some_and(|front| Rc::ptr_eq(front, window));
+            tabs.tabs
+                .iter()
+                .filter_map(|tab| Some((tabs.url(tab)?, in_front && tabs.is_active(tab))))
+                .collect::<Vec<_>>()
+        }));
     }
 
     fn maybe_window_for_webview(&self, webview: &WebView) -> Option<Rc<ServoShellWindow>> {
@@ -773,7 +828,7 @@ impl WebViewDelegate for RunningAppState {
             .delegate(parent_webview.delegate())
             .build();
 
-        window.add_webview(webview.clone());
+        window.add_webview(webview.clone(), None);
         window.activate_webview(webview.id());
     }
 

@@ -18,6 +18,7 @@ mod panic_hook;
 mod parser;
 mod prefs;
 mod running_app_state;
+mod session;
 mod webdriver;
 mod window;
 

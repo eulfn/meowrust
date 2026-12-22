@@ -461,30 +461,30 @@ impl HeadedWindow {
                 || active_webview.exit_fullscreen(),
             )
             // Select the first 8 tabs via shortcuts
-            .shortcut(CMD_OR_CONTROL, '1', || window.activate_webview_by_index(0))
-            .shortcut(CMD_OR_CONTROL, '2', || window.activate_webview_by_index(1))
-            .shortcut(CMD_OR_CONTROL, '3', || window.activate_webview_by_index(2))
-            .shortcut(CMD_OR_CONTROL, '4', || window.activate_webview_by_index(3))
-            .shortcut(CMD_OR_CONTROL, '5', || window.activate_webview_by_index(4))
-            .shortcut(CMD_OR_CONTROL, '6', || window.activate_webview_by_index(5))
-            .shortcut(CMD_OR_CONTROL, '7', || window.activate_webview_by_index(6))
-            .shortcut(CMD_OR_CONTROL, '8', || window.activate_webview_by_index(7))
+            .shortcut(CMD_OR_CONTROL, '1', || window.activate_tab(&state, 0))
+            .shortcut(CMD_OR_CONTROL, '2', || window.activate_tab(&state, 1))
+            .shortcut(CMD_OR_CONTROL, '3', || window.activate_tab(&state, 2))
+            .shortcut(CMD_OR_CONTROL, '4', || window.activate_tab(&state, 3))
+            .shortcut(CMD_OR_CONTROL, '5', || window.activate_tab(&state, 4))
+            .shortcut(CMD_OR_CONTROL, '6', || window.activate_tab(&state, 5))
+            .shortcut(CMD_OR_CONTROL, '7', || window.activate_tab(&state, 6))
+            .shortcut(CMD_OR_CONTROL, '8', || window.activate_tab(&state, 7))
             // Cmd/Ctrl 9 is a bit different in that it focuses the last tab instead of the 9th
             .shortcut(CMD_OR_CONTROL, '9', || {
-                let len = window.webviews().len();
+                let len = window.tabs().len();
                 if len > 0 {
-                    window.activate_webview_by_index(len - 1)
+                    window.activate_tab(&state, len - 1)
                 }
             })
             .shortcut(Modifiers::CONTROL, Key::Named(NamedKey::PageDown), || {
-                if let Some(index) = window.get_active_webview_index() {
-                    window.activate_webview_by_index((index + 1) % window.webviews().len())
+                if let Some(index) = window.active_tab_index() {
+                    window.activate_tab(&state, (index + 1) % window.tabs().len())
                 }
             })
             .shortcut(Modifiers::CONTROL, Key::Named(NamedKey::PageUp), || {
-                if let Some(index) = window.get_active_webview_index() {
-                    let len = window.webviews().len();
-                    window.activate_webview_by_index((index + len - 1) % len);
+                if let Some(index) = window.active_tab_index() {
+                    let len = window.tabs().len();
+                    window.activate_tab(&state, (index + len - 1) % len);
                 }
             })
             .shortcut(CMD_OR_CONTROL, 'L', focus_location)

@@ -50,7 +50,7 @@ use servo::{
     DeviceIndependentPixel, DevicePixel, EmbedderControlId, Image, LoadStatus,
     OffscreenRenderingContext, PixelFormat, RenderingContext, TooltipControl, WebView, WebViewId,
 };
-use url::Url;
+use url::{Position, Url};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::window::Window;
@@ -58,7 +58,7 @@ use winit::window::Window;
 use crate::desktop::event_loop::AppEvent;
 use crate::desktop::headed_window::{self, TOOLTIP_DELAY};
 use crate::desktop::webview_widget::WebViewWidget;
-use crate::running_app_state::{RunningAppState, UserInterfaceCommand};
+use crate::running_app_state::{RunningAppState, Tab, UserInterfaceCommand};
 use crate::window::{ServoShellWindow, TopLevelWebViewCreationRequest};
 
 pub struct ActiveTooltip {
@@ -349,18 +349,26 @@ impl Gui {
     fn browser_tab(
         ui: &mut egui::Ui,
         window: &ServoShellWindow,
-        webview: WebView,
+        index: usize,
+        tab: &Tab,
         favicon_texture: Option<egui::load::SizedTexture>,
     ) {
-        let label = match (webview.page_title(), webview.url()) {
+        let webviews = window.webview_collection();
+        let title = match tab {
+            Tab::Open(id, _) => webviews.get(*id).and_then(WebView::page_title),
+            Tab::Saved(_) => None,
+        };
+        let label = match (title, webviews.url(tab)) {
             (Some(title), _) if !title.is_empty() => title,
+            // From the host on: a tab has room for 20 letters.
+            (_, Some(url)) if url.has_host() => url[Position::BeforeHost..].to_owned(),
             (_, Some(url)) => url.to_string(),
             _ => "New Tab".into(),
         };
 
         let inactive_bg_color = ui.visuals().window_fill;
         let active_bg_color = ui.visuals().widgets.active.weak_bg_fill;
-        let active = window.active_webview().map(|webview| webview.id()) == Some(webview.id());
+        let active = webviews.is_active(tab);
 
         // Setup a tab frame that will contain the favicon, title and close button
         let mut tab_frame = egui::Frame::NONE.corner_radius(4).begin(ui);
@@ -410,10 +418,9 @@ impl Gui {
                 info
             });
             if close_button.clicked() || close_button.middle_clicked() || tab.middle_clicked() {
-                window
-                    .queue_user_interface_command(UserInterfaceCommand::CloseWebView(webview.id()));
+                window.queue_user_interface_command(UserInterfaceCommand::CloseTab(index));
             } else if !active && tab.clicked() {
-                window.activate_webview(webview.id());
+                window.queue_user_interface_command(UserInterfaceCommand::ActivateTab(index));
             }
         }
 
@@ -603,12 +610,13 @@ impl Gui {
                                 ui.available_size(),
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
-                                    for (id, webview) in window.webviews().into_iter() {
-                                        let favicon = favicon_textures
-                                            .get(&id)
-                                            .map(|(_, favicon)| favicon)
-                                            .copied();
-                                        Self::browser_tab(ui, window, webview, favicon);
+                                    for (index, tab) in window.tabs().iter().enumerate() {
+                                        let favicon = match tab {
+                                            Tab::Open(id, _) => favicon_textures.get(id),
+                                            Tab::Saved(_) => None,
+                                        };
+                                        let favicon = favicon.map(|(_, favicon)| *favicon);
+                                        Self::browser_tab(ui, window, index, tab, favicon);
                                     }
 
                                     let new_tab_button = ui.add(Gui::toolbar_button("+"));

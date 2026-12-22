@@ -6888,3 +6888,24 @@ other's cookies. Cookies are not encrypted; the folder is the user's alone (0700
 
 Verify: `browser/tests/headless.rs::a_login_outlives_a_kill_and_a_session_does_not`.
 Date: 2026-12-22.
+
+## D580: The last run's tabs come back unloaded, in the browser on Servo
+
+Why: a browser that forgets its tabs at every restart is not one to use every day. Loading them all at the start costs a
+page's memory each, two to three times what our own engine took, and a page that ended the last run would end this one too.
+
+How: the tabs are kept in the file the older browser uses (`meow-profile`), with one line more that says which was in
+front; the older browser skips that line. At the start only that tab loads. The others stand in the row as an address, and
+load when they are first looked at. After a run that did not end well none loads and a start page is in front: so nothing has
+to be asked, no tab is lost, and the page that broke the browser is not opened again by itself. An address given at the
+start opens in front, beside them. The file is written when the tabs change, not only at the end.
+
+Not covered: a tab's own history, its place on the page and what was typed there; its title and icon show once it loads. The
+tabs of several windows come back in one. A second browser on the same profile neither opens nor saves tabs. A page
+that was the answer to a form is asked for again as an address.
+
+Rejected: a bar that asks whether to reopen the tabs (one more thing to answer, and "no" loses them); a hidden empty page
+for each tab (its own script engine and threads, and a blank page in its history).
+
+Verify: `browser/tests/headless.rs::the_tabs_come_back_and_only_the_one_in_front_loads`.
+Date: 2026-12-22.
