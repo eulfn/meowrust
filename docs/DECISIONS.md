@@ -7167,3 +7167,28 @@ change, so an animated one costs more than in other browsers.
 Verify: `browser/tests/controls.rs`, `a_module_that_never_arrives_does_not_hold_the_browser` in `browser/tests/headless.rs`; by
 hand with `~/orch/lab/window/site/svg.html`, `svg2.html` and https://discord.com/login.
 Date: 2026-12-22.
+
+## D592: Icons take their colours from the page
+
+An inline `<svg>` goes to a painter that gets it as a file of its own, so nothing of the page reached it: `currentColor`,
+`var(--x)` and `fill` or `stroke` from a style sheet all came out black. Most sites draw their icons this way, and on a dark
+page they could not be seen.
+
+- Each element's style is written into the copy the painter gets, after servo PR 50891 (open). Colours are written the old
+  way (`rgb()`), as the painter reads no other.
+- A colour that changes from outside (the mouse over a button, a class on a parent) draws the icon again. Servo's change does
+  not have this. The styles are compared after each layout; only a drawing whose text really changed is painted anew.
+- **Icons that look the same share one picture.** When one of them changed, Servo threw the picture away: with the mouse over
+  one icon, all others like it were gone. And an icon that changed while it was being drawn left the page waiting for a picture
+  that never came (GitHub, one time in two). Both have been possible since D591 lets drawings change. Now a picture goes with
+  the last icon that shows it, and whoever waits for it is told.
+- `fill="var(--x)"` and `fill="inherit"` as attributes were thrown away, because each attribute went to its property's own
+  parser, which knows neither. What that one refuses goes to the parser of style sheets now.
+
+Limits: what lies deeper than one level below `<svg>` keeps its attributes only, because Servo's own style sheet hides the
+children of a drawing and so gives what is inside them no style (servo PR 50672, a draft in another crate). Masks and HTML inside
+a drawing (`foreignObject`) are not drawn. Every inline drawing is looked at after each layout.
+
+Verify: `browser/tests/controls.rs`, the two tests `an_icon_that_changes_...` in `browser/tests/headless.rs`; by hand with
+`~/orch/lab/window/site/svg3.html`, `twins.html` and https://github.com/servo/servo.
+Date: 2026-12-22.

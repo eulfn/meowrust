@@ -58,11 +58,14 @@ impl ClipboardDelegate for Desk {
     }
 }
 
-const PAGE: &str = "<!doctype html><style>body > * { position: absolute; left: 0; width: 200px; height: 30px; margin: 0 }</style>
+const PAGE: &str = "<!doctype html><style>body > * { position: absolute; left: 0; width: 200px; height: 30px; margin: 0 }
+body { color: color(srgb 0 1 0); --c: #0f0 } .c { fill: #0f0 }</style>
 <body><select style='top:0'><option>one<option>two</select><div contenteditable style='top:50px'></div>
 <button style='top:100px'>copy</button><p style='top:150px'>text</p>
 <svg xmlns='http://www.w3.org/2000/svg' @click='x' x-on:click='x' style='top:200px' viewBox='0 0 20 3'>
-<path d='M0 0h10v3H0z' fill='#f00'/><g><path d='M10 0h10v3H10z' fill='#f00'/></g></svg><script>
+<path d='M0 0h10v3H0z' fill='#f00'/><g><path d='M10 0h10v3H10z' fill='#f00'/></g></svg>
+<svg style='top:200px; left:300px' viewBox='0 0 20 3'><path d='M0 0h6v3H0z' fill='currentColor'/>
+<path d='M7 0h6v3H7z' fill='var(--c)'/><path d='M14 0h6v3h-6z' class='c'/></svg><script>
     const [menu, box, button] = document.body.children, said = [], clipboard = navigator.clipboard;
     const note = (what, promise) => promise.then(() => said.push(what), error => said.push(`${what} ${error.name}`));
     note('write', clipboard.writeText('unasked'));
@@ -161,18 +164,28 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
     assert_eq!(*desk.clipboard.borrow(), "abc");
 
     // A drawing that names its namespace, and one that changes when it is there.
-    let colours = || {
+    let colours = |at: &[u32]| {
         tab.paint();
         let picture = context
             .read_to_image(Box2D::from_size(Size2D::new(900, 300)))
             .unwrap();
-        [50, 150].map(|x| picture.get_pixel(x, 215).0[..3].to_vec())
+        let colour = |x: &u32| picture.get_pixel(*x, 215).0[..3].to_vec();
+        at.iter().map(colour).collect::<Vec<_>>()
     };
     spin(300, &|| false);
-    assert_eq!(colours(), [[255, 0, 0]; 2]);
+    assert_eq!(colours(&[50, 150]), [[255, 0, 0]; 2]);
     ask("document.querySelector('g path').setAttribute('fill', '#00f')");
     spin(500, &|| false);
-    assert_eq!(colours(), [[255, 0, 0], [0, 0, 255]]);
+    assert_eq!(colours(&[50, 150]), [[255, 0, 0], [0, 0, 255]]);
+
+    // An icon takes its colours from the page: the text's, a variable's, a style sheet's. Also when they change.
+    assert_eq!(colours(&[330, 400, 470]), [[0, 255, 0]; 3]);
+    ask("document.body.style.color = '#00f'");
+    spin(500, &|| false);
+    assert_eq!(
+        colours(&[330, 400, 470]),
+        [[0, 0, 255], [0, 255, 0], [0, 255, 0]]
+    );
 
     // Discord's module stops at the first of these that is not so.
     ask("(async () => {

@@ -429,6 +429,9 @@ pub(crate) struct Window {
         HashMapTracedValues<PendingImageRasterizationKey, Vec<Dom<Node>>, FxBuildHasher>,
     >,
 
+    /// meowrust: the inline drawings that were handed to the painter with the style they had.
+    drawings: DomRefCell<Vec<Dom<SVGSVGElement>>>,
+
     /// Directory to store unminified css for this window if unminify-css
     /// opt is enabled.
     unminified_css_dir: DomRefCell<Option<String>>,
@@ -837,6 +840,14 @@ impl Window {
                 nodes.remove();
             },
         }
+    }
+
+    /// meowrust: the same icon many times on a page is one picture.
+    pub(crate) fn another_drawing_shows(&self, drawing: &SVGSVGElement, url: &ServoUrl) -> bool {
+        self.drawings
+            .borrow()
+            .iter()
+            .any(|other| **other != *drawing && other.is_drawn_from(url))
     }
 
     pub(crate) fn handle_image_rasterization_complete_notification(
@@ -4082,6 +4093,25 @@ impl Window {
             let svg = node.downcast::<SVGSVGElement>().unwrap();
             svg.serialize_and_cache_subtree(cx);
             node.dirty(cx.no_gc(), NodeDamage::Other);
+            let mut drawings = self.drawings.borrow_mut();
+            if !drawings.iter().any(|drawing| **drawing == *svg) {
+                drawings.push(Dom::from_ref(svg));
+            }
+        }
+
+        // meowrust: shortcut: looks at every element of every inline drawing after each layout; let servo-layout tell which ones
+        // were restyled when a page with large drawings gets slow.
+        self.drawings
+            .borrow_mut()
+            .retain(|drawing| drawing.upcast::<Node>().is_connected());
+        let drawings: Vec<_> = self
+            .drawings
+            .borrow()
+            .iter()
+            .map(|drawing| DomRoot::from_ref(&**drawing))
+            .collect();
+        for drawing in drawings {
+            drawing.redraw_if_restyled(cx);
         }
     }
 
@@ -4302,6 +4332,7 @@ impl Window {
             pending_image_callbacks: Default::default(),
             pending_layout_images: Default::default(),
             pending_images_for_rasterization: Default::default(),
+            drawings: Default::default(),
             unminified_css_dir: DomRefCell::new(if unminify_css {
                 Some(unminified_path("unminified-css"))
             } else {

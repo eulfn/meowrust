@@ -13,7 +13,10 @@ use script_bindings::codegen::GenericBindings::WindowBinding::ScrollBehavior;
 use script_bindings::str::DOMString;
 use style::attr::AttrValue;
 use style::parser::ParserContext;
-use style::properties::{PropertyDeclaration, longhands};
+use style::properties::{
+    PropertyDeclaration, PropertyId, SourcePropertyDeclaration, longhands,
+    parse_one_declaration_into,
+};
 use style::stylesheets::{CssRuleType, Origin, UrlExtraData};
 use style::values::generics::NonNegative;
 use style::values::specified;
@@ -509,6 +512,25 @@ impl<'dom> LayoutDom<'dom, SVGElement> {
                 parser.parse_entirely(|parse_input| parse(parser_context, parse_input))
             {
                 push(property);
+                return;
+            }
+            // meowrust: the property's own parser knows neither `var()` nor `inherit`. A style sheet's does.
+            let mut declarations = SourcePropertyDeclaration::default();
+            if let Ok(id) = PropertyId::parse_enabled_for_all_content(attr_name) &&
+                parse_one_declaration_into(
+                    &mut declarations,
+                    id,
+                    value,
+                    Origin::Author,
+                    parser_context.url_data,
+                    None,
+                    parser_context.parsing_mode,
+                    parser_context.quirks_mode,
+                    CssRuleType::Style,
+                )
+                .is_ok()
+            {
+                declarations.drain().declarations.for_each(push);
             }
         }
     }
