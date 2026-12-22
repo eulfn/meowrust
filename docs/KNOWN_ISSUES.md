@@ -90,7 +90,8 @@
   resolves to http or https (GET with the query the shell builds, POST through `meow_net::post` with the jar, D44); a form
   on a `file://` page with a `file:` action GETs that file with its query (Blitz drops it, the shell queues it: `queue_file_form`,
   `tests/file_forms.rs`) and a POST to `file:` is refused with a page, a `put`, `delete` or unknown `method` is sent as GET as a browser does (D450,
-  `tests/form_methods.rs`), and a file input sends the empty file a
+  `tests/form_methods.rs`), the answer to a POST is shown by its type as a GET's is, and an attachment is saved, up to the
+  page's 32 MiB (D572), and a file input sends the empty file a
   browser sends with nothing chosen (D355) until the user picks files through its picker (D451, `tests/file_picker.rs`). The data set itself is the shell's (D70), so `<select>`, `<textarea>`,
   hidden inputs, a control that names the form with `form=`,
   the clicked submit control — a `<button>`'s value is its `value` attribute or empty, and only an `<input type=submit>`

@@ -6686,3 +6686,27 @@ deleted and the server asked. Two browsers at once each count the folder for the
 Verify: `crates/meow-net/tests/disk_cache.rs`, each "run" a process of its own: a fresh page is not asked for
 again, a stale one is confirmed with a `304`, `no-store` leaves no file, and a damaged or misplaced file is a miss.
 Date: 2026-12-22.
+
+## D572: A form POST's answer is shown by its type, as a GET's is
+
+Why: `post_http` decoded every answer to a form POST and built it as an HTML page. A form may post to
+any site, so a hostile page could send markup to an API that repeats it in JSON or plain text and have
+it parsed, with its scripts, in that site's origin. A GET has had the rule against that since T9
+(`view::kind`); the POST path never got it. It also showed an attachment (an "Export" form's file) as
+a page instead of saving it.
+
+How: `post_http` asks the same two questions as `load_http`: an attachment goes through the new shared
+`attachment_html` (saved for the user's own submit, named and not saved for a script's, nothing written
+after Esc or without a downloads directory), and anything else through `page_html`, which parses only
+HTML and XHTML and shows the rest as text or an image. As for a GET, a type that is neither text nor an
+image (`application/json`) counts as an attachment. The submit carries the request's `Download`
+mark and the stop flag, as a GET does. The document's type is read from the answer's own URL, not the
+form's action. An attachment that answers a POST is read whole under the page cap (32 MiB) before it is
+written, where a GET's is streamed.
+
+Verify: `crates/meow-shell/tests/post_forms.rs`: `a_posted_answer_that_is_not_html_is_never_parsed_as_html`
+(RED first: the answer's `<script>` was in the page as sent),
+`a_posted_answer_that_is_an_attachment_is_saved` and `a_scripts_posted_attachment_is_not_saved` (RED
+first: the file's bytes were the page), GREEN after, with the existing form, download and top-level
+tests.
+Date: 2026-12-22.

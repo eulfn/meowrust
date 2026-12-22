@@ -266,52 +266,15 @@ fn load_http(
         }),
         TopLevel::Attachment => {
             let name = download::file_name(pending.content_disposition.as_deref(), &final_parsed);
-            // S11: a navigation the user did not start does not write a file. The page names what the
-            // response is and offers the link, and a click on that link is the user's own navigation.
-            // It is not a history entry either (B2): recorded under the attachment's URL, Back,
-            // Forward and Reload would fetch the attachment again with `Download::Allow` and save it.
-            if download == Download::Refuse {
-                return Ok(LoadedHttp {
-                    final_url: final_url.clone(),
-                    html: script_download_page(&final_url, &name),
-                    downloaded: true,
-                    script_policy: policy,
-                    refresh: None,
-                    referrer_policy: response_policy,
-                    charset: "UTF-8",
-                    content_type: content_type.clone(),
-                    last_modified: None,
-                });
-            }
-            // S1: with no downloads directory (no `HOME`, or one that is not absolute) there is nowhere the
-            // user chose to put this file, and the working directory is not a substitute. A named error page
-            // says so; nothing is written anywhere.
-            let Some(dir) = downloads else {
-                return Err(LoadError::Download {
-                    path: "~/Downloads".to_owned(),
-                    detail: "HOME is not set or is not an absolute path, so there is no directory to save into"
-                        .to_owned(),
-                });
-            };
-            // FR5: a download the user stopped with Esc is not written. The result is dropped either way; this
-            // is what keeps the file out of `~/Downloads`.
-            if stop.load(Ordering::Relaxed) {
-                return Err(LoadError::Download {
-                    path: dir.to_string_lossy().into_owned(),
-                    detail: "stopped before it was saved".to_owned(),
-                });
-            }
             // The body is written into a temporary file beside the target as it arrives, so a file
             // larger than the page cap saves without ever being held in memory whole.
-            let path =
+            let html = attachment_html(&final_url, &name, downloads, download, stop, |dir| {
                 download::save_stream(dir, &name, |file| pending.stream(file, stop).map(|_| ()))
-                    .map_err(|err| LoadError::Download {
-                        path: dir.to_string_lossy().into_owned(),
-                        detail: err.to_string(),
-                    })?;
+                    .map_err(|err| err.to_string())
+            })?;
             Ok(LoadedHttp {
                 final_url,
-                html: downloaded_html(&path),
+                html,
                 downloaded: true,
                 script_policy: policy,
                 refresh: None,
@@ -322,6 +285,46 @@ fn load_http(
             })
         }
     }
+}
+
+/// The page shown in place of an attachment, for a GET's answer and a form POST's alike: `save` writes
+/// the file into the downloads directory when this navigation may, and the page names it. The caller
+/// marks it `downloaded`, so it is not a history entry (B2): recorded under the attachment's URL, Back,
+/// Forward and Reload would fetch the attachment again with `Download::Allow` and save it.
+fn attachment_html(
+    final_url: &str,
+    name: &str,
+    downloads: Option<&Path>,
+    download: Download,
+    stop: &AtomicBool,
+    save: impl FnOnce(&Path) -> Result<PathBuf, String>,
+) -> Result<String, LoadError> {
+    // S11: a navigation the user did not start does not write a file. The page names what the
+    // response is and offers the link, and a click on that link is the user's own navigation.
+    if download == Download::Refuse {
+        return Ok(script_download_page(final_url, name));
+    }
+    // S1: with no downloads directory (no `HOME`, or one that is not absolute) there is nowhere the
+    // user chose to put this file, and the working directory is not a substitute. A named error page
+    // says so; nothing is written anywhere.
+    let Some(dir) = downloads else {
+        return Err(LoadError::Download {
+            path: "~/Downloads".to_owned(),
+            detail:
+                "HOME is not set or is not an absolute path, so there is no directory to save into"
+                    .to_owned(),
+        });
+    };
+    let failed = |detail: String| LoadError::Download {
+        path: dir.to_string_lossy().into_owned(),
+        detail,
+    };
+    // FR5: a download the user stopped with Esc is not written. The result is dropped either way; this
+    // is what keeps the file out of `~/Downloads`.
+    if stop.load(Ordering::Relaxed) {
+        return Err(failed("stopped before it was saved".to_owned()));
+    }
+    save(dir).map(|path| downloaded_html(&path)).map_err(failed)
 }
 
 /// Whether a top-level response that is not a page may be saved (S11). Only the user's own
@@ -823,6 +826,10 @@ enum Job {
         url: Url,
         content_type: String,
         body: Vec<u8>,
+        /// Where, whether and until when an attachment that answers the form is saved, as for a GET.
+        downloads: Option<PathBuf>,
+        download: Download,
+        stop: Arc<AtomicBool>,
         /// The submitting document's `Referrer-Policy`, applied to the POST's `Referer`.
         referrer_policy: ReferrerPolicy,
         /// The submitting document's `form-action`, judged on every redirect hop; `None` when the
@@ -855,9 +862,8 @@ impl Completed {
 impl Load {
     /// Share `stop` with this load, so the flag a stop sets is the one a download checks before it saves.
     pub fn with_stop(mut self, stop: Arc<AtomicBool>) -> Self {
-        if let Job::Get { stop: slot, .. } = &mut self.job {
-            *slot = stop;
-        }
+        let (Job::Get { stop: slot, .. } | Job::Post { stop: slot, .. }) = &mut self.job;
+        *slot = stop;
         self
     }
 
@@ -920,6 +926,9 @@ impl Load {
                 url,
                 content_type,
                 body,
+                downloads,
+                download,
+                stop,
                 referrer_policy,
                 policy,
             } => {
@@ -928,6 +937,9 @@ impl Load {
                     &url,
                     &content_type,
                     &body,
+                    downloads.as_deref(),
+                    download,
+                    &stop,
                     referrer_policy,
                     policy.as_ref(),
                 );
@@ -1239,7 +1251,7 @@ impl Navigator {
         let nav = self.sibling();
         let next = match post {
             Some((content_type, body)) => {
-                nav.submit_next(&doc_url, url, content_type, body, policy)
+                nav.submit_next(&doc_url, url, content_type, body, download, policy)
             }
             None => {
                 // A GET form: its document's `form-action` travels on the load, as the POST's does.
@@ -1377,6 +1389,7 @@ impl Navigator {
         url: Url,
         content_type: &str,
         body: &[u8],
+        download: Download,
         policy: Option<&meow_net::ScriptPolicy>,
     ) -> Next {
         if !matches!(url.scheme(), "http" | "https") {
@@ -1396,6 +1409,9 @@ impl Navigator {
                 url,
                 content_type: content_type.to_owned(),
                 body: body.to_vec(),
+                downloads: self.downloads.clone(),
+                download,
+                stop: Arc::default(),
                 referrer_policy: self.referrer_policy,
                 policy: policy.cloned(),
             },
@@ -1625,7 +1641,7 @@ impl Navigator {
         body: &[u8],
         policy: Option<&meow_net::ScriptPolicy>,
     ) -> Page {
-        let next = self.submit_next(doc_url, url, content_type, body, policy);
+        let next = self.submit_next(doc_url, url, content_type, body, Download::Allow, policy);
         self.finish(next)
     }
 
@@ -1838,7 +1854,7 @@ fn form_action_refused(form_policy: Option<(&meow_net::ScriptPolicy, &str)>, url
     form_policy.is_some_and(|(policy, document)| !policy.allows_form_action(document, url))
 }
 
-/// The [`Page`] a loaded response becomes: what an http(s) and a `data:` load share.
+/// The [`Page`] a loaded response becomes: what an http(s) load, a form POST and a `data:` load share.
 fn page_from(loaded: LoadedHttp) -> Page {
     Page {
         target: loaded.final_url.clone(),
@@ -1982,11 +1998,19 @@ fn downloaded_html(path: &Path) -> String {
 /// redirects, so history and the title bar name the page that answered rather than the form's action.
 /// `policy` is the submitting document's `form-action`, which every redirect hop is judged by: a hop
 /// it refuses is never sent the body, and the load lands nothing.
+///
+/// The answer is shown by its type, as a GET's is (`view::kind`): any page may post what it likes to
+/// another site, so an answer that is not HTML and is parsed as HTML runs that page's markup as the
+/// site it was sent to.
+#[allow(clippy::too_many_arguments)]
 fn post_http(
     doc_url: &str,
     url: &Url,
     content_type: &str,
     body: &[u8],
+    downloads: Option<&Path>,
+    download: Download,
+    stop: &AtomicBool,
     referrer_policy: ReferrerPolicy,
     policy: Option<&meow_net::ScriptPolicy>,
 ) -> Page {
@@ -2001,32 +2025,41 @@ fn post_http(
     ) {
         Ok((loaded, final_url)) => {
             let final_url = clean_final_url(&final_url);
-            let (html, charset) = meow_net::decode(&loaded.bytes, loaded.charset.as_deref());
-            let refresh = Url::parse(&final_url).ok().and_then(|base| {
-                loaded
+            let final_parsed =
+                Url::parse(&final_url).unwrap_or_else(|_| without_userinfo(url.clone()));
+            let attachment = download::should_download(
+                loaded.content_type.as_deref(),
+                loaded.content_disposition.as_deref(),
+            );
+            let (html, charset, refresh) = if attachment {
+                let name =
+                    download::file_name(loaded.content_disposition.as_deref(), &final_parsed);
+                let saved = attachment_html(&final_url, &name, downloads, download, stop, |dir| {
+                    download::save(dir, &name, &loaded.bytes).map_err(|err| err.to_string())
+                });
+                match saved {
+                    Ok(html) => (html, "UTF-8", None),
+                    Err(e) => return error_page(&final_url, &e),
+                }
+            } else {
+                let (html, charset) = page_html(&final_parsed, &loaded);
+                let refresh = loaded
                     .refresh
                     .as_deref()
-                    .and_then(|header| meow_nav::parse_refresh(header, &base))
-            });
-            Page {
+                    .and_then(|header| meow_nav::parse_refresh(header, &final_parsed));
+                (html, charset, refresh)
+            };
+            page_from(LoadedHttp {
+                final_url,
                 html,
-                target: final_url.clone(),
-                url: final_url,
-                failed: false,
-                refused: false,
-                downloaded: false,
-                certificate: None,
+                downloaded: attachment,
                 script_policy: loaded.script_policy(),
                 refresh,
-                referrer: None,
-                last_modified: loaded.last_modified.clone(),
                 referrer_policy: loaded.referrer_policy,
                 charset,
-                content_type: document_type(
-                    Url::parse(url.as_str()).ok().as_ref(),
-                    loaded.content_type.as_deref(),
-                ),
-            }
+                content_type: document_type(Some(&final_parsed), loaded.content_type.as_deref()),
+                last_modified: loaded.last_modified.clone(),
+            })
         }
         Err(e) => {
             // A `form-action` refusal on a redirect hop sent nothing to that hop and landed nothing:

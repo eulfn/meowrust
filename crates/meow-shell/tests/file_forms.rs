@@ -9,7 +9,7 @@ use blitz_html::HtmlDocument;
 use blitz_traits::events::{UiEvent, UiEventData};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use meow_shell::interact::{LinkNav, NavRequest};
-use meow_shell::nav::{Navigator, Next};
+use meow_shell::nav::{Download, Navigator, Next};
 use meow_shell::page::PageDoc;
 
 mod common;
@@ -86,6 +86,7 @@ fn a_post_form_to_a_file_url_is_queued_and_refused_with_a_page_that_says_so() {
         request.url,
         &content_type,
         &body,
+        Download::Allow,
         None,
     ) else {
         panic!("a POST to a file URL must be refused, not loaded");

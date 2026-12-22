@@ -16,7 +16,10 @@ use blitz_traits::net::{Entry, EntryValue, FormData};
 use blitz_traits::time::Timestamp;
 use meow_shell::build_page;
 use meow_shell::interact::{LinkNav, encode_form};
-use meow_shell::nav::Navigator;
+use meow_shell::nav::{Download, Navigator, Next, Page};
+
+mod common;
+use common::TmpDir;
 
 /// The login page: a form that posts `user` and `pass` to `/login`.
 const LOGIN_PAGE: &str = "<!doctype html><title>Log in</title><body>\
@@ -550,4 +553,96 @@ fn a_buttons_formenctype_overrides_the_forms() {
         String::from_utf8(body).unwrap(),
         "user=alice\r\ngo=save\r\n"
     );
+}
+
+/// Submits a form to a server that answers `extra` headers and `body`, and lands the answer. The
+/// navigator saves into `home`'s `Downloads`.
+fn posted_answer(home: &TmpDir, extra: &str, body: &str, download: Download) -> (Navigator, Page) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let base = format!("http://{}/", listener.local_addr().unwrap());
+    let answer = format!(
+        "HTTP/1.1 200 OK\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        read_request(&mut stream);
+        let _ = stream.write_all(answer.as_bytes());
+    });
+    let mut nav = Navigator::with_downloads(PathBuf::from("."), home.join("Downloads"));
+    let next = nav.submit_next(
+        &base,
+        format!("{base}export").parse().unwrap(),
+        "application/x-www-form-urlencoded",
+        b"q=1",
+        download,
+        None,
+    );
+    let Next::Load(load) = next else {
+        panic!("a form POST is a load");
+    };
+    let done = load.run();
+    let page = nav.land(done);
+    (nav, page)
+}
+
+/// D572: a hostile page can post any text to a site's API, so an answer that is not HTML must not be
+/// parsed as HTML in that site's origin: it is text on the page or a file, as a GET's answer is.
+#[test]
+fn a_posted_answer_that_is_not_html_is_never_parsed_as_html() {
+    let home = TmpDir::new("post-answer-text");
+    let body = "{\"q\":\"<script>document.title='ran'</script>\"}";
+    for (kind, saved) in [
+        ("text/plain", false),
+        ("text/xml", false),
+        ("application/json", true),
+        ("application/xml", true),
+    ] {
+        let headers = format!("Content-Type: {kind}\r\n");
+        let (_, page) = posted_answer(&home, &headers, body, Download::Allow);
+        assert!(!page.failed, "{kind}: {}", page.html);
+        assert!(
+            !page.html.contains("<script>"),
+            "{kind}: the answer's markup is live: {}",
+            page.html
+        );
+        assert_eq!(page.downloaded, saved, "{kind}: {}", page.html);
+        assert_eq!(
+            page.html.contains("&lt;script&gt;"),
+            !saved,
+            "{kind}: {}",
+            page.html
+        );
+        assert_eq!(page.content_type, kind);
+    }
+}
+
+/// D572: an "Export" form's answer is a file, not a page: saved, never rendered, not in history.
+#[test]
+fn a_posted_answer_that_is_an_attachment_is_saved() {
+    let home = TmpDir::new("post-answer-file");
+    let headers = "Content-Type: text/html\r\n\
+                   Content-Disposition: attachment; filename=\"export.html\"\r\n";
+    let body = "<script>document.title='ran'</script>";
+    let (nav, page) = posted_answer(&home, headers, body, Download::Allow);
+    assert!(page.downloaded, "{}", page.html);
+    assert!(!page.html.contains("<script>"), "{}", page.html);
+    let saved = std::fs::read_to_string(home.join("Downloads/export.html")).expect("the file");
+    assert_eq!(saved, body);
+    assert!(nav.current().is_none(), "a download is not a history entry");
+}
+
+/// S11 for a form: a submit the user did not make writes no file.
+#[test]
+fn a_scripts_posted_attachment_is_not_saved() {
+    let home = TmpDir::new("post-answer-script");
+    let headers = "Content-Type: text/csv\r\nContent-Disposition: attachment\r\n";
+    let (_, page) = posted_answer(&home, headers, "a,b", Download::Refuse);
+    assert!(page.downloaded, "{}", page.html);
+    assert!(
+        page.html.contains("A script asked for a file"),
+        "{}",
+        page.html
+    );
+    assert!(!home.join("Downloads").exists(), "a file was written");
 }
