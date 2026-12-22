@@ -527,13 +527,18 @@ impl RunningAppState {
         }
         let news = downloads::news();
         for tab in news.iter().flatten() {
+            let Some(webview) = self.webview_by_id(*tab) else {
+                continue;
+            };
+            let window = self.window_for_webview(&webview);
             // Opened for a file, it has no page to show. Not the last one: its window would go too.
-            if let Some(webview) = self.webview_by_id(*tab)
-                && webview.url().is_none()
-                && let window = self.window_for_webview(&webview)
-                && window.webviews().len() > 1
-            {
+            if webview.url().is_none() && window.webviews().len() > 1 {
                 window.close_webview(*tab);
+            } else if window.active_webview().as_ref() == Some(&webview) {
+                #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+                if let Some(headed) = window.platform_window().as_headed_window() {
+                    headed.show_page_address(&window);
+                }
             }
         }
         for window in self.windows.borrow().iter() {

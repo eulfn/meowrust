@@ -7018,7 +7018,8 @@ The transfer belongs to no tab: closing the tab or opening another address does 
 - A click, Enter or Space lets one file through, up to three saved up, so a page that starts its file some seconds after the
   click works. Any other file waits in the row under the tabs for "Save", and nothing of it is on the disk until then. Ten
   wait at the most; more are dropped. Files the user clicked for do not count, so a page cannot fill the row against them.
-- A tab that was opened for a file has no page and closes, unless it is the last one of its window.
+- A tab that was opened for a file has no page and closes, unless it is the last one of its window. In any other the address
+  row goes back to the page's address: it must not name the file above a page that is not it.
 
 Rejected: writing in `main_fetch` from the channel that also fills the page (the whole file would be in memory, and closing the
 tab would cut it off). Asking about every file (nobody reads the tenth question).

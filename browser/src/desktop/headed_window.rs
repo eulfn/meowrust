@@ -294,6 +294,10 @@ impl HeadedWindow {
     }
 
     /// Wayland lets no window do that by itself: there the desktop only says that this one wants to be seen.
+    pub(crate) fn show_page_address(&self, window: &ServoShellWindow) {
+        self.gui.borrow_mut().show_page_address(window);
+    }
+
     pub(crate) fn come_to_front(&self) {
         self.winit_window.focus_window();
         self.winit_window

@@ -896,6 +896,15 @@ impl Gui {
         window.set_needs_repaint();
     }
 
+    /// The typed address was a file's, and the page stays: the row must not name the file above it.
+    pub(crate) fn show_page_address(&mut self, window: &ServoShellWindow) {
+        if !self.location_dirty
+            && let Some((_, url)) = window.active_address()
+        {
+            self.location = row_text(&url).to_owned();
+        }
+    }
+
     /// Updates the location field from the given [`RunningAppState`] when [`row_follows`] says so,
     /// returning true iff it has changed (needing an egui update).
     fn update_location_in_toolbar(&mut self, window: &ServoShellWindow, load_ended: bool) -> bool {
