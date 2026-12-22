@@ -7078,3 +7078,29 @@ for the question: it would need an answer also from whoever only wants the brows
 
 Verify: `closing_waits_once_for_a_file_on_its_way`; by hand with `~/orch/lab/window/site/files.html`.
 Date: 2026-12-22.
+
+## D589: Files the user gives to a page, and text pages that were taken for files
+
+Uploads worked for the site: a form, `fetch` with `FormData` and a file as the body arrive byte for byte. Three things
+around them were broken:
+
+- The input went on saying "No file chosen". The engine kept the choice and never drew it. A script that sets `input.files`
+  had the same fault.
+- "Cancel" said nothing to the page, and one of the choosers behind `rfd` answers it with an empty list, which the engine took
+  for a new choice: it told the page of a change and dropped the files chosen before. Now an empty list is a cancel, and the
+  page gets the event `cancel`.
+- The engine held the input's type borrowed while the page's `change` handler ran. A handler that sets `input.type`, which is
+  how pages forget a choice, crashed the page ("RefCell already borrowed").
+
+A mistake of D586, corrected here: a page of type `text/plain; charset=utf-8` was saved and not shown. The engine's list of
+what it can show compares the whole type, parameters included. It now gets the type without them, in our rule and in the
+engine's own place, so plain text in other charsets is shown for the first time too.
+
+A file dropped on the window opens in a new tab, no longer in place of the page: the engine has no `drop` event for pages, and
+what was typed into the page would be gone.
+
+Not covered: dropping a file into a page (Discord, mail). It needs drag events in the engine.
+
+Verify: `browser/tests/uploads.rs`, `browser/tests/downloads.rs`; by hand with `~/orch/lab/window/site/uploads.html` and
+`~/orch/lab/window/drop.py`.
+Date: 2026-12-22.

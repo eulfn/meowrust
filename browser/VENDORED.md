@@ -37,3 +37,6 @@ owner's laptop, later ones seconds. `scripts/gate.sh` checks this folder when a 
   crates.io"). Changed, marked `meowrust`: `a.download` and `area.download` exist, and a click on such a link makes a file
   instead of opening it (`dom/html/links/download.rs`). Test: `tests/downloads.rs`. A build of `servo-script` takes about
   160 seconds, so change it seldom and all at once.
+  Also changed there: a file input shows the name of its file and says when the choice was cancelled
+  (`dom/html/form_controls/htmlinputelement.rs`), and plain text with a `charset` is a page (`dom/servoparser/mod.rs`). Tests:
+  `tests/uploads.rs`, `tests/downloads.rs`.

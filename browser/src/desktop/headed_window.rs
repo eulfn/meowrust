@@ -887,7 +887,12 @@ impl HeadedWindow {
                 },
                 WindowEvent::DroppedFile(dropped_file) => {
                     if let Ok(url) = Url::from_file_path(&dropped_file) {
-                        webview.load(url);
+                        // Not in place of the page: the engine cannot give the page the file, and what was typed there
+                        // would be gone.
+                        window.create_and_activate_toplevel_webview(
+                            state.clone(),
+                            TopLevelWebViewCreationRequest::WithUrl(url),
+                        );
                     } else {
                         log::error!(
                             "Failed to create URL for dropped file ({})",

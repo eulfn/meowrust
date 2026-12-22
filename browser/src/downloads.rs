@@ -123,8 +123,10 @@ fn is_file(request: &Request, response: &Response) -> bool {
     let disposition = header(&response.headers, "content-disposition");
     let attachment = meow_nav::download::should_download(None, disposition.as_deref());
     let shown = extract_mime_type_as_mime(&response.headers).is_none_or(|kind| {
+        // Without `; charset=`: the list knows plain text only without it.
+        let bare = kind.essence_str().parse().unwrap_or(kind);
         !matches!(
-            MimeClassifier::get_media_type(&kind),
+            MimeClassifier::get_media_type(&bare),
             None | Some(MediaType::Font)
         )
     });

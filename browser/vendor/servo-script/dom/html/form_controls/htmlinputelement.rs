@@ -1365,9 +1365,10 @@ impl HTMLInputElementMethods<crate::DomTypeHolder> for HTMLInputElement {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-input-files>
-    fn SetFiles(&self, _cx: &mut JSContext, files: Option<&FileList>) {
+    fn SetFiles(&self, cx: &mut JSContext, files: Option<&FileList>) {
         if let Some(files) = files {
-            self.input_type().as_specific().set_files(files)
+            self.input_type().as_specific().set_files(files);
+            self.value_changed(cx, false); // meowrust: shows their names
         }
     }
 
@@ -2463,8 +2464,20 @@ impl HTMLInputElement {
         cx: &mut JSContext,
         response: Option<Vec<SelectedFile>>,
     ) {
-        if let InputType::File(ref file_input_type) = *self.input_type() {
-            file_input_type.handle_file_picker_response(cx, self, response)
+        let chosen = match *self.input_type() {
+            InputType::File(ref file_input_type) => {
+                file_input_type.handle_file_picker_response(cx, self, response)
+            },
+            _ => return,
+        };
+        // meowrust: the name of the file is shown, a cancelled choice says so, and the type is not borrowed any more
+        // while the page's handlers run: they may change it.
+        if chosen {
+            self.value_changed(cx, false);
+            self.fire_value_change_events(cx, ValueChangeEvents::Input | ValueChangeEvents::Change);
+        } else {
+            self.upcast::<EventTarget>()
+                .fire_bubbling_event(cx, atom!("cancel"));
         }
     }
 
