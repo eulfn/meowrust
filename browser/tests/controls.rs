@@ -522,10 +522,15 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
             }
         }
         spin(20, &|| false);
-        ask("(() => { const all = [...(window.seen ?? []), state()]; window.seen = []; return all.join(' | '); })()")
+        ask(
+            "(() => { const all = [...(window.seen ?? []), state()]; window.seen = []; return all.join(' | '); })()",
+        )
     };
     assert_eq!(
-        edit("'<p>one</p>', 0, 3", "space t w space s i ^z ^z ^y ^y ^z x ^y ^z"),
+        edit(
+            "'<p>one</p>', 0, 3",
+            "space t w space s i ^z ^z ^y ^y ^z x ^y ^z"
+        ),
         "<p>one tw si</p> 0.0:9 | <p>one tw</p> 0.0:6 | <p>one</p> 0.0:3 | <p>one tw</p> 0.0:6 | <p>one tw si</p> 0.0:9 | \
          <p>one twx</p> 0.0:7 | <p>one twx</p> 0.0:7 | <p>one tw</p> 0.0:6"
     );
@@ -574,7 +579,9 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
         "<p>one!</p><hr> 0.0:3true"
     );
     // What the page has replaced is not mixed with what was there before.
-    ask("begin('<p>one</p><p>two</p>', 1, 0), document.execCommand('delete'), box.innerHTML = '<p>new</p>', heard = []");
+    ask(
+        "begin('<p>one</p><p>two</p>', 1, 0), document.execCommand('delete'), box.innerHTML = '<p>new</p>', heard = []",
+    );
     ctrl("z");
     assert_eq!(ask("box.innerHTML"), "<p>new</p>");
     assert_eq!(
