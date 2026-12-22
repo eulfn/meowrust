@@ -6970,3 +6970,20 @@ was not typed.
 
 Verify: `browser/src/desktop/suggestions.rs::enter_opens_what_was_typed_unless_a_match_was_picked`.
 Date: 2026-12-22.
+
+## D584: An address opens although the tab still waits for another site
+
+Why: a site that takes the call and says nothing held its tab. The row showed each address typed after it, and none was asked
+for, until the silent site hung up.
+
+How: `servo-constellation` is carried in `browser/vendor`, as it is on crates.io plus this change. It drops a new load of a tab
+while another waits for its answer. Now the waiting one is closed first, as the engine does it for frames; also when it was
+the first page of a new tab. Only for loads the browser asks for (address row, bookmarks, reload), not for those of a page's
+own scripts, where the first one still wins.
+
+Rejected: opening the address in a new tab in the old one's place (its history would be gone).
+
+Not covered: the toolbar's X still stops nothing.
+
+Verify: `browser/tests/engine.rs::a_silent_site_does_not_hold_its_tab`.
+Date: 2026-12-22.
