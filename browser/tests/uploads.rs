@@ -90,9 +90,11 @@ const PIECES: &str = "let pieces = '';
         await read('stream', new Response(long().stream()).text());
         await read('body', new Response(long()).text());
         await read('address', fetch(URL.createObjectURL(long())).then(got => got.text()));
-        const send = body => fetch('/', { method: 'POST', body }).then(got => got.text());
+        const send = (body, to = '/') => fetch(to, { method: 'POST', body }).then(got => got.text());
         await read('sent', send(long()));
         await read('all of it sent', send(whole), '0123456789'.repeat(10000));
+        await read('sent on', send(long(), '/moved'));
+        await read('all of it sent on', send(whole, '/moved/twice'), '0123456789'.repeat(10000));
         await read('sent the old way', new Promise(done => {
             const request = new XMLHttpRequest();
             request.onloadend = () => done(request.responseText);
@@ -120,16 +122,29 @@ fn a_page_gets_the_files_the_user_chose_and_shows_their_name() {
     thread::spawn(move || {
         for stream in site.incoming().flatten() {
             let mut reader = BufReader::new(&stream);
-            let (mut line, mut length) = (String::new(), 0);
+            let (mut line, mut length, mut moved) = (String::new(), 0, None);
             while reader.read_line(&mut line).unwrap_or(0) > 2 {
                 if let Some(bytes) = line.to_lowercase().strip_prefix("content-length:") {
                     length = bytes.trim().parse().unwrap();
+                }
+                if line.starts_with("POST /moved") {
+                    moved = Some(if line.contains("twice") {
+                        "/moved"
+                    } else {
+                        "/"
+                    });
                 }
                 line.clear();
             }
             let mut sent = vec![0; length];
             let _ = reader.read_exact(&mut sent);
-            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n";
+            let status = match moved {
+                Some(to) => format!("307 Temporary Redirect\r\nLocation: {to}"),
+                None => "200 OK".to_owned(),
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+            );
             let body = if length == 0 { PAGE.as_bytes() } else { &sent };
             let _ = (&stream).write_all(&[head.as_bytes(), body].concat());
         }
