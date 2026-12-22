@@ -285,6 +285,30 @@ fn an_icon_that_changes_leaves_those_that_looked_the_same_alone() {
     );
 }
 
+/// Two icons that change their looks for each other's, like tabs do at a click: one of them went blank. The colours stand
+/// outside of the drawings, for a change of their own attributes goes another way.
+#[test]
+fn icons_that_swap_their_looks_are_both_there() {
+    let (address, _) = serve(|path| {
+        if path.contains("late") {
+            thread::sleep(Duration::from_millis(1000));
+            return response("text/plain", "");
+        }
+        let icon = "<svg viewBox='0 0 20 20' width=100 height=100><path fill='currentColor' \
+             d='M0 0h20v20h-20z'/></svg>";
+        let page = format!(
+            "<body style='margin:0'><div><span style='color:#0f0'>{icon}</span><span style='color:#f00'>{icon}</span></div>\
+             <img src=late hidden><script>const [a, b] = document.querySelectorAll('span'); setTimeout(() => \
+             [a.style.color, b.style.color] = [b.style.color, a.style.color], 500)</script>"
+        );
+        response("text/html", &page)
+    });
+    assert_eq!(
+        ends_with_a_picture("swapped-icons", &address, &[(50, 50), (150, 50)]),
+        [[255, 0, 0], [0, 255, 0]]
+    );
+}
+
 /// Runs the browser until `done`, then kills it.
 fn run_until(browser: &mut Command, done: impl Fn() -> bool) {
     let mut running = browser.spawn().unwrap();

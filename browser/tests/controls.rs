@@ -74,7 +74,9 @@ body { color: color(srgb 0 1 0); --c: #0f0;
 <svg style='top:200px; left:500px; width:40px' viewBox='0 0 40 30'><use href='#itself' x='99' /><use href='#inner' /></svg>
 <svg style='top:213px; left:810px; width:80px; height:40px' viewBox='-10 0 80 40'><foreignObject x=0 y=0 width=40 height=40
 mask='url(#round)'><div style='height:40px; background:#00f'></div></foreignObject><rect x=45 y=0 width=20 height=20 fill='#f00'
-mask='url(#round)'/></svg><script>
+mask='url(#round)'/></svg>
+<svg style='top:200px; left:270px; width:20px' viewBox='0 0 20 30'><style>.own { fill: #f0f }</style><path class='own' d='M0 0h10v30H0z'/>
+<path class='own' style='fill:var(--c)' d='M10 0h10v30H10z'/></svg><script>
     const [menu, box, button] = document.body.children, said = [], clipboard = navigator.clipboard;
     const note = (what, promise) => promise.then(() => said.push(what), error => said.push(`${what} ${error.name}`));
     note('write', clipboard.writeText('unasked'));
@@ -343,6 +345,9 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
         colours(&[330, 400, 470]),
         [[0, 0, 255], [0, 255, 0], [0, 255, 0]]
     );
+
+    // A drawing with a style sheet of its own keeps those colours.
+    assert_eq!(colours(&[275, 285]), [[255, 0, 255], [0, 255, 0]]);
 
     // A part of another drawing, which uses one of a third: drawn where it is used, and only there. The part that uses itself
     // took all the memory there was.

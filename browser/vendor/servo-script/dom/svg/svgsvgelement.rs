@@ -242,6 +242,12 @@ impl SVGSVGElement {
             LonghandId::WordSpacing,
         ];
         *self.serialized_styles.borrow_mut() = self.styles();
+        // Only the painter reads a `<style>` in the drawing, and it takes a `style` attribute before that, but not the attributes.
+        let has_own_sheet = copy.traverse_preorder(ShadowIncluding::No).any(|node| {
+            node.downcast::<Element>().is_some_and(|element| {
+                *element.namespace() == ns!(svg) && *element.local_name() == local_name!("style")
+            })
+        });
 
         let elements = self.upcast::<Node>().traverse_preorder(ShadowIncluding::No);
         let copies: Vec<_> = copy.traverse_preorder(ShadowIncluding::No).collect();
@@ -263,11 +269,13 @@ impl SVGSVGElement {
                 .to_owned();
             for property in PROPERTIES {
                 let name = property.name();
+                let attribute = LocalName::from(name);
                 // The outer element's own is applied where the finished picture is drawn. A font named by an attribute is not in
-                // the style.
+                // the style, nor that of the outer element in the style of what is in it.
                 if property == LonghandId::Opacity && element.is::<SVGSVGElement>() ||
                     (name.starts_with("font-") || name.ends_with("-spacing")) &&
-                        element.has_attribute(&LocalName::from(name))
+                        (element.has_attribute(&attribute) ||
+                            self.upcast::<Element>().has_attribute(&attribute))
                 {
                     continue;
                 }
@@ -297,7 +305,16 @@ impl SVGSVGElement {
                         }
                     },
                 };
-                if !value.is_empty() {
+                let is_in_style = || {
+                    let mut names = written.split(';').filter_map(|entry| entry.split_once(':'));
+                    names.any(|(own, _)| own.trim().eq_ignore_ascii_case(name))
+                };
+                if value.is_empty() {
+                    continue;
+                }
+                if has_own_sheet && !is_in_style() {
+                    copy.set_attribute(cx, &attribute, AttrValue::String(value));
+                } else {
                     // Not in front of the first one: the painter reads nothing after an empty entry.
                     if !written.is_empty() && !written.trim_end().ends_with(';') {
                         written.push(';');
@@ -438,15 +455,16 @@ impl SVGSVGElement {
         owner_window
             .image_cache()
             .evict_rasterized_image(&self.uuid);
-        if let Some(Ok(url)) = &*self.cached_serialized_data_url.borrow() &&
-            !owner_window.another_drawing_shows(self, url)
-        {
+        if let Some(Ok(url)) = &*self.cached_serialized_data_url.borrow() {
+            // meowrust: the layout asks the image cache again, for others that look the same too: their picture may be gone.
             owner_window.layout_mut().remove_cached_image(url);
-            owner_window.image_cache().evict_completed_image(
-                url,
-                owner_window.origin().immutable(),
-                &None,
-            );
+            if !owner_window.another_drawing_shows(self, url) {
+                owner_window.image_cache().evict_completed_image(
+                    url,
+                    owner_window.origin().immutable(),
+                    &None,
+                );
+            }
         }
 
         *self.cached_serialized_data_url.borrow_mut() = None;
