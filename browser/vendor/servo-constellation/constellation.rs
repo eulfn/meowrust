@@ -1357,9 +1357,51 @@ where
                 }
 
                 let ctx_id = BrowsingContextId::from(webview_id);
-                let pipeline_id = match self.browsing_contexts.get(&ctx_id) {
-                    Some(ctx) => ctx.pipeline_id,
-                    None => {
+                // meowrust: a load that waits for its site gives way, as `handle_script_loaded_url_in_iframe_msg` does it for
+                // frames. `load_url` would drop the new one instead, and a silent site held the tab.
+                let superseded = self
+                    .webviews
+                    .get_mut(&webview_id)
+                    .map(|webview| webview.remove_pending_changes_for_browsing_context_id(ctx_id))
+                    .unwrap_or_default();
+                let mut first_page = None;
+                for change in superseded {
+                    self.close_pipeline(change.new_pipeline_id, DiscardBrowsingContext::No);
+                    first_page = change
+                        .new_browsing_context_info
+                        .map(|info| (info, change.viewport_details))
+                        .or(first_page);
+                }
+                let pipeline_id = match (self.browsing_contexts.get(&ctx_id), first_page) {
+                    (Some(ctx), _) => ctx.pipeline_id,
+                    // A new tab, and it was its first page that waited.
+                    (None, Some((info, viewport_details))) => {
+                        let new_pipeline_id = PipelineId::new();
+                        let is_private = info.is_private;
+                        if let Some(webview) = self.webviews.get_mut(&webview_id) {
+                            webview.add_pending_change(SessionHistoryChange {
+                                webview_id,
+                                browsing_context_id: ctx_id,
+                                new_pipeline_id,
+                                replace: None,
+                                new_browsing_context_info: Some(info),
+                                viewport_details,
+                            });
+                        }
+                        return self.new_pipeline(
+                            new_pipeline_id,
+                            ctx_id,
+                            webview_id,
+                            None,
+                            None,
+                            viewport_details,
+                            load_data,
+                            is_private,
+                            TargetSnapshotParams::default(),
+                            None,
+                        );
+                    },
+                    (None, None) => {
                         return warn!("{}: LoadUrl for unknown browsing context", webview_id);
                     },
                 };
