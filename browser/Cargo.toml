@@ -74,3 +74,4 @@ servo-media-player = { path = "vendor/servo-media-player" }
 servo-net = { path = "vendor/servo-net" }
 servo-script = { path = "vendor/servo-script" }
 servo-script-bindings = { path = "vendor/servo-script-bindings" }
+webrender = { path = "vendor/webrender" }
