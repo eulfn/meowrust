@@ -14,7 +14,7 @@ use meow_nav::view::{BUILT_IN_STYLE, escape};
 pub const BOOKMARKS_URL: &str = "meow://bookmarks";
 /// The internal URL shown in the title bar for the generated history page.
 pub const HISTORY_URL: &str = "meow://history";
-/// The internal URL shown in the title bar for the generated help page (D108).
+/// The internal URL shown in the title bar for the generated help page.
 pub const HELP_URL: &str = "meow://help";
 /// The internal URL shown in the title bar for the start page a new tab or a launch without a
 /// target shows.
@@ -726,7 +726,7 @@ impl Store {
     }
 
     /// The start page: a search box that GETs the engine the address bar already searches through
-    /// ([`meow_nav::search_engine`], D99), and the [`START_BOOKMARKS`] most recent bookmarks as links.
+    /// ([`meow_nav::search_engine`]), and the [`START_BOOKMARKS`] most recent bookmarks as links.
     /// Generated here and never fetched: a new tab and a launch without a target show it from memory.
     pub fn start_page(&self) -> String {
         // A GET form replaces its action's query, so the engine's own pairs go in as hidden inputs.
