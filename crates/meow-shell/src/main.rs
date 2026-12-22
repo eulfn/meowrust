@@ -194,6 +194,7 @@ fn run(started: Instant) -> ExitCode {
     // instance runs on an in-memory jar and never writes over the owner's file (F6).
     if owner {
         meow_shell::store::use_profile_cookies();
+        meow_shell::store::use_profile_cache();
     }
     let (target, page) = match target {
         None => (
