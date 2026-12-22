@@ -259,6 +259,7 @@ fn an_icon_that_changes_while_it_is_drawn_does_not_hold_the_page() {
 }
 
 /// Icons that look the same share one picture. With the mouse over one of them, all the others were gone.
+/// The `<div>` matters: with the script beside them they were all laid out anew, and got their picture back.
 #[test]
 fn an_icon_that_changes_leaves_those_that_looked_the_same_alone() {
     let (address, _) = serve(|path| {
@@ -269,7 +270,7 @@ fn an_icon_that_changes_leaves_those_that_looked_the_same_alone() {
         let icon = "<svg viewBox='0 0 20 20' width=100 height=100><path fill='currentColor' \
              d='M0 0h20v20h-20z'/></svg>";
         let page = format!(
-            "<body style='margin:0;color:#0f0'>{icon}{icon}{icon}<img src=late hidden><script>setTimeout(() => \
+            "<body style='margin:0;color:#0f0'><div>{icon}{icon}{icon}</div><img src=late hidden><script>setTimeout(() => \
              document.querySelectorAll('svg')[1].style.color = '#f00', 500)</script>"
         );
         response("text/html", &page)
