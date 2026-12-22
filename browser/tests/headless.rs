@@ -214,6 +214,7 @@ fn a_module_that_never_arrives_does_not_hold_the_browser() {
         ended = running.try_wait().unwrap();
     }
     let _ = running.kill();
+    let _ = running.wait();
     assert!(picture.exists());
     assert!(ended.is_some_and(|status| status.success()), "{ended:?}");
     fs::remove_dir_all(&home).unwrap();
