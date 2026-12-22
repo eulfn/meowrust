@@ -12,11 +12,13 @@ use std::time::{Duration, Instant};
 use egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
 use egui::{Panel, ScrollArea, Ui};
 use headers::HeaderMap;
+use mime_guess::{Mime, mime};
 use net::download::{DOWNLOADS, Download, Downloads};
 use net::fetch::methods::Data;
+use net_traits::NetworkError;
 use net_traits::fetch::headers::extract_mime_type_as_mime;
 use net_traits::mime_classifier::{MediaType, MimeClassifier};
-use net_traits::request::{Destination, RequestMode};
+use net_traits::request::{Destination, Initiator, RequestMode};
 use servo::protocol_handler::{Request, Response};
 use servo::{EventLoopWaker, WebViewId};
 use tokio::sync::mpsc::Receiver;
@@ -96,7 +98,7 @@ fn header(headers: &HeaderMap, name: &str) -> Option<String> {
     Some(String::from_utf8_lossy(value.as_bytes()).into_owned())
 }
 
-/// In a tab, what the engine has no way to show, by its own list. In a frame, only what the site calls a file: a page with a
+/// Whatever a download link leads to. In a tab, what the engine has no way to show, by its own list. In a frame, only what the site calls a file: a page with a
 /// document inside it is not to save that by itself.
 fn is_file(request: &Request, response: &Response) -> bool {
     let disposition = header(&response.headers, "content-disposition");
@@ -110,10 +112,22 @@ fn is_file(request: &Request, response: &Response) -> bool {
     request.mode == RequestMode::Navigate
         && response.status.in_range(200..=203)
         && match request.destination {
-            Destination::Document => attachment || !shown,
+            Destination::Document => {
+                request.initiator == Initiator::Download || attachment || !shown
+            },
             Destination::Frame | Destination::IFrame => attachment,
             _ => false,
         }
+}
+
+/// For a file that came without a name, as a PDF that a page made and opened.
+fn ending(kind: &Mime) -> Option<&'static str> {
+    if *kind == mime::APPLICATION_OCTET_STREAM {
+        return None;
+    }
+    let known = mime_guess::get_mime_extensions(kind)?;
+    let usual = |ending: &&&str| kind.subtype() == **ending || **ending == "txt";
+    known.iter().find(usual).or(known.first()).copied()
 }
 
 fn begin(download: Download, folder: Option<PathBuf>, waker: Box<dyn EventLoopWaker>) {
@@ -125,13 +139,16 @@ fn begin(download: Download, folder: Option<PathBuf>, waker: Box<dyn EventLoopWa
         body,
         stop,
     } = download;
+    // Of the page, for a file it made itself. A `data:` address does not tell.
+    let host = url.origin().host().map(ToString::to_string);
+    let site = host.unwrap_or_else(|| "A page".to_owned());
     let clicked = CLICKS.try_update(Relaxed, Relaxed, |clicks| clicks.checked_sub(1));
     let mut files = files();
     let asking = files
         .iter()
         .filter(|file| matches!(file.state, State::Asks));
     if clicked.is_err() && asking.count() >= MOST_ASKING {
-        log::warn!("not saved, too many files that nobody asked for: {url}");
+        log::warn!("not saved, too many files that nobody asked for: {site}");
         return;
     }
     let finished = |file: &File| matches!(file.state, State::Saved(_) | State::Failed(_));
@@ -142,13 +159,22 @@ fn begin(download: Download, folder: Option<PathBuf>, waker: Box<dyn EventLoopWa
     }
     let id = NEXT.fetch_add(1, Relaxed);
     let disposition = header(&headers, "content-disposition");
-    let name = meow_nav::download::file_name(disposition.as_deref(), url.as_url());
+    let mut name = meow_nav::download::file_name(disposition.as_deref(), url.as_url());
+    let named = disposition.is_some_and(|value| value.contains("filename"));
+    if !named
+        && !name.contains('.')
+        && let Some(ending) = extract_mime_type_as_mime(&headers)
+            .as_ref()
+            .and_then(ending)
+    {
+        name = format!("{name}.{ending}");
+    }
     let packed = headers.contains_key("content-encoding"); // then the length is not the file's
     let length = header(&headers, "content-length").filter(|_| !packed);
     files.push(File {
         id,
         name: name.clone(),
-        site: url.host_str().unwrap_or_default().to_owned(),
+        site,
         got: 0,
         of: length.and_then(|length| length.parse().ok()),
         state: if clicked.is_ok() {
@@ -206,6 +232,7 @@ fn save(
             match part {
                 Some(Data::Payload(bytes)) => shown.got += bytes.len() as u64,
                 Some(Data::Done) => return Ok(()),
+                Some(Data::Error(NetworkError::ResourceLoadError(why))) => return Err(why),
                 _ => return Err("the connection broke off".to_owned()),
             }
             drop(files);

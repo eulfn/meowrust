@@ -2225,6 +2225,7 @@ async fn http_network_fetch(
     // The receiver will receive true if there has been an error streaming the request body.
     let (fetch_terminated_sender, mut fetch_terminated_receiver) = unbounded_channel();
 
+    let file_name = download::take_name(request); // meowrust
     let body = request.body.as_ref().map(|body| body.clone_stream());
 
     if body.is_none() {
@@ -2385,7 +2386,10 @@ async fn http_network_fetch(
             request.target_webview_id,
             url,
             headers,
-            response_stream.into_body(),
+            file_name,
+            TryStreamExt::map_err(response_stream.into_body(), |_| {
+                NetworkError::DecompressionError
+            }),
         );
         response.status = HttpStatus::new(StatusCode::NO_CONTENT, vec![]);
         *done_chan = None;
