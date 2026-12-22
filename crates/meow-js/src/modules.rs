@@ -577,8 +577,17 @@ fn opened_regular(
 pub(crate) fn static_imports(src: &str) -> Vec<String> {
     let bytes = src.as_bytes();
     let mut out = Vec::new();
+    // The next `;` and the next `from`, each looked for again only once passed, and the last `from`
+    // read: a module that repeats `import` and never ends the statement is still read once.
+    let (mut semi, mut from, mut read) = (0, 0, 0);
+    let next = |word: &str, known: &mut usize, at: usize| {
+        if *known < at {
+            *known = src[at..].find(word).map_or(src.len(), |e| at + e);
+        }
+        *known
+    };
     let mut i = 0;
-    while i < bytes.len() {
+    while i < bytes.len() && out.len() < MAX_MODULES {
         // Only the bytes are looked at until a keyword matches, so `i` may sit inside a character;
         // the string is sliced at the keyword, which is ASCII and so on a character boundary.
         let at = &bytes[i..];
@@ -596,15 +605,13 @@ pub(crate) fn static_imports(src: &str) -> Vec<String> {
         }
         // Up to the end of the statement: the next `;`, or a quoted string that follows `from` or
         // stands right after `import`.
-        let mut end = rest[keyword..]
-            .find(';')
-            .map_or(rest.len(), |e| e + keyword)
-            .min(4096);
-        while !rest.is_char_boundary(end) {
+        let after = i + keyword;
+        let stop = next(";", &mut semi, after);
+        let mut end = stop.min(i + 4096);
+        while !src.is_char_boundary(end) {
             end -= 1;
         }
-        let stmt = &rest[keyword..end];
-        let trimmed = stmt.trim_start();
+        let trimmed = src[after..end].trim_start();
         if rest.starts_with("import") && trimmed.starts_with('(') {
             i += keyword;
             continue;
@@ -612,7 +619,11 @@ pub(crate) fn static_imports(src: &str) -> Vec<String> {
         let quoted = if trimmed.starts_with(['"', '\'']) {
             Some(trimmed)
         } else {
-            stmt.find("from").map(|f| stmt[f + 4..].trim_start())
+            let f = next("from", &mut from, after);
+            (f + 4 <= end && f != read).then(|| {
+                read = f;
+                src[f + 4..stop].trim_start()
+            })
         };
         if let Some(q) = quoted
             && let Some(open) = q.chars().next().filter(|c| *c == '"' || *c == '\'')
@@ -893,6 +904,32 @@ mod tests {
             static_imports(src),
             ["./a.js", "./b.js", "./side.js", "../c.js", "/d.js"]
         );
+    }
+
+    #[test]
+    fn the_scan_reads_a_module_without_semicolons() {
+        let far = "x ".repeat(2040);
+        let src = format!(
+            "export function f() {{ {far} }}\nimport a from './a.js'\nimport './b.js'\nexport * from './c.js'"
+        );
+        assert_eq!(static_imports(&src), ["./a.js", "./b.js", "./c.js"]);
+    }
+
+    #[test]
+    fn the_scan_stays_linear_on_a_module_that_never_ends_a_statement() {
+        for word in [
+            "import ",
+            "import from ",
+            "import from \"",
+            "import x from 'y' ",
+        ] {
+            let src = word.repeat((2 << 20) / word.len());
+            let started = Instant::now();
+            let found = static_imports(&src).len();
+            let took = started.elapsed();
+            assert!(found <= MAX_MODULES, "{word:?}: {found} names");
+            assert!(took.as_secs() < 3, "{word:?}: 2 MiB took {took:?}");
+        }
     }
 
     #[test]
