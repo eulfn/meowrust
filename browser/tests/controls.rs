@@ -376,6 +376,20 @@ fn menus_open_at_once_and_an_editable_box_takes_text_and_paste() {
         maskContentUnits=objectBoundingBox><circle fill=white cx=.5 cy=.5 r=.5 /></mask></svg>`)");
     spin(500, &|| false);
     assert_eq!(colours(&[824, 840, 866, 875]), [white, blue, white, red]);
+    // A change beside the mask makes no new picture of the mask: the old ones stayed in memory. And a mask may use other parts.
+    let mask = "getComputedStyle(document.querySelector('foreignObject')).maskImage";
+    let before = ask(mask);
+    assert!(before.starts_with("url("), "{before}");
+    ask("document.querySelector('foreignObject + rect').setAttribute('fill', '#0f0')");
+    spin(500, &|| false);
+    assert_eq!(colours(&[824, 840, 875]), [white, blue, [0, 255, 0]]);
+    assert_eq!(ask(mask), before);
+    ask("document.body.insertAdjacentHTML('beforeend', `<svg style='width:0; height:0'><circle id=disc cx=20 cy=20 r=20 />
+        <mask id=server><use href='#disc' fill=white /></mask></svg>`),
+        document.querySelector('foreignObject').setAttribute('mask', 'url(#server)')");
+    spin(500, &|| false);
+    assert_eq!(colours(&[824, 840]), [white, blue]);
+    assert!(ask(mask) != before);
 
     // Discord's module stops at the first of these that is not so.
     ask("(async () => {

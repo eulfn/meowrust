@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use atomic_refcell::AtomicRefCell;
@@ -156,6 +156,7 @@ impl SVGSVGElement {
         for html in html(copy) {
             html.upcast::<Node>().remove_self(cx);
         }
+        let mut masks = HashMap::new();
         for html in html(self.upcast()) {
             let value = |name| html.upcast::<Element>().get_string_attribute(&name).str().to_owned();
             let number = |name| value(name).trim().parse::<f32>().ok().filter(|n| n.is_finite());
@@ -168,14 +169,52 @@ impl SVGSVGElement {
                 let (w, h) = (number(local_name!("width"))?, number(local_name!("height"))?);
                 let x = number(local_name!("x")).unwrap_or_default();
                 let y = number(local_name!("y")).unwrap_or_default();
-                let rest = copy.xml_serialize(TraversalScope::ChildrenOnly(None)).ok()?;
+                let mask = masks
+                    .entry(name.to_owned())
+                    .or_insert_with(|| Self::with_all_it_uses(copy, name));
+                let mask = mask.as_ref()?;
                 Self::data_url(format!(
-                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="{x} {y} {w} {h}"><defs>{}</defs><rect x="{x}" y="{y}" width="{w}" height="{h}" mask="url(#{name})"/></svg>"##,
-                    String::from(rest),
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="{x} {y} {w} {h}"><defs>{mask}</defs><rect x="{x}" y="{y}" width="{w}" height="{h}" mask="url(#{name})"/></svg>"##,
                 ))
             })();
             html.set_mask(cx.no_gc(), mask);
         }
+    }
+
+    /// The part of a drawing with this name, the parts it uses and the drawing's own style sheets. Not the whole drawing: each
+    /// change of that made another mask picture, and all of them stayed in memory until the page was closed.
+    /// shortcut: what the part inherits from a group around it is lost; write the group's attributes too when a page needs that.
+    fn with_all_it_uses(drawing: &Node, name: &str) -> Option<String> {
+        let (mut named, mut text) = (HashMap::new(), String::new());
+        let serialize = |element: &Element| {
+            let node = element.upcast::<Node>();
+            Some(String::from(node.xml_serialize(TraversalScope::IncludeNode).ok()?))
+        };
+        let nodes = drawing.traverse_preorder(ShadowIncluding::No);
+        for element in nodes.filter_map(DomRoot::downcast::<Element>) {
+            if *element.namespace() == ns!(svg) && *element.local_name() == local_name!("style") {
+                text.push_str(&serialize(&element)?);
+            }
+            let id = element.get_string_attribute(&local_name!("id"));
+            named.entry(id.str().to_owned()).or_insert(element);
+        }
+        let mut parts = vec![named.remove(name)?];
+        let mut written = 0;
+        while let Some(part) = parts.get(written).cloned() {
+            let is_in_part = |other: &DomRoot<Element>| {
+                other.upcast::<Node>().is_inclusive_ancestor_of(part.upcast())
+            };
+            if !parts[..written].iter().any(is_in_part) {
+                let part = serialize(&part)?;
+                for used in part.split('#').skip(1) {
+                    let used = used.split([')', '"', '\'', '&']).next().unwrap_or_default();
+                    parts.extend(named.remove(used));
+                }
+                text.push_str(&part);
+            }
+            written += 1;
+        }
+        Some(text)
     }
 
     /// `name`, of `url(#name)`.
