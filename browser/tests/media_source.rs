@@ -65,8 +65,21 @@ const goes_back = async (to) => {
     await pause(700);
     near('stays there', video.currentTime, to);
 };
+// What a page may count on at `loadedmetadata`, also when many videos load at once: the length, and that it can jump.
+const known = async () => {
+    const all = Array.from({ length: 16 }, () => document.createElement('video'));
+    const got = await Promise.all(all.map(one => new Promise(done => {
+        one.muted = true;
+        one.onloadedmetadata = () => { const length = one.duration; one.currentTime = 2; done(`length ${length > 5} jumps ${one.seeking}`); };
+        one.onerror = () => done('error');
+        one.src = FILE;
+    })));
+    for (const one of all) { one.removeAttribute('src'); one.load(); }
+    is('at loadedmetadata', [...new Set(got)].join(), 'length true jumps true');
+};
 // One that the browser fetches itself.
 const plain = async () => {
+    await known();
     log.length = 0;
     video.src = FILE;
     await until('can be sought', () => video.seekable.length && video.readyState > 2);
