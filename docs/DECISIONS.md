@@ -7295,6 +7295,7 @@ Faults of the player, each seen on ordinary pages that load a file:
   player held its lock and waited for ours, the page the other way round. Where a jump goes has a lock of its own now.
 - `ended` did not come now and then on a busy computer (12-23). The player tells its position some milliseconds before it says that
   this was the end; the page then paused it, and one that is paused never says it. It is now paused after it has said so.
+  A jump to the very end while it plays showed it at once.
 
 Left: after such a landing `currentTime` says the time that was asked for until it plays on. GStreamer cannot jump in MP4 that is
 stored in pieces (`moof`): that is an error, and ends the video.
