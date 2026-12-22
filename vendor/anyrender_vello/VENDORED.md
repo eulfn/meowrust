@@ -12,3 +12,8 @@ occlusion; a hidden window keeps asking for frames and its acquire times out
 after wgpu's 1 s frame timeout, and that slow failure is not counted (it leaves
 the count unchanged), so a hidden animating page does not end the run. Remove
 the patch when upstream exposes frame errors.
+
+Second change (A launch does its waiting at once): `VelloWindowRenderer::instance`
+gives the caller the renderer's own wgpu instance, `warm_up` makes the device and
+the Vello renderer on a thread before there is a window, for `resume` to take, and
+only the anti-aliasing method in use is compiled (`AaSupport::all()` upstream).

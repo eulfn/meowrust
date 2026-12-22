@@ -9,7 +9,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use vello::{
-    AaConfig, AaSupport, RenderParams, Renderer as VelloRenderer, RendererOptions,
+    AaConfig, RenderParams, Renderer as VelloRenderer, RendererOptions,
     Scene as VelloScene,
 };
 use wgpu::{
@@ -250,6 +250,35 @@ fn record_outcome(
     }
 }
 
+/// Meowrust: the device and the compiled shaders, made on a thread of their own before there is a
+/// window to draw in (`warm_up`). `None` when no device could be made without a surface.
+struct Warm(Option<std::thread::JoinHandle<Option<(DeviceHandle, VelloRenderer)>>>);
+
+impl Warm {
+    fn take(&mut self) -> Option<(DeviceHandle, VelloRenderer)> {
+        self.0.take()?.join().ok().flatten()
+    }
+}
+
+/// A run that ends before its window opened waits for the thread: a driver at work on it must not
+/// meet the process's exit handlers.
+impl Drop for Warm {
+    fn drop(&mut self) {
+        self.take();
+    }
+}
+
+/// The shader set for `method` alone: Vello compiles one for each method asked for, whether or not a
+/// frame ever uses it, and that is most of a first launch.
+fn renderer_options(method: AaConfig, pipeline_cache: Option<PipelineCache>) -> RendererOptions {
+    RendererOptions {
+        antialiasing_support: [method].into_iter().collect(),
+        use_cpu: false,
+        num_init_threads: DEFAULT_THREADS,
+        pipeline_cache,
+    }
+}
+
 pub struct VelloWindowRenderer {
     // The fields MUST be in this order, so that the surface is dropped before the window
     // Window is cached even when suspended so that it can be reused when the app is resumed after being suspended
@@ -257,6 +286,7 @@ pub struct VelloWindowRenderer {
     present_result: Result<(), &'static str>,
     watch: PresentWatch,
     window_handle: Option<Arc<dyn WindowHandle>>,
+    warm: Option<Warm>,
 
     wgpu_context: WGPUContext,
     scene: VelloScene,
@@ -281,6 +311,7 @@ impl VelloWindowRenderer {
             wgpu_context: build_wgpu_context(&config),
             config,
             window_handle: None,
+            warm: None,
             scene: VelloScene::new(),
             texture_handles: FxHashMap::default(),
         }
@@ -288,6 +319,37 @@ impl VelloWindowRenderer {
 
     pub fn present_result(&self) -> Result<(), &'static str> {
         self.present_result
+    }
+
+    /// Meowrust: the instance this renderer draws through, so a caller that asks which adapter there is
+    /// does not start the graphics stack a second time.
+    pub fn instance(&self) -> &wgpu::Instance {
+        &self.wgpu_context.instance
+    }
+
+    /// Meowrust: start making the device and compiling the shaders now, on a thread, for the first
+    /// `resume` to take. Without a surface the adapter is the default one; `resume` makes its own when
+    /// that adapter cannot draw in the window.
+    pub fn warm_up(&mut self) {
+        let instance = self.wgpu_context.instance.clone();
+        let extra_features = self.wgpu_context.extra_features();
+        let override_limits = self.wgpu_context.override_limits();
+        let options =
+            renderer_options(self.config.antialiasing_method, self.config.pipeline_cache.clone());
+        let warming = std::thread::Builder::new()
+            .name("meow-gpu-warm".into())
+            .spawn(move || {
+                let device = pollster::block_on(DeviceHandle::new_from_compatible_surface(
+                    instance,
+                    None,
+                    extra_features,
+                    override_limits,
+                ))
+                .ok()?;
+                let renderer = VelloRenderer::new(&device.device, options).ok()?;
+                Some((device, renderer))
+            });
+        self.warm = Some(Warm(warming.ok()));
     }
 
     pub fn current_device_handle(&self) -> Option<&DeviceHandle> {
@@ -403,14 +465,21 @@ impl WindowRenderer for VelloWindowRenderer {
                 }
             }
         };
-        let pipeline_cache = self.config.pipeline_cache.clone();
         let desired_maximum_frame_latency = self.config.desired_maximum_frame_latency;
         let existing_device_handle = self
             .wgpu_context
             .find_compatible_device_handle(Some(&surface));
 
+        let warm = self.warm.take();
+        let options =
+            renderer_options(self.config.antialiasing_method, self.config.pipeline_cache.clone());
+
         spawn_init(async move {
-            let device_handle = match existing_device_handle {
+            let (warm_device, warm_renderer) = warm
+                .and_then(|mut warm| warm.take())
+                .filter(|(device, _)| device.adapter.is_surface_supported(&surface))
+                .unzip();
+            let device_handle = match warm_device.or(existing_device_handle) {
                 Some(device_handle) => device_handle,
                 None => DeviceHandle::new_from_compatible_surface(
                     instance,
@@ -486,16 +555,10 @@ impl WindowRenderer for VelloWindowRenderer {
             )
             .expect("Error creating SurfaceRenderer");
 
-            let renderer = VelloRenderer::new(
-                render_surface.device(),
-                RendererOptions {
-                    antialiasing_support: AaSupport::all(),
-                    use_cpu: false,
-                    num_init_threads: DEFAULT_THREADS,
-                    pipeline_cache,
-                },
-            )
-            .unwrap();
+            let renderer = match warm_renderer {
+                Some(renderer) => renderer,
+                None => VelloRenderer::new(render_surface.device(), options).unwrap(),
+            };
 
             let _ = sender.send(InitOutput {
                 active: ActiveRenderState {

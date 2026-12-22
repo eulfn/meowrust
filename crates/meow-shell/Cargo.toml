@@ -41,6 +41,7 @@ winit.workspace = true
 # the shipped binary independent of whichever decoders anyrender_svg happens to enable.
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp"] }
 url.workspace = true
+libc.workspace = true
 
 [dev-dependencies]
 # D108: `Modifiers` for the text-editing tests.

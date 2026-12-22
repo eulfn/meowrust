@@ -11,6 +11,7 @@ pub mod depth;
 pub mod exit;
 pub mod file_picker;
 pub mod find;
+pub mod gpu;
 pub mod help;
 pub mod input_probe;
 pub mod interact;

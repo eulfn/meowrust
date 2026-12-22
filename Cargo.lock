@@ -1913,6 +1913,7 @@ dependencies = [
  "image",
  "keyboard-types",
  "kurbo",
+ "libc",
  "meow-conformance",
  "meow-js",
  "meow-nav",

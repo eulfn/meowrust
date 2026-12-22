@@ -6567,3 +6567,38 @@ deleted and the server asked. Two browsers at once each count the folder for the
 Verify: `crates/meow-net/tests/disk_cache.rs`, each "run" a process of its own: a fresh page is not asked for
 again, a stale one is confirmed with a `304`, `no-store` leaves no file, and a damaged or misplaced file is a miss.
 Date: 2026-12-22.
+
+## D562: A launch does its waiting at once
+
+Why: a launch waited for the page's server, then for the graphics stack, then for the desktop's colour scheme,
+one after another, and started the graphics stack twice (once to ask which adapter there is, once to draw).
+Vello compiled the shaders of all three anti-aliasing methods though a frame only ever uses one. And Vulkan's
+loader opened every driver installed, seven on the laptop, one of them a software renderer with a compiler of its
+own. The same page on the same laptop, old and new binaries in turn:
+
+| | before | after |
+|---|---|---|
+| launch to first frame, median | 440 ms, 0.38 s of CPU | 320 ms, 0.28 s |
+| the first launch ever (no shader cache) | 2.1 s, 5.7 s of CPU | 1.2 to 1.4 s, 2.6 s |
+| resident, a small page | 121 MB | 57 MB |
+| resident, a long Wikipedia article / BBC News | 262 / 250 MB | 169 / 129 MB |
+
+How: `start_graphics` runs on a thread from the first moment. It makes the window's renderer, asks that
+renderer's own instance for the adapter, and has it make the device and compile the shaders of the method it
+draws with (`warm_up` in the vendored anyrender_vello). `resume` takes both when that adapter can draw in the
+window, and makes its own otherwise. The colour scheme is asked for on a second thread. What fails and what it
+says are unchanged: a missing adapter is still named before any window, after an unreadable target is.
+
+`gpu.rs` reads which GPUs the kernel has and tells the loader to open their drivers alone, and wgpu to start
+Vulkan alone. A user's or a test's own setting is left as it is, and so is a machine with a GPU this does not
+know or none. When the chosen driver gives no adapter, the program starts itself again once with every driver
+and interface allowed. The C allocator gets two arenas instead of one for each thread, each 64 MiB with free
+pages no other thread can use: a quarter of what a page's memory grew to. Tried and dropped: collecting a page's
+garbage once it is idle, which gave back about 1 MB of Wikipedia's 40 MB of live JavaScript objects.
+
+Ceiling: two threads, both joined before the window opens. With two adapters, one of which cannot draw in the
+window, the early device is thrown away.
+
+Verify: `tests/gpu_drivers.rs` for the choice; by hand, a sandbox with the GPU listed and its device absent, where
+the restart draws with the software renderer as before; the window proof, `tests/failure_paths.rs` (no adapter, no compositor) and `tests/window_path.rs`.
+Date: 2026-12-22.
