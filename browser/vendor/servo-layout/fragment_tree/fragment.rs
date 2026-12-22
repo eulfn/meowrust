@@ -491,6 +491,52 @@ impl TextFragment {
         ));
     }
 
+    /// How far from the start of this line the characters of `range` begin and end. meowrust: the painter's own sum, moved
+    /// here for `Range.getClientRects()` (D604).
+    pub(crate) fn advances_of(&self, range: &Range<Utf32CodeUnits>) -> (Au, Au) {
+        let mut current_character_index = self.character_range_in_dom_node.start;
+        let mut current_advance = Au::zero();
+        let mut start_advance = None;
+        let mut end_advance = None;
+        for glyph_store in self.glyphs.iter() {
+            let glyph_store_character_count = glyph_store.character_count();
+            if current_character_index + glyph_store_character_count <
+                range.start
+            {
+                current_advance += glyph_store.total_advance() +
+                    (self.justification_adjustment *
+                        glyph_store.total_word_separators() as i32);
+                current_character_index += glyph_store_character_count;
+                continue;
+            }
+
+            if current_character_index >= range.end {
+                break;
+            }
+
+            for glyph in glyph_store.glyphs() {
+                if current_character_index >= range.start {
+                    start_advance = start_advance.or(Some(current_advance));
+                }
+
+                current_character_index += glyph.character_count();
+                current_advance += glyph.advance();
+                if glyph.char_is_word_separator() {
+                    current_advance += self.justification_adjustment;
+                }
+
+                if current_character_index <= range.end {
+                    end_advance = Some(current_advance);
+                }
+            }
+        }
+
+        (
+            start_advance.unwrap_or(current_advance),
+            end_advance.unwrap_or(current_advance),
+        )
+    }
+
     /// Whether or not the given point is within the vertical boundaries of this
     /// [`TextFragment`].
     pub(crate) fn point_is_within_vertical_boundaries(

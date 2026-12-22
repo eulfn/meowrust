@@ -7399,3 +7399,39 @@ Not covered: editable boxes (`contenteditable`), as Discord's message box is one
 
 Verify: `browser/tests/controls.rs`; with real keys `~/orch/lab/window/undo.sh`.
 Date: 2026-12-23.
+
+## D604: A range over text says where it is
+
+`getClientRects()` and `getBoundingClientRect()` of a `Range` are how a page puts a menu, a comment or a cursor beside selected text,
+and how it scrolls to a word. Servo gave no box at all for text. A range that began and ended in one node gave the boxes of
+everything after it on the page instead.
+
+- Each line of the selected part of a text gives one box, as wide as its letters: the same sum the painter uses for a selection.
+- A place between two letters gives one box without width.
+- An element that lies in the range as a whole gives its own boxes, and what is in it is not counted again, as in other browsers.
+
+This needs one more question to the layout, so `servo-layout-api`, the 2000 lines between page and layout, is now carried too.
+
+Limits, the painter's too: in text from right to left or from top to bottom the line is right, the place in it is not.
+
+Verify: `browser/tests/controls.rs`.
+Date: 2026-12-23.
+
+## D605: Find in page
+
+Ctrl+F opens a row under the tabs. The match is selected in the page and brought into view, also in boxes that scroll by
+themselves. Enter goes on, Shift+Enter back, round at the ends; Escape closes the row and leaves the match selected.
+
+- Upper and lower case are the same, and so are one space and many. "Hello **world**" is found across the bold part, but not from one
+  paragraph or line into the next. What is hidden is not found.
+- It starts at what is selected, else at the top of the window. At most 10 000 matches are counted.
+  A search takes 0.1 s on a page of 17 000 elements (Wikipedia, "World War II").
+- A page that takes Ctrl+F for itself keeps it, as in other browsers: chats and editors have a search of their own.
+- The search is a script run in the page (`src/find.js`), which selects as a person would. So a page that wants to can see what is
+  looked for. Its answer is read as two numbers and nothing else, for it stands in the browser's own row.
+
+Not covered: frames, text in form fields, parts that a site builds with shadow roots. Only the match in front is marked, not all of
+them.
+
+Verify: `browser/tests/find.rs`; with real keys `~/orch/lab/window/find.sh`.
+Date: 2026-12-23.
